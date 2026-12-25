@@ -112,6 +112,7 @@ fn main() {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: active,
         valid_attacker_ids: valid_attacker_ids.clone(),
+        declarer_valid_attacker_ids: vec![],
         valid_attack_targets: valid_attack_targets.clone(),
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),

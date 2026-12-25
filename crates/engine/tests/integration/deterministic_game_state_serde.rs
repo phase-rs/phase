@@ -25,8 +25,8 @@ use engine::types::game_state::{
     LandPlayRecord, LiminalEntrant, LiminalEntry, LinkedExileLki, LinkedExileSnapshot,
     PendingConniveReentry, PersistedGameState, PriorityPassingMode, SpellCastRecord, StackEntry,
     StackEntryKind, StackPaidSnapshot, StackResolutionAutoPassOverlay, StackResolutionBudget,
-    StackResolutionEntryFence, StackResolutionPolicy, StackResolutionSession, TokenProjection,
-    TrackedMemberOrigin, WaitingFor,
+    StackResolutionEntryFence, StackResolutionPolicy, StackResolutionSession,
+    StagedAttackDeclaration, TokenProjection, TrackedMemberOrigin, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TrackedSetId};
 use engine::types::keywords::ProtectionTarget;
@@ -1779,6 +1779,7 @@ fn build_populated_state(reverse: bool) -> GameState {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![ObjectId(2), ObjectId(1)],
+        declarer_valid_attacker_ids: vec![],
         valid_attack_targets: Vec::new(),
         valid_attack_targets_by_attacker: None,
         attacker_constraints: if reverse {
@@ -2474,6 +2475,25 @@ fn build_all_direct_numeric_maps_state() -> GameState {
         ),
     ]);
     state.planar_die_actions_this_turn = HashMap::from([(PlayerId(0), 1), (PlayerId(1), 2)]);
+    // CR 805.10b: two populated staged shares, one carrying a band — an
+    // empty staged map is not serialized at all, so only populated shares
+    // prove the field round-trips.
+    state.staged_attack_declarations = HashMap::from([
+        (
+            PlayerId(0),
+            StagedAttackDeclaration {
+                attacks: vec![(ObjectId(1), AttackTarget::Player(PlayerId(2)))],
+                bands: vec![vec![ObjectId(1), ObjectId(2)]],
+            },
+        ),
+        (
+            PlayerId(1),
+            StagedAttackDeclaration {
+                attacks: vec![(ObjectId(2), AttackTarget::Player(PlayerId(3)))],
+                bands: vec![],
+            },
+        ),
+    ]);
 
     state
 }
@@ -2541,10 +2561,11 @@ fn every_direct_numeric_key_game_state_map_round_trips_populated() {
         "ring_bearer",
         "dungeon_progress",
         "planar_die_actions_this_turn",
+        "staged_attack_declarations",
     ];
     assert_eq!(
         direct_fields.len(),
-        50,
+        51,
         "private stack_trigger_firings and scoped_reveal_sets have their own unit tests"
     );
     for field in direct_fields {
@@ -2751,6 +2772,7 @@ fn declare_attackers_numeric_maps_round_trip_through_value_bare_raw_and_trusted(
     let waiting = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![ObjectId(3), ObjectId(2), ObjectId(1)],
+        declarer_valid_attacker_ids: vec![],
         valid_attack_targets: vec![
             AttackTarget::Player(PlayerId(1)),
             AttackTarget::Planeswalker(ObjectId(9)),
@@ -2805,6 +2827,7 @@ fn declare_attackers_numeric_maps_round_trip_through_value_bare_raw_and_trusted(
         let boundary = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![ObjectId(2), ObjectId(1)],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: Vec::new(),
             valid_attack_targets_by_attacker: optional,
             attacker_constraints: HashMap::new(),

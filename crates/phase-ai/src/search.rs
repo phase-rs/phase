@@ -7421,6 +7421,7 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![engine::game::combat::AttackTarget::Player(P1)],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -8143,12 +8144,20 @@ mod tests {
             ),
             "the headless driver must not stall a 2HG game, got {last_stop:?}"
         );
+        assert!(
+            runner.state().game_end.is_some() || runner.state().turn_number > TURN_CAP,
+            "the sim must run to completion or the turn cap, not stop early with {last_stop:?} after {total_actions} actions"
+        );
         for seat in [P0, P1, P2, P3] {
             assert!(
                 casts[seat.0 as usize] > 0,
                 "seat {seat:?} must cast in a 12-turn 2HG game: lands={lands:?} casts={casts:?} attacks={attacks:?}"
             );
         }
+        assert!(
+            attacks[P1.0 as usize] > 0,
+            "the teammate's creatures must really attack in a 12-turn 2HG game: lands={lands:?} casts={casts:?} attacks={attacks:?}"
+        );
     }
 
     /// Headless 2HG Commander sim: the same driver loop on 100-card
@@ -8349,6 +8358,10 @@ mod tests {
                 )
             ),
             "the headless driver must not stall a 2HG Commander game, got {last_stop:?}"
+        );
+        assert!(
+            state.game_end.is_some() || state.turn_number > TURN_CAP,
+            "the sim must run to completion or the turn cap, not stop early with {last_stop:?} after {total_actions} actions"
         );
         for seat in [P0, P1, P2, P3] {
             assert!(
@@ -10950,6 +10963,7 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![
                 engine::game::combat::AttackTarget::Player(PlayerId(1)),
                 engine::game::combat::AttackTarget::Player(PlayerId(2)),
@@ -11419,6 +11433,7 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![
                 engine::game::combat::AttackTarget::Player(PlayerId(1)),
                 engine::game::combat::AttackTarget::Player(PlayerId(2)),
@@ -16014,6 +16029,7 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![creature],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -16046,6 +16062,7 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![player_one, player_two],
             valid_attack_targets_by_attacker: Some(targets_by_attacker),
             attacker_constraints: Default::default(),
@@ -16082,6 +16099,7 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![creature],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![target],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

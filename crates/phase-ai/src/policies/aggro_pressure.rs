@@ -262,6 +262,7 @@ mod tests {
             waiting_for: WaitingFor::DeclareAttackers {
                 player: AI,
                 valid_attacker_ids: vec![],
+                declarer_valid_attacker_ids: vec![],
                 valid_attack_targets: vec![],
                 valid_attack_targets_by_attacker: None,
                 attacker_constraints: Default::default(),
@@ -505,6 +506,7 @@ mod tests {
             waiting_for: WaitingFor::DeclareAttackers {
                 player: AI,
                 valid_attacker_ids: vec![oid],
+                declarer_valid_attacker_ids: vec![],
                 valid_attack_targets: vec![],
                 valid_attack_targets_by_attacker: None,
                 attacker_constraints: Default::default(),

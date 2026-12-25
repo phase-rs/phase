@@ -10601,6 +10601,7 @@ mod tests {
             session.state.waiting_for = WaitingFor::DeclareAttackers {
                 player: PlayerId(0),
                 valid_attacker_ids: vec![first, second],
+                declarer_valid_attacker_ids: vec![],
                 valid_attack_targets: vec![
                     AttackTarget::Player(PlayerId(1)),
                     AttackTarget::Player(PlayerId(2)),

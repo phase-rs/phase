@@ -5828,18 +5828,57 @@ fn attacker_actions(
     // posture it planned, at the root and in rollouts alike. These enumerated
     // proposals carry no such plan, so they complete tax-free: no scorer here is
     // positioned to commit to paying for an arbitrary proposal.
+    // CR 805.10b: a staged flow lists shares, not whole declarations. With
+    // nothing staged the completion output is stageable by construction, so
+    // emit it unchanged (zero added model builds on the common path). With
+    // shares staged, filter through the reducer's own gate — one shared
+    // model for the whole batch, not one sweep per candidate — so the list
+    // never offers a move the submit would refuse.
+    let gate_model = if state.staged_attack_declarations.is_empty() {
+        None
+    } else {
+        Some(crate::game::combat::AttackDeclarationConstraints::build(
+            state,
+        ))
+    };
     for action in crate::game::combat::complete_attacker_proposals(
         state,
         &proposals,
         crate::game::combat::CombatTaxPosture::Refuse,
     ) {
-        if let GameAction::DeclareAttackers { attacks, .. } = &action {
+        if let GameAction::DeclareAttackers { attacks, bands } = &action {
+            if let Some(constraints) = &gate_model {
+                if crate::game::combat::staged_share_stageable_with(
+                    state,
+                    constraints,
+                    player,
+                    attacks,
+                    bands,
+                )
+                .is_err()
+                {
+                    continue;
+                }
+            }
             let mut key = attacks.clone();
             key.sort_unstable();
             if seen.insert(key) {
                 actions.push(candidate(action, TacticalClass::Attack, Some(player)));
             }
         }
+    }
+    if actions.is_empty() && !state.staged_attack_declarations.contains_key(&player) {
+        // No proposal stages (e.g. a cap the combination would break): the
+        // empty share always does while this seat still owes one, so the AI
+        // still has a legal move and combat never stalls for lack of one.
+        actions.push(candidate(
+            GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            TacticalClass::Attack,
+            Some(player),
+        ));
     }
 
     actions
@@ -9350,6 +9389,7 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![a1, a2],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![AttackTarget::Player(PlayerId(2))],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -10069,6 +10109,7 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![a1, a2],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -10121,6 +10162,7 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
             // First target deliberately first, to catch a first-target-only generator.
             valid_attack_targets: vec![first, other_a, other_b],
             valid_attack_targets_by_attacker: None,
@@ -10183,6 +10225,7 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![a, b],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
                 AttackTarget::Player(PlayerId(2)),
@@ -10260,6 +10303,7 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![directed, goaded],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(2)),
                 AttackTarget::Player(PlayerId(1)),

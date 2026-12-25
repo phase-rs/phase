@@ -102,6 +102,7 @@ fn park_declare(runner: &mut GameRunner, attackers: &[ObjectId]) {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: attackers.to_vec(),
+        declarer_valid_attacker_ids: vec![],
         valid_attack_targets: vec![AttackTarget::Player(P1), AttackTarget::Player(P2)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),

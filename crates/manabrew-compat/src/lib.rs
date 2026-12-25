@@ -1461,6 +1461,7 @@ fn build_prompt_input(
         WaitingFor::DeclareAttackers {
             player: _,
             valid_attacker_ids,
+            declarer_valid_attacker_ids: _,
             valid_attack_targets,
             valid_attack_targets_by_attacker,
             attacker_constraints,
@@ -6386,6 +6387,7 @@ mod tests {
                 WaitingFor::DeclareAttackers {
                     player: PlayerId(0),
                     valid_attacker_ids: vec![ObjectId(1)],
+                    declarer_valid_attacker_ids: vec![],
                     valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
                     valid_attack_targets_by_attacker: None,
                     attacker_constraints: Default::default(),
@@ -6449,6 +6451,7 @@ mod tests {
         let some_map = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![ObjectId(1), ObjectId(2)],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
                 AttackTarget::Player(PlayerId(2)),
@@ -6477,6 +6480,7 @@ mod tests {
         let none_map = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![ObjectId(1)],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
                 AttackTarget::Player(PlayerId(2)),

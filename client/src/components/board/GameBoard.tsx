@@ -158,7 +158,7 @@ export const GameBoard = memo(function GameBoard({
     }
 
     if (waitingFor?.type === "DeclareAttackers") {
-      for (const objectId of waitingFor.data.valid_attacker_ids ?? []) {
+      for (const objectId of waitingFor.data.declarer_valid_attacker_ids ?? waitingFor.data.valid_attacker_ids ?? []) {
         validAttackerIds.add(objectId);
       }
     }

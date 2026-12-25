@@ -18,25 +18,28 @@ use super::turns;
 pub(super) fn handle_declare_attackers(
     state: &mut GameState,
     holder: PlayerId,
-    actor: PlayerId,
+    owner: PlayerId,
     attacks: &[(ObjectId, AttackTarget)],
     bands: &[Vec<ObjectId>],
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    // CR 805.10b: the prompt (`holder`) parks on the next declarer in team
-    // order, but the submitter is whoever this actor is authorized for — the
-    // unstaged teammate itself, or its controller under a turn-control
-    // effect. Each living member stages exactly once; staged members cannot
-    // resubmit (their share is locked once confirmed).
-    let Some(stager) = unstaged_attacking_member_for_actor(state, actor) else {
-        return Err(EngineError::WrongPlayer);
-    };
-    // The prompt must still be live for an unstaged member; a stale prompt
-    // (reissued past this holder) cannot stage.
-    if !super::combat::unstaged_attacking_team_members(state).contains(&holder) {
+    // CR 805.10b + CR 723.5: the share is keyed to the decision owner the
+    // boundary already authorized — the submitter's own seat, or the
+    // controlled seat under turn-decision control. It is never re-derived
+    // from the connection here: re-deriving returned WrongPlayer whenever
+    // the two differed (Mindslaver), because no unstaged seat maps back to
+    // the owner through the submitter mapping. Each living member stages
+    // exactly once; staged members cannot resubmit (locked once confirmed).
+    let unstaged = super::combat::unstaged_attacking_team_members(state);
+    if !unstaged.contains(&owner) {
         return Err(EngineError::WrongPlayer);
     }
-    stage_attack_share(state, stager, attacks, bands, events)
+    // The prompt must still be live for an unstaged member; a stale prompt
+    // (reissued past this holder) cannot stage.
+    if !unstaged.contains(&holder) {
+        return Err(EngineError::WrongPlayer);
+    }
+    stage_attack_share(state, owner, attacks, bands, events)
 }
 
 /// Stage one teammate's share, then either commit the now-complete combined
@@ -68,7 +71,17 @@ pub(super) fn stage_attack_share(
 
 /// The teammate on whose behalf `actor` stages: the unstaged living member
 /// the actor is the authorized submitter for (usually the actor itself).
-fn unstaged_attacking_member_for_actor(state: &GameState, actor: PlayerId) -> Option<PlayerId> {
+///
+/// Owner-derivation authority for the collapsed [`super::engine::apply`]
+/// boundary, which authenticates only the connection: under turn-decision
+/// control the controller's submission belongs to the controlled seat. Split
+/// boundaries (interaction slots, [`super::engine::apply_as_current`]) carry
+/// the owner already and must not re-derive it. The reducer stages for the
+/// owner it is given, never through this lookup.
+pub(super) fn unstaged_attacking_member_for_actor(
+    state: &GameState,
+    actor: PlayerId,
+) -> Option<PlayerId> {
     super::combat::unstaged_attacking_team_members(state)
         .into_iter()
         .find(|member| {

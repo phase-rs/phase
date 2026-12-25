@@ -3,8 +3,10 @@ use std::borrow::Cow;
 use crate::types::action_rejection::ActionRejection;
 use crate::types::game_state::{ActionResult, GameState, WaitingFor};
 
+use crate::game::combat::AttackTarget;
 use crate::game::turn_control;
 use crate::types::actions::GameAction;
+use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 
 use super::{
@@ -196,16 +198,65 @@ impl AiDecisionContract {
     /// by the heuristic candidate sample. CR 805.10b: on a shared team turn
     /// the attack declaration is team-owned, so every expanded owner — not
     /// just the holder — gets the validator escape, mirroring `permits`.
-    /// (DeclareBlockers prompts name one defender at a time, so its owner
-    /// set is always the singleton holder and the widened guard is
-    /// equivalent there.)
+    /// In a staged flow the contract names a share, not the whole
+    /// declaration: the share is acceptable iff the engine would stage it
+    /// (the same [`crate::game::combat::staged_share_stageable`] gate the
+    /// reducer applies, including what teammates already staged); when the
+    /// share would also complete the declaration, the merged set must
+    /// additionally pass full validation. (DeclareBlockers prompts name one
+    /// defender at a time, so its owner set is always the singleton holder
+    /// and the widened guard is equivalent there.)
     pub fn contains_action(&self, state: &GameState, action: &GameAction) -> bool {
         match (&state.waiting_for, action) {
             (
                 WaitingFor::DeclareAttackers { .. },
                 GameAction::DeclareAttackers { attacks, bands },
             ) if turn_control::decision_owners(state).contains(&self.semantic_owner) => {
-                crate::game::combat::validate_attack_declaration(state, attacks, bands).is_ok()
+                if state.staged_attack_declarations.is_empty() {
+                    return crate::game::combat::validate_attack_declaration(state, attacks, bands)
+                        .is_ok();
+                }
+                if crate::game::combat::staged_share_stageable(
+                    state,
+                    self.semantic_owner,
+                    attacks,
+                    bands,
+                )
+                .is_err()
+                {
+                    return false;
+                }
+                // The share stages; judge completion exactly as the reducer
+                // does: only when every other living member already staged or
+                // the merged set already covers every eligible attacker.
+                let others_done = crate::game::combat::active_attacking_team(state)
+                    .into_iter()
+                    .filter(|member| {
+                        *member != self.semantic_owner
+                            && crate::game::players::is_alive(state, *member)
+                    })
+                    .all(|member| state.staged_attack_declarations.contains_key(&member));
+                let mut merged: Vec<(ObjectId, AttackTarget)> = state
+                    .staged_attack_declarations
+                    .values()
+                    .flat_map(|share| share.attacks.iter().copied())
+                    .collect();
+                merged.extend(attacks.iter().copied());
+                let merged_ids: Vec<ObjectId> = merged.iter().map(|(id, _)| *id).collect();
+                let covers_all = crate::game::combat::get_valid_attacker_ids(state)
+                    .into_iter()
+                    .all(|id| merged_ids.contains(&id));
+                if !(others_done || covers_all) {
+                    return true;
+                }
+                let mut merged_bands: Vec<Vec<ObjectId>> = state
+                    .staged_attack_declarations
+                    .values()
+                    .flat_map(|share| share.bands.iter().cloned())
+                    .collect();
+                merged_bands.extend(bands.iter().cloned());
+                crate::game::combat::validate_attack_declaration(state, &merged, &merged_bands)
+                    .is_ok()
             }
             (
                 WaitingFor::DeclareBlockers { player, .. },
@@ -535,6 +586,7 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: rep,
             valid_attacker_ids: vec![a1, a2],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(2)),
                 AttackTarget::Player(PlayerId(3)),

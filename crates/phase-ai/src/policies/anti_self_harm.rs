@@ -8707,6 +8707,7 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

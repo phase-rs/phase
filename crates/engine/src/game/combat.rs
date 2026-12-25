@@ -2590,7 +2590,7 @@ pub fn apply_resolved_combat_membership(
 pub fn validate_attackers(state: &GameState, attacker_ids: &[ObjectId]) -> Result<(), String> {
     // CR 508.1c: a caller holding no prebuilt constraints model pays the
     // whole-battlefield sweep for the global cap here.
-    validate_attackers_with_cap(state, attacker_ids, max_attackers_each_combat(state))
+    validate_attackers_with_cap(state, attacker_ids, max_attackers_each_combat(state), true)
 }
 
 /// CR 508.1a-c body of [`validate_attackers`] against an ALREADY-DERIVED global
@@ -2602,10 +2602,16 @@ pub fn validate_attackers(state: &GameState, attacker_ids: &[ObjectId]) -> Resul
 /// declare-attackers prompt (`selectable_targets_by_attacker`) validates one
 /// witness per (attacker, target) PAIR: re-deriving the cap there cost one full
 /// static sweep per pair, which the model already had in hand.
+///
+/// `collective` gates the whole-declaration properties (CR 506.5
+/// companion/sole-attacker rules): a staged share is judged as a share, so
+/// per-share checks pass `false` and only the completed declaration —
+/// judged as a legal whole under CR 805.10b — passes `true`.
 fn validate_attackers_with_cap(
     state: &GameState,
     attacker_ids: &[ObjectId],
     global_cap: Option<u32>,
+    collective: bool,
 ) -> Result<(), String> {
     let active = state.active_player;
 
@@ -2704,7 +2710,9 @@ fn validate_attackers_with_cap(
     // CR 506.5 + CR 508.1c: CombatAlone(Attack, NeedsCompanion) — creature must
     // NOT be the sole attacker ("can't attack alone"). Two such creatures may
     // attack together (CR 506.5 Example), so only reject when exactly one attacker.
-    if attacker_ids.len() == 1 {
+    // Whole-declaration only (`collective`): a share holding one companion is
+    // fine until the declaration completes, when the merged set is judged.
+    if collective && attacker_ids.len() == 1 {
         let id = attacker_ids[0];
         if let Some(obj) = state.objects.get(&id) {
             if super::functioning_abilities::active_static_definitions(state, obj).any(|sd| {
@@ -2721,8 +2729,10 @@ fn validate_attackers_with_cap(
 
     // CR 506.5 + CR 508.1c: CombatAlone(Attack, MustBeSole) — creature must BE
     // the sole attacker ("can only attack alone"). Reject any multi-attacker
-    // declaration that includes such a creature.
-    if attacker_ids.len() > 1 {
+    // declaration that includes such a creature. Whole-declaration only
+    // (`collective`): a share holding one is fine until completion judges the
+    // merged set.
+    if collective && attacker_ids.len() > 1 {
         for &id in attacker_ids {
             if let Some(obj) = state.objects.get(&id) {
                 if super::functioning_abilities::active_static_definitions(state, obj).any(|sd| {
@@ -9148,7 +9158,7 @@ enum AttackRequirement {
 /// reads it so there is one authority for the per-attacker legal map, the caps,
 /// the CombatAlone classification, and the requirement multiset. Mirrors how
 /// `get_valid_block_targets` centralizes the blocker map.
-struct AttackDeclarationConstraints {
+pub(crate) struct AttackDeclarationConstraints {
     /// Eligible attacker ids (attacking team, all creature-level restrictions
     /// passed), ascending by `ObjectId` for determinism.
     candidates: Vec<ObjectId>,
@@ -9532,7 +9542,7 @@ fn attack_passes_temporary_prohibition(
 }
 
 /// CR 508.1a + CR 805.10a: the attacking team = active player ∪ teammates.
-fn active_attacking_team(state: &GameState) -> Vec<PlayerId> {
+pub(crate) fn active_attacking_team(state: &GameState) -> Vec<PlayerId> {
     std::iter::once(state.active_player)
         .chain(players::teammates(state, state.active_player))
         .collect()
@@ -9693,7 +9703,7 @@ fn team_attacker_eligible(
 
 impl AttackDeclarationConstraints {
     /// CR 508.1a–d: build the model from live state.
-    fn build(state: &GameState) -> Self {
+    pub(crate) fn build(state: &GameState) -> Self {
         let gates = CombatStaticGates::compute(state);
         let active_team = active_attacking_team(state);
         let candidates = team_eligible_attacker_ids(state, &gates);
@@ -10013,7 +10023,7 @@ impl AttackDeclarationConstraints {
         // per-pair `validate_declaration_core` that would have caught it.
         self.candidates
             .iter()
-            .all(|&cid| validate_attackers_with_cap(state, &[cid], self.global_cap).is_ok())
+            .all(|&cid| validate_attackers_with_cap(state, &[cid], self.global_cap, true).is_ok())
     }
 
     /// The closed form itself, WITHOUT its precondition. Correct only when
@@ -10782,15 +10792,37 @@ fn complete_one(
     posture: CombatTaxPosture,
     witness_cache: &mut Option<AttackAssignment>,
 ) -> crate::types::actions::GameAction {
+    // CR 805.10b: the AI submits a SHARE, not the whole declaration —
+    // creatures teammates already staged are spoken for. Strip them from
+    // the proposal before judging (a proposal re-declaring one is a
+    // duplicate, never a legal share) and from the emitted declaration
+    // (the tax-free maximum witness is computed over the whole eligible
+    // set, staged included). Empty in a stageless flow: both strips are
+    // no-ops there.
+    let staged_ids: HashSet<ObjectId> = state
+        .staged_attack_declarations
+        .values()
+        .flat_map(|share| share.attacks.iter().map(|(id, _)| *id))
+        .collect();
+    let proposed_attacks: Vec<(ObjectId, AttackTarget)> = proposed_attacks
+        .iter()
+        .copied()
+        .filter(|(id, _)| !staged_ids.contains(id))
+        .collect();
+    let proposed_bands: Vec<Vec<ObjectId>> = proposed_bands
+        .iter()
+        .filter(|band| band.iter().all(|id| !staged_ids.contains(id)))
+        .cloned()
+        .collect();
     let proposal_legal = validate_declaration_core(
         state,
-        proposed_attacks,
-        proposed_bands,
+        &proposed_attacks,
+        &proposed_bands,
         constraints,
         required,
     )
     .is_ok();
-    let proposal_score = score_declaration(constraints, proposed_attacks);
+    let proposal_score = score_declaration(constraints, &proposed_attacks);
     // CR 508.1d: the per-pair probe is the cheap gate — only a proposal that is
     // actually taxed pays for the full quote + auto-tap affordability probe.
     let proposal_taxed = proposed_attacks
@@ -10799,17 +10831,23 @@ fn complete_one(
     let tax_rejected = proposal_taxed
         && match posture {
             CombatTaxPosture::Refuse => true,
-            CombatTaxPosture::Accept => !attack_tax_is_affordable(state, proposed_attacks),
+            CombatTaxPosture::Accept => !attack_tax_is_affordable(state, &proposed_attacks),
         };
     if proposal_legal && proposal_score >= required && !tax_rejected {
         return crate::types::actions::GameAction::DeclareAttackers {
-            attacks: proposed_attacks.to_vec(),
-            bands: proposed_bands.to_vec(),
+            attacks: proposed_attacks,
+            bands: proposed_bands,
         };
     }
     let witness = witness_cache.get_or_insert_with(|| best_free_declaration(constraints, state).0);
     crate::types::actions::GameAction::DeclareAttackers {
-        attacks: witness.clone(),
+        // The witness is a whole declaration over the eligible set: drop the
+        // already-staged attackers so the emitted share stages cleanly.
+        attacks: witness
+            .iter()
+            .copied()
+            .filter(|(id, _)| !staged_ids.contains(id))
+            .collect(),
         bands: vec![],
     }
 }
@@ -10846,7 +10884,7 @@ fn validate_declaration_core(
     // the prebuilt model (`AttackDeclarationConstraints::build` derives all three
     // from this same `state`), so read them instead of taking three more
     // whole-battlefield static sweeps per validated declaration.
-    validate_attackers_with_cap(state, &attacker_ids, constraints.global_cap)?;
+    validate_attackers_with_cap(state, &attacker_ids, constraints.global_cap, true)?;
     // CR 508.1c + CR 508.5: defender-scoped attacker caps.
     validate_per_defender_attacker_caps_with(
         attacks,
@@ -10901,33 +10939,39 @@ pub enum StagedAttackProgress {
     Incomplete { next: PlayerId },
 }
 
-/// Stage one teammate's submission without committing it. CR 508.1a–c
-/// govern attacker and target legality. The full declaration checks
-/// requirements and bands under CR 508.1d–e and must be legal as a whole
-/// under CR 805.10b.
+/// Whether `submitter` may stage `attacks`/`bands` as their share: the
+/// pre-insertion gate of [`stage_team_attack_declaration`] without the insert
+/// or the completion judgment. Single authority for "is this share
+/// stageable", shared by the reducer and by the AI's candidate legality
+/// check (CR 805.10b) so neither can drift from the other. Bands and the
+/// requirement bar are completion-only judgments and are NOT checked here —
+/// an undeclared teammate may still satisfy them.
 ///
-/// Each living member stages exactly once (possibly empty); a resubmission is
-/// rejected so a staged share is never silently replaced. Per-submit checks
-/// cover what is decidable per share, with the exact error contract a single
-/// combined submission always produced: the per-creature battery (battlefield,
-/// creature type, team, tapped, Defender, can't-attack, detained, summoning
-/// sickness) for the new pairs, per-pair target legality, and the global and
-/// per-defender caps plus uniqueness on the merged set (previous shares plus
-/// this one) — caps are monotone, so a partial set that already exceeds one
-/// can never become legal. Requirement floors, bands, and the
-/// maximum-requirement bar are judged only at completion, on the merged set,
-/// because an undeclared teammate may still satisfy them. A failing
-/// completion un-stages the failing submitter (so the window reopens for
-/// exactly the seat that must fix it) and rejects with the board untouched —
-/// unlike a committed split, which would need a rewind.
-pub fn stage_team_attack_declaration(
-    state: &mut GameState,
+/// Returns the constraints model the gate built, so the completion judgment
+/// reuses it instead of re-sweeping the defender universe: the insert only
+/// touches `staged_attack_declarations`, which the model never reads, so the
+/// build is identical before and after.
+pub(crate) fn staged_share_stageable(
+    state: &GameState,
     submitter: PlayerId,
     attacks: &[(ObjectId, AttackTarget)],
     bands: &[Vec<ObjectId>],
-) -> Result<StagedAttackProgress, String> {
-    use crate::types::game_state::StagedAttackDeclaration;
+) -> Result<AttackDeclarationConstraints, String> {
+    let constraints = AttackDeclarationConstraints::build(state);
+    staged_share_stageable_with(state, &constraints, submitter, attacks, bands)?;
+    Ok(constraints)
+}
 
+/// [`staged_share_stageable`] against a PREBUILT model. The AI candidate
+/// filter judges many shares against one unchanged `state`, so it builds
+/// once and shares the model instead of re-sweeping per share.
+pub(crate) fn staged_share_stageable_with(
+    state: &GameState,
+    constraints: &AttackDeclarationConstraints,
+    submitter: PlayerId,
+    attacks: &[(ObjectId, AttackTarget)],
+    bands: &[Vec<ObjectId>],
+) -> Result<(), String> {
     // The submitter must be a living member of the attacking team who has not
     // staged yet. Staged members are not re-prompted and cannot resubmit.
     let team = active_attacking_team(state);
@@ -10946,12 +10990,13 @@ pub fn stage_team_attack_declaration(
     // single combined submission always ran (battlefield, creature type,
     // team, tapped, Defender, can't-attack, detained, summoning sickness),
     // with its exact error contract — staging adds no stricter gate of its
-    // own. The cap is passed as `None` here: caps are judged on the merged
-    // set below.
+    // own. Collective whole-declaration properties (CR 506.5) are NOT judged
+    // per share: the cap is passed as `None`, and `collective` is `false`.
     validate_attackers_with_cap(
         state,
         &attacks.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
         None,
+        false,
     )?;
 
     // Per-pair target legality against the same authority the map builder uses.
@@ -10967,15 +11012,16 @@ pub fn stage_team_attack_declaration(
     // Caps and uniqueness are monotone in the merged set: judge the previous
     // shares plus this one, so a cap broken by the combination — or a
     // creature a teammate already staged — rejects this submitter with the
-    // same messages a combined submission always produced.
-    let constraints = AttackDeclarationConstraints::build(state);
+    // same messages a combined submission always produced. Collective
+    // properties stay deferred (`false`): a partial merged set is not the
+    // whole declaration.
     let mut merged_ids: Vec<ObjectId> = state
         .staged_attack_declarations
         .values()
         .flat_map(|share| share.attacks.iter().map(|(id, _)| *id))
         .collect();
     merged_ids.extend(attacks.iter().map(|(id, _)| *id));
-    validate_attackers_with_cap(state, &merged_ids, constraints.global_cap)?;
+    validate_attackers_with_cap(state, &merged_ids, constraints.global_cap, false)?;
     let mut merged_pairs: Vec<(ObjectId, AttackTarget)> = state
         .staged_attack_declarations
         .values()
@@ -10987,6 +11033,37 @@ pub fn stage_team_attack_declaration(
         &constraints.per_defender_caps,
         &constraints.per_permanent_defender_caps,
     )?;
+    let _ = bands;
+
+    Ok(())
+}
+
+/// Stage one teammate's submission without committing it. CR 508.1a–c
+/// govern attacker and target legality. The full declaration checks
+/// requirements and bands under CR 508.1d–e and must be legal as a whole
+/// under CR 805.10b.
+///
+/// Each living member stages exactly once (possibly empty); a resubmission is
+/// rejected so a staged share is never silently replaced. Per-submit checks
+/// (see [`staged_share_stageable`]) cover what is decidable per share.
+/// Requirement floors, bands, and the maximum-requirement bar are judged only
+/// at completion, on the merged set, because an undeclared teammate may still
+/// satisfy them. A failing completion with no other shares staged rejects
+/// with the board untouched, exactly as a single combined submission always
+/// did. A failing completion WITH other shares staged reopens the whole
+/// declaration as a SUCCESSFUL step — clearing every share and re-parking on
+/// the first declarer — because the fault may lie in an earlier locked share
+/// the failing submitter cannot amend, and an `Err` would restore the
+/// pre-action snapshot (keeping the wedge) instead of persisting the reopen.
+pub fn stage_team_attack_declaration(
+    state: &mut GameState,
+    submitter: PlayerId,
+    attacks: &[(ObjectId, AttackTarget)],
+    bands: &[Vec<ObjectId>],
+) -> Result<StagedAttackProgress, String> {
+    use crate::types::game_state::StagedAttackDeclaration;
+
+    let constraints = staged_share_stageable(state, submitter, attacks, bands)?;
 
     state.staged_attack_declarations.insert(
         submitter,
@@ -10999,6 +11076,7 @@ pub fn stage_team_attack_declaration(
     // Completion: every living member staged, or the merged set already covers
     // every eligible attacker (the single-submit fast path — a complete
     // declaration commits immediately, exactly as before).
+    let team = active_attacking_team(state);
     let living_team: Vec<PlayerId> = team
         .iter()
         .copied()
@@ -11007,13 +11085,20 @@ pub fn stage_team_attack_declaration(
     let all_staged = living_team
         .iter()
         .all(|player| state.staged_attack_declarations.contains_key(player));
+    let merged_ids: Vec<ObjectId> = state
+        .staged_attack_declarations
+        .values()
+        .flat_map(|share| share.attacks.iter().map(|(id, _)| *id))
+        .collect();
     let eligible: HashSet<ObjectId> = get_valid_attacker_ids(state).into_iter().collect();
     let merged_covers_all = eligible.iter().all(|id| merged_ids.contains(id));
     if all_staged || merged_covers_all {
         let (merged_attacks, merged_bands) = merge_staged_attack_declarations(state);
-        // Perf: reuse the constraints built above for the caps check instead of
-        // rebuilding the whole model (one defender-universe sweep) inside
-        // `validate_attack_declaration`. Same `state`, so the model is identical.
+        // Perf: reuse the gate's constraints build for the completion
+        // judgment instead of rebuilding the whole model (one
+        // defender-universe sweep) inside `validate_attack_declaration`.
+        // Same `state` — the insert only touched `staged_attack_declarations`,
+        // which the model never reads — so the build is identical.
         let required = max_no_payment(&constraints, state);
         if let Err(error) = validate_declaration_core(
             state,
@@ -11022,10 +11107,21 @@ pub fn stage_team_attack_declaration(
             &constraints,
             required,
         ) {
-            // The board is untouched (nothing committed); reopen the window
-            // for exactly the failing submitter so they can fix and resubmit.
-            state.staged_attack_declarations.remove(&submitter);
-            return Err(error);
+            if state.staged_attack_declarations.len() <= 1 {
+                // Sole share: the submitter's own fault entirely — reject
+                // with the message, as a single combined submission did.
+                state.staged_attack_declarations.remove(&submitter);
+                return Err(error);
+            }
+            // Otherwise the fault may lie in an earlier locked share, so the
+            // failing seat cannot fix it alone. Reopen as a success (an Err
+            // restores the pre-action snapshot and keeps the wedge): drop
+            // every share and re-park on the first declarer so the team can
+            // rebuild a legal combined attack.
+            state.staged_attack_declarations.clear();
+            let next = next_attacking_player_to_declare_attackers(state)
+                .expect("the submitter is living, so a declarer remains after clearing");
+            return Ok(StagedAttackProgress::Incomplete { next });
         }
         return Ok(StagedAttackProgress::Complete {
             attacks: merged_attacks,
@@ -12475,9 +12571,24 @@ pub fn build_declare_attackers_waiting_for(
         .into_iter()
         .collect();
     valid_attack_targets.sort_unstable();
+    // CR 805.10b + CR 508.1a: the declaring seat's own creatures among the
+    // valid set. The client offers exactly these for both bulk ("Attack with
+    // All") and per-creature selection; on a controlled turn the declarer is
+    // the controlled seat, whose creatures the controller does not control.
+    let declarer_valid_attacker_ids: Vec<ObjectId> = valid_attacker_ids
+        .iter()
+        .copied()
+        .filter(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|object| object.controller == declarer)
+        })
+        .collect();
     crate::types::game_state::WaitingFor::DeclareAttackers {
         player: declarer,
         valid_attacker_ids,
+        declarer_valid_attacker_ids,
         valid_attack_targets,
         valid_attack_targets_by_attacker: Some(valid_attack_targets_by_attacker),
         attacker_constraints,
@@ -16134,6 +16245,7 @@ mod tests {
         let valid_attack_targets = get_valid_attack_targets(&state);
         state.waiting_for = crate::types::game_state::WaitingFor::DeclareAttackers {
             player: PlayerId(0),
+            declarer_valid_attacker_ids: valid_attacker_ids.clone(),
             valid_attacker_ids,
             valid_attack_targets,
             valid_attack_targets_by_attacker: None,
@@ -21798,6 +21910,7 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: get_valid_attacker_ids(&state),
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: get_valid_attack_targets(&state),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -21876,6 +21989,7 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: get_valid_attacker_ids(&state),
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: get_valid_attack_targets(&state),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

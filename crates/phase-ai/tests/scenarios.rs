@@ -490,6 +490,7 @@ fn scenario_multiplayer_attacks_to_finish_exposed_player() {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: vec![attacker_a, attacker_b],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![AttackTarget::Player(P1), AttackTarget::Player(PlayerId(2))],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -1982,6 +1983,7 @@ fn ai_declare_attackers_completion_returns_apply_accepted_legal_action() {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![AttackTarget::Player(P1)],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -2110,6 +2112,7 @@ fn ai_obeys_planeswalker_directed_attack_requirement() {
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: P1,
         valid_attacker_ids: valid,
+        declarer_valid_attacker_ids: vec![],
         valid_attack_targets: targets,
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -2209,6 +2212,7 @@ fn build_propaganda_attack_scenario(
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: P1,
         valid_attacker_ids: attacker_ids.clone(),
+        declarer_valid_attacker_ids: vec![],
         valid_attack_targets: vec![AttackTarget::Player(P0)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -2369,6 +2373,7 @@ fn build_squire_attack_scenario(with_propaganda: bool) -> (GameRunner, ObjectId)
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: P1,
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
         valid_attack_targets: vec![AttackTarget::Player(P0)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -2751,6 +2756,7 @@ fn ai_tax_decision_counts_a_tapped_sick_tapless_mana_source() {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: P1,
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
         valid_attack_targets: vec![AttackTarget::Player(P0)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),

@@ -278,7 +278,7 @@ export function ActionButton() {
   // A chosen creature the engine no longer lists as a possible attacker leaves the selection: one that
   // left with a conceding owner (CR 800.4a) could otherwise be neither aimed nor deselected. The others
   // keep their targets.
-  const listedAttackers = mode === "combat-attackers" && waitingFor?.type === "DeclareAttackers" ? waitingFor.data.valid_attacker_ids : null;
+  const listedAttackers = mode === "combat-attackers" && waitingFor?.type === "DeclareAttackers" ? (waitingFor.data.declarer_valid_attacker_ids ?? waitingFor.data.valid_attacker_ids) : null;
   useLayoutEffect(() => {
     if (!listedAttackers) return;
     const { selectedAttackers: selected, selectAllAttackers } = useUiStore.getState();
@@ -352,17 +352,17 @@ export function ActionButton() {
     setPendingBlocker(null);
   }, [mode, setPendingBlocker]);
 
-  // Valid attacker IDs from engine, scoped to this viewer's own creatures for
-  // CR 508.1a ("Attack with All"): the engine's valid set covers the whole
-  // attacking team (CR 805.10a), so selecting it wholesale would stage the
-  // ally's creatures too.
+  // Attacker IDs the engine scoped to the declaring seat for CR 508.1a
+  // ("Attack with All"): the engine's valid set covers the whole attacking
+  // team (CR 805.10a), so selecting it wholesale would stage the ally's
+  // creatures too. The engine publishes the declaring player's own creatures
+  // (CR 805.10b) and the client uses that list unchanged — never a local
+  // controller filter, which breaks on a controlled turn (Mindslaver), where
+  // the viewer controls none of the declarable creatures.
   const ownValidAttackerIds = useMemo(() => {
-    const ids =
-      waitingFor?.type === "DeclareAttackers"
-        ? (waitingFor.data.valid_attacker_ids ?? [])
-        : [];
-    return ids.filter((id) => gameState?.objects[id]?.controller === playerId);
-  }, [waitingFor, gameState, playerId]);
+    if (waitingFor?.type !== "DeclareAttackers") return [];
+    return waitingFor.data.declarer_valid_attacker_ids ?? waitingFor.data.valid_attacker_ids ?? [];
+  }, [waitingFor]);
 
   // -- Handlers --
 

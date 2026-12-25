@@ -30247,6 +30247,15 @@ pub enum WaitingFor {
     DeclareAttackers {
         player: PlayerId,
         valid_attacker_ids: Vec<ObjectId>,
+        /// CR 805.10b + CR 508.1a: the declaring seat's own creatures among
+        /// `valid_attacker_ids`, for "Attack with All" and per-creature
+        /// offer gating alike. The client uses this list unchanged —
+        /// never a local controller filter, which breaks on a controlled
+        /// turn (Mindslaver). `#[serde(default)]`: legacy snapshots predate
+        /// the field, and the protocol bump refuses mixed-version play, so
+        /// only old test fixtures read it as empty.
+        #[serde(default)]
+        declarer_valid_attacker_ids: Vec<ObjectId>,
         #[serde(default)]
         valid_attack_targets: Vec<crate::game::combat::AttackTarget>,
         /// CR 508.1a–d: engine-authoritative per-attacker selectable
@@ -82383,6 +82392,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         variants.push(Box::new(WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

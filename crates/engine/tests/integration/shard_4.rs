@@ -440,6 +440,7 @@ mod mill_rest_in_peace_redirect;
 mod mill_this_way_graveyard_destination;
 mod millennium_calendar_untap_count_trigger;
 mod mimeoplasm_interactive_exile;
+mod mindslaver_controlled_declare_attackers;
 mod miniaturizer_equipment_copy;
 mod minimus_containment_treasure_grant;
 mod mirkwood_nurturer;

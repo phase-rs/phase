@@ -162,6 +162,7 @@ fn declare_attackers_accepts_turn_boundary_auto_pass_but_rejects_stack_empty() {
     let waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: Vec::new(),
+        declarer_valid_attacker_ids: vec![],
         valid_attack_targets: Vec::new(),
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -290,6 +291,7 @@ fn turn_boundary_auto_pass_submits_a_legal_empty_attacker_declaration() {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
         valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -328,6 +330,7 @@ fn turn_boundary_auto_pass_does_not_bypass_must_attack() {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
         valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -1303,6 +1306,7 @@ fn declare_attackers_own_turn_stop_pauses_empty_attacker_submit() {
     let waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![],
+        declarer_valid_attacker_ids: vec![],
         valid_attack_targets: vec![],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -1361,6 +1365,7 @@ fn declare_attackers_opponents_turns_stop_does_not_pause_on_own_turn() {
     let waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![],
+        declarer_valid_attacker_ids: vec![],
         valid_attack_targets: vec![],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -3618,6 +3623,7 @@ fn empty_attacker_set_auto_submits_without_any_auto_pass_mode() {
     let waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: Vec::new(),
+        declarer_valid_attacker_ids: vec![],
         valid_attack_targets: Vec::new(),
         valid_attack_targets_by_attacker: Some(Default::default()),
         attacker_constraints: Default::default(),
@@ -9372,6 +9378,7 @@ fn bound_pass_turn_submission_roundtrips_at_both_declarations() {
             WaitingFor::DeclareAttackers {
                 player: PlayerId(0),
                 valid_attacker_ids: Vec::new(),
+                declarer_valid_attacker_ids: vec![],
                 valid_attack_targets: Vec::new(),
                 valid_attack_targets_by_attacker: None,
                 attacker_constraints: Default::default(),

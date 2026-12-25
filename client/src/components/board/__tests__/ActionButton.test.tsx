@@ -294,13 +294,14 @@ describe("ActionButton", () => {
     expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [] } });
   });
 
-  it("Attack with All stages only the viewer's own creatures on a shared team turn", () => {
+  it("Attack with All stages only the declaring player's creatures on a shared team turn", () => {
     const target = { type: "Player", data: 1 } as const;
     const teamWindow: WaitingFor = {
       type: "DeclareAttackers",
       data: {
         player: 0,
         valid_attacker_ids: [100, 101],
+        declarer_valid_attacker_ids: [100],
         valid_attack_targets: [target],
         valid_attack_targets_by_attacker: { "100": [target], "101": [target] },
       },
@@ -320,8 +321,9 @@ describe("ActionButton", () => {
 
     render(<ActionButton />);
 
-    // The engine's valid set covers the whole attacking team (CR 805.10a);
-    // the convenience button must not stage the ally's creature with ours.
+    // The engine's valid set covers the whole attacking team (CR 805.10a),
+    // so the button follows the engine's declarer-scoped list instead of
+    // selecting the ally's creature with ours.
     fireEvent.click(screen.getByRole("button", { name: "Attack with All" }));
     expect(useUiStore.getState().selectedAttackers).toEqual([100]);
   });
@@ -691,6 +693,51 @@ describe("ActionButton", () => {
     expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
       type: "DeclareAttackers",
       data: { attacks: [[100, target]] },
+    });
+  });
+
+  // CR 805.10b + CR 723.5: "Attack with All" selects the engine's
+  // declarer-scoped list unchanged — never a local controller filter. On a
+  // controlled turn the viewer (seat 0) controls none of the declarable
+  // creatures, so the old filter selected nothing; the declarer (seat 1)
+  // owns creature 101 and that is what gets selected and dispatched.
+  it("Attack with All selects the declaring player's creatures on a controlled turn", () => {
+    const target = { type: "Player", data: 1 } as const;
+    const wf: WaitingFor = {
+      type: "DeclareAttackers",
+      data: {
+        player: 1,
+        valid_attacker_ids: [100, 101],
+        declarer_valid_attacker_ids: [101],
+        valid_attack_targets: [target],
+        valid_attack_targets_by_attacker: { "100": [target], "101": [target] },
+      },
+    };
+    useGameStore.setState({
+      gameState: {
+        ...createGameState(wf),
+        phase: "DeclareAttackers",
+        active_player: 1,
+        turn_decision_controller: 0,
+        auto_pass: {},
+        objects: buildObjectMap(
+          buildGameObject({ id: 100, controller: 0 }),
+          buildGameObject({ id: 101, controller: 1 }),
+        ),
+      },
+      waitingFor: wf,
+      legalActions: [],
+    });
+    useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+
+    render(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Attack with All" }));
+    const confirm = screen.getByRole("button", { name: "Confirm Attackers (1)" });
+    fireEvent.click(confirm);
+    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
+      type: "DeclareAttackers",
+      data: { attacks: [[101, target]] },
     });
   });
 

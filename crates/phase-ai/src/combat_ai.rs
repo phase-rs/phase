@@ -4536,6 +4536,93 @@ mod tests {
         );
     }
 
+    /// CR 805.10b + CR 508.1d: the AI teammate of a staged must-attack
+    /// share finishes combat instead of stalling. P0 stages Juggernaut; the
+    /// AI (P1) must be offered a stageable share — its Bears or empty —
+    /// never Juggernaut again (a duplicate the engine refuses) and never
+    /// nothing at all. Applying the AI's choice commits the combined
+    /// declaration with Juggernaut attacking exactly once.
+    #[test]
+    fn ai_teammate_completes_a_staged_must_attack_share() {
+        let mut state = GameState::new(
+            engine::types::format::FormatConfig::two_headed_giant(),
+            4,
+            42,
+        );
+        state.turn_number = 2;
+        state.phase = engine::types::phase::Phase::DeclareAttackers;
+        state.active_player = PlayerId(0);
+        let juggernaut = add_creature(&mut state, PlayerId(0), "Juggernaut", 5, 3, vec![]);
+        state
+            .objects
+            .get_mut(&juggernaut)
+            .unwrap()
+            .static_definitions
+            .push(
+                engine::types::ability::StaticDefinition::new(
+                    engine::types::statics::StaticMode::MustAttack,
+                )
+                .affected(engine::types::ability::TargetFilter::SelfRef),
+            );
+        let _bears = add_creature(&mut state, PlayerId(1), "Grizzly Bears", 2, 2, vec![]);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        // P0 stages Juggernaut; the declaration stays open for the ally.
+        let waiting = engine::game::engine::apply_as_current(
+            &mut state,
+            engine::types::actions::GameAction::DeclareAttackers {
+                attacks: vec![(juggernaut, AttackTarget::Player(PlayerId(2)))],
+                bands: vec![],
+            },
+        )
+        .expect("P0 stages Juggernaut")
+        .waiting_for;
+        assert!(
+            matches!(
+                waiting,
+                engine::types::game_state::WaitingFor::DeclareAttackers { player, .. }
+                    if player == PlayerId(1)
+            ),
+            "the ally must be prompted next, got {waiting:?}"
+        );
+        // The AI teammate must produce an action the engine accepts.
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        let mut rng = SmallRng::seed_from_u64(42);
+        let action = crate::search::choose_action(&state, PlayerId(1), &config, &mut rng)
+            .expect("the AI teammate must have a legal share");
+        if let engine::types::actions::GameAction::DeclareAttackers { ref attacks, .. } = action {
+            assert!(
+                !attacks.iter().any(|(id, _)| *id == juggernaut),
+                "the AI must not re-propose the staged Juggernaut: {attacks:?}"
+            );
+        } else {
+            panic!("the AI must answer with a DeclareAttackers share, got {action:?}");
+        }
+        engine::game::engine::apply_as_current(&mut state, action)
+            .expect("the AI share must stage and commit");
+        let attackers: Vec<(ObjectId, AttackTarget)> = state
+            .combat
+            .as_ref()
+            .expect("combat state present after the declaration")
+            .attackers
+            .iter()
+            .map(|info| (info.object_id, info.attack_target))
+            .collect();
+        assert_eq!(
+            attackers.iter().filter(|(id, _)| *id == juggernaut).count(),
+            1,
+            "Juggernaut attacks exactly once: {attackers:?}"
+        );
+        assert!(
+            matches!(
+                state.waiting_for,
+                engine::types::game_state::WaitingFor::Priority { .. }
+            ),
+            "the merged declaration completes to priority, got {:?}",
+            state.waiting_for
+        );
+    }
+
     fn add_creature(
         state: &mut GameState,
         owner: PlayerId,
@@ -7063,6 +7150,7 @@ mod tests {
         above_state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: above_attackers,
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
                 AttackTarget::Player(PlayerId(2)),

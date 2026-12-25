@@ -13480,6 +13480,7 @@ mod tests {
         let declare_window = || WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: Vec::new(),
+            declarer_valid_attacker_ids: vec![],
             valid_attack_targets: Vec::new(),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
