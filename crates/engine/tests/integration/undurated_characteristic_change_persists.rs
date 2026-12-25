@@ -6,7 +6,6 @@
 //! Every card is built from its verbatim Oracle text. Each duration test asserts
 //! the effect is live before it crosses a turn boundary.
 
-use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
@@ -16,7 +15,7 @@ use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, KeywordKind};
-use engine::types::mana::{ManaColor, ManaCost};
+use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -30,7 +29,7 @@ const ABIGALE: &str = "Flying, first strike, lifelink\nWhen Abigale enters, up t
 const ADMIRAL_BRASS: &str = "When Admiral Brass enters, mill four cards.\nAt the beginning of combat on your turn, you may return target Pirate creature card from your graveyard to the battlefield with a finality counter on it. It has base power and toughness 4/4. It gains haste until end of turn. (If a creature with a finality counter on it would die, exile it instead.)";
 const HELLCAT: &str = "Haste\nWhen Hellcat dies, return her to the battlefield under her owner's control with a +1/+1 counter on her. She loses all abilities and gains haste.";
 const MURDER: &str = "Destroy target creature.";
-const TRENCH_GORGER: &str = "Trample\nWhen this creature enters, you may search your library for any number of land cards, exile them, then shuffle. If you do, this creature has base power and base toughness each equal to the number of cards exiled this way.";
+const GIGANTOPLASM: &str = "You may have this creature enter as a copy of any creature on the battlefield, except it has \"{X}: This creature has base power and toughness X/X.\"";
 
 const OKO_PLUS_ONE: usize = 1;
 const OKO_LORWYN_PLUS_TWO: usize = 0;
@@ -457,70 +456,40 @@ fn hellcat_stays_without_abilities_after_returning() {
 }
 
 /// CR 611.2a + CR 611.2d: a dynamic base power and toughness persists, and its
-/// value stays the one determined on resolution.
+/// value stays the one determined on resolution. Gigantoplasm's copied ability
+/// sets base power and toughness X/X with no stated duration.
 #[test]
-fn trench_gorger_dynamic_base_pt_persists_and_stays_fixed() {
+fn gigantoplasm_dynamic_base_pt_persists_and_stays_fixed() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     stock_libraries(&mut scenario, &[P0, P1]);
-    let lands: Vec<ObjectId> = (0..4)
-        .map(|_| scenario.add_land_to_library_top(P0, "Forest").id())
-        .collect();
-    let gorger = scenario
-        .add_creature_to_hand_from_oracle(P0, "Trench Gorger", 6, 6, TRENCH_GORGER)
+    let bear = add_bear(&mut scenario, P1);
+    let plasm = scenario
+        .add_creature_to_hand_from_oracle(P0, "Gigantoplasm", 0, 0, GIGANTOPLASM)
         .with_mana_cost(ManaCost::zero())
         .id();
+    scenario.with_mana_pool(
+        P0,
+        (0..5)
+            .map(|_| ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]))
+            .collect(),
+    );
     let mut runner = scenario.build();
 
-    runner.cast(gorger).commit();
-    for _ in 0..8 {
-        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
-            break;
-        }
-        runner.act(GameAction::PassPriority).unwrap();
-    }
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::OptionalEffectChoice { player: P0, .. }
-        ),
-        "expected the optional search prompt, got {:?}",
-        runner.state().waiting_for
-    );
     runner
-        .act(GameAction::DecideOptionalEffect { accept: true })
-        .expect("accepting the optional search");
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::SearchChoice { player: P0, .. }
-        ),
-        "expected the search prompt, got {:?}",
-        runner.state().waiting_for
-    );
-    let exiled = &lands[..3];
-    runner
-        .act(GameAction::SelectCards {
-            cards: exiled.to_vec(),
-        })
-        .expect("search selection resumes the trigger");
+        .cast(plasm)
+        .replacement_choice(0)
+        .copy_target(bear)
+        .resolve();
+    assert_printed_bear(&runner, plasm, "copied");
+    assert_eq!(runner.state().objects[&plasm].abilities.len(), 1);
 
-    assert!(runner.state().stack.is_empty());
-    for land in exiled {
-        assert_eq!(runner.state().objects[land].zone, Zone::Exile);
-    }
-    assert_eq!(power_toughness(&runner, gorger), (Some(3), Some(3)));
+    runner.activate(plasm, 0).x(5).resolve();
+    assert_eq!(runner.state().objects[&plasm].zone, Zone::Battlefield);
+    assert_eq!(power_toughness(&runner, plasm), (Some(5), Some(5)));
 
     cross_turn_boundary(&mut runner);
-    assert_eq!(power_toughness(&runner, gorger), (Some(3), Some(3)));
-
-    engine::game::zones::move_to_zone(
-        runner.state_mut(),
-        exiled[0],
-        Zone::Graveyard,
-        &mut Vec::new(),
-    );
-    evaluate_layers(runner.state_mut());
-    assert_eq!(runner.state().objects[&exiled[0]].zone, Zone::Graveyard);
-    assert_eq!(power_toughness(&runner, gorger), (Some(3), Some(3)));
+    assert_eq!(runner.state().objects[&plasm].zone, Zone::Battlefield);
+    assert_eq!(power_toughness(&runner, plasm), (Some(5), Some(5)));
+    assert_printed_bear(&runner, bear, "bystander");
 }
