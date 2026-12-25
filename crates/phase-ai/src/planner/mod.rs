@@ -1421,7 +1421,9 @@ impl<'a> PlannerServices<'a> {
     /// legality backfill: candidates are sorted by prior (desc), applied in
     /// order, and illegal ones (`apply_candidate` → None) are skipped WITHOUT
     /// consuming a sample slot, so a high-prior illegal candidate does not
-    /// starve the sample. Returns each surviving continuation paired with the
+    /// starve the sample. A policy-rejected candidate (prior 0.0) is never
+    /// sampled; when every candidate is rejected the priors are uniform and
+    /// positive (`PolicyRegistry::priors`). Returns each surviving continuation paired with the
     /// prior that produced it and with the identity of the position it reached
     /// (`None` when untracked). `&mut self` because each continuation goes
     /// through the successor memo under `node`, which must identify `state`
@@ -1451,7 +1453,7 @@ impl<'a> PlannerServices<'a> {
         // when the deadline is live — same set of applied candidates, same order,
         // same result — because `deadline.expired()` is always false then.
         let mut out = Vec::with_capacity(sample_count);
-        for prior in priors {
+        for prior in priors.into_iter().filter(|prior| prior.prior > 0.0) {
             if out.len() == sample_count || self.deadline.expired() {
                 break;
             }
@@ -2105,7 +2107,8 @@ impl<'a> PlannerServices<'a> {
     }
 
     /// Depth-limited rollout value of `state`: sample the best-prior legal
-    /// continuations, recurse, and fall back to the quiesced leaf evaluation at
+    /// continuations, recurse, count each prior in favour of the player who
+    /// chooses, and fall back to the quiesced leaf evaluation at
     /// depth 0, at game over, or once the wall-clock deadline is blown.
     pub fn rollout_estimate(&mut self, state: &GameState, depth: u32) -> f64 {
         self.rollout_estimate_at(None, state, depth)
@@ -2158,6 +2161,7 @@ impl<'a> PlannerServices<'a> {
         }
 
         let rollout_player = state.waiting_for.acting_player().unwrap_or(self.ai_player);
+        let is_maximizing = rollout_player == self.ai_player;
         let sample_count = self.config.search.rollout_samples.max(1) as usize;
         let continuations =
             self.sample_backfilled_continuations(node, state, evaluation.priors, sample_count);
@@ -2171,11 +2175,16 @@ impl<'a> PlannerServices<'a> {
         if self.deadline.expired() {
             return self.quiesced_leaf_eval_at(node, state);
         }
-        let is_maximizing = rollout_player == self.ai_player;
         continuations
             .into_iter()
             .map(|(prior, child, sim)| {
-                self.rollout_estimate_at(child, &sim, depth - 1) + (prior * 0.05)
+                let child = self.rollout_estimate_at(child, &sim, depth - 1);
+                let preference = prior * 0.05;
+                if is_maximizing {
+                    child + preference
+                } else {
+                    child - preference
+                }
             })
             .reduce(|best, value| {
                 if is_maximizing {
@@ -2330,6 +2339,10 @@ impl BeamContinuationPlanner {
     /// deadline behave the same for tracked and untracked positions; a tracked
     /// position only reuses its decision context and the successors of the
     /// actions already applied there.
+    ///
+    /// Each reply's tactical score belongs to the player who chooses at the
+    /// node, so it raises the value at the AI's node and lowers it at any other
+    /// player's. Replies that player's policies reject are not searched.
     #[allow(clippy::too_many_arguments)]
     fn search_value_at(
         &self,
@@ -2434,6 +2447,9 @@ impl BeamContinuationPlanner {
             if services.deadline.expired() {
                 break;
             }
+            if ranked.score == f64::NEG_INFINITY {
+                continue;
+            }
             let Some((child, sim)) = services.successor_edge(
                 node,
                 state,
@@ -2442,7 +2458,7 @@ impl BeamContinuationPlanner {
             ) else {
                 continue;
             };
-            let value = self.search_value_at(
+            let child_value = self.search_value_at(
                 child,
                 &sim,
                 child_depth,
@@ -2451,13 +2467,14 @@ impl BeamContinuationPlanner {
                 beta,
                 services,
                 budget,
-            ) + (ranked.score * 0.05);
+            );
+            let preference = ranked.score * 0.05;
 
             if is_maximizing {
-                best = best.max(value);
+                best = best.max(child_value + preference);
                 alpha = alpha.max(best);
             } else {
-                best = best.min(value);
+                best = best.min(child_value - preference);
                 beta = beta.min(best);
             }
 
@@ -2599,6 +2616,7 @@ pub(crate) mod tests {
 
     use crate::auto_play::run_ai_action;
     use crate::config::{create_config, create_config_for_players, AiDifficulty, Platform};
+    use crate::policies::registry::CRITICAL_MAX;
     use crate::policies::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
     use crate::session::AiSession;
 
@@ -8323,6 +8341,335 @@ pub(crate) mod tests {
         assert!(
             first == services.quiesce(&stacked),
             "equals untracked quiescence"
+        );
+    }
+
+    // ===== Whose preference a node counts =====
+
+    /// How [`LandReplyPolicy`] judges the replies at a two-Forest node.
+    #[derive(Clone, Copy)]
+    enum LandReplyVerdict {
+        Neutral,
+        /// `delta` on playing `land`, neutral on every other reply.
+        Scores {
+            land: ObjectId,
+            delta: f64,
+        },
+        /// Every land play is rejected; passing stays admissible.
+        RejectsLands,
+        RejectsEverything,
+    }
+
+    struct LandReplyPolicy(LandReplyVerdict);
+
+    impl TacticalPolicy for LandReplyPolicy {
+        fn id(&self) -> PolicyId {
+            PolicyId::LandSequencing
+        }
+
+        fn decision_kinds(&self) -> &'static [DecisionKind] {
+            // `decision_kind::classify` routes `PassPriority` to `ActivateAbility`.
+            &[DecisionKind::PlayLand, DecisionKind::ActivateAbility]
+        }
+
+        fn activation(
+            &self,
+            _: &crate::features::DeckFeatures,
+            _: &GameState,
+            _: PlayerId,
+        ) -> Option<f32> {
+            Some(1.0)
+        }
+
+        fn verdict(&self, context: &PolicyContext<'_>) -> PolicyVerdict {
+            let reason = PolicyReason::new("land_reply_test");
+            match (self.0, &context.candidate.action) {
+                (
+                    LandReplyVerdict::Scores { land, delta },
+                    GameAction::PlayLand { object_id, .. },
+                ) if *object_id == land => PolicyVerdict::score(delta, reason),
+                (LandReplyVerdict::RejectsLands, GameAction::PlayLand { .. })
+                | (LandReplyVerdict::RejectsEverything, _) => PolicyVerdict::reject(reason),
+                _ => PolicyVerdict::neutral(reason),
+            }
+        }
+    }
+
+    /// `owner`'s own main phase with priority and two identical Forests in hand, in a game of
+    /// `players` seats. The AI is P0. Its replies are exactly the two land plays and a pass.
+    struct TwoForestNode {
+        state: GameState,
+        owner: PlayerId,
+        first: ObjectId,
+        config: AiConfig,
+    }
+
+    impl TwoForestNode {
+        fn new(players: u8, owner: PlayerId) -> Self {
+            let mut scenario = GameScenario::new_n_player(players, 42);
+            for seat in (0..players).map(PlayerId) {
+                scenario.with_library_top(seat, &["Card A", "Card B", "Card C"]);
+            }
+            let mut forest = || {
+                scenario
+                    .add_land_to_hand(owner, "Forest")
+                    .with_subtypes(vec!["Forest"])
+                    .id()
+            };
+            let first = forest();
+            forest();
+            scenario.at_phase(Phase::PreCombatMain);
+            let mut state = scenario.build().state().clone();
+            state.active_player = owner;
+            state.priority_player = owner;
+            state.waiting_for = WaitingFor::Priority { player: owner };
+
+            // Two rollout samples, and no wall-clock deadline.
+            let config =
+                create_config(AiDifficulty::VeryHard, Platform::Native).into_measurement(42);
+            assert_eq!(config.search.rollout_samples, 2);
+            Self {
+                state,
+                owner,
+                first,
+                config,
+            }
+        }
+
+        fn with_services<T>(
+            &self,
+            verdict: LandReplyVerdict,
+            run: impl FnOnce(&mut PlannerServices<'_>) -> T,
+        ) -> T {
+            let policies = PolicyRegistry::for_tests(vec![Box::new(LandReplyPolicy(verdict))]);
+            let mut services = PlannerServices::new_default(P0, &self.config, &policies);
+            run(&mut services)
+        }
+
+        /// The beam's value of the node, one ply deep over plain leaf evaluations.
+        fn beam(&self, verdict: LandReplyVerdict) -> f64 {
+            let planner = BeamContinuationPlanner {
+                depth: 1,
+                rollout_depth: 0,
+            };
+            self.with_services(verdict, |services| {
+                planner.search_value(
+                    &self.state,
+                    1,
+                    0,
+                    f64::NEG_INFINITY,
+                    f64::INFINITY,
+                    services,
+                    &mut SearchBudget::new(100_000),
+                )
+            })
+        }
+
+        fn rollout(&self, verdict: LandReplyVerdict) -> f64 {
+            self.with_services(verdict, |services| {
+                services.rollout_estimate(&self.state, 1)
+            })
+        }
+
+        /// The rollout prior of every reply under `verdict`.
+        fn priors(&self, verdict: LandReplyVerdict) -> Vec<(GameAction, f64)> {
+            self.with_services(verdict, |services| {
+                services
+                    .planner_evaluation(&self.state)
+                    .priors
+                    .into_iter()
+                    .map(|prior| (prior.candidate.action, prior.prior))
+                    .collect()
+            })
+        }
+
+        /// The leaf values after passing and after playing either Forest, and the owner's own
+        /// tactical score for passing. Checks that the node can tell the readings apart: the
+        /// replies are the two lands and a pass, the lands are worth the same, and the node
+        /// owner's best land is far from both the pass and the node's static evaluation.
+        fn reference(&self) -> NodeReference {
+            self.with_services(LandReplyVerdict::Neutral, |services| {
+                let context = services.build_decision_context(&self.state);
+                let (passes, lands): (Vec<_>, Vec<_>) = context
+                    .candidates
+                    .iter()
+                    .partition(|candidate| candidate.action == GameAction::PassPriority);
+                assert_eq!((passes.len(), lands.len()), (1, 2));
+                let mut child = |candidate: &CandidateAction| {
+                    let after = services
+                        .apply_candidate(&self.state, candidate)
+                        .expect("the reply is legal");
+                    services.rollout_estimate(&after, 0)
+                };
+                let pass = child(passes[0]);
+                let land = child(lands[0]);
+                assert_eq!(land, child(lands[1]), "the Forests are interchangeable");
+                if self.owner == P0 {
+                    assert!(land > pass + 1.0, "land {land}, pass {pass}");
+                } else {
+                    assert!(land < pass - 1.0, "land {land}, pass {pass}");
+                }
+                let pass_score = services.tactical_score(
+                    &self.state,
+                    &context,
+                    passes[0],
+                    self.owner,
+                    SearchDepth::Lookahead,
+                );
+                let pass_reply = pass - pass_score * 0.05;
+                let static_value = services.evaluate_state_quiesced(&self.state);
+                assert!(
+                    (pass_reply - static_value).abs() > 0.05,
+                    "pass {pass_reply}, static {static_value}"
+                );
+                NodeReference {
+                    pass,
+                    land,
+                    pass_reply,
+                }
+            })
+        }
+
+        fn preferring_first(&self, delta: f64) -> LandReplyVerdict {
+            LandReplyVerdict::Scores {
+                land: self.first,
+                delta,
+            }
+        }
+    }
+
+    struct NodeReference {
+        pass: f64,
+        land: f64,
+        /// The pass as a reply of an owner other than the AI: its leaf value less that owner's
+        /// own preference for it.
+        pass_reply: f64,
+    }
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "actual {actual}, expected {expected}"
+        );
+    }
+
+    fn assert_beam_expects_the_preferred_reply(node: &TwoForestNode) {
+        node.reference();
+        let neutral = node.beam(LandReplyVerdict::Neutral);
+        let preferred = node.beam(node.preferring_first(CRITICAL_MAX));
+        assert!(
+            preferred <= neutral - 0.5,
+            "preferred {preferred}, neutral {neutral}"
+        );
+    }
+
+    fn assert_beam_expects_an_admissible_reply(node: &TwoForestNode) {
+        let reference = node.reference();
+        assert_close(
+            node.beam(LandReplyVerdict::RejectsLands),
+            reference.pass_reply,
+        );
+    }
+
+    /// At another player's node the beam counts that player's preference for the reply.
+    #[test]
+    fn beam_expects_an_opponent_to_choose_what_it_prefers() {
+        assert_beam_expects_the_preferred_reply(&TwoForestNode::new(2, P1));
+    }
+
+    /// The same in a pod, for an owner who is not the next seat after the AI.
+    #[test]
+    fn beam_expects_a_third_player_to_choose_what_it_prefers() {
+        assert_beam_expects_the_preferred_reply(&TwoForestNode::new(3, PlayerId(2)));
+    }
+
+    /// An opponent that dislikes one of two equal replies is expected to take the other.
+    #[test]
+    fn beam_does_not_expect_an_opponent_to_choose_what_it_dislikes() {
+        let node = TwoForestNode::new(2, P1);
+        node.reference();
+        assert_close(
+            node.beam(node.preferring_first(-CRITICAL_MAX)),
+            node.beam(LandReplyVerdict::Neutral),
+        );
+    }
+
+    /// Rejected replies leave the admissible one standing; they do not discard the node.
+    #[test]
+    fn beam_keeps_an_opponents_admissible_reply_beside_rejected_ones() {
+        assert_beam_expects_an_admissible_reply(&TwoForestNode::new(2, P1));
+    }
+
+    #[test]
+    fn beam_keeps_a_third_players_admissible_reply_beside_rejected_ones() {
+        assert_beam_expects_an_admissible_reply(&TwoForestNode::new(3, PlayerId(2)));
+    }
+
+    /// At the AI's own node its preference still raises the value.
+    #[test]
+    fn beam_adds_the_ais_preference_at_its_own_node() {
+        let node = TwoForestNode::new(2, P0);
+        node.reference();
+        let neutral = node.beam(LandReplyVerdict::Neutral);
+        let preferred = node.beam(node.preferring_first(CRITICAL_MAX));
+        assert!(
+            preferred >= neutral + 0.5,
+            "preferred {preferred}, neutral {neutral}"
+        );
+    }
+
+    /// The prior `node`'s owner gives to playing its first Forest.
+    fn first_land_prior(node: &TwoForestNode, verdict: LandReplyVerdict) -> f64 {
+        node.priors(verdict)
+            .into_iter()
+            .find_map(|(action, prior)| match action {
+                GameAction::PlayLand { object_id, .. } if object_id == node.first => Some(prior),
+                _ => None,
+            })
+            .expect("the first Forest is a reply")
+    }
+
+    /// A two-sample rollout counts an opponent's prior for the reply, and the AI's own prior at
+    /// the AI's node, each in its owner's favour.
+    #[test]
+    fn rollout_counts_a_prior_in_its_owners_favour() {
+        for (owner, sign) in [(P0, 1.0), (P1, -1.0)] {
+            let node = TwoForestNode::new(2, owner);
+            let reference = node.reference();
+            let verdict = node.preferring_first(CRITICAL_MAX);
+            let prior = first_land_prior(&node, verdict);
+            assert!(prior > 0.9, "prior {prior}");
+            assert_close(node.rollout(verdict), reference.land + sign * 0.05 * prior);
+        }
+    }
+
+    /// With two samples and one admissible reply, the second sample is not a rejected reply.
+    #[test]
+    fn rollout_does_not_sample_an_opponents_rejected_replies() {
+        let node = TwoForestNode::new(2, P1);
+        let reference = node.reference();
+        for (action, prior) in node.priors(LandReplyVerdict::RejectsLands) {
+            let expected = if action == GameAction::PassPriority {
+                1.0
+            } else {
+                0.0
+            };
+            assert_eq!(prior, expected, "{action:?}");
+        }
+        assert_close(
+            node.rollout(LandReplyVerdict::RejectsLands),
+            reference.pass - 0.05,
+        );
+    }
+
+    /// When every reply is rejected the priors are uniform, so the rollout still samples.
+    #[test]
+    fn rollout_still_samples_when_every_reply_is_rejected() {
+        let node = TwoForestNode::new(2, P1);
+        node.reference();
+        assert_close(
+            node.rollout(LandReplyVerdict::RejectsEverything),
+            node.rollout(LandReplyVerdict::Neutral),
         );
     }
 }
