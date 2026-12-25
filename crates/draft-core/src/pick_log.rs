@@ -1,31 +1,47 @@
-//! The pick log of a solo draft: what each booster offered the human and what
-//! they took, recorded as the picks are made and read back once the draft is
-//! over.
+//! The pick log of a local solo draft: what each booster offered the human and
+//! what they took, recorded as the picks are made and read back once the draft
+//! is over.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::types::{DraftCardInstance, DraftError, DraftPickRecord, DraftSession, DraftStatus};
 
-/// One recorded pick step, with its cards.
+/// Engine-authoritative selection status of one offered copy in a pick log entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickLogCardSelection {
+    Picked,
+    Passed,
+}
+
+/// One card offered in a recorded pick step, paired with whether the seat took it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftPickLogCard {
+    pub card: DraftCardInstance,
+    pub selection: PickLogCardSelection,
+}
+
+/// One recorded pick step, with its offered cards and selection classifications.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftPickLogEntry {
     /// Zero-based draft round.
     pub pack_number: u8,
     /// Zero-based pick step within the round.
     pub pick_number: u64,
-    /// The booster as the seat saw it, in pack order.
-    pub offered: Vec<DraftCardInstance>,
-    pub picked_card_instance_ids: Vec<String>,
+    /// The booster as the seat saw it, in pack order, each copy classified.
+    pub offered: Vec<DraftPickLogCard>,
 }
 
 /// Record `picked` as `seat`'s answer to the booster in front of it. Called
 /// with a validated selection, before any card leaves that booster.
 ///
-/// Only a solo draft keeps a log: its one human is the session's only reader.
+/// Only an explicitly local solo draft keeps a log: a hosted pod started with
+/// one human and bot fill still uploads snapshots across the P2P backup trust
+/// boundary and must never record private pick history.
 pub(crate) fn record_pick(session: &mut DraftSession, seat: u8, picked: &[String]) {
-    if session.solo_seat() != Some(seat) {
+    if session.local_solo_seat() != Some(seat) {
         return;
     }
     let Some(offered) = session.head_pack(seat) else {
@@ -52,7 +68,7 @@ pub(crate) fn record_pick(session: &mut DraftSession, seat: u8, picked: &[String
     });
 }
 
-/// The solo human's pick steps, in order.
+/// The local solo human's pick steps, in order.
 ///
 /// CR 905.1c: "During the draft, a player can look only at cards in the booster
 /// pack they are currently drafting from, cards they have already drafted", and
@@ -89,15 +105,30 @@ pub fn pick_log(session: &DraftSession) -> Result<Vec<DraftPickLogEntry>, DraftE
     Ok(session
         .pick_log
         .iter()
-        .map(|record| DraftPickLogEntry {
-            pack_number: record.pack_number,
-            pick_number: record.pick_number,
-            offered: record
-                .offered_card_instance_ids
+        .map(|record| {
+            let picked_ids: HashSet<&str> = record
+                .picked_card_instance_ids
                 .iter()
-                .filter_map(|id| cards.get(id.as_str()).map(|&card| card.clone()))
-                .collect(),
-            picked_card_instance_ids: record.picked_card_instance_ids.clone(),
+                .map(String::as_str)
+                .collect();
+            DraftPickLogEntry {
+                pack_number: record.pack_number,
+                pick_number: record.pick_number,
+                offered: record
+                    .offered_card_instance_ids
+                    .iter()
+                    .filter_map(|id| {
+                        cards.get(id.as_str()).map(|&card| DraftPickLogCard {
+                            card: card.clone(),
+                            selection: if picked_ids.contains(card.instance_id.as_str()) {
+                                PickLogCardSelection::Picked
+                            } else {
+                                PickLogCardSelection::Passed
+                            },
+                        })
+                    })
+                    .collect(),
+            }
         })
         .collect())
 }
@@ -115,25 +146,30 @@ mod tests {
     const CARDS_PER_PACK: u8 = 3;
 
     /// A two-seat, two-pack draft whose first `humans` seats are people.
-    fn started(flow: DraftFlow, humans: u8) -> DraftSession {
+    fn started_kind(kind: DraftKind, flow: DraftFlow, humans: u8, pod_size: u8) -> DraftSession {
+        let cards_per_pack = if kind == DraftKind::CommanderDraft {
+            4
+        } else {
+            CARDS_PER_PACK
+        };
         let config = DraftConfig {
             flow,
             selection_policy: DraftSelectionPolicy::default(),
             clock_policy: DraftClockPolicy::default(),
             source: DraftSource::single_set("TST".to_string()),
             set_code: "TST".to_string(),
-            kind: DraftKind::Quick,
-            pod_size: 2,
-            cards_per_pack: CARDS_PER_PACK,
+            kind,
+            pod_size,
+            cards_per_pack,
             pack_count: 2,
-            min_deck_size: 40,
+            min_deck_size: kind.procedure().min_deck_size,
             addable_cards: DeckAddableCards::standard_basics(),
             rng_seed: 42,
             tournament_format: TournamentFormat::Swiss,
             pod_policy: PodPolicy::Competitive,
             spectator_visibility: SpectatorVisibility::default(),
         };
-        let seats = (0..2)
+        let seats = (0..pod_size)
             .map(|seat| match seat < humans {
                 true => DraftSeat::Human {
                     player_id: PlayerId(seat),
@@ -146,7 +182,7 @@ mod tests {
             .collect();
         let source = FixturePackSource {
             set_code: "TST".to_string(),
-            cards_per_pack: CARDS_PER_PACK,
+            cards_per_pack,
         };
         let code = "TEST-LOG".to_string();
         let mut session = match flow {
@@ -160,26 +196,39 @@ mod tests {
         session
     }
 
+    fn started(flow: DraftFlow, humans: u8) -> DraftSession {
+        started_kind(DraftKind::Quick, flow, humans, 2)
+    }
+
     fn ids(pack: &DraftPack) -> Vec<String> {
         pack.0.iter().map(|card| card.instance_id.clone()).collect()
     }
 
-    /// Draft every pick, the last card of each booster, returning what seat 0
+    /// Draft every pick, the last card(s) of each booster, returning what seat 0
     /// saw and took.
-    fn draft_out(session: &mut DraftSession) -> Vec<(Vec<String>, String)> {
+    fn draft_out(session: &mut DraftSession) -> Vec<(Vec<String>, Vec<String>)> {
         let mut seen = Vec::new();
+        let pod_size = session.seats.len() as u8;
+        let pick_count = usize::from(session.kind.procedure().cards_per_pick);
         while session.status == DraftStatus::Drafting {
-            for seat in 0..2 {
+            for seat in 0..pod_size {
+                if session.config.flow == DraftFlow::LegacyBarrier
+                    && session.seats_picked_this_round.get(seat)
+                {
+                    continue;
+                }
                 let Some(offered) = session.head_pack(seat).map(ids) else {
                     continue;
                 };
-                let Some(taken) = offered.last().cloned() else {
+                let take = pick_count.min(offered.len());
+                if take == 0 {
                     continue;
-                };
+                }
+                let taken: Vec<String> = offered[offered.len() - take..].to_vec();
                 let action = match session.config.flow {
                     DraftFlow::LegacyBarrier => DraftAction::Pick {
                         seat,
-                        card_instance_ids: vec![taken.clone()],
+                        card_instance_ids: taken.clone(),
                     },
                     DraftFlow::FifoAsync => {
                         let Some(DraftAction::Select {
@@ -195,7 +244,7 @@ mod tests {
                         DraftAction::Select {
                             seat,
                             prompt_id,
-                            picked_card_instance_ids: vec![taken.clone()],
+                            picked_card_instance_ids: taken.clone(),
                             burned_card_instance_ids,
                             effect_card_instance_ids,
                         }
@@ -229,10 +278,16 @@ mod tests {
                     let offered = entry
                         .offered
                         .iter()
-                        .map(|card| card.instance_id.clone())
+                        .map(|item| item.card.instance_id.clone())
                         .collect();
-                    assert_eq!(entry.picked_card_instance_ids.len(), 1);
-                    (offered, entry.picked_card_instance_ids[0].clone())
+                    let picked: Vec<String> = entry
+                        .offered
+                        .iter()
+                        .filter(|item| item.selection == PickLogCardSelection::Picked)
+                        .map(|item| item.card.instance_id.clone())
+                        .collect();
+                    assert_eq!(picked.len(), 1);
+                    (offered, picked)
                 })
                 .collect();
             assert_eq!(logged, seen, "{flow:?}");
@@ -270,11 +325,40 @@ mod tests {
         assert!(snapshot.get("pick_log").is_none());
     }
 
-    /// CR 905.2: both cards of a draft-effect pick are logged against the
-    /// booster as it was before the effect card went back into it.
+    /// A hosted pod started with one human and bot fill is NOT a local solo
+    /// draft and must never record or serialize `pick_log`.
     #[test]
-    fn a_draft_effect_pick_logs_both_cards() {
+    fn hosted_pods_with_one_human_and_bot_fill_never_record_a_pick_log() {
+        for (kind, pod_size) in [
+            (DraftKind::Premier, 2),
+            (DraftKind::Traditional, 2),
+            (DraftKind::CommanderDraft, 3),
+        ] {
+            let mut session = started_kind(kind, DraftFlow::LegacyBarrier, 1, pod_size);
+            draft_out(&mut session);
+            assert!(
+                session.pick_log.is_empty(),
+                "{kind:?} with 1 human + bots must not record pick_log"
+            );
+            let snapshot = serde_json::to_value(&session).unwrap();
+            assert!(
+                snapshot.get("pick_log").is_none(),
+                "{kind:?} snapshot must omit pick_log"
+            );
+        }
+    }
+
+    /// CR 905.2: both cards of a draft-effect pick are logged against the
+    /// booster as it was before the effect card went back into it, and the
+    /// projection classifies each copy individually (including duplicate names).
+    #[test]
+    fn a_draft_effect_pick_logs_both_cards_and_classifies_duplicate_names() {
         let mut session = started(DraftFlow::LegacyBarrier, 1);
+        let pack = session.current_pack[0].as_mut().unwrap();
+        pack.0[0].name = "Grizzly Bears".to_string();
+        pack.0[1].name = "Grizzly Bears".to_string();
+        pack.0[2].name = "Lightning Bolt".to_string();
+
         let mut cogwork = session.pools[1]
             .first()
             .cloned()
@@ -301,9 +385,43 @@ mod tests {
             [DraftPickRecord {
                 pack_number: 0,
                 pick_number: 0,
-                offered_card_instance_ids: offered,
+                offered_card_instance_ids: offered.clone(),
                 picked_card_instance_ids: picked,
             }]
+        );
+
+        draft_out(&mut session);
+        let log = pick_log(&session).unwrap();
+        let classifications: Vec<_> = log[0]
+            .offered
+            .iter()
+            .map(|item| {
+                (
+                    item.card.instance_id.as_str(),
+                    item.card.name.as_str(),
+                    item.selection,
+                )
+            })
+            .collect();
+        assert_eq!(
+            classifications,
+            [
+                (
+                    offered[0].as_str(),
+                    "Grizzly Bears",
+                    PickLogCardSelection::Picked
+                ),
+                (
+                    offered[1].as_str(),
+                    "Grizzly Bears",
+                    PickLogCardSelection::Passed
+                ),
+                (
+                    offered[2].as_str(),
+                    "Lightning Bolt",
+                    PickLogCardSelection::Picked
+                ),
+            ]
         );
     }
 }

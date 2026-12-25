@@ -262,6 +262,16 @@ export async function analyzeWorkspaceDeckFake(request: DraftWorkspaceDeckReques
         type_line: card.core_types.join(" "), set_code: "", collector_number: "",
       }];
     }),
+    sample_deck: [
+      ...request.physical_deck.map((card) => ({
+        instance_id: card.instance_id,
+        name: card.name,
+        set_code: card.set_code,
+        collector_number: card.collector_number,
+        ...(card.printing === undefined ? {} : { printing: card.printing }),
+      })),
+      ...request.virtual_deck.map(({ instance_id, name }) => ({ instance_id, name })),
+    ],
     additions: request.authorized_addition_names.map((name) => {
       const card = resolve(name);
       return card === null

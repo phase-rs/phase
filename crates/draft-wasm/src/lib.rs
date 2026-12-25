@@ -464,6 +464,95 @@ mod card_database_bridge_tests {
     }
 
     #[test]
+    fn project_pool_listing_hands_installed_card_db_to_draft_core() {
+        CARD_DB.with(|cell| *cell.borrow_mut() = None);
+        let listing = serde_json::to_string(&[
+            draft_core::types::DraftCardInstance {
+                instance_id: "serra-1".to_string(),
+                name: "Serra Angel".to_string(),
+                set_code: "TST".to_string(),
+                collector_number: "1".to_string(),
+                printing: None,
+                rarity: "uncommon".to_string(),
+                colors: vec!["W".to_string()],
+                cmc: 5,
+                type_line: "Creature — Angel".to_string(),
+                draft_effect: None,
+            },
+            draft_core::types::DraftCardInstance {
+                instance_id: "valki-1".to_string(),
+                name: "Valki, God of Lies".to_string(),
+                set_code: "KHM".to_string(),
+                collector_number: "114".to_string(),
+                printing: None,
+                rarity: "mythic".to_string(),
+                colors: vec!["B".to_string()],
+                cmc: 2,
+                type_line: "Legendary Creature — God".to_string(),
+                draft_effect: None,
+            },
+        ])
+        .unwrap();
+        let request = |query: &str| {
+            serde_json::to_string(&draft_core::view::PoolListingRequest {
+                distribution: None,
+                grouping: draft_core::view::PoolGroupingKey::Type,
+                order: None,
+                filter: draft_core::view::PoolFilter {
+                    query: query.to_string(),
+                    ..draft_core::view::PoolFilter::default()
+                },
+            })
+            .unwrap()
+        };
+
+        // Without a loaded database, Oracle-only and back-face type queries miss.
+        assert_eq!(
+            project_pool_listing_inner(&listing, &request("vigilance"))
+                .unwrap()
+                .matching,
+            0
+        );
+        assert_eq!(
+            project_pool_listing_inner(&listing, &request("planeswalker"))
+                .unwrap()
+                .matching,
+            0
+        );
+
+        let db_bytes = br#"{
+            "serra angel": {
+                "name": "Serra Angel",
+                "card_type": { "supertypes": [], "core_types": ["Creature"], "subtypes": ["Angel"] },
+                "oracle_text": "Flying, vigilance"
+            },
+            "valki, god of lies": {
+                "name": "Valki, God of Lies",
+                "card_type": { "supertypes": ["Legendary"], "core_types": ["Creature"], "subtypes": ["God"] },
+                "oracle_text": "When Valki enters, each opponent reveals their hand.",
+                "layout_kind": "modal_dfc",
+                "back_face": {
+                    "name": "Tibalt, Cosmic Impostor",
+                    "card_type": { "supertypes": ["Legendary"], "core_types": ["Planeswalker"], "subtypes": ["Tibalt"] },
+                    "oracle_text": "As Tibalt enters, you get an emblem."
+                }
+            }
+        }"#
+        .to_vec();
+        install_card_database(db_bytes).expect("card database installs");
+
+        let vigilance = project_pool_listing_inner(&listing, &request("vigilance")).unwrap();
+        assert_eq!(vigilance.matching, 1);
+        assert_eq!(vigilance.groups[0].instance_ids, ["serra-1"]);
+
+        let planeswalker = project_pool_listing_inner(&listing, &request("planeswalker")).unwrap();
+        assert_eq!(planeswalker.matching, 1);
+        assert_eq!(planeswalker.groups[0].instance_ids, ["valki-1"]);
+
+        CARD_DB.with(|cell| *cell.borrow_mut() = None);
+    }
+
+    #[test]
     fn the_bridge_installs_the_loaded_database() {
         let count = load_card_database(export(&[("alpha", face("Alpha")), ("beta", face("Beta"))]))
             .expect("a well-formed export loads");
@@ -1240,16 +1329,23 @@ pub fn get_view() -> Result<JsValue, JsValue> {
 /// card database is loaded.
 #[wasm_bindgen]
 pub fn project_pool_listing(listing_json: &str, request_json: &str) -> Result<JsValue, JsValue> {
+    project_pool_listing_inner(listing_json, request_json)
+        .map(|projection| to_js(&projection))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Native-testable core for [`project_pool_listing`], passing the installed
+/// `CARD_DB` into `draft_core::view::project_pool_listing`.
+fn project_pool_listing_inner(
+    listing_json: &str,
+    request_json: &str,
+) -> Result<draft_core::view::PoolListingProjection, String> {
     let listing: Vec<draft_core::types::DraftCardInstance> = serde_json::from_str(listing_json)
-        .map_err(|e| JsValue::from_str(&format!("Failed to parse pool listing: {}", e)))?;
+        .map_err(|e| format!("Failed to parse pool listing: {e}"))?;
     let request: draft_core::view::PoolListingRequest = serde_json::from_str(request_json)
-        .map_err(|e| JsValue::from_str(&format!("Failed to parse pool listing request: {}", e)))?;
+        .map_err(|e| format!("Failed to parse pool listing request: {e}"))?;
     Ok(CARD_DB.with(|cell| {
-        to_js(&draft_core::view::project_pool_listing(
-            &listing,
-            &request,
-            cell.borrow().as_ref(),
-        ))
+        draft_core::view::project_pool_listing(&listing, &request, cell.borrow().as_ref())
     }))
 }
 
@@ -11363,7 +11459,12 @@ mod local_fifo_runtime_tests {
         let log = with_local_fifo_inner(restored.owner, session_pick_log).unwrap();
         let picked: Vec<_> = log
             .iter()
-            .flat_map(|entry| entry.picked_card_instance_ids.iter())
+            .flat_map(|entry| {
+                entry.offered.iter().filter_map(|item| {
+                    (item.selection == draft_core::pick_log::PickLogCardSelection::Picked)
+                        .then_some(&item.card.instance_id)
+                })
+            })
             .collect();
         assert_eq!(
             picked,

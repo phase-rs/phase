@@ -156,35 +156,58 @@ export interface PoolFilter {
 export interface SampleDeckCard {
   instance_id: string;
   name: string;
+  set_code?: string;
+  collector_number?: string;
+  printing?: CardPrinting;
 }
 
-/** A deck and what the player did with its opening hand (`draft_core::sample_hand::SampleHandRequest`). */
-export interface SampleHandRequest {
-  kind: DraftKind;
-  deck: SampleDeckCard[];
-  commanders: string[];
-  /** Fixes every shuffle, so the same request gets the same hand. */
+/** Engine-owned state of a sample opening hand (`draft_core::sample_hand::SampleHandState`). */
+export interface SampleHandState {
   seed: number;
   mulligans: number;
   bottomed_ids: string[];
   draws: number;
 }
 
-/** The hand a request leaves, and what may follow it (`draft_core::sample_hand::SampleHand`). */
+/** Typed action dispatched against a sample opening hand (`draft_core::sample_hand::SampleHandAction`). */
+export type SampleHandAction =
+  | { kind: "new_hand"; seed: number }
+  | { kind: "mulligan" }
+  | { kind: "put_on_bottom"; instance_id: string }
+  | { kind: "draw" };
+
+/** A deck, optional prior engine state, and the typed action (`draft_core::sample_hand::SampleHandRequest`). */
+export interface SampleHandRequest {
+  kind: DraftKind;
+  deck: SampleDeckCard[];
+  commanders: string[];
+  state?: SampleHandState | null;
+  action: SampleHandAction;
+}
+
+/** The hand a request leaves, its updated state, and typed legal actions (`draft_core::sample_hand::SampleHand`). */
 export interface SampleHand {
-  hand_ids: string[];
+  state: SampleHandState;
+  hand: SampleDeckCard[];
   cards_to_bottom: number;
-  can_mulligan: boolean;
-  can_draw: boolean;
+  available_actions: SampleHandAction[];
   library_count: number;
+}
+
+/** Engine-authoritative selection status of an offered card (`draft_core::pick_log::PickLogCardSelection`). */
+export type PickLogCardSelection = "picked" | "passed";
+
+/** One card offered in a recorded pick step (`draft_core::pick_log::DraftPickLogCard`). */
+export interface DraftPickLogCard {
+  card: DraftCardInstance;
+  selection: PickLogCardSelection;
 }
 
 /** One recorded pick step (`draft_core::pick_log::DraftPickLogEntry`); both numbers are zero-based. */
 export interface DraftPickLogEntry {
   pack_number: number;
   pick_number: number;
-  offered: DraftCardInstance[];
-  picked_card_instance_ids: string[];
+  offered: DraftPickLogCard[];
 }
 
 /** One display request for a listing (`draft_core::view::PoolListingRequest`). */
@@ -1634,6 +1657,7 @@ export interface DraftWorkspaceDeckAnalysis {
   basic_land_count: number;
   stack_counts: [number, number][];
   virtual_spells: DraftCardInstance[];
+  sample_deck: SampleDeckCard[];
   nonbasic_physical_deck_ids: string[];
   removable_virtual_ids: string[];
   unresolved_ids: string[];

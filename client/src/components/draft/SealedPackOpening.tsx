@@ -23,11 +23,7 @@ function PullCard({ card, index, delay }: { card: DraftCardInstance; index: numb
       transition={{ delay: reduceMotion ? 0 : resolvedDelay, type: "spring", stiffness: 230, damping: 22 }}
       className="relative overflow-hidden rounded-[14px] ring-1 ring-white/10"
     >
-      <DraftCardTile
-        name={card.name}
-        sourcePrinting={{ setCode: card.set_code, collectorNumber: card.collector_number }}
-        printing={card.printing}
-      />
+      <DraftCardTile card={card} />
       <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-2 pb-1.5 pt-5">
         <span className="line-clamp-1 text-[10px] leading-tight text-white/85">{card.name}</span>
       </div>

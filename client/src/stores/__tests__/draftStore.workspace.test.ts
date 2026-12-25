@@ -110,14 +110,31 @@ const persistence = vi.hoisted(() => ({
   persistDraftDeckRevision: vi.fn<(input: {
     draftId: string;
     sessionJson: string;
-    snapshot: { phase: string; mainDeck: string[]; landCounts: Record<string, number> };
-    run: DraftRunState | null;
-    meta: ActiveQuickDraftMeta;
-  }) => Promise<void>>(async () => undefined),
+    snapshot: { phase: string; mainDeck: string[]; landCounts: Record<string, number>; workspace?: unknown };
+    expectedRun: DraftRunState | null;
+    deck: { playerDeck: string[]; playerMainPrintings?: unknown[]; companion: string | null };
+    makeMeta: (run: DraftRunState | null) => ActiveQuickDraftMeta;
+  }) => Promise<
+    | { status: "saved"; run: DraftRunState | null }
+    | { status: "conflict"; reason: string; currentRun: DraftRunState | null }
+  >>(async (input) => {
+    const savedRun = input.expectedRun === null
+      ? null
+      : {
+          ...input.expectedRun,
+          playerDeck: input.deck.playerDeck,
+          ...(input.deck.playerMainPrintings === undefined
+            ? {}
+            : { playerMainPrintings: input.deck.playerMainPrintings as DraftRunState["playerMainPrintings"] }),
+          companion: input.deck.companion,
+        };
+    input.makeMeta(savedRun);
+    return { status: "saved", run: savedRun };
+  }),
   publishInitialDraftMatch: vi.fn<(input: { run: unknown }) => Promise<void>>(
     async () => undefined,
   ),
-  publishStagedDraftMatch: vi.fn(async () => undefined),
+  publishStagedDraftMatch: vi.fn<(input: { run?: DraftRunState; [key: string]: unknown }) => Promise<void>>(async () => undefined),
   recordDraftMatchResult: vi.fn<
     (input: {
       draftId: string;
@@ -4699,12 +4716,14 @@ describe("draft store workspace authority", () => {
           phase: "launching", submittedDeckEdit: null, runState: null,
           view: { submitted_main_deck: revised },
         });
-        // `null` drops a stored launch that never started with the old deck.
+        // `expectedRun: null` drops an abandoned launch with no history and writes the revised session.
         expect(persistence.persistDraftDeckRevision).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-          draftId: "fifo-draft", sessionJson: "fifo-export", run: null,
+          draftId: "fifo-draft", sessionJson: "fifo-export", expectedRun: null,
+          deck: expect.objectContaining({ playerDeck: revised, companion: null }),
           snapshot: expect.objectContaining({ phase: "launching", mainDeck: ["Forest", "Elf"], landCounts: { Swamp: 1 } }),
-          meta: expect.objectContaining({ phase: "launching", localFifoSessionId: LOCAL_FIFO_SESSION_ID }),
         }));
+        const [preMatchCall] = persistence.persistDraftDeckRevision.mock.calls[0]!;
+        expect(preMatchCall.makeMeta(null)).toMatchObject({ phase: "launching", localFifoSessionId: LOCAL_FIFO_SESSION_ID });
 
         persistence.loadDraftRun.mockResolvedValue(null);
         wasm.local_fifo_bot_deck.mockReturnValue({ main_deck: ["Opponent"], lands: {} });
@@ -4724,11 +4743,12 @@ describe("draft store workspace authority", () => {
         const state = useDraftStore.getState();
         expect(state).toMatchObject({ phase: "playing", submittedDeckEdit: null });
         expect(state.runState).toMatchObject({ playerDeck: revised, results: [finishedMatch], usedBotSeats: [1] });
-        const [{ run, meta }] = persistence.persistDraftDeckRevision.mock.calls[0]!;
-        expect(run).toEqual(state.runState);
-        expect(meta).toMatchObject({ phase: "playing", runWins: 1 });
+        const [midRunCall] = persistence.persistDraftDeckRevision.mock.calls[0]!;
+        expect(midRunCall.expectedRun).toEqual(runBetweenMatches());
+        expect(midRunCall.deck).toMatchObject({ playerDeck: revised, companion: null });
+        expect(midRunCall.makeMeta(state.runState)).toMatchObject({ phase: "playing", runWins: 1 });
 
-        persistence.loadDraftRun.mockResolvedValue(run);
+        persistence.loadDraftRun.mockResolvedValue(state.runState);
         wasm.local_fifo_bot_deck.mockReturnValue({ main_deck: ["Opponent"], lands: {} });
         const navigate = vi.fn();
         await useDraftStore.getState().launchNextMatch(navigate);
@@ -4738,23 +4758,124 @@ describe("draft store workspace authority", () => {
         }));
       });
 
-      it("plays the accepted revision when saving it failed", async () => {
-        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      it("rejects a stale cross-tab edit without erasing another tab's pending match or results", async () => {
         const stored = runBetweenMatches();
         await resumeSubmitted(stored);
+        const submittedWorkspace = useDraftStore.getState().workspaceState!;
         useDraftStore.getState().editSubmittedDeck();
-        persistence.persistDraftDeckRevision.mockRejectedValueOnce(new Error("quota"));
 
+        const otherTabRun: DraftRunState = {
+          ...stored,
+          usedBotSeats: [1, 2],
+          lastOpponentSeat: 2,
+          activeMatch: {
+            draftId: "fifo-draft", gameId: "other-tab-match", format: "run",
+            resultCountAtLaunch: 1, botSeat: 2, opponentDeck: ["Opponent 2"],
+          },
+        };
+        wasm.export_local_fifo_session.mockReturnValueOnce("pre-edit-session").mockReturnValueOnce("post-edit-session");
+        wasm.import_local_fifo_session.mockReturnValueOnce({ owner: 9, view: submittedView() });
+        persistence.persistDraftDeckRevision.mockResolvedValueOnce({
+          status: "conflict",
+          reason: "pending-match",
+          currentRun: otherTabRun,
+        });
+
+        await expect(submitRevision()).rejects.toThrow();
+        // Restored pre-edit session in engine and synced durable other-tab run.
+        expect(wasm.import_local_fifo_session).toHaveBeenCalledWith("pre-edit-session", 3);
+        expect(useDraftStore.getState()).toMatchObject({
+          phase: "playing",
+          submittedDeckEdit: null,
+          pendingDeckRevision: null,
+          runState: otherTabRun,
+          workspaceState: { placements: submittedWorkspace.placements },
+        });
+      });
+
+      it("keeps an accepted revision pending when saving fails, flushes session+run before launch, and retains it after settle and reload", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        const stored = runBetweenMatches();
+        let persistedSessionJson = "session-deck-A";
+        let persistedWorkspace = undefined as unknown;
+        let persistedRun: DraftRunState = stored;
+
+        await resumeSubmitted(stored);
+        useDraftStore.getState().editSubmittedDeck();
+
+        // First revision write fails (transient quota error).
+        wasm.export_local_fifo_session
+          .mockReturnValueOnce("session-deck-A")
+          .mockReturnValueOnce("session-deck-B")
+          .mockReturnValueOnce("session-deck-B")
+          .mockReturnValueOnce("session-deck-B");
+        persistence.persistDraftDeckRevision.mockRejectedValueOnce(new Error("quota"));
         const revised = await submitRevision();
 
         expect(warn).toHaveBeenCalledWith("[persistDraftDeckRevision] failed:", expect.any(Error));
         warn.mockRestore();
-        expect(useDraftStore.getState().phase).toBe("playing");
-        persistence.loadDraftRun.mockResolvedValue(stored);
+        expect(useDraftStore.getState()).toMatchObject({
+          phase: "playing",
+          pendingDeckRevision: { returnPhase: "playing", expectedRun: stored },
+        });
+
+        // If retry during launchNextMatch ALSO fails, no match is published and pending revision survives.
+        persistence.persistDraftDeckRevision.mockRejectedValueOnce(new Error("still full"));
+        await expect(useDraftStore.getState().launchNextMatch(vi.fn())).rejects.toThrow("still full");
+        expect(persistence.publishStagedDraftMatch).not.toHaveBeenCalled();
+        expect(useDraftStore.getState().pendingDeckRevision).not.toBeNull();
+
+        // Storage recovers: launchNextMatch persists session B + workspace B + run B together BEFORE publishing.
+        persistence.persistDraftDeckRevision.mockImplementationOnce(async (input) => {
+          persistedSessionJson = input.sessionJson;
+          persistedWorkspace = input.snapshot.workspace;
+          persistedRun = { ...input.expectedRun!, playerDeck: input.deck.playerDeck, companion: input.deck.companion };
+          return { status: "saved", run: persistedRun };
+        });
+        persistence.loadDraftRun.mockImplementation(async () => persistedRun);
+        persistence.publishStagedDraftMatch.mockImplementationOnce(async (input: { run?: DraftRunState }) => {
+          if (input.run) persistedRun = input.run;
+        });
         wasm.local_fifo_bot_deck.mockReturnValue({ main_deck: ["Opponent"], lands: {} });
+
         await useDraftStore.getState().launchNextMatch(vi.fn());
+        expect(useDraftStore.getState().pendingDeckRevision).toBeNull();
+        expect(persistedSessionJson).toBe("session-deck-B");
+        expect(persistedRun.playerDeck).toEqual(revised);
         expect(persistence.publishStagedDraftMatch).toHaveBeenCalledWith(expect.objectContaining({
           run: expect.objectContaining({ playerDeck: revised, results: [finishedMatch] }),
+        }));
+
+        // Match settles (activeMatch cleared, second result appended).
+        const { activeMatch: _settledMatch, ...withoutActive } = persistedRun;
+        persistedRun = {
+          ...withoutActive,
+          results: [...persistedRun.results, { gameId: "g2", result: "win" }],
+        };
+
+        // Reload: resume restores the DURABLY SAVED session B alongside settled run B.
+        persistence.inspectActiveQuickDraftLifecycle.mockResolvedValue({
+          id: "fifo-draft", setCode: "TST", difficulty: 2, phase: "playing", pickCount: 2,
+          updatedAt: Date.now(), localFifoSessionId: LOCAL_FIFO_SESSION_ID, runFormat: "run",
+        });
+        persistence.loadQuickDraftSession.mockResolvedValue({
+          sessionJson: persistedSessionJson, mainDeck: revised, landCounts: { Swamp: 1 },
+          poolSortMode: "color", poolPanelOpen: true, workspace: persistedWorkspace as never,
+        });
+        let restoredView = submittedView();
+        wasm.import_local_fifo_session.mockImplementationOnce((json: string) => {
+          restoredView = submittedView({ submitted_main_deck: json === "session-deck-B" ? revised : SUBMITTED });
+          return { owner: 11, view: restoredView };
+        });
+        wasm.local_fifo_set_llm_drafting.mockImplementationOnce(() => restoredView);
+        expect(await useDraftStore.getState().resumeDraft()).toMatchObject({ status: "resumed" });
+
+        // Launch the FOLLOWING match after reload: MUST still use deck B, never revert to deck A!
+        persistence.publishStagedDraftMatch.mockClear();
+        await useDraftStore.getState().launchNextMatch(vi.fn());
+        expect(persistence.publishStagedDraftMatch).toHaveBeenCalledWith(expect.objectContaining({
+          run: expect.objectContaining({ playerDeck: revised }),
+          payload: expect.objectContaining({ player: expect.objectContaining({ main_deck: revised }) }),
         }));
       });
 

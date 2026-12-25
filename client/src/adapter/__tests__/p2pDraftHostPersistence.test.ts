@@ -222,6 +222,59 @@ describe("P2PDraftHost persistence disposal", () => {
     }
   });
 
+  it("strips pick_log from public backup uploads without mutating the local snapshot", async () => {
+    const originalFetch = globalThis.fetch;
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response("", { status: 200 }));
+    globalThis.fetch = fetchMock;
+
+    try {
+      const host = new P2PDraftHost(
+        { id: "host-peer" } as never,
+        () => () => {},
+        { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+        "Premier",
+        8,
+        "Host",
+        "Swiss",
+        "Casual",
+        undefined,
+        undefined,
+        undefined,
+        "https://phase.example",
+      );
+      const privateHost = host as unknown as BackupHost;
+      privateHost.draftCode = "ABC123";
+      const pickLogEntry = {
+        pack_number: 0,
+        pick_number: 0,
+        offered_card_instance_ids: ["card-1", "card-2"],
+        picked_card_instance_ids: ["card-1"],
+      };
+      const snapshot = {
+        draftSessionJson: JSON.stringify({
+          draft_code: "ABC123",
+          status: "Drafting",
+          config: { rng_seed: 42 },
+          pick_log: [pickLogEntry],
+        }),
+      };
+
+      await privateHost.uploadBackupSnapshot(snapshot);
+
+      const [, requestInit] = fetchMock.mock.calls[0]!;
+      const request = JSON.parse(requestInit?.body as string);
+      const publicSnapshot = JSON.parse(request.snapshot_json);
+      const publicSession = JSON.parse(publicSnapshot.draftSessionJson);
+      expect(publicSession.pick_log).toBeUndefined();
+      expect(publicSession.config.rng_seed).toBe(0);
+      expect(publicSession.status).toBe("Drafting");
+      // Local snapshot object retains its original serialized session untouched.
+      expect(JSON.parse(snapshot.draftSessionJson).pick_log).toEqual([pickLogEntry]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it.each([
     [
       "malformed serialized session",

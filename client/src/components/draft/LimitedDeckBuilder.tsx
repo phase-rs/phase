@@ -35,7 +35,7 @@ import { HoverCardPreview } from "../card/HoverCardPreview";
 import { ManaCurve } from "./ManaCurve";
 import { AverageManaCost, DeckStatistics } from "./DeckStatistics";
 import { PickLogControl } from "./PickLogControl";
-import { SampleHandControl, type SampleDeckCopy } from "./SampleHandControl";
+import { SampleHandControl } from "./SampleHandControl";
 import { DraftWorkspace } from "./workspace/DraftWorkspace";
 import { DeckTextList, type DeckTextListRow, type DeckTextListSection } from "./workspace/DeckTextList";
 import { CardInspector, type InspectedCardInfo } from "./workspace/CardInspector";
@@ -876,10 +876,8 @@ function WorkspaceDeckBuilder({
     ),
     [workspace],
   );
-  const sampleDeck = useMemo<SampleDeckCopy[]>(
-    () => [...deckCards, ...deckVirtualBasics.map(({ instanceId, name }) => ({ instance_id: instanceId, name }))],
-    [deckCards, deckVirtualBasics],
-  );
+  // Sample-hand copies are projected by the engine in `analyze_workspace_deck`
+  // (`currentDeckAnalysis.sample_deck`), never assembled in React.
   const deckNames = useMemo(() => projectDeckNames(workspace, pool), [workspace, pool]);
   const commanderDeckEntries = useMemo(() => countProjectedNames(deckNames), [deckNames]);
   const commandersRequired = view.commanders_required;
@@ -1526,7 +1524,7 @@ function WorkspaceDeckBuilder({
       <ExportDeckControl deck={exportableDeck} triggerClassName={deckToolClass} />
       <SampleHandControl
         kind={view.kind}
-        deck={sampleDeck}
+        deck={deckAnalysis?.sample_deck ?? []}
         commanders={designationRequired ? commanders : []}
         triggerClassName={deckToolClass}
       />

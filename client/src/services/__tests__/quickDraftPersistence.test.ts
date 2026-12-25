@@ -2,19 +2,62 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const idb = vi.hoisted(() => {
   const records = new Map<string, unknown>();
+  let transactionCount = 0;
+  const storeFn = vi.fn(
+    <T,>(_mode: IDBTransactionMode, callback: (objectStore: IDBObjectStore) => T | Promise<T>): Promise<T> => {
+      transactionCount += 1;
+      const pendingWrites: Array<() => void> = [];
+      const tx = {
+        error: null as DOMException | null,
+        oncomplete: null as (() => void) | null,
+        onabort: null as (() => void) | null,
+        onerror: null as (() => void) | null,
+        abort: () => {
+          pendingWrites.length = 0;
+          tx.onabort?.();
+        },
+      };
+      const objectStore = {
+        transaction: tx,
+        get: (key: string) => {
+          const req = {
+            result: records.get(key),
+            error: null as DOMException | null,
+            onsuccess: null as (() => void) | null,
+            onerror: null as (() => void) | null,
+          };
+          queueMicrotask(() => {
+            req.onsuccess?.();
+            if (pendingWrites.length > 0) {
+              for (const write of pendingWrites) write();
+            }
+            tx.oncomplete?.();
+          });
+          return req;
+        },
+        put: (value: unknown, key: string) => {
+          pendingWrites.push(() => { records.set(key, value); });
+        },
+        delete: (key: string) => {
+          pendingWrites.push(() => { records.delete(key); });
+        },
+      };
+      return Promise.resolve(callback(objectStore as unknown as IDBObjectStore));
+    },
+  );
   return {
     records,
+    storeFn,
+    getTransactionCount: () => transactionCount,
+    resetTransactionCount: () => { transactionCount = 0; },
     del: vi.fn(async (key: string) => { records.delete(key); }),
     get: vi.fn(async (key: string) => records.get(key)),
     set: vi.fn(async (key: string, value: unknown) => { records.set(key, value); }),
-    setMany: vi.fn(async (entries: [string, unknown][]) => {
-      for (const [key, value] of entries) records.set(key, value);
-    }),
   };
 });
 
-vi.mock("idb-keyval", () => ({ del: idb.del, get: idb.get, set: idb.set, setMany: idb.setMany }));
-vi.mock("../draftPersistence", () => ({ getDraftStore: () => ({}) }));
+vi.mock("idb-keyval", () => ({ del: idb.del, get: idb.get, set: idb.set }));
+vi.mock("../draftPersistence", () => ({ getDraftStore: () => idb.storeFn }));
 
 import {
   drainQuickDraftPersistence,
@@ -52,6 +95,7 @@ describe("quick draft persistence coordinator", () => {
   beforeEach(async () => {
     await drainQuickDraftPersistence();
     idb.records.clear();
+    idb.resetTransactionCount();
     vi.clearAllMocks();
     localStorage.clear();
     sessionStorage.clear();
@@ -102,26 +146,106 @@ describe("quick draft persistence coordinator", () => {
   );
 
   describe("persistDraftDeckRevision", () => {
-    const run: DraftRunState = {
-      format: "run", results: [{ gameId: "g1", result: "win" }], playerDeck: ["Revised"],
-      opponentDeck: ["Opponent"], usedBotSeats: [1],
+    const baseRun: DraftRunState = {
+      format: "run",
+      results: [{ gameId: "g1", result: "win" }],
+      playerDeck: ["Original"],
+      opponentDeck: ["Opponent"],
+      usedBotSeats: [1],
+      lastOpponentSeat: 1,
+      min_deck_size: 40,
     };
+    const revisedDeck = { playerDeck: ["Revised"], companion: null };
     const revision = {
-      draftId: "revised", sessionJson: "revised-session", snapshot: uiState,
-      meta: { id: "revised", setCode: "TST", difficulty: 2, phase: "playing" as const, pickCount: 1, updatedAt: Date.now() },
+      draftId: "revised",
+      sessionJson: "revised-session",
+      snapshot: uiState,
+      deck: revisedDeck,
+      makeMeta: (run: DraftRunState | null) => ({
+        id: "revised",
+        setCode: "TST",
+        difficulty: 2,
+        phase: (run ? "playing" : "launching") as "playing" | "launching",
+        pickCount: 1,
+        updatedAt: Date.now(),
+      }),
     };
 
-    it("writes the session and its run in one transaction", async () => {
-      await persistDraftDeckRevision({ ...revision, run });
-      expect(idb.setMany).toHaveBeenCalledOnce();
-      expect(await loadDraftRun("revised")).toEqual(run);
+    it("checks the current run and updates only deck fields in one readwrite transaction", async () => {
+      await saveQuickDraftSession("revised", "original-session", uiState);
+      // Storage has an extra non-deck field (`booster_pack_pool`) that the captured copy did not mutate.
+      const storedRun: DraftRunState = { ...baseRun, booster_pack_pool: ["CubeCard"] };
+      await saveDraftRun("revised", storedRun);
+
+      const outcome = await persistDraftDeckRevision({ ...revision, expectedRun: baseRun });
+      expect(idb.getTransactionCount()).toBe(1);
+      expect(outcome).toEqual({
+        status: "saved",
+        run: { ...storedRun, playerDeck: ["Revised"], companion: null },
+      });
+      expect(await loadDraftRun("revised")).toEqual({ ...storedRun, playerDeck: ["Revised"], companion: null });
       expect((await loadQuickDraftSession("revised"))?.sessionJson).toBe("revised-session");
       expect(loadActiveQuickDraft()?.phase).toBe("playing");
     });
 
-    it("drops a launch that never started, whose deck was replaced", async () => {
-      await saveDraftRun("revised", { ...run, results: [], playerDeck: ["Old"] });
-      await persistDraftDeckRevision({ ...revision, run: null });
+    it("refuses a stale edit when another tab launched a pending match", async () => {
+      await saveQuickDraftSession("revised", "original-session", uiState);
+      const otherTabRun: DraftRunState = {
+        ...baseRun,
+        usedBotSeats: [1, 2],
+        lastOpponentSeat: 2,
+        activeMatch: {
+          draftId: "revised", gameId: "g2", format: "run", resultCountAtLaunch: 1,
+          botSeat: 2, opponentDeck: ["Opponent 2"],
+        },
+      };
+      await saveDraftRun("revised", otherTabRun);
+
+      const outcome = await persistDraftDeckRevision({ ...revision, expectedRun: baseRun });
+      expect(outcome).toEqual({ status: "conflict", reason: "pending-match", currentRun: otherTabRun });
+      expect(await loadDraftRun("revised")).toEqual(otherTabRun);
+      expect((await loadQuickDraftSession("revised"))?.sessionJson).toBe("original-session");
+    });
+
+    it("refuses a stale edit when another tab recorded a match result or used another opponent", async () => {
+      await saveQuickDraftSession("revised", "original-session", uiState);
+      const settledInOtherTab: DraftRunState = {
+        ...baseRun,
+        results: [...baseRun.results, { gameId: "g2", result: "loss" }],
+        usedBotSeats: [1, 2],
+        lastOpponentSeat: 2,
+      };
+      await saveDraftRun("revised", settledInOtherTab);
+
+      const outcome = await persistDraftDeckRevision({ ...revision, expectedRun: baseRun });
+      expect(outcome).toEqual({ status: "conflict", reason: "stale-run", currentRun: settledInOtherTab });
+      expect(await loadDraftRun("revised")).toEqual(settledInOtherTab);
+      expect((await loadQuickDraftSession("revised"))?.sessionJson).toBe("original-session");
+    });
+
+    it("refuses a pre-match edit when another tab already started the run", async () => {
+      await saveQuickDraftSession("revised", "original-session", uiState);
+      const startedInOtherTab: DraftRunState = {
+        ...baseRun,
+        results: [],
+        usedBotSeats: [1],
+        activeMatch: {
+          draftId: "revised", gameId: "g1", format: "run", resultCountAtLaunch: 0,
+          botSeat: 1, opponentDeck: ["Opponent"],
+        },
+      };
+      await saveDraftRun("revised", startedInOtherTab);
+
+      const outcome = await persistDraftDeckRevision({ ...revision, expectedRun: null });
+      expect(outcome).toEqual({ status: "conflict", reason: "pending-match", currentRun: startedInOtherTab });
+      expect(await loadDraftRun("revised")).toEqual(startedInOtherTab);
+      expect((await loadQuickDraftSession("revised"))?.sessionJson).toBe("original-session");
+    });
+
+    it("drops an abandoned pre-match artifact with no active match or history atomically", async () => {
+      await saveDraftRun("revised", { ...baseRun, results: [], usedBotSeats: [], playerDeck: ["Old"] });
+      const outcome = await persistDraftDeckRevision({ ...revision, expectedRun: null });
+      expect(outcome).toEqual({ status: "saved", run: null });
       expect(await loadDraftRun("revised")).toBeNull();
       expect((await loadQuickDraftSession("revised"))?.sessionJson).toBe("revised-session");
     });

@@ -1,35 +1,29 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
   drawSampleHand,
-  type DraftCardInstance,
   type DraftKind,
+  type SampleDeckCard,
   type SampleHand,
-  type SampleHandRequest,
+  type SampleHandAction,
 } from "../../adapter/draft-adapter";
 import { menuButtonClass } from "../menu/buttonStyles";
 import { ModalPanelShell } from "../ui/ModalPanelShell";
 import { DraftCardTile } from "./DraftCardTile";
 
-/** A copy in the sampled deck: a drafted card, or an added one known by its name. */
-export type SampleDeckCopy = Pick<DraftCardInstance, "instance_id" | "name">
-  & Partial<Pick<DraftCardInstance, "set_code" | "collector_number" | "printing">>;
-
 interface SampleHandControlProps {
   kind: DraftKind;
-  deck: readonly SampleDeckCopy[];
+  /** Engine-projected deck copies from `DraftWorkspaceDeckAnalysis.sample_deck`. */
+  deck: readonly SampleDeckCard[];
   /** The deck's designated commanders. */
   commanders: readonly string[];
   /** Styles the trigger in the caller's button system, given whether it is disabled. */
   triggerClassName: (disabled: boolean) => string;
 }
 
-/** What the player has done with this hand. The engine turns it into the hand itself. */
-type SamplePlay = Pick<SampleHandRequest, "seed" | "mulligans" | "bottomed_ids" | "draws">;
-
-function newHand(): SamplePlay {
-  return { seed: Math.floor(Math.random() * 0xffffffff), mulligans: 0, bottomed_ids: [], draws: 0 };
+function randomSeed(): number {
+  return Math.floor(Math.random() * 0xffffffff);
 }
 
 /** The button that opens sample opening hands for the deck being built. */
@@ -64,39 +58,90 @@ export function SampleHandControl({ kind, deck, commanders, triggerClassName }: 
   );
 }
 
+type SampleAnswer =
+  | { status: "ready"; requestId: number; hand: SampleHand }
+  | { status: "unavailable"; requestId: number };
+
 function SampleHandPlay({ kind, deck, commanders }: Pick<SampleHandControlProps, "kind" | "deck" | "commanders">) {
   const { t } = useTranslation("draft");
   const handRef = useRef<HTMLUListElement>(null);
-  const [play, setPlay] = useState(newHand);
-  const [answer, setAnswer] = useState<{ hand: SampleHand } | "unavailable" | null>(null);
+  const requestIdRef = useRef(0);
+  const deckRef = useRef({ kind, deck, commanders });
+  deckRef.current = { kind, deck, commanders };
+
+  const [activeRequestId, setActiveRequestId] = useState(0);
+  const [answer, setAnswer] = useState<SampleAnswer | null>(null);
+
   // By value: the builder hands over equal lists on every render.
-  const deckKey = JSON.stringify([
-    kind, deck.map(({ instance_id, name }) => ({ instance_id, name })), commanders,
-  ]);
-  const cardsById = useMemo(() => new Map(deck.map((card) => [card.instance_id, card])), [deck]);
+  const deckKey = JSON.stringify([kind, deck, commanders]);
+
+  const dispatchAction = useCallback((action: SampleHandAction, currentHand: SampleHand | null) => {
+    const requestId = requestIdRef.current + 1;
+    requestIdRef.current = requestId;
+    setActiveRequestId(requestId);
+    const { kind: currentKind, deck: currentDeck, commanders: currentCommanders } = deckRef.current;
+    void drawSampleHand({
+      kind: currentKind,
+      deck: [...currentDeck],
+      commanders: [...currentCommanders],
+      state: action.kind === "new_hand" ? null : currentHand?.state ?? null,
+      action,
+    }).then(
+      (hand) => {
+        if (requestIdRef.current === requestId) {
+          setAnswer({ status: "ready", requestId, hand });
+        }
+      },
+      () => {
+        if (requestIdRef.current === requestId) {
+          setAnswer({ status: "unavailable", requestId });
+        }
+      },
+    );
+  }, []);
 
   useEffect(() => {
-    const [sampledKind, cards, designated] = JSON.parse(deckKey) as
-      [DraftKind, SampleHandRequest["deck"], string[]];
-    let current = true;
-    drawSampleHand({ kind: sampledKind, deck: cards, commanders: designated, ...play }).then(
-      (hand) => { if (current) setAnswer({ hand }); },
-      () => { if (current) setAnswer("unavailable"); },
-    );
-    return () => { current = false; };
-  }, [deckKey, play]);
+    dispatchAction({ kind: "new_hand", seed: randomSeed() }, null);
+    return () => {
+      // Invalidate any in-flight request when unmounting or when the deck changes.
+      requestIdRef.current += 1;
+    };
+  }, [deckKey, dispatchAction]);
 
-  if (answer === "unavailable") {
+  const isCurrent = answer !== null && answer.requestId === activeRequestId;
+  if (isCurrent && answer.status === "unavailable") {
     return <p role="alert" className="text-sm text-amber-300/80">{t("sampleHand.unavailable")}</p>;
   }
-  const hand = answer?.hand;
-  const choosing = hand !== undefined && hand.cards_to_bottom > 0;
-  const putOnBottom = (instanceId: string) => {
-    setPlay((current) => ({ ...current, bottomed_ids: [...current.bottomed_ids, instanceId] }));
+
+  // Controls bind strictly to the settled answer for `activeRequestId`.
+  // While any request is pending, `currentHand` is `null` so stale buttons
+  // cannot dispatch against a hand being replaced.
+  const currentHand = isCurrent && answer.status === "ready" ? answer.hand : null;
+  const displayedHand = answer?.status === "ready" ? answer.hand : null;
+
+  const mulliganAction = currentHand?.available_actions.find(
+    (candidate): candidate is Extract<SampleHandAction, { kind: "mulligan" }> => candidate.kind === "mulligan",
+  ) ?? null;
+  const drawAction = currentHand?.available_actions.find(
+    (candidate): candidate is Extract<SampleHandAction, { kind: "draw" }> => candidate.kind === "draw",
+  ) ?? null;
+  const bottomActions = new Map<string, Extract<SampleHandAction, { kind: "put_on_bottom" }>>();
+  if (currentHand !== null) {
+    for (const candidate of currentHand.available_actions) {
+      if (candidate.kind === "put_on_bottom") {
+        bottomActions.set(candidate.instance_id, candidate);
+      }
+    }
+  }
+
+  const choosing = displayedHand !== null && displayedHand.cards_to_bottom > 0;
+  const putOnBottom = (bottomAction: Extract<SampleHandAction, { kind: "put_on_bottom" }>) => {
+    if (currentHand === null) return;
+    dispatchAction(bottomAction, currentHand);
     // The chosen card leaves the hand and takes its focus along.
     handRef.current?.focus();
   };
-  const action = (label: string, tone: "emerald" | "neutral", enabled: boolean, onClick: () => void) => (
+  const actionButton = (label: string, tone: "emerald" | "neutral", enabled: boolean, onClick: () => void) => (
     <button
       type="button"
       onClick={onClick}
@@ -110,17 +155,28 @@ function SampleHandPlay({ kind, deck, commanders }: Pick<SampleHandControlProps,
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
-        {action(t("sampleHand.newHand"), "emerald", true, () => setPlay(newHand()))}
-        {action(t("sampleHand.mulligan"), "neutral", hand?.can_mulligan === true, () => setPlay((current) => (
-          { ...current, mulligans: current.mulligans + 1 }
-        )))}
-        {action(t("sampleHand.draw"), "neutral", hand?.can_draw === true, () => setPlay((current) => (
-          { ...current, draws: current.draws + 1 }
-        )))}
+        {actionButton(
+          t("sampleHand.newHand"),
+          "emerald",
+          true,
+          () => dispatchAction({ kind: "new_hand", seed: randomSeed() }, null),
+        )}
+        {actionButton(
+          t("sampleHand.mulligan"),
+          "neutral",
+          mulliganAction !== null,
+          () => { if (mulliganAction !== null && currentHand !== null) dispatchAction(mulliganAction, currentHand); },
+        )}
+        {actionButton(
+          t("sampleHand.draw"),
+          "neutral",
+          drawAction !== null,
+          () => { if (drawAction !== null && currentHand !== null) dispatchAction(drawAction, currentHand); },
+        )}
         <p role="status" className="text-sm text-fg-muted">
-          {hand !== undefined && (choosing
-            ? t("sampleHand.chooseBottom", { count: hand.cards_to_bottom })
-            : t("sampleHand.summary", { hand: hand.hand_ids.length, library: hand.library_count }))}
+          {displayedHand !== null && (choosing
+            ? t("sampleHand.chooseBottom", { count: displayedHand.cards_to_bottom })
+            : t("sampleHand.summary", { hand: displayedHand.hand.length, library: displayedHand.library_count }))}
         </p>
       </div>
       <ul
@@ -129,26 +185,18 @@ function SampleHandPlay({ kind, deck, commanders }: Pick<SampleHandControlProps,
         aria-label={t("sampleHand.hand")}
         className="grid grid-cols-3 gap-2 outline-none sm:grid-cols-4 lg:grid-cols-7"
       >
-        {hand?.hand_ids.map((instanceId) => {
-          const card = cardsById.get(instanceId);
-          if (card === undefined) return null;
-          const tile = (
-            <DraftCardTile
-              name={card.name}
-              sourcePrinting={card.set_code !== undefined && card.collector_number !== undefined
-                ? { setCode: card.set_code, collectorNumber: card.collector_number }
-                : undefined}
-              printing={card.printing}
-            />
-          );
+        {displayedHand?.hand.map((card) => {
+          const bottomAction = bottomActions.get(card.instance_id);
+          const tile = <DraftCardTile card={card} />;
           return (
-            <li key={instanceId} className="overflow-hidden rounded-[4.75%] ring-1 ring-white/10">
+            <li key={card.instance_id} className="overflow-hidden rounded-[4.75%] ring-1 ring-white/10">
               {choosing ? (
                 <button
                   type="button"
+                  disabled={bottomAction === undefined}
                   aria-label={t("sampleHand.bottomCard", { name: card.name })}
-                  onClick={() => putOnBottom(instanceId)}
-                  className="block w-full cursor-pointer transition-opacity hover:opacity-70 focus-visible:opacity-70"
+                  onClick={() => { if (bottomAction !== undefined) putOnBottom(bottomAction); }}
+                  className="block w-full cursor-pointer transition-opacity hover:opacity-70 focus-visible:opacity-70 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {tile}
                 </button>

@@ -1,4 +1,4 @@
-import { del, get, set, setMany } from "idb-keyval";
+import { del, get, set } from "idb-keyval";
 import type { DeckPrinting } from "../adapter/types";
 
 import { ACTIVE_QUICK_DRAFT_KEY, DRAFT_RUN_KEY_PREFIX, QUICK_DRAFT_KEY_PREFIX } from "../constants/storage";
@@ -369,28 +369,137 @@ export function publishInitialDraftMatch(input: {
   });
 }
 
+/** Only the deck fields a deck revision owns on a durable run. */
+export interface DraftDeckRevisionDeck {
+  playerDeck: string[];
+  playerMainPrintings?: DeckPrinting[];
+  companion: string | null;
+}
+
+export type DraftDeckRevisionConflictReason =
+  | "pending-match"
+  | "stale-run"
+  | "run-complete"
+  | "run-missing"
+  | "run-started";
+
+export type PersistDraftDeckRevisionResult =
+  | { status: "saved"; run: DraftRunState | null }
+  | { status: "conflict"; reason: DraftDeckRevisionConflictReason; currentRun: DraftRunState | null };
+
+function isRunComplete(run: DraftRunState): boolean {
+  const { maxWins, maxLosses } = runLimits(run.format);
+  let wins = 0;
+  let losses = 0;
+  for (const entry of run.results) {
+    if (entry.result === "win") wins += 1;
+    else if (entry.result === "loss") losses += 1;
+  }
+  return wins >= maxWins || losses >= maxLosses;
+}
+
+function sameRunProgress(current: DraftRunState, expected: DraftRunState): boolean {
+  return current.format === expected.format
+    && current.results.length === expected.results.length
+    && current.results.every((entry, index) => (
+      entry.gameId === expected.results[index]?.gameId
+      && entry.result === expected.results[index]?.result
+    ))
+    && current.usedBotSeats.length === expected.usedBotSeats.length
+    && current.usedBotSeats.every((seat, index) => seat === expected.usedBotSeats[index])
+    && current.lastOpponentSeat === expected.lastOpponentSeat;
+}
+
 /**
- * Save a deck revised between matches. `run` is the run that plays it next, or
- * `null` before the first match, when any stored run is a launch that never
- * started and holds the replaced deck. A run and its session are written in one
- * transaction, so neither is ever stored with the other's old deck.
+ * Save a deck revised before or between matches in one atomic IndexedDB
+ * `readwrite` transaction. Reads the current durable run inside that
+ * transaction, refuses stale cross-tab edits (a pending match, newly recorded
+ * result, changed opponent history, completed run, or removed run), and merges
+ * only the deck fields onto the current run so match state and results owned by
+ * another tab can never be overwritten.
  */
 export function persistDraftDeckRevision(input: {
   draftId: string;
   sessionJson: string;
   snapshot: QuickDraftSnapshotInput;
-  run: DraftRunState | null;
-  meta: ActiveQuickDraftMeta;
-}): Promise<void> {
+  expectedRun: DraftRunState | null;
+  deck: DraftDeckRevisionDeck;
+  makeMeta: (run: DraftRunState | null) => ActiveQuickDraftMeta;
+}): Promise<PersistDraftDeckRevisionResult> {
   return enqueuePersistence(async () => {
-    const { draftId, run } = input;
+    const { draftId, expectedRun, deck } = input;
+    // Compress before opening the IDB transaction so no non-IDB microtask runs
+    // while the transaction is active.
     const session = await quickDraftSessionRecord(input.sessionJson, input.snapshot);
-    if (run === null) await rawDeleteDraftRun(draftId);
-    await setMany([
-      [QUICK_DRAFT_KEY_PREFIX + draftId, session],
-      ...(run === null ? [] : [[DRAFT_RUN_KEY_PREFIX + draftId, run] as [string, DraftRunState]]),
-    ], getDraftStore());
-    rawWriteMeta(input.meta);
+    const store = getDraftStore();
+    const outcome = await store("readwrite", (objectStore) => new Promise<PersistDraftDeckRevisionResult>(
+      (resolve, reject) => {
+        const tx = objectStore.transaction;
+        const readRequest = objectStore.get(DRAFT_RUN_KEY_PREFIX + draftId);
+        readRequest.onerror = () => reject(readRequest.error ?? new Error("Failed to read draft run"));
+        readRequest.onsuccess = () => {
+          try {
+            const currentRun = readRequest.result as DraftRunState | undefined;
+            if (expectedRun === null) {
+              if (currentRun !== undefined) {
+                if (currentRun.activeMatch !== undefined) {
+                  resolve({ status: "conflict", reason: "pending-match", currentRun });
+                  return;
+                }
+                if (currentRun.results.length > 0 || currentRun.usedBotSeats.length > 0) {
+                  resolve({ status: "conflict", reason: "run-started", currentRun });
+                  return;
+                }
+                // An abandoned pre-match run with no active match or history can be cleared atomically.
+                objectStore.delete(DRAFT_RUN_KEY_PREFIX + draftId);
+              }
+              objectStore.put(session, QUICK_DRAFT_KEY_PREFIX + draftId);
+              tx.oncomplete = () => resolve({ status: "saved", run: null });
+              tx.onabort = () => reject(tx.error ?? new Error("Draft revision transaction aborted"));
+              tx.onerror = () => reject(tx.error ?? new Error("Draft revision transaction failed"));
+              return;
+            }
+
+            if (currentRun === undefined) {
+              resolve({ status: "conflict", reason: "run-missing", currentRun: null });
+              return;
+            }
+            if (currentRun.activeMatch !== undefined) {
+              resolve({ status: "conflict", reason: "pending-match", currentRun });
+              return;
+            }
+            if (isRunComplete(currentRun)) {
+              resolve({ status: "conflict", reason: "run-complete", currentRun });
+              return;
+            }
+            if (!sameRunProgress(currentRun, expectedRun)) {
+              resolve({ status: "conflict", reason: "stale-run", currentRun });
+              return;
+            }
+
+            const { playerMainPrintings: _replaced, ...rest } = currentRun;
+            const updatedRun: DraftRunState = {
+              ...rest,
+              playerDeck: deck.playerDeck,
+              ...(deck.playerMainPrintings === undefined ? {} : { playerMainPrintings: deck.playerMainPrintings }),
+              companion: deck.companion,
+            };
+            objectStore.put(session, QUICK_DRAFT_KEY_PREFIX + draftId);
+            objectStore.put(updatedRun, DRAFT_RUN_KEY_PREFIX + draftId);
+            tx.oncomplete = () => resolve({ status: "saved", run: updatedRun });
+            tx.onabort = () => reject(tx.error ?? new Error("Draft revision transaction aborted"));
+            tx.onerror = () => reject(tx.error ?? new Error("Draft revision transaction failed"));
+          } catch (error) {
+            try { tx.abort(); } catch { /* ignore */ }
+            reject(error);
+          }
+        };
+      },
+    ));
+    if (outcome.status === "saved") {
+      rawWriteMeta(input.makeMeta(outcome.run));
+    }
+    return outcome;
   });
 }
 

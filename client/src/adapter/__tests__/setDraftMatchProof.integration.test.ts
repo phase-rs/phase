@@ -361,7 +361,7 @@ describe("Set draft to real bot match", () => {
       await withDraftEngineOperation((lease) =>
         lease.quickSession(runtime).submitDeck(mainDeck, [], PROOF_NOW_MS, null, mainCopySelection));
       const picks = await withDraftEngineOperation((lease) => lease.quickSession(runtime).pickLog());
-      expect(picks.flatMap((pick) => pick.picked_card_instance_ids))
+      expect(picks.flatMap((pick) => pick.offered.filter((item) => item.selection === "picked").map((item) => item.card.instance_id)))
         .toEqual(sealed ? [] : view.pool.map((card) => card.instance_id));
       expect(await withDraftEngineOperation((lease) => started ? lease.localFifoView(started.owner) : lease.getView()))
         .toMatchObject({ status: submittedStatus, submitted_main_printings: rows });

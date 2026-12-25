@@ -88,8 +88,6 @@ function PickLogReview({ loadPickLog }: Pick<PickLogControlProps, "loadPickLog">
     downloadBlob("draft-log.txt", new Blob([formatDraftPickLog(log)], { type: "text/plain" }))
       .catch(() => undefined);
   };
-  const picked = new Set(entry.picked_card_instance_ids);
-
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -109,19 +107,15 @@ function PickLogReview({ loadPickLog }: Pick<PickLogControlProps, "loadPickLog">
         {button(t("pickLog.save"), true, handleSave)}
       </div>
       <ul aria-label={label(entry)} className="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-5">
-        {entry.offered.map((card) => {
-          const taken = picked.has(card.instance_id);
+        {entry.offered.map((item) => {
+          const taken = item.selection === "picked";
           return (
             <li
-              key={card.instance_id}
+              key={item.card.instance_id}
               data-picked={taken || undefined}
               className={`relative overflow-hidden rounded-[4.75%] ${taken ? "ring-2 ring-jade" : "opacity-60 ring-1 ring-white/10"}`}
             >
-              <DraftCardTile
-                name={card.name}
-                sourcePrinting={{ setCode: card.set_code, collectorNumber: card.collector_number }}
-                printing={card.printing}
-              />
+              <DraftCardTile card={item.card} />
               {taken && (
                 <span className="absolute inset-x-0 bottom-0 bg-slate-950/85 py-1 text-center text-xs font-semibold text-jade-text">
                   {t("pickLog.picked")}

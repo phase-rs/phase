@@ -591,12 +591,12 @@ impl<'a> PoolFilterMatcher<'a> {
         self.query.is_empty()
             || card.name.to_lowercase().contains(&self.query)
             || contains_at_word_start(&card.type_line.to_lowercase(), &self.query)
-            || self.rules_text_matches(card)
+            || self.card_faces_match(card)
     }
 
-    /// CR 207.1: whether the query matches the rules text in the text box of any
-    /// face of the card `card` names.
-    fn rules_text_matches(&self, card: &DraftCardInstance) -> bool {
+    /// CR 207.1 + CR 712.8: whether the query matches the name, type line, or
+    /// rules text of any face of the card `card` names.
+    fn card_faces_match(&self, card: &DraftCardInstance) -> bool {
         let Some((cards, face)) = self
             .cards
             .and_then(|cards| Some((cards, cards.get_face_by_name(&card.name)?)))
@@ -605,8 +605,16 @@ impl<'a> PoolFilterMatcher<'a> {
         };
         std::iter::once(face)
             .chain(cards.other_faces_of_card(face))
-            .filter_map(|face| face.oracle_text.as_deref())
-            .any(|text| contains_at_word_start(&text.to_lowercase(), &self.query))
+            .any(|face| {
+                face.name.to_lowercase().contains(&self.query)
+                    || contains_at_word_start(
+                        &crate::cube::type_line(&face.card_type).to_lowercase(),
+                        &self.query,
+                    )
+                    || face.oracle_text.as_deref().is_some_and(|text| {
+                        contains_at_word_start(&text.to_lowercase(), &self.query)
+                    })
+            })
     }
 
     /// CR 205.2b + CR 105.2: a card matches a type or color selection through
@@ -3290,6 +3298,54 @@ mod tests {
             Some(&cards),
         );
         assert_eq!((projection.matching, projection.total), (2, pool.len()));
+
+        // CR 712.8: Valki, God of Lies // Tibalt, Cosmic Impostor carries only
+        // the front face's type line (`Legendary Creature — God`) in the pool,
+        // and neither face's Oracle text contains "planeswalker". Searching
+        // "planeswalker" or "tibalt" must still find it through its back face.
+        let mdfc_db = CardDatabase::from_json_str(
+            r#"{
+                "valki, god of lies": {
+                    "name": "Valki, God of Lies",
+                    "card_type": {
+                        "supertypes": ["Legendary"],
+                        "core_types": ["Creature"],
+                        "subtypes": ["God"]
+                    },
+                    "oracle_text": "When Valki enters, each opponent reveals their hand.",
+                    "layout_kind": "modal_dfc",
+                    "back_face": {
+                        "name": "Tibalt, Cosmic Impostor",
+                        "card_type": {
+                            "supertypes": ["Legendary"],
+                            "core_types": ["Planeswalker"],
+                            "subtypes": ["Tibalt"]
+                        },
+                        "oracle_text": "As Tibalt enters, you get an emblem."
+                    }
+                }
+            }"#,
+        )
+        .expect("MDFC database fixture loads");
+        let mdfc_pool = [draft_card(
+            "Valki, God of Lies",
+            &["B"],
+            2,
+            "Legendary Creature — God",
+        )];
+        let search_mdfc = |query: &str| {
+            filter_pool_listing(
+                &mdfc_pool,
+                &PoolFilter {
+                    query: query.to_string(),
+                    ..PoolFilter::default()
+                },
+                Some(&mdfc_db),
+            )
+        };
+        assert_eq!(search_mdfc("planeswalker"), ["Valki, God of Lies"]);
+        assert_eq!(search_mdfc("tibalt"), ["Valki, God of Lies"]);
+        assert!(search_mdfc("sorcery").is_empty());
     }
 
     #[test]

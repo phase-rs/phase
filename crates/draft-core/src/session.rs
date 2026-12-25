@@ -57,6 +57,19 @@ impl DraftSession {
         u8::try_from(seat).ok()
     }
 
+    /// The seat of an explicitly local single-player draft (never a hosted
+    /// multiplayer pod that happened to start with one human and bot fill).
+    pub(crate) fn local_solo_seat(&self) -> Option<u8> {
+        let procedure = self.kind.procedure();
+        if procedure.post_draft_play == PostDraftPlay::CompleteImmediately
+            && procedure.launch_capability() == DraftLaunchCapability::None
+        {
+            self.solo_seat()
+        } else {
+            None
+        }
+    }
+
     /// Whether this session accepts a `SubmitDeck` now: always while
     /// deckbuilding; between rounds only where the pod policy permits deck
     /// changes between matches (MTR 7.3); and in a solo event for as long as
@@ -71,7 +84,6 @@ impl DraftSession {
     /// and a completed Commander draft (CR 903.13a) has gone on to its
     /// multiplayer game.
     pub(crate) fn deck_submission_open(&self) -> bool {
-        let procedure = self.kind.procedure();
         match self.status {
             DraftStatus::Deckbuilding => true,
             DraftStatus::RoundComplete => self
@@ -79,11 +91,7 @@ impl DraftSession {
                 .pod_policy
                 .permits_deck_changes_between_matches(),
             DraftStatus::Pairing => self.solo_seat().is_some() && self.pairings.is_empty(),
-            DraftStatus::Complete => {
-                self.solo_seat().is_some()
-                    && procedure.post_draft_play == PostDraftPlay::CompleteImmediately
-                    && procedure.launch_capability() == DraftLaunchCapability::None
-            }
+            DraftStatus::Complete => self.local_solo_seat().is_some(),
             DraftStatus::Lobby
             | DraftStatus::Drafting
             | DraftStatus::Review
