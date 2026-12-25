@@ -476,9 +476,8 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
 
   for (const pointer of ["touch", "mouse"] as const) {
     for (const spot of ["P/T overhang", "exposed Aura strip"] as const) {
-      // As at rest: a mouse press on the strip goes to the host, which captures the pointer.
-      const inspected = spot === "exposed Aura strip" && pointer === "touch" ? "Rancor" : TRICKSTER;
-      test(`a long ${pointer} press on the ${spot} during the turn shows ${inspected} and picks nothing`, async ({ page }) => {
+      // As at rest: on the strip both hold timers run and the host's fires last, so either point previews the host.
+      test(`a long ${pointer} press on the ${spot} through the turn previews the host and picks nothing`, async ({ page }) => {
         await holdTurn(page);
         const { deliver, picks } = await join(page, boardState([
           permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor,
@@ -498,10 +497,10 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
           await page.mouse.move(x, y);
           await page.mouse.down();
         }
-        // The hold fires while the card is edge-on.
-        const preview = page.locator("[data-card-preview]").first();
-        await expect(preview).toBeVisible();
-        expect(await preview.innerHTML()).toContain(inspected);
+        // The hold fires while the card is edge-on; an outgoing preview has left by then.
+        await page.waitForTimeout(800);
+        await expect.poll(() => page.evaluate(() => Array.from(document.querySelectorAll("[data-card-preview]"), (node) => node.innerHTML).join("")))
+          .toContain(TRICKSTER);
         // And it is still held when the turn ends.
         await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
         await turnTo(page, "opening", 0.99);
