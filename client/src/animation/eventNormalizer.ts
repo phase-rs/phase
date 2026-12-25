@@ -922,6 +922,15 @@ function findFallbackRun(
     hitCount++;
     index += unit.consumed.length;
   }
+  // Prevented hits farther on in this damage step belong to the same swarm (`withPreventedHits`).
+  const apart = new Set<number>();
+  for (let at = index; at < events.length && !endsDamage(events[at], true); at++) {
+    const hit = events[at];
+    if (consumed.has(at) || !isCombatPlayerDamage(hit, playerId) || hit.data.amount !== 0) continue;
+    apart.add(at);
+    sourceIds.push(hit.data.source_id);
+    hitCount++;
+  }
 
   if (hitCount < GROUPED_COMBAT_DAMAGE_THRESHOLD) return null;
 
@@ -948,7 +957,7 @@ function findFallbackRun(
 
   return {
     nextIndex: index,
-    consumedIndices: unlinkedLife.indices,
+    consumedIndices: new Set([...unlinkedLife.indices, ...apart]),
     step: buildGroupedStep(
       playerId,
       sourceIds,
@@ -1270,7 +1279,8 @@ export function normalizeEvents(
       ? null
       : findFallbackRun(events, index, pacingMultipliers, heldLosses, skipIndices);
     if (fallbackRun) {
-      carryPrevented(fallbackRun.step, Array.from({ length: fallbackRun.nextIndex - index }, (_, at) => index + at));
+      const inRun = Array.from({ length: fallbackRun.nextIndex - index }, (_, at) => index + at);
+      carryPrevented(fallbackRun.step, [...inRun, ...(fallbackRun.consumedIndices ?? [])]);
       steps.push(fallbackRun.step);
       for (const consumed of fallbackRun.consumedIndices ?? []) skipIndices.add(consumed);
       index = fallbackRun.nextIndex - 1;

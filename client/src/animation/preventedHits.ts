@@ -91,14 +91,17 @@ function isResultOf(event: GameEvent | undefined, { data: { target } }: DamageDe
     || (event?.type === "PlayerCounterChanged" && event.data.player === target.Player);
 }
 
+/** What a shield dealt back, and the reports around it. */
+const isDealtBack = (event: GameEvent | undefined): boolean =>
+  (event?.type === "DamageDealt" && !event.data.is_combat)
+  || event?.type === "EffectResolved" || event?.type === "ReplacementApplied" || event?.type === "DamagePrevented";
+
 /**
- * Where the swing of a hit that was prevented in full joins `events`. A combat
- * swing goes ahead of the first hit of its damage step that attacks later, and of
- * what that hit did. With none, one at a player goes ahead of the step's totals,
- * which follow the hits that were dealt: a swarm's flurry counts the hits up to
- * its total. Any combat swing goes ahead of what a shield dealt back: shields are
- * reported in the order they were set up, so one may name the damage another
- * dealt back before the hit that caused it.
+ * Where the swing of a fully prevented hit joins `events`: a combat swing goes ahead
+ * of the first hit of its damage step that attacks later, with what that hit did;
+ * else, at a player, ahead of the step's totals, up to which a flurry counts its
+ * hits. What a shield dealt back is reported first but plays after the swing, also
+ * when that puts the swing ahead of an earlier attacker.
  */
 function swingIndex(
   events: readonly GameEvent[],
@@ -110,21 +113,24 @@ function swingIndex(
   if (share.kind !== "Combat") return reportIndex;
   let later: number | undefined;
   let totals: number | undefined;
+  let answer: number | undefined;
   for (let index = reportIndex - 1; index >= 0 && !endsDamage(events[index], true); index--) {
     const event = events[index];
     if (event.type === "CombatDamageDealtToPlayer") {
       if (totals === index + 1 || (totals === undefined && "Player" in target && event.data.player_id === target.Player)) totals = index;
+    } else if (event.type === "DamageDealt" && !event.data.is_combat && sameTarget(event.data.target, { Object: share.source_id })) {
+      answer = index;
     } else if (facts && event.type === "DamageDealt" && event.data.is_combat
       && attackPosition(facts, event.data.source_id) > attackPosition(facts, share.source_id)) {
       later = index;
       while (isResultOf(events[later - 1], event)) later--;
     }
   }
-  const place = later ?? totals;
-  if (place !== undefined) return place;
-  let end = reportIndex;
-  for (let last = events[end - 1]; last?.type === "DamageDealt" && !last.data.is_combat; last = events[end - 1]) end--;
-  return end;
+  let place = later ?? totals ?? reportIndex;
+  for (let index = place - 1; isDealtBack(events[index]); index--) {
+    if (events[index].type === "DamageDealt") place = index;
+  }
+  return Math.min(place, answer ?? place);
 }
 
 /** The report's shares, or none when an older host left out what kind they are or whether they ended their hit. */
@@ -134,13 +140,11 @@ function sharesOf(event: GameEvent): readonly Share[] {
 }
 
 /**
- * CR 615.6: prevented damage never happens, but the attack or spell that would
- * have dealt it still plays. A share that brought damage to 0 (`ended`) needs a
- * hit to show it: with none reported it becomes a hit of 0, which swings, pairs
- * and is timed like any other. CR 120.8 means the engine never reports a real hit
- * of 0. The rest of any other share's hit is reported by itself, maybe in an
- * earlier batch, so such a share never makes a swing; without its hit here it
- * stays a report of its own. A report without usable shares stays as it is.
+ * CR 615.6: prevented damage never happens, but the attack or spell that would have
+ * dealt it still plays. A share that `ended` its hit makes a hit of 0 when none is
+ * there to join, which swings and is timed like any other (the engine reports no real
+ * hit of 0, CR 120.8). Any other share's hit is reported by itself, maybe in an earlier
+ * batch: without it here, the share stays a report of its own.
  */
 export function withPreventedHits(reported: GameEvent[], combat?: CombatState | null): PlayedHits {
   const prevented = new Map<GameEvent, PreventedShare[]>();

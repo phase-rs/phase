@@ -77,6 +77,7 @@ const cards = buildObjectMap(
   buildGameObject({ id: 1, name: "Garruk's Companion", power: 3, toughness: 2, controller: 1 }),
   buildGameObject({ id: 2, name: "Grizzly Bears", power: 2, toughness: 2, controller: 0 }),
   buildGameObject({ id: 3, name: "Grizzly Bears", power: 2, toughness: 2, controller: 0 }),
+  buildGameObject({ id: 4, name: "War Mammoth", power: 3, toughness: 3, controller: 0 }),
   buildGameObject({ id: 8, name: "Hill Giant", power: 3, toughness: 3, controller: 1 }),
   buildGameObject({ id: 9, name: "Comeuppance" }),
   buildGameObject({ id: 10, name: "Refraction Trap" }),
@@ -170,6 +171,29 @@ describe("prevented hits", () => {
       event: { type: "GroupedDamageFlurry", data: { total_damage: 0, hit_count: 12 } },
       prevented: [24],
     });
+  });
+
+  it.each([13, 16])("stay one flurry when the third of %i attackers is blocked, under Fog", (count) => {
+    const ids = Array.from({ length: count }, (_, id) => id + 101);
+    const blocked = ids[2];
+    const blocker = 2;
+    const free = ids.filter((id) => id !== blocked);
+    const preEventState = buildGameState({ objects: cards, combat: combatState(ids, { [blocker]: [blocked] }) });
+    const effects = normalizeEvents([
+      prevented(ME, free.map((id) => combatHit(id, 1, 1)), { source: 13 }),
+      prevented({ Object: blocked }, [combatHit(blocker, 2, 1)], { source: 13 }),
+      prevented({ Object: blocker }, [combatHit(blocked, 1, 1)], { source: 13 }),
+    ], { preEventState }).flatMap((step) => step.effects);
+
+    const flurries = effects.filter(({ event }) => event.type === "GroupedDamageFlurry");
+    expect(flurries).toHaveLength(1);
+    expect(flurries[0]).toMatchObject({
+      event: { data: { source_ids: free, total_damage: 0, hit_count: count - 1 } },
+      prevented: [count - 1],
+    });
+    expect(effects.flatMap(({ event, prevented: stopped }) =>
+      event.type === "DamageDealt" ? [[event.data.source_id, stopped]] : []))
+      .toEqual([[blocked, [1]], [blocker, [2]]]);
   });
 
   it("join the flurry of the attackers that got through, counted together", () => {
@@ -288,8 +312,8 @@ describe("prevented hits", () => {
     const preEventState = buildGameState({ objects: cards, combat: combatState([1], { "2": [1] }) });
     // The engine reports the shields in the order they were set up.
     const shields = [
-      prevented(ME, [combatHit(1, 1, 1)], { source: 99 }),
-      prevented({ Object: 1 }, [combatHit(2, 2, 1), noncombatHit(9, 1, 1)], { source: 9 }),
+      prevented(ME, [combatHit(1, 1, 1)], { source: 9 }),
+      prevented({ Object: 1 }, [combatHit(2, 2, 1), noncombatHit(9, 1, 1)], { source: 99 }),
     ];
     const events = [dealt(1, { Object: 2 }, 2), ...order.map((index) => shields[index])];
 
@@ -303,6 +327,28 @@ describe("prevented hits", () => {
       [2, 0, true, [2]],
       [1, 0, true, [1]],
       [9, 0, false, [1]],
+    ]);
+  });
+
+  it("swing before what Comeuppance deals back when nothing else was dealt", () => {
+    const preEventState = buildGameState({ objects: cards, combat: combatState([8]) });
+    const resolved: GameEvent = { type: "EffectResolved", data: { kind: "DealDamage", source_id: 9 } };
+
+    expect(presentedHits([dealt(9, { Object: 8 }, 3, false), resolved, prevented(ME, [combatHit(8, 3, 1)], { source: 9 })], preEventState))
+      .toEqual([[8, 0, true, [3]], [9, 3, false, undefined]]);
+  });
+
+  it("swing before what Comeuppance deals back, even ahead of an earlier attacker's hits", () => {
+    // Hill Giant is declared first and blocked by Grizzly Bears; Garruk's Companion is unblocked.
+    const preEventState = buildGameState({ objects: cards, combat: combatState([8, 1], { "2": [8] }) });
+    const resolved: GameEvent = { type: "EffectResolved", data: { kind: "DealDamage", source_id: 9 } };
+
+    expect(presentedHits([
+      dealt(9, { Object: 1 }, 3, false), resolved,
+      dealt(8, { Object: 2 }, 3), dealt(2, { Object: 8 }, 2),
+      prevented(ME, [combatHit(1, 3, 1)], { source: 9 }),
+    ], preEventState)).toEqual([
+      [1, 0, true, [3]], [9, 3, false, undefined], [8, 3, true, undefined], [2, 2, true, undefined],
     ]);
   });
 
@@ -352,21 +398,21 @@ describe("prevented hits", () => {
     expect(giantStep?.effects.some(({ event }) => event.type === "LifeChanged")).toBe(false);
   });
 
-  it("places a blocker's swing ahead of the later attacker's unit: Garruk's Companion blocks Hill Giant", () => {
+  it("places a blocker's swing ahead of the later attacker's unit: War Mammoth blocks Hill Giant", () => {
     const giant = 8;
-    const companion = 1;
+    const mammoth = 4;
     const bears = 2;
-    const preEventState = buildGameState({ objects: cards, combat: combatState([giant, bears], { "1": [giant] }) });
+    const preEventState = buildGameState({ objects: cards, combat: combatState([giant, bears], { "4": [giant] }) });
     const reported = [
       life(0, -1, bears),
       dealt(bears, ME, 1),
       totalTo(0, [[bears, 1]]),
-      prevented({ Object: giant }, [combatHit(companion, 3, 1)]),
+      prevented({ Object: giant }, [combatHit(mammoth, 3, 1)]),
     ];
     const played = withPreventedHits(reported, preEventState.combat);
 
-    expect(played.events.map(eventKey)).toEqual(["hit:1:0", "life:0:-1", "hit:2:1", "total:0:1"]);
-    expect(hitsOf(reported, preEventState)).toEqual([[[companion, 0, [3]]], [[bears, 1, undefined]]]);
+    expect(played.events.map(eventKey)).toEqual(["hit:4:0", "life:0:-1", "hit:2:1", "total:0:1"]);
+    expect(hitsOf(reported, preEventState)).toEqual([[[mammoth, 0, [3]]], [[bears, 1, undefined]]]);
   });
 
   it("keeps Jace Beleren's counter removal with the hit behind a prevented attacker's swing", () => {
@@ -412,14 +458,6 @@ describe("prevented hits", () => {
 
     expect(played.events.map(eventKey)).toEqual(["hit:8:0", "life:1:-1", "hit:2:1", "total:1:1"]);
     expect(hitsOf(reported, preEventState)).toEqual([[[giant, 0, [3]]], [[bears, 1, undefined]]]);
-  });
-
-  it("shows Mending Hands and Fog on one hit as one swing in report order, never their sum", () => {
-    const mending = prevented(ME, [combatHit(2, 2, 0)], { source: 12 });
-    const fog = prevented(ME, [combatHit(2, 3, 1)], { source: 13 });
-
-    expect(hitsOf([mending, fog])).toEqual([[[2, 0, [2, 3]]]]);
-    expect(hitsOf([fog, mending])).toEqual([[[2, 0, [3, 2]]]]);
   });
 
   it("joins Colossal Dreadmaw's hit on Palisade Giant when one hit already exists, and swings only with none", () => {

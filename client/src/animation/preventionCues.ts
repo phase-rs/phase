@@ -18,7 +18,7 @@ export interface PreventionCue {
   drop?: number;
   /** A player's shield hangs under the name bar, or above it where the screen ends, so name and life stay readable. */
   underBar: boolean;
-  /** Damage prevented, all sources together (CR 615). */
+  /** The prevented amount, as the engine reported it. */
   amount: number;
   /** Where each source was, to show who was stopped. */
   froms: Point[];
