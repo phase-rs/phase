@@ -94,8 +94,8 @@ pub enum GateDecision {
 /// The penalty on a counterspell that seems to gain the AI nothing
 /// ([`counter_without_gain`]). At the root it weighs 0.35 (`StackResponse`), so
 /// a cast that leads passing by `L` is picked at most 2% of the time when
-/// 0.35 * 50 >= L + 3.9 * T. The softmax temperature T is highest at Medium,
-/// 1.0, which allows L up to 13.6.
+/// 0.35 * 50 >= L + 3.9 * T. Among the difficulties that search, the softmax
+/// temperature T is highest at Medium, 1.0, which allows L up to 13.6.
 pub(crate) const NO_GAIN_COUNTER_PENALTY: f64 = -50.0;
 
 #[derive(Debug, Clone)]

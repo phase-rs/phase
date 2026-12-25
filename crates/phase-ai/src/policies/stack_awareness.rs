@@ -4433,7 +4433,7 @@ mod tests {
     const RECYCLE: &str = "Skip your draw step.\nWhenever you play a card, draw a card.\nYour maximum hand size is two.";
     const PSYCHOSIS_CRAWLER: &str = "Psychosis Crawler's power and toughness are each equal to the number of cards in your hand.\nWhenever you draw a card, each opponent loses 1 life.";
     const RULE_OF_LAW: &str = "Each player can't cast more than one spell each turn.";
-    const THALIA: &str = "First strike\nNoncreature spells cost {1} more to cast.";
+    const DAMPING_SPHERE: &str = "If a land is tapped for two or more mana, it produces {C} instead of any other type and amount.\nEach spell a player casts costs {1} more to cast for each other spell that player has cast this turn.";
     const LIER: &str = "Spells can't be countered.\nEach instant and sorcery card in your graveyard has flashback. The flashback cost is equal to that card's mana cost.";
     const EXPERIMENTAL_FRENZY: &str = "You may look at the top card of your library any time.\nYou may play lands and cast spells from the top of your library.\nYou can't play lands or cast spells from your hand.\n{3}{R}: Destroy this enchantment.";
     const SILENCE: &str = "Your opponents can't cast spells this turn.";
@@ -4781,10 +4781,8 @@ mod tests {
             ("Rule of Law", |scenario| {
                 scenario.add_enchantment_from_oracle(P1, "Rule of Law", RULE_OF_LAW);
             }),
-            ("Thalia, Guardian of Thraben", |scenario| {
-                scenario.add_basic_land(P0, ManaColor::Green);
-                scenario.add_basic_land(P1, ManaColor::Blue);
-                scenario.add_creature_from_oracle(P1, "Thalia, Guardian of Thraben", 2, 1, THALIA);
+            ("Damping Sphere", |scenario| {
+                scenario.add_artifact_from_oracle(P1, "Damping Sphere", DAMPING_SPHERE);
             }),
             ("Lier, Disciple of the Drowned", |scenario| {
                 scenario.add_creature_from_oracle(P0, "Lier, Disciple of the Drowned", 3, 4, LIER);
@@ -4792,6 +4790,16 @@ mod tests {
         ];
         for (name, add) in boards {
             let (mut runner, remand, _) = mox_and_remand(add);
+            assert!(
+                matches!(
+                    top_spell(&runner).kind,
+                    StackEntryKind::Spell {
+                        actual_mana_spent: 0,
+                        ..
+                    }
+                ),
+                "reach guard: the Mox was free under {name}"
+            );
             assert_eq!(gate_penalty(&mut runner, P1, remand), 0.0, "{name}");
         }
         let (mut runner, remand, mox) = mox_and_remand(|_| {});
