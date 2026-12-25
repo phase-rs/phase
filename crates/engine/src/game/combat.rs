@@ -11097,7 +11097,7 @@ pub(super) fn validate_surviving_staged_shares(state: &GameState) -> Result<(), 
         for (attacker_id, target) in &share.attacks {
             if !attacker_can_attack_target(state, *attacker_id, *target, &gates, &team) {
                 return Err(format!(
-                    "{attacker_id:?} can't attack {target:?} (CR 508.1c/d attack restriction)"
+                    "{attacker_id:?} can't attack {target:?} (CR 508.1b/c)"
                 ));
             }
         }
