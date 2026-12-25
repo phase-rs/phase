@@ -1730,8 +1730,8 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     Ok(DepartureSettlement::Settled)
 }
 
-/// CR 400.7: the objects a departure's sweep moved; each is a new object in its new zone, no
-/// longer one a choice can name.
+/// CR 800.4a + CR 400.7: Object IDs in the departure sweep's zone-change records are stale for
+/// the pending choice.
 fn moved_by_departure(events: &[GameEvent]) -> HashSet<ObjectId> {
     events
         .iter()
