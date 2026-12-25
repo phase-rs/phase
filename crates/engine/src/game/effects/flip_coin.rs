@@ -488,7 +488,21 @@ impl FlipRun<'_> {
     ///
     /// The flips of one batch happened together, before any instruction that depends
     /// on their results, so they are all published before the first branch runs.
-    fn publish(&self, kept: &[CoinFlipResult], set: FlipSet, events: &mut Vec<GameEvent>) {
+    ///
+    /// CR 608.2c: they also enter the resolution's ledger, for later instructions that
+    /// count them ([`QuantityRef::CoinFlipCount`]). A run an older build parked without a
+    /// `call` has no reading to add, and no instruction of its time counts flips.
+    fn publish(
+        &self,
+        state: &mut GameState,
+        kept: &[CoinFlipResult],
+        set: FlipSet,
+        events: &mut Vec<GameEvent>,
+    ) {
+        state.coin_flips_this_resolution.extend(
+            kept.iter()
+                .filter_map(|&coin| self.reading(coin, set.indicated())),
+        );
         events.extend(kept.iter().map(|&coin| GameEvent::CoinFlipped {
             player_id: self.flipper,
             won: coin == CoinFlipResult::Won,
@@ -750,7 +764,7 @@ fn drive_flip_run(
                     .collect::<Option<Vec<_>>>()
                 {
                     Some(kept) => {
-                        run.publish(&kept, set, events);
+                        run.publish(state, &kept, set, events);
                         FlipRunStep::Settle { kept, remaining }
                     }
                     None => {
@@ -773,7 +787,7 @@ fn drive_flip_run(
                 match flip_through_replacement(state, run.flipper, &mut set, events) {
                     FlipOutcome::Flipped(coins) => match only_coin(&coins) {
                         Some(result) => {
-                            run.publish(&[result], set, events);
+                            run.publish(state, &[result], set, events);
                             after_until_loss_flip(state, run, result, set, wins_so_far)
                         }
                         None => run.ask_keep(
@@ -941,6 +955,9 @@ pub fn resolve(
         ));
     }
 
+    // CR 608.2c: a later "for each flip you win" counts this instruction's flips.
+    state.coin_flips_this_resolution.clear();
+
     // CR 705.2: "only the player who flips a coin wins or loses the flip." The
     // `flipper` names that player ("that player flips a coin" → the triggering
     // player, Mirrored Depths / Planar Chaos); the bare "flip a coin" defaults
@@ -1086,7 +1103,7 @@ pub fn resume_after_keep(
     // CR 705.1 + CR 614.1a + CR 705.2: the surviving flips are recorded for the
     // flipper (the player who flipped), not necessarily the source's controller
     // (Mirrored Depths / Planar Chaos, "that player flips a coin").
-    run.publish(&kept, set, events);
+    run.publish(state, &kept, set, events);
     // CR 705.3: the kept flips happened, so the flipper's "first time … each turn"
     // window is spent. Already recorded when their set began; idempotent here so a
     // state saved before the per-turn record existed resumes with it spent.
@@ -2439,8 +2456,13 @@ mod tests {
     /// you lose the flip" reads. No printed card puts counters for its heads, so the effect is a
     /// literal; the nearest is Ral Zarek ("Take an extra turn after this one for each coin that
     /// comes up heads"), whose extra turns are added one head at a time.
+    ///
+    /// The count is read directly: no printed card's parse counts faces yet. The nearest is
+    /// Two-Headed Giant ("If both coins come up heads").
     #[test]
     fn a_face_only_run_pays_its_heads_together_without_a_win_or_a_loss() {
+        use crate::types::ability::{CoinFace, CoinFlipFilter, QuantityRef};
+
         let mut state = GameState::new_two_player(42);
         let source = crate::game::zones::create_object(
             &mut state,
@@ -2500,6 +2522,64 @@ mod tests {
             .collect();
         assert_eq!(additions, [heads], "one instruction pays every head");
         assert_eq!(state.resolution_coin_flip, None);
+
+        // CR 705.2: nobody won or lost these flips; their faces can be counted.
+        let count = |state: &GameState, filter: CoinFlipFilter| {
+            crate::game::quantity::resolve_quantity(
+                state,
+                &QuantityExpr::Ref {
+                    qty: QuantityRef::CoinFlipCount { filter },
+                },
+                PlayerId(0),
+                source,
+            )
+        };
+        let heads = i32::try_from(heads).unwrap();
+        for (filter, matching) in [
+            (CoinFlipFilter::Result(CoinFlipResult::Won), 0),
+            (CoinFlipFilter::Result(CoinFlipResult::Lost), 0),
+            (CoinFlipFilter::Face(CoinFace::Heads), heads),
+            (CoinFlipFilter::Face(CoinFace::Tails), 8 - heads),
+        ] {
+            assert_eq!(count(&state, filter), matching, "{filter:?}");
+        }
+
+        // CR 608.2c: the next flip instruction starts its own count. A called flip (Yusri,
+        // Fortune's Flame) has a winner or a loser, and records no face.
+        let called = bound_coin(
+            Effect::FlipCoins {
+                flips: CoinFlipRun::Exactly {
+                    count: QuantityExpr::Fixed { value: 3 },
+                    call: CoinFlipCall::Called,
+                },
+                win_effect: None,
+                lose_effect: None,
+                flipper: TargetFilter::Controller,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        resolve(&mut state, &called, &mut events).unwrap();
+        let won = count(&state, CoinFlipFilter::Result(CoinFlipResult::Won));
+        let lost = count(&state, CoinFlipFilter::Result(CoinFlipResult::Lost));
+        assert_eq!(won + lost, 3);
+        for face in [CoinFace::Heads, CoinFace::Tails] {
+            assert_eq!(count(&state, CoinFlipFilter::Face(face)), 0);
+        }
+
+        // CR 705.3: a face-only flip an effect says was won counts both ways, as when Edgar,
+        // King of Figaro ("those coins come up heads and you win those flips") meets Ral
+        // Zarek's five coins.
+        state.coin_flips_this_resolution = vec![CoinFlipReading::FaceOnly {
+            face: CoinFace::Heads,
+            result: Some(CoinFlipResult::Won),
+        }];
+        assert_eq!(
+            count(&state, CoinFlipFilter::Result(CoinFlipResult::Won)),
+            1
+        );
+        assert_eq!(count(&state, CoinFlipFilter::Face(CoinFace::Heads)), 1);
     }
 
     /// CR 705.2 + CR 608.2c: end-to-end runtime proof of the new primitive — a

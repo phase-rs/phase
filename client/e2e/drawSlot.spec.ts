@@ -924,3 +924,10 @@ for (const widget of [
     });
   });
 }
+
+// The WebGL effects layer prepares itself while the board rests, so it is there before the first effect.
+test("the effects layer is ready before anything has moved", async ({ page }) => {
+  await load(page, 7, 0, { cardAnimationStyle: "webgl", vfxQuality: "full" });
+  await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+  await expect(page.locator("canvas[data-card-vfx]")).toHaveAttribute("data-card-vfx-state", "ready", { timeout: 60_000 });
+});
