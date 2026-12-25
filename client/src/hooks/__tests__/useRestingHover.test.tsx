@@ -318,6 +318,53 @@ describe("useRestingHover", () => {
     expect(probe.dataset.resting).toBe("true");
   });
 
+  it.each(["a press", "a move with a button held", "a leave"] as const)(
+    "releases the listeners of a hover waiting for a flight on %s",
+    (how) => {
+      const { probe, wait } = setup();
+      hitTestAt(probe, 254, 444);
+      const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0, clientX: 254, clientY: 444 };
+      const added = vi.spyOn(window, "addEventListener");
+      const removed = vi.spyOn(window, "removeEventListener");
+      startReorderFlight("flight");
+      fireEvent.pointerEnter(probe, mouse);
+      wait();
+      const listeners = added.mock.calls.filter(([type, , capture]) =>
+        capture === true && ["pointermove", "pointerout", "pointercancel"].includes(type));
+      expect(listeners).toHaveLength(3);
+      if (how === "a press") fireEvent.pointerDown(probe, { ...mouse, buttons: 1 });
+      else if (how === "a leave") fireEvent.pointerLeave(probe, { ...mouse, relatedTarget: document.body });
+      else fireEvent.pointerMove(probe, { ...mouse, buttons: 1 });
+      for (const args of listeners) expect(removed).toHaveBeenCalledWith(...args);
+      act(() => landReorder("flight"));
+      wait();
+    },
+  );
+
+  it.each(["unmounted", "its rest is cancelled"] as const)("releases a held corner's listeners when %s", (how) => {
+    vi.useFakeTimers();
+    let cancel = () => {};
+    const Held = () => {
+      const { resting, handlers, cancelRest } = useRestingHover(() => {}, { release: vi.fn(), back: vi.fn() });
+      cancel = cancelRest;
+      return <div data-testid="held" data-resting={resting} {...handlers} />;
+    };
+    const view = render(<Held />);
+    const held = view.getByTestId("held");
+    held.getBoundingClientRect = () => new DOMRect(0, 0, 100, 140);
+    const mouse = { pointerType: "mouse", pointerId: 7, buttons: 0 };
+    fireEvent.pointerEnter(held, mouse);
+    act(() => vi.advanceTimersByTime(200));
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    fireEvent.pointerLeave(held, { ...mouse, relatedTarget: document.body, clientX: 4, clientY: 136 });
+    const listeners = added.mock.calls.filter(([type, , capture]) =>
+      capture === true && ["pointermove", "pointerout", "pointercancel"].includes(type));
+    expect(listeners).toHaveLength(3);
+    act(() => (how === "unmounted" ? view.unmount() : cancel()));
+    for (const args of listeners) expect(removed).toHaveBeenCalledWith(...args);
+  });
+
   it.each([["another element", () => document.body], ["nothing, outside the window", () => null]])(
     "does not rest when the card has moved away and the pointer is over %s",
     (_name, under) => {
