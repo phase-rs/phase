@@ -86,6 +86,12 @@ async function askedFor() {
 const element = (part: string) => document.querySelector<HTMLElement>(`[data-part='${part}']`)!;
 const padding = () => element("row").style.paddingRight;
 
+/** The board stands still long enough for what was put off to be measured. */
+function rest() {
+  vi.advanceTimersByTime(450);
+  for (const frame of frames.splice(0)) frame(0);
+}
+
 /** A row whose cards are clear of the rail at the size they take beside it, and under it at full size. */
 function shrinking() {
   board = { ...board, small: rect(600, 450, 100, 90), roomed: rect(0, 300, 1000, 250) };
@@ -99,6 +105,7 @@ beforeEach(() => {
   };
   frames = [];
   sized = [];
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.stubGlobal("ResizeObserver", class {
     constructor(callback: () => void) { resized = callback; }
     observe() {}
@@ -126,6 +133,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -157,17 +165,20 @@ describe("useRailFootprintReserve", () => {
     expect(sized).toEqual([false, true]);
   });
 
-  it("sizes the row without its room before judging what it newly holds, and keeps the room if it still needs it", () => {
+  it("sizes the row without its room, once the board is still, to judge what it newly holds", () => {
     shrinking();
     const view = render(<Seat permanents="1" />);
     look();
     view.rerender(<Seat permanents="1" cards="1,3" />);
     look();
+    // Nothing is sized in the change's own look.
+    expect(sized).toEqual([false, true]);
+    rest();
     expect(padding()).toBe("208px");
     expect(sized).toEqual([false, true, false, true]);
   });
 
-  it("gives the room back when what the row newly holds is clear of the rail at full size", () => {
+  it("gives the room back, once the board is still, when what the row newly holds is clear at full size", () => {
     const view = render(<Seat permanents="1" />);
     look();
     expect(padding()).toBe("208px");
@@ -175,6 +186,9 @@ describe("useRailFootprintReserve", () => {
     board = { ...board, card: rect(600, 450, 100, 90) };
     view.rerender(<Seat permanents="1" cards="1,3" />);
     look();
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true]);
+    rest();
     expect(padding()).toBe("");
     expect(sized.at(-1)).toBe(false);
   });
@@ -227,14 +241,49 @@ describe("useRailFootprintReserve", () => {
     line.scrollTop = 40;
     const boxes = vi.mocked(Element.prototype.getBoundingClientRect);
     const base = boxes.getMockImplementation()!;
+    /** The position at each measure of a card while the row had no room. */
+    const measured: number[] = [];
     boxes.mockImplementation(function (this: Element) {
+      const part = (this as HTMLElement).dataset.part;
       // Without its room the row is shorter, and the browser cuts the position.
-      if ((this as HTMLElement).dataset.part === "row" && !(this as HTMLElement).style.paddingRight) line.scrollTop = 0;
+      if (part === "row" && !(this as HTMLElement).style.paddingRight) line.scrollTop = 0;
+      if (part === "card" && !element("row").style.paddingRight) measured.push(line.scrollTop);
       return base.call(this);
     });
     view.rerender(<Seat permanents="1" cards="1,3" />);
     look();
+    rest();
     expect(line.scrollTop).toBe(40);
+    // Measured where the player has scrolled to.
+    expect(measured.at(-1)).toBe(40);
+  });
+
+  it("gives room at once to a row without any, when what it newly holds lies under the rail", () => {
+    const clear = rect(600, 450, 100, 90);
+    const under = board.card;
+    board = { ...board, card: clear };
+    const view = render(<Seat permanents="1" />);
+    look();
+    expect(padding()).toBe("");
+
+    board = { ...board, card: under };
+    view.rerender(<Seat permanents="1" cards="1,3" />);
+    look();
+    expect(padding()).toBe("208px");
+  });
+
+  it("measures again a row padded while it was drawn taller, when its cards rise clear", () => {
+    // The row stands taller for a frame, and only then does its card reach the rail's part.
+    board = { ...board, rail: [rect(800, 545, 200, 40)], row: rect(0, 300, 1000, 267), card: rect(850, 470, 120, 90) };
+    render(<Seat permanents="1" />);
+    look();
+    expect(padding()).toBe("208px");
+
+    board = { ...board, row: rect(0, 300, 1000, 250), card: rect(850, 453, 120, 90) };
+    look();
+    expect(padding()).toBe("208px");
+    rest();
+    expect(padding()).toBe("");
   });
 
   it("keeps the room of a row whose cards a size change would redraw, when what it holds changes", () => {
@@ -346,6 +395,7 @@ describe("useRailFootprintReserve", () => {
 
     window.dispatchEvent(new Event("pointerup"));
     await askedFor();
+    rest();
     expect(padding()).toBe("");
   });
 
@@ -359,6 +409,7 @@ describe("useRailFootprintReserve", () => {
 
     view.rerender(<Seat permanents="1" cards="1,3" />);
     look();
+    rest();
     expect(padding()).toBe("");
   });
 

@@ -130,9 +130,9 @@ function solve(row: HTMLElement, besideRail: boolean, restoreFirst?: () => void)
 }
 
 /**
- * How much taller or shorter a row can be and still be answered from the boxes remembered for it. For a frame after a
- * change the row below can be drawn a line's padding short, which makes this row that much taller. A card measured a few
- * pixels larger can only keep a row's room, and a row found clear is measured afresh.
+ * How much taller a row can be, or shorter with its cards moved up by as much, and still be answered from the boxes
+ * remembered for it. For a frame after a change the row below can be drawn a line's padding short, which makes this row
+ * that much taller.
  */
 const SAME_HEIGHT_PX = 24;
 
@@ -200,9 +200,10 @@ function roomNeeded(row: HTMLElement, box: DOMRect, cards: ReturnType<typeof pai
  * they take beside the rail they would look clear, give the room back, grow and take it again. So before a row makes
  * room it is sized without it and measured, within one task, and those boxes are kept. As long as what they depend on
  * is the same (`rowKey` and `cardSettings`), every later question is answered from them: where the rail is now, what
- * another row does and what the player moves only change the answer, never what is measured. A row without room is
- * measured on every look, as its cards are then at full size. While a press is on the board or the seat is held still,
- * no row is changed.
+ * another row does and what the player moves only change the answer, never what is measured. A change of what a row in
+ * room holds keeps the room, takes more at once if a card now reaches further, and is measured once the board is still.
+ * A row without room is measured on every look, as its cards are then at full size. While a press is on the board or
+ * the seat is held still, no row is changed.
  *
  * `laidOut` names what the seat lays out. Not every change of it resizes anything, so a change asks for a look.
  */
@@ -225,6 +226,17 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     const pressed = new Set<number>();
     /** A press on a card must keep its card, and a held seat its picture: nothing is changed until they are over. */
     const busy = () => pressed.size > 0 || area.closest("[data-seat-held]") !== null;
+    // A row in room is sized again for what has changed in it only once the board has been still, in a frame of its
+    // own, so that the action which changed it does not wait for the sizing.
+    let quiet = 0;
+    let rested = false;
+    const sizeLater = () => {
+      window.clearTimeout(quiet);
+      quiet = window.setTimeout(() => {
+        rested = true;
+        schedule();
+      }, SETTLE_MS);
+    };
     const schedule = () => {
       frame ||= window.requestAnimationFrame(() => {
         frame = 0;
@@ -257,15 +269,17 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const footprints = rail ? railFootprints(rail, seatArea) : [];
       // From the bottom row up. A row that makes room can grow taller (its support cards wrap), which lifts the rows
       // above it: they are judged where that leaves them.
+      const still = rested;
+      rested = false;
       for (const row of Array.from(rows()).reverse()) {
         const restoreScroll = keepScroll(row);
-        judge(row, footprints, restoreScroll);
+        judge(row, footprints, restoreScroll, still);
         restoreScroll();
       }
       shiftPlate();
     };
     /** Gives one row the room its cards at full size need from where the rail is now. */
-    const judge = (row: HTMLElement, footprints: Footprint[], restoreScroll: () => void) => {
+    const judge = (row: HTMLElement, footprints: Footprint[], restoreScroll: () => void, still: boolean) => {
       resized.observe(row);
       const cards = () => {
         const found = row.querySelectorAll(CARD_SURFACES);
@@ -275,32 +289,52 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const held = row.dataset.railPadded !== undefined;
       const give = held ? takeRoom(row) : undefined;
       const box = row.getBoundingClientRect();
-      const memo = judged.get(row);
       const key = rowKey(row, box);
+      give?.();
+      const redraws = railRedraws(row);
+      const memo = judged.get(row);
+      // What is remembered speaks of the row only while it stands where it did, about as tall.
+      const standing = held && memo?.place === `${settingsRef.current},${key.place}`
+        && Math.abs(box.height - memo.height) <= SAME_HEIGHT_PX ? memo : undefined;
       // A row whose cards a change of size can draw anew is not sized again for what it holds: it keeps its room, so
       // no card is redrawn for the sake of the measure.
-      const known = held && memo?.place === `${settingsRef.current},${key.place}` && Math.abs(memo.height - box.height) <= SAME_HEIGHT_PX
-        && (railRedraws(row) || memo.holds === key.holds)
-        ? memo : undefined;
-      give?.();
+      let due = standing !== undefined && !redraws && standing.holds !== key.holds;
+      if (standing && !redraws && !due && box.height < standing.height - 1) {
+        // Shorter, its cards stand as much higher. If that changes the answer, the row is measured again.
+        const rise = box.height - standing.height;
+        const raised = standing.cards.map((card) => ({ ...card, top: card.top + rise, bottom: card.bottom + rise }));
+        const room = roomNeeded(row, box, raised, footprints);
+        if (room.padding && row.style[room.side] === room.padding) {
+          standing.cards = raised;
+          standing.height = box.height;
+        } else {
+          due = true;
+        }
+      }
+      const known = !due || !still ? standing : undefined;
+      if (due && !still) sizeLater();
       if (known) {
         let room = roomNeeded(row, box, known.cards, footprints);
-        if (railRedraws(row)) {
+        let turned = false;
+        if (redraws || due) {
           // What it holds may have changed since: what its cards reach now can only ask for more, and is remembered.
           const reached = [...known.cards, ...paintedAtRest(row, cards())];
           const more = roomNeeded(row, box, reached, footprints);
-          if (more.side === room.side && Number.parseFloat(more.padding) > (Number.parseFloat(room.padding) || 0)) {
+          turned = more.padding !== "" && more.side !== room.side;
+          if (!turned && Number.parseFloat(more.padding) > (Number.parseFloat(room.padding) || 0)) {
             known.cards = reached;
             room = more;
           }
         }
         const now = Number.parseFloat(row.style[room.side]) || 0;
         const next = Number.parseFloat(room.padding) || 0;
-        if (now && next === now) return;
+        if (!turned && now && next === now) return;
         if (busy()) return;
-        if (now && next) {
+        if (!turned && now && next) {
           takeRoom(row);
           place(row, room, known.cards);
+          // What was due to be measured again still is.
+          if (due) judged.set(row, { ...known });
           return;
         }
         // None, or the other side: judged afresh, as a tap since may have turned the remembered cards.
@@ -436,6 +470,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       window.removeEventListener("pointerup", lift, true);
       window.removeEventListener("pointercancel", lift, true);
       window.clearTimeout(settle);
+      window.clearTimeout(quiet);
       window.cancelAnimationFrame(frame);
       for (const row of rows()) {
         row.style.paddingRight = "";
