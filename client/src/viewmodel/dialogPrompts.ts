@@ -49,9 +49,8 @@ export const CLICK_THROUGH_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> = 
   "EntryBlockingAttackerChoice",
 ]);
 
-// CR 118.3 + CR 605.3b: a `PayCost` prompt is click-through only for the
-// TapCreatures kind (the player taps creatures on the battlefield). All other
-// cost kinds surface a modal in `CardChoiceModal` and must stay host-wrapped.
+// Battlefield cost choices are click-through when `getBoardChoiceView` supplies
+// a board picker.
 export function isClickThroughWaitingFor(
   waitingFor: WaitingFor | null | undefined,
   objects?: Record<ObjectId, GameObject | undefined>,
