@@ -8643,19 +8643,41 @@ pub(crate) fn resolution_recipient_candidates(
     let objects = super::resolved_battlefield_population_ids(state, ability, target)
         .into_iter()
         .map(TargetRef::Object);
+    // CR 608.2d: a leg naming an already-determined player ("that player or a
+    // planeswalker that player controls") is read from the resolving ability;
+    // the context-free player matcher below rejects such references.
+    let legs = match &resolved {
+        TargetFilter::Or { filters } => filters.as_slice(),
+        leaf => std::slice::from_ref(leaf),
+    };
+    let bound_players: Vec<_> = legs
+        .iter()
+        .filter_map(TargetFilter::bound_player_controller_ref)
+        .filter_map(|reference| {
+            filter::controller_ref_player(
+                state,
+                ability.source_id,
+                Some(ability.controller),
+                Some(ability),
+                &reference,
+            )
+        })
+        .collect();
     let players = state
         .players
         .iter()
         .map(|player| player.id)
         .filter(|&player| {
+            // CR 800.4: a player who has left the game is not offered.
             crate::game::players::player_exists_for_choice(state, player)
-                && filter::player_matches_target_filter_in_state(
-                    state,
-                    &resolved,
-                    player,
-                    Some(ability.controller),
-                    Some(ability.source_id),
-                )
+                && (bound_players.contains(&player)
+                    || filter::player_matches_target_filter_in_state(
+                        state,
+                        &resolved,
+                        player,
+                        Some(ability.controller),
+                        Some(ability.source_id),
+                    ))
         })
         .map(TargetRef::Player);
     objects.chain(players).collect()
@@ -17946,6 +17968,45 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
         ];
         for filter in &determined {
             assert!(!names_resolution_chosen_recipient(filter), "{filter:?}");
+        }
+    }
+
+    /// "That player or a planeswalker that player controls": a union naming an
+    /// already-determined player is a described recipient only when every
+    /// planeswalker leg is that same player's.
+    #[test]
+    fn a_bound_player_and_their_planeswalkers_are_a_described_recipient() {
+        let planeswalker_of = |controller: ControllerRef| {
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Planeswalker).controller(controller))
+        };
+        let union = |player: TargetFilter, object: TargetFilter| TargetFilter::Or {
+            filters: vec![player, object],
+        };
+        let chosen = ControllerRef::ChosenPlayer { index: 0 };
+        let chosen_player = TargetFilter::Typed(TypedFilter::default().controller(chosen.clone()));
+
+        for filter in [
+            union(
+                TargetFilter::TriggeringPlayer,
+                planeswalker_of(ControllerRef::TriggeringPlayer),
+            ),
+            union(chosen_player.clone(), planeswalker_of(chosen.clone())),
+        ] {
+            assert!(names_resolution_chosen_recipient(&filter), "{filter:?}");
+        }
+        for filter in [
+            union(TargetFilter::TriggeringPlayer, described_planeswalker()),
+            union(
+                TargetFilter::TriggeringPlayer,
+                planeswalker_of(ControllerRef::You),
+            ),
+            union(
+                chosen_player,
+                planeswalker_of(ControllerRef::TriggeringPlayer),
+            ),
+            union(TargetFilter::TriggeringPlayer, planeswalker_of(chosen)),
+        ] {
+            assert!(!names_resolution_chosen_recipient(&filter), "{filter:?}");
         }
     }
 
