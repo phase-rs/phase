@@ -922,6 +922,22 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             Classification::Canonical(OPTION_HASH_SET),
         ),
         (
+            "src/types/game_state.rs",
+            "CachedAttackTargetSupport",
+            None,
+            "valid_attack_targets_by_attacker",
+            "HashMap",
+            Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
+            "src/types/game_state.rs",
+            "CachedAttackTargetSupport",
+            None,
+            "attacker_constraints",
+            "HashMap",
+            Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
             "src/game/combat.rs",
             "AttackDeclarationConstraints",
             None,
