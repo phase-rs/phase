@@ -158,7 +158,9 @@ function awaitedSeats(value: unknown): { playerId: PlayerId; graceSeconds: numbe
       typeof player !== "number" || !Number.isInteger(player)
       || player < 0 || player >= SPECTATOR_PLAYER_ID
     ) return null;
-    if (typeof grace !== "number" || !Number.isSafeInteger(grace) || grace < 0) return null;
+    // The server sends a u32, and one deadline per seat.
+    if (typeof grace !== "number" || !Number.isInteger(grace) || grace < 0 || grace > 0xffff_ffff) return null;
+    if (seats.some((seat) => seat.playerId === player)) return null;
     seats.push({ playerId: player, graceSeconds: grace });
   }
   return seats;

@@ -725,6 +725,10 @@ describe("WebSocketAdapter", () => {
     { label: "player 255", data: { seats: [{ player: 255, grace_seconds: 30 }] } },
     { label: "negative grace_seconds", data: { seats: [{ player: 1, grace_seconds: -1 }] } },
     { label: "fractional grace_seconds", data: { seats: [{ player: 1, grace_seconds: 1.5 }] } },
+    { label: "grace_seconds past u32", data: { seats: [{ player: 1, grace_seconds: 4_294_967_296 }] } },
+    { label: "the same seat twice", data: {
+      seats: [{ player: 1, grace_seconds: 0 }, { player: 1, grace_seconds: 30 }],
+    } },
     { label: "one good entry followed by a bad one", data: {
       seats: [{ player: 1, grace_seconds: 30 }, { player: 2 }],
     } },
