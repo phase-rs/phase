@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { ObjectId } from "../../../../adapter/types.ts";
 import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../../../animation/boardMotion.ts";
+import { GROW_READY_MAX_MS } from "../../../../animation/growMotion.ts";
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
 import type { Aim, CardPose } from "../cardAnchors.ts";
@@ -10,7 +11,6 @@ import {
   type CardFlightParams,
   createCardFlight,
   type FlightRelease,
-  GROW_READY_MAX_MS,
   type CardFlight,
   restingState,
 } from "../cardFlight.ts";
@@ -37,13 +37,14 @@ const CAST: CardFlightRoute = { from: "Hand", to: "Stack", ownerId: 0 };
 const PRESS_DONE_MS = BOARD_LAND_MS + BOARD_LAND_PRESS_MS;
 
 type PollResult = "wait" | "grow" | "today";
+type PaintResult = "drawn" | "card" | "stale";
 
 function makeGrowTile(initial: PollResult = "grow") {
   let pollResult: PollResult = initial;
-  let paintResult = false;
+  let paintResult: PaintResult = "card";
   const paints: GrowPaint[] = [];
   const poll = vi.fn<() => PollResult>(() => pollResult);
-  const paint = vi.fn<(pose: GrowPaint) => boolean>((pose) => {
+  const paint = vi.fn<(pose: GrowPaint) => PaintResult>((pose) => {
     paints.push(pose);
     return paintResult;
   });
@@ -60,7 +61,7 @@ function makeGrowTile(initial: PollResult = "grow") {
     setPoll(next: PollResult) {
       pollResult = next;
     },
-    setPaintResult(next: boolean) {
+    setPaintResult(next: PaintResult) {
       paintResult = next;
     },
   };
@@ -229,7 +230,7 @@ it("leaves at once when there is no grow tile", () => {
 
 it("paints in viewport coordinates and hides the GL card while paint claims the frame", () => {
   const fake = setupGrow("grow");
-  fake.setPaintResult(true);
+  fake.setPaintResult("drawn");
   const origin = new DOMRect(11, 23, 1000, 800);
   const harness = flyGrow({ origin });
 
@@ -240,13 +241,25 @@ it("paints in viewport coordinates and hides the GL card while paint claims the 
   expect(first.y).toBeCloseTo(firstState.y + origin.top, 6);
   expect(harness.host.scene.getObjectByName("card-flight")?.visible).toBe(false);
 
-  fake.setPaintResult(false);
+  fake.setPaintResult("card");
   expect(harness.frame(16)).toBe(true);
   const second = fake.paints[1];
   const secondState = harness.flight.currentState();
   expect(second.x).toBeCloseTo(secondState.x + origin.left, 6);
   expect(second.y).toBeCloseTo(secondState.y + origin.top, 6);
   expect(harness.host.scene.getObjectByName("card-flight")?.visible).toBe(true);
+});
+
+it("ends the flight on a stale tile without drawing the card again", () => {
+  const fake = setupGrow("grow");
+  fake.setPaintResult("stale");
+  const harness = flyGrow();
+
+  expect(harness.frame(0)).toBe(false);
+  expect(fake.paints).toHaveLength(1);
+  expect(fake.dispose).toHaveBeenCalledTimes(1);
+  expect(fake.finish).not.toHaveBeenCalled();
+  expect(harness.releases).toEqual(["land"]);
 });
 
 it("calls finish when the flight releases after the press", () => {

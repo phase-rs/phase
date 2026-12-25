@@ -109,12 +109,26 @@ export function stackSlideCue(effects: readonly StepEffect[]) {
   return null;
 }
 
+/** One frame of a board flight, in viewport space. */
+export interface BoardFlightFrame {
+  t: number;
+  progress: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  angleDeg: number;
+  scaleX: number;
+  scaleY: number;
+  alpha: number;
+}
+
 /** Viewport-space pose and independent set-down scale for both renderers. */
 export function boardFlightFrame(
   mode: BoardFlightMode, from: CardPose, to: CardPose, elapsed: number, duration: number, pressMs: number,
   /** `landingSpecFor` the card for a `resolve-permanent` flight, else null. */
   landing: LandingSpec | null,
-) {
+): BoardFlightFrame {
   const t = Math.min(1, elapsed / duration);
   const progress = landing ? t ** landing.power : t * t * (3 - 2 * t);
   const swell = Math.sin(Math.PI * t);

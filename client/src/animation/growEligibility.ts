@@ -1,3 +1,6 @@
+import { useSyncExternalStore } from "react";
+import { useReducedMotion } from "framer-motion";
+
 import type { GameObject, ObjectId } from "../adapter/types.ts";
 import { cardImageLookup } from "../services/cardImageLookup.ts";
 import {
@@ -9,7 +12,7 @@ import {
 import type { PrintingEntry } from "../services/scryfall.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
-import { skipsDrawMotion } from "./cardFlightTiming.ts";
+import { skipsDrawMotion, subscribeDrawMotion } from "./cardFlightTiming.ts";
 
 const ART_PRESERVING_FRAME_EFFECTS: Readonly<Record<string, true>> = { legendary: true };
 const NON_GROW_CORE_TYPES: Readonly<Record<string, true>> = { Battle: true, Planeswalker: true };
@@ -61,6 +64,16 @@ function isPlainModernFramePrinting(printing: PrintingEntry): boolean {
 export function sameCardPicture(a: string, b: string): boolean {
   const identity = scryfallImageIdentity(a);
   return identity !== null && identity === scryfallImageIdentity(b);
+}
+
+/** Whether the grow warmers should run: the display and motion settings under
+ *  which a card can grow into its tile. Classic warms too, since it grows. */
+export function useGrowWarmEnabled(): boolean {
+  const artCrop = usePreferencesStore((s) => s.battlefieldCardDisplay === "art_crop");
+  const liveReducedMotion = useSyncExternalStore(subscribeDrawMotion, skipsDrawMotion, () => false);
+  const reduceMotion = useReducedMotion();
+  const moving = usePreferencesStore((s) => s.animationSpeedMultiplier > 0);
+  return artCrop && !liveReducedMotion && !reduceMotion && moving;
 }
 
 /** `unknown` while the card could grow but its printing list is not loaded. */

@@ -35,6 +35,8 @@ const CLOSE_FROM = 0.24;
 const CLOSE_TO = 0.66;
 /** When the tile's name takes over from the printed one. */
 export const NAME_SWAP = 0.7;
+/** How long a card that can grow into its tile waits for the tile's pictures. */
+export const GROW_READY_MAX_MS = 100;
 
 /** The landed tile, in its own layout px. */
 export interface TileGeometry {

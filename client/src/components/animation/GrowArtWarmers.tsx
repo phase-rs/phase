@@ -1,10 +1,10 @@
 import { useEffect } from "react";
 import { useShallow } from "zustand/react/shallow";
 
+import { useGrowWarmEnabled } from "../../animation/growEligibility.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { cardImageLookup } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 
 /** Fetches the tile's art for one card, resolved as `ArtCropCard` resolves it. */
 function ArtWarmer({ objectId }: { objectId: number }) {
@@ -27,11 +27,11 @@ function ArtWarmer({ objectId }: { objectId: number }) {
  *  flies, so the art of every card the viewer sees in a hand or on the stack is
  *  fetched ahead. */
 export function GrowArtWarmers() {
-  const artCrop = usePreferencesStore((s) => s.battlefieldCardDisplay === "art_crop");
+  const enabled = useGrowWarmEnabled();
   const ids = useGameStore(useShallow((s) => Object.values(s.gameState?.objects ?? {})
     .filter((obj) => (obj.zone === "Hand" || obj.zone === "Stack")
       && obj.display_visible_to_viewer === true && obj.display_source !== "Token")
     .map((obj) => obj.id)));
-  if (!artCrop) return null;
+  if (!enabled) return null;
   return ids.map((id) => <ArtWarmer key={id} objectId={id} />);
 }

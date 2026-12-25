@@ -151,7 +151,7 @@ function makeTile({
   pt.dataset.objectId = String(X);
   pt.dataset.box = "76,64,18,12";
 
-  const icon = document.createElement("span");
+  const icon = document.createElement("button");
   icon.className = "permanent-keyword-trigger";
   icon.dataset.box = "7,7,10,10";
 
@@ -392,13 +392,13 @@ describe("createGrowTile", () => {
     makeTile();
     const grow = createGrowTile(X, makeFace());
     if (!grow) throw new Error("expected the card to grow into its tile");
-    expect(grow.paint(growPose())).toBe(false);
+    expect(grow.paint(growPose())).toBe("card");
     expect(grow.poll()).toBe("wait");
     await settle();
     expect(grow.poll()).toBe("grow");
-    expect(grow.paint(growPose({ flip: 0 }))).toBe(true);
-    expect(grow.paint(growPose({ flip: Math.PI / 3 }))).toBe(true);
-    expect(grow.paint(growPose({ flip: Math.PI * 0.6 }))).toBe(false);
+    expect(grow.paint(growPose({ flip: 0 }))).toBe("drawn");
+    expect(grow.paint(growPose({ flip: Math.PI / 3 }))).toBe("drawn");
+    expect(grow.paint(growPose({ flip: Math.PI * 0.6 }))).toBe("card");
   });
 
   it("strips live-tile markers from every copied layer", async () => {
@@ -415,7 +415,7 @@ describe("createGrowTile", () => {
     expect(grow.poll()).toBe("wait");
     await settle();
     expect(grow.poll()).toBe("grow");
-    expect(grow.paint(growPose())).toBe(true);
+    expect(grow.paint(growPose())).toBe("drawn");
     const root = overlay();
     if (!root) throw new Error("expected the grow overlay");
     expect(root.hasAttribute("data-permanent-card")).toBe(false);
@@ -427,14 +427,15 @@ describe("createGrowTile", () => {
 
   it("shows only the full tile copy at t = 1", async () => {
     const { grow } = await readyGrowTile();
-    expect(grow.paint(growPose({ t: 0.5 }))).toBe(true);
+    expect(grow.paint(growPose({ t: 0.5 }))).toBe("drawn");
     const root = overlay();
     if (!root) throw new Error("expected the grow overlay");
+    expect(root.style.contain).toBe("layout style");
     const before = [...root.children] as HTMLElement[];
     expect(before.slice(0, -1).some((node) => node.style.display !== "none")).toBe(true);
     expect(before[before.length - 1].style.opacity).toBe("0");
 
-    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe(true);
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
     const after = [...root.children] as HTMLElement[];
     expect(after.slice(0, -1).every((node) => node.style.display === "none")).toBe(true);
     const full = after[after.length - 1];
@@ -446,19 +447,19 @@ describe("createGrowTile", () => {
 
   it("keeps the overlay solid until 0.88 in a dimmed area and follows its opacity from then on", async () => {
     const { grow } = await readyGrowTile({ parentOpacity: 0.82 });
-    expect(grow.paint(growPose())).toBe(true);
+    expect(grow.paint(growPose())).toBe("drawn");
     let root = overlay();
     if (!root) throw new Error("expected the grow overlay");
     expect(Number(root.style.opacity)).toBe(1);
-    expect(grow.paint(growPose({ t: 0.88, progress: 0.88 ** 1.6 }))).toBe(true);
+    expect(grow.paint(growPose({ t: 0.88, progress: 0.88 ** 1.6 }))).toBe("drawn");
     root = overlay();
     if (!root) throw new Error("expected the grow overlay");
     expect(Number(root.style.opacity)).toBe(1);
-    expect(grow.paint(growPose({ t: 0.94, progress: 0.94 ** 1.6 }))).toBe(true);
+    expect(grow.paint(growPose({ t: 0.94, progress: 0.94 ** 1.6 }))).toBe("drawn");
     root = overlay();
     if (!root) throw new Error("expected the grow overlay");
     expect(Number(root.style.opacity)).toBeCloseTo(1 + (0.82 - 1) * 0.5, 6);
-    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe(true);
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
     root = overlay();
     if (!root) throw new Error("expected the grow overlay");
     expect(Number(root.style.opacity)).toBeCloseTo(0.82, 6);
@@ -466,16 +467,60 @@ describe("createGrowTile", () => {
 
   it("takes a tapped tile's own opacity from 0.88 on, not the area above it", async () => {
     const { grow, tile } = await readyGrowTile();
-    expect(grow.paint(growPose({ t: 0.5 }))).toBe(true);
+    expect(grow.paint(growPose({ t: 0.5 }))).toBe("drawn");
     expect(Number(overlay()?.style.opacity)).toBe(1);
     // The tapped permanent settles to 0.85 after the copy was built.
     tile.style.opacity = "0.85";
-    expect(grow.paint(growPose({ t: 0.87, progress: 0.87 ** 1.6 }))).toBe(true);
+    expect(grow.paint(growPose({ t: 0.87, progress: 0.87 ** 1.6 }))).toBe("drawn");
     expect(Number(overlay()?.style.opacity)).toBe(1);
-    expect(grow.paint(growPose({ t: 0.99, progress: 0.99 ** 1.6 }))).toBe(true);
+    expect(grow.paint(growPose({ t: 0.99, progress: 0.99 ** 1.6 }))).toBe("drawn");
     expect(Number(overlay()?.style.opacity)).toBeCloseTo(1 + (0.85 - 1) * ((0.99 - 0.88) / (1 - 0.88)), 6);
-    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe(true);
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
     expect(Number(overlay()?.style.opacity)).toBeCloseTo(0.85, 6);
+  });
+
+  it("keeps a tile faded to zero transparent", async () => {
+    const { grow } = await readyGrowTile({ parentOpacity: 0 });
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
+    expect(Number(overlay()?.style.opacity)).toBe(0);
+  });
+
+  it("reads every tile layout and style value before writing the overlay", async () => {
+    const { grow, tile } = await readyGrowTile();
+    const root = overlay();
+    if (!root) throw new Error("expected the grow overlay");
+    const seen: string[] = [];
+    Object.defineProperty(tile, "offsetWidth", {
+      configurable: true,
+      get() {
+        seen.push(root.style.display);
+        return TILE_W;
+      },
+    });
+    const computed = window.getComputedStyle.bind(window);
+    vi.stubGlobal("getComputedStyle", (element: Element, pseudo?: string | null) => {
+      if (element === tile) seen.push(root.style.display);
+      return computed(element, pseudo);
+    });
+    expect(grow.paint(growPose({ t: 0.99, progress: 0.99 ** 1.6 }))).toBe("drawn");
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((display) => display === "")).toBe(true);
+  });
+
+  it("watches tile mutations instead of serializing the tile's HTML every frame", async () => {
+    const { grow, tile } = await readyGrowTile();
+    let serialized = 0;
+    Object.defineProperty(tile, "innerHTML", {
+      configurable: true,
+      get() {
+        serialized++;
+        return "";
+      },
+      set() {},
+    });
+    expect(grow.paint(growPose({ t: 0.5 }))).toBe("drawn");
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
+    expect(serialized).toBe(0);
   });
 
   it("does not rebuild the copy when only the foil clock advances", async () => {
@@ -484,13 +529,13 @@ describe("createGrowTile", () => {
     const foil = document.createElement("span");
     foil.style.setProperty("--card-foil-time", "0");
     tile.append(foil);
-    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe(true);
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
     const clone = vi.spyOn(Element.prototype, "cloneNode");
     foil.style.setProperty("--card-foil-time", "100");
-    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe(true);
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
     expect(clone).not.toHaveBeenCalled();
     name.textContent = "Changed Llanowar";
-    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe(true);
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
     expect(clone).toHaveBeenCalled();
   });
 
@@ -515,7 +560,7 @@ describe("createGrowTile", () => {
     expect(grow.poll()).toBe("wait");
     await settle();
     expect(grow.poll()).toBe("grow");
-    expect(grow.paint(growPose({ t: 0.5 }))).toBe(true);
+    expect(grow.paint(growPose({ t: 0.5 }))).toBe("drawn");
     const root = overlay();
     const title = root?.children[4] as HTMLElement | undefined;
     expect((title?.children[1] as HTMLElement | undefined)?.style.opacity).toBe("1");
@@ -563,6 +608,70 @@ describe("createGrowTile", () => {
     expect(overlay()).not.toBeNull();
     tile.style.visibility = "visible";
     await settle();
+    expect(overlay()).toBeNull();
+  });
+
+  it("makes the copied keyword button inert without touching the tile", async () => {
+    const { grow, tile, icon } = await readyGrowTile();
+    expect(grow.paint(growPose())).toBe("drawn");
+    const root = overlay();
+    if (!root) throw new Error("expected the grow overlay");
+    expect(root.hasAttribute("inert")).toBe(true);
+    const copied = root.querySelector("button.permanent-keyword-trigger");
+    expect(copied).not.toBeNull();
+    expect(copied?.closest("[inert]")).toBe(root);
+    expect(tile.closest("[inert]")).toBeNull();
+    expect(icon.closest("[inert]")).toBeNull();
+  });
+
+  it("refuses and never paints when a picture fails to decode", async () => {
+    let failed = false;
+    decodeMock.mockImplementation(() => {
+      if (failed) return Promise.resolve();
+      failed = true;
+      return Promise.reject(new Error("decode failed"));
+    });
+    placeCard();
+    makeTile();
+    const grow = createGrowTile(X, makeFace());
+    if (!grow) throw new Error("expected the card to grow into its tile");
+    expect(grow.poll()).toBe("wait");
+    expect(overlay()).not.toBeNull();
+    await settle();
+    expect(grow.poll()).toBe("today");
+    expect(overlay()).toBeNull();
+    expect(grow.paint(growPose())).toBe("card");
+    expect(overlay()).toBeNull();
+  });
+
+  it.each(["face down", "another printing", "another aspect"] as const)(
+    "goes stale and removes the picture when the tile turns %s in flight",
+    async (change) => {
+      const { grow, tile, art } = await readyGrowTile();
+      expect(grow.paint(growPose())).toBe("drawn");
+      if (change === "face down") {
+        const down = card({ face_down: true });
+        useGameStore.setState({
+          gameState: buildGameState({ objects: buildObjectMap(down), battlefield: [X] }),
+        });
+        tile.dataset.faceDown = "true";
+      } else if (change === "another printing") {
+        art.src = OTHER_ART_CROP_URL;
+      } else {
+        tile.style.width = `${TILE_W * 2}px`;
+        Object.defineProperty(tile, "offsetWidth", { configurable: true, value: TILE_W * 2 });
+      }
+      expect(grow.paint(growPose({ t: 0.6, progress: 0.6 ** 1.6 }))).toBe("stale");
+      expect(overlay()).toBeNull();
+      expect(grow.poll()).toBe("today");
+    },
+  );
+
+  it("goes stale when the tile leaves the DOM", async () => {
+    const { grow, tile } = await readyGrowTile();
+    expect(grow.paint(growPose())).toBe("drawn");
+    tile.remove();
+    expect(grow.paint(growPose({ t: 0.6, progress: 0.6 ** 1.6 }))).toBe("stale");
     expect(overlay()).toBeNull();
   });
 });

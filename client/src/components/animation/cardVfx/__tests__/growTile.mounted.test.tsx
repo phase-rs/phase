@@ -161,13 +161,13 @@ describe("grow tile over a mounted PermanentCard", () => {
     expect(grow.poll()).toBe("wait");
     await settle();
     expect(grow.poll()).toBe("grow");
-    expect(grow.paint(pose())).toBe(true);
+    expect(grow.paint(pose())).toBe("drawn");
     const overlay = document.querySelector<HTMLElement>("[data-grow-tile]");
     expect(overlay).not.toBeNull();
     expect(overlay?.querySelector('[data-card-label="name"]')?.textContent).toContain("Llanowar Elves");
     expect(overlay?.querySelector("[data-permanent-pt]")).not.toBeNull();
 
-    expect(grow.paint(pose({ t: 1, progress: 1 }))).toBe(true);
+    expect(grow.paint(pose({ t: 1, progress: 1 }))).toBe("drawn");
     grow.finish();
     flushAnimationFrame();
     expect(document.querySelector("[data-grow-tile]")).toBeNull();

@@ -12,6 +12,29 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: vi.fn((name: string) => ({ src: `test-art:${name}` })),
 }));
 
+const motion = vi.hoisted(() => ({ reduced: false }));
+vi.mock("framer-motion", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("framer-motion")>()),
+  useReducedMotion: () => motion.reduced,
+}));
+
+function setReducedMotion(matches: boolean): void {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: (query: string) => ({
+      matches,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+}
+
 interface LoadedImage {
   src: string;
 }
@@ -30,7 +53,13 @@ beforeEach(() => {
   images = [];
   vi.stubGlobal("Image", FakeImage);
   vi.mocked(useCardImage).mockClear();
-  usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop" });
+  motion.reduced = false;
+  setReducedMotion(false);
+  usePreferencesStore.setState({
+    battlefieldCardDisplay: "art_crop",
+    animationSpeedMultiplier: 1,
+    cardAnimationStyle: "webgl",
+  });
 });
 
 afterEach(() => {
@@ -79,5 +108,31 @@ describe("GrowArtWarmers", () => {
 
     expect(vi.mocked(useCardImage)).not.toHaveBeenCalled();
     expect(images).toHaveLength(0);
+  });
+
+  it.each(["OS reduced motion", "app reduced motion", "zero animation speed"] as const)(
+    "loads nothing under %s",
+    (mode) => {
+      if (mode === "OS reduced motion") setReducedMotion(true);
+      if (mode === "app reduced motion") motion.reduced = true;
+      if (mode === "zero animation speed") usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+      const hand = visibleObject(10, "Hand Creature", "Hand");
+      useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(hand) }) });
+
+      render(<GrowArtWarmers />);
+
+      expect(vi.mocked(useCardImage)).not.toHaveBeenCalled();
+      expect(images).toHaveLength(0);
+    },
+  );
+
+  it("still warms with the Classic card animation style", () => {
+    usePreferencesStore.setState({ cardAnimationStyle: "classic" });
+    const hand = visibleObject(10, "Hand Creature", "Hand");
+    useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(hand) }) });
+
+    render(<GrowArtWarmers />);
+
+    expect(images.map((image) => image.src)).toEqual(["test-art:Hand Creature"]);
   });
 });

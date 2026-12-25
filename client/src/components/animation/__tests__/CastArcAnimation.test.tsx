@@ -1,5 +1,5 @@
 import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import {
   BOARD_LAND_MS,
@@ -7,13 +7,75 @@ import {
   BOARD_LAND_PRESS_PEAK_MS,
   boardFlightMs,
 } from "../../../animation/boardMotion.ts";
+import { GROW_READY_MAX_MS } from "../../../animation/growMotion.ts";
 import type { BoardArcRequest } from "../../../animation/presenters/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { CastArcAnimation } from "../CastArcAnimation.tsx";
+import type { GrowPaint, GrowTile } from "../cardVfx/growTile.ts";
 
 vi.mock("../../card/CardBackFallback.tsx", () => ({ CardBackFallback: () => <span>Card back</span> }));
-vi.mock("../ResolvedAnimationImage.tsx", () => ({ ResolvedAnimationImage: () => <span>Card face</span> }));
+vi.mock("../ResolvedAnimationImage.tsx", () => ({
+  ResolvedAnimationImage: ({ snapshot }: { snapshot: unknown }) => (
+    snapshot
+      ? <img src="https://cards.scryfall.io/normal/front/8/f/8f7a1b2c-3d4e-4f50-9a6b-7c8d9e0f1a2b.jpg?1783905591" alt="" />
+      : <span>Card face</span>
+  ),
+}));
+
+const growMock = vi.hoisted(() => ({
+  create: vi.fn<(id: number, face: HTMLImageElement, zIndex: number) => GrowTile | null>(),
+}));
+vi.mock("../cardVfx/growTile.ts", () => ({ createGrowTile: growMock.create }));
+
+const SNAPSHOT = { objectId: 7, cardName: "Llanowar Elves", faceIndex: 0, isToken: false };
+const FROM = { x: 100, y: 200, w: 63, h: 88, angleDeg: 0 };
+const TO = { x: 360, y: 445, w: 120, h: 90, angleDeg: 0 };
+
+type PollResult = "wait" | "grow" | "today";
+type PaintResult = "drawn" | "card" | "stale";
+
+function makeGrowTile(initial: PollResult = "grow") {
+  let pollResult: PollResult = initial;
+  let paintResult: PaintResult = "card";
+  const poll = vi.fn<() => PollResult>(() => pollResult);
+  const paint = vi.fn<(pose: GrowPaint) => PaintResult>(() => paintResult);
+  const finish = vi.fn<() => void>();
+  const dispose = vi.fn<() => void>();
+  const tile: GrowTile = { poll, paint, finish, dispose };
+  return {
+    tile,
+    poll,
+    paint,
+    finish,
+    dispose,
+    setPoll(next: PollResult) {
+      pollResult = next;
+    },
+    setPaintResult(next: PaintResult) {
+      paintResult = next;
+    },
+  };
+}
+
+function loadedFace(): HTMLImageElement {
+  const img = document.querySelector<HTMLImageElement>("[data-board-card-flight] img");
+  if (!img) throw new Error("expected the departure face image");
+  Object.defineProperty(img, "complete", { configurable: true, value: true });
+  Object.defineProperty(img, "naturalWidth", { configurable: true, value: 100 });
+  return img;
+}
+
+function growBoard(timing?: BoardArcRequest["timing"]): BoardArcRequest {
+  return {
+    objectId: 7, ownerId: 0, snapshotSeq: 1, from: FROM, aim: () => TO,
+    accepts: () => true, stillThere: () => true, endFace: null, timing,
+  };
+}
+
+beforeEach(() => {
+  growMock.create.mockReset();
+});
 
 afterEach(() => {
   cleanup();
@@ -224,4 +286,160 @@ it("fades a resolving spell to 0.7 scale with no press and completes once at its
   expect(onComplete).not.toHaveBeenCalled();
   advance(duration);
   expect(onComplete).toHaveBeenCalledTimes(1);
+});
+
+it("grows a resolve-permanent Classic card into its tile and finishes before completing", () => {
+  const fake = makeGrowTile("grow");
+  fake.setPaintResult("drawn");
+  growMock.create.mockReturnValue(fake.tile);
+  const order: string[] = [];
+  fake.finish.mockImplementation(() => order.push("finish"));
+  const onComplete = vi.fn(() => order.push("complete"));
+  const { advance } = frames();
+  render(<CastArcAnimation
+    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={onComplete} board={growBoard()}
+  />);
+  const face = loadedFace();
+  advance(0);
+  expect(growMock.create).toHaveBeenCalledWith(7, face, 45);
+  expect(fake.paint).toHaveBeenCalledTimes(1);
+  expect(fake.paint.mock.calls[0][0]).toMatchObject({
+    x: FROM.x, y: FROM.y, angleDeg: 0, flip: 0, t: 0, progress: 0, from: FROM, toWidth: TO.w,
+  });
+  const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
+  expect(shell.style.visibility).toBe("hidden");
+
+  fake.setPaintResult("card");
+  advance(16);
+  expect(shell.style.visibility).toBe("visible");
+
+  fake.setPaintResult("drawn");
+  advance(BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
+  expect(order).toEqual(["finish", "complete"]);
+  expect(fake.finish).toHaveBeenCalledTimes(1);
+  expect(onComplete).toHaveBeenCalledTimes(1);
+});
+
+it.each(["cast", "resolve-spell", "stack-transfer"] as const)(
+  "does not grow a Classic %s flight",
+  (mode) => {
+    const onComplete = vi.fn();
+    const { advance } = frames();
+    render(<CastArcAnimation snapshot={SNAPSHOT} mode={mode} onComplete={onComplete} board={growBoard()} />);
+    loadedFace();
+    advance(0);
+    expect(growMock.create).not.toHaveBeenCalled();
+    advance(boardFlightMs(mode));
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("completes at once when the grow tile goes stale", () => {
+  const fake = makeGrowTile("grow");
+  fake.setPaintResult("stale");
+  growMock.create.mockReturnValue(fake.tile);
+  const onComplete = vi.fn();
+  const { advance } = frames();
+  render(<CastArcAnimation
+    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={onComplete} board={growBoard()}
+  />);
+  loadedFace();
+  advance(0);
+  expect(fake.dispose).toHaveBeenCalledTimes(1);
+  expect(fake.finish).not.toHaveBeenCalled();
+  expect(onComplete).toHaveBeenCalledTimes(1);
+});
+
+it("disposes the grow tile on unmount", () => {
+  const fake = makeGrowTile("grow");
+  growMock.create.mockReturnValue(fake.tile);
+  const { advance } = frames();
+  const view = render(<CastArcAnimation
+    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={vi.fn()} board={growBoard()}
+  />);
+  loadedFace();
+  advance(0);
+  expect(fake.dispose).not.toHaveBeenCalled();
+  view.unmount();
+  expect(fake.dispose).toHaveBeenCalledTimes(1);
+});
+
+it("holds at the origin for a waiting grow tile and gives up after GROW_READY_MAX_MS", () => {
+  const fake = makeGrowTile("wait");
+  growMock.create.mockReturnValue(fake.tile);
+  const onComplete = vi.fn();
+  const { advance } = frames();
+  render(<CastArcAnimation
+    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={onComplete} board={growBoard()}
+  />);
+  const face = loadedFace();
+  advance(0);
+  expect(growMock.create).toHaveBeenCalledWith(7, face, 45);
+  expect(fake.paint).not.toHaveBeenCalled();
+  const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
+  const start = shell.style.transform;
+  advance(GROW_READY_MAX_MS - 1);
+  expect(shell.style.transform).toBe(start);
+  expect(fake.dispose).not.toHaveBeenCalled();
+
+  advance(GROW_READY_MAX_MS);
+  expect(fake.dispose).toHaveBeenCalledTimes(1);
+  expect(shell.style.transform).toBe(start);
+  advance(GROW_READY_MAX_MS + 60);
+  expect(shell.style.transform).not.toBe(start);
+  advance(GROW_READY_MAX_MS + BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
+  expect(onComplete).toHaveBeenCalledTimes(1);
+});
+
+it("holds at the origin until the departure face image loads", () => {
+  const fake = makeGrowTile("grow");
+  fake.setPaintResult("drawn");
+  growMock.create.mockReturnValue(fake.tile);
+  const { advance } = frames();
+  render(<CastArcAnimation
+    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={vi.fn()} board={growBoard()}
+  />);
+  const face = document.querySelector<HTMLImageElement>("[data-board-card-flight] img")!;
+  Object.defineProperty(face, "complete", { configurable: true, value: false });
+  Object.defineProperty(face, "naturalWidth", { configurable: true, value: 0 });
+  advance(0);
+  expect(growMock.create).not.toHaveBeenCalled();
+  const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
+  const start = shell.style.transform;
+  advance(50);
+  expect(shell.style.transform).toBe(start);
+
+  Object.defineProperty(face, "complete", { configurable: true, value: true });
+  Object.defineProperty(face, "naturalWidth", { configurable: true, value: 100 });
+  advance(66);
+  expect(growMock.create).toHaveBeenCalledWith(7, face, 45);
+  expect(fake.paint).toHaveBeenCalled();
+  expect(shell.style.visibility).toBe("hidden");
+});
+
+it("takes over a Classic flight mounted mid-flight once the grow tile is ready, without holding", () => {
+  const fake = makeGrowTile("wait");
+  fake.setPaintResult("drawn");
+  growMock.create.mockReturnValue(fake.tile);
+  const startedAtMs = 1000;
+  const { advance } = frames();
+  render(<CastArcAnimation
+    snapshot={SNAPSHOT}
+    mode="resolve-permanent"
+    onComplete={vi.fn()}
+    board={growBoard({ leaveAtMs: startedAtMs, startedAtMs })}
+  />);
+  loadedFace();
+  advance(startedAtMs + 50);
+  const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
+  expect(growMock.create).toHaveBeenCalledTimes(1);
+  expect(fake.paint).not.toHaveBeenCalled();
+  expect(shell.style.visibility).toBe("visible");
+  const start = "translate(68.5px, 156px) rotate(0deg) scale(1, 1)";
+  expect(shell.style.transform).not.toBe(start);
+
+  fake.setPoll("grow");
+  advance(startedAtMs + 66);
+  expect(fake.paint).toHaveBeenCalledTimes(1);
+  expect(shell.style.visibility).toBe("hidden");
 });

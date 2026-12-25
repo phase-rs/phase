@@ -23,6 +23,7 @@ import type { ObjectId } from "../../../adapter/types.ts";
 import type { VfxQuality } from "../../../animation/types.ts";
 import { boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS, type BoardFlightWash } from "../../../animation/boardMotion.ts";
 import { DRAW_FLIGHT_MS, FAN_SETTLE_MAX_MS } from "../../../animation/cardFlightTiming.ts";
+import { GROW_READY_MAX_MS } from "../../../animation/growMotion.ts";
 import {
   DRAW_RETARGET_MS,
   type DrawApproachState,
@@ -68,8 +69,6 @@ export const LAND_STATIONARY_OPACITY = 0.002;
 export const LAND_REVEAL_WAIT_MAX_MS = 400;
 export const CARD_FLIGHT_MAX_AWAIT_MS = 4000;
 const SLEEVE_READY_MAX_MS = 100;
-/** How long a card that can grow into its tile waits for the tile's pictures. */
-export const GROW_READY_MAX_MS = SLEEVE_READY_MAX_MS;
 export const ABANDON_FADE_MS = 150;
 export const LANDING_CROSSFADE_MS = 150;
 /** Frames after the engine commit on which a missing own node abandons. */
@@ -700,9 +699,16 @@ class CardFlightEffect implements CardFlight {
     }
     if (this.grow) {
       const origin = this.host.canvasOrigin();
-      this.card.visible = !this.grow.paint({
+      const painted = this.grow.paint({
         x: x + origin.left, y: y + origin.top, angleDeg, scaleX, scaleY, flip, t, progress, from, toWidth: aim.pose.w,
       });
+      if (painted === "stale") {
+        // The tile changed under the flight: end it as at touchdown-end.
+        this.dropGrow();
+        this.release("land", { kind: "fading", startMs: nowMs, durationMs: 0, frame });
+        return false;
+      }
+      this.card.visible = painted !== "drawn";
     }
     if (elapsed >= duration + pressMs) {
       // Release the commit owner's veil at landing, before dispose or any later reveal.
