@@ -1,5 +1,6 @@
-/** Finished-game results as the engine sends them in `derived.game_record`: one with every field,
- *  and two of older versions without cards, whose damage was not counted or not mentioned. */
+/** Results as the engine sends them in `derived`: a game still running, a finished one with every
+ *  field, and two of older versions without cards, whose damage was not counted or not mentioned.
+ *  Each frame of a sequence differs from all before it, so a handler that keeps an old one fails. */
 import { expect } from "vitest";
 
 import type { DerivedViews, GameState } from "../types";
@@ -109,22 +110,23 @@ const legacy: DerivedViews = {
   shown_result: 0,
 };
 
-export interface ResultDerivedCase {
-  readonly label: string;
-  readonly derived: DerivedViews;
-}
-
-export function resultDerivedCases(): ResultDerivedCase[] {
-  return [
-    { label: "populated", derived: structuredClone(populated) },
-    { label: "sparse", derived: structuredClone(sparse) },
-    { label: "legacy", derived: structuredClone(legacy) },
+export function resultDerivedSequences(): { label: string; frames: DerivedViews[] }[] {
+  const states: { label: string; derived: DerivedViews }[] = [
+    { label: "starting from a running game", derived: {} },
+    { label: "starting from a populated result", derived: populated },
+    { label: "starting from a partial result", derived: sparse },
+    { label: "starting from an older result", derived: legacy },
   ];
+  return states.map(({ label }, offset) => ({
+    label,
+    frames: states.map((_, index) =>
+      structuredClone(states[(offset + index) % states.length].derived)),
+  }));
 }
 
 /** Strict: a field an adapter drops, renames or sets to `undefined` fails. The running count stays
  *  in the engine. */
-export function expectFinishedResult(state: GameState, expected: DerivedViews): void {
-  expect(state.derived).toStrictEqual(expected);
-  expect(state).not.toHaveProperty("damage_tally");
+export function expectDerivedResult(state: GameState, expected: DerivedViews, message?: string): void {
+  expect(state.derived, message).toStrictEqual(expected);
+  expect(state, message).not.toHaveProperty("damage_tally");
 }

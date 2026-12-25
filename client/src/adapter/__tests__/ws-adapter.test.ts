@@ -51,7 +51,7 @@ import { kickerActions } from "./kickerFixture";
 import { capturedDeclaration, declarationCases, declarationProjection, actionFrames, protocolDeclaration } from "./buybackFixture";
 import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
-import { expectFinishedResult, resultDerivedCases } from "./resultRecordFixtures";
+import { expectDerivedResult, resultDerivedSequences } from "./resultRecordFixtures";
 import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind } from "../types";
 import { STATE_CODEC_DECODE_TIMEOUT_MS, StateCodecRuntime, type StateCodecSession } from "../state-codec-runtime";
 import type { EngineModule } from "../engine-queries";
@@ -385,6 +385,13 @@ describe("WebSocketAdapter", () => {
     );
     await initPromise;
   });
+
+  function stateChangedStates(listener: ReturnType<typeof vi.fn>): GameState[] {
+    return listener.mock.calls
+      .map(([event]) => event)
+      .filter((event: { type: string }) => event.type === "stateChanged")
+      .map((event: { snapshot: { state: GameState } }) => event.snapshot.state);
+  }
 
   it("hands a native bridge the sidecar's saying marker from a detached publication", async () => {
     // Toy Boat: the sidecar lapses a spoken payment with no command of this
@@ -2744,20 +2751,35 @@ describe("WebSocketAdapter", () => {
   });
 
   // Native P2P seats use this adapter too, over `NativeEngineSocket`.
-  it.each(resultDerivedCases())(
-    "retains the $label finished-game record across GameStarted and StateUpdate",
-    async ({ derived }) => {
-      ws.dispatchSynthetic("message", JSON.stringify({
-        type: "GameStarted",
-        data: { state: createMockState(), derived: structuredClone(derived), your_player: 0 },
-      }));
-      expectFinishedResult(await adapter.getState(), derived);
-
-      ws.dispatchSynthetic("message", JSON.stringify({
-        type: "StateUpdate",
-        data: { state: createMockState(), derived: structuredClone(derived), events: [], log_entries: [] },
-      }));
-      expectFinishedResult((await adapter.getSnapshot()).state, derived);
+  it.each(resultDerivedSequences())(
+    "replaces the result with each GameStarted and StateUpdate, $label",
+    async ({ frames }) => {
+      const listener = vi.fn();
+      adapter.onEvent(listener);
+      // A reconnect delivers the game in a second GameStarted, here with neither the first nor the
+      // last result.
+      const steps = [...frames.map((_, index) => index), 1];
+      for (const [step, frameIndex] of steps.entries()) {
+        const frame = frames[frameIndex];
+        const started = step === 0 || step === steps.length - 1;
+        const before = stateChangedStates(listener).length;
+        ws.dispatchSynthetic("message", JSON.stringify(started
+          ? {
+            type: "GameStarted",
+            data: { state: createMockState(), derived: structuredClone(frame), your_player: 0 },
+          }
+          : {
+            type: "StateUpdate",
+            data: { state: createMockState(), derived: structuredClone(frame), events: [], log_entries: [] },
+          }));
+        expectDerivedResult(await adapter.getState(), frame, `step ${step} frame ${frameIndex} in getState`);
+        expectDerivedResult(
+          (await adapter.getSnapshot()).state, frame, `step ${step} frame ${frameIndex} in getSnapshot`,
+        );
+        const emitted = stateChangedStates(listener).slice(before);
+        expect(emitted, `step ${step} frame ${frameIndex} in stateChanged`).toHaveLength(1);
+        expectDerivedResult(emitted[0], frame, `step ${step} frame ${frameIndex} in stateChanged`);
+      }
     },
   );
 
@@ -2791,12 +2813,6 @@ describe("WebSocketAdapter", () => {
     const teammates = { 0: [1], 1: [0], 2: [3], 3: [2] };
     function teamState() {
       return { ...createMockState(), format_config: { team_based: true } };
-    }
-    function stateChangedStates(listener: ReturnType<typeof vi.fn>): GameState[] {
-      return listener.mock.calls
-        .map(([event]) => event)
-        .filter((event: { type: string }) => event.type === "stateChanged")
-        .map((event: { snapshot: { state: GameState } }) => event.snapshot.state);
     }
 
     it("retains the engine teammates map across StateUpdate and GameStarted", () => {
