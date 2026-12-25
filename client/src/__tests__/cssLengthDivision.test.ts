@@ -35,9 +35,9 @@ function calls(source: string, name: string): { start: number; inside: string }[
 }
 
 /** The registered <length> properties: their value is in px wherever it is used. Browsers ignore a registration that
- *  lacks `inherits` or an `initial-value` in a fixed unit, and this one accepts px alone. */
+ *  lacks a true or false `inherits` or an `initial-value` in a fixed unit; this check accepts px alone. */
 function registeredLengths(source: string): Set<string> {
-  return new Set(Array.from(withoutComments(source).matchAll(/@property\s+(--[\w-]+)\s*\{(?=[^}]*inherits:)(?=[^}]*initial-value:\s*-?[\d.]+px\s*[;}])[^}]*syntax:\s*["']<length>["']/g), (match) => match[1]));
+  return new Set(Array.from(withoutComments(source).matchAll(/@property\s+(--[\w-]+)\s*\{(?=[^}]*inherits:\s*(?:true|false)\s*[;}])(?=[^}]*initial-value:\s*-?[\d.]+px\s*[;}])[^}]*syntax:\s*["']<length>["']/g), (match) => match[1]));
 }
 
 /** The units one side of atan2() arrives in. A property that is not registered keeps the unit it was written in. */
@@ -102,6 +102,7 @@ describe("CSS sizes", () => {
     expect(refused(`${registration.replace("--screen", "--SCREEN")}\n${use}`)).toHaveLength(1);
     expect(refused(`${registration.replace("initial-value: 0px;", "")}\n${use}`)).toHaveLength(1);
     expect(refused(`${registration.replace("0px", "1em")}\n${use}`)).toHaveLength(1);
+    expect(refused(`${registration.replace("true", "inherit")}\n${use}`)).toHaveLength(1);
     expect(refused(use.replace("var", "VAR"))).toHaveLength(1);
   });
 
