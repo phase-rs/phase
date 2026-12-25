@@ -764,9 +764,6 @@ function useGroupOutsets(probe: React.RefObject<HTMLSpanElement | null>, entries
           if (el.closest('[role="dialog"],[role="tooltip"],[data-row-overlay]')) continue;
           // The count belongs to the face, not the row's decoration budget.
           if (el.hasAttribute("data-permanent-count")) continue;
-          // An attached tile on its way still glides in from where the card was (AttachLayer draws a copy instead). Its
-          // wrapper already stands where it will stay; the tile would hand the row room for the whole way there.
-          if (el.parentElement?.closest("[data-attach-arriving]")) continue;
           if (unit.contains(el.parentElement?.closest(".overflow-hidden, .overflow-clip") ?? null)) continue;
           const rect = el.getBoundingClientRect();
           if (!rect.width || !rect.height) continue;
