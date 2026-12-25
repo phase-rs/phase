@@ -34,14 +34,15 @@ function calls(source: string, name: string): { start: number; inside: string }[
   });
 }
 
-/** The registered <length> properties: their value is in px wherever it is used. */
+/** The registered <length> properties: their value is in px wherever it is used. Browsers ignore a registration that
+ *  lacks `inherits` or `initial-value`. */
 function registeredLengths(source: string): Set<string> {
-  return new Set(Array.from(withoutComments(source).matchAll(/@property\s+(--[\w-]+)\s*\{[^}]*syntax:\s*["']<length>["']/g), (match) => match[1]));
+  return new Set(Array.from(withoutComments(source).matchAll(/@property\s+(--[\w-]+)\s*\{(?=[^}]*inherits:)(?=[^}]*initial-value:)[^}]*syntax:\s*["']<length>["']/g), (match) => match[1]));
 }
 
 /** The units one side of atan2() arrives in. A property that is not registered keeps the unit it was written in. */
 function units(side: string, registered: Set<string>): string[] {
-  const variables = Array.from(side.matchAll(/var\(\s*(--[\w-]+)/g), (match) => (registered.has(match[1]) ? "px" : match[1]));
+  const variables = Array.from(side.matchAll(/var\(\s*(--[\w-]+)/gi), (match) => (registered.has(match[1]) ? "px" : match[1]));
   return [...Array.from(side.matchAll(LITERAL), (match) => match[1].toLowerCase()), ...variables];
 }
 
@@ -99,6 +100,8 @@ describe("CSS sizes", () => {
     expect(refused(`${registration}\n${use}`)).toEqual([]);
     expect(refused(`/* ${registration} */\n${use}`)).toHaveLength(1);
     expect(refused(`${registration.replace("--screen", "--SCREEN")}\n${use}`)).toHaveLength(1);
+    expect(refused(`${registration.replace("initial-value: 0px;", "")}\n${use}`)).toHaveLength(1);
+    expect(refused(use.replace("var", "VAR"))).toHaveLength(1);
   });
 
   it("checks client/src for unsupported CSS math patterns", () => {
