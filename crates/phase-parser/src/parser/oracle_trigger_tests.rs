@@ -48287,15 +48287,19 @@ fn defiant_vanguard_destroys_itself_and_creatures_it_blocked_this_turn() {
 #[test]
 fn plural_block_requires_a_complete_event() {
     let mut ctx = ParseContext::default();
+    // Bebop & Rocksteady: the second event of "Whenever Bebop & Rocksteady attack or block".
     let (mode, def) = parse_trigger_condition("~ block", &mut ctx);
     assert_eq!(mode, TriggerMode::Blocks);
     assert_eq!(def.valid_card, Some(TargetFilter::SelfRef));
     assert_eq!(def.valid_target, None);
 
     for condition in [
+        // These three unprinted variants of Bebop & Rocksteady check that the
+        // verb ends the event, with no object, suffix or count after it.
         "~ block a creature",
         "~ blocked",
         "~ block two creatures",
+        // Tide of War: "Whenever one or more creatures block, flip a coin."
         "one or more creatures block",
     ] {
         let (mode, _) = parse_trigger_condition(condition, &mut ParseContext::default());
@@ -48311,6 +48315,8 @@ fn self_subject_intransitive_block_condition_pins_it_to_source() {
     for condition in [
         "When ~ blocks",
         "Whenever ~ attacks or blocks",
+        // No printed plural pair refers back with "it". The nearest example
+        // is Zephyr Spirit: "When this creature blocks, return it to its owner's hand."
         "Whenever ~ attack or block",
     ] {
         assert_eq!(
@@ -48321,6 +48327,7 @@ fn self_subject_intransitive_block_condition_pins_it_to_source() {
     }
     for (condition, subject) in [
         ("Whenever ~ blocks a creature", TargetFilter::SelfRef),
+        // Unprinted variant of Zephyr Spirit: an explicit object makes "it" ambiguous.
         ("Whenever ~ block a creature", TargetFilter::SelfRef),
         (
             "Whenever ~ blocks or becomes blocked",

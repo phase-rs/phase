@@ -14614,10 +14614,12 @@ fn split_self_combat_trigger<'a>(
     card_name_lower: &str,
     elements: &'a [ParsedElement<'a>],
 ) -> Option<Vec<&'a ParsedElement<'a>>> {
-    let (keyword, body) = norm.split_once(" ~ attack or block,")?;
-    if !matches!(keyword, "when" | "whenever") {
-        return None;
-    }
+    let head: nom::IResult<&str, (&str, &str)> = (
+        alt((tag("whenever"), tag("when"))),
+        tag(" ~ attack or block,"),
+    )
+        .parse(norm);
+    let (body, (keyword, _)) = head.ok()?;
     [
         ("attack", TriggerMode::Attacks),
         ("block", TriggerMode::Blocks),
