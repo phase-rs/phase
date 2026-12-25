@@ -7,11 +7,13 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   cleanup();
+  // Remove the own property so `document` falls back to the environment's prototype.
+  Reflect.deleteProperty(document, "elementFromPoint");
 });
 
 function Probe({ onRest }: { onRest: () => void }) {
-  const { handlers } = useRestingHover(onRest);
-  return <div data-testid="probe" {...handlers} />;
+  const { resting, handlers } = useRestingHover(onRest);
+  return <div data-testid="probe" data-resting={resting} {...handlers} />;
 }
 
 function setup() {
@@ -27,6 +29,14 @@ describe("useRestingHover", () => {
     const event = createEvent[type](probe, { pointerType: "mouse", buttons: 0, clientX: x, clientY: 0 });
     Object.defineProperty(event, "timeStamp", { value: time });
     fireEvent(probe, event);
+  }
+
+  /** The test DOM has no layout: the hit test finds the card only near its own place. */
+  function hitTestAt(probe: HTMLElement, x: number, y: number) {
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: (atX: number, atY: number) => (Math.hypot(atX - x, atY - y) <= 20 ? probe : document.body),
+    });
   }
 
   it("rests on the second sample of an ordinary approach, without waiting for a stop", () => {
@@ -72,6 +82,89 @@ describe("useRestingHover", () => {
     act(() => landReorder("flight"));
     wait();
     expect(onRest).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not rest on a card the pointer left during a flight", () => {
+    const { onRest, probe, wait } = setup();
+    hitTestAt(probe, 254, 444);
+    const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    startReorderFlight("flight");
+    fireEvent.pointerEnter(probe, { ...mouse, clientX: 254, clientY: 444 });
+    wait();
+    fireEvent.pointerMove(document.body, { ...mouse, clientX: 600, clientY: 8 });
+    act(() => landReorder("flight"));
+    wait();
+    expect(onRest).not.toHaveBeenCalled();
+    const listeners = added.mock.calls.filter(([type, , capture]) =>
+      capture === true && ["pointermove", "pointerout", "pointercancel"].includes(type));
+    expect(listeners).toHaveLength(3);
+    for (const args of listeners) expect(removed).toHaveBeenCalledWith(...args);
+  });
+
+  it("does not rest when the pointer's leave arrives during the flight", () => {
+    const { onRest, probe, wait } = setup();
+    hitTestAt(probe, 254, 444);
+    const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+    startReorderFlight("flight");
+    fireEvent.pointerEnter(probe, { ...mouse, clientX: 254, clientY: 444 });
+    wait();
+    fireEvent.pointerMove(document.body, { ...mouse, clientX: 600, clientY: 8 });
+    fireEvent.pointerLeave(probe, { ...mouse, relatedTarget: document.body, clientX: 600, clientY: 8 });
+    act(() => landReorder("flight"));
+    wait();
+    expect(onRest).not.toHaveBeenCalled();
+  });
+
+  it("lets a late leave drop the rest after the flight has landed", () => {
+    const { onRest, probe, wait } = setup();
+    hitTestAt(probe, 254, 444);
+    const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+    startReorderFlight("flight");
+    fireEvent.pointerEnter(probe, { ...mouse, clientX: 254, clientY: 444 });
+    wait();
+    act(() => landReorder("flight"));
+    wait();
+    expect(onRest).toHaveBeenCalledTimes(1);
+    expect(probe.dataset.resting).toBe("true");
+    fireEvent.pointerLeave(probe, { ...mouse, relatedTarget: document.body });
+    expect(probe.dataset.resting).toBe("false");
+  });
+
+  it("leaves touch alone during a flight", () => {
+    const { onRest, probe, wait } = setup();
+    hitTestAt(probe, 254, 444);
+    startReorderFlight("flight");
+    fireEvent.pointerEnter(probe, { pointerId: 2, pointerType: "touch", clientX: 254, clientY: 444 });
+    wait();
+    act(() => landReorder("flight"));
+    wait();
+    expect(onRest).not.toHaveBeenCalled();
+  });
+
+  it("does not rest when a flight ends without the pointer ever entering the card", () => {
+    const { onRest, wait } = setup();
+    startReorderFlight("flight");
+    fireEvent.pointerMove(document.body, { pointerId: 1, pointerType: "mouse", clientX: 600, clientY: 8 });
+    act(() => landReorder("flight"));
+    wait();
+    expect(onRest).not.toHaveBeenCalled();
+  });
+
+  it("rests when the card is still under the pointer at landing", () => {
+    const { onRest, probe, wait } = setup();
+    hitTestAt(probe, 254, 444);
+    const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+    startReorderFlight("flight");
+    fireEvent.pointerEnter(probe, { ...mouse, clientX: 254, clientY: 444 });
+    wait();
+    fireEvent.pointerMove(document.body, { ...mouse, clientX: 256, clientY: 446 });
+    act(() => landReorder("flight"));
+    wait();
+    expect(onRest).toHaveBeenCalledTimes(1);
+    expect(onRest).toHaveBeenCalledWith(probe, { x: 256, y: 446 });
+    expect(probe.dataset.resting).toBe("true");
   });
 
   it("ignores a pointer that leaves at once, and one that presses", () => {

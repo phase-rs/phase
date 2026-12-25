@@ -116,8 +116,28 @@ export function useRestingHover(
       const under = document.elementFromPoint?.(lastPoint.current.x, lastPoint.current.y);
       if (!under || element.current?.contains(under)) settle();
     };
-    stopWaiting.current = afterReorderFlight(look);
-    if (stopWaiting.current) return;
+    const stop = afterReorderFlight(look);
+    if (stop) {
+      // A card that flew from under the pointer sends no leave: follow the pointer
+      // to where it really is by the time the flying cards come to rest.
+      const id = owner.current;
+      const gone = (event: PointerEvent) => { if (event.pointerId === id) forgetRest(); };
+      const out = (event: PointerEvent) => { if (event.relatedTarget === null) gone(event); };
+      const move = (event: PointerEvent) => {
+        if (event.pointerId === id) lastPoint.current = { x: event.clientX, y: event.clientY };
+      };
+      const end = () => {
+        window.removeEventListener("pointermove", move, true);
+        window.removeEventListener("pointerout", out, true);
+        window.removeEventListener("pointercancel", gone, true);
+        stop();
+      };
+      window.addEventListener("pointermove", move, true);
+      window.addEventListener("pointerout", out, true);
+      window.addEventListener("pointercancel", gone, true);
+      stopWaiting.current = end;
+      return;
+    }
     restingRef.current = true;
     setResting(true);
     if (element.current) onRest(element.current, lastPoint.current);
