@@ -5198,6 +5198,7 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         | QuantityRef::TokensCreatedThisTurn { .. }
         | QuantityRef::TurnsTaken
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::ZoneChangeAggregateThisTurn { .. }
         | QuantityRef::ZoneChangeCountThisTurn { .. } => false,
@@ -5646,6 +5647,7 @@ fn quantity_ref_reads_player_state(
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }

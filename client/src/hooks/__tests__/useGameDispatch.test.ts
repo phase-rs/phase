@@ -67,7 +67,8 @@ describe("useGameDispatch", () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 1.0 });
 
     vi.clearAllMocks();
-    mockAdapter.submitAction.mockResolvedValue({ events: mockEvents });
+    // One event list per reply, as an adapter parses them; the store records a list once.
+    mockAdapter.submitAction.mockImplementation(async () => ({ events: [...mockEvents] }));
     mockAdapter.getState.mockResolvedValue(mockState);
   });
 
