@@ -25700,22 +25700,9 @@ fn try_parse_proliferate_target(text: &str) -> Option<Effect> {
         .to_lowercase()
         .trim_end_matches(['.', ' '])
         .to_string();
-    let (rem, _) = tag::<_, _, E>("give ").parse(rem_lower.as_str()).ok()?;
-    let (rem, _) = alt((
-        tag::<_, _, E>("that permanent or player"),
-        tag("that permanent"),
-        tag("that player"),
-        tag("them"),
-        tag("it"),
-    ))
-    .parse(rem)
-    .ok()?;
-    let (rem, _) = tag::<_, _, E>(" another counter of that kind")
-        .parse(rem)
+    all_consuming(counter::parse_give_another_counter_of_that_kind)
+        .parse(rem_lower.as_str())
         .ok()?;
-    if !rem.is_empty() {
-        return None;
-    }
 
     Some(Effect::ProliferateTarget { target })
 }

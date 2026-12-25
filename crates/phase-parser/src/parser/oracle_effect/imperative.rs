@@ -14,10 +14,10 @@ use nom::sequence::{pair, preceded, terminated};
 use nom::Parser;
 
 use super::counter::{
-    parse_counter_anaphor, remove_counter_exact_selection_count,
-    remove_counter_exact_target_multi_target, try_parse_double_effect,
-    try_parse_move_counters_from, try_parse_multiply_pt_effect, try_parse_put_counter,
-    try_parse_remove_counter,
+    parse_counter_anaphor, parse_give_another_counter_of_that_kind,
+    remove_counter_exact_selection_count, remove_counter_exact_target_multi_target,
+    try_parse_double_effect, try_parse_move_counters_from, try_parse_multiply_pt_effect,
+    try_parse_put_counter, try_parse_remove_counter,
 };
 use super::lower::{
     parse_multi_target_count_expr, parse_where_x_quantity_expression_with_owner,
@@ -17586,6 +17586,26 @@ pub(super) fn parse_imperative_family_ast(
     .is_ok()
     {
         return Some(ImperativeFamilyAst::GainKeyword(Effect::ChaosEnsues));
+    }
+
+    // CR 122.1 + CR 608.2c: "give that permanent or player another counter of
+    // that kind" (Animation Module) — one more counter of the kind the preceding
+    // `ChooseCounterKind` chose, on that instruction's own target. Anchored on the
+    // whole clause so other "give" clauses keep their own diagnosis.
+    if all_consuming(terminated(
+        parse_give_another_counter_of_that_kind,
+        opt(tag(".")),
+    ))
+    .parse(lower.trim())
+    .is_ok()
+    {
+        return Some(ImperativeFamilyAst::ZoneCounter(
+            ZoneCounterImperativeAst::PutChosenCounter {
+                target: TargetFilter::ParentTarget,
+                count: QuantityExpr::Fixed { value: 1 },
+                target_condition: None,
+            },
+        ));
     }
 
     // CR 103.1 + CR 101.4: "reverse the game's turn order" / "reverse the turn
