@@ -68,7 +68,7 @@ function press(target: Element, pointer: { pointerType: string }) {
     fireEvent.touchEnd(target);
   }
   fireEvent.pointerUp(target, pointer);
-  fireEvent.click(target);
+  fireEvent.click(target, { detail: 1 });
 }
 const mouse = { pointerType: "mouse" };
 const touch = { pointerType: "touch" };
