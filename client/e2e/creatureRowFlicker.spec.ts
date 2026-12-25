@@ -208,12 +208,11 @@ const SMALL = (creatures: number): Seat[] => [{ lands: 7, creatures, tokens: 0 }
 
 const ONE_LINE = (creatures: number): Seat[] => [{ lands: 7, creatures, tokens: 0, commander: true }, { lands: 3, creatures: 2, tokens: 0 }];
 
-// A row can be measured while its cards still have the previous layout's size, and so go out and back once. It is asked on
-// the change and once more when things have settled, so a change pads at most five times in turn; three where only one of
-// the two looks has been seen to do that. Main never comes to rest on the two biggest boards.
-for (const [label, board, creatures, most] of [["28 creatures", BOARD, 24, 5], ["24 creatures", BOARD, 20, 5],
-  ["8 creatures and 7 lands", SMALL, 8, 3], ["12 creatures beside the commander", ONE_LINE, 12, 5],
-  ["15 creatures beside the commander", ONE_LINE, 15, 3]] as const) {
+// The count includes where the change starts. A row can be measured while its cards still have the previous size, so the
+// biggest board may go out and back once. Main keeps flipping on the two biggest boards.
+for (const [label, board, creatures, most] of [["28 creatures", BOARD, 24, 3], ["24 creatures", BOARD, 20, 2],
+  ["8 creatures and 7 lands", SMALL, 8, 2], ["12 creatures beside the commander", ONE_LINE, 12, 2],
+  ["15 creatures beside the commander", ONE_LINE, 15, 2]] as const) {
   test(`${label}: a creature arriving or leaving pads the rows at most ${most} times in turn, then they hold still`, async ({ page }) => {
     test.setTimeout(420_000);
     await loadBoard(page, board(creatures));
@@ -428,11 +427,11 @@ test("four players split at 1920x1080: a zoomed seat holds still with crowded ro
 
 // The two bigger boards take one move more: the creature row is asked again once the row below it has made room.
 const LOAD_BOARDS: { name: string; seats: Seat[]; moves: number }[] = [
-  { name: "7 lands and 7 support cards, 12 creatures", moves: 2,
+  { name: "7 lands and 7 support cards, 12 creatures", moves: 1,
     seats: [{ lands: 7, artifacts: 7, creatures: 12, tokens: 0, commander: true }, { lands: 3, creatures: 2, tokens: 0 }] },
-  { name: "7 lands and 7 support cards, 20 creatures", moves: 3,
+  { name: "7 lands and 7 support cards, 20 creatures", moves: 1,
     seats: [{ lands: 7, artifacts: 7, creatures: 20, tokens: 0, commander: true }, { lands: 3, creatures: 2, tokens: 0 }] },
-  { name: "11 lands and 7 support cards, 20 creatures and 4 tokens", moves: 3,
+  { name: "11 lands and 7 support cards, 20 creatures and 4 tokens", moves: 1,
     seats: [{ lands: 11, artifacts: 7, creatures: 20, tokens: 4, commander: true }, { lands: 3, creatures: 2, tokens: 0 }] },
 ];
 
@@ -456,12 +455,12 @@ function recordLoad(page: Page) {
   });
 }
 
-// A flip goes back to a layout it left again and again. Once is the creature row letting its room go and taking
-// it again. Main flips on most loads of these boards, not on every one, so one load would not show it.
+// A flip goes back to a layout it left again and again. Main flips on most loads of these boards, not on every one, so
+// one load would not show it.
 const LOADS = 5;
 
 for (const { name: board, seats, moves } of LOAD_BOARDS) {
-  test(`${board}: a load moves the board at most ${moves} times and goes back to a layout once at most`, async ({ page }) => {
+  test(`${board}: a load moves the board at most ${moves} times and never goes back to a layout`, async ({ page }) => {
     test.setTimeout(420_000);
     await recordLoad(page);
     await loadBoard(page, seats);
@@ -475,7 +474,7 @@ for (const { name: board, seats, moves } of LOAD_BOARDS) {
       console.log(`FLICK load ${board} ${load}: ${states.length - 1} moves, ${states.slice(0, 8).join(" then ")}`);
       expect.soft(states.length, `load ${load}: the board was seen`).toBeGreaterThan(0);
       expect.soft(states.length - 1, `load ${load}: moves`).toBeLessThanOrEqual(moves);
-      expect.soft(states.length - new Set(states).size, `load ${load}: returns to a layout it left`).toBeLessThanOrEqual(1);
+      expect.soft(states.length - new Set(states).size, `load ${load}: returns to a layout it left`).toBe(0);
       await still(page, `load ${load} of ${board}`);
     }
   });
