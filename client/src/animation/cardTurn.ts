@@ -251,6 +251,7 @@ export function mirrorTilePaint(tile: HTMLElement, ring: HTMLElement): void {
 /** Forgets the grown click area of a tile. */
 export function dropOverhangHits(tile: HTMLElement): void {
   overhangs.delete(tile);
+  resizes?.unobserve(tile);
   tile.removeAttribute(TURN_OVERHANG_ATTRIBUTE);
   tile.style.removeProperty("--turn-hit-outset");
   tile.style.removeProperty("--turn-hit-clip");
@@ -267,6 +268,15 @@ interface Overhang {
   boxes: { left: number; top: number; width: number; height: number }[];
 }
 const overhangs = new WeakMap<HTMLElement, Overhang>();
+/** Tells of a resize once layout is done, so no frame has to force one to ask. */
+let resizes: ResizeObserver | null = null;
+function watchSize(tile: HTMLElement): void {
+  if (typeof ResizeObserver === "undefined") return;
+  resizes ??= new ResizeObserver((entries) => {
+    for (const { target } of entries) refitOverhangHits(target as HTMLElement);
+  });
+  resizes.observe(tile);
+}
 
 /** The area grown by the largest overhang and clipped to the tile and the marks, at the scale of its layout. */
 function drawOverhang(tile: HTMLElement, measured: Overhang, sx: number, sy: number): void {
@@ -339,6 +349,7 @@ function addOverhangHits(tile: HTMLElement): void {
   };
   overhangs.set(tile, measured);
   drawOverhang(tile, measured, 1, 1);
+  watchSize(tile);
   tile.setAttribute(TURN_OVERHANG_ATTRIBUTE, "");
 }
 

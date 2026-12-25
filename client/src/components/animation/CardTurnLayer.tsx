@@ -17,7 +17,6 @@ import {
   occurrenceKey,
   RING_ATTRIBUTE,
   ringTile,
-  refitOverhangHits,
   TURN_PICTURE_WAIT_MS,
   tileMembers,
   tilePaintsFace,
@@ -196,10 +195,7 @@ export function CardTurnLayer() {
         if (!turn.moving && (tilePaintsFace(tile, turn.face) || performance.now() >= deadline)) {
           close(turn, tile);
         }
-        if (turns.get(turn.id) === turn && turn.ring) {
-          mirrorTilePaint(tile, turn.ring);
-          refitOverhangHits(tile);
-        }
+        if (turns.get(turn.id) === turn && turn.ring) mirrorTilePaint(tile, turn.ring);
         if (turns.get(turn.id) === turn) turn.frame = requestAnimationFrame(frame);
       };
       turn.frame = requestAnimationFrame(frame);
