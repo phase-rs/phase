@@ -537,6 +537,11 @@ pub(crate) struct ProductKnowledgeState {
     /// not durable ProductKnowledge authority and is redacted from viewers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) zone_change_library_knowledge_stamps: Vec<ZoneChangeLibraryKnowledgeStamp>,
+    /// CR 400.2 + CR 406.3 + CR 800.4a: the exile occurrences of cards that left the game with
+    /// their owner from a hand, a library or face down in exile. Who may identify one is in
+    /// `facts`. Projection authority only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) departed_hidden_cards: Vec<ObjectIncarnationRef>,
 }
 
 /// Serde module for a `(ObjectId, usize) -> u32` map — JSON requires string keys,
@@ -50985,6 +50990,10 @@ impl GameState {
     ///
     /// Exile is likewise retired: it may be face down (CR 406.3), and every
     /// other destination is a public zone whose identity is already visible.
+    /// A card that leaves the game hidden with its owner (CR 800.4a), from a hand,
+    /// a library or face down in exile, is the exception:
+    /// `exile_owned_objects_on_player_left_game` writes the facts again for its
+    /// exile occurrence and marks it in `departed_hidden_cards`.
     pub(crate) fn clear_revealed_information_on_zone_exit(
         &mut self,
         occurrence: ObjectIncarnationRef,
@@ -54541,6 +54550,7 @@ impl GameState {
             })
             .collect();
         clone.product_knowledge_state.library_epochs.clear();
+        clone.product_knowledge_state.departed_hidden_cards.clear();
         // Private shortcut capabilities are live interaction state, never part
         // of a CR 104.4b position sample.
         clone.precast_shortcut_runtime = PrecastShortcutRuntime::default();
@@ -74538,6 +74548,38 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(
             !normalized_equal(&state, &tapped),
             "control: tapping still differs"
+        );
+    }
+
+    /// CR 400.2 + CR 104.4b: who knows a card that left the game with its owner is not position.
+    #[test]
+    fn normalize_for_loop_clears_who_knows_a_departed_card() {
+        let mut state = GameState::new(FormatConfig::standard(), 3, 7);
+        let card = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(1),
+            "Departed Card".to_string(),
+            Zone::Exile,
+        );
+        let mut marked = state.clone();
+        let occurrence = ObjectIncarnationRef::from_object(&marked.objects[&card]);
+        marked
+            .product_knowledge_state
+            .departed_hidden_cards
+            .push(occurrence);
+        assert_ne!(state, marked, "reach: the mark alone is a raw difference");
+        assert!(normalized_equal(&state, &marked));
+        marked.remember_card_identities([PlayerId(0)], &[card]);
+        assert!(
+            marked.viewer_knows_card_identity(PlayerId(0), card),
+            "reach: the fact is current"
+        );
+        assert!(normalized_equal(&state, &marked));
+        marked.players[0].life -= 1;
+        assert!(
+            !normalized_equal(&state, &marked),
+            "control: a life total still differs"
         );
     }
 
