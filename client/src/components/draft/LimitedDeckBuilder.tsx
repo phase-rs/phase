@@ -99,6 +99,9 @@ const DECK_SECTION_LABEL_KEYS = {
   unresolved: "workspace.headers.unclassified",
 } as const satisfies Record<DraftWorkspaceDeckSectionKind, string>;
 
+const MANA_PIP_SYMBOLS = ["W", "U", "B", "R", "G"] as const;
+const MANA_PIP_COLOR_KEYS = ["white", "blue", "black", "red", "green"] as const;
+
 const DECKBUILDING_INTERACTION = {
   interactionGeneration: 0,
   interactionGenerationCause: "lifecycle",
@@ -108,12 +111,20 @@ const DECKBUILDING_INTERACTION = {
 
 // ── Land row ────────────────────────────────────────────────────────────
 
+interface ManaPip {
+  /** WUBRG index the total belongs to. */
+  index: number;
+  /** The Deck's colored mana produced in that color. */
+  count: number;
+}
+
 interface LandRowProps {
   name: string;
   colorClass: string;
   /** `null` while the draft engine has not counted the Deck. */
   count: number | null;
-  pips?: string | null;
+  /** Each colored total paired with its WUBRG index and mana symbol. */
+  pips?: readonly ManaPip[] | null;
   pipsPending?: boolean;
   showPipsColumn?: boolean;
   onDecrement: () => void;
@@ -144,9 +155,19 @@ function LandRow({
         <span
           data-land-pips={name}
           aria-busy={pipsPending || undefined}
-          className="w-10 shrink-0 text-right text-xs tabular-nums text-white/50"
+          className="flex w-auto shrink-0 items-center justify-end gap-1 text-right text-xs tabular-nums text-white/50"
         >
-          {pips ?? "—"}
+          {pips === null ? "—" : pips.map(({ index, count }) => (
+            <span
+              key={index}
+              data-land-pip={index}
+              aria-label={`${t(`pool.groups.${MANA_PIP_COLOR_KEYS[index]}`)} ${count}`}
+              className="inline-flex items-baseline gap-0.5"
+            >
+              <span aria-hidden="true">{MANA_PIP_SYMBOLS[index]}</span>
+              <span>{count}</span>
+            </span>
+          ))}
         </span>
       )}
       <button
@@ -1206,11 +1227,14 @@ function WorkspaceDeckBuilder({
   // Colored mana pip totals sit beside live Deck counts, so they read only the
   // current workspace's analysis (`currentStatistics`), never a stale snapshot
   // while the next answer is loading.
-  const rowPips = (name: string): string | null => {
+  const rowPips = (name: string): ManaPip[] | null => {
     if (currentStatistics === null) return null;
     const indices = rowManaColorIndices(name);
     if (indices.length === 0) return null;
-    return indices.map((index) => currentStatistics.color_pips[index] ?? 0).join("/");
+    return indices.map((index) => ({
+      index,
+      count: currentStatistics.color_pips[index] ?? 0,
+    }));
   };
   const hasColoredManaRows = visiblePickerNames.some((name) => rowManaColorIndices(name).length > 0);
   const pipsPending = classified && deckAnalysisState.status === "pending" && hasColoredManaRows;

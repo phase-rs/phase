@@ -125,6 +125,11 @@ function lookup(name: string, physical?: DraftCardInstance): FakeWorkspaceCard |
 
 const isLand = (card: FakeWorkspaceCard) => card.core_types.includes("Land");
 const isBasicLand = (card: FakeWorkspaceCard) => isLand(card) && (card.supertypes ?? []).includes("Basic");
+/** CR 205.4c through the fake database: a known Basic Land, not a printed-name list. */
+const fakeIsBasicLandName = (name: string) => {
+  const card = lookup(name);
+  return card !== null && isBasicLand(card);
+};
 
 function fakeLandManaColors(card: FakeWorkspaceCard): [boolean, boolean, boolean, boolean, boolean] {
   if (!isLand(card)) return [false, false, false, false, false];
@@ -162,7 +167,7 @@ export function resolveWorkspacePolicyFake(request: DraftWorkspacePolicyRequest)
   return {
     deck_counts: [...deckCounts]
       .sort(([left], [right]) => (left < right ? -1 : 1))
-      .map(([name, count]) => ({ name, count, land_kind: BASIC_LAND_NAMES.has(name) ? "basic" : null })),
+      .map(([name, count]) => ({ name, count, land_kind: fakeIsBasicLandName(name) ? "basic" : null })),
     addable: names.map((name) => {
       const grant = grantFor(request, name);
       const perName = grant === undefined

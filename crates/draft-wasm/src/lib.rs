@@ -1295,10 +1295,45 @@ pub fn resolve_workspace_policy(request_json: &str) -> Result<JsValue, JsValue> 
 fn workspace_policy_inner(
     request_json: &str,
 ) -> Result<draft_core::workspace::DraftWorkspacePolicy, String> {
-    let request: draft_core::workspace::DraftWorkspacePolicyRequest =
+    let mut request: draft_core::workspace::DraftWorkspacePolicyRequest =
         serde_json::from_str(request_json)
             .map_err(|error| format!("Failed to parse workspace policy request: {error}"))?;
+    enrich_workspace_policy_request(&mut request);
     Ok(draft_core::workspace::resolve_workspace_policy(&request))
+}
+
+/// CR 205.4c: fill the policy request's basic-land classification from the
+/// installed card database, so a drafted or virtual basic land is classified by
+/// its card data (Basic supertype + Land) rather than by a printed-name list
+/// that cannot know an importable basic such as Barry's Land. The policy itself
+/// stays a pure function of its request; this WASM entry point supplies the one
+/// piece of engine-owned context it cannot read itself. Without an installed
+/// database the list stays empty and the core's printed-name fallback applies.
+fn enrich_workspace_policy_request(
+    request: &mut draft_core::workspace::DraftWorkspacePolicyRequest,
+) {
+    if !request.deck_basic_lands.is_empty() {
+        return;
+    }
+    let mut names: Vec<&str> = request.drafted_deck.iter().map(String::as_str).collect();
+    names.extend(request.virtual_copies.iter().map(|copy| copy.name.as_str()));
+    names.sort_unstable();
+    names.dedup();
+    request.deck_basic_lands = names
+        .into_iter()
+        .filter(|name| {
+            CARD_DB.with(|cell| {
+                cell.borrow().as_ref().is_some_and(|db| {
+                    use engine::types::card_type::{CoreType, Supertype};
+                    db.get_face_by_name(name).is_some_and(|face| {
+                        face.card_type.supertypes.contains(&Supertype::Basic)
+                            && face.card_type.core_types.contains(&CoreType::Land)
+                    })
+                })
+            })
+        })
+        .map(String::from)
+        .collect();
 }
 
 /// The exact virtual-addition edit that applies a suggestion through the
@@ -6783,6 +6818,84 @@ mod create_multiplayer_draft_tests {
             .map(|addition| addition.count)
             .sum();
         assert_eq!(kept + added, u32::from(suggested), "{plan:?}");
+        clear_state();
+    }
+
+    /// CR 205.4c: the workspace policy classifies a Deck basic by the installed
+    /// card database's Basic supertype, not by a printed-name list. An importable
+    /// basic whose name is not a printed basic (Barry's Land) and a snow basic
+    /// must both be listed for removal while card details are unavailable.
+    #[test]
+    fn workspace_policy_classifies_importable_basics_from_the_card_database() {
+        use draft_core::workspace::DraftWorkspaceLandKind;
+        use engine::types::card::CardFace;
+        use engine::types::card_type::{CardType, CoreType, Supertype};
+        use std::collections::HashMap;
+
+        let cards = serde_json::json!({
+            "barry's land": CardFace {
+                name: "Barry's Land".into(),
+                oracle_text: Some("{T}: Add {C}.".into()),
+                card_type: CardType {
+                    supertypes: vec![Supertype::Basic],
+                    core_types: vec![CoreType::Land],
+                    subtypes: vec!["Cloud".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "snow-covered wastes": CardFace {
+                name: "Snow-Covered Wastes".into(),
+                card_type: CardType {
+                    supertypes: vec![Supertype::Basic, Supertype::Snow],
+                    core_types: vec![CoreType::Land],
+                    subtypes: vec![],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "savannah": CardFace {
+                name: "Savannah".into(),
+                card_type: CardType {
+                    supertypes: vec![],
+                    core_types: vec![CoreType::Land],
+                    subtypes: vec!["Forest".into(), "Plains".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        });
+        CARD_DB.with(|cell| {
+            *cell.borrow_mut() = Some(CardDatabase::from_json_str(&cards.to_string()).unwrap())
+        });
+
+        let policy = workspace_policy_inner(
+            &serde_json::json!({
+                "addable_cards": ["Island"],
+                "drafted_deck": ["Barry's Land", "Snow-Covered Wastes", "Savannah"],
+            })
+            .to_string(),
+        )
+        .expect("the workspace policy resolves");
+        let by_name: HashMap<&str, Option<DraftWorkspaceLandKind>> = policy
+            .deck_counts
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.land_kind))
+            .collect();
+        assert_eq!(
+            by_name.get("Barry's Land"),
+            Some(&Some(DraftWorkspaceLandKind::Basic)),
+            "Barry's Land is a Basic Land — Cloud",
+        );
+        assert_eq!(
+            by_name.get("Snow-Covered Wastes"),
+            Some(&Some(DraftWorkspaceLandKind::Basic)),
+        );
+        assert_eq!(
+            by_name.get("Savannah"),
+            Some(&None),
+            "Savannah is not basic"
+        );
         clear_state();
     }
 

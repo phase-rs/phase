@@ -1477,6 +1477,12 @@ export interface DraftWorkspacePolicyRequest {
   virtual_copies: DraftWorkspaceVirtualCopy[];
   /** The names of the drafted copies in the Deck, one entry per copy. */
   drafted_deck: string[];
+  /**
+   * CR 205.4c: the Deck names the installed card database classifies as basic
+   * lands. The client's stateless policy request omits it; the WASM entry point
+   * fills it from the installed database, and a peer without one sends none.
+   */
+  deck_basic_lands?: string[];
 }
 
 export interface DraftWorkspaceAdditionCapacity {

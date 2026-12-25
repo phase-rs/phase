@@ -77,6 +77,15 @@ pub struct DraftWorkspacePolicyRequest {
     /// The names of the drafted copies in the Deck, one entry per copy.
     #[serde(default)]
     pub drafted_deck: Vec<String>,
+    /// CR 205.4c: the Deck's drafted and virtual names the installed card
+    /// database classifies as basic lands (Basic supertype + Land). This is the
+    /// engine's classification, not a printed-name list: an importable basic
+    /// such as Barry's Land is classified by its card data even though its name
+    /// is not a standard basic. The WASM entry point fills this from the
+    /// installed database; a peer without one leaves it empty and the
+    /// printed-name fallback below still applies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deck_basic_lands: Vec<String>,
 }
 
 /// How many more copies of an authorized name the workspace may add now.
@@ -231,9 +240,9 @@ pub fn resolve_workspace_policy(request: &DraftWorkspacePolicyRequest) -> DraftW
             .map(|(name, count)| DraftWorkspaceDeckCount {
                 name: name.to_string(),
                 count,
-                land_kind: BASIC_LAND_NAMES
-                    .contains(&name)
-                    .then_some(DraftWorkspaceLandKind::Basic),
+                land_kind: (BASIC_LAND_NAMES.contains(&name)
+                    || request.deck_basic_lands.iter().any(|basic| basic == name))
+                .then_some(DraftWorkspaceLandKind::Basic),
             })
             .collect(),
         virtual_deck_only_ids: retained
@@ -2349,6 +2358,7 @@ mod tests {
             grantable_commander_fillers: Vec::new(),
             virtual_copies: Vec::new(),
             drafted_deck,
+            deck_basic_lands: Vec::new(),
         });
         let by_name: HashMap<&str, Option<DraftWorkspaceLandKind>> = policy
             .deck_counts
@@ -2378,16 +2388,34 @@ mod tests {
     fn color_sources_counts_land_mana_production_across_subtypes_and_abilities() {
         let no_cost = json!({ "type": "NoCost" });
         let tap_cost = json!({ "type": "Tap" });
-        let mana_ability = |produced: Value| {
+        // The printed costs the two filter lands actually carry, so the
+        // descriptor fixtures exercise the composite activation the real
+        // projection test uses instead of a bare tap.
+        let pay_life_cost = json!({
+            "type": "Composite",
+            "costs": [
+                { "type": "Tap" },
+                { "type": "PayLife", "amount": { "type": "Fixed", "value": 1 } },
+            ],
+        });
+        let cascade_bluffs_cost = json!({
+            "type": "Composite",
+            "costs": [
+                { "type": "Mana", "cost": { "type": "Cost", "shards": ["BlueRed"], "generic": 0 } },
+                { "type": "Tap" },
+            ],
+        });
+        let mana_ability = |cost: Value, produced: Value| {
             json!({
                 "kind": "Activated",
-                "cost": tap_cost,
+                "cost": cost,
                 "effect": {
                     "type": "Mana",
                     "produced": produced,
                 },
             })
         };
+        let tap_mana_ability = |produced: Value| mana_ability(tap_cost.clone(), produced);
         let with_abilities = |mut record: Value, abilities: Vec<Value>| {
             record["abilities"] = Value::Array(abilities);
             record
@@ -2405,7 +2433,7 @@ mod tests {
                         &["Land"],
                         &["Plains"],
                     ),
-                    vec![mana_ability(
+                    vec![tap_mana_ability(
                         json!({ "type": "Fixed", "colors": ["White"] }),
                     )],
                 ),
@@ -2432,7 +2460,7 @@ mod tests {
                         &["Land"],
                         &["Gate"],
                     ),
-                    vec![mana_ability(
+                    vec![tap_mana_ability(
                         json!({ "type": "AnyOneColor", "color_options": ["Blue", "Black"] }),
                     )],
                 ),
@@ -2448,7 +2476,10 @@ mod tests {
                         &["Land"],
                         &[],
                     ),
-                    vec![mana_ability(json!({ "type": "AnyOneColor" }))],
+                    vec![mana_ability(
+                        pay_life_cost,
+                        json!({ "type": "AnyOneColor" }),
+                    )],
                 ),
             ),
             (
@@ -2462,7 +2493,7 @@ mod tests {
                         &["Land"],
                         &[],
                     ),
-                    vec![mana_ability(json!({
+                    vec![tap_mana_ability(json!({
                         "type": "ChosenColor",
                         "fixed_alternative": "Green"
                     }))],
@@ -2479,7 +2510,7 @@ mod tests {
                         &["Land"],
                         &[],
                     ),
-                    vec![mana_ability(json!({ "type": "ChosenColor" }))],
+                    vec![tap_mana_ability(json!({ "type": "ChosenColor" }))],
                 ),
             ),
             (
@@ -2494,11 +2525,14 @@ mod tests {
                         &[],
                     ),
                     vec![
-                        mana_ability(json!({ "type": "Colorless" })),
-                        mana_ability(json!({
-                            "type": "ChoiceAmongCombinations",
-                            "options": [["Blue", "Blue"], ["Blue", "Red"], ["Red", "Red"]]
-                        })),
+                        tap_mana_ability(json!({ "type": "Colorless" })),
+                        mana_ability(
+                            cascade_bluffs_cost,
+                            json!({
+                                "type": "ChoiceAmongCombinations",
+                                "options": [["Blue", "Blue"], ["Blue", "Red"], ["Red", "Red"]]
+                            }),
+                        ),
                     ],
                 ),
             ),
@@ -2513,7 +2547,7 @@ mod tests {
                         &["Land"],
                         &[],
                     ),
-                    vec![mana_ability(
+                    vec![tap_mana_ability(
                         json!({ "type": "AnyInCommandersColorIdentity" }),
                     )],
                 ),
@@ -2529,7 +2563,7 @@ mod tests {
                         &["Creature"],
                         &["Elf", "Druid"],
                     ),
-                    vec![mana_ability(
+                    vec![tap_mana_ability(
                         json!({ "type": "Fixed", "colors": ["Green"] }),
                     )],
                 ),
@@ -2646,6 +2680,32 @@ mod tests {
             ]
         );
         assert_eq!(capacity(&policy, "Forest"), None);
+    }
+
+    /// The production projection of a real filter land: Cascade Bluffs' parsed
+    /// `{U/R}, {T}` ability offers {U}{U}, {U}{R} or {R}{R}, so it contributes
+    /// blue and red even though its other ability makes only colorless mana. A
+    /// classifier that rejected composite activation costs would drop both.
+    #[test]
+    fn real_cascade_bluffs_projection_counts_its_filter_colors() {
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("integration fixture loads");
+        let analysis = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                physical_deck: vec![physical("bluffs", "Cascade Bluffs", "Land")],
+                ..Default::default()
+            },
+        );
+        let stats = analysis.statistics.expect("Cascade Bluffs resolves");
+        assert_eq!(stats.color_sources, [0, 1, 0, 1, 0]);
+        let bluffs = analysis
+            .sections
+            .iter()
+            .flat_map(|section| section.rows.iter())
+            .find(|row| row.name == "Cascade Bluffs")
+            .expect("Cascade Bluffs row");
+        assert_eq!(bluffs.mana_colors, Some([false, true, false, true, false]));
     }
 
     /// The scope of `color_sources`: colors the card alone gives. River of Tears
