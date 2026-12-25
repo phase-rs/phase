@@ -1177,6 +1177,7 @@ fn declaration_offerable_with_payment_root(
                     player,
                     pending.object_id,
                     *x,
+                    unfloored,
                     &total,
                 ) && payment_planner_accepts(probe, player, &pending, unfloored, payment_mode)
             })

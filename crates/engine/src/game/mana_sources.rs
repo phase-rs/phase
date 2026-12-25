@@ -3262,8 +3262,9 @@ pub(super) fn reserved_offer_coverage(
 /// doesn't once one of them is an ability the Auto payer leaves to the player: they can
 /// repeat it (Ashnod's Altar), pay for another ability with it, or use it beside improvise
 /// or life paid for {G/P}. Nor does it for a source outside the battlefield (Simian Spirit
-/// Guide) or an ability it plans for less than it can add (Mage-Ring Network's "Remove any
-/// number of storage counters from this land").
+/// Guide), a permanent that convoke or improvise can tap instead, or an ability it plans
+/// for less than it can add (Mage-Ring Network's "Remove any number of storage counters
+/// from this land").
 pub(super) fn usable_mana_coverage(
     state: &GameState,
     player: PlayerId,
@@ -3309,6 +3310,7 @@ pub(super) fn usable_mana_coverage(
     let costs_mana = |ability: &AbilityDefinition| {
         mana_abilities::mana_sub_cost_of(&ability.cost).is_some_and(|cost| cost.mana_value() > 0)
     };
+    let tap_payment = super::casting::spell_tap_payment_mode(state, player, spell);
     let planned_for_less = |(id, index, ability): &(ObjectId, usize, AbilityDefinition)| {
         let object = &state.objects[id];
         let mana = adds(*id, ability);
@@ -3332,7 +3334,11 @@ pub(super) fn usable_mana_coverage(
                 && mana > 0
                 && (!has_tap_component(&second.cost) || adds(*id, second) > mana)
         });
+        // Boreal Druid can add {C} or pay {G} by convoke (CR 702.51a).
+        let is_tap_payment = tap_payment
+            .is_some_and(|mode| super::casting::tap_payment_eligible(state, object, player, mode));
         object.zone != Zone::Battlefield
+            || is_tap_payment
             || !is_sized
             || costs_mana_for_unknown_amount
             || is_second_ability

@@ -27685,21 +27685,24 @@ fn prepared_at_lowest_x(
 /// `spell` at `x`, its lowest legal X, rules the cast out. Once X is announced the payment
 /// opens without asking the planner again, so its player may pay by hand with mana the
 /// planner leaves out (a second Krark-Clan Ironworks sacrifice, Simian Spirit Guide in
-/// hand). A "no" that isn't final leaves the offer to the cost before its floor.
+/// hand). A "no" that isn't final leaves the offer to `unannounced`, the cost with its
+/// {X}, which no cost floor (Trinisphere) has raised.
 ///
-/// Always final at a printed X floor and where nothing modifies costs, so that no floor
-/// (Trinisphere) applies.
+/// Always final at a printed X floor and where `unannounced` is the same price.
 pub(super) fn lowest_x_refusal_is_final(
     state: &GameState,
     player: PlayerId,
     spell: ObjectId,
     x: u32,
+    unannounced: &ManaCost,
     total: &ManaCost,
 ) -> bool {
     use super::mana_sources::{usable_mana_coverage, ManaCoverage};
 
+    let mut without_floor = unannounced.clone();
+    without_floor.concretize_x(x);
     x > 0
-        || !static_kind_present(state, StaticModeKind::ModifyCost)
+        || without_floor == *total
         || usable_mana_coverage(state, player, spell, total) == ManaCoverage::Complete
 }
 
@@ -27722,6 +27725,7 @@ fn prepared_mana_is_payable(
             player,
             prepared.object_id,
             x,
+            &prepared.mana_cost,
             &at_lowest_x.mana_cost,
         ) && prepared_price_is_payable(state, player, prepared, probe))
 }

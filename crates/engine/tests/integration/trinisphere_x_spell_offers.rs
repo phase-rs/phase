@@ -19,7 +19,7 @@ use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{AlternativeCastKeyword, CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -35,6 +35,7 @@ const NYXBORN_HYDRA: &str = "Bestow {X}{G}{G} (If you cast this card for its bes
 const BATTLE_AT_THE_BRIDGE: &str = "Improvise (Your artifacts can help cast this spell. Each artifact you tap after you're done activating mana abilities pays for {1}.)\nTarget creature gets -X/-X until end of turn. You gain X life.";
 const DELVE_TOO_DEEP: &str = "Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)\nTarget creature gets -X/-X until end of turn. If X was 7 or greater, create a 7/7 black and red Demon creature token.";
 const THE_CROWD_GOES_WILD: &str = "Assist (Another player can pay up to {X} of this spell's cost. You choose the value of X.)\nSupport X. (Put a +1/+1 counter on each of up to X target creatures.)\nEach creature with a +1/+1 counter on it gains trample until end of turn.";
+const WORLDSOUL_COLOSSUS: &str = "Convoke (Your creatures can help cast this spell. Each creature you tap while casting this spell pays for {1} or one mana of that creature's color.)\nThis creature enters with X +1/+1 counters on it.";
 const ROSHEEN_MEANDERER: &str =
     "{T}: Add {C}{C}{C}{C}. Spend this mana only on costs that contain {X}.";
 
@@ -516,6 +517,43 @@ fn the_crowd_goes_wild_assisted_under_trinisphere_is_offered() {
             "{X}{G}",
         )
     });
+}
+
+/// Worldsoul Colossus ({X}{G}{W}) under Trinisphere: by convoke Boreal Druid ("{T}: Add {C}.")
+/// pays {G} and a white creature {W} (CR 702.51a), and the Island pays {1}.
+#[test]
+fn worldsoul_colossus_convoked_with_a_mana_creature_under_trinisphere() {
+    let (mut runner, (colossus, druid, lions)) = board(Untapped, 1, ManaColor::Blue, |scenario| {
+        let colossus = scenario
+            .add_creature_to_hand(P0, "Worldsoul Colossus", 0, 0)
+            .from_oracle_text_with_keywords(&["convoke"], WORLDSOUL_COLOSSUS)
+            .with_mana_cost(parse_mtgjson_mana_cost("{X}{G}{W}"))
+            .id();
+        let druid = scenario
+            .add_creature(P0, "Boreal Druid", 1, 1)
+            .from_oracle_text("{T}: Add {C}.")
+            .with_mana_cost(parse_mtgjson_mana_cost("{G}"))
+            .with_color(vec![ManaColor::Green])
+            .id();
+        let lions = real_card(scenario, P0, "Savannah Lions", Zone::Battlefield);
+        (colossus, druid, lions)
+    });
+    assert!(offered(&runner, colossus));
+    cast(&mut runner, colossus);
+    announce_x(&mut runner, 0, 1);
+    for (creature, color) in [(druid, ManaType::Green), (lions, ManaType::White)] {
+        runner
+            .act(GameAction::TapForConvoke {
+                object_id: creature,
+                mana_type: color,
+            })
+            .expect("convoke taps an untapped creature");
+    }
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the cost is payable");
+    assert_eq!(runner.state().objects[&colossus].zone, Zone::Stack);
+    assert_eq!(untapped_lands(&runner), 0);
 }
 
 /// Blaze's cost ({X}{R}) contains {X}, so Rosheen Meanderer's mana may pay for it (CR 106.6).
