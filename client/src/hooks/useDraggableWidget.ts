@@ -135,11 +135,8 @@ function useOwnReleaseLimits(
   ref: React.RefObject<HTMLDivElement | null>, enabled: boolean, scale: number,
 ): [WidgetReleaseLimits | undefined, () => WidgetReleaseLimits | undefined] {
   const [limits, setLimits] = useState<WidgetReleaseLimits>();
-  const measuredZoom = useRef<number | undefined>(undefined);
   const measure = useCallback(() => {
-    const el = ref.current;
-    measuredZoom.current = el ? drawnZoom(el) : undefined;
-    const next = measureOwnLimits(el);
+    const next = measureOwnLimits(ref.current);
     setLimits((prev) => (prev && next && prev.left === next.left && prev.right === next.right
       && prev.top === next.top && prev.bottom === next.bottom ? prev : next));
     return next;
@@ -152,15 +149,6 @@ function useOwnReleaseLimits(
     const schedule = () => { frame ||= requestAnimationFrame(() => { frame = 0; measure(); }); };
     const observer = new ResizeObserver(schedule);
     for (const watched of [el, board, ...el.children]) observer.observe(watched);
-    // A seat's zoom can change with nothing resizing in own pixels (useFitSeatZoom writes style.zoom):
-    // re-measure when the drawn zoom differs from the one the limits were measured at.
-    const zoomObserver = new MutationObserver(() => {
-      if (drawnZoom(el) !== measuredZoom.current) schedule();
-    });
-    for (let node = el.parentElement; node; node = node.parentElement) {
-      zoomObserver.observe(node, { attributes: true, attributeFilter: ["style"] });
-      if (node === board) break;
-    }
     // Keyboard focus only: a press focuses too, and moving the widget under the pointer loses the click.
     const onFocus = (event: FocusEvent) => { if ((event.target as Element).matches(":focus-visible")) schedule(); };
     el.addEventListener("focusin", onFocus);
@@ -168,7 +156,6 @@ function useOwnReleaseLimits(
     measure();
     return () => {
       observer.disconnect();
-      zoomObserver.disconnect();
       el.removeEventListener("focusin", onFocus);
       cancelAnimationFrame(frame);
     };
