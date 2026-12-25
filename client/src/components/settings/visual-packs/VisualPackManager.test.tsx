@@ -160,6 +160,11 @@ function backend(status: VisualPackBackend["catalogStatus"] = vi.fn(async () => 
   return { value, emitProgress: (event: ProgressEvent) => progress?.(event), emitRevision: (event: RevisionEvent) => revision?.(event) };
 }
 
+// The panel's title shows while the support check is still running; the radios come after it.
+async function selectorReady(): Promise<void> {
+  await screen.findByRole("radiogroup");
+}
+
 describe("VisualPackManager initialization", () => {
   beforeEach(() => {
     platform.load.mockReset();
@@ -190,7 +195,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.subscribeRevision).mockImplementation(async () => { calls.push("revision"); return revisionUnlisten; });
     platform.load.mockResolvedValue(fixture.value);
     const view = render(<VisualPackManager />);
-    expect(await screen.findByText(/Offline card images/i)).toBeInTheDocument();
+    await selectorReady();
     expect(calls).toEqual(["status", "progress", "revision"]);
     view.unmount();
     expect(progressUnlisten).toHaveBeenCalledTimes(1);
@@ -201,7 +206,7 @@ describe("VisualPackManager initialization", () => {
     const fixture = backend();
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     await waitFor(() => expect(fixture.value.subscribeProgress).toHaveBeenCalled());
     const running = {
       operationId: OPERATION, catalogRoot: ROOT_A, kind: "install" as const, state: "downloading" as const,
@@ -234,7 +239,7 @@ describe("VisualPackManager initialization", () => {
     const fixture = backend();
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     await waitFor(() => expect(fixture.value.subscribeProgress).toHaveBeenCalled());
     const operation = {
       operationId: OPERATION, catalogRoot: ROOT_A, kind: "repair" as const, state: "downloading" as const,
@@ -289,7 +294,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.remove).mockReturnValue(pending.promise);
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     fireEvent.click(screen.getByRole("checkbox"));
     const trigger = screen.getByRole("button", { name: /remove selected/i });
 
@@ -317,6 +322,7 @@ describe("VisualPackManager initialization", () => {
     const heading = await screen.findByRole("heading", {
       name: /offline card images/i,
     });
+    await selectorReady();
     fireEvent.click(screen.getByRole("checkbox"));
     const trigger = screen.getByRole("button", { name: /remove selected/i });
     trigger.focus();
@@ -392,7 +398,7 @@ describe("VisualPackManager initialization", () => {
     await waitFor(() => expect(fixture.value.catalogStatus).toHaveBeenCalledTimes(2));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     retriedStatus.resolve({ status: "ready", summary: summary() });
-    expect(await screen.findByText(/Offline card images/i)).toBeInTheDocument();
+    await selectorReady();
     expect(platform.load).toHaveBeenCalledTimes(1);
     expect(fixture.value.catalogStatus).toHaveBeenCalledTimes(2);
     expect(fixture.value.subscribeProgress).toHaveBeenCalledTimes(1);
@@ -404,7 +410,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.catalogSummary).mockResolvedValue(summary(ROOT_B, "90071992547409931"));
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     fixture.emitRevision({ cause: "remove", operationId: null, catalogRoot: ROOT_B, revision: installedRevision("90071992547409931") });
     expect(await screen.findByText(shortDigest(ROOT_B))).toBeInTheDocument();
     fixture.emitProgress({
@@ -425,7 +431,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.refreshCatalog).mockResolvedValue(summary(ROOT_B));
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     fireEvent.click(screen.getByRole("button", { name: /verify metadata/i }));
     fireEvent.click(screen.getByRole("button", { name: /check Scryfall catalog/i }));
     expect(await screen.findByText(shortDigest(ROOT_B))).toBeInTheDocument();
@@ -438,7 +444,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.refreshCatalog).mockResolvedValue(summary(ROOT_B));
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     fireEvent.click(screen.getByRole("button", { name: /scan catalog and estimate/i }));
     expect(await screen.findByText(/Scryfall snapshot scan/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /check Scryfall catalog/i }));
@@ -454,7 +460,7 @@ describe("VisualPackManager initialization", () => {
     );
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     fireEvent.click(screen.getByRole("button", { name: /scan catalog and estimate/i }));
     expect(await screen.findByText(/catalog operation could not be completed/i)).toBeInTheDocument();
     expect(screen.getByText("TypeError: DecompressionStream is not a constructor")).toBeInTheDocument();
@@ -474,7 +480,7 @@ describe("VisualPackManager initialization", () => {
     });
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     fireEvent.click(screen.getByRole("button", { name: /scan catalog and estimate/i }));
     expect(await screen.findByRole("progressbar")).toHaveAttribute("value", "52428800");
     expect(screen.getByText(/50 MB of 100 MB read.*12,345 cards scanned.*36,000 images found/i)).toBeInTheDocument();
@@ -507,7 +513,7 @@ describe("VisualPackManager initialization", () => {
     });
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     fireEvent.click(screen.getByRole("button", { name: /scan catalog and estimate/i }));
     await screen.findByText("353331");
     fireEvent.click(screen.getByRole("button", { name: /install selection/i }));
@@ -566,7 +572,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.verify).mockReturnValue(verification.promise);
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     fireEvent.click(screen.getByRole("button", { name: /scan catalog and estimate/i }));
     fireEvent.click(screen.getByRole("button", { name: /verify metadata/i }));
     expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1);
@@ -606,7 +612,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.start).mockRejectedValue(new VisualPackStorageRefusalError(REFUSAL));
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     await pressInstall(/scan catalog and estimate/i, /install selection/i);
 
@@ -633,6 +639,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
     await screen.findByText("Catalogue visuel hors ligne");
+    await selectorReady();
 
     await pressInstall(/téléchargement de devis/i, /sélection d'installation/i);
 
@@ -654,7 +661,7 @@ describe("VisualPackManager initialization", () => {
     })));
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     expect(await screen.findByText(/Storage used by this site/i)).toBeInTheDocument();
     expect(screen.getByText("6.5 GB")).toBeInTheDocument();
@@ -679,7 +686,7 @@ describe("VisualPackManager initialization", () => {
     })));
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     expect(await screen.findByText(/will not say/i)).toBeInTheDocument();
     // `null` is unknown, and "0 B" would read as "nothing stored" — a figure
@@ -697,7 +704,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     expect(await screen.findByText(/may delete these images/i)).toBeInTheDocument();
 
@@ -781,7 +788,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     expect(fixture.value.curatedSelector).not.toHaveBeenCalled();
 
     chooseCurated();
@@ -813,7 +820,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.estimateInstall).mockResolvedValue(deckLibraryEstimate({ assetRecords: "7", uniqueObjects: "7" }));
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     expect(fixture.value.deckLibrarySelector).not.toHaveBeenCalled();
     expect(fixture.value.estimateInstall).not.toHaveBeenCalled();
@@ -848,7 +855,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.deckLibrarySelector).mockReturnValue(resolvingDeckLibrary.promise);
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     await waitFor(() => expect(fixture.value.deckLibrarySelector).toHaveBeenCalledOnce());
@@ -874,7 +881,7 @@ describe("VisualPackManager initialization", () => {
     );
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
     await waitFor(() => expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1));
@@ -892,9 +899,8 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.estimateInstall).mockResolvedValue(deckLibraryEstimate());
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
-    // The radios appear once the backend has answered, after the heading.
-    await screen.findByRole("radio", { name: /deck library/i });
+    await selectorReady();
+
     chooseDeckLibrary();
     expect(await screen.findByRole("alert")).toHaveTextContent(/Scryfall catalog or image download failed/i);
     await pastCuratedDebounce();
@@ -916,7 +922,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.estimateInstall).mockResolvedValue(deckLibraryEstimate());
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
     await waitFor(() => expect(fixture.value.curatedSelector).toHaveBeenCalledTimes(1));
@@ -945,7 +951,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.estimateInstall).mockResolvedValue(deckLibraryEstimate());
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     await waitFor(() => expect(fixture.value.deckLibrarySelector).toHaveBeenCalledTimes(1));
@@ -971,7 +977,7 @@ describe("VisualPackManager initialization", () => {
     });
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     expect(await screen.findByText(/Membership fingerprint: e{12}…/i)).toBeInTheDocument();
     expect(await screen.findByText(/Upgrade available/i)).toBeInTheDocument();
@@ -991,7 +997,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.estimateInstall).mockResolvedValue(deckLibraryEstimate());
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     await waitFor(() => expect(fixture.value.deckLibraryDrift).toHaveBeenCalledTimes(1));
 
     chooseDeckLibrary();
@@ -1021,7 +1027,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.estimateInstall).mockResolvedValue(deckLibraryEstimate());
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
 
@@ -1043,7 +1049,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.estimateInstall).mockResolvedValue(deckLibraryEstimate());
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
 
@@ -1062,7 +1068,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.refreshCatalog).mockResolvedValue(summary(ROOT_B, "90071992547409931"));
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     fireEvent.click(screen.getByRole("radio", { name: /all current english card images/i }));
     fireEvent.click(screen.getByRole("button", { name: /scan catalog and estimate/i }));
@@ -1082,7 +1088,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     await waitFor(() => expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1));
@@ -1106,7 +1112,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
 
@@ -1133,7 +1139,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     const install = await screen.findByRole("button", { name: /install selection/i });
@@ -1172,7 +1178,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     await waitFor(() => expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1));
@@ -1204,7 +1210,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     const install = await screen.findByRole("button", { name: /install selection/i });
@@ -1239,7 +1245,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     const install = await screen.findByRole("button", { name: /install selection/i });
@@ -1269,7 +1275,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
 
@@ -1296,7 +1302,7 @@ describe("VisualPackManager initialization", () => {
       .mockResolvedValueOnce(deckLibraryEstimate());
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
     await waitFor(() => expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1));
@@ -1327,7 +1333,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     await waitFor(() => expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1));
@@ -1349,7 +1355,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     await waitFor(() => expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1));
@@ -1373,7 +1379,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     await waitFor(() => expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1));
@@ -1393,7 +1399,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     // Positive control in the same test: curated auto-estimates, so a zero
     // below is a property of the bulk selectors rather than of a debounce that
@@ -1419,7 +1425,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     // A bulk scan holds the single estimate slot. `estimateInstall` REFUSES a
     // second request outright, so a curated selection made while this runs is
@@ -1447,7 +1453,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
     expect(await screen.findByText(/Estimated download size/i)).toBeInTheDocument();
@@ -1472,7 +1478,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
     await waitFor(() => expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1));
@@ -1498,7 +1504,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1527,7 +1533,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1546,7 +1552,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1562,7 +1568,7 @@ describe("VisualPackManager initialization", () => {
     // the user with a choice they have not made.
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1578,7 +1584,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [{ type: "newest" }], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1592,7 +1598,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1628,7 +1634,7 @@ describe("VisualPackManager initialization", () => {
       ROOT_B,
     );
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1651,7 +1657,7 @@ describe("VisualPackManager initialization", () => {
       ROOT_B,
     );
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1663,7 +1669,7 @@ describe("VisualPackManager initialization", () => {
       { membershipDigest: CURATED_DIGEST, installedDigest: CURATED_DIGEST, add: 0, remove: 0, refresh: 0 },
     );
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1680,7 +1686,7 @@ describe("VisualPackManager initialization", () => {
       ROOT_B,
     );
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     expect(await screen.findByText(/Upgrade available/i)).toBeInTheDocument();
   });
@@ -1690,7 +1696,7 @@ describe("VisualPackManager initialization", () => {
       { membershipDigest: CURATED_DIGEST, installedDigest: CURATED_DIGEST, add: 0, remove: 0, refresh: 0 },
     );
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     await waitFor(() => expect(fixture.value.curatedDrift).toHaveBeenCalledTimes(1));
 
     vi.mocked(fixture.value.curatedDrift).mockResolvedValue(
@@ -1717,7 +1723,7 @@ describe("VisualPackManager initialization", () => {
     })));
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     // Scoped to the installed list: "One image per card" also names the
     // curated RADIO, and an unscoped query would pass on that alone.
@@ -1740,7 +1746,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.start).mockRejectedValue(new VisualPackBackendError("conflict"));
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     await pressInstall(/scan catalog and estimate/i, /install selection/i);
 
@@ -1771,7 +1777,7 @@ describe("VisualPackManager initialization", () => {
     const fixture = backend();
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     await reachFailedOperation(fixture, state);
 
     await act(async () => {
@@ -1794,7 +1800,7 @@ describe("VisualPackManager initialization", () => {
     const fixture = backend();
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     await pressInstall(/scan catalog and estimate/i, /install selection/i);
     await waitFor(() => expect(fixture.value.start).toHaveBeenCalled());
 
@@ -1829,7 +1835,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.start).mockReturnValue(started.promise);
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     await pressInstall(/scan catalog and estimate/i, /install selection/i);
     await waitFor(() => expect(fixture.value.start).toHaveBeenCalled());
     fixture.emitProgress({
@@ -1849,7 +1855,7 @@ describe("VisualPackManager initialization", () => {
     const fixture = backend();
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     await reachFailedOperation(fixture);
 
     fixture.emitProgress({
@@ -1878,7 +1884,7 @@ describe("VisualPackManager initialization", () => {
     const fixture = backend();
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     await reachFailedOperation(fixture);
 
     fixture.emitProgress({
@@ -1898,7 +1904,7 @@ describe("VisualPackManager initialization", () => {
     const fixture = backend();
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     await reachFailedOperation(fixture);
 
     // The resume path: `run()` terminates a non-retryable operation by writing
@@ -1931,7 +1937,7 @@ describe("VisualPackManager initialization", () => {
     const fixture = backend();
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     await pressInstall(/scan catalog and estimate/i, /install selection/i);
     await screen.findByRole("button", { name: /cancel operation/i });
 
@@ -1961,7 +1967,7 @@ describe("VisualPackManager initialization", () => {
     // and the selector must both stay silent rather than report "up to date".
     const fixture = installedCuratedFixture(null, ROOT_B);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     // Reach guard: the effect really did run and really did ask. Without this
     // the absences below would pass just as well if drift were never read.
@@ -1991,7 +1997,7 @@ describe("VisualPackManager initialization", () => {
       ROOT_B,
     );
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -2008,7 +2014,7 @@ describe("VisualPackManager initialization", () => {
     const fixture = backend();
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     await pressInstall(/scan catalog and estimate/i, /install selection/i);
     await waitFor(() => expect(fixture.value.start).toHaveBeenCalled());
 
@@ -2038,7 +2044,7 @@ describe("VisualPackManager initialization", () => {
     // has to ask again or the badge stays dark until a remount.
     const fixture = installedCuratedFixture(null, ROOT_B);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     await waitFor(() => expect(fixture.value.curatedDrift).toHaveBeenCalledTimes(1));
     expect(screen.queryByText(/Upgrade available/i)).not.toBeInTheDocument();
 
@@ -2066,7 +2072,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
     const install = await screen.findByRole("button", { name: /install selection/i });
@@ -2113,6 +2119,7 @@ describe("VisualPackManager offline network boundary", () => {
     render(<VisualPackManager />);
 
     expect(await screen.findByText(/Network downloads are unavailable while offline/i)).toBeInTheDocument();
+    await selectorReady();
     expect(screen.getByRole("button", { name: /check scryfall catalog/i })).toBeDisabled();
     expect(screen.getByRole("button", { name: /scan catalog and estimate/i })).toBeDisabled();
     expect(screen.getByRole("button", { name: /install selection/i })).toBeDisabled();
@@ -2231,7 +2238,7 @@ describe("VisualPackManager offline network boundary", () => {
     const fixture = backend();
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     await waitFor(() => expect(fixture.value.subscribeProgress).toHaveBeenCalled());
     const operation = {
       operationId: OPERATION, catalogRoot: ROOT_A, kind: "install" as const, state: "downloading" as const,
@@ -2248,7 +2255,7 @@ describe("VisualPackManager offline network boundary", () => {
     const fixture = backend();
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
     await waitFor(() => expect(fixture.value.subscribeProgress).toHaveBeenCalled());
     const operation = {
       operationId: OPERATION, catalogRoot: ROOT_A, kind: "install" as const, state: "downloading" as const,
