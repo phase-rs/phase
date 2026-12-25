@@ -1,4 +1,4 @@
-import { Color, Scene } from "three";
+import { Color, type Points, Scene } from "three";
 import { describe, expect, it } from "vitest";
 
 import type { EffectHost } from "../cardVfxScene.ts";
@@ -50,5 +50,19 @@ describe("landing dust", () => {
     const [warm] = landingDustKind.warmUp(host());
     expect(warm.name).toBe("landing-dust-warmup");
     expect(warm.type).toBe("Points");
+  });
+
+  it("V4-7: raises the requested 70, 110 or 150 specks, 110 by default", () => {
+    for (const specks of [70, 110, 150]) {
+      const effectHost = host();
+      createLandingDust(effectHost, POSE, null, 1, 1, specks);
+      const points = effectHost.scene.getObjectByName("landing-dust") as Points;
+      expect(points.geometry.getAttribute("position").count).toBe(specks);
+    }
+
+    const defaultHost = host();
+    createLandingDust(defaultHost, POSE, null, 1, 1);
+    const defaultPoints = defaultHost.scene.getObjectByName("landing-dust") as Points;
+    expect(defaultPoints.geometry.getAttribute("position").count).toBe(110);
   });
 });

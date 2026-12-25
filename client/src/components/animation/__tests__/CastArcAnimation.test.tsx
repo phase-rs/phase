@@ -1,7 +1,14 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
+import {
+  BOARD_CAST_MS,
+  BOARD_LAND_MS,
+  BOARD_LAND_PRESS_PEAK_MS,
+} from "../../../animation/boardMotion.ts";
 import type { BoardArcRequest } from "../../../animation/presenters/types.ts";
+import { useGameStore } from "../../../stores/gameStore.ts";
+import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { CastArcAnimation } from "../CastArcAnimation.tsx";
 
 vi.mock("../../card/CardBackFallback.tsx", () => ({ CardBackFallback: () => <span>Card back</span> }));
@@ -10,6 +17,7 @@ vi.mock("../ResolvedAnimationImage.tsx", () => ({ ResolvedAnimationImage: () => 
 afterEach(() => {
   cleanup();
   document.body.replaceChildren();
+  useGameStore.getState().reset();
   vi.restoreAllMocks();
 });
 
@@ -81,4 +89,40 @@ it("leaves a bottom-hand return unturned and unclipped", () => {
   expect(shell.parentElement!.style.clipPath).toBe("");
   expect(shell.parentElement!.parentElement!.style.clipPath).toBe("");
   expect((shell.firstElementChild as HTMLElement).style.transform).toBe("");
+});
+
+it("lands a permanent on t^1.6 with its mana value's press; a cast and a spell fade stay on the smoothstep", () => {
+  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { 7: 6 } } }) });
+  const from = { x: 100, y: 200, w: 63, h: 88, angleDeg: 0 };
+  const to = { ...from, x: 300, y: 200 };
+  const request = (): BoardArcRequest => ({
+    objectId: 7, ownerId: 0, snapshotSeq: 1, from, aim: () => to,
+    accepts: () => true, stillThere: () => true, endFace: null,
+  });
+  const { advance } = frames();
+  const shell = (mode: string) => document.querySelector<HTMLElement>(`[data-board-card-flight="${mode}"]`)!;
+  const translateX = (el: HTMLElement) => Number(/translate\(([-\d.]+)px/.exec(el.style.transform)?.[1]);
+  const scale = (el: HTMLElement) => (/scale\(([^)]+)\)/.exec(el.style.transform)?.[1] ?? "").split(", ").map(Number);
+
+  render(<CastArcAnimation snapshot={null} mode="resolve-permanent" board={request()} onComplete={vi.fn()} />);
+  advance(0);
+  advance(BOARD_LAND_MS / 2);
+  expect(translateX(shell("resolve-permanent"))).toBeCloseTo(100 + 200 * 0.5 ** 1.6 - 63 / 2, 3);
+  advance(BOARD_LAND_MS + BOARD_LAND_PRESS_PEAK_MS);
+  const [pressX, pressY] = scale(shell("resolve-permanent"));
+  expect(pressX).toBeCloseTo(1.04, 6);
+  expect(pressY).toBeCloseTo(0.93, 6);
+  cleanup();
+
+  render(<CastArcAnimation snapshot={null} mode="cast" board={request()} onComplete={vi.fn()} />);
+  advance(0);
+  advance(BOARD_CAST_MS / 2);
+  expect(translateX(shell("cast"))).toBeCloseTo(100 + 200 * 0.5 - 63 / 2, 3);
+  cleanup();
+
+  render(<CastArcAnimation snapshot={null} mode="resolve-spell" board={request()} onComplete={vi.fn()} />);
+  advance(0);
+  advance(BOARD_CAST_MS / 2);
+  expect(translateX(shell("resolve-spell"))).toBeCloseTo(100 + 200 * 0.5 - 63 / 2, 3);
+  expect(shell("resolve-spell").style.opacity).toBe("0.5");
 });

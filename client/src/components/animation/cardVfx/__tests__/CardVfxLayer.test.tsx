@@ -11,14 +11,14 @@ import { CARD_BACK_URL } from "../../../../services/scryfall.ts";
 import { assetKey, catalogRoot, packId } from "../../../../services/visualPacks/types.ts";
 import { DAMAGE_CAUSE_IMPACT_MS } from "../../../../animation/types.ts";
 import { resetDrawApproachEstimate } from "../../../../animation/drawApproach.ts";
-import { BOARD_CAST_MS, type BoardFlightTiming } from "../../../../animation/boardMotion.ts";
+import { BOARD_CAST_MS, BOARD_LAND_MS, BOARD_LAND_PRESS_MS, type BoardFlightTiming } from "../../../../animation/boardMotion.ts";
 import { cancelPresentationTails, discardPresentationTail, presentationCancelEpoch } from "../../../../animation/presentationTail.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../../stores/animationStore.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../../stores/uiStore.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildStackEntry } from "../../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildPlayers, buildStackEntry } from "../../../../test/factories/gameStateFactory.ts";
 import type { AnimationImageSnapshot } from "../../ResolvedAnimationImage.tsx";
 import {
   ABANDON_FADE_MS,
@@ -1747,6 +1747,213 @@ describe("CardVfxLayer per-slot veil holds", () => {
     expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
     expect(veiled(X)).toBe(false);
   });
+});
+
+describe("CardVfxLayer landing dust", () => {
+  type Present = (effect: CardVfxSpec, classic?: () => void) => () => void;
+  // Frames from a flight's first drawn frame (elapsed 0) to its touchdown and release.
+  const TOUCHDOWN_FRAME = Math.ceil(BOARD_LAND_MS / FRAME_MS);
+  const RELEASE_FRAME = Math.ceil((BOARD_LAND_MS + BOARD_LAND_PRESS_MS) / FRAME_MS);
+
+  function dustChild(call: RendererCall | undefined) {
+    return call?.children?.find((child) => child.name === "landing-dust" && child.visible);
+  }
+
+  function dustRenders() {
+    return calls("render").filter((call) => hasVisible(call, "landing-dust"));
+  }
+
+  function dustSpecks(): number | undefined {
+    const call = [...calls("render")].reverse().find((entry) => hasVisible(entry, "landing-dust"));
+    if (!call) return undefined;
+    const points = dustChild(call)?.object as Points;
+    return points.geometry.getAttribute("position").count;
+  }
+
+  function dustClouds(): number {
+    return new Set(dustRenders().map((call) => dustChild(call)?.object)).size;
+  }
+
+  function noDustSeen(): boolean {
+    return !calls("render").some((call) => hasVisible(call, "landing-dust"));
+  }
+
+  function seedTable(
+    objectId: number,
+    { manaValue, controller = 0, players = [0, 1] as number[] }:
+      { manaValue: number; controller?: number; players?: number[] },
+  ) {
+    const object = gameObjectFactory.withId(objectId).controlledBy(controller).build();
+    act(() => {
+      useGameStore.setState({
+        gameState: buildGameState({
+          players: buildPlayers(players),
+          seat_order: players,
+          objects: buildObjectMap(object),
+          derived: { mana_values: { [objectId]: manaValue } },
+        }),
+      });
+    });
+  }
+
+  /** Presents a committed board landing and waits for its first drawn frame (elapsed 0). */
+  async function boardLanding(
+    present: Present,
+    { id = X, name = "Llanowar Elves", manaValue, controller = 0, players = [0, 1] as number[] }:
+      { id?: number; name?: string; manaValue: number; controller?: number; players?: number[] },
+  ) {
+    seedTable(id, { manaValue, controller, players });
+    const { flight, controller: abort } = committedBoard(
+      spec(id, RESOLVE, { startFace: face(id, name), endFace: face(id, name) }, 0),
+      "resolve-permanent",
+    );
+    commitEngine();
+    canvas().getBoundingClientRect = () => new DOMRect(10, 20, 800, 600);
+    const classic = present(flight);
+    await frames(2);
+    const loader = faceLoader(name);
+    if (!loader) throw new Error("no face loader");
+    await act(async () => { fireEvent.load(loader); });
+    await frames(1);
+    return { abort, classic };
+  }
+
+  it("raises one dust cloud on the touchdown frame of a resolve-permanent flight, and none when aborted", async () => {
+    const { present } = await readyLayer();
+    const aborted = await boardLanding(present, { id: X, name: "Llanowar Elves", manaValue: 6 });
+    aborted.abort.abort();
+    await frames(RELEASE_FRAME + 1);
+    expect(noDustSeen()).toBe(true);
+
+    const landed = await boardLanding(present, { id: Y, name: "Grizzly Bears", manaValue: 6 });
+    expect(noDustSeen()).toBe(true);
+    await frames(TOUCHDOWN_FRAME - 1);
+    expect(noDustSeen()).toBe(true);
+    await frames(1);
+    expect(dustSpecks()).toBe(150);
+    expect(dustClouds()).toBe(1);
+    await frames(8);
+    expect(dustClouds()).toBe(1);
+    expect(hasVisible(last(calls("render")) as RendererCall, "landing-dust")).toBe(true);
+    expect(landed.classic).not.toHaveBeenCalled();
+    await advance(1000);
+    expect(hasVisible(last(calls("render")) as RendererCall, "landing-dust")).toBe(false);
+    expect(canvas().style.visibility).toBe("hidden");
+  });
+
+  it.each([
+    [3, 70],
+    [4, 110],
+    [5, 110],
+    [6, 150],
+  ] as const)("raises %i mana value's %i specks on the touchdown frame, not before", async (manaValue, specks) => {
+    const { present } = await readyLayer();
+    await boardLanding(present, { id: X, manaValue });
+    await frames(TOUCHDOWN_FRAME - 1);
+    expect(noDustSeen()).toBe(true);
+    await frames(1);
+    expect(dustSpecks()).toBe(specks);
+    expect(dustClouds()).toBe(1);
+  });
+
+  it("raises no dust when a resolve-permanent lands in a split opponent row", async () => {
+    const split = document.createElement("div");
+    split.setAttribute("data-split-seats", "");
+    document.body.appendChild(split);
+    const pane = anchor({ "data-play-surface": "2" }, 50, 100);
+    split.appendChild(pane);
+    pane.appendChild(anchor({ "data-permanent-card": String(X) }, 50, 100));
+    document.body.appendChild(anchor({ "data-play-surface": "1" }, 50, 400));
+    const { present } = await readyLayer();
+
+    await boardLanding(present, { id: X, manaValue: 6, controller: 2, players: [0, 1, 2] });
+    await frames(RELEASE_FRAME);
+    expect(noDustSeen()).toBe(true);
+  });
+
+  it("raises seat 1's own permanent dust on touchdown in a 3-player split board", async () => {
+    const split = document.createElement("div");
+    split.setAttribute("data-split-seats", "");
+    document.body.appendChild(split);
+    split.appendChild(anchor({ "data-play-surface": "0" }, 50, 100));
+    split.appendChild(anchor({ "data-play-surface": "2" }, 150, 100));
+    const ownArea = anchor({ "data-play-surface": "1" }, 50, 400);
+    document.body.appendChild(ownArea);
+    ownArea.appendChild(anchor({ "data-permanent-card": String(X) }, 50, 400));
+    const { present } = await readyLayer();
+
+    await boardLanding(present, { id: X, manaValue: 6, controller: 1, players: [0, 1, 2] });
+    await frames(TOUCHDOWN_FRAME - 1);
+    expect(noDustSeen()).toBe(true);
+    await frames(1);
+    expect(dustSpecks()).toBe(150);
+  });
+
+  type Arrival = { kind: "library" | "token"; route: CardFlightRoute; manaValue: number; specks: number };
+  const ARRIVALS: Arrival[] = [
+    { kind: "library", route: { from: "Library", to: "Battlefield", ownerId: 0 }, manaValue: 6, specks: 150 },
+    { kind: "token", route: { from: "Stack", to: "Battlefield", ownerId: 0 }, manaValue: 2, specks: 70 },
+  ];
+
+  async function presentArrival(present: Present, { kind, route, manaValue }: Arrival) {
+    seedTable(X, { manaValue, controller: 1, players: [0, 1, 2] });
+    if (kind === "library") anchor({ "data-library-pile": "0" }, 40, 700);
+    else anchor({ "data-stack-entry": String(Y) }, 700, 200);
+    const faces = kind === "library"
+      ? { startFace: null, endFace: face(X) }
+      : { startFace: face(X, "Soldier"), endFace: face(X, "Soldier") };
+    const arrival: CardFlightSpec = {
+      ...spec(X, route, faces),
+      ...(kind === "token" && { sourceId: Y }),
+    };
+    commitEngine();
+    const classic = present(arrival);
+    await frames(1);
+    const loader = faceLoader(kind === "library" ? "Llanowar Elves" : "Soldier");
+    if (!loader) throw new Error("no arrival face loader");
+    await act(async () => { fireEvent.load(loader); });
+    await frames(1);
+    return { classic };
+  }
+
+  it.each(ARRIVALS)(
+    "gives a $kind arrival on the viewer's own board its mana value's dust",
+    async (arrival) => {
+      const split = document.createElement("div");
+      split.setAttribute("data-split-seats", "");
+      document.body.appendChild(split);
+      split.appendChild(anchor({ "data-play-surface": "0" }, 50, 100));
+      split.appendChild(anchor({ "data-play-surface": "2" }, 150, 100));
+      const ownArea = anchor({ "data-play-surface": "1" }, 50, 400);
+      document.body.appendChild(ownArea);
+      ownArea.appendChild(anchor({ "data-permanent-card": String(X) }, 300, 400));
+      const { present } = await readyLayer();
+
+      const { classic } = await presentArrival(present, arrival);
+      await advance(RESOLVE_FLIGHT_MS + SETTLE_MS + 10 * FRAME_MS);
+      expect(classic).not.toHaveBeenCalled();
+      expect(dustSpecks()).toBe(arrival.specks);
+      expect(dustClouds()).toBe(1);
+    },
+  );
+
+  it.each(ARRIVALS)(
+    "raises no dust for a $kind arrival in a split opponent row",
+    async (arrival) => {
+      const split = document.createElement("div");
+      split.setAttribute("data-split-seats", "");
+      document.body.appendChild(split);
+      const pane = anchor({ "data-play-surface": "2" }, 50, 100);
+      split.appendChild(pane);
+      pane.appendChild(anchor({ "data-permanent-card": String(X) }, 300, 400));
+      document.body.appendChild(anchor({ "data-play-surface": "1" }, 50, 400));
+      const { present } = await readyLayer();
+
+      await presentArrival(present, arrival);
+      await advance(RESOLVE_FLIGHT_MS + SETTLE_MS + 10 * FRAME_MS);
+      expect(noDustSeen()).toBe(true);
+    },
+  );
 });
 
 describe("CardVfxLayer tiers", () => {

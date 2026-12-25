@@ -1,7 +1,10 @@
 import { type Mesh, PerspectiveCamera, Scene, type ShaderMaterial, Texture, Vector3 } from "three";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FAN_SETTLE_MAX_MS } from "../../../../animation/cardFlightTiming.ts";
+import type { LandingSpec } from "../../../../animation/landingSpec.ts";
+import { useGameStore } from "../../../../stores/gameStore.ts";
+import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
 import { recordDrawRelease, resetDrawApproachEstimate } from "../../../../animation/drawApproach.ts";
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
 import type { Aim, CardPose } from "../cardAnchors.ts";
@@ -37,6 +40,10 @@ import { type EffectHost, fitPixelCamera } from "../cardVfxScene.ts";
 const X = 7;
 const FRAME_MS = 16;
 beforeEach(() => resetDrawApproachEstimate());
+afterEach(() => {
+  document.body.replaceChildren();
+  useGameStore.getState().reset();
+});
 
 const CARD_H = 88;
 const CARD_W = CARD_H * CARD_ASPECT;
@@ -66,6 +73,7 @@ function own(pose: CardPose): Aim {
 
 interface Harness {
   releases: FlightRelease[];
+  touchdowns: LandingSpec[];
   flight: ReturnType<typeof createCardFlight>;
   host: EffectHost;
   /** Runs one frame at `ms` and returns whether the flight still runs. */
@@ -90,6 +98,7 @@ function fly(
     board,
     tier = "full",
     onRelease,
+    onTouchdown,
   }: {
     aim: () => Aim;
     committed?: () => boolean;
@@ -105,9 +114,11 @@ function fly(
     board?: CardFlightParams["board"];
     tier?: CardVfxTier;
     onRelease?: (reason: FlightRelease) => void;
+    onTouchdown?: (landing: LandingSpec) => void;
   },
 ): Harness {
   const releases: FlightRelease[] = [];
+  const touchdowns: LandingSpec[] = [];
   const effectHost = host();
   const flight = createCardFlight(effectHost, {
     objectId: X,
@@ -132,9 +143,14 @@ function fly(
       releases.push(reason);
       onRelease?.(reason);
     },
+    onTouchdown: (landing) => {
+      touchdowns.push(landing);
+      onTouchdown?.(landing);
+    },
   });
   return {
     releases,
+    touchdowns,
     flight,
     host: effectHost,
     frame: (ms) => flight.update(ms),
@@ -202,6 +218,49 @@ it("releases a committed board flight at landing, before dispose and any later a
   expect(complete).toHaveBeenCalledTimes(1);
   harness.flight.dispose(true);
   expect(complete).toHaveBeenCalledTimes(1);
+});
+
+it("calls onTouchdown once at a resolve-permanent touchdown, never for a cast, and not on an abort", () => {
+  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: 6 } } }) });
+  const resolve = fly(
+    { from: "Stack", to: "Battlefield", ownerId: 0 },
+    {
+      aim: () => own(TO),
+      board: { mode: "resolve-permanent", complete: vi.fn(), signal: new AbortController().signal },
+    },
+  );
+  resolve.frame(0);
+  resolve.frame(BOARD_LAND_MS - 1);
+  expect(resolve.touchdowns).toEqual([]);
+  resolve.frame(BOARD_LAND_MS);
+  expect(resolve.touchdowns).toEqual([{ power: 1.6, pressX: 1.04, pressY: 0.93, specks: 150, dust: true }]);
+  resolve.frame(BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
+  expect(resolve.touchdowns).toHaveLength(1);
+
+  const cast = fly(
+    { from: "Hand", to: "Stack", ownerId: 0 },
+    {
+      aim: () => own(TO),
+      board: { mode: "cast", complete: vi.fn(), signal: new AbortController().signal },
+    },
+  );
+  cast.frame(0);
+  cast.frame(CAST_FLIGHT_MS / 2);
+  cast.frame(CAST_FLIGHT_MS + BOARD_LAND_PRESS_MS);
+  expect(cast.touchdowns).toEqual([]);
+
+  const abort = new AbortController();
+  const aborted = fly(
+    { from: "Stack", to: "Battlefield", ownerId: 0 },
+    {
+      aim: () => own(TO),
+      board: { mode: "resolve-permanent", complete: vi.fn(), signal: abort.signal },
+    },
+  );
+  aborted.frame(0);
+  abort.abort();
+  aborted.frame(BOARD_LAND_MS);
+  expect(aborted.touchdowns).toEqual([]);
 });
 
 it.each<CardVfxTier>(["full", "reduced"])(
