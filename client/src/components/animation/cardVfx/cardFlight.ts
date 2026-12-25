@@ -69,7 +69,7 @@ export const LAND_REVEAL_WAIT_MAX_MS = 400;
 export const CARD_FLIGHT_MAX_AWAIT_MS = 4000;
 const SLEEVE_READY_MAX_MS = 100;
 /** How long a card that can grow into its tile waits for the tile's pictures. */
-export const GROW_READY_MAX_MS = 400;
+export const GROW_READY_MAX_MS = SLEEVE_READY_MAX_MS;
 export const ABANDON_FADE_MS = 150;
 export const LANDING_CROSSFADE_MS = 150;
 /** Frames after the engine commit on which a missing own node abandons. */

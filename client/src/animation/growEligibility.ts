@@ -88,10 +88,12 @@ export function growsIntoTile(
   return growVerdict(objectId, shownImageUrl) === "grow";
 }
 
-export function warmGrowPrintings(objectId: ObjectId): void {
+/** Loads the object's printing list. Settles, never rejects, once the read is
+ *  over, whether or not the list arrived. */
+export async function warmGrowPrintings(objectId: ObjectId): Promise<void> {
   const obj = useGameStore.getState().gameState?.objects[objectId];
   if (!obj) return;
   const oracleId = oracleIdFor(obj);
   if (!oracleId) return;
-  void getCardPrintings(oracleId).catch(() => undefined);
+  await getCardPrintings(oracleId).catch(() => undefined);
 }

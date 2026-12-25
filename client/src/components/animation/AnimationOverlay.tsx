@@ -55,6 +55,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { cancelCardSlams } from "./CardSlamAnimation.tsx";
 import { CardRevealBurst } from "./CardRevealBurst.tsx";
 import { BoardFlightStill, CastArcAnimation } from "./CastArcAnimation.tsx";
+import { GrowArtWarmers } from "./GrowArtWarmers.tsx";
 import { PendingCastHoldCard } from "./PendingCastHoldCard.tsx";
 import { CommanderCastBurstLayer } from "./CommanderCastAffordance.tsx";
 import { DamageVignette } from "./DamageVignette.tsx";
@@ -762,6 +763,8 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
           ))}
         </AnimatePresence>
       </div>
+
+      <GrowArtWarmers />
 
       {/* Hidden, bounded image readiness for creature shatter effects. */}
       {pendingDeaths.map((pending) => (

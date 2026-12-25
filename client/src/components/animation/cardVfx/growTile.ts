@@ -49,6 +49,12 @@ export interface GrowTile {
 
 /** Just under the card overlay, so the landing dust still draws over it. */
 const Z_INDEX = 44;
+/** Polls without a landed tile after which there is none to grow into (the
+ *  permanent sits in a collapsed pile or zone). */
+const MISSING_TILE_POLLS = 3;
+/** The flight time from which the copy takes on a dimmed area's opacity: late,
+ *  so it is solid while it can still cross its neighbours. */
+const DIM_FROM = 0.88;
 /** Frames after landing by which the picture goes, shown tile or not. */
 const HANDOVER_MAX_FRAMES = 30;
 /** Markers other code finds live permanents by; a copy must carry none. */
@@ -296,7 +302,7 @@ function buildPicture(
       root.style.transform = still && turned === 1
         ? `translate(${x}px, ${y}px)`
         : `translate(${x}px, ${y}px) rotate(${angleDeg}deg) scale(${scaleX * turned}, ${scaleY})`;
-      const arriving = Math.min(1, Math.max(0, (t - 0.4) / 0.55));
+      const arriving = Math.min(1, Math.max(0, (t - DIM_FROM) / (1 - DIM_FROM)));
       root.style.opacity = String(1 + (dim - 1) * arriving);
 
       const k = pose.toWidth / W;
@@ -326,7 +332,9 @@ export function createGrowTile(id: ObjectId, face: HTMLImageElement): GrowTile |
   let tile: HTMLElement | null = null;
   let decoded = false;
   let refused = false;
-  let warmed = false;
+  let warming = false;
+  let warmSettled = false;
+  let missing = 0;
   let observer: MutationObserver | null = null;
   let finishing = false;
 
@@ -337,28 +345,31 @@ export function createGrowTile(id: ObjectId, face: HTMLImageElement): GrowTile |
     picture = null;
   };
 
+  const refuse = () => {
+    refused = true;
+    return "today" as const;
+  };
+
   return {
     poll() {
       if (refused) return "today";
       if (picture) return decoded ? "grow" : "wait";
       const verdict = growVerdict(id, url);
-      if (verdict === "today") {
-        refused = true;
-        return "today";
-      }
+      if (verdict === "today") return refuse();
       if (verdict === "unknown") {
+        // The list could not be read: nothing more will arrive.
+        if (warmSettled) return refuse();
         // A card first seen as it is played: an opponent's land from hand.
-        if (!warmed) warmGrowPrintings(id);
-        warmed = true;
+        if (!warming) void warmGrowPrintings(id).then(() => { warmSettled = true; });
+        warming = true;
         return "wait";
       }
       const el = permanentSurface(id);
-      if (!el) return "wait";
+      if (!el) return ++missing >= MISSING_TILE_POLLS ? refuse() : "wait";
       const art = artOf(el);
       if (!el.classList.contains("permanent-card-art-crop")
         || (art && !sameCardPicture(art.currentSrc || art.src, url))) {
-        refused = true;
-        return "today";
+        return refuse();
       }
       if (!art || !loaded(art)) return "wait";
       tile = el;
