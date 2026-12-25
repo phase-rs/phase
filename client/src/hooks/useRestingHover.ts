@@ -60,6 +60,8 @@ export function forgetReorderFlights(): void {
   for (const timer of reorderFlights.values()) window.clearTimeout(timer ?? undefined);
   reorderFlights.clear();
   for (const drop of Array.from(pendingHovers)) drop();
+  // Waits without a follower, those of `afterReorderFlight`'s other callers.
+  waitingForRest.clear();
 }
 
 /** Runs `look` once no reordered card is on its way any more, unless the returned function calls it off.
@@ -71,29 +73,34 @@ export function afterReorderFlight(look: () => void): (() => void) | null {
 }
 
 /**
- * State table.
+ * States of one hover, and what each event does to it.
  *
  *   idle      no rest pending or held.
- *   dwelling  pointer stopped on the card; the 16 ms dwell timer decides.
- *   waiting   rest waits for a reordered card to land, then the hit test decides.
- *   resting   onRest has run; a held foot corner is part of resting.
+ *   dwelling  the 16 ms dwell timer is pending; it follows the pointer.
+ *   waiting   for a reordered card to land, then the hit test decides; it follows the pointer.
+ *   resting   onRest has run.
+ *   held      resting, with the pointer in the bare foot corner beside the card.
  *
- * Event       idle      dwelling  waiting   resting
- * enter       dwelling  dwelling  dwelling  resting
- * leave       idle      idle      idle      idle (held corner: resting)
- * press       idle      idle      idle      resting
- * cancel      idle      idle      idle      resting
- * out(null)   idle      idle      idle      resting
- * reset       idle      idle      idle      resting
- * unmount     idle      idle      idle      idle
- * cancelRest  idle      idle      idle      idle
- * landing hit idle      *         resting   resting
- * landing miss idle     *         idle      resting
- * dwell end   idle      resting/  waiting   resting
- *                       idle
- * * a flight landing before the dwell ends leaves dwelling; the dwell then
- *   decides with the hit test. While a flight runs, the dwell only queues the
- *   landing decision and never hit-tests.
+ * Event              idle      dwelling  waiting  resting   held
+ * first/fast move    dwelling  dwelling  dwelling resting   resting
+ * slow move          (1)       (2)       waiting  resting   resting
+ * pressed move       idle      idle      idle     resting   resting
+ * leave              idle      idle      idle     idle/held held
+ * press              idle      idle      idle     resting   held
+ * cancel, out(null)  idle      idle      idle     resting   idle
+ * move off the card  -         -         -        -         idle
+ * reset              idle      idle      idle     resting   held
+ * unmount, cancelRest idle     idle      idle     idle      idle
+ * landing, hit       idle      (3)       resting  resting   held
+ * landing, miss      idle      (3)       idle     resting   held
+ * dwell end          -         (2)       -        -         -
+ *
+ * (1) dwelling; as (2) if a sample of this pointer is kept, as after a press.
+ * (2) resting, or waiting while a flight runs. At the dwell end the hit test must find the card,
+ *     or it is idle; while a flight runs only the landing tests.
+ * (3) dwelling stays: the dwell then decides.
+ * Another pointer's events change nothing, nor does a move onto a card while another holds this
+ * pointer's corner.
  */
 /** Hover for elements the pointer has to cross to reach something else.
  *  `resting` turns true (and `onRest` runs) as soon as a mouse or pen slows or

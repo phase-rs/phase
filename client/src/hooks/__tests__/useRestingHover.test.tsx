@@ -1,7 +1,7 @@
 import { act, cleanup, createEvent, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { forgetReorderFlights, landReorder, startReorderFlight, useRestingHover } from "../useRestingHover.ts";
+import { afterReorderFlight, forgetReorderFlights, landReorder, startReorderFlight, useRestingHover } from "../useRestingHover.ts";
 
 // The test DOM's hit test always finds nothing. Without one the hook takes the card to be there;
 // `hitTestAt` gives a test its own.
@@ -635,15 +635,29 @@ describe("useRestingHover", () => {
     expect(held.dataset.resting).toBe("true");
   });
 
-  type TableState = "idle" | "dwelling" | "waiting" | "resting";
+  it("drops a wait that follows no pointer when another game starts", () => {
+    vi.useFakeTimers();
+    const look = vi.fn();
+    startReorderFlight("flight");
+    expect(afterReorderFlight(look)).not.toBeNull();
+    forgetReorderFlights();
+    startReorderFlight("flight");
+    landReorder("flight");
+    vi.advanceTimersByTime(200);
+    expect(look).not.toHaveBeenCalled();
+  });
+
+  type TableState = "idle" | "dwelling" | "waiting" | "resting" | "held";
   type TableEvent =
-    | "enter" | "leave" | "press" | "cancel" | "out" | "reset"
+    | "enter" | "slowMove" | "pressedMove" | "leave" | "press" | "cancel" | "out" | "reset"
     | "unmount" | "cancelRest" | "landingHit" | "landingMiss" | "dwellEnd";
   interface Row { after: TableState | "gone"; onRest: number; listeners: boolean }
 
   const table: Record<TableState, Record<TableEvent, Row>> = {
     idle: {
       enter: { after: "dwelling", onRest: 0, listeners: true },
+      slowMove: { after: "dwelling", onRest: 0, listeners: true },
+      pressedMove: { after: "idle", onRest: 0, listeners: false },
       leave: { after: "idle", onRest: 0, listeners: false },
       press: { after: "idle", onRest: 0, listeners: false },
       cancel: { after: "idle", onRest: 0, listeners: false },
@@ -657,6 +671,8 @@ describe("useRestingHover", () => {
     },
     dwelling: {
       enter: { after: "dwelling", onRest: 0, listeners: true },
+      slowMove: { after: "resting", onRest: 1, listeners: false },
+      pressedMove: { after: "idle", onRest: 0, listeners: false },
       leave: { after: "idle", onRest: 0, listeners: false },
       press: { after: "idle", onRest: 0, listeners: false },
       cancel: { after: "idle", onRest: 0, listeners: false },
@@ -670,6 +686,8 @@ describe("useRestingHover", () => {
     },
     waiting: {
       enter: { after: "dwelling", onRest: 0, listeners: true },
+      slowMove: { after: "waiting", onRest: 0, listeners: true },
+      pressedMove: { after: "idle", onRest: 0, listeners: false },
       leave: { after: "idle", onRest: 0, listeners: false },
       press: { after: "idle", onRest: 0, listeners: false },
       cancel: { after: "idle", onRest: 0, listeners: false },
@@ -683,6 +701,8 @@ describe("useRestingHover", () => {
     },
     resting: {
       enter: { after: "resting", onRest: 1, listeners: false },
+      slowMove: { after: "resting", onRest: 1, listeners: false },
+      pressedMove: { after: "resting", onRest: 1, listeners: false },
       leave: { after: "idle", onRest: 1, listeners: false },
       press: { after: "resting", onRest: 1, listeners: false },
       cancel: { after: "resting", onRest: 1, listeners: false },
@@ -694,11 +714,27 @@ describe("useRestingHover", () => {
       landingMiss: { after: "resting", onRest: 1, listeners: false },
       dwellEnd: { after: "resting", onRest: 1, listeners: false },
     },
+    // In the foot corner; its three listeners are the hold's own.
+    held: {
+      enter: { after: "resting", onRest: 1, listeners: false },
+      slowMove: { after: "resting", onRest: 1, listeners: false },
+      pressedMove: { after: "resting", onRest: 1, listeners: false },
+      leave: { after: "held", onRest: 1, listeners: true },
+      press: { after: "held", onRest: 1, listeners: true },
+      cancel: { after: "idle", onRest: 1, listeners: false },
+      out: { after: "idle", onRest: 1, listeners: false },
+      reset: { after: "held", onRest: 1, listeners: true },
+      unmount: { after: "gone", onRest: 1, listeners: false },
+      cancelRest: { after: "idle", onRest: 1, listeners: false },
+      landingHit: { after: "held", onRest: 1, listeners: true },
+      landingMiss: { after: "held", onRest: 1, listeners: true },
+      dwellEnd: { after: "held", onRest: 1, listeners: true },
+    },
   };
 
-  const states = ["idle", "dwelling", "waiting", "resting"] as const;
+  const states = ["idle", "dwelling", "waiting", "resting", "held"] as const;
   const events = [
-    "enter", "leave", "press", "cancel", "out", "reset",
+    "enter", "slowMove", "pressedMove", "leave", "press", "cancel", "out", "reset",
     "unmount", "cancelRest", "landingHit", "landingMiss", "dwellEnd",
   ] as const;
 
@@ -709,7 +745,7 @@ describe("useRestingHover", () => {
       const onRest = vi.fn();
       let cancelRest = () => {};
       const Cancelable = () => {
-        const { resting, handlers, cancelRest: cancel } = useRestingHover(onRest);
+        const { resting, handlers, cancelRest: cancel } = useRestingHover(onRest, { release: vi.fn(), back: vi.fn() });
         cancelRest = cancel;
         return <div data-testid="probe" data-resting={resting} {...handlers} />;
       };
@@ -726,6 +762,8 @@ describe("useRestingHover", () => {
       });
       const view = render(<Cancelable />);
       const probe = view.getByTestId("probe");
+      probe.getBoundingClientRect = () => new DOMRect(0, 0, 100, 140);
+      const corner = { relatedTarget: document.body, clientX: 4, clientY: 136 };
       const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0, clientX: 0, clientY: 0 };
       const move = (x: number, time: number) => {
         const e = createEvent.pointerMove(probe, { ...mouse, clientX: x, clientY: 0 });
@@ -736,18 +774,23 @@ describe("useRestingHover", () => {
       const land = () => { act(() => landReorder("flight")); advance(); };
 
       hit(probe);
-      if (state === "dwelling" || state === "resting") move(0, 100);
+      if (state === "dwelling" || state === "resting" || state === "held") move(0, 100);
       if (state === "waiting") {
         startReorderFlight("flight");
         // A miss while the dwell fires must not decide; only the landing may.
         hit(document.body);
         move(0, 100);
       }
-      if (state === "waiting" || state === "resting") advance();
+      if (state === "waiting" || state === "resting" || state === "held") advance();
+      if (state === "held") fireEvent.pointerLeave(probe, { ...mouse, ...corner });
       const want = table[state][event];
 
       if (event === "enter") move(40, 108);
-      if (event === "leave") fireEvent.pointerLeave(probe, { ...mouse, relatedTarget: document.body });
+      if (event === "slowMove") move(1, 200);
+      if (event === "pressedMove") fireEvent.pointerMove(probe, { ...mouse, buttons: 1 });
+      if (event === "leave") {
+        fireEvent.pointerLeave(probe, { ...mouse, ...(state === "held" ? corner : { relatedTarget: document.body }) });
+      }
       if (event === "press") fireEvent.pointerDown(probe, { ...mouse, buttons: 1 });
       if (event === "cancel") fireEvent.pointerCancel(document.body, mouse);
       if (event === "out") fireEvent.pointerOut(document.body, { ...mouse, relatedTarget: null });
@@ -762,7 +805,7 @@ describe("useRestingHover", () => {
       if (event === "dwellEnd") { hit(probe); advance(); }
 
       if (want.after === "gone") expect(() => view.getByTestId("probe")).toThrow();
-      else expect(probe.dataset.resting).toBe(want.after === "resting" ? "true" : "false");
+      else expect(probe.dataset.resting).toBe(want.after === "resting" || want.after === "held" ? "true" : "false");
       expect(onRest).toHaveBeenCalledTimes(want.onRest);
       expect(active()).toBe(want.listeners ? 3 : 0);
 
