@@ -856,5 +856,26 @@
     "fallback": "Engine pick",
     "waiting": "Waiting on all players to pick…",
     "seatStatus": "{{seat}}: {{status}}"
+  },
+  "draftLog": {
+    "openButton": "Draft Log",
+    "title": "Draft Log",
+    "close": "Close",
+    "seatLabel": "Seat",
+    "seatFallback": "Seat {{index}}",
+    "botBadge": "Bot",
+    "otherSeatsHidden": "Other seats' picks unlock once the draft completes.",
+    "packTab": "Pack {{pack}}",
+    "packPickHeading": "Pack {{pack}}, Pick {{pick}}",
+    "stepProgress": "Pick {{current}} of {{total}}",
+    "pickPill": "P{{pack}}P{{pick}}",
+    "previousPick": "Previous pick",
+    "nextPick": "Next pick",
+    "pickedBadge": "Picked",
+    "pickedSummary": "Picked: {{cards}}",
+    "packCardsCount": "{{count}} cards in pack",
+    "unknownCard": "Unknown card ({{id}})",
+    "empty": "No picks recorded for this draft.",
+    "keyboardHint": "Use ← and → arrow keys to step through picks"
   }
 }

@@ -19,11 +19,15 @@ import type { AcceptedLimitedRegistration } from "../adapter/engine-worker-clien
 import { DRAFT_PROTOCOL_VERSION } from "../generated/protocol-versions";
 import { classifyDraft27Compatibility } from "../adapter/draft-compatibility";
 import type {
+  DraftCardInstance,
+  DraftLogView,
+  DraftPickLogEntry,
   DraftPlayerView,
   DraftRarityGroupKind,
   DraftSourceView,
   GrantableCommanderFiller,
   PackDistribution,
+  SeatDraftLogView,
   SeatPublicView,
   SharedStackDecisionRecord,
   SharedStackDecisionView,
@@ -918,6 +922,12 @@ const VALID_DRAFT_TYPES = new Set([
 
 const MAX_DRAFT_CARD_INSTANCE_ID_LENGTH = 256;
 const MAX_DRAFT_SUGGESTION_REASON_LENGTH = 1024;
+// @sync-with: crates/draft-core/src/types.rs `DRAFT_PICK_LOG_CAPACITY_PER_SEAT`
+const DRAFT_PICK_LOG_CAPACITY_PER_SEAT = 256;
+// @sync-with: crates/draft-core/src/types.rs `MAX_DRAFT_PICK_LOG_PACK_CARDS`
+const MAX_DRAFT_PICK_LOG_PACK_CARDS = 256;
+// @sync-with: crates/draft-core/src/types.rs `MAX_DRAFT_LOG_CARDS`
+const MAX_DRAFT_LOG_CARDS = 4096;
 
 /**
  * The largest `DraftProcedure.cards_per_pick` over every kind — the
@@ -1856,6 +1866,73 @@ function normalizeGrantableCommanderFillers(value: unknown): GrantableCommanderF
     });
 }
 
+function normalizeDraftPickLogEntry(raw: unknown, context: string): DraftPickLogEntry {
+  const entry = requireObject(raw, context);
+  const packIds = requireBoundedArray(
+    entry.pack_instance_ids,
+    `${context}.pack_instance_ids`,
+    MAX_DRAFT_PICK_LOG_PACK_CARDS,
+  ).map((id, i) => requireDraftCardInstanceId(id, `pack_instance_ids[${i}]`, context));
+  const pickedIds = requireBoundedArray(
+    entry.picked_instance_ids,
+    `${context}.picked_instance_ids`,
+    MAX_DRAFT_PICK_LOG_PACK_CARDS,
+  ).map((id, i) => requireDraftCardInstanceId(id, `picked_instance_ids[${i}]`, context));
+  return {
+    pack_number: requireBoundedInt(entry, "pack_number", context, 0, U8_MAX),
+    pick_number: requireBoundedInt(entry, "pick_number", context, 0, U8_MAX),
+    pack_instance_ids: packIds,
+    picked_instance_ids: pickedIds,
+  };
+}
+
+function normalizeDraftLogView(raw: unknown, seatBound: number): DraftLogView | null {
+  if (raw === null) return null;
+  const log = requireObject(raw, "draft_log");
+  const rawSeats = requireBoundedArray(log.seats, "draft_log.seats", seatBound);
+  const seenSeats = new Set<number>();
+  const seats: SeatDraftLogView[] = rawSeats.map((entry, idx) => {
+    const context = `draft_log.seats[${idx}]`;
+    const seatObj = requireObject(entry, context);
+    if (seatBound === 0) {
+      throw new Error(`Invalid draft message: ${context}.seat_index out of range`);
+    }
+    const seat_index = requireBoundedInt(seatObj, "seat_index", context, 0, seatBound - 1);
+    if (seenSeats.has(seat_index)) {
+      throw new Error(`Invalid draft message: duplicate ${context}.seat_index`);
+    }
+    seenSeats.add(seat_index);
+    const rawPicks = requireBoundedArray(
+      seatObj.picks,
+      `${context}.picks`,
+      DRAFT_PICK_LOG_CAPACITY_PER_SEAT,
+    );
+    return {
+      seat_index,
+      picks: rawPicks.map((pick, pickIdx) =>
+        normalizeDraftPickLogEntry(pick, `${context}.picks[${pickIdx}]`),
+      ),
+    };
+  });
+  const rawCards = requireObject(log.cards, "draft_log.cards");
+  const cardKeys = Object.keys(rawCards);
+  if (cardKeys.length > MAX_DRAFT_LOG_CARDS) {
+    throw new Error(
+      `Invalid draft message: draft_log.cards exceeds maximum of ${MAX_DRAFT_LOG_CARDS} entries`,
+    );
+  }
+  const cards: Record<string, DraftCardInstance> = {};
+  for (const key of cardKeys) {
+    requireDraftCardInstanceId(key, "key", "draft_log.cards");
+    const card = normalizeDraftCardInstance(rawCards[key], `draft_log.cards[${key}]`) as DraftCardInstance;
+    if (card.instance_id !== key) {
+      throw new Error(`Invalid draft message: draft_log.cards[${key}].instance_id must match its map key`);
+    }
+    cards[key] = card;
+  }
+  return { seats, cards };
+}
+
 function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
   if (raw === undefined) {
     throw new Error("Invalid draft message: launch_capability must be a known capability");
@@ -1951,6 +2028,9 @@ function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
       : {}),
     ...(view.play_first_chooser !== undefined
       ? { play_first_chooser: normalizePlayFirstChooser(view.play_first_chooser, seatBound) }
+      : {}),
+    ...(view.draft_log !== undefined
+      ? { draft_log: normalizeDraftLogView(view.draft_log, seatBound) }
       : {}),
   } as unknown as DraftPlayerView;
 }

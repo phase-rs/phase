@@ -931,5 +931,26 @@
       "deck": "套牌",
       "sideboard": "牌池"
     }
+  },
+  "draftLog": {
+    "openButton": "轮抽记录",
+    "title": "轮抽记录",
+    "close": "关闭",
+    "seatLabel": "座位",
+    "seatFallback": "座位 {{index}}",
+    "botBadge": "机器人",
+    "otherSeatsHidden": "其他座位的抓牌记录将在轮抽结束后解锁。",
+    "packTab": "第 {{pack}} 包",
+    "packPickHeading": "第 {{pack}} 包，第 {{pick}} 抓",
+    "stepProgress": "第 {{current}} / {{total}} 抓",
+    "pickPill": "P{{pack}}P{{pick}}",
+    "previousPick": "上一抓",
+    "nextPick": "下一抓",
+    "pickedBadge": "已选",
+    "pickedSummary": "已选：{{cards}}",
+    "packCardsCount": "补充包内共 {{count}} 张牌",
+    "unknownCard": "未知卡牌（{{id}}）",
+    "empty": "此轮抽暂无抓牌记录。",
+    "keyboardHint": "使用 ← 和 → 方向键切换抓牌步骤"
   }
 }

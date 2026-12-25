@@ -2055,3 +2055,127 @@ it("bounds exact intent and admits only a well-formed owner projection", () => {
     acceptedDeckOwner: { ...acceptedDeckOwner, sideboardCopyIds: undefined },
   })).toThrow("Missing accepted draft deck sideboard");
 });
+
+it("validates draft_log shape, seat bounds, and capacity on DraftPlayerView", () => {
+  const seatView = {
+    ...validDraftView,
+    seats: [
+      {
+        seat_index: 0,
+        display_name: "Alice",
+        is_bot: false,
+        connected: true,
+        has_submitted_deck: false,
+        pick_status: "Picked",
+        active_pack_count: 0,
+        drafted_card_count: 1,
+        face_up_draft_cards: [],
+      },
+    ],
+    draft_log: {
+      seats: [
+        {
+          seat_index: 0,
+          picks: [
+            {
+              pack_number: 0,
+              pick_number: 0,
+              pack_instance_ids: ["c1", "c2"],
+              picked_instance_ids: ["c1"],
+            },
+          ],
+        },
+      ],
+      cards: {
+        c1: {
+          instance_id: "c1",
+          name: "Lightning Bolt",
+          set_code: "TST",
+          collector_number: "1",
+          rarity: "common",
+          colors: ["R"],
+          cmc: 1,
+          type_line: "Instant",
+        },
+        c2: {
+          instance_id: "c2",
+          name: "Grizzly Bears",
+          set_code: "TST",
+          collector_number: "2",
+          rarity: "common",
+          colors: ["G"],
+          cmc: 2,
+          type_line: "Creature — Bear",
+        },
+      },
+    },
+  };
+  const decoded = validateDraftMessage({ type: "draft_state_update", view: seatView });
+  if (decoded.type !== "draft_state_update") throw new Error("expected draft_state_update");
+  expect(decoded.view.draft_log?.seats).toHaveLength(1);
+  expect(decoded.view.draft_log?.cards.c1?.name).toBe("Lightning Bolt");
+
+  // Out-of-range seat index is rejected.
+  expect(() => validateDraftMessage({
+    type: "draft_state_update",
+    view: {
+      ...seatView,
+      draft_log: {
+        ...seatView.draft_log,
+        seats: [{ seat_index: 3, picks: [] }],
+      },
+    },
+  })).toThrow("draft_log.seats[0]");
+
+  // Duplicate seat index is rejected.
+  expect(() => validateDraftMessage({
+    type: "draft_state_update",
+    view: {
+      ...seatView,
+      seats: [...seatView.seats, { ...seatView.seats[0], seat_index: 1 }],
+      draft_log: {
+        ...seatView.draft_log,
+        seats: [
+          { seat_index: 0, picks: [] },
+          { seat_index: 0, picks: [] },
+        ],
+      },
+    },
+  })).toThrow("duplicate draft_log.seats[1].seat_index");
+
+  // Card map key mismatch is rejected.
+  expect(() => validateDraftMessage({
+    type: "draft_state_update",
+    view: {
+      ...seatView,
+      draft_log: {
+        ...seatView.draft_log,
+        cards: {
+          c1: { ...seatView.draft_log.cards.c1, instance_id: "different-id" },
+        },
+      },
+    },
+  })).toThrow("must match its map key");
+
+  // Over-capacity per-seat picks are rejected.
+  expect(() => validateDraftMessage({
+    type: "draft_state_update",
+    view: {
+      ...seatView,
+      draft_log: {
+        ...seatView.draft_log,
+        seats: [
+          {
+            seat_index: 0,
+            picks: Array.from({ length: 257 }, (_, i) => ({
+              pack_number: 0,
+              pick_number: i % 15,
+              pack_instance_ids: ["c1"],
+              picked_instance_ids: ["c1"],
+            })),
+          },
+        ],
+      },
+    },
+  })).toThrow("draft_log.seats[0].picks");
+});

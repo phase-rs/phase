@@ -130,6 +130,11 @@ fn apply_pick_inner(
         indices.push(index);
     }
 
+    let pack_instance_ids: Vec<String> =
+        pack.0.iter().map(|card| card.instance_id.clone()).collect();
+    let pack_number = session.current_pack_number;
+    let pick_number = session.pick_number;
+
     let picked = {
         let pack = session.current_pack[seat as usize]
             .as_mut()
@@ -147,6 +152,14 @@ fn apply_pick_inner(
     };
 
     session.pools[seat as usize].extend(picked);
+    record_pick_log_entry(
+        session,
+        seat,
+        pack_number,
+        pick_number,
+        pack_instance_ids,
+        card_instance_ids.clone(),
+    );
 
     finish_pick(session, seat, card_instance_ids)
 }
@@ -205,6 +218,11 @@ fn apply_pick_with_effect_inner(
         });
     }
 
+    let pack_instance_ids: Vec<String> =
+        pack.0.iter().map(|card| card.instance_id.clone()).collect();
+    let pack_number = session.current_pack_number;
+    let pick_number = session.pick_number;
+
     let picked_cards = {
         let pack = session.current_pack[seat as usize]
             .as_mut()
@@ -229,8 +247,56 @@ fn apply_pick_with_effect_inner(
         .expect("pack was present while selecting the extra cards")
         .0
         .push(effect_card);
+    record_pick_log_entry(
+        session,
+        seat,
+        pack_number,
+        pick_number,
+        pack_instance_ids,
+        card_instance_ids.clone(),
+    );
 
     finish_pick(session, seat, card_instance_ids)
+}
+
+fn record_removed_pick_log_card(session: &mut DraftSession, card: DraftCardInstance) {
+    if session.removed_pick_log_cards.len() < MAX_DRAFT_LOG_CARDS
+        && !session
+            .removed_pick_log_cards
+            .iter()
+            .any(|existing| existing.instance_id == card.instance_id)
+    {
+        session.removed_pick_log_cards.push(card);
+    }
+}
+
+fn record_pick_log_entry(
+    session: &mut DraftSession,
+    seat: u8,
+    pack_number: u8,
+    pick_number: u8,
+    pack_instance_ids: Vec<String>,
+    picked_instance_ids: Vec<String>,
+) {
+    let pod_size = session.seats.len();
+    let seat_idx = usize::from(seat);
+    if seat_idx >= pod_size {
+        return;
+    }
+    if session.pick_log.len() < pod_size {
+        session.pick_log.resize_with(pod_size, Vec::new);
+    }
+    let seat_log = &mut session.pick_log[seat_idx];
+    seat_log.push(DraftPickLogEntry {
+        pack_number,
+        pick_number,
+        pack_instance_ids,
+        picked_instance_ids,
+    });
+    if seat_log.len() > DRAFT_PICK_LOG_CAPACITY_PER_SEAT {
+        let excess = seat_log.len() - DRAFT_PICK_LOG_CAPACITY_PER_SEAT;
+        seat_log.drain(..excess);
+    }
 }
 
 fn finish_pick(
@@ -570,6 +636,20 @@ pub(crate) fn select_fifo(
         }
     }
     let pack_id = head.pack_id;
+    let pack_number = session
+        .fifo_ref()?
+        .packs
+        .get(&pack_id)
+        .map_or(session.current_pack_number, |provenance| provenance.round);
+    let pick_number =
+        u8::try_from(session.fifo_ref()?.seats[usize::from(seat)].round_completed_steps)
+            .unwrap_or(u8::MAX);
+    let pack_instance_ids: Vec<String> = head
+        .pack
+        .0
+        .iter()
+        .map(|card| card.instance_id.clone())
+        .collect();
     let mut head = session.fifo_mut()?.seats[usize::from(seat)]
         .queue
         .pop_front()
@@ -591,7 +671,8 @@ pub(crate) fn select_fifo(
             .iter()
             .position(|card| &card.instance_id == id)
             .expect("validated burn");
-        head.pack.0.remove(index);
+        let burned_card = head.pack.0.remove(index);
+        record_removed_pick_log_card(session, burned_card);
         session.fifo_mut()?.removed.push(RemovedDraftCard {
             card_instance_id: id.clone(),
             pack_id,
@@ -616,6 +697,14 @@ pub(crate) fn select_fifo(
             .insert(id.clone(), pack_id);
     }
     session.pools[usize::from(seat)].extend(selected_cards);
+    record_pick_log_entry(
+        session,
+        seat,
+        pack_number,
+        pick_number,
+        pack_instance_ids,
+        picked.clone(),
+    );
     let selecting = &mut session.fifo_mut()?.seats[usize::from(seat)];
     selecting.completed_steps = crate::clock::increment(selecting.completed_steps)?;
     selecting.round_completed_steps = crate::clock::increment(selecting.round_completed_steps)?;
@@ -624,14 +713,16 @@ pub(crate) fn select_fifo(
         if head.pack.0.len() <= usize::from(session.config.selection_policy.discard_threshold) {
             let mut ids = Vec::new();
             for card in head.pack.0.drain(..) {
+                let card_id = card.instance_id.clone();
                 let fifo = session.fifo_mut()?;
-                fifo.returned_effects.remove(&card.instance_id);
+                fifo.returned_effects.remove(&card_id);
                 fifo.removed.push(RemovedDraftCard {
-                    card_instance_id: card.instance_id.clone(),
+                    card_instance_id: card_id.clone(),
                     pack_id,
                     reason: DraftRemovalReason::Threshold,
                 });
-                ids.push(card.instance_id);
+                record_removed_pick_log_card(session, card);
+                ids.push(card_id);
             }
             ids
         } else {
@@ -1641,5 +1732,311 @@ mod tests {
         )
         .unwrap();
         assert_eq!(session.pools[0].len(), 2);
+    }
+
+    #[test]
+    fn pick_log_records_pack_before_pick_and_picked_ids_across_packs() {
+        let (mut session, _source) = test_session(4);
+        session.config.pack_count = 2;
+        session.config.cards_per_pack = 3;
+        let source = FixturePackSource {
+            set_code: "TST".to_string(),
+            cards_per_pack: 3,
+        };
+        start_draft(&mut session, &source);
+
+        let mut expected_packs: Vec<Vec<DraftPickLogEntry>> = vec![Vec::new(); 4];
+        while session.status == DraftStatus::Drafting {
+            let pack_number = session.current_pack_number;
+            let pick_number = session.pick_number;
+            for seat in 0..4u8 {
+                let pack_instance_ids: Vec<String> = session.current_pack[usize::from(seat)]
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .iter()
+                    .map(|c| c.instance_id.clone())
+                    .collect();
+                let chosen = pack_instance_ids[0].clone();
+                expected_packs[usize::from(seat)].push(DraftPickLogEntry {
+                    pack_number,
+                    pick_number,
+                    pack_instance_ids,
+                    picked_instance_ids: vec![chosen.clone()],
+                });
+                session::apply(
+                    &mut session,
+                    DraftAction::Pick {
+                        seat,
+                        card_instance_ids: vec![chosen],
+                    },
+                    None,
+                )
+                .unwrap();
+            }
+        }
+
+        assert_eq!(session.status, DraftStatus::Deckbuilding);
+        assert_eq!(session.pick_log.len(), 4);
+        for (seat, expected_seat_entries) in expected_packs.iter().enumerate() {
+            let actual = &session.pick_log[seat];
+            assert_eq!(
+                actual.len(),
+                6,
+                "2 packs x 3 cards = 6 picks for seat {seat}"
+            );
+            assert_eq!(actual, expected_seat_entries);
+            for entry in actual {
+                assert!(entry
+                    .pack_instance_ids
+                    .contains(&entry.picked_instance_ids[0]));
+            }
+        }
+    }
+
+    #[test]
+    fn pick_log_records_commander_two_card_picks_and_odd_final_step() {
+        let (base, _) = test_session(4);
+        let mut config = base.config;
+        config.kind = DraftKind::CommanderDraft;
+        config.pod_size = 4;
+        config.pack_count = 1;
+        config.cards_per_pack = 3;
+        config.tournament_format = TournamentFormat::Swiss;
+        let mut session = DraftSession::new(config, base.seats, "CMDLOG".to_string());
+        let source = FixturePackSource {
+            set_code: "TST".to_string(),
+            cards_per_pack: 3,
+        };
+        start_draft(&mut session, &source);
+
+        // Step 0: pick 2 from a 3-card pack
+        for seat in 0..4u8 {
+            let ids: Vec<String> = session.current_pack[usize::from(seat)]
+                .as_ref()
+                .unwrap()
+                .0
+                .iter()
+                .take(2)
+                .map(|c| c.instance_id.clone())
+                .collect();
+            session::apply(
+                &mut session,
+                DraftAction::Pick {
+                    seat,
+                    card_instance_ids: ids,
+                },
+                None,
+            )
+            .unwrap();
+        }
+        // Step 1: odd remainder takes 1 card from a 1-card pack
+        for seat in 0..4u8 {
+            let id = session.current_pack[usize::from(seat)].as_ref().unwrap().0[0]
+                .instance_id
+                .clone();
+            session::apply(
+                &mut session,
+                DraftAction::Pick {
+                    seat,
+                    card_instance_ids: vec![id],
+                },
+                None,
+            )
+            .unwrap();
+        }
+
+        assert_eq!(session.pick_log[0].len(), 2);
+        assert_eq!(session.pick_log[0][0].pack_instance_ids.len(), 3);
+        assert_eq!(session.pick_log[0][0].picked_instance_ids.len(), 2);
+        assert_eq!(session.pick_log[0][0].pick_number, 0);
+        assert_eq!(session.pick_log[0][1].pack_instance_ids.len(), 1);
+        assert_eq!(session.pick_log[0][1].picked_instance_ids.len(), 1);
+        assert_eq!(session.pick_log[0][1].pick_number, 1);
+    }
+
+    #[test]
+    fn pick_log_skips_failed_picks_and_enforces_per_seat_capacity() {
+        let (mut session, source) = test_session(2);
+        start_draft(&mut session, &source);
+
+        let bad = session::apply(
+            &mut session,
+            DraftAction::Pick {
+                seat: 0,
+                card_instance_ids: vec!["not-in-pack".to_string()],
+            },
+            None,
+        );
+        assert!(bad.is_err());
+        assert!(session.pick_log.is_empty());
+
+        for i in 0..(DRAFT_PICK_LOG_CAPACITY_PER_SEAT + 12) {
+            record_pick_log_entry(
+                &mut session,
+                0,
+                0,
+                (i % 250) as u8,
+                vec![format!("card-{i}")],
+                vec![format!("card-{i}")],
+            );
+        }
+        assert_eq!(session.pick_log[0].len(), DRAFT_PICK_LOG_CAPACITY_PER_SEAT);
+        assert_eq!(
+            session.pick_log[0][0].picked_instance_ids,
+            vec!["card-12".to_string()]
+        );
+        assert_eq!(
+            session.pick_log[0].last().unwrap().picked_instance_ids,
+            vec![format!("card-{}", DRAFT_PICK_LOG_CAPACITY_PER_SEAT + 11)]
+        );
+    }
+
+    #[test]
+    fn fifo_selection_records_pick_log_and_retains_burned_and_threshold_cards() {
+        let (base, _) = test_session(2);
+        let mut config = base.config;
+        config.flow = DraftFlow::FifoAsync;
+        config.pod_size = 2;
+        config.pack_count = 1;
+        config.cards_per_pack = 4;
+        config.selection_policy = DraftSelectionPolicy {
+            burns_per_pick: 1,
+            discard_threshold: 1,
+        };
+        let seats = base.seats;
+        let mut session = DraftSession::new_fifo(
+            config,
+            seats,
+            "FIFOLOG".to_string(),
+            DraftSessionId("fifo-log".to_string()),
+        )
+        .unwrap();
+        let source = FixturePackSource {
+            set_code: "TST".to_string(),
+            cards_per_pack: 4,
+        };
+        session::apply_at(&mut session, DraftAction::StartDraft, Some(&source), 1_000).unwrap();
+
+        // Seat 0 picks 1 and burns 1 from its 4-card pack; remaining 2 pass to seat 1.
+        let seat0_prompt = session.fifo.as_ref().unwrap().seats[0]
+            .prompt
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        let seat0_pack_ids: Vec<String> = session
+            .head_pack(0)
+            .unwrap()
+            .0
+            .iter()
+            .map(|c| c.instance_id.clone())
+            .collect();
+        session::apply_at(
+            &mut session,
+            DraftAction::Select {
+                seat: 0,
+                prompt_id: seat0_prompt,
+                picked_card_instance_ids: vec![seat0_pack_ids[0].clone()],
+                burned_card_instance_ids: vec![seat0_pack_ids[1].clone()],
+                effect_card_instance_ids: Vec::new(),
+            },
+            None,
+            1_100,
+        )
+        .unwrap();
+
+        // Finish remaining steps until Deckbuilding so threshold discards occur too.
+        let mut now_ms = 1_200u64;
+        while session.status == DraftStatus::Drafting {
+            let mut progressed = false;
+            for seat in 0..2u8 {
+                if let Some(action) = legal_auto_selection(&session, seat) {
+                    session::apply_at(&mut session, action, None, now_ms).unwrap();
+                    now_ms += 100;
+                    progressed = true;
+                }
+            }
+            assert!(progressed, "FIFO draft must make progress");
+        }
+
+        assert_eq!(session.status, DraftStatus::Deckbuilding);
+        assert_eq!(session.pick_log[0][0].pack_number, 0);
+        assert_eq!(session.pick_log[0][0].pick_number, 0);
+        assert_eq!(session.pick_log[0][0].pack_instance_ids, seat0_pack_ids);
+        assert_eq!(
+            session.pick_log[0][0].picked_instance_ids,
+            vec![seat0_pack_ids[0].clone()]
+        );
+        // Burned and threshold-discarded cards are retained for DraftLogView resolution.
+        assert!(!session.removed_pick_log_cards.is_empty());
+
+        session.status = DraftStatus::Complete;
+        let view = crate::view::filter_for_player(&session, 0);
+        let log = view
+            .draft_log
+            .expect("complete FIFO draft exposes draft_log");
+        assert_eq!(log.seats.len(), 2);
+        for seat_log in &log.seats {
+            for entry in &seat_log.picks {
+                for id in entry
+                    .pack_instance_ids
+                    .iter()
+                    .chain(&entry.picked_instance_ids)
+                {
+                    assert!(
+                        log.cards.contains_key(id),
+                        "card {id} (including burned/threshold cards) must resolve in DraftLogView.cards"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pick_with_draft_effect_records_pre_pick_pack_and_both_picked_ids() {
+        let (mut session, source) = test_session(2);
+        start_draft(&mut session, &source);
+
+        // Give seat 0 an AdditionalPick card in its pool (e.g. Cogwork Librarian).
+        let effect_card = DraftCardInstance {
+            instance_id: "effect-librarian".to_string(),
+            name: "Cogwork Librarian".to_string(),
+            set_code: "CNS".to_string(),
+            collector_number: "58".to_string(),
+            rarity: "common".to_string(),
+            printing: None,
+            colors: Vec::new(),
+            cmc: 4,
+            type_line: "Artifact Creature — Construct".to_string(),
+            draft_effect: Some(engine::types::card::DraftEffect::AdditionalPick),
+        };
+        session.pools[0].push(effect_card);
+
+        let pack_ids_before: Vec<String> = session.current_pack[0]
+            .as_ref()
+            .unwrap()
+            .0
+            .iter()
+            .map(|c| c.instance_id.clone())
+            .collect();
+        let chosen = vec![pack_ids_before[0].clone(), pack_ids_before[1].clone()];
+
+        session::apply(
+            &mut session,
+            DraftAction::PickWithDraftEffect {
+                seat: 0,
+                effect_card_instance_id: "effect-librarian".to_string(),
+                card_instance_ids: chosen.clone(),
+            },
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(session.pick_log[0].len(), 1);
+        assert_eq!(session.pick_log[0][0].pack_number, 0);
+        assert_eq!(session.pick_log[0][0].pick_number, 0);
+        assert_eq!(session.pick_log[0][0].pack_instance_ids, pack_ids_before);
+        assert_eq!(session.pick_log[0][0].picked_instance_ids, chosen);
     }
 }

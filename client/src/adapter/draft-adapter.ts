@@ -46,6 +46,32 @@ export type DraftSeatDeckSubmission = DraftPlayerView & {
   } | null;
 };
 
+/** One recorded pick step for a seat (`draft_core::types::DraftPickLogEntry`). */
+export interface DraftPickLogEntry {
+  pack_number: number;
+  pick_number: number;
+  pack_instance_ids: string[];
+  picked_instance_ids: string[];
+}
+
+/** One seat's visible pick history (`draft_core::view::SeatDraftLogView`). */
+export interface SeatDraftLogView {
+  seat_index: number;
+  picks: DraftPickLogEntry[];
+}
+
+/**
+ * Engine-projected pick history for a player view (`draft_core::view::DraftLogView`).
+ *
+ * Before `DraftStatus::Complete`, `seats` contains only the viewer's own seat.
+ * At `DraftStatus::Complete`, `seats` contains every seat in the pod.
+ * `cards` holds metadata only for instance IDs referenced by visible entries.
+ */
+export interface DraftLogView {
+  seats: SeatDraftLogView[];
+  cards: Record<string, DraftCardInstance>;
+}
+
 export interface DraftCardInstance {
   instance_id: string;
   name: string;
@@ -1333,6 +1359,15 @@ export interface DraftPlayerViewFields {
    * instruction to the players and never as a control.
    */
   play_first_chooser?: number | null;
+  /**
+   * Pick-by-pick draft log visible to this player (`draft_core::view::DraftLogView`).
+   *
+   * Before `DraftStatus::Complete`, `seats` contains only the viewer's own
+   * seat. Once `DraftStatus::Complete`, `seats` contains every seat in the pod.
+   * Absent when no visible picks exist (Lobby, Sealed, Winston, before Pick 1,
+   * or older hosts).
+   */
+  draft_log?: DraftLogView | null;
 }
 
 export type DraftPlayerView = DraftPlayerViewFields

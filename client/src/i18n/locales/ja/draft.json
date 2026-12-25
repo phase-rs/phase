@@ -931,5 +931,26 @@
     "fallback": "エンジンが選択",
     "waiting": "全プレイヤーの選択を待っています…",
     "seatStatus": "{{seat}}：{{status}}"
+  },
+  "draftLog": {
+    "openButton": "ドラフトログ",
+    "title": "ドラフトログ",
+    "close": "閉じる",
+    "seatLabel": "席",
+    "seatFallback": "席 {{index}}",
+    "botBadge": "ボット",
+    "otherSeatsHidden": "他の席のピックはドラフト完了後に公開されます。",
+    "packTab": "パック {{pack}}",
+    "packPickHeading": "パック {{pack}}・ピック {{pick}}",
+    "stepProgress": "ピック {{current}} / {{total}}",
+    "pickPill": "P{{pack}}P{{pick}}",
+    "previousPick": "前のピック",
+    "nextPick": "次のピック",
+    "pickedBadge": "ピック",
+    "pickedSummary": "ピック: {{cards}}",
+    "packCardsCount": "パック内 {{count}} 枚",
+    "unknownCard": "不明なカード ({{id}})",
+    "empty": "このドラフトのピック履歴はありません。",
+    "keyboardHint": "← / → キーでピックを切り替えられます"
   }
 }

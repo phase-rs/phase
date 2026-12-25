@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "draft",
+    "full"
+  ],
+  "reason": "DraftPlayerView gains optional draft_log carrying bounded per-seat pick history (viewer's own picks during play, all seats after draft completion) and referenced card metadata; older peers would silently omit the Draft Log."
+}

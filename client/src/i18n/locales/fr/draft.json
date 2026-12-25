@@ -848,5 +848,26 @@
     "fallback": "Choix du moteur",
     "waiting": "En attente du choix de tous les joueurs…",
     "seatStatus": "{{seat}} : {{status}}"
+  },
+  "draftLog": {
+    "openButton": "Journal de draft",
+    "title": "Journal de draft",
+    "close": "Fermer",
+    "seatLabel": "Siège",
+    "seatFallback": "Siège {{index}}",
+    "botBadge": "Bot",
+    "otherSeatsHidden": "Les choix des autres sièges seront visibles une fois le draft terminé.",
+    "packTab": "Booster {{pack}}",
+    "packPickHeading": "Booster {{pack}}, Pick {{pick}}",
+    "stepProgress": "Pick {{current}} sur {{total}}",
+    "pickPill": "P{{pack}}P{{pick}}",
+    "previousPick": "Pick précédent",
+    "nextPick": "Pick suivant",
+    "pickedBadge": "Choisie",
+    "pickedSummary": "Choisie : {{cards}}",
+    "packCardsCount": "{{count}} cartes dans le booster",
+    "unknownCard": "Carte inconnue ({{id}})",
+    "empty": "Aucun pick enregistré pour ce draft.",
+    "keyboardHint": "Utilisez les flèches ← et → pour parcourir les picks"
   }
 }

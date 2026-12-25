@@ -41,6 +41,7 @@ import {
 import { useDraftWorkspacePreferences } from "../components/draft/workspace/useDraftWorkspacePreferences";
 import { DraftProgress } from "../components/draft/DraftProgress";
 import { LlmDrafterStatus } from "../components/draft/LlmDrafterStatus";
+import { DraftLogModal } from "../components/draft/DraftLogModal";
 import { LimitedDeckBuilder } from "../components/draft/LimitedDeckBuilder";
 import { SealedPackOpening } from "../components/draft/SealedPackOpening";
 import { ScreenChrome } from "../components/chrome/ScreenChrome";
@@ -102,8 +103,11 @@ function FormatPicker({
   onLaunch, onEnd, supportsBo3, pending, error, endError,
 }: { onLaunch: () => void; onEnd: () => void; supportsBo3: boolean; pending: boolean; error: string | null; endError: boolean }) {
   const { t } = useTranslation("draft");
+  const draftView = useDraftStore((s) => s.view);
   const runFormat = useDraftStore((s) => s.runFormat);
   const setRunFormat = useDraftStore((s) => s.setRunFormat);
+  const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const hasDraftLog = (draftView?.draft_log?.seats.length ?? 0) > 0;
 
   return (
     <div className="flex flex-col items-center gap-8 py-16">
@@ -146,7 +150,7 @@ function FormatPicker({
         ))}
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-center gap-3">
         <button
           type="button"
           onClick={onLaunch}
@@ -156,6 +160,15 @@ function FormatPicker({
         >
           {t("formatPicker.startMatch")}{pending ? "…" : ""}
         </button>
+        {hasDraftLog && (
+          <button
+            type="button"
+            onClick={() => setDraftLogOpen(true)}
+            className={menuButtonClass({ tone: "neutral", size: "md" })}
+          >
+            {t("draftLog.openButton")}
+          </button>
+        )}
         <button
           type="button"
           onClick={onEnd}
@@ -167,6 +180,9 @@ function FormatPicker({
         </button>
       </div>
       {error && <p role="alert" className="text-sm text-red-200">{error}</p>}
+      {draftLogOpen && draftView && hasDraftLog && (
+        <DraftLogModal view={draftView} onClose={() => setDraftLogOpen(false)} />
+      )}
     </div>
   );
 }
@@ -177,8 +193,11 @@ function BetweenMatches({
   onNext, onEnd, pending, error, endError,
 }: { onNext: () => void; onEnd: () => void; pending: boolean; error: string | null; endError: boolean }) {
   const { t } = useTranslation("draft");
+  const draftView = useDraftStore((s) => s.view);
   const runState = useDraftStore((s) => s.runState);
   const runFormat = useDraftStore((s) => s.runFormat);
+  const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const hasDraftLog = (draftView?.draft_log?.seats.length ?? 0) > 0;
 
   if (!runState) return null;
 
@@ -196,7 +215,7 @@ function BetweenMatches({
 
       <p className="text-sm text-white/45">{t("run.upNext", { number: matchNumber })}</p>
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-center gap-3">
         <button
           type="button"
           onClick={onNext}
@@ -206,6 +225,15 @@ function BetweenMatches({
         >
           {t("run.nextMatch")}{pending ? "…" : ""}
         </button>
+        {hasDraftLog && (
+          <button
+            type="button"
+            onClick={() => setDraftLogOpen(true)}
+            className={menuButtonClass({ tone: "neutral", size: "md" })}
+          >
+            {t("draftLog.openButton")}
+          </button>
+        )}
         <button
           type="button"
           onClick={onEnd}
@@ -216,6 +244,9 @@ function BetweenMatches({
         </button>
       </div>
       {error && <p role="alert" className="text-sm text-red-200">{error}</p>}
+      {draftLogOpen && draftView && hasDraftLog && (
+        <DraftLogModal view={draftView} onClose={() => setDraftLogOpen(false)} />
+      )}
     </div>
   );
 }
@@ -224,8 +255,11 @@ function BetweenMatches({
 
 function RunComplete({ onDone, pending, error }: { onDone: () => void; pending: boolean; error: string | null }) {
   const { t } = useTranslation("draft");
+  const draftView = useDraftStore((s) => s.view);
   const runState = useDraftStore((s) => s.runState);
   const runFormat = useDraftStore((s) => s.runFormat);
+  const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const hasDraftLog = (draftView?.draft_log?.seats.length ?? 0) > 0;
 
   if (!runState) return null;
 
@@ -267,16 +301,30 @@ function RunComplete({ onDone, pending, error }: { onDone: () => void; pending: 
 
       <MatchHistory results={runState.results} />
 
-      <button
-        type="button"
-        onClick={onDone}
-        disabled={pending}
-        aria-busy={pending}
-        className={menuButtonClass({ tone: "neutral", size: "lg", disabled: pending })}
-      >
-        {error ? t("run.retryEndRun") : t("run.endRun")}
-      </button>
+      <div className="flex flex-wrap items-center justify-center gap-3">
+        {hasDraftLog && (
+          <button
+            type="button"
+            onClick={() => setDraftLogOpen(true)}
+            className={menuButtonClass({ tone: "emerald", size: "lg" })}
+          >
+            {t("draftLog.openButton")}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onDone}
+          disabled={pending}
+          aria-busy={pending}
+          className={menuButtonClass({ tone: "neutral", size: "lg", disabled: pending })}
+        >
+          {error ? t("run.retryEndRun") : t("run.endRun")}
+        </button>
+      </div>
       {error && <p role="alert" className="text-sm text-red-200">{error}</p>}
+      {draftLogOpen && draftView && hasDraftLog && (
+        <DraftLogModal view={draftView} onClose={() => setDraftLogOpen(false)} />
+      )}
     </motion.div>
   );
 }
