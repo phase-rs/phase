@@ -180,7 +180,7 @@ export function ControlCrossLayer() {
         }
         if (joinsPile) current.removeAttribute(CROSSING_ATTRIBUTE);
         else current.setAttribute(CROSSING_ATTRIBUTE, "");
-        const t = Math.min(1, Math.max(0, (now - begun) / duration));
+        const t = Math.min(1, Math.max(0, (now - began) / duration));
         const at = crossFrame(from.pose, to, t);
         card.style.width = `${picture.width}px`;
         card.style.height = `${picture.height}px`;
