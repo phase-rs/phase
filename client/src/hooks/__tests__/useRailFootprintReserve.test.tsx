@@ -20,6 +20,8 @@ let resized: () => void = () => undefined;
 let sized: boolean[] = [];
 
 interface SeatProps {
+  /** Sizing the row another way draws its cards anew, as the fitted creature row does. */
+  redraws?: boolean;
   permanents: string;
   settings?: string;
   /** The object ids the row draws. */
@@ -29,15 +31,17 @@ interface SeatProps {
   lower?: boolean;
   held?: boolean;
   transform?: string;
+  /** The row draws a pile whose wrapper steps. */
+  pile?: boolean;
 }
 
-function Seat({ permanents, settings = "medium", cards = "1,2", opened, rail = true, lower = false, held = false, transform }: SeatProps) {
+function Seat({ permanents, settings = "medium", cards = "1,2", opened, rail = true, lower = false, held = false, transform, redraws = false, pile = false }: SeatProps) {
   const area = useRef<HTMLDivElement>(null);
   const line = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => addRailSolver(line.current!, (besideRail) => () => {
     sized.push(besideRail);
     line.current!.dataset.beside = besideRail ? "yes" : "no";
-  }), []);
+  }, { redraws }), [redraws]);
   useRailFootprintReserve(area, true, 0, permanents, settings);
   const [first, second] = cards.split(",");
   return (
@@ -47,6 +51,7 @@ function Seat({ permanents, settings = "medium", cards = "1,2", opened, rail = t
           <div ref={line} data-battlefield-row="" data-part="line" data-expanded-groups={opened}>
             <div data-permanent-card="" data-object-id={first} data-part="card" data-tap-angle={transform ? 8 : undefined} style={{ transform }} />
             <div data-permanent-card="" data-object-id={second} data-part="second" />
+            {pile && <div data-group-visual="" data-part="visual" />}
           </div>
         </div>
         {lower && (
@@ -230,6 +235,85 @@ describe("useRailFootprintReserve", () => {
     view.rerender(<Seat permanents="1" cards="1,3" />);
     look();
     expect(line.scrollTop).toBe(40);
+  });
+
+  it("keeps the room of a row whose cards a size change would redraw, when what it holds changes", () => {
+    const view = render(<Seat permanents="1" redraws />);
+    look();
+    expect(padding()).toBe("208px");
+
+    board = { ...board, card: rect(600, 450, 100, 90) };
+    view.rerender(<Seat permanents="1" cards="1,3" redraws />);
+    look();
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true]);
+  });
+
+  it("gives such a row more room when what it newly holds reaches a further part of the rail", () => {
+    // The second part lies below the row, so it is not level with it until a card reaches down to it.
+    board = { ...board, rail: [rect(800, 500, 200, 40), rect(600, 560, 400, 30)] };
+    const view = render(<Seat permanents="1" redraws />);
+    look();
+    expect(padding()).toBe("208px");
+
+    board = { ...board, card: rect(850, 450, 120, 150) };
+    view.rerender(<Seat permanents="1" cards="1,3" redraws />);
+    look();
+    expect(padding()).toBe("408px");
+    look();
+    expect(padding()).toBe("408px");
+    // Never sized without its room again.
+    expect(sized).toEqual([false, true, true]);
+  });
+
+  it("answers from what it remembers when the row is a few pixels taller or shorter", () => {
+    render(<Seat permanents="1" />);
+    look();
+    expect(sized).toEqual([false, true]);
+
+    // The row below drawn short for a frame, then settled again.
+    for (const height of [267, 250]) {
+      board = { ...board, row: rect(0, 300, 1000, height) };
+      look();
+    }
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true]);
+
+    board = { ...board, row: rect(0, 300, 1000, 300) };
+    look();
+    expect(sized).toEqual([false, true, false, true]);
+  });
+
+  it("keeps what it remembers when the row turns into one that draws its cards anew", () => {
+    const view = render(<Seat permanents="1" />);
+    look();
+    expect(padding()).toBe("208px");
+
+    view.rerender(<Seat permanents="1" cards="1,3" redraws />);
+    look();
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true]);
+  });
+
+  it("measures a stepping pile where its step ends, and puts it back", () => {
+    const step = { currentTime: 60 as number | null, effect: { getComputedTiming: () => ({ endTime: 220 }) } };
+    const seen: (number | null)[] = [];
+    Object.defineProperty(HTMLElement.prototype, "getAnimations", {
+      configurable: true,
+      value(this: HTMLElement) { return this.dataset.part === "visual" ? [step] : []; },
+    });
+    const boxes = vi.mocked(Element.prototype.getBoundingClientRect);
+    const base = boxes.getMockImplementation()!;
+    boxes.mockImplementation(function (this: Element) {
+      if ((this as HTMLElement).dataset.part === "card") seen.push(step.currentTime);
+      return base.call(this);
+    });
+    render(<Seat permanents="1" pile />);
+    look();
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((at) => at === 220)).toBe(true);
+    expect(step.currentTime).toBe(60);
+    delete (HTMLElement.prototype as { getAnimations?: unknown }).getAnimations;
   });
 
   it("keeps the newer solver when the older one of the same element is removed", () => {

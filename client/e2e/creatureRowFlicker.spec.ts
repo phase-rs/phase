@@ -36,20 +36,63 @@ const database = {
     name: "Sol Ring", mana_cost: { type: "Cost", generic: 1, shards: [] }, card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
     power: null, toughness: null, loyalty: null, defense: null, oracle_text: "{T}: Add {C}{C}.", ...noAbilities,
   },
+  "arcane signet": {
+    name: "Arcane Signet", mana_cost: { type: "Cost", generic: 2, shards: [] }, card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    oracle_text: "{T}: Add one mana of any color in your commander's color identity.", ...noAbilities,
+  },
+  "mind stone": {
+    name: "Mind Stone", mana_cost: { type: "Cost", generic: 2, shards: [] }, card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    oracle_text: "{T}: Add {C}.\n{1}, {T}, Sacrifice Mind Stone: Draw a card.", ...noAbilities,
+  },
+  "fellwar stone": {
+    name: "Fellwar Stone", mana_cost: { type: "Cost", generic: 2, shards: [] }, card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    oracle_text: "{T}: Add one mana of any color that a land an opponent controls could produce.", ...noAbilities,
+  },
+  "thought vessel": {
+    name: "Thought Vessel", mana_cost: { type: "Cost", generic: 2, shards: [] }, card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    oracle_text: "You have no maximum hand size.\n{T}: Add {C}.", ...noAbilities,
+  },
+  "prismatic lens": {
+    name: "Prismatic Lens", mana_cost: { type: "Cost", generic: 2, shards: [] }, card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    oracle_text: "{T}: Add {C}.\n{1}, {T}: Add one mana of any color.", ...noAbilities,
+  },
+  "commander's sphere": {
+    name: "Commander's Sphere", mana_cost: { type: "Cost", generic: 3, shards: [] }, card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    oracle_text: "{T}: Add one mana of any color in your commander's color identity.\nSacrifice Commander's Sphere: Draw a card.", ...noAbilities,
+  },
   "grizzly bears": {
     name: "Grizzly Bears", mana_cost: { type: "Cost", generic: 1, shards: ["Green"] }, card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
     power: { type: "Fixed", value: 2 }, toughness: { type: "Fixed", value: 2 }, loyalty: null, defense: null, oracle_text: null, ...noAbilities,
   },
+  "isamaru, hound of konda": {
+    name: "Isamaru, Hound of Konda", mana_cost: { type: "Cost", generic: 0, shards: ["White"] },
+    card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Dog"] },
+    power: { type: "Fixed", value: 2 }, toughness: { type: "Fixed", value: 2 }, loyalty: null, defense: null, oracle_text: null, ...noAbilities,
+  },
 };
 
-function boardObject(id: number, owner: number, kind: "land" | "artifact" | "creature", overrides: Record<string, unknown> = {}) {
-  const card = kind === "land" ? database.island : kind === "artifact" ? database["sol ring"] : database["grizzly bears"];
-  const stat = kind === "creature" ? 2 : null;
+/** The extra artifacts are distinct single-copy cards: seven copies of one artifact are not a legal deck. */
+const ARTIFACTS = ["sol ring", "arcane signet", "mind stone", "fellwar stone", "thought vessel", "prismatic lens", "commander's sphere"] as const;
+
+function boardObject(id: number, owner: number, kind: "land" | "artifact" | "creature" | "commander",
+  overrides: Record<string, unknown> = {}, artifact = 0) {
+  const card = kind === "land" ? database.island
+    : kind === "artifact" ? database[ARTIFACTS[artifact]]
+    : kind === "commander" ? database["isamaru, hound of konda"]
+    : database["grizzly bears"];
+  const stat = kind === "land" || kind === "artifact" ? null : 2;
+  const color = kind === "creature" ? ["Green"] : kind === "commander" ? ["White"] : [];
   return {
     ...nativeObjectDefaults, id, card_id: id, owner, controller: owner, zone: "Battlefield",
     name: card.name, base_name: card.name, card_types: card.card_type, base_card_types: card.card_type,
     mana_cost: card.mana_cost, base_mana_cost: card.mana_cost, power: stat, base_power: stat, toughness: stat, base_toughness: stat,
-    loyalty: null, base_loyalty: null, color: [], base_color: [], keywords: [], base_keywords: [], abilities: [], base_abilities: [],
+    loyalty: null, base_loyalty: null, color, base_color: color, keywords: [], base_keywords: [], abilities: [], base_abilities: [],
     trigger_definitions: [], base_trigger_definitions: [], static_definitions: [], base_static_definitions: [],
     replacement_definitions: [], base_replacement_definitions: [], counters: {}, timestamp: 1, entered_battlefield_turn: 0, ...overrides,
   };
@@ -62,15 +105,26 @@ function boardState(seats: Seat[]) {
   const commanders: ReturnType<typeof boardObject>[] = [];
   seats.forEach(({ lands, creatures, tokens, artifacts = 0, commander = false }, seat) => {
     for (let i = 0; i < lands; i++) objects.push(boardObject(1000 + seat * 100 + i, seat, "land", { counters: { charge: i + 1 } }));
-    for (let i = 0; i < creatures; i++) objects.push(boardObject(1050 + seat * 100 + i, seat, "creature", { counters: { P1P1: i + 1 } }));
-    for (let i = 0; i < artifacts; i++) objects.push(boardObject(1080 + seat * 100 + i, seat, "artifact", { counters: { charge: i + 1 } }));
-    if (commander) commanders.push(boardObject(1090 + seat * 100, seat, "creature", { zone: "Command", is_commander: true }));
+    for (let i = 0; i < creatures; i++) {
+      // The engine shows each +1/+1 counter on the permanent's power and toughness; the printed base stays 2/2.
+      const power = 2 + i + 1;
+      objects.push(boardObject(1050 + seat * 100 + i, seat, "creature", { counters: { P1P1: i + 1 }, power, toughness: power }));
+    }
+    for (let i = 0; i < artifacts; i++) {
+      objects.push(boardObject(1080 + seat * 100 + i, seat, "artifact", { counters: { charge: i + 1 } }, i));
+    }
+    if (commander) commanders.push(boardObject(1090 + seat * 100, seat, "commander", { zone: "Command", is_commander: true }));
     for (let i = 0; i < tokens; i++) objects.push(boardObject(3000 + seat * 100 + i, seat, "creature", { is_token: true }));
   });
   const hand = Array.from({ length: 5 }, (_, i) => ({ ...boardObject(5000 + i, 0, i % 2 ? "creature" : "land"), zone: "Hand" }));
   return {
     ...nativeDefaults, rng_seed: 1, turn_number: 5, active_player: 0, phase: "PreCombatMain",
-    players: seats.map((_, id) => ({ ...nativePlayerDefaults, id, library: [], hand: id === 0 ? hand.map((card) => card.id) : [], graveyard: [] })),
+    // Standard seats two: a table with more seats uses a format that admits them.
+    format_config: seats.length > 2
+      ? { ...(nativeDefaults.format_config as object), format: "FreeForAll", min_players: 2, max_players: seats.length, team_based: false }
+      : nativeDefaults.format_config,
+    lands_played_this_turn: 0,
+    players: seats.map((_, id) => ({ ...nativePlayerDefaults, id, lands_played_this_turn: 0, library: [], hand: id === 0 ? hand.map((card) => card.id) : [], graveyard: [] })),
     seat_order: seats.map((_, id) => id),
     objects: Object.fromEntries([...objects, ...hand, ...commanders].map((object) => [object.id, object])),
     battlefield: objects.map((object) => object.id), stack: [], exile: [], command_zone: commanders.map((object) => object.id), next_object_id: 9000,
@@ -527,7 +581,9 @@ test("a card glides by its inline transform alone, so the rail measure can set i
   expect(run, "cards the browser moves itself").toEqual([]);
 });
 
-test("a rail whose parts move moves the board at most twice each way", async ({ page }) => {
+// A row can be measured while its cards still have the previous layout's size, so one change can move it twice, and
+// each frame is read after it is painted, so only layouts on screen are counted.
+test("a rail whose parts move moves the board at most twice each way and never goes back", async ({ page }) => {
   test.setTimeout(420_000);
   await loadBoard(page, BOARD(24));
   await page.waitForTimeout(3000);
@@ -536,18 +592,31 @@ test("a rail whose parts move moves the board at most twice each way", async ({ 
       const read = () => Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-rail-yield]'),
         (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
       const paddings = [read()];
-      document.querySelector<HTMLElement>("[data-flex-zone='actionRail']")!.style.translate = next;
-      for (let frame = 0; frame < 150; frame += 1) {
-        await new Promise(requestAnimationFrame);
-        const now = read();
-        if (now !== paddings[paddings.length - 1]) paddings.push(now);
-      }
+      // Read after each frame is painted, as the load tests do, not from the frame's own callback.
+      const channel = new MessageChannel();
+      await new Promise<void>((done) => {
+        let frames = 0;
+        let delivered = 0;
+        channel.port1.onmessage = () => {
+          const now = read();
+          if (now !== paddings[paddings.length - 1]) paddings.push(now);
+          delivered += 1;
+          if (delivered === 150) done();
+        };
+        const frame = () => {
+          channel.port2.postMessage(0);
+          frames += 1;
+          if (frames < 150) requestAnimationFrame(frame);
+        };
+        document.querySelector<HTMLElement>("[data-flex-zone='actionRail']")!.style.translate = next;
+        requestAnimationFrame(frame);
+      });
       return paddings;
     }, transform);
     console.log(`FLICK rail ${step}: ${seen.join(" then ")}`);
     if (step === "dragged up") expect.soft(seen.length, `rail ${step}: the paddings changed`).toBeGreaterThan(1);
-    // A row can be measured while its cards still have the previous layout's size, so one change can move it twice.
     expect.soft(seen.length, `rail ${step}: the paddings in turn were ${seen.join(" then ")}`).toBeLessThanOrEqual(3);
+    expect.soft(seen.length - new Set(seen).size, `rail ${step}: returns to a padding it left: ${seen.join(" then ")}`).toBe(0);
   }
 });
 
@@ -618,16 +687,19 @@ for (const { name: board, seats } of MOVE_BOARDS) {
     }
     // Dragged away by the player, the rail is level with none of these rows: the creature row gets its room back,
     // and no card lies under the rail.
-    await page.keyboard.press("Control+Shift+L");
     const panel = page.locator("[data-mobile-action-right] .corner-action-panel");
     const from = (await panel.boundingBox())!;
-    await page.mouse.move(from.x + from.width / 2, from.y + 12);
-    await page.mouse.down();
-    await page.mouse.move(from.x + from.width / 2, from.y + 12 - 560, { steps: 12 });
-    await page.mouse.up();
-    await page.keyboard.press("Control+Shift+L");
-    // Premise: the player's drag moved the rail.
-    await expect.poll(async () => (await panel.boundingBox())!.y).toBeLessThan(from.y - 400);
+    // Premise: the player's drag moved the rail. A drag the layout editor was not ready for is made again.
+    await expect(async () => {
+      await page.keyboard.press("Control+Shift+L");
+      const at = (await panel.boundingBox())!;
+      await page.mouse.move(at.x + at.width / 2, at.y + 12);
+      await page.mouse.down();
+      await page.mouse.move(at.x + at.width / 2, at.y + 12 - 560, { steps: 12 });
+      await page.mouse.up();
+      await page.keyboard.press("Control+Shift+L");
+      await expect.poll(async () => (await panel.boundingBox())!.y, { timeout: 5000 }).toBeLessThan(from.y - 400);
+    }).toPass({ timeout: 60_000 });
     await still(page, `${board} dragged away`);
     const away = await railRows(page);
     const afterDrag = await watch(page);
@@ -648,11 +720,21 @@ const F1_BOARDS: [string, Seat[]][] = [
 
 /** Four of the lands are identical, so they lie in one pile: tapping one splits it, playing one joins it. */
 function f1State(seats: Seat[], action: "rest" | "tap" | "play") {
-  const [mine, ...others] = seats;
-  const state = boardState(action === "play" ? [{ ...mine, lands: mine.lands + 1 }, ...others] : seats);
-  const objects = state.objects as unknown as Record<string, { tapped: boolean; counters: Record<string, number> }>;
-  for (const id of [1000, 1001, 1002, 1003, ...(action === "play" ? [1000 + mine.lands] : [])]) objects[id].counters = {};
+  const state = boardState(seats);
+  const objects = state.objects as unknown as Record<string, { zone: string; tapped: boolean; counters: Record<string, number> }>;
+  for (const id of [1000, 1001, 1002, 1003]) objects[id].counters = {};
   if (action === "tap") objects[1000].tapped = true;
+  if (action === "play") {
+    // The first card in the viewer's hand is an Island: playing it moves it to the battlefield, joining the pile.
+    const hand = state.players[0].hand;
+    const played = hand[0];
+    hand.splice(0, 1);
+    objects[played].zone = "Battlefield";
+    objects[played].counters = {};
+    state.battlefield.push(played);
+    state.lands_played_this_turn = 1;
+    state.players[0].lands_played_this_turn = 1;
+  }
   return state;
 }
 
@@ -722,6 +804,10 @@ for (const [name, seats] of F1_BOARDS) {
         await apply(action);
         const states = await page.evaluate(() => (window as unknown as { f1States: string[] }).f1States.slice());
         const end = await watch(page);
+        if (action === "tap") {
+          await expect.soft(page.locator('[data-testid="player-area-0"] [data-debug-label="Lands"] [data-tap-angle]').first(),
+            `${name} ${take}: the tapped land is drawn tapped`).toBeVisible();
+        }
         const returns = states.length - new Set(states).size;
         if (returns > 0) returned += 1;
         console.log(`F1TAKE ${name} ${action} ${take}: returns=${returns} moving=${end.changes} covered=${end.covered} gap=${room} | ${states.slice(0, 9).join(" then ")}`);
@@ -787,22 +873,44 @@ test("a creature row that grows past twelve piles and shrinks again never goes o
   }
 });
 
-test("a tap on creatures beside the rail keeps the cards it drew", async ({ page }) => {
-  test.setTimeout(420_000);
-  await loadBoard(page, BOARD(24));
-  await page.waitForTimeout(3000);
-  const creatures = page.locator('[data-testid="player-area-0"] [data-debug-label="Creatures"] [data-permanent-card]');
-  const drawn = await creatures.evaluateAll((cards) => cards.map((card) => { (card as HTMLElement & { drawn?: boolean }).drawn = true; }).length);
-  const tapped = boardState(BOARD(24));
-  for (const object of Object.values(tapped.objects) as unknown as { id: number; tapped: boolean }[]) {
-    if (object.id >= 1050 && object.id < 1056) object.tapped = true;
-  }
-  await restoreState(page, tapped);
-  await page.waitForTimeout(3000);
-  const kept = await creatures.evaluateAll((cards) => cards.filter((card) => (card as HTMLElement & { drawn?: boolean }).drawn).length);
-  console.log(`FLICK tap cards: kept ${kept} of ${drawn}`);
-  expect.soft(kept, "cards drawn anew by the tap").toBe(drawn);
-});
+/** The 24 creature board with a Bonesplitter on the creature at the rail end, that one and the first tapped when asked. */
+function equipped(tapped: boolean) {
+  const state = boardState(BOARD(24));
+  const objects = state.objects as unknown as Record<string, ReturnType<typeof boardObject> & { tapped: boolean; attachments?: number[] }>;
+  const host = objects[1073];
+  host.attachments = [1099];
+  host.power = (host.power ?? 0) + 2;
+  objects[1099] = boardObject(1099, 0, "artifact", {
+    name: "Bonesplitter", base_name: "Bonesplitter", attached_to: { type: "Object", data: 1073 },
+    card_types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Equipment"] },
+    base_card_types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Equipment"] },
+    mana_cost: { type: "Cost", generic: 1, shards: [] }, base_mana_cost: { type: "Cost", generic: 1, shards: [] },
+  }) as unknown as typeof host;
+  (state.battlefield as number[]).push(1099);
+  for (const id of tapped ? [1050, 1073] : []) objects[id].tapped = true;
+  return state;
+}
+
+// Turned slightly or fully: the buttons stay clear and no card is drawn anew.
+for (const tapRotation of ["mtga", "classic"] as const) {
+  test(`a tap on the creatures at both ends keeps the cards drawn and clear of the buttons, turned ${tapRotation}`, async ({ page }) => {
+    test.setTimeout(420_000);
+    await loadBoard(page, BOARD(24), undefined, { tapRotation });
+    await restoreState(page, equipped(false));
+    await page.waitForTimeout(3000);
+    const creatures = page.locator('[data-testid="player-area-0"] [data-debug-label="Creatures"] [data-permanent-card]');
+    const drawn = await creatures.evaluateAll((cards) => cards.map((card) => { (card as HTMLElement & { drawn?: boolean }).drawn = true; }).length);
+    await restoreState(page, equipped(true));
+    await page.waitForTimeout(3000);
+    const kept = await creatures.evaluateAll((cards) => cards.filter((card) => (card as HTMLElement & { drawn?: boolean }).drawn).length);
+    const end = await watch(page);
+    console.log(`FLICK tap ${tapRotation}: kept ${kept} of ${drawn}, covered=${end.covered} changes=${end.changes}`);
+    await expect.soft(page.locator('[data-testid="player-area-0"] [data-permanent-card="1073"][data-tap-angle]')).toBeVisible();
+    expect.soft(kept, "cards drawn anew by the tap").toBe(drawn);
+    expect.soft(end.changes, "changes without input").toBe(0);
+    expect.soft(end.covered, "cards under the rail after the tap").toBe(0);
+  });
+}
 
 test("a scrolled part of the board stays where the player scrolled it", async ({ page }) => {
   test.setTimeout(420_000);

@@ -912,7 +912,7 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
     const observer = new ResizeObserver(measure);
     observer.observe(cell);
     const stop = observeViewportSize(measure);
-    const remove = addRailSolver(cell, read);
+    const remove = addRailSolver(cell, read, { redraws: true });
     return () => { remove(); observer.disconnect(); stop(); };
   }, [hasRegroup, splitOverview]);
   // The launcher's own zoom cancels the seat and row zoom (`KEEP_TAP_SIZE`), so its painted width is the

@@ -1,7 +1,7 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import type { usePreferencesStore } from "../stores/preferencesStore.ts";
-import { railSolversIn } from "./railSolvers.ts";
+import { railRedraws, railSolversIn } from "./railSolvers.ts";
 import { onlyFadingPictures } from "../components/board/cornerFading.ts";
 import { choosePlateSpot } from "./railPlateSpot.ts";
 
@@ -37,11 +37,19 @@ function paintedAtRest(row: HTMLElement, cards: Iterable<Element>): ReturnType<t
     was: card.style.transform,
     rest: card.dataset.tapAngle ? `rotate(${card.dataset.tapAngle}deg)` : "none",
   })).filter(({ was, rest }) => was && was !== rest);
+  // A pile steps by its wrapper, with a CSS transition: it is measured where that ends, and put back where it was.
+  const stepping = Array.from(row.querySelectorAll("[data-group-visual]"))
+    .flatMap((visual) => visual.getAnimations?.() ?? [])
+    .map((animation) => ({ animation, was: animation.currentTime }))
+    // One without a position yet cannot be given it back.
+    .filter(({ was }) => was !== null);
   try {
     for (const { card, rest } of moving) card.style.setProperty("transform", rest, "important");
+    for (const { animation, was } of stepping) animation.currentTime = animation.effect?.getComputedTiming().endTime ?? was;
     return Array.from(cards, painted);
   } finally {
     for (const { card, was } of moving) card.style.transform = was;
+    for (const { animation, was } of stepping) animation.currentTime = was;
   }
 }
 
@@ -121,17 +129,26 @@ function solve(row: HTMLElement, besideRail: boolean, restoreFirst?: () => void)
   if (sized.length) flushSync(() => sized.forEach((set) => set()));
 }
 
-/** What a row's cards at full size depend on, apart from the settings: its box without room, and what it holds. */
-function rowKey(row: HTMLElement, box: DOMRect): string {
-  return [
-    ...[box.left, box.width, box.top, box.height].map(Math.round),
-    ...Array.from(row.querySelectorAll<HTMLElement>("[data-flex-zone], [data-debug-label='Middle Row'] > *"),
-      (column) => `${column.className} ${column.style.flexGrow}`),
-    ...Array.from(row.querySelectorAll("[data-expanded-groups]"), (line) => line.getAttribute("data-expanded-groups")),
+/**
+ * How much taller or shorter a row can be and still be answered from the boxes remembered for it. For a frame after a
+ * change the row below can be drawn a line's padding short, which makes this row that much taller. A card measured a few
+ * pixels larger can only keep a row's room, and a row found clear is measured afresh.
+ */
+const SAME_HEIGHT_PX = 24;
+
+/** What a row's cards at full size depend on, apart from the settings and its height: its box without room, and what it holds. */
+function rowKey(row: HTMLElement, box: DOMRect): { place: string; holds: string } {
+  return {
+    place: [
+      ...[box.left, box.width, box.top].map(Math.round),
+      ...Array.from(row.querySelectorAll<HTMLElement>("[data-flex-zone], [data-debug-label='Middle Row'] > *"),
+        (column) => `${column.className} ${column.style.flexGrow}`),
+      ...Array.from(row.querySelectorAll("[data-expanded-groups]"), (line) => line.getAttribute("data-expanded-groups")),
+    ].join(),
     // The cards, piles and tiles drawn, in order. A turned card is not in it: a tap must not size the row again.
-    ...Array.from(row.querySelectorAll("[data-object-id], [data-zone-summary], [data-exile-ghost], [data-group-shell], [data-staggered-group]"),
-      (part) => part.getAttribute("data-object-id") ?? ""),
-  ].join();
+    holds: Array.from(row.querySelectorAll("[data-object-id], [data-zone-summary], [data-exile-ghost], [data-group-shell], [data-staggered-group]"),
+      (part) => part.getAttribute("data-object-id") ?? "").join(),
+  };
 }
 
 /**
@@ -204,7 +221,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     let rail: HTMLElement | null = null;
     let frame = 0;
     // What each row with room was judged by: its cards at full size.
-    const judged = new WeakMap<HTMLElement, { key: string; cards: ReturnType<typeof painted>[] }>();
+    const judged = new WeakMap<HTMLElement, { place: string; holds: string; height: number; cards: ReturnType<typeof painted>[] }>();
     const pressed = new Set<number>();
     /** A press on a card must keep its card, and a held seat its picture: nothing is changed until they are over. */
     const busy = () => pressed.size > 0 || area.closest("[data-seat-held]") !== null;
@@ -242,13 +259,13 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       // above it: they are judged where that leaves them.
       for (const row of Array.from(rows()).reverse()) {
         const restoreScroll = keepScroll(row);
-        judge(row, footprints);
+        judge(row, footprints, restoreScroll);
         restoreScroll();
       }
       shiftPlate();
     };
     /** Gives one row the room its cards at full size need from where the rail is now. */
-    const judge = (row: HTMLElement, footprints: Footprint[]) => {
+    const judge = (row: HTMLElement, footprints: Footprint[], restoreScroll: () => void) => {
       resized.observe(row);
       const cards = () => {
         const found = row.querySelectorAll(CARD_SURFACES);
@@ -259,10 +276,24 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const give = held ? takeRoom(row) : undefined;
       const box = row.getBoundingClientRect();
       const memo = judged.get(row);
-      const known = held && memo?.key === `${settingsRef.current},${rowKey(row, box)}` ? memo : undefined;
+      const key = rowKey(row, box);
+      // A row whose cards a change of size can draw anew is not sized again for what it holds: it keeps its room, so
+      // no card is redrawn for the sake of the measure.
+      const known = held && memo?.place === `${settingsRef.current},${key.place}` && Math.abs(memo.height - box.height) <= SAME_HEIGHT_PX
+        && (railRedraws(row) || memo.holds === key.holds)
+        ? memo : undefined;
       give?.();
       if (known) {
-        const room = roomNeeded(row, box, known.cards, footprints);
+        let room = roomNeeded(row, box, known.cards, footprints);
+        if (railRedraws(row)) {
+          // What it holds may have changed since: what its cards reach now can only ask for more, and is remembered.
+          const reached = [...known.cards, ...paintedAtRest(row, cards())];
+          const more = roomNeeded(row, box, reached, footprints);
+          if (more.side === room.side && Number.parseFloat(more.padding) > (Number.parseFloat(room.padding) || 0)) {
+            known.cards = reached;
+            room = more;
+          }
+        }
         const now = Number.parseFloat(row.style[room.side]) || 0;
         const next = Number.parseFloat(room.padding) || 0;
         if (now && next === now) return;
@@ -283,6 +314,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const restore = takeRoom(row);
       solve(row, false, restore);
       takeRoom(row);
+      // Measured where the player has scrolled to.
+      restoreScroll();
       const full = paintedAtRest(row, cards());
       place(row, roomNeeded(row, row.getBoundingClientRect(), full, footprints), full);
     };
@@ -302,9 +335,10 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const middle = row.querySelector<HTMLElement>("[data-debug-label='Middle Row']");
       if (middle && middle.scrollWidth > middle.clientWidth + 1) row.dataset.railCrowded = "";
       const give = takeRoom(row);
-      const key = `${settingsRef.current},${rowKey(row, row.getBoundingClientRect())}`;
+      const box = row.getBoundingClientRect();
+      const key = rowKey(row, box);
       give();
-      judged.set(row, { key, cards: full });
+      judged.set(row, { place: `${settingsRef.current},${key.place}`, holds: key.holds, height: box.height, cards: full });
     };
     // The viewer's plate and its phase chips float over the rows, centred. Where a padded row has
     // moved its cards under them, they move with the row (half its padding) and drop below any
