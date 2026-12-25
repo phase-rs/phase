@@ -112,11 +112,6 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     const area = areaRef.current;
     if (!enabled || !area) return;
     const rows = () => area.querySelectorAll<HTMLElement>("[data-rail-yield]");
-    // The first look after a change can measure a card still gliding to its place, and a padded row is not asked the
-    // same question twice. So the look made once things settle asks it afresh, one time for each change of the
-    // permanents or piles. Those come from the game, so no padding can ask again.
-    let settledFor = laidOutRef.current;
-    let afresh = false;
     let rail: HTMLElement | null = null;
     let frame = 0;
     const schedule = () => {
@@ -175,7 +170,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
           row.querySelectorAll("[data-zone-summary]").length,
           row.querySelectorAll("[data-exile-ghost]").length,
         ].join();
-        if (afresh || row.dataset.railPadded !== question) {
+        if (row.dataset.railPadded !== question) {
           row.style.paddingRight = "";
           row.style.paddingLeft = "";
           delete row.dataset.railPadded;
@@ -183,7 +178,6 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         }
         return { row, question };
       });
-      afresh = false;
       // From the bottom row up. A row that makes room can grow taller (its support cards wrap), which lifts the rows
       // above it: they are judged where that leaves them. No row below depends on a row above.
       for (const { row, question } of asking.reverse()) {
@@ -279,11 +273,6 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     // A card arriving or leaving need not resize its row, nor a column the layout editor realigns
     // or resizes (its alignment is a class, its share of the row an inline style).
     let settle = 0;
-    const settled = () => {
-      afresh ||= settledFor !== laidOutRef.current;
-      settledFor = laidOutRef.current;
-      schedule();
-    };
     const arrived = new MutationObserver((records) => {
       // Flashes and effects mount and leave all game long: only cards and columns matter here.
       if (!records.some((record) => record.type === "attributes"
@@ -293,7 +282,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
           [...record.addedNodes, ...record.removedNodes].some(holdsCard))) return;
       schedule();
       window.clearTimeout(settle);
-      settle = window.setTimeout(settled, SETTLE_MS);
+      settle = window.setTimeout(schedule, SETTLE_MS);
     });
     arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
 

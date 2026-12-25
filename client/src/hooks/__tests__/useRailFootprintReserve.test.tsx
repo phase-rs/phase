@@ -89,7 +89,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -227,53 +226,5 @@ describe("useRailFootprintReserve", () => {
     view.rerender(<Seat permanents="1" />);
     look();
     expect(padding()).toBe("");
-  });
-
-  it("asks a padded row afresh once when a card settles, one time for each layout change", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const settleLook = async () => {
-      vi.advanceTimersByTime(450);
-      await askedFor();
-    };
-    board = { ...board, card: rect(600, 450, 100, 90) };
-    const view = render(<Seat permanents="1" />);
-    look();
-
-    // A card arrives under the rail as the layout changes: the first look pads the row.
-    const line = document.querySelector("[data-part='line']")!;
-    const arriving = document.createElement("div");
-    arriving.dataset.permanentCard = "";
-    arriving.dataset.part = "card";
-    board = { ...board, card: rect(850, 450, 120, 90) };
-    view.rerender(<Seat permanents="2" />);
-    line.append(arriving);
-    await askedFor();
-    expect(padding()).toBe("208px");
-
-    // It glides clear: only the settled look asks again.
-    board = { ...board, card: rect(600, 450, 100, 90) };
-    await settleLook();
-    expect(padding()).toBe("");
-
-    // A new layout change pads the row again; a card leaving starts its settled look, taken while the
-    // remaining card is still under the rail.
-    board = { ...board, card: rect(850, 450, 120, 90) };
-    view.rerender(<Seat permanents="3" />);
-    await askedFor();
-    arriving.remove();
-    await askedFor();
-    await settleLook();
-    expect(padding()).toBe("208px");
-
-    // With that layout settled, a card coming back after the card moves clear does not ask the padded row again.
-    board = { ...board, card: rect(600, 450, 100, 90) };
-    line.append(arriving);
-    await askedFor();
-    await settleLook();
-    expect(padding()).toBe("208px");
-
-    // Padding alone asks for nothing.
-    await settleLook();
-    expect(padding()).toBe("208px");
   });
 });
