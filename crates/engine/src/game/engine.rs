@@ -5912,6 +5912,8 @@ fn entry_announces(
     //     built exactly as the gate builds it; `player` is `proposer` only because `&&`
     //     short-circuits left to right and (a) has already proved them equal. Present ⇒
     //     refuse; `may_trigger_origin: None` ⇒ no key exists ⇒ nothing to refuse.
+    //     The gate does prompt over a stored accept whose payment needs mana made by
+    //     hand (CR 608.2g); no slot is minted for that prompt either.
     // (c) CARDINALITY. CR 732.2a: the shortcut describes THE sequence of choices, so one
     //     published slot may stand for exactly ONE CR 603.5 prompt. Production suppresses
     //     the single up-front gate for three `repeat_for` shapes and re-fires optionality
@@ -9800,7 +9802,14 @@ fn handle_respond_to_shortcut(
     Ok(result)
 }
 
-fn remember_public_reveals(state: &mut GameState, events: &[GameEvent], journal_start: usize) {
+/// CR 701.20a: the cards that `events` showed to every player and that are still the ones
+/// shown, one list per reveal event. `journal_start` is where the action began in the rules
+/// journal, which tells apart the reveals made to one player only.
+pub(super) fn publicly_revealed(
+    state: &GameState,
+    events: &[GameEvent],
+    journal_start: usize,
+) -> Vec<Vec<ObjectId>> {
     // The journal is truncated at turn boundaries, so an action that
     // auto-advances across a turn leaves `journal_start` past the current end,
     // where `entries_since` yields no this-action controller reveals.
@@ -9824,36 +9833,47 @@ fn remember_public_reveals(state: &mut GameState, events: &[GameEvent], journal_
         .copied()
         .collect::<HashSet<_>>();
 
-    for event in events {
-        // CR 400.7 + CR 701.20a/d: bind the publication to the occurrence the
-        // event disclosed, never to whatever object now holds that storage id.
-        // A card the same action reordered within its library afterwards is a
-        // new object nobody was shown, so it gets no public reveal or identity
-        // fact; the event's names keep the historical record.
-        if let GameEvent::CardsRevealed { occurrences, .. } = event {
-            let unpublished = occurrences
+    // CR 400.7 + CR 701.20a/d: bind the publication to the occurrence the
+    // event disclosed, never to whatever object now holds that storage id.
+    // A card the same action reordered within its library afterwards is a
+    // new object nobody was shown, so it gets no public reveal or identity
+    // fact; the event's names keep the historical record.
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CardsRevealed { occurrences, .. } => Some(occurrences),
+            _ => None,
+        })
+        .map(|occurrences| {
+            occurrences
                 .iter()
                 .filter(|occurrence| !controller_reveals.contains(occurrence))
                 .filter_map(|&occurrence| state.disclosure_survivor(occurrence))
-                .collect::<Vec<_>>();
-            state
-                .resolve_and_apply_information(
-                    &unpublished,
-                    ResolvedInformationAudience::Public,
-                    ResolvedInformationLifetime::UntilZoneChange,
-                    ResolvedInformationEdit::Reveal,
-                )
-                .expect("published reveal occurrences must be live and distinct");
-            // A public reveal is durable product knowledge for every player.
-            // Keep this centralized at the event boundary so individual effect
-            // resolvers cannot publish duplicate or divergent facts.
-            let audience = state
-                .players
-                .iter()
-                .map(|player| player.id)
-                .collect::<Vec<_>>();
-            state.remember_card_identities(audience, &unpublished);
-        }
+                .collect()
+        })
+        .collect()
+}
+
+fn remember_public_reveals(state: &mut GameState, events: &[GameEvent], journal_start: usize) {
+    // Publishing moves no card, so every list can be read before the first is published.
+    for unpublished in publicly_revealed(state, events, journal_start) {
+        state
+            .resolve_and_apply_information(
+                &unpublished,
+                ResolvedInformationAudience::Public,
+                ResolvedInformationLifetime::UntilZoneChange,
+                ResolvedInformationEdit::Reveal,
+            )
+            .expect("published reveal occurrences must be live and distinct");
+        // A public reveal is durable product knowledge for every player.
+        // Keep this centralized at the event boundary so individual effect
+        // resolvers cannot publish duplicate or divergent facts.
+        let audience = state
+            .players
+            .iter()
+            .map(|player| player.id)
+            .collect::<Vec<_>>();
+        state.remember_card_identities(audience, &unpublished);
     }
 }
 

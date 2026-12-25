@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::game::engine::EngineError;
-use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter, TargetRef};
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
@@ -443,7 +443,8 @@ pub(crate) fn settle_event_outcomes(
     } = outcomes;
     // CR 810.8a: "If either player on a team loses the game, the team loses the game": a
     // shared-life teammate of a loser loses too, before any win is weighed against the losses.
-    for loser in losers.clone() {
+    let effect_losers = losers.clone();
+    for &loser in &effect_losers {
         if super::topology::has_shared_life(state, loser) {
             for teammate in players::teammates(state, loser) {
                 if players::is_alive(state, teammate) && !losers.contains(&teammate) {
@@ -452,10 +453,20 @@ pub(crate) fn settle_event_outcomes(
             }
         }
     }
-    // CR 104.3e: each effect loser loses because an effect states it.
+    // CR 104.3e: each effect loser loses because an effect states it. A teammate added for one
+    // has no reason of their own: `eliminate_players` gives them the loser's.
     let mut losses: BTreeMap<PlayerId, BTreeSet<LossReason>> = losers
         .iter()
-        .map(|&player| (player, BTreeSet::from([LossReason::EffectStatedLoss])))
+        .map(|&player| {
+            let stated = effect_losers.contains(&player);
+            (
+                player,
+                stated
+                    .then_some(LossReason::EffectStatedLoss)
+                    .into_iter()
+                    .collect(),
+            )
+        })
         .collect();
     // CR 104.3f: a winner who also lost to an effect in the event loses instead of winning.
     // CR 104.2b: every other winner's living opponents lose, an effect loser among them for both
@@ -846,6 +857,22 @@ pub(crate) fn eliminate_players(
         }
     }
     let leaving_set: HashSet<PlayerId> = leaving.iter().map(|&(player, _)| player).collect();
+    // CR 800.4a: leaving reveals nothing and makes nobody forget a card, so who knows the
+    // leavers' hidden cards is read before the departure changes anything, once for everybody
+    // who leaves together.
+    let audiences = if !leaving_set.is_empty()
+        && ObjectDeparture::for_game(state) == ObjectDeparture::LeaveTheGame
+    {
+        // The resolution that caused the losses shares this buffer, so a reveal that killed its
+        // owner is in it.
+        let just_revealed: HashSet<ObjectId> = super::engine::publicly_revealed(state, events, 0)
+            .into_iter()
+            .flatten()
+            .collect();
+        super::visibility::departing_card_audiences(state, &leaving_set, &just_revealed)
+    } else {
+        HashMap::new()
+    };
     let (cast_answers, trigger_answers, copy_answers) = if leaving_set.is_empty() {
         (None, None, None)
     } else {
@@ -858,6 +885,7 @@ pub(crate) fn eliminate_players(
     let fanout_labels = (!leaving_set.is_empty())
         .then(|| fanout_mode_labels(state))
         .flatten();
+    super::game_record::record_departure(state, &leaving, losses);
     // CR 104.3: every leaving player loses the game. Emitted inside
     // `events[first_event..]`, which a concession's own trigger collection
     // scans (CR 603.2).
@@ -1005,7 +1033,14 @@ pub(crate) fn eliminate_players(
     for &(player, _) in &leaving {
         leave_nodes.push((
             player,
-            do_eliminate(state, player, &leaving_set, object_departure, events),
+            do_eliminate(
+                state,
+                player,
+                &leaving_set,
+                object_departure,
+                &audiences,
+                events,
+            ),
         ));
     }
 
@@ -1070,32 +1105,16 @@ pub(crate) fn eliminate_players(
                     if !leaving_set.contains(&pending.current_player) {
                         state.pending_player_scope_unless_payment = Some(pending);
                         super::engine_resolution_choices::DepartureSettlement::NotSettled
-                    } else if let Some((next, rest)) = pending.remaining_players.split_first() {
-                        pending.current_player = *next;
-                        pending.remaining_players = rest.to_vec();
-                        state.set_waiting_for(WaitingFor::UnlessPayment {
-                            player: pending.current_player,
-                            cost: pending.cost.clone(),
-                            pending_effect: pending.pending_effect.clone(),
-                            trigger_event: None,
-                            effect_description: None,
-                            remaining: Vec::new(),
-                            affected_object: None,
-                            repeat: None,
-                        });
-                        state.pending_player_scope_unless_payment = Some(pending);
-                        super::engine_resolution_choices::DepartureSettlement::NotSettled
                     } else {
                         // The departed prompt contributes no new decline, but earlier
                         // surviving decliners still owe the source controller one
-                        // aggregate token batch. Reinstall then settle through the
-                        // regular terminal-payment authority so `waiting_for` cannot
-                        // retain this eliminated player's stale prompt.
-                        state.pending_player_scope_unless_payment = Some(pending);
-                        match crate::game::engine_payment_choices::settle_eliminated_player_scope_token_unless_payment(
-                            state, events,
+                        // aggregate token batch. The poll's own authority asks the next
+                        // seat or settles, so `waiting_for` cannot retain this
+                        // eliminated player's stale prompt.
+                        match crate::game::engine_payment_choices::continue_token_unless_payment_after_departure(
+                            state, pending, events,
                         ) {
-                            Ok(_) => super::engine_resolution_choices::DepartureSettlement::Settled,
+                            Ok(settlement) => settlement,
                             Err(error) => {
                                 tracing::error!(%error, "token unless payment was not settled after a departure");
                                 debug_assert!(
@@ -3212,10 +3231,30 @@ pub(crate) fn drain_or_clear_deferred_triggers_after_elimination(
     }
 }
 
+/// CR 800.4a: whether a hidden card stays hidden when it leaves the game with its owner. Asked
+/// before the move, which ends its face-down status in exile.
+fn stays_hidden_when_leaving_game(object: &GameObject) -> bool {
+    match object.zone {
+        // CR 400.2: the hidden zones.
+        Zone::Hand | Zone::Library => true,
+        // CR 406.3: a card exiled face down can't be examined. CR 702.143f: a foretold card is
+        // revealed to all players when its owner leaves the game.
+        Zone::Exile => object.face_down && !object.foretold,
+        // CR 708.9: face-down permanents and spells are revealed. CR 702.106e: so are face-down
+        // conspiracies, which lie in the command zone.
+        Zone::Battlefield | Zone::Stack | Zone::Graveyard | Zone::Command => false,
+    }
+}
+
 /// CR 800.4a: Exile every object `player` owns, regardless of zone.
+///
+/// `audiences` names the seats that knew each hidden card before the departure
+/// ([`super::visibility::departing_card_audiences`]). A hidden card whose departure does not
+/// reveal it ([`stays_hidden_when_leaving_game`]) is marked, and those seats keep knowing it.
 fn exile_owned_objects_on_player_left_game(
     state: &mut GameState,
     player: PlayerId,
+    audiences: &HashMap<ObjectId, Vec<PlayerId>>,
     events: &mut Vec<GameEvent>,
 ) {
     // CR 702.26k: phased-out permanents owned by a leaving player also leave the
@@ -3323,7 +3362,25 @@ fn exile_owned_objects_on_player_left_game(
         if absorbed.iter().any(|component| component.object_id == id) {
             continue;
         }
+        let hidden_departure = audiences.get(&id).and_then(|seats| {
+            let object = state.objects.get(&id)?;
+            stays_hidden_when_leaving_game(object)
+                .then(|| (ObjectIncarnationRef::from_object(object), seats))
+        });
         move_owned_object_leaving_game(state, id, player, events);
+        if let Some((before, seats)) = hidden_departure {
+            // An unmarked departure is a public one, so the mark is written whatever the move
+            // did. Facts name the zone and the occurrence, so they are written after it.
+            let mark = state
+                .objects
+                .get(&id)
+                .map_or(before, ObjectIncarnationRef::from_object);
+            state
+                .product_knowledge_state
+                .departed_hidden_cards
+                .push(mark);
+            state.remember_card_identities(seats.iter().copied(), &[id]);
+        }
     }
     for component in absorbed {
         abandon_pending_zone_change_member_for_player_left(state, component, player);
@@ -3780,6 +3837,7 @@ fn do_eliminate(
     player: PlayerId,
     leaving_set: &HashSet<PlayerId>,
     object_departure: ObjectDeparture,
+    audiences: &HashMap<ObjectId, Vec<PlayerId>>,
     events: &mut Vec<GameEvent>,
 ) -> RulesExecutionNodeRef {
     // CR 901.10 (which defers to CR 800.4a): the planar controller's handoff
@@ -4166,7 +4224,7 @@ fn do_eliminate(
             // replacement effect applies to a player leaving the game, so the
             // consult is skipped while the unconditional primitive guards still
             // run (PLAN §3).
-            exile_owned_objects_on_player_left_game(state, player, events);
+            exile_owned_objects_on_player_left_game(state, player, audiences, events);
             crate::game::planechase::finish_player_left_game_handoff(state, planar_handoff, events);
         }
         // CR 800.1 + CR 104.1: the departure ends a two-player game, so the
@@ -4876,6 +4934,7 @@ pub(super) fn end_game(
     events: &mut Vec<GameEvent>,
 ) {
     state.game_end = Some(GameEnd { winner });
+    super::game_record::record_result(state, winner);
     // CR 702.106e: at the end of the game, every face-down conspiracy card is
     // revealed to all players.
     super::conspiracy::reveal_face_down_conspiracies_at_game_end(state, events);

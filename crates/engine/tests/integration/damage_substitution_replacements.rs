@@ -1764,6 +1764,16 @@ fn a_two_headed_giant_team_that_wins_and_loses_in_one_batch_loses() {
             (P1, BTreeSet::from([LossReason::EffectStatedLoss])),
         ]
     );
+    // Only P1's own Lich said so: P0 left with the team.
+    let views = engine::game::derived_views::derive_views(runner.state(), None);
+    let record = views.game_record.expect("the team's departure is recorded");
+    let left: Vec<_> = record
+        .departures
+        .iter()
+        .flat_map(|departure| &departure.players)
+        .map(|departed| (departed.player, departed.with_teammate))
+        .collect();
+    assert_eq!(left, [(P0, true), (P1, false)]);
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::GameOver { winner: Some(_) }
@@ -4963,6 +4973,7 @@ fn szadeks_substitution_leaves_a_shared_shield_for_the_other_attacker() {
                     source_id,
                     target: TargetRef::Player(player),
                     amount,
+                    ..
                 } if *player == P1 => Some((*source_id, *amount)),
                 _ => None,
             })
@@ -6933,6 +6944,34 @@ fn coordinated_clobbering_splits_prevention_between_tapped_sources() {
     });
 }
 
+/// What each prevention for `recipient` says it stopped, by source.
+fn prevented_shares(events: &[GameEvent], recipient: &TargetRef) -> Vec<Vec<(ObjectId, u32)>> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented {
+                target,
+                amount,
+                hits,
+                ..
+            } if target == recipient => {
+                assert_eq!(
+                    hits.get().iter().map(|hit| hit.amount).sum::<u32>(),
+                    *amount
+                );
+                let mut hits: Vec<_> = hits
+                    .get()
+                    .iter()
+                    .map(|hit| (hit.source_id, hit.amount))
+                    .collect();
+                hits.sort();
+                Some(hits)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn check_shared_shield_splits(kind: EffectKind, add_spell: impl Fn(&mut GameScenario) -> ObjectId) {
     for (baloth_first, giant_share) in [false, true]
         .into_iter()
@@ -7019,6 +7058,20 @@ fn check_shared_shield_splits(kind: EffectKind, add_spell: impl Fn(&mut GameScen
                     if *source_id == baloth && *target == object_target(wall) && *amount == giant_share
             )));
         }
+        // CR 615.13: each shield names what it stopped of each source, not the whole hit.
+        // Mending Hands stops its 4 as they were split, Awe Strike the rest of the Giant's 3.
+        let mut shares = prevented_shares(&events, &object_target(wall));
+        shares.sort();
+        let mut expected = vec![
+            vec![(giant, giant_share), (baloth, 4 - giant_share)],
+            vec![(giant, 3 - giant_share)],
+        ];
+        for hits in &mut expected {
+            hits.retain(|(_, amount)| *amount > 0);
+        }
+        expected.retain(|hits| !hits.is_empty());
+        expected.sort();
+        assert_eq!(shares, expected, "split {giant_share}, {baloth_first}");
         assert_completes_once_after_its_damage(&events, kind, spell);
     }
 }
