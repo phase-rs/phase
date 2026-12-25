@@ -93,6 +93,7 @@ mod another_round_repeat;
 mod another_target_imperative_subject_strip;
 mod anya_merciless_angel_5920;
 mod appended_token_batch_replacement_order;
+mod appetite_for_brains_reveal_choice;
 mod april_oneil_card_types_among_spells_cast;
 mod arashin_sovereign_self_tuck;
 mod arbalest_engineers_modal_pump_anaphor;

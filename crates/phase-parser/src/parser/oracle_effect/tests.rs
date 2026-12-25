@@ -42919,6 +42919,45 @@ fn parse_choose_filter_merges_trailing_cmc_suffix() {
     );
 }
 
+/// CR 202.3 + CR 608.2d: with only an article before "card from it", a trailing restriction
+/// qualifies the noun "card"; with no restriction every card in the pool is a legal choice.
+#[test]
+fn parse_choose_filter_bare_article_restriction_qualifies_card() {
+    let card_with_mana_value_at_least = |value| {
+        TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::Cmc {
+            comparator: Comparator::GE,
+            value: QuantityExpr::Fixed { value },
+        }]))
+    };
+    for (lower, expected) in [
+        // Appetite for Brains
+        (
+            "you choose a card from it with mana value 4 or greater and exile that card",
+            card_with_mana_value_at_least(4),
+        ),
+        // Pelakka Predation
+        (
+            "you choose a card from it with mana value 3 or greater",
+            card_with_mana_value_at_least(3),
+        ),
+        // Coercion
+        ("you choose a card from it", TargetFilter::Any),
+        // Break Expectations
+        (
+            "you choose a card from among those cards",
+            TargetFilter::Typed(TypedFilter::card()),
+        ),
+    ] {
+        let mut ctx = ParseContext::default();
+        assert_eq!(parse_choose_filter(lower, &mut ctx), expected, "{lower:?}");
+        assert!(
+            ctx.diagnostics.is_empty(),
+            "{lower:?} must parse without diagnostics: {:?}",
+            ctx.diagnostics
+        );
+    }
+}
+
 #[test]
 fn seek_from_among_top_cards_carries_library_limit() {
     let details = parse_seek_details(
