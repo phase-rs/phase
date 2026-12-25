@@ -95,35 +95,53 @@ const populated: DerivedViews = {
   shown_result: 0,
 };
 
+const earthquakeCard: ShownCard = {
+  name: "Earthquake",
+  printed_ref: {
+    oracle_id: "2c9b5f1a-0000-4000-8000-000000000002",
+    face_name: "Earthquake",
+  },
+};
+
 /** Two teammates at a shared 2 life, each dealt 1 by the same Earthquake: nobody took it alone. */
+const teamDeparture: GameRecord["departures"][number] = {
+  turn: 9,
+  players: [2, 3].map((player) => ({
+    player,
+    reasons: ["LifeTotal"],
+    with_teammate: false,
+    place: 2,
+    life: 0,
+    final_blow: { card: earthquakeCard, controller: 0, cause: "Damage", amount: 2 },
+  })),
+};
+
+const earthquake: NonNullable<FinishedGame["headline_card"]> = {
+  player: 0,
+  ...earthquakeCard,
+  damage: 2,
+};
+
 const team: DerivedViews = {
   game_record: {
-    departures: [
+    departures: [teamDeparture],
+    finished: [
       {
+        game_number: 1,
+        winners: [0, 1],
         turn: 9,
-        players: [2, 3].map((player) => ({
-          player,
-          reasons: ["LifeTotal"],
-          with_teammate: false,
-          place: 2,
-          life: 0,
-          final_blow: {
-            card: {
-              name: "Earthquake",
-              printed_ref: {
-                oracle_id: "2c9b5f1a-0000-4000-8000-000000000002",
-                face_name: "Earthquake",
-              },
-            },
-            controller: 0,
-            cause: "Damage",
-            amount: 2,
-          },
-        })),
+        departures: [teamDeparture],
+        standings: [
+          { players: [0, 1], place: 1, won: true, life: 28 },
+          { players: [2, 3], place: 2, won: false, life: 0 },
+        ],
+        top_cards: [earthquake],
+        headline_card: earthquake,
+        damage_partial: false,
       },
     ],
-    finished: [],
   },
+  shown_result: 0,
 };
 
 function sparseFinished(damagePartial: boolean | undefined): FinishedGame {

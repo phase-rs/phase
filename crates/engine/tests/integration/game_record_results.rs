@@ -2187,10 +2187,11 @@ fn an_emblems_last_hit_names_the_card_that_made_it() {
     }
     runner.activate(chandra, ultimate).resolve();
     set_life(&mut runner, &[P1], 5);
-    cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P1));
+    ready(&mut runner, P0, &[RED]);
+    runner.cast(shock).target_player(P1).resolve();
     assert_over(&runner, false);
     let state = runner.state();
-    assert_eq!(hit_amounts(state, shock, P1), Vec::<u32>::new());
+    assert_eq!(state.objects[&shock].zone, Zone::Stack);
     assert_eq!(
         final_blow(state, P1),
         blow(
