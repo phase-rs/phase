@@ -343,6 +343,31 @@ describe("a card on the board stays live", () => {
     expect(grown("--turn-hit-clip")).toBe("");
   });
 
+  it("carries the old face's click area to the tile its card is rebuilt on while the new picture is awaited", async () => {
+    show([faceDown.build(), bears.build()]);
+    render(<>{boardView}<CardTurnLayer /></>);
+    const old = tile(TRICKSTER);
+    const rect = (left: number, top: number, right: number, bottom: number) => ({
+      left, top, right, bottom, x: left, y: top, width: right - left, height: bottom - top, toJSON: () => ({}),
+    }) as DOMRect;
+    vi.spyOn(old, "getBoundingClientRect").mockReturnValue(rect(100, 100, 200, 175));
+    vi.spyOn(old.querySelector<HTMLElement>("[data-permanent-pt]")!, "getBoundingClientRect")
+      .mockReturnValue(rect(150, 150, 203, 178));
+    show([trickster.build(), bears.build()], {
+      events: [{ type: "TurnedFaceUp", data: { object_id: TRICKSTER, incarnation: 1, zone: "Battlefield" } }],
+    });
+    await pass(50);
+    expect(old).toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
+
+    // Another player takes control of it, so its tile is rebuilt in their row.
+    show([trickster.build({ controller: 1 }), bears.build()], { seq: 1 });
+    await pass(50);
+    expect(tile(TRICKSTER)).not.toBe(old);
+    expect(tile(TRICKSTER)).toHaveAttribute(TURNING_ATTRIBUTE);
+    expect(tile(TRICKSTER)).toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
+    expect(old).not.toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
+  });
+
   it("turns an attached card on its own tile when it turns while its host is still turning", async () => {
     // Neglected Heirloom: "When equipped creature transforms, transform this Equipment." It becomes Ashmouth Blade.
     const DELVER = 43;

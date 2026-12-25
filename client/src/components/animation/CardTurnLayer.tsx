@@ -113,6 +113,8 @@ export function CardTurnLayer() {
       fitMarkers(turn.copy, tile);
       tile.append(turn.copy);
       tile.setAttribute(TURNING_ATTRIBUTE, "");
+      // Only a waiting turn is covered, so the old face's marks are the ones seen.
+      applyOverhang(tile, turn.oldHits);
       return true;
     };
     const uncover = (turn: Turn) => {
@@ -121,7 +123,10 @@ export function CardTurnLayer() {
     };
     const disown = (turn: Turn) => {
       uncover(turn);
-      if (turn.tile && owners.get(turn.tile) === turn) owners.delete(turn.tile);
+      if (turn.tile && owners.get(turn.tile) === turn) {
+        dropOverhangHits(turn.tile);
+        owners.delete(turn.tile);
+      }
       turn.tile = null;
     };
 
@@ -134,7 +139,6 @@ export function CardTurnLayer() {
       turn.ring?.remove();
       if (turn.tile && owners.get(turn.tile) === turn) {
         turn.tile.removeAttribute(RING_ATTRIBUTE);
-        dropOverhangHits(turn.tile);
       }
       disown(turn);
     };
@@ -228,10 +232,8 @@ export function CardTurnLayer() {
       }
       for (const [tile, turn] of placed) {
         // An attached card stands still in its host's turn, so it has its own here.
-        if (cover(turn, tile)) {
-          applyOverhang(tile, turn.oldHits);
-          watch(turn);
-        } else release(turn);
+        if (cover(turn, tile)) watch(turn);
+        else release(turn);
       }
     };
 
