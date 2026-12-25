@@ -801,23 +801,27 @@ async function holdFirstReorder(page: Page) {
 }
 
 test.describe("desktop, a second drop during the first flight", () => {
-  test.use({ viewport: { width: 1920, height: 1080 } });
+  test.use({ viewport: { width: 1366, height: 1024 } });
 
   test("a card still on its way goes straight to the slot a second drop gives it", async ({ page }) => {
     // Stepped frame by frame, so that a slow machine still makes the second drop in time.
     await page.clock.install();
     await holdFirstReorder(page);
-    await loadHand(page, 2);
+    // A full hand: its slots lie closer together than the first card still has to fly.
+    await loadHand(page, 2, Array.from({ length: 24 }, (_, i) => HAND[i % HAND.length]));
     const order = await shownHand(page);
-    const [first, second, third, other, flying] = order;
+    const [first, second, third] = order;
+    const [other, flying] = order.slice(-2);
+    const between = order.slice(3, -2);
     const cardWidth = (await restingBox(page, flying)).width;
     /** The middle of a card's face, across the hand. */
     const faceX = (id: number) => page.evaluate((id) => {
       const face = document.querySelector(`[data-hand-card][data-object-id="${id}"] [data-hand-card-face]`)!.getBoundingClientRect();
       return face.left + face.width / 2 - document.querySelector("[data-player-hand]")!.getBoundingClientRect().left;
     }, id);
+    /** The middle a drop is measured against: the card's slot, not the face that makes way. */
     const centre = async (id: number) => {
-      const box = (await page.locator(`[data-hand-card][data-object-id="${id}"] [data-hand-card-face]`).boundingBox())!;
+      const box = (await page.locator(`[data-hand-card][data-object-id="${id}"]`).boundingBox())!;
       return box.x + box.width / 2;
     };
     await restingBox(page, third);
@@ -828,8 +832,6 @@ test.describe("desktop, a second drop during the first flight", () => {
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
     await page.mouse.move(await centre(second) - 5, from.y, { steps: 12 });
-    await page.waitForTimeout(500);
-    await page.mouse.move(await centre(second) - 5, from.y, { steps: 4 });
     await page.waitForTimeout(500);
     await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
 
@@ -844,7 +846,7 @@ test.describe("desktop, a second drop during the first flight", () => {
       expect(await shownHand(page)).toEqual(expected);
       return before;
     };
-    await drop([first, flying, second, third, other]);
+    await drop([first, flying, second, third, ...between, other]);
     const grab = await pointOn(page, other);
     // Just short of the middle of the first card, so in front of it.
     const target = await centre(first) - 5;
@@ -854,16 +856,17 @@ test.describe("desktop, a second drop during the first flight", () => {
       await page.mouse.move(grab.x + (target - grab.x) * part, grab.y);
       await page.clock.runFor(16);
     }
-    const before = await drop([other, first, flying, second, third]);
+    const latest = [other, first, flying, second, third, ...between];
+    const before = await drop(latest);
 
     const path = [await faceX(flying)];
-    expect(Math.abs(path[0] - before), "it starts from where it is painted").toBeLessThan(cardWidth / 4);
+    expect(Math.abs(path[0] - before), "it starts from where it is painted").toBeLessThan(cardWidth / 8);
     for (let i = 0; i < 90; i++) {
       await page.clock.runFor(16);
       path.push(await faceX(flying));
     }
     const walked = path.slice(1).reduce((sum, x, i) => sum + Math.abs(x - path[i]), 0);
-    expect(walked - Math.abs(path[path.length - 1] - path[0]), "it turned round on its way").toBeLessThan(cardWidth / 10);
+    expect(walked - Math.abs(path[path.length - 1] - path[0]), "it turned round on its way").toBeLessThan(cardWidth / 25);
     expect(Math.abs(path[path.length - 1] - thirdSlot), "it rests in its latest slot").toBeLessThan(2);
 
     // All of it before the engine answered the first drop. That answer changes nothing on screen.
@@ -871,7 +874,7 @@ test.describe("desktop, a second drop during the first flight", () => {
     await page.clock.resume();
     await page.evaluate(() => (window as unknown as { releaseReorder: () => void }).releaseReorder());
     await page.waitForTimeout(1000);
-    expect(await shownHand(page)).toEqual([other, first, flying, second, third]);
+    expect(await shownHand(page)).toEqual(latest);
   });
 });
 
