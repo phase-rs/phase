@@ -15,6 +15,7 @@ use std::sync::Arc;
 use thiserror::Error;
 
 use crate::database::{CardDatabase, ComboTable};
+use crate::game::derived_views::stack_entry_target_currency;
 use crate::game::elimination::living_loss_departure_seats;
 use crate::game::engine_payment_choices::draw_payment_is_parked;
 use crate::game::game_object::ObjectIncarnationRefExt;
@@ -665,10 +666,16 @@ impl TargetlessRerun {
         })
     }
 
-    /// Where a step stops: the prompt with everything it offers, and what waits on the stack.
-    /// Both runs start from the same state, so an unchanged step creates the same ids.
+    /// Where a step stops: the prompt with everything it offers, and what waits on the stack
+    /// with the targets it shows. A spell whose cost is still being paid has its targets too
+    /// (CR 601.2c comes before CR 601.2h), before it counts as cast. Both runs start from the
+    /// same state, so an unchanged step creates the same ids.
     fn stop(state: &GameState) -> impl PartialEq + '_ {
-        let stack: Vec<ObjectId> = state.stack.iter().map(|entry| entry.id).collect();
+        let stack: Vec<_> = state
+            .stack
+            .iter()
+            .map(|entry| (entry.id, stack_entry_target_currency(state, entry)))
+            .collect();
         (&state.waiting_for, state.turn_number, state.phase, stack)
     }
 

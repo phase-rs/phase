@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use engine::database::{CardDatabase, ComboTable};
 use engine::game::combat::AttackTarget;
+use engine::game::derived_views::derive_views;
 use engine::game::engine::apply;
 use engine::game::replay::{ReplayError, ReplayPlayer};
 use engine::game::scenario::{GameScenario, P0, P1};
@@ -19,7 +20,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::{CastChoice, GameAction};
 use engine::types::game_state::{
-    AutoPassRequest, CastOfferKind, GameState, PriorityPassingMode, WaitingFor,
+    AutoPassRequest, CastOfferKind, CastPaymentMode, GameState, PriorityPassingMode, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
@@ -32,6 +33,7 @@ use crate::support::shared_card_db;
 const CAST: &str = include_str!("../fixtures/second_rite_v0_149_v13_cast.json");
 const HEXPROOF_OPPONENT: &str =
     include_str!("../fixtures/second_rite_v0_149_v13_hexproof_opponent.json");
+const MANUAL_PAYMENT: &str = include_str!("../fixtures/second_rite_v0_149_v13_manual_payment.json");
 
 const SECOND_RITE: &str = "Hidetsugu's Second Rite";
 
@@ -122,6 +124,47 @@ fn a_cast_with_one_legal_target_is_refused_at_the_cast() {
     );
     let end = player.seek(cast + 3).expect("both players pass");
     assert!(end.stack.is_empty());
+}
+
+/// The same board, with P0 paying by hand. The released recording ends at the payment prompt,
+/// where Second Rite waits on the stack without a target. Now it has one there (CR 601.2c), so
+/// that frame is refused, before the spell counts as cast.
+#[test]
+fn a_manual_payment_prompt_that_shows_a_target_is_refused() {
+    let log: ReplayLog =
+        serde_json::from_str(MANUAL_PAYMENT).expect("decode the released recording");
+    assert_eq!(log.format_version, Some(13), "the released writer's format");
+    let cast = log.actions.len() as u32 - 1;
+    assert!(matches!(
+        log.actions[cast as usize].action,
+        GameAction::CastSpell {
+            payment_mode: CastPaymentMode::Manual,
+            ..
+        }
+    ));
+    let mut player = play(log.clone());
+    player.seek(cast).expect("the prefix replays");
+    assert_refused(&mut player, cast);
+
+    let mut current = log;
+    current.format_version = Some(REPLAY_FORMAT_VERSION);
+    let mut player = play(current);
+    let state = player.seek(cast + 1).expect("the current format replays");
+    assert!(
+        matches!(
+            state.waiting_for,
+            WaitingFor::ManaPayment { player: P0, .. }
+        ),
+        "{:?}",
+        state.waiting_for
+    );
+    let stack = derive_views(state, Some(P0)).stack_entry_details;
+    let shown: Vec<_> = stack
+        .values()
+        .flat_map(|entry| &entry.targets)
+        .map(|shown| &shown.target)
+        .collect();
+    assert_eq!(shown, [&TargetRef::Player(P0)]);
 }
 
 /// `actions` recorded from `board` before the spell had a target, and the same in the current

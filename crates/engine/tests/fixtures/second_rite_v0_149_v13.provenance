@@ -407,3 +407,166 @@ Generator (verbatim):
           println!("GEN written {} ({} bytes)", game.file, json.len());
       }
   }
+
+Added later: a recording that ends while P0 pays for the spell by hand.
+
+second_rite_v0_149_v13_manual_payment.json
+  P1 controls Aegis of the Gods. P0 casts Second Rite with CastPaymentMode::Manual and the
+  recording ends at the ManaPayment prompt. The unfinished cast has no target.
+  size: 15685 bytes (plain JSON)  SHA-256: b4b22bcc7f0db4304efa631c1b203330f99699d2473f75c9f7eb558559ae0868
+
+Same generating commit, toolchain, header and writer as above. The generator below was added
+as crates/engine/tests/integration/zz_rite_manual_v149_fixture_gen.rs, with its `mod` line in
+shard_5.rs. The worktree also held the generator of another card's recordings, a separate
+test module that did not run.
+
+  FIXTURE_DIR=<out> ATOMIC_SUBSET=<MTGJSON AtomicCards subset> cargo test -p phase-engine \
+    --features test-support --test integration_5 \
+    generate_rite_manual_v149_fixture -- --nocapture
+
+Output (verbatim; the trace starts 8 actions before the cast):
+
+  GEN === second_rite_v0_149_v13_manual_payment.json
+  GEN trace seq 212: PlayerId(0) PassPriority -> life=[20, 20] hands=[6, 6] graveyards=[0, 0] turn=14 phase=End stack=[] waiting_for="Priority"
+  GEN trace seq 213: PlayerId(1) PassPriority -> life=[20, 20] hands=[6, 6] graveyards=[0, 0] turn=14 phase=End stack=[] waiting_for="Priority"
+  GEN trace seq 214: PlayerId(0) PassPriority -> life=[20, 20] hands=[6, 6] graveyards=[0, 0] turn=15 phase=Upkeep stack=[] waiting_for="Priority"
+  GEN trace seq 215: PlayerId(0) PassPriority -> life=[20, 20] hands=[6, 6] graveyards=[0, 0] turn=15 phase=Upkeep stack=[] waiting_for="Priority"
+  GEN trace seq 216: PlayerId(1) PassPriority -> life=[20, 20] hands=[7, 6] graveyards=[0, 0] turn=15 phase=Draw stack=[] waiting_for="Priority"
+  GEN trace seq 217: PlayerId(0) PassPriority -> life=[20, 20] hands=[7, 6] graveyards=[0, 0] turn=15 phase=Draw stack=[] waiting_for="Priority"
+  GEN trace seq 218: PlayerId(1) PassPriority -> life=[20, 20] hands=[7, 6] graveyards=[0, 0] turn=15 phase=PreCombatMain stack=[] waiting_for="Priority"
+  GEN trace seq 219: PlayerId(0) PlayLand -> life=[20, 20] hands=[6, 6] graveyards=[0, 0] turn=15 phase=PreCombatMain stack=[] waiting_for="Priority"
+  GEN trace seq 220: PlayerId(0) CastSpell -> life=[20, 20] hands=[6, 6] graveyards=[0, 0] turn=15 phase=PreCombatMain stack=[(PlayerId(0), Some("Hidetsugu's Second Rite"))] waiting_for="ManaPayment" pending_targets=[]
+  GEN seed=0 total_actions=221
+  GEN last cast seq=220
+  GEN final: life=[20, 20] hands=[6, 6] graveyards=[0, 0] turn=15 phase=PreCombatMain stack=[(PlayerId(0), Some("Hidetsugu's Second Rite"))] waiting_for="ManaPayment" pending_targets=[]
+  GEN self-check seek(221) == live final state: true
+  GEN written second_rite_v0_149_v13_manual_payment.json (15685 bytes)
+
+Generator, as a diff against the one above:
+
+  @@ -1,11 +1,11 @@
+  -//! Scratch generator for the frozen released-writer recordings of Hidetsugu's Second Rite
+  -//! and Hive Mind. Not for commit. Run on a clean checkout of v0.149.0 as
+  -//! crates/engine/tests/integration/zz_rite_mind_v149_fixture_gen.rs with a matching
+  -//! `mod zz_rite_mind_v149_fixture_gen;` line in shard_5.rs.
+  +//! Scratch generator for the frozen released-writer recording of Hidetsugu's Second Rite that
+  +//! ends at the mana payment prompt. Not for commit. Run on a clean checkout of v0.149.0 as
+  +//! crates/engine/tests/integration/zz_rite_manual_v149_fixture_gen.rs with a matching
+  +//! `mod zz_rite_manual_v149_fixture_gen;` line in shard_5.rs.
+   //!
+  -//! Plays two-player games through public actions only. Every accepted action is recorded
+  -//! with the released writer (`ReplayLog::push_action`) until the last spell has left the
+  -//! stack. The cards are parsed by v0.149.0 from their MTGJSON records.
+  +//! Plays a two-player game through public actions only. Every accepted action is recorded
+  +//! with the released writer (`ReplayLog::push_action`). The cards are parsed by v0.149.0 from
+  +//! their MTGJSON records.
+
+   use std::sync::Arc;
+
+  @@ -19,7 +19,7 @@
+   use engine::types::ability::TargetRef;
+   use engine::types::actions::{GameAction, MulliganChoice};
+   use engine::types::format::FormatConfig;
+  -use engine::types::game_state::{GameState, WaitingFor};
+  +use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
+   use engine::types::identifiers::ObjectId;
+   use engine::types::phase::Phase;
+   use engine::types::player::PlayerId;
+  @@ -51,17 +51,10 @@
+       casts: &'static [Cast],
+   }
+
+  -const FORESTS: &[(&str, usize)] = &[("Forest", 60)];
+   const M: &str = "Mountain";
+  -const I: &str = "Island";
+  -const GAMES: [Game; 4] = [
+  +const GAMES: [Game; 1] = [
+       Game {
+  -        file: "second_rite_v0_149_v13_cast.json",
+  -        decks: [&[("Hidetsugu's Second Rite", 4), (M, 56)], FORESTS],
+  -        casts: &[cast(P0, "Hidetsugu's Second Rite", &[M, M, M, M], None)],
+  -    },
+  -    Game {
+  -        file: "second_rite_v0_149_v13_hexproof_opponent.json",
+  +        file: "second_rite_v0_149_v13_manual_payment.json",
+           decks: [
+               &[("Hidetsugu's Second Rite", 4), (M, 56)],
+               &[("Aegis of the Gods", 4), ("Plains", 56)],
+  @@ -71,25 +64,6 @@
+               cast(P0, "Hidetsugu's Second Rite", &[M, M, M, M], None),
+           ],
+       },
+  -    Game {
+  -        file: "hive_mind_v0_149_v13_lightning_bolt.json",
+  -        decks: [
+  -            &[("Hive Mind", 4), ("Lightning Bolt", 4), (I, 30), (M, 22)],
+  -            FORESTS,
+  -        ],
+  -        casts: &[
+  -            cast(P0, "Hive Mind", &[I, I, I, M, M, M], None),
+  -            cast(P0, "Lightning Bolt", &[M], Some(P1)),
+  -        ],
+  -    },
+  -    Game {
+  -        file: "hive_mind_v0_149_v13_divination.json",
+  -        decks: [&[("Hive Mind", 4), ("Divination", 4), (I, 52)], FORESTS],
+  -        casts: &[
+  -            cast(P0, "Hive Mind", &[I, I, I, I, I, I], None),
+  -            cast(P0, "Divination", &[I, I, I], None),
+  -        ],
+  -    },
+   ];
+
+   fn deck(cards: &[(&str, usize)]) -> PlayerDeckList {
+  @@ -144,7 +118,7 @@
+           state.phase,
+           state.stack.iter().map(|e| (e.controller, state.objects.get(&e.source_id).map(|o| o.name.clone()))).collect::<Vec<_>>(),
+           serde_json::to_value(&state.waiting_for).unwrap()["type"],
+  -    )
+  +    ) + &state.pending_cast.as_ref().map_or(String::new(), |cast| format!(" pending_targets={:?}", cast.ability.targets))
+   }
+
+   struct Run {
+  @@ -171,8 +145,7 @@
+               return None;
+           }
+           let done = next_cast == game.casts.len()
+  -            && state.stack.is_empty()
+  -            && matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0);
+  +            && matches!(state.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0);
+           if done {
+               return Some(run);
+           }
+  @@ -209,7 +182,9 @@
+                           .find(|id| state.objects[id].name == cast.name);
+                       if let (Some(spell), Some(lands)) = (spell, lands(state, player, cast.lands)) {
+                           let authored = legal_actions_full(state).2;
+  -                        for land in lands {
+  +                        // Second Rite is cast with manual payment and its lands stay untapped.
+  +                        let manual = cast.name == "Hidetsugu's Second Rite";
+  +                        for land in lands.into_iter().filter(|_| !manual) {
+                               let tap = authored[&land]
+                                   .iter()
+                                   .find(|a| matches!(a, GameAction::TapLandForMana { .. }))
+  @@ -222,7 +197,11 @@
+                                   object_id: spell,
+                                   card_id: state.objects[&spell].card_id,
+                                   targets: vec![],
+  -                                payment_mode: Default::default(),
+  +                                payment_mode: if manual {
+  +                                    CastPaymentMode::Manual
+  +                                } else {
+  +                                    CastPaymentMode::Auto
+  +                                },
+                               },
+                           ));
+                           next_cast += 1;
+  @@ -290,7 +269,7 @@
+   }
+
+   #[test]
+  -fn generate_rite_mind_v149_fixtures() {
+  +fn generate_rite_manual_v149_fixture() {
+       let Ok(out) = std::env::var("FIXTURE_DIR") else {
+           eprintln!("FIXTURE_DIR not set; skipping");
+           return;
