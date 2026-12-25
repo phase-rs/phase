@@ -8,6 +8,7 @@ import { StackPanelLeavingContext } from "../stackPanelLeaving.ts";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import type { GameState, StackEntry as StackEntryType } from "../../../adapter/types.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
@@ -1512,6 +1513,92 @@ describe("StackEntry", () => {
 
       expect(entryNode()).toHaveAttribute("data-grouped-ids", "77 78");
       expect(entryNode()!.style.visibility).toBe("");
+    });
+  });
+
+  describe("own-seat display names", () => {
+    const cardSize = { width: 120, height: 168 };
+
+    afterEach(() => {
+      useGameStore.setState({ gameMode: null });
+      useMultiplayerStore.setState({ playerNames: new Map() });
+    });
+
+    const controllerEntry = () => buildStackEntry({
+      id: 77,
+      source_id: 42,
+      controller: 0,
+      kind: { type: "Spell", data: { card_id: 1, actual_mana_spent: 0 } },
+    });
+
+    const mountController = (gameMode: "ai" | "spectate") => {
+      const entry = controllerEntry();
+      const gameState = createGameState({
+        objects: buildObjectMap(
+          buildGameObject({ id: 42, card_id: 1, name: "Lightning Bolt", zone: "Stack" }),
+        ),
+        stack: [entry],
+      });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for, gameMode });
+      });
+      render(<StackEntry entry={entry} index={0} isTop cardSize={cardSize} />);
+    };
+
+    it("names the controller to a watcher instead of calling seat 0 You", () => {
+      useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
+      mountController("spectate");
+
+      expect(screen.getByTestId("stack-controller-name")).toHaveAttribute("aria-label", "Ada");
+      expect(screen.queryByTitle("You")).not.toBeInTheDocument();
+    });
+
+    it("falls back to the seat name for a watcher when the controller has no lobby name", () => {
+      mountController("spectate");
+
+      expect(screen.getByTestId("stack-controller-name")).toHaveAttribute("aria-label", "Seat 1");
+    });
+
+    it("still calls the viewer's own controller You", () => {
+      useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
+      mountController("ai");
+
+      expect(screen.getByTestId("stack-controller-name")).toHaveAttribute("aria-label", "You");
+      expect(screen.queryByTitle("Ada")).not.toBeInTheDocument();
+    });
+
+    it("names player targets to a watcher instead of calling seat 0 You", () => {
+      const entry = controllerEntry();
+      const gameState = createGameState({
+        objects: buildObjectMap(
+          buildGameObject({ id: 42, card_id: 1, name: "Lightning Bolt", zone: "Stack" }),
+        ),
+        stack: [entry],
+      });
+      useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for, gameMode: "spectate" });
+      });
+      render(
+        <StackEntry
+          entry={entry}
+          index={0}
+          isTop
+          cardSize={cardSize}
+          details={{
+            source_name: "Lightning Bolt",
+            kind_label: "Spell",
+            controller: 0,
+            targets: [
+              { target: { Player: 0 }, label: "Player 0" },
+              { target: { Player: 1 }, label: "Player 1" },
+            ],
+          }}
+        />,
+      );
+
+      expect(screen.getByTestId("stack-targets-chip")).toHaveTextContent("\u2192 Ada, Grace");
+      expect(screen.queryByText(/You/)).not.toBeInTheDocument();
     });
   });
 });

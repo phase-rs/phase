@@ -86,6 +86,11 @@ describe("localContestSeats", () => {
     expect(localContestSeats([0, 1], "local", 0, [])).toEqual([0, 1]);
     expect(localContestSeats([0, 1], "local", 0, [1])).toEqual([0]);
   });
+
+  it("is empty for a watcher, who has no seat", () => {
+    expect(localContestSeats([0, 1], "ai", undefined, [])).toEqual([]);
+    expect(localContestSeats([0, 1], "spectate", undefined, [])).toEqual([]);
+  });
 });
 
 describe("stareContestPose", () => {

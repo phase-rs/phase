@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 
 import type { ObjectId, PlayerId } from "../../adapter/types.ts";
+import { useOwnSeat } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
 import { DialogShell } from "../modal/DialogShell.tsx";
@@ -81,9 +82,10 @@ export function AttachmentsDialog({ isOpen, onClose, host, attachmentIds }: Prop
 
 function useHostName(host: AttachmentHost): string {
   const { t } = useTranslation("game");
+  const ownSeat = useOwnSeat();
   const objectName = useGameStore((s) =>
     host.type === "object" ? s.gameState?.objects[host.objectId]?.name ?? null : null,
   );
   if (host.type === "object") return objectName ?? t("attachments.unknownHost");
-  return getPlayerDisplayName(host.playerId, host.playerId);
+  return getPlayerDisplayName(host.playerId, ownSeat, ownSeat === undefined ? "seat" : "opponent");
 }
