@@ -266,6 +266,58 @@ function inSight(element: HTMLElement): boolean {
   return true;
 }
 
+/**
+ * The flying copy lets the mouse through, so that hover stays with the card under it. A
+ * click made where the copy is what the player sees must not reach that card: it is
+ * dropped. Returns how to end this; a press on the copy that is still held then keeps
+ * it until its click, which the covered card would get.
+ */
+function guardCovered(card: HTMLElement): () => void {
+  const doc = card.ownerDocument;
+  const view = doc.defaultView;
+  if (!view) return () => {};
+  // Whether the open press was made on the copy; null without one that began in flight.
+  let onCopy: boolean | null = null;
+  let over = false;
+  const copyIsOnTop = ({ clientX, clientY }: MouseEvent) => {
+    const state = card.getAttribute(COPY_PEEL_ATTRIBUTE);
+    card.removeAttribute(COPY_PEEL_ATTRIBUTE);
+    const top = doc.elementFromPoint(clientX, clientY);
+    if (state !== null) card.setAttribute(COPY_PEEL_ATTRIBUTE, state);
+    return card.contains(top);
+  };
+  const remove = () => {
+    view.removeEventListener("pointerdown", down, true);
+    view.removeEventListener("pointercancel", cancel, true);
+    view.removeEventListener("click", click, true);
+  };
+  const cancel = () => {
+    onCopy = null;
+    if (over) remove();
+  };
+  const down = (event: PointerEvent) => {
+    // The press held at the landing ended without a click.
+    if (over) remove();
+    else onCopy = copyIsOnTop(event);
+  };
+  const click = (event: MouseEvent) => {
+    // From the keyboard: it is where the focus is.
+    if (event.detail === 0) return;
+    if (onCopy ?? (!over && copyIsOnTop(event))) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    cancel();
+  };
+  view.addEventListener("pointerdown", down, true);
+  view.addEventListener("pointercancel", cancel, true);
+  view.addEventListener("click", click, true);
+  return () => {
+    over = true;
+    if (!onCopy) remove();
+  };
+}
+
 /** Out of the original, swinging left, into its own place. Returns how to end it early. */
 function fly(card: HTMLElement, original: HTMLElement, speed: number, landed: () => void): () => void {
   const from = original.getBoundingClientRect();
@@ -293,19 +345,9 @@ function fly(card: HTMLElement, original: HTMLElement, speed: number, landed: ()
     opened.push(node);
   }
   card.setAttribute(COPY_PEEL_ATTRIBUTE, "flying");
-  // The copy lets the mouse through so hover stays with the card under it; a click on
-  // what is drawn there must not reach the covered card.
-  const view = card.ownerDocument.defaultView;
-  const swallowClick = (event: MouseEvent) => {
-    if (event.detail === 0) return;
-    const box = card.getBoundingClientRect();
-    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) return;
-    event.preventDefault();
-    event.stopPropagation();
-  };
-  view?.addEventListener("click", swallowClick, true);
+  const unguard = guardCovered(card);
   const close = () => {
-    view?.removeEventListener("click", swallowClick, true);
+    unguard();
     card.removeAttribute(COPY_PEEL_ATTRIBUTE);
     for (const node of opened.splice(0)) {
       const open = openNodes.get(node)!;

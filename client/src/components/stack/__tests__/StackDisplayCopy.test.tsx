@@ -593,7 +593,7 @@ describe("a copy joining an existing group", () => {
   });
 });
 
-describe("a flying copy swallows clicks on what it covers", () => {
+describe("a click while a copy flies", () => {
   const bothTargets = {
     type: "TargetSelection",
     data: {
@@ -609,7 +609,6 @@ describe("a flying copy swallows clicks on what it covers", () => {
     await receive(gameState([bolt], [boltObject(BOLT)], extra));
     render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
     const original = cardAt(BOLT);
-    original.getBoundingClientRect = () => new DOMRect(0, 0, 60, 80);
 
     const copy = spellEntry(COPY, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
     await receive(
@@ -618,40 +617,89 @@ describe("a flying copy swallows clicks on what it covers", () => {
     );
     const copyCard = cardAt(COPY);
     await waitFor(() => expect(copyCard).toHaveAttribute("data-copy-peel", "flying"));
-    copyCard.getBoundingClientRect = () => new DOMRect(100, 100, 100, 100);
-    return { original, copyCard };
+    // What the browser finds at a point, with the copy no longer letting the mouse through.
+    const top = { element: copyCard as Element };
+    document.elementFromPoint = () => copyCard.hasAttribute("data-copy-peel") ? original : top.element;
+    return { original, copyCard, top };
   }
+  afterEach(() => { Reflect.deleteProperty(document, "elementFromPoint"); });
+  const press = (card: Element) => fireEvent.pointerDown(card, { clientX: 150, clientY: 150, pointerId: 1 });
+  const click = (card: Element, detail = 1) => fireEvent.click(card, { clientX: 150, clientY: 150, detail });
+  const chose = (id: number) => ({ type: "ChooseTarget", data: { target: { Object: id } } });
 
-  it("swallows a pointer click on the original under the copy and passes the rest", async () => {
-    const { original, copyCard } = await flyingCopy();
+  it("drops a click on the original where the copy is seen, and only there", async () => {
+    const { original, copyCard, top } = await flyingCopy();
 
-    fireEvent.click(original, { clientX: 150, clientY: 150, detail: 1 });
+    press(original);
+    click(original);
+    // A click whose press came before the flight.
+    click(original);
     expect(dispatchActionMock).not.toHaveBeenCalled();
+    expect(copyCard).toHaveAttribute("data-copy-peel", "flying");
 
-    fireEvent.click(original, { clientX: 10, clientY: 10, detail: 1 });
-    expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith({ type: "ChooseTarget", data: { target: { Object: BOLT } } });
+    top.element = original;
+    press(original);
+    click(original);
+    expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith(chose(BOLT));
 
     dispatchActionMock.mockClear();
-    // Keyboard activation has no pointer position and passes.
-    fireEvent.click(original, { clientX: 150, clientY: 150, detail: 0 });
-    expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith({ type: "ChooseTarget", data: { target: { Object: BOLT } } });
+    top.element = copyCard;
+    click(original, 0);
+    expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith(chose(BOLT));
 
     await landPeel(peelFlights[0]);
-    expect(copyCard).not.toHaveAttribute("data-copy-peel");
     dispatchActionMock.mockClear();
-    fireEvent.click(copyCard, { clientX: 150, clientY: 150, detail: 1 });
-    expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith({ type: "ChooseTarget", data: { target: { Object: COPY } } });
+    press(copyCard);
+    click(copyCard);
+    expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith(chose(COPY));
   });
 
-  it("leaves no listener after a cancelled flight", async () => {
+  it("leaves a button drawn above the copy its click", async () => {
+    const { top } = await flyingCopy();
+    const button = document.createElement("button");
+    const pressed = vi.fn();
+    button.addEventListener("click", pressed);
+    document.body.append(button);
+    top.element = button;
+
+    press(button);
+    click(button);
+
+    expect(pressed).toHaveBeenCalledTimes(1);
+    button.remove();
+  });
+
+  it("drops the click of a press on the copy that ends after the landing, and no later one", async () => {
+    const { original } = await flyingCopy();
+
+    press(original);
+    await landPeel(peelFlights[0]);
+    click(original);
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+
+    click(original);
+    expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith(chose(BOLT));
+  });
+
+  it("forgets a press held at the landing that ended without a click", async () => {
+    const { original } = await flyingCopy();
+
+    press(original);
+    await landPeel(peelFlights[0]);
+    press(original);
+    click(original);
+
+    expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith(chose(BOLT));
+  });
+
+  it("drops no click after a cancelled flight", async () => {
     const { original, copyCard } = await flyingCopy();
-    dispatchActionMock.mockClear();
 
     act(() => useAnimationStore.getState().cancelPresentation());
-
     expect(copyCard).not.toHaveAttribute("data-copy-peel");
-    fireEvent.click(original, { clientX: 150, clientY: 150, detail: 1 });
-    expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith({ type: "ChooseTarget", data: { target: { Object: BOLT } } });
+    click(original);
+
+    expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith(chose(BOLT));
   });
 });
 
