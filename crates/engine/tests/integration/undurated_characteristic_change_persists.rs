@@ -404,17 +404,17 @@ fn oko_lorwyn_creature_types_persist() {
     let target = add_bear(&mut scenario, P1);
     let mut runner = scenario.build();
     set_creature_types(&mut runner, &["Bear", "Elk"]);
-    assert!(!subtypes(&runner, target).contains(&"Elk".to_string()));
+    assert!(!subtypes(&runner, target).iter().any(|i| i == "Elk"));
 
     runner
         .activate(oko, OKO_LORWYN_PLUS_TWO)
         .target_object(target)
         .resolve();
-    assert!(subtypes(&runner, target).contains(&"Elk".to_string()));
+    assert!(subtypes(&runner, target).iter().any(|i| i == "Elk"));
 
     cross_turn_boundary(&mut runner);
 
-    assert!(subtypes(&runner, target).contains(&"Elk".to_string()));
+    assert!(subtypes(&runner, target).iter().any(|i| i == "Elk"));
 }
 
 /// CR 611.2a + CR 603.10a: the returned Hellcat stays without her dies trigger
