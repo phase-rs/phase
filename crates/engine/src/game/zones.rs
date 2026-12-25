@@ -590,8 +590,8 @@ pub(super) fn restore_card_face_on_exit(
     from: Zone,
     to: Zone,
 ) {
-    // CR 712.8a + CR 400.7: Transformed permanents revert to front face on any
-    // zone exit (transform DFCs are only valid in transformed state on the battlefield).
+    // CR 712.8a + CR 400.7: A double-faced card uses its front face in zones other
+    // than the battlefield or stack.
     // `swap_object_faces` stores the face shown on the battlefield or stack as
     // its copiable values (CR 707.2), so the card in its new zone keeps no
     // anthem, counter or granted ability in it.
