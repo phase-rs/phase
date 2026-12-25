@@ -167,6 +167,11 @@ fn smasher(opposing_walkers: bool, shalai: bool) -> Smasher {
     for _ in 0..3 {
         scenario.add_basic_land(P0, ManaColor::Blue);
     }
+    // Other permanents of the chosen opponent, which must never be offered.
+    for player in [P1, P2] {
+        scenario.add_basic_land(player, ManaColor::Green);
+        scenario.add_creature(player, "Grizzly Bears", 2, 2);
+    }
     for _ in 0..6 {
         scenario.add_card_to_library_top(P0, "Island");
     }
@@ -338,9 +343,13 @@ fn curse(enchanted: PlayerId, walker_owners: &[PlayerId]) -> Curse {
         scenario.add_card_to_library_top(P0, "Plains");
         scenario.add_card_to_library_top(P1, "Plains");
     }
+    // Other permanents of the enchanted player, which must never be offered.
+    scenario.add_basic_land(enchanted, ManaColor::Green);
+    scenario.add_creature(enchanted, "Grizzly Bears", 2, 2);
     let mut runner = scenario.build();
     runner.state_mut().active_player = enchanted;
     runner.state_mut().priority_player = enchanted;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: enchanted };
     attach_to_player(runner.state_mut(), curse, enchanted);
     evaluate_layers(runner.state_mut());
     reindex_object_triggers(runner.state_mut(), curse);

@@ -8640,7 +8640,20 @@ pub(crate) fn resolution_recipient_candidates(
         return Vec::new();
     };
     let resolved = super::resolved_object_filter(state, ability, target);
-    let objects = super::resolved_battlefield_population_ids(state, ability, target)
+    // A leg naming an already-determined player carries no card type, so as an
+    // object filter it would admit every permanent that player controls. Only
+    // the other legs describe objects.
+    let object_target = match target {
+        TargetFilter::Or { filters } => TargetFilter::Or {
+            filters: filters
+                .iter()
+                .filter(|leg| leg.bound_player_controller_ref().is_none())
+                .cloned()
+                .collect(),
+        },
+        leaf => leaf.clone(),
+    };
+    let objects = super::resolved_battlefield_population_ids(state, ability, &object_target)
         .into_iter()
         .map(TargetRef::Object);
     // CR 608.2d: a leg naming an already-determined player ("that player or a
