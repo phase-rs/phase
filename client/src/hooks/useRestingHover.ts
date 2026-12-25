@@ -32,7 +32,7 @@ const cornerHolders = new Map<number, Element>();
 /** Cards on their way to a new place in the hand, by owner, each with the timer of one that has landed
  *  until its place is drawn; and the hovers that wait for them to come to rest. */
 const reorderFlights = new Map<string, number | null>();
-const waitingForRest = new Set<() => void>();
+const waitingForRest = new Set<{ look: () => void; discard?: () => void }>();
 
 /** A reordered card flies past under a still pointer, and so do the cards that make way for it: none of
  *  them is what the pointer rests on. Hover waits until `landReorder` with the same owner. */
@@ -47,9 +47,9 @@ export function landReorder(owner: string): void {
   reorderFlights.set(owner, window.setTimeout(() => {
     reorderFlights.delete(owner);
     if (reorderFlights.size > 0) return;
-    const looks = Array.from(waitingForRest);
+    const waits = Array.from(waitingForRest);
     waitingForRest.clear();
-    for (const look of looks) look();
+    for (const { look } of waits) look();
   }, STOPPED_MS));
 }
 
@@ -57,15 +57,19 @@ export function landReorder(owner: string): void {
 export function forgetReorderFlights(): void {
   for (const timer of reorderFlights.values()) window.clearTimeout(timer ?? undefined);
   reorderFlights.clear();
+  const waits = Array.from(waitingForRest);
   waitingForRest.clear();
+  for (const { discard } of waits) discard?.();
 }
 
 /** Runs `look` once no reordered card is on its way any more, unless the returned function calls it off.
+ *  A waiting hover also passes `discard`, which forgetReorderFlights runs if the wait is abandoned.
  *  Null, and nothing runs, when none is on its way now. */
-export function afterReorderFlight(look: () => void): (() => void) | null {
+export function afterReorderFlight(look: () => void, discard?: () => void): (() => void) | null {
   if (reorderFlights.size === 0) return null;
-  waitingForRest.add(look);
-  return () => { waitingForRest.delete(look); };
+  const waiting = { look, discard };
+  waitingForRest.add(waiting);
+  return () => { waitingForRest.delete(waiting); };
 }
 
 /** Hover for elements the pointer has to cross to reach something else.
@@ -162,7 +166,7 @@ export function useRestingHover(
   const settle = () => {
     forgetWait();
     if (restingRef.current) return;
-    const stop = afterReorderFlight(look);
+    const stop = afterReorderFlight(look, forsake);
     if (stop) {
       stopWaiting.current = stop;
       follow();

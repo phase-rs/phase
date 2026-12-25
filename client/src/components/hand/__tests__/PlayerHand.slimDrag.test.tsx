@@ -310,6 +310,7 @@ describe("slim hand drag band", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     dragDouble.animate.mockImplementation(() => new Promise(() => {}));
     const { gameSessionGeneration } = useGameStore.getState();
+    let restoreSpies: (() => void) | undefined;
     try {
       setHand();
       const { container } = render(<PlayerHand slimBar />);
@@ -318,18 +319,82 @@ describe("slim hand drag band", () => {
       dragDouble.animate.mockClear();
       drag(HAND[0], pan(500, BAND_ABOVE_RESTING_PEEK, -20));
       await vi.waitFor(() => expect(dragDouble.animate).toHaveBeenCalled());
+      const second = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND[1]}"]`)!;
+      const secondLayer = second.closest<HTMLElement>("[data-hand-peek]")!;
+      const added = vi.spyOn(window, "addEventListener");
+      const removed = vi.spyOn(window, "removeEventListener");
+      restoreSpies = () => { added.mockRestore(); removed.mockRestore(); };
+      // The next card enters while the dropped card is on its way, and waits for it to land.
+      fireEvent.pointerEnter(second, { pointerType: "mouse", pointerId: 9, buttons: 0, clientX: 260, clientY: 460 });
+      act(() => vi.advanceTimersByTime(30));
+      const listeners = added.mock.calls.filter(([type, , capture]) =>
+        capture === true && ["pointermove", "pointerout", "pointercancel"].includes(type));
+      expect(listeners, "a waiting hover follows the pointer").toHaveLength(3);
+      expect(secondLayer, "and has not rested yet").toHaveAttribute("data-hand-peek", "resting");
       const hovered = vi.fn();
       expect(afterReorderFlight(hovered), "a card is on its way").not.toBeNull();
       act(() => useGameStore.setState({ gameSessionGeneration: gameSessionGeneration + 1 }));
+      for (const args of listeners) expect(removed).toHaveBeenCalledWith(...args);
       expect(container.querySelector(`[data-hand-card][data-object-id="${HAND[0]}"]`), "React keeps the card").toBe(card);
       expect(afterReorderFlight(() => {}), "hover is free at once").toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(2 * RETURN_SETTLE_FALLBACK_MS); });
       expect(hovered, "the old game's hover").not.toHaveBeenCalled();
+      expect(secondLayer, "the waiting hover never fires").toHaveAttribute("data-hand-peek", "resting");
+      // A fresh hover, by another pointer, settles at once.
+      fireEvent.pointerEnter(second, { pointerType: "mouse", pointerId: 10, buttons: 0, clientX: 260, clientY: 460 });
+      act(() => vi.advanceTimersByTime(100));
+      expect(secondLayer, "a fresh hover works").toHaveAttribute("data-hand-peek", "active");
     } finally {
+      restoreSpies?.();
       useGameStore.setState({ gameSessionGeneration });
       dragDouble.animate.mockImplementation(async () => undefined);
     }
   });
+
+  it.each(["stays over the card face", "moves out onto the board"] as const)(
+    "decides a slim hover by the pointer once a reordered card lands when it %s",
+    async (where) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      let land: (() => void) | undefined;
+      dragDouble.animate.mockImplementation(() => new Promise((resolve) => { land = () => resolve(undefined); }));
+      try {
+        setHand();
+        const { container } = render(<PlayerHand slimBar />);
+        container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
+        dragDouble.animate.mockClear();
+        drag(HAND[0], pan(500, BAND_ABOVE_RESTING_PEEK, -20));
+        const card = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND[1]}"]`)!;
+        const layer = card.closest<HTMLElement>("[data-hand-peek]")!;
+        const face = card.querySelector<HTMLElement>("[data-hand-card-face]")!;
+        expect(layer.contains(face), "the hit is a descendant of the hover surface").toBe(true);
+        // Hit test by where the pointer is: only the face's box finds the face, anywhere else the board.
+        Object.defineProperty(document, "elementFromPoint", {
+          configurable: true,
+          writable: true,
+          value: (x: number, y: number) => (x >= 200 && x <= 300 && y >= 400 && y <= 540 ? face : document.body),
+        });
+        const mouse = { pointerType: "mouse", pointerId: 9, buttons: 0 };
+        // The card enters while the reordered card is still on its way, and waits.
+        fireEvent.pointerEnter(card, { ...mouse, clientX: 260, clientY: 460 });
+        act(() => vi.advanceTimersByTime(30));
+        expect(layer, "the card waits for the flight").toHaveAttribute("data-hand-peek", "resting");
+        if (where === "moves out onto the board") {
+          fireEvent.pointerMove(document.body, { ...mouse, clientX: 600, clientY: 8 });
+        }
+        await vi.waitFor(() => expect(dragDouble.animate).toHaveBeenCalled());
+        expect(land, "the return animation started").toBeDefined();
+        await act(async () => {
+          land!();
+          await Promise.resolve();
+        });
+        act(() => vi.advanceTimersByTime(20));
+        expect(layer, "the pointer decides the hover when the flight lands")
+          .toHaveAttribute("data-hand-peek", where === "stays over the card face" ? "active" : "resting");
+      } finally {
+        dragDouble.animate.mockImplementation(async () => undefined);
+      }
+    },
+  );
 
   it("lifts the next card as usual after a card is dropped back in its own slot", () => {
     vi.useFakeTimers();

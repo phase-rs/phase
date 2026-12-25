@@ -138,6 +138,186 @@ describe("useRestingHover", () => {
     expect(onRest).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["pointercancel", "pointerout"] as const)(
+    "does not rest after the owner's %s during a flight, though the pointer stays over the card",
+    (type) => {
+      const { onRest, probe, wait } = setup();
+      hitTestAt(probe, 254, 444);
+      const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+      startReorderFlight("flight");
+      fireEvent.pointerEnter(probe, { ...mouse, clientX: 254, clientY: 444 });
+      wait();
+      const gone = { ...mouse, clientX: 254, clientY: 444, relatedTarget: null };
+      if (type === "pointercancel") fireEvent.pointerCancel(document.body, gone);
+      else fireEvent.pointerOut(document.body, gone);
+      act(() => landReorder("flight"));
+      wait();
+      expect(onRest).not.toHaveBeenCalled();
+      expect(probe.dataset.resting).toBe("false");
+      fireEvent.pointerEnter(probe, { pointerId: 2, pointerType: "pen", buttons: 0, clientX: 254, clientY: 444 });
+      wait();
+      expect(onRest).toHaveBeenCalledTimes(1);
+      expect(probe.dataset.resting).toBe("true");
+    },
+  );
+
+  it("keeps a hover waiting for a flight when a pointerout has a destination", () => {
+    const { onRest, probe, wait } = setup();
+    hitTestAt(probe, 254, 444);
+    const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+    startReorderFlight("flight");
+    fireEvent.pointerEnter(probe, { ...mouse, clientX: 254, clientY: 444 });
+    wait();
+    fireEvent.pointerOut(document.body, { ...mouse, relatedTarget: probe, clientX: 254, clientY: 444 });
+    act(() => landReorder("flight"));
+    wait();
+    expect(onRest).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a hover waiting for a flight alone when another pointer cancels, leaves or moves", () => {
+    const { onRest, probe, wait } = setup();
+    hitTestAt(probe, 254, 444);
+    const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+    const other = { pointerId: 2, pointerType: "pen", buttons: 0 };
+    startReorderFlight("flight");
+    fireEvent.pointerEnter(probe, { ...mouse, clientX: 254, clientY: 444 });
+    wait();
+    fireEvent.pointerCancel(document.body, { ...other, clientX: 600, clientY: 8 });
+    fireEvent.pointerOut(document.body, { ...other, relatedTarget: null, clientX: 600, clientY: 8 });
+    fireEvent.pointerMove(document.body, { ...other, clientX: 600, clientY: 8 });
+    fireEvent.pointerMove(probe, { ...other, clientX: 600, clientY: 8 });
+    act(() => landReorder("flight"));
+    wait();
+    expect(onRest).toHaveBeenCalledTimes(1);
+    expect(onRest).toHaveBeenCalledWith(probe, { x: 254, y: 444 });
+  });
+
+  it("drops a hover waiting for a flight when its own pointer presses", () => {
+    const { onRest, probe, wait } = setup();
+    hitTestAt(probe, 254, 444);
+    const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+    startReorderFlight("flight");
+    fireEvent.pointerEnter(probe, { ...mouse, clientX: 254, clientY: 444 });
+    wait();
+    fireEvent.pointerDown(probe, { ...mouse, buttons: 1, clientX: 254, clientY: 444 });
+    act(() => landReorder("flight"));
+    wait();
+    expect(onRest).not.toHaveBeenCalled();
+  });
+
+  it("leaves a hover waiting for a flight alone when another pointer presses", () => {
+    const { onRest, probe, wait } = setup();
+    hitTestAt(probe, 254, 444);
+    const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+    startReorderFlight("flight");
+    fireEvent.pointerEnter(probe, { ...mouse, clientX: 254, clientY: 444 });
+    wait();
+    fireEvent.pointerDown(probe, { pointerId: 2, pointerType: "pen", buttons: 1, clientX: 600, clientY: 8 });
+    act(() => landReorder("flight"));
+    wait();
+    expect(onRest).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a hover waiting for a flight when its pointer moves with a button held", () => {
+    const { onRest, probe, wait } = setup();
+    hitTestAt(probe, 254, 444);
+    const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+    startReorderFlight("flight");
+    fireEvent.pointerEnter(probe, { ...mouse, clientX: 254, clientY: 444 });
+    wait();
+    fireEvent.pointerMove(probe, { ...mouse, buttons: 1, clientX: 254, clientY: 444 });
+    act(() => landReorder("flight"));
+    wait();
+    expect(onRest).not.toHaveBeenCalled();
+  });
+
+  it("removes the listeners of a hover waiting for a flight when unmounted", () => {
+    vi.useFakeTimers();
+    const onRest = vi.fn();
+    const view = render(<Probe onRest={onRest} />);
+    const probe = view.getByTestId("probe");
+    hitTestAt(probe, 254, 444);
+    const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    startReorderFlight("flight");
+    fireEvent.pointerEnter(probe, { ...mouse, clientX: 254, clientY: 444 });
+    act(() => vi.advanceTimersByTime(200));
+    const listeners = added.mock.calls.filter(([type, , capture]) =>
+      capture === true && ["pointermove", "pointerout", "pointercancel"].includes(type));
+    expect(listeners).toHaveLength(3);
+    act(() => view.unmount());
+    for (const args of listeners) expect(removed).toHaveBeenCalledWith(...args);
+    act(() => landReorder("flight"));
+    act(() => vi.advanceTimersByTime(200));
+    expect(onRest).not.toHaveBeenCalled();
+  });
+
+  it("removes the listeners of a hover waiting for a flight when its rest is cancelled", () => {
+    vi.useFakeTimers();
+    const onRest = vi.fn();
+    let cancel = () => {};
+    const Cancelable = () => {
+      const { resting, handlers, cancelRest } = useRestingHover(onRest);
+      cancel = cancelRest;
+      return <div data-testid="probe" data-resting={resting} {...handlers} />;
+    };
+    const probe = render(<Cancelable />).getByTestId("probe");
+    hitTestAt(probe, 254, 444);
+    const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    startReorderFlight("flight");
+    fireEvent.pointerEnter(probe, { ...mouse, clientX: 254, clientY: 444 });
+    act(() => vi.advanceTimersByTime(200));
+    const listeners = added.mock.calls.filter(([type, , capture]) =>
+      capture === true && ["pointermove", "pointerout", "pointercancel"].includes(type));
+    expect(listeners).toHaveLength(3);
+    act(() => cancel());
+    for (const args of listeners) expect(removed).toHaveBeenCalledWith(...args);
+    act(() => landReorder("flight"));
+    act(() => vi.advanceTimersByTime(200));
+    expect(onRest).not.toHaveBeenCalled();
+    fireEvent.pointerEnter(probe, { pointerId: 2, pointerType: "pen", buttons: 0, clientX: 254, clientY: 444 });
+    act(() => vi.advanceTimersByTime(200));
+    expect(onRest).toHaveBeenCalledTimes(1);
+  });
+
+  it("follows the pointer again for a later flight after a hover has come to rest", () => {
+    const { onRest, probe, wait } = setup();
+    hitTestAt(probe, 254, 444);
+    const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+    fireEvent.pointerEnter(probe, { ...mouse, clientX: 254, clientY: 444 });
+    wait();
+    expect(onRest).toHaveBeenCalledTimes(1);
+    fireEvent.pointerLeave(probe, { ...mouse, relatedTarget: document.body, clientX: 600, clientY: 8 });
+    startReorderFlight("flight");
+    fireEvent.pointerEnter(probe, { ...mouse, clientX: 254, clientY: 444 });
+    wait();
+    fireEvent.pointerMove(document.body, { ...mouse, clientX: 600, clientY: 8 });
+    act(() => landReorder("flight"));
+    wait();
+    expect(onRest).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops following the pointer once the card is at rest", () => {
+    const { onRest, probe, wait } = setup();
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    const captures = () => added.mock.calls.filter(([type, , capture]) =>
+      capture === true && ["pointermove", "pointerout", "pointercancel"].includes(type));
+    sample(probe, "pointerMove", 0, 100);
+    sample(probe, "pointerMove", 16, 108);
+    expect(onRest).toHaveBeenCalledTimes(1);
+    expect(captures()).toHaveLength(3);
+    for (const args of captures()) expect(removed).toHaveBeenCalledWith(...args);
+    sample(probe, "pointerMove", 18, 116);
+    expect(captures()).toHaveLength(3);
+    wait();
+    expect(onRest).toHaveBeenCalledTimes(1);
+    expect(probe.dataset.resting).toBe("true");
+  });
+
   it.each([["another element", () => document.body], ["nothing, outside the window", () => null]])(
     "does not rest when the card has moved away and the pointer is over %s",
     (_name, under) => {
@@ -270,6 +450,10 @@ describe("useRestingHover", () => {
     expect(held.dataset.resting).toBe("true");
     expect(hand.release).not.toHaveBeenCalled();
     expect(hand.back).not.toHaveBeenCalled();
+    // A pointerout that names where it went is not the pointer leaving the window.
+    fireEvent.pointerOut(document.body, { ...owner, relatedTarget: held });
+    expect(held.dataset.resting).toBe("true");
+    expect(hand.release).not.toHaveBeenCalled();
     expect(listeners).toHaveLength(3);
     for (const args of listeners) expect(removed).not.toHaveBeenCalledWith(...args);
 
@@ -365,5 +549,41 @@ describe("useRestingHover", () => {
     rest();
     toCorner(null);
     expect(held.dataset.resting).toBe("false");
+  });
+
+  it("does not hold a corner for a pointer that leaves before the card has rested", () => {
+    vi.useFakeTimers();
+    const hand = { release: vi.fn(), back: vi.fn() };
+    const Held = () => {
+      const { resting, handlers } = useRestingHover(() => {}, hand);
+      return <div data-testid="held" data-resting={resting} {...handlers} />;
+    };
+    const held = render(<Held />).getByTestId("held");
+    held.getBoundingClientRect = () => new DOMRect(0, 0, 100, 140);
+    const mouse = { pointerType: "mouse", pointerId: 7, buttons: 0 };
+    fireEvent.pointerEnter(held, mouse);
+    fireEvent.pointerLeave(held, { ...mouse, relatedTarget: document.body, clientX: 4, clientY: 136 });
+    fireEvent.pointerOut(document.body, { ...mouse, relatedTarget: null });
+    expect(held.dataset.resting).toBe("false");
+    expect(hand.release).not.toHaveBeenCalled();
+  });
+
+  it("keeps a held corner when its pointer comes back onto the card", () => {
+    vi.useFakeTimers();
+    const hand = { release: vi.fn(), back: vi.fn() };
+    const Held = () => {
+      const { resting, handlers } = useRestingHover(() => {}, hand);
+      return <div data-testid="held" data-resting={resting} {...handlers} />;
+    };
+    const held = render(<Held />).getByTestId("held");
+    held.getBoundingClientRect = () => new DOMRect(0, 0, 100, 140);
+    const mouse = { pointerType: "mouse", pointerId: 7, buttons: 0 };
+    fireEvent.pointerEnter(held, mouse);
+    act(() => vi.advanceTimersByTime(200));
+    fireEvent.pointerLeave(held, { ...mouse, relatedTarget: document.body, clientX: 4, clientY: 136 });
+    fireEvent.pointerMove(held, { ...mouse, clientX: 50, clientY: 20 });
+    expect(hand.back).toHaveBeenCalledTimes(1);
+    expect(hand.release).not.toHaveBeenCalled();
+    expect(held.dataset.resting).toBe("true");
   });
 });
