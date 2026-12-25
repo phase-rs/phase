@@ -5005,6 +5005,15 @@ pub struct CounterAddedRecord {
     pub owner: PlayerId,
 }
 
+type CounterAddedKey = (ObjectId, Option<u64>, CounterType);
+
+impl CounterAddedRecord {
+    /// A re-entered recipient is a new object (CR 400.7), so its records get their own bucket.
+    fn ledger_key(&self) -> CounterAddedKey {
+        (self.object_id, self.incarnation, self.counter_type.clone())
+    }
+}
+
 /// CR 122.6: one counter-placement event and how many identical ones were made this turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CounterAddedEntry {
@@ -5031,10 +5040,10 @@ impl CounterAddedEntry {
 #[serde(transparent)]
 pub struct CounterAddedLedger {
     entries: im::Vector<CounterAddedEntry>,
-    /// Entry positions by recipient and counter type, ascending; `None` until rebuilt from
-    /// `entries`, as after a load or an in-place record edit.
+    /// Entry positions by recipient incarnation and counter type, ascending; `None` until
+    /// rebuilt from `entries`, as after a load or an in-place record edit.
     #[serde(skip)]
-    index: Option<im::HashMap<(ObjectId, CounterType), Vec<usize>>>,
+    index: Option<im::HashMap<CounterAddedKey, Vec<usize>>>,
 }
 
 impl CounterAddedLedger {
@@ -5055,13 +5064,13 @@ impl CounterAddedLedger {
             let mut index = im::HashMap::new();
             for (position, entry) in entries.iter().enumerate() {
                 index
-                    .entry((entry.record.object_id, entry.record.counter_type.clone()))
+                    .entry(entry.record.ledger_key())
                     .or_insert_with(Vec::new)
                     .push(position);
             }
             index
         });
-        let key = (record.object_id, record.counter_type.clone());
+        let key = record.ledger_key();
         let hit = index.get(&key).and_then(|positions| {
             positions.iter().copied().find(|&position| {
                 #[cfg(feature = "test-support")]

@@ -7,14 +7,19 @@ use engine::game::filter::{
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
+use engine::game::perf_counters::period_batch_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityKind, Comparator, CountScope, Effect, FilterProp, PtStat, PtValueScope, QuantityExpr,
     TargetFilter, TypedFilter,
 };
+use engine::types::actions::GameAction;
 use engine::types::counter::{CounterMatch, CounterType};
-use engine::types::game_state::{CounterAddedLedger, GameState, RecordEachCounterPlacement};
+use engine::types::game_state::{
+    CastPaymentMode, CounterAddedLedger, GameState, LoopDetectionMode, RecordEachCounterPlacement,
+    WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
@@ -315,4 +320,67 @@ fn a_saved_ledger_without_repeats_restores_one_event_per_entry() {
     let mut zero = json;
     zero[0]["repeats"] = serde_json::json!(0);
     assert!(serde_json::from_value::<CounterAddedLedger>(zero).is_err());
+}
+
+/// Viscera Seer ("Sacrifice a creature: Scry 1.") sacrifices Kitchen Finks, which persists past
+/// Vizier of Remedies and gains 2 life on entering, so Archangel of Thune puts a +1/+1 counter on
+/// each creature, the returned Finks included.
+fn sacrifice_finks(runner: &mut GameRunner, seer: ObjectId, finks: ObjectId) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: seer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Viscera Seer activates");
+    for _ in 0..64 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::PayCost { .. } => GameAction::SelectCards { cards: vec![finks] },
+            WaitingFor::ScryChoice { cards, .. } => GameAction::SelectCards { cards },
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("the loop's answer is legal");
+    }
+    panic!("the sacrifice never settled");
+}
+
+/// CR 122.6 + CR 400.7: each returned Kitchen Finks is a new object, so recording Archangel of
+/// Thune's counters on it compares at most twice the ledger entries over 2k returns as over k.
+#[test]
+fn counters_on_a_re_entered_recipient_record_in_work_linear_in_its_returns() {
+    let [few, many] = [8u32, 16].map(|returns| {
+        let db = shared_card_db().expect("the checked-in fixture holds the printed cards");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let finks = scenario.add_real_card(P0, "Kitchen Finks", Zone::Battlefield, db);
+        let seer = scenario.add_real_card(P0, "Viscera Seer", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Vizier of Remedies", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Archangel of Thune", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Off;
+        sacrifice_finks(&mut runner, seer, finks);
+        let incarnation = runner.state().objects[&finks].incarnation;
+        let entries = runner.state().counter_added_this_turn.len();
+        let before = period_batch_counters();
+        for _ in 0..returns {
+            sacrifice_finks(&mut runner, seer, finks);
+        }
+        let compares = period_batch_counters().since(before).ledger_compares;
+        let state = runner.state();
+        assert_eq!(
+            state.objects[&finks].incarnation - incarnation,
+            2 * u64::from(returns),
+            "reach: each sacrifice moves Finks out and back"
+        );
+        assert_eq!(
+            state.counter_added_this_turn.len() - entries,
+            returns as usize,
+            "one new entry per returned Finks"
+        );
+        assert!(compares >= 3 * u64::from(returns), "reach: {compares}");
+        compares
+    });
+    assert!(many <= 2 * few, "{few} vs {many}");
 }
