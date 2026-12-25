@@ -27,6 +27,7 @@ use engine::types::phase::Phase;
 use engine::types::player::{PlayerCounterKind, PlayerId};
 
 const ANIMATION_MODULE: &str = "Whenever one or more +1/+1 counters are put on a permanent you control, you may pay {1}. If you do, create a 1/1 colorless Servo artifact creature token.\n{3}, {T}: Choose a counter on target permanent or player. Give that permanent or player another counter of that kind.";
+const GLISTENER_ELF: &str = "Infect (This creature deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)";
 const VORINCLEX: &str = "Trample, haste\nIf you would put one or more counters on a permanent or player, put twice that many of each of those kinds of counters on that permanent or player instead.\nIf an opponent would put one or more counters on a permanent or player, they put half that many of each of those kinds of counters on that permanent or player instead, rounded down.";
 
 fn contains_unimplemented(def: &AbilityDefinition) -> bool {
@@ -258,7 +259,7 @@ fn player_whose_teammate_is_poisoned_gets_a_poison_counter() {
         scenario.at_phase(Phase::PreCombatMain);
         let module = add_module(&mut scenario);
         let elf = scenario
-            .add_creature_from_oracle(P0, "Glistener Elf", 1, 1, "Infect")
+            .add_creature_from_oracle(P0, "Glistener Elf", 1, 1, GLISTENER_ELF)
             .id();
         let mut runner = scenario.build();
         let index = module_ability(&runner, module);

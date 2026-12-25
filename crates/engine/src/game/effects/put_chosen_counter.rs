@@ -173,8 +173,8 @@ pub fn resolve(
             });
         if let Some(addition) = addition {
             if !super::counters::apply_counter_addition_plan_item(state, addition, None, events) {
-                // CR 616.1: the affected player is ordering replacements. The
-                // parked completion publishes this effect once the counter lands.
+                // CR 616.1: the affected player is ordering replacements. The parked
+                // completion publishes this effect once that order is settled.
                 super::counters::stash_pending_counter_additions(
                     state,
                     Vec::new(),
