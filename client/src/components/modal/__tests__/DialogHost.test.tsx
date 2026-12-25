@@ -641,7 +641,7 @@ describe("DialogHost around an answered prompt", () => {
     act(() => useUiStore.setState({ answeredPrompt: null }));
 
     expect(document.activeElement).toBe(option);
-    expect(faded()).not.toContain("opacity-0");
+    expectInReach();
     expect(faded()).not.toContain("transition-opacity");
   });
 
