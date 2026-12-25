@@ -18,7 +18,7 @@ import { QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS, QUIET_REMOVAL_LIFT_PX } 
 import { useGameStore } from "../../stores/gameStore.ts";
 import type { PresentingBounds } from "../../utils/visibleRect.ts";
 import { swingHome } from "./CardSlamAnimation.tsx";
-import { type CardPose, CARD_SURFACE_IDENTITY_ATTRIBUTES, faceImages, measureCardPose, measureSurface } from "./cardVfx/cardAnchors.ts";
+import { type CardPose, CARD_SURFACE_IDENTITY_ATTRIBUTES, faceImages, measureCardPose } from "./cardVfx/cardAnchors.ts";
 import type { StartPileCard } from "./cardVfx/cardVfxSpecs.ts";
 import { drawSurface, measureSurfaceLayout } from "./cardVfx/surfaceTexture.ts";
 import { playDeathShatter, SHATTER_PADDING } from "./deathShatterCanvas.ts";
@@ -37,8 +37,6 @@ const slideProgress = cubicBezier(...SLIDE_CURVE);
 /** The slide's share of the step, after the frames that copy the card. The rest is the renderer's margin. */
 const SLIDE_STEP_SHARE = 0.8;
 const PREPARE_MS = 32;
-/** The share of the slide in which the copy of a see-through pile comes up over it. */
-const COME_UP_SHARE = 0.25;
 /** Shorter than this a slide is a jump; the number shows without one. */
 const SLIDE_MIN_MS = 50;
 /** A number that does not move, before pace. */
@@ -187,21 +185,16 @@ function copyCard(pile: HTMLElement, width: number): HTMLElement {
   return slot;
 }
 
-/** The copy's way from the pile's painted look to the plain one it leaves with, or `null` where the pile is painted plain.
- *  A see-through copy at once on a see-through pile would brighten it, so the copy comes up to the pile's opacity first. */
+/** The filters around the pile, which the copy loses on its way, or `null` where there are none. The copy is solid
+ *  from its first frame, also where the pile is painted see-through. */
 function lookFrames(pile: HTMLElement): Keyframe[] | null {
-  const { opacity } = measureSurface(pile, new DOMRect());
   // The tile's own filter is in the copy; those around it are not.
   const filters: string[] = [];
   for (let around = pile.parentElement; around; around = around.parentElement) {
     const { filter } = getComputedStyle(around);
     if (filter && filter !== "none") filters.push(filter);
   }
-  if (opacity >= 1 && filters.length === 0) return null;
-  const filter = filters.join(" ") || "none";
-  return [
-    { opacity: opacity < 1 ? 0 : 1, filter }, { opacity, filter, offset: COME_UP_SHARE }, { opacity: 1, filter: "none" },
-  ];
+  return filters.length === 0 ? null : [{ filter: filters.join(" ") }, { filter: "none" }];
 }
 
 const lossText = (lost: number) => `−${lost}`;

@@ -216,10 +216,11 @@ describe("a card sliding out of its pile", () => {
   });
 
   it.each([
-    ["a small tilt or a phone", "0.85", "1", "none", 0.85],
-    ["a dimmed seat too", "0.85", "0.5", "grayscale(100%)", 0.425],
-    ["a grey seat only", "1", "1", "grayscale(100%)", 1],
-  ])("takes over the pile's painted look without a step, and is plain by its rest: %s", (_name, own, seat, filter, painted) => {
+    ["a small tilt or a phone", "0.85", "1", "none"],
+    ["a dimmed seat too", "0.85", "0.5", "grayscale(100%)"],
+    ["a grey seat only", "1", "1", "grayscale(100%)"],
+    ["a plain pile", "1", "1", "none"],
+  ])("is solid from the frame it sets out, and loses the seat's filter by its rest: %s", (_name, own, seat, filter) => {
     const board = pileOnBoard(BEARS);
     board.pile.style.opacity = own;
     Object.assign(board.pile.parentElement!.style, { opacity: seat, filter });
@@ -227,19 +228,13 @@ describe("a card sliding out of its pile", () => {
     const card = slidingCard()!;
     expect(card.style.opacity).toBe("0");
     vi.advanceTimersByTime(SET_OUT_MS);
-    const [first, taken, last] = animations.find(({ target, frames }) => target === card && "opacity" in frames[0])!.frames;
-    // On a see-through pile the copy adds nothing at first, then stands at the pile's own opacity.
-    expect(first).toMatchObject({ opacity: painted < 1 ? 0 : 1, filter });
-    expect(taken.opacity).toBeCloseTo(painted);
-    expect(taken.filter).toBe(filter);
-    expect(last).toMatchObject({ opacity: 1, filter: "none" });
-  });
-
-  it("covers an opaque pile at once", () => {
-    play();
-    vi.advanceTimersByTime(SET_OUT_MS);
-    expect(slidingCard()!.style.opacity).toBe("1");
-    expect(animations.some(({ target, frames }) => target === slidingCard() && "opacity" in frames[0])).toBe(false);
+    expect(card.style.opacity).toBe("1");
+    const frames = animations.filter(({ target }) => target === card).flatMap((call) => call.frames);
+    expect(frames.filter((frame) => "opacity" in frame)).toEqual([]);
+    expect(frames.filter((frame) => "filter" in frame).map((frame) => frame.filter))
+      .toEqual(filter === "none" ? [] : [filter, "none"]);
+    // Never darker than the card itself, at any point: from the dimmed pile its brightness only rises.
+    expect(card.style.filter).toBe("");
   });
 
   it("leaves a pile rocking from a hit at the pile's home, number and all", () => {
