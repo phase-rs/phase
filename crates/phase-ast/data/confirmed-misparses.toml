@@ -716,7 +716,6 @@ face = [
   { key = "gate to the afterlife", class = "condition_wrong", clauses = ["If you search your library this way, shuffle."] },
   { key = "gathering stone", class = "condition_wrong", clauses = ["If you don't put the card into your hand, you may put it into your graveyard."] },
   { key = "gauntlet of power", class = "dropped_qualifier", clauses = ["Whenever a basic land is tapped for mana of the chosen color, its controller adds an additional one mana of that color."] },
-  { key = "gavel of the righteous", class = "wrong_object", clauses = ["As long as this Equipment has four or more counters on it, equipped creature has double strike."] },
   { key = "gaze of pain", class = "wrong_object", clauses = ["If you do, it assigns no combat damage this turn."] },
   { key = "geist of regret", class = "wrong_object", clauses = ["When Geist of Regret enters the battlefield, put a random instant card from your library into your graveyard.", "Then put a random sorcery card from your library into your graveyard."] },
   { key = "gem of becoming", class = "extra_effect", clauses = ["Reveal those cards, put them into your hand, then shuffle."] },
