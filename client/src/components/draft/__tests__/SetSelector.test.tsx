@@ -439,6 +439,23 @@ describe("SetSelector", () => {
     expect(offeredSets()).toEqual(newest);
   });
 
+  it.each([
+    ["the request fails", async () => Promise.reject(new TypeError("offline"))],
+    ["the response is an error", async () => ({ ok: false }) as Response],
+    [
+      "the body is not JSON",
+      async () => ({ ok: true, json: async () => JSON.parse("<html>") }) as unknown as Response,
+    ],
+  ])("lists the sets without icons when %s for the icon feed", async (_, iconResponse) => {
+    const served = fetch;
+    vi.stubGlobal("fetch", (url: string) => (url.includes("scryfall") ? iconResponse() : served(url)));
+    render(<SetSelector onStartDraft={vi.fn()} defaultPackCount={3} />);
+
+    await screen.findByRole("button", { name: "Add a pack of Innistrad" });
+    expect(offeredSets()).toEqual(["Dark Ascension", "Innistrad"]);
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+  });
+
   it("fills every open pack from a set tile", async () => {
     const onStartDraft = vi.fn();
     render(<SetSelector onStartDraft={onStartDraft} defaultPackCount={3} />);

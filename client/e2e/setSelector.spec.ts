@@ -92,6 +92,47 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
   });
 }
 
+test("a window too short for a stuck bar lets it scroll away", async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  await openPicker(page, "/draft/quick");
+  const tile = deepTile(page);
+  await center(tile);
+  await tile.click();
+
+  // The bar is above the fold here, and a pack edit still leaves the grid still.
+  await expectStill(tile, async () => {
+    await tile.click();
+    await expect(button(page, "Remove pack 2")).toBeAttached();
+  });
+  await expect(button(page, "Start Draft")).not.toBeInViewport();
+  await expect(button(page, "Remove pack 1")).not.toBeInViewport();
+});
+
+test("every control in the picker is at least 44 by 44", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openPicker(page, "/draft/quick");
+  await center(deepTile(page));
+  // One chosen pack brings up every control: reorder, remove, clear, both fills.
+  await deepTile(page).click();
+  await expect(button(page, "Fill the remaining 2 packs with Set number 120")).toBeVisible();
+
+  // The picker's own controls; its first block is the shared bot difficulty selector.
+  const tooSmall = () =>
+    page.getByRole("searchbox").evaluate((search) =>
+      Array.from(search.closest("div.gap-6")!.querySelectorAll(":scope > :not(:first-child) :is(button, input)"))
+        .map((control) => ({ control, box: control.getBoundingClientRect() }))
+        .filter(({ box }) => box.width < 44 || box.height < 44)
+        .map(({ control, box }) => `${control.getAttribute("aria-label") ?? control.textContent}: ${box.width}x${box.height}`),
+    );
+  expect(await tooSmall()).toEqual([]);
+
+  // A full list hides the tile shortcuts, which keep their size.
+  await button(page, "Fill the remaining 2 packs with Set number 120").click();
+  await expect(button(page, "Remove pack 3")).toBeVisible();
+  expect(await tooSmall()).toEqual([]);
+  await page.screenshot({ path: test.info().outputPath("targets.png") });
+});
+
 test("a pack edit after the window is resized leaves the grid still", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openPicker(page, "/draft/quick?mode=sealed");

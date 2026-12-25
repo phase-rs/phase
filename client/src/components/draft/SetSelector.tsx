@@ -129,6 +129,22 @@ function useStableScrollBelow(
   }, [ref, anchorRef, changeKey]);
 }
 
+/**
+ * Every control in the picker is at least 44 by 44, whatever its visual size:
+ * the small menu button sizes are 32px on their own.
+ */
+const TOUCH_TARGET = "min-h-11 min-w-11";
+
+/** The set icons only decorate the tiles, so no failure here may cost the list. */
+async function loadSetIcons(): Promise<Record<string, ScryfallSetEntry>> {
+  try {
+    const response = await fetch(__SCRYFALL_SETS_URL__);
+    return response.ok ? await response.json() : {};
+  } catch {
+    return {};
+  }
+}
+
 // ── Component ───────────────────────────────────────────────────────────
 
 export function SetSelector({
@@ -160,16 +176,13 @@ export function SetSelector({
 
     async function loadSets() {
       try {
-        const [poolsResp, setsResp] = await Promise.all([
+        const [poolsResp, scryfallSets] = await Promise.all([
           fetch(__DRAFT_POOLS_URL__),
-          fetch(__SCRYFALL_SETS_URL__),
+          loadSetIcons(),
         ]);
         if (!poolsResp.ok) throw new Error(`Failed to load draft pools: ${poolsResp.status}`);
 
         const pools: Record<string, SetPoolEntry> = await poolsResp.json();
-        const scryfallSets: Record<string, ScryfallSetEntry> = setsResp.ok
-          ? await setsResp.json()
-          : {};
 
         if (cancelled) return;
 
@@ -343,7 +356,7 @@ export function SetSelector({
                   type="button"
                   aria-pressed={category === option}
                   onClick={() => setCategory(option)}
-                  className={`min-h-11 rounded-md px-3 text-sm font-medium transition-colors ${
+                  className={`${TOUCH_TARGET} rounded-md px-3 text-sm font-medium transition-colors ${
                     category === option
                       ? "bg-emerald-400/18 text-emerald-100"
                       : "text-white/50 hover:bg-white/6 hover:text-white/75"
@@ -498,7 +511,12 @@ function PackList({
             <button
               type="button"
               onClick={onClear}
-              className={menuButtonClass({ tone: "neutral", size: "xs", ghost: true })}
+              className={menuButtonClass({
+                tone: "neutral",
+                size: "xs",
+                ghost: true,
+                className: TOUCH_TARGET,
+              })}
             >
               {t("setSelector.clearPacks")}
             </button>
@@ -532,10 +550,10 @@ function PackList({
               <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-white/15 bg-white/8 text-[11px] font-semibold tabular-nums text-white/70">
                 {index + 1}
               </span>
-              <span className="min-w-0 flex-1 truncate text-sm text-white/80">
+              <span className="line-clamp-2 min-w-0 flex-1 break-words text-sm text-white/80">
                 {pack.name}
               </span>
-              <span className="shrink-0 text-[11px] font-semibold tracking-wider text-white/35">
+              <span className="hidden shrink-0 text-[11px] font-semibold tracking-wider text-white/35 sm:inline">
                 {pack.code}
               </span>
               <div className="flex shrink-0 items-center gap-1">
@@ -551,6 +569,7 @@ function PackList({
                         size: "icon",
                         ghost: true,
                         disabled: index === 0,
+                        className: TOUCH_TARGET,
                       })}
                     >
                       ↑
@@ -565,6 +584,7 @@ function PackList({
                         size: "icon",
                         ghost: true,
                         disabled: index === packs.length - 1,
+                        className: TOUCH_TARGET,
                       })}
                     >
                       ↓
@@ -575,7 +595,12 @@ function PackList({
                   type="button"
                   onClick={() => onRemove(index)}
                   aria-label={t("setSelector.removePack", { number: index + 1 })}
-                  className={menuButtonClass({ tone: "red", size: "icon", ghost: true })}
+                  className={menuButtonClass({
+                    tone: "red",
+                    size: "icon",
+                    ghost: true,
+                    className: TOUCH_TARGET,
+                  })}
                 >
                   ✕
                 </button>
@@ -593,7 +618,7 @@ function PackList({
             tone: "emerald",
             size: "xs",
             ghost: true,
-            className: "self-start",
+            className: `self-start ${TOUCH_TARGET}`,
           })}
         >
           {t("setSelector.fillRemaining", {
@@ -642,7 +667,7 @@ function RandomButton({
         size: "xs",
         ghost: true,
         disabled,
-        className: "min-h-11",
+        className: TOUCH_TARGET,
       })}
     >
       {label}
@@ -715,7 +740,7 @@ function SetTile({
             tone: "neutral",
             size: "xs",
             ghost: true,
-            className: fillHidden ? "invisible" : undefined,
+            className: `${TOUCH_TARGET} ${fillHidden ? "invisible" : ""}`,
           })}
         >
           {t("setSelector.fillTile", { count: fill.count })}

@@ -134,14 +134,20 @@ struct MtgjsonCard {
     type_line: String,
     #[serde(default)]
     text: Option<String>,
-    #[serde(default)]
-    legalities: MtgjsonLegalities,
+    /// Standard's entry in MTGJSON's per-card `legalities` map.
+    #[serde(default, rename = "legalities", deserialize_with = "standard_status")]
+    standard_status: Option<LegalityStatus>,
 }
 
-/// The formats of MTGJSON's per-card `legalities` map that extraction reads.
-#[derive(Default, Deserialize)]
-struct MtgjsonLegalities {
-    standard: Option<String>,
+/// The status only labels a set for the picker, so a `legalities` value of an
+/// unexpected shape reads as "no status" and never fails the set file.
+fn standard_status<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<LegalityStatus>, D::Error> {
+    let legalities = serde_json::Value::deserialize(deserializer)?;
+    Ok(legalities["standard"]
+        .as_str()
+        .and_then(LegalityStatus::from_raw))
 }
 
 // ---------------------------------------------------------------------------
@@ -159,8 +165,9 @@ pub enum StandardLegality {
 /// One set's entry in `draft-pools.json`: its pool, plus the set-picker
 /// metadata that only the full MTGJSON set file can answer.
 ///
-/// The metadata is flattened beside the pool's own fields; pool deserialization
-/// ignores it, so it never reaches a draft session.
+/// The metadata is flattened beside the pool's own fields. Pool deserialization
+/// ignores it, so the draft engine never reads it, though a host that saves the
+/// raw entry keeps it.
 #[derive(Debug, Clone, Serialize)]
 pub struct DraftCatalogEntry {
     #[serde(flatten)]
@@ -179,10 +186,7 @@ fn standard_legality(cards: &[MtgjsonCard]) -> StandardLegality {
     let in_standard = nonbasic.peek().is_some()
         && nonbasic.all(|c| {
             matches!(
-                c.legalities
-                    .standard
-                    .as_deref()
-                    .and_then(LegalityStatus::from_raw),
+                c.standard_status,
                 Some(LegalityStatus::Legal | LegalityStatus::Banned)
             )
         });
@@ -1177,9 +1181,28 @@ mod tests {
         // An older set with some reprints in Standard is not a Standard set.
         write_file(&dir, "old.json", &set("OLD", &[("Legal", &[]), ("", &[])]));
 
+        // A `legalities` value of the wrong shape costs its set the label only.
+        for (code, legalities) in [
+            ("NUL", json!(null)),
+            ("ARR", json!(["Legal"])),
+            ("NUM", json!({ "standard": 1 })),
+        ] {
+            let mut file: serde_json::Value =
+                serde_json::from_str(&set(code, &[("Legal", &[])])).unwrap();
+            file["data"]["cards"][0]["legalities"] = legalities;
+            write_file(&dir, &format!("{code}.json"), &file.to_string());
+        }
+
         let pools = extract_all_set_pools(&dir).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
 
+        for code in ["nul", "arr", "num"] {
+            assert_eq!(
+                pools[code].standard_legality,
+                StandardLegality::NotLegal,
+                "{code}"
+            );
+        }
         assert_eq!(pools["cur"].standard_legality, StandardLegality::Legal);
         assert_eq!(pools["old"].standard_legality, StandardLegality::NotLegal);
         // The metadata sits beside the pool fields, and the pool still loads.
