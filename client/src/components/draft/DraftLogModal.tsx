@@ -357,6 +357,10 @@ export function DraftLogModal({ view, onClose, returnFocusRef }: DraftLogModalPr
               hoverDelayMs={0}
               mobileLayout="compact"
               onDismiss={dismissPreview}
+              // Touch tap and keyboard focus are explicit inspections: keep the
+              // preview visible in "shift" hover mode without Shift held. Mouse
+              // hover still requires Shift (sticky=false).
+              sticky={activePreview?.source === "touch" || activePreview?.source === "focus"}
             />
             <div
               ref={dialogRef}

@@ -2115,13 +2115,16 @@ it("validates draft_log visibility, pack groups, seat bounds, and capacity on Dr
         },
         c2: {
           instance_id: "c2",
-          name: "Grizzly Bears",
+          name: "Cogwork Librarian",
           set_code: "TST",
           collector_number: "2",
           rarity: "common",
-          colors: ["G"],
-          cmc: 2,
-          type_line: "Creature — Bear",
+          colors: ["W"],
+          cmc: 3,
+          type_line: "Artifact Creature — Cyborg",
+          // Cogwork Librarian carries the Draft additional-pick ability the
+          // engine parser recognizes (unlike Grizzly Bears, which has no
+          // Oracle text and cannot emit this draft effect).
           draft_effect: "additional_pick" as const,
         },
       },

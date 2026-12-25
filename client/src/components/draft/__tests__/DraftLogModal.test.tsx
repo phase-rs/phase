@@ -8,6 +8,7 @@ import { EMPTY_DRAFT_POOL_GROUPS } from "../../../adapter/draft-adapter";
 import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress";
 import { validateDraftMessage } from "../../../network/draftProtocol";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
+import { useUiStore } from "../../../stores/uiStore";
 import { DraftLogModal } from "../DraftLogModal";
 
 const draftCardFaceSpy = vi.fn();
@@ -738,6 +739,88 @@ describe("DraftLogModal", () => {
       expect(preview()).toBeEmptyDOMElement();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("opens a touch inspection in Hold Shift mode without Shift, scrolls the pack, and still requires Shift for mouse hover", () => {
+    vi.useFakeTimers();
+    usePreferencesStore.setState({ cardPreviewMode: "shift", cardPreviewHoverDelayMs: 0 });
+    try {
+      const bolt = makeCard("c1", "Lightning Bolt");
+      const view = makeView({
+        draft_log: {
+          visibility: "AllSeats",
+          seats: [
+            {
+              seat_index: 0,
+              packs: [
+                {
+                  pack_number: 0,
+                  picks: [
+                    {
+                      pack_number: 0,
+                      pick_number: 0,
+                      pack_cards: [{ instance_id: "c1", picked: false }],
+                      picked_instance_ids: [],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          cards: { c1: bolt },
+        },
+      });
+
+      render(<DraftLogModal view={view} onClose={() => {}} />);
+      const dialog = screen.getByRole("dialog", { name: "Draft Log" });
+      const boltTile = dialog.querySelector<HTMLElement>('[data-draft-log-card="c1"]')!;
+      const preview = () => screen.getByTestId("draft-log-hover-preview");
+
+      // A stationary touch tap opens a known card's preview even though Shift
+      // is not held — explicit touch inspections bypass the Shift gate.
+      fireEvent.pointerDown(boltTile, {
+        isPrimary: true,
+        button: 0,
+        pointerId: 1,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 60,
+      });
+      fireEvent.pointerUp(boltTile, { pointerId: 1, pointerType: "touch", clientX: 40, clientY: 60 });
+      expect(preview()).toHaveTextContent("Lightning Bolt");
+
+      // The pack can still scroll while the touch preview is open; scrolling
+      // dismisses it without breaking the tile's scrollability.
+      const scrollContainer = boltTile.closest(".overflow-y-auto")!;
+      fireEvent.scroll(scrollContainer);
+      expect(preview()).toBeEmptyDOMElement();
+
+      // Re-open the touch preview.
+      fireEvent.pointerDown(boltTile, {
+        isPrimary: true,
+        button: 0,
+        pointerId: 2,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 60,
+      });
+      fireEvent.pointerUp(boltTile, { pointerId: 2, pointerType: "touch", clientX: 40, clientY: 60 });
+      expect(preview()).toHaveTextContent("Lightning Bolt");
+
+      // Mouse hover on the tile stays suppressed in Hold Shift mode without Shift.
+      fireEvent.pointerEnter(boltTile, { pointerType: "mouse" });
+      expect(preview()).toBeEmptyDOMElement();
+
+      // Holding Shift reveals the mouse-hover preview; releasing it hides it again.
+      fireEvent.keyDown(window, { key: "Shift" });
+      expect(preview()).toHaveTextContent("Lightning Bolt");
+      fireEvent.keyUp(window, { key: "Shift" });
+      expect(preview()).toBeEmptyDOMElement();
+    } finally {
+      vi.useRealTimers();
+      usePreferencesStore.setState({ cardPreviewMode: "follow", cardPreviewHoverDelayMs: 0 });
+      useUiStore.setState({ shiftHeld: false });
     }
   });
 });
