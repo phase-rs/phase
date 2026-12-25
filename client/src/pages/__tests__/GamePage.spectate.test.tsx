@@ -212,6 +212,19 @@ describe("GamePage watching a game", () => {
     expect(screen.queryAllByText(shows)).toHaveLength(0);
   });
 
+  // The life line compares "You" with "Opponent"; a watcher is neither.
+  it.each([
+    { who: "a player", route: "join", seat: 0, lines: 1 },
+    { who: "a watcher", route: "spectate", seat: SPECTATOR_PLAYER_ID, lines: 0 },
+  ] as const)("shows $who the final life totals as You and Opponent $lines times", async ({ route, seat, lines }) => {
+    act(() => useMultiplayerStore.setState({ activePlayerId: seat, isSpectator: seat === SPECTATOR_PLAYER_ID }));
+    showGame(route, { type: "GameOver", data: { winner: 1 } });
+
+    // The results are up, for both.
+    expect(await screen.findByText(/^Turns: /)).toBeInTheDocument();
+    expect(screen.queryAllByText(/^You:/)).toHaveLength(lines);
+  });
+
   // `isSpectator` is also set for a knocked-out player, who still plays the next game.
   it("still lets a knocked-out player sideboard for the next game", async () => {
     act(() => useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: true }));

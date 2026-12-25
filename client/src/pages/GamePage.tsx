@@ -4034,7 +4034,8 @@ export function GameOverScreen({
   const assignedSeat = useMultiplayerStore((s) => s.activePlayerId);
   const seatOrigin = seatSource(seatMode);
   const localSeat = seatOrigin === "seat-zero" ? PLAYER_ID : assignedSeat;
-  const seatKnown = localSeat !== null;
+  // A watcher's 255 is no seat either.
+  const seatKnown = localSeat !== null && localSeat !== SPECTATOR_PLAYER_ID;
   const activePlayerId = localSeat ?? PLAYER_ID;
 
   // Horde-aware: a seat with no life total shows its remaining library ("Library
@@ -4054,7 +4055,7 @@ export function GameOverScreen({
   const isVictory = isGameVictory(winner, localSeat, gameState?.derived);
   const isDraw = winner == null;
   // A winner is neither the victory nor the defeat of a client with no known seat, or of a spectator.
-  const outcomeUnknown = winner != null && (!seatKnown || localSeat === SPECTATOR_PLAYER_ID);
+  const outcomeUnknown = winner != null && !seatKnown;
 
   const turnCount = gameState?.turn_number ?? 0;
   const gameDuration = gameStartedAt
