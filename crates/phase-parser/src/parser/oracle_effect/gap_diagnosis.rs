@@ -843,6 +843,7 @@ const CLAUSE_HEAD_VERBS: &[&str] = &[
     "investigate",
     "proliferate",
     "suspect",
+    "soospect",
     "blight",
     "forage",
     "collect",

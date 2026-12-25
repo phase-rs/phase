@@ -515,47 +515,111 @@ export function RevealUntilBottomOrderModal({
   );
 }
 
+/**
+ * CR 705.1 + CR 614.1a: Krark's Thumb. The engine has flipped every coin of the
+ * instruction and sends one set of coins per flip; the player keeps one coin of
+ * each set. One flip answers on a single click. With several, the picks are
+ * collected and sent together, because the player may compare all results first.
+ */
 export function CoinFlipKeepModal({ data }: { data: CoinFlipKeepChoice["data"] }) {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
+  // A flip with a single coin leaves nothing to choose.
+  const [picks, setPicks] = useState<(number | null)[]>(() =>
+    data.sets.map((coins) => (coins.length === 1 ? 0 : null)),
+  );
+  const flipCount = data.sets.length;
+  const single = flipCount === 1;
+  const keepIndices = picks.filter((pick) => pick !== null);
 
-  const keepFlip = useCallback(
-    (index: number) => {
+  const keepCoins = useCallback(
+    (indices: number[]) => {
       dispatch({
         type: "SelectCoinFlips",
-        data: { keep_indices: [index] },
+        data: { keep_indices: indices },
       });
     },
     [dispatch],
   );
 
+  const pickCoin = useCallback(
+    (flip: number, index: number) => {
+      if (single) {
+        keepCoins([index]);
+        return;
+      }
+      setPicks((prev) => prev.map((pick, i) => (i === flip ? index : pick)));
+    },
+    [keepCoins, single],
+  );
+
   return (
     <ChoiceOverlay
       title={t("coinFlip.keep.title")}
-      subtitle={t("coinFlip.keep.subtitle")}
+      subtitle={t("coinFlip.keep.subtitle", { count: flipCount })}
+      footer={
+        single ? undefined : (
+          <ConfirmButton
+            onClick={() => keepCoins(keepIndices)}
+            disabled={keepIndices.length !== flipCount}
+            label={t("cardChoice.buttons.confirmCount", {
+              selected: keepIndices.length,
+              count: flipCount,
+            })}
+          />
+        )
+      }
     >
-      <div className="flex flex-wrap justify-center gap-4">
-        {data.results.map((won, index) => (
-          <motion.button
-            key={index}
-            type="button"
-            onClick={() => keepFlip(index)}
-            className="flex flex-col items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-6 py-4"
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.98 }}
-          >
-            <span
-              className={`flex h-16 w-16 items-center justify-center rounded-full text-sm font-bold ${
-                won ? "bg-amber-400/90 text-amber-950" : "bg-slate-500/80 text-slate-100"
-              }`}
+      <div className="flex flex-col gap-3">
+        {data.sets.map((coins, flip) => {
+          const label = t("coinFlip.keep.flipLabel", { number: flip + 1 });
+          return (
+            <div
+              key={flip}
+              role="group"
+              aria-label={label}
+              className="flex flex-wrap items-center justify-center gap-4"
             >
-              {won ? t("coinFlip.keep.heads") : t("coinFlip.keep.tails")}
-            </span>
-            <span className="rounded-full bg-emerald-500/90 px-3 py-1 text-xs font-bold text-white">
-              {t("coinFlip.buttons.keep")}
-            </span>
-          </motion.button>
-        ))}
+              {single ? null : (
+                <span className="min-w-16 text-sm font-semibold text-slate-300">{label}</span>
+              )}
+              {coins.map((coin, index) => {
+                const won = coin === "Won";
+                const isPicked = !single && picks[flip] === index;
+                return (
+                  <motion.button
+                    key={index}
+                    type="button"
+                    aria-pressed={single ? undefined : isPicked}
+                    onClick={() => pickCoin(flip, index)}
+                    className={`flex flex-col items-center gap-2 rounded-xl border px-6 py-4 ${
+                      isPicked
+                        ? "border-emerald-400/80 bg-emerald-500/20 ring-2 ring-emerald-400/80"
+                        : "border-white/10 bg-white/5"
+                    }`}
+                    whileHover={{ scale: 1.05 }}
+                    whileTap={{ scale: 0.98 }}
+                  >
+                    <span
+                      className={`flex h-16 w-16 items-center justify-center rounded-full text-sm font-bold ${
+                        won ? "bg-amber-400/90 text-amber-950" : "bg-slate-500/80 text-slate-100"
+                      }`}
+                    >
+                      {won ? t("coinFlip.keep.heads") : t("coinFlip.keep.tails")}
+                    </span>
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-bold text-white ${
+                        single || isPicked ? "bg-emerald-500/90" : "bg-slate-600/70"
+                      }`}
+                    >
+                      {t("coinFlip.buttons.keep")}
+                    </span>
+                  </motion.button>
+                );
+              })}
+            </div>
+          );
+        })}
       </div>
     </ChoiceOverlay>
   );

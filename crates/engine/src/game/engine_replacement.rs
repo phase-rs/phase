@@ -335,6 +335,7 @@ pub(crate) fn quantity_ref_reads_battlefield(qty: &QuantityRef) -> bool {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
@@ -1150,6 +1151,9 @@ pub(crate) struct InterruptedReplacement {
     replacement_choice: Option<ReplacementChoiceKind>,
     /// The players this transaction removes.
     leaving: std::collections::HashSet<PlayerId>,
+    /// CR 121.6b: whether the choice sits inside a substitute in work that goes on
+    /// (`replacement::departed_choice_sits_in_surviving_work`).
+    inside_surviving_work: bool,
 }
 
 pub(crate) fn capture_replacement_before_departure(
@@ -1189,6 +1193,9 @@ pub(crate) fn capture_replacement_before_departure(
             None
         },
         leaving: leaving.clone(),
+        inside_surviving_work: super::replacement::departed_choice_sits_in_surviving_work(
+            state, leaving,
+        ),
     })
 }
 
@@ -1256,6 +1263,17 @@ pub(crate) fn settle_replacement_after_departure(
     } else {
         return Ok(DepartureSettlement::NotSettled);
     };
+    collect_resumed_instruction_events(state, resumed, events);
+    settlement
+}
+
+/// CR 603.2 + CR 603.3b: queue what triggered on the instructions a departure let resume,
+/// then hand their events to the departure's buffer.
+fn collect_resumed_instruction_events(
+    state: &mut GameState,
+    resumed: Vec<GameEvent>,
+    events: &mut Vec<GameEvent>,
+) {
     if !resumed.is_empty() {
         // CR 603.2 + CR 603.7: both the direct phase drain and the shared
         // continuation epilogue can resume the turn interpreter, which already
@@ -1283,7 +1301,48 @@ pub(crate) fn settle_replacement_after_departure(
         );
         events.extend(resumed);
     }
-    settlement
+}
+
+/// CR 800.4a + CR 121.6b + CR 608.2c: a leaver was asked inside a substitute in work that
+/// goes on without them (`replacement::departed_choice_sits_in_surviving_work`, read before
+/// the departure). Drop what is left of their part, then finish the draw it sat in and
+/// expose the instruction it belongs to. This runs after every departure sweep, so the
+/// leaver's replacement effects no longer apply to the cards still to be drawn. A parked
+/// unless payment is reconciled by the concession instead
+/// (`engine::reconcile_parked_unless_payment_after_departure`).
+pub(crate) fn finish_work_a_departed_choice_left(
+    state: &mut GameState,
+    leaving: &std::collections::HashSet<PlayerId>,
+    events: &mut Vec<GameEvent>,
+) -> Result<super::engine_resolution_choices::DepartureSettlement, EngineError> {
+    if !matches!(
+        state.waiting_for,
+        WaitingFor::Priority { .. } | WaitingFor::ReplacementChoice { .. }
+    ) || state.pending_replacement.is_some()
+        || super::engine_payment_choices::draw_payment_is_parked(state)
+    {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    super::replacement::abandon_departed_substitute_continuation(state, leaving);
+    let mut resumed = Vec::new();
+    let waiting = finish_replacement_execute_epilogue(
+        state,
+        ReplacementExecuteEpilogue {
+            zone_change_object_id: None,
+            enters_battlefield: false,
+            parked_single_discard: None,
+            parked_affected_object_id: None,
+            pending_phase_drain_life_loser: None,
+            action_event_start: 0,
+            boundary: ReplacementEpilogueBoundary::Departure,
+        },
+        &mut resumed,
+    );
+    if let Ok(waiting) = &waiting {
+        state.set_waiting_for(waiting.clone());
+    }
+    collect_resumed_instruction_events(state, resumed, events);
+    waiting.map(|_| DepartureSettlement::Settled)
 }
 
 fn settle_replacement_after_departure_inner(
@@ -1372,10 +1431,9 @@ fn settle_replacement_after_departure_inner(
         state.pending_replacement = None;
         state.pending_single_discard = None;
         state.replacement_may_cost_paused = false;
-        // CR 121.6b: under a surviving parked draw payment the abandoned choice
-        // sat inside a substitute for one of the payer's draws, so only the
-        // leaver's part of the draw authority goes with it.
-        if super::engine_payment_choices::draw_payment_is_parked(state) {
+        // CR 121.6b: inside a surviving player's work, only the leaver's part of the
+        // substitute goes with the abandoned choice.
+        if interrupted.inside_surviving_work {
             super::replacement::abandon_departed_substitute_continuation(
                 state,
                 &interrupted.leaving,
@@ -10126,21 +10184,9 @@ pub(crate) fn apply_pending_spell_resolution(
         );
     }
 
-    // CR 702.185a: Warp delayed trigger setup.
+    // CR 702.185a: same epilogue as the ordinary resolution tail in `stack.rs`.
     if ctx.casting_variant == CastingVariant::Warp {
-        let has_warp = state.objects.get(&ctx.object_id).is_some_and(|obj| {
-            obj.keywords
-                .iter()
-                .any(|k| matches!(k, crate::types::keywords::Keyword::Warp(_)))
-        });
-        if has_warp {
-            super::stack::create_warp_delayed_trigger(
-                state,
-                ctx.object_id,
-                cast_time_controller,
-                events,
-            );
-        }
+        super::stack::apply_warp_cast_epilogue(state, ctx.object_id, cast_time_controller, events);
     }
 
     // CR 702.190b: Sneak-cast permanent also enters attacking alongside the
