@@ -91,12 +91,13 @@ export function HandFanCardLayer({ slimBar, active, zIndex, surfaceHandlers, chi
   const present = useIsPresent();
   const layer = useRef<HTMLDivElement>(null);
   const content = <LeavesRowAtOnce layer={layer} present={present} slimBar={slimBar}>{children}</LeavesRowAtOnce>;
-  if (!slimBar) return <div ref={layer} className="contents" inert={!present}>{content}</div>;
+  if (!slimBar) return <div ref={layer} className="contents" inert={!present} data-hand-leaving={present ? undefined : ""}>{content}</div>;
   return (
     <div
       ref={layer}
       className="relative pointer-events-none"
       inert={!present}
+      data-hand-leaving={present ? undefined : ""}
       data-hand-peek={active ? "active" : "resting"}
       // A carried card: the band's clip lets go while it is up (index.css), so its layer can rise above the bar.
       data-hand-carried={zIndex >= GAME_Z.handDrag ? "" : undefined}
