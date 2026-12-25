@@ -505,7 +505,7 @@ describe("createGrowTile", () => {
     expect(grow.paint(growPose({ t: 0.5 }))).toBe(true);
     const root = overlay();
     const title = root?.children[4] as HTMLElement | undefined;
-    expect(title?.children[1]?.style.opacity).toBe("1");
+    expect((title?.children[1] as HTMLElement | undefined)?.style.opacity).toBe("1");
     tile.remove();
   });
 
