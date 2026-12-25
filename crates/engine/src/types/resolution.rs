@@ -8877,21 +8877,14 @@ const LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESTORE_ERROR: &str = "RESTORE_INCOMPAT
 /// The slot key does not say whether it indexed the activated or the triggered
 /// list. A gone source's count has no reader: a returning card is a new object (CR 400.7).
 fn refuse_legacy_slot_keyed_activated_resolution_counts(state: &GameState) -> Result<(), String> {
-    use crate::types::ability::{AbilityCondition, AbilityKind, AbilityUseTally};
-    use crate::types::ability_visit::ability_tree_any;
+    use crate::types::ability::{AbilityKind, AbilityUseTally};
     use crate::types::game_state::AbilityResolutionKey;
 
-    fn reads_own_resolutions(condition: Option<&AbilityCondition>) -> bool {
-        matches!(
-            condition,
-            Some(AbilityCondition::AbilityUseCountThisTurn {
-                tally: AbilityUseTally::Resolved,
-                ..
-            })
-        )
-    }
     fn chain_reads_own_resolutions(ability: &ResolvedAbility) -> bool {
-        reads_own_resolutions(ability.condition.as_ref())
+        ability
+            .condition
+            .as_ref()
+            .is_some_and(|condition| condition.reads_ability_use_count(AbilityUseTally::Resolved))
             || ability
                 .child_links()
                 .any(|(_, child)| chain_reads_own_resolutions(child))
@@ -8909,9 +8902,7 @@ fn refuse_legacy_slot_keyed_activated_resolution_counts(state: &GameState) -> Re
                 .and_then(|object| object.abilities.get(*ability_index))
                 .is_some_and(|ability| {
                     matches!(ability.kind, AbilityKind::Activated)
-                        && ability_tree_any(ability, &|def| {
-                            reads_own_resolutions(def.condition.as_ref())
-                        })
+                        && ability.reads_ability_use_count(AbilityUseTally::Resolved)
                 })
                 || state
                     .stack

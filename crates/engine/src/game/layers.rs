@@ -19653,8 +19653,8 @@ mod tests {
         );
     }
 
-    /// CR 609.3 + CR 608.2c: an object with an EMPTY printed list still loses a
-    /// gained ability — a printed-slot identity could only no-op there.
+    /// CR 113.10: an object with an empty printed list still loses a gained ability.
+    /// Hand-built layer twin of Grizzly Bears losing Great Fang Chroniclers' ability through Agatha's Soul Cauldron.
     #[test]
     fn remove_source_ability_works_with_an_empty_printed_ability_list() {
         let mut state = setup();
