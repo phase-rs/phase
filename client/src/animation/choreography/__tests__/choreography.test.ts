@@ -277,16 +277,28 @@ function fixtureHitEffect(scenario: ShockScenario): StepEffect {
 
 const damageSource = buildGameObject({
   id: X,
-  name: "Grizzly Bears",
+  name: "Hill Giant",
   zone: "Battlefield",
   display_visible_to_viewer: true,
-  power: 2,
-  toughness: 2,
-  base_power: 2,
-  base_toughness: 2,
+  power: 3,
+  toughness: 3,
+  base_power: 3,
+  base_toughness: 3,
+  controller: 0,
   card_types: { supertypes: [], core_types: ["Creature"], subtypes: [] },
 });
-const damageTarget = boardObject(Y);
+const damageTarget = buildGameObject({
+  id: Y,
+  name: "War Mammoth",
+  zone: "Battlefield",
+  display_visible_to_viewer: true,
+  power: 3,
+  toughness: 3,
+  base_power: 3,
+  base_toughness: 3,
+  controller: 1,
+  card_types: { supertypes: [], core_types: ["Creature"], subtypes: [] },
+});
 const lightningBolt = buildGameObject({
   id: X,
   name: "Lightning Bolt",
@@ -1031,7 +1043,7 @@ function boardObjectElement(): HTMLElement {
 // own state carries its real name. The board still shows its back.
 describe("a hit on a face-down permanent that stays on the battlefield", () => {
   const faceDown = (params: Partial<GameObject> = {}): GameObject => ({
-    ...damageTarget, name: "Coral Trickster", face_down: true, ...params,
+    ...damageTarget, name: "Coral Trickster", face_down: true, controller: 0, ...params,
   });
   const faceUp = (params: Partial<GameObject> = {}): GameObject => faceDown({ face_down: false, ...params });
   const knockbackFace = (pre: GameObject, hit: StepEffect, post = pre) => {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AttackTarget, CombatState, GameEvent, GameState, TargetRef } from "../../adapter/types.ts";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
-import { buildGameState } from "../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildPlayers } from "../../test/factories/gameStateFactory.ts";
 import { COMBAT_STRIKE_BANDS } from "../combatStrike.ts";
 import { normalizeEvents } from "../eventNormalizer.ts";
 import { shareShieldTime, withPreventedHits } from "../preventedHits.ts";
@@ -87,7 +87,9 @@ const cards = buildObjectMap(
   buildGameObject({ id: 13, name: "Fog" }),
   buildGameObject({ id: 14, name: "Colossal Dreadmaw", power: 6, toughness: 6, controller: 1 }),
   buildGameObject({ id: 15, name: "Palisade Giant", power: 2, toughness: 7, controller: 0 }),
-  buildGameObject({ id: 20, name: "Jace Beleren" }),
+  buildGameObject({ id: 20, name: "Jace Beleren", controller: 0 }),
+  buildGameObject({ id: 21, name: "Grizzly Bears", power: 2, toughness: 2, controller: 1 }),
+  buildGameObject({ id: 22, name: "Gladecover Scout", power: 1, toughness: 1, controller: 1 }),
   buildGameObject({ id: 99, name: "Safe Passage" }),
 );
 
@@ -119,17 +121,17 @@ const combatTargeting = (attackers: { source: number; target: AttackTarget }[], 
 
 describe("prevented hits", () => {
   it("play as the attacks they would have been, one after another", () => {
-    expect(hitsOf([prevented(ME, [combatHit(1, 2, 1), combatHit(2, 3, 1)])]))
-      .toEqual([[[1, 0, [2]]], [[2, 0, [3]]]]);
+    expect(hitsOf([prevented(ME, [combatHit(21, 2, 1), combatHit(8, 3, 1)])]))
+      .toEqual([[[21, 0, [2]]], [[8, 0, [3]]]]);
   });
 
   it("keep attacker and blocker one exchange", () => {
-    expect(hitsOf([prevented({ Object: 1 }, [combatHit(2, 1, 1)]), prevented({ Object: 2 }, [combatHit(1, 4, 1)])]))
-      .toEqual([[[2, 0, [1]], [1, 0, [4]]]]);
+    expect(hitsOf([prevented({ Object: 1 }, [combatHit(2, 2, 1)]), prevented({ Object: 2 }, [combatHit(1, 3, 1)])]))
+      .toEqual([[[2, 0, [2]], [1, 0, [3]]]]);
   });
 
   it("swing with the weight and time of the attacker's power", () => {
-    const preEventState = buildGameState({ objects: buildObjectMap(buildGameObject({ id: 1, power: 5 })) });
+    const preEventState = buildGameState({ objects: buildObjectMap(buildGameObject({ id: 1, power: 5, controller: 1 })) });
     const [step] = normalizeEvents([prevented(ME, [combatHit(1, 5, 1)])], { preEventState });
     const [real] = normalizeEvents([dealt(1, ME, 5)], { preEventState });
 
@@ -138,18 +140,18 @@ describe("prevented hits", () => {
   });
 
   it("join the part that was dealt, in combat and from a spell", () => {
-    expect(hitsOf([dealt(1, ME, 2), prevented(ME, [combatHit(1, 4, 0)])])).toEqual([[[1, 2, [4]]]]);
+    expect(hitsOf([dealt(14, ME, 2), prevented(ME, [combatHit(14, 4, 0)])])).toEqual([[[14, 2, [4]]]]);
     expect(hitsOf([prevented(ME, [noncombatHit(7, 1, 0)]), dealt(7, ME, 2, false)])).toEqual([[[7, 2, [1]]]]);
   });
 
   it("are one swing when two shields stopped it together, each showing its own amount", () => {
-    expect(hitsOf([prevented(ME, [combatHit(1, 4, 1)]), prevented(ME, [combatHit(1, 2, 0)])]))
-      .toEqual([[[1, 0, [4, 2]]]]);
+    expect(hitsOf([prevented(ME, [combatHit(14, 4, 1)]), prevented(ME, [combatHit(14, 2, 0)])]))
+      .toEqual([[[14, 0, [4, 2]]]]);
   });
 
   it("are one swing when the first shield also did something before the second reported", () => {
-    expect(hitsOf([prevented(ME, [combatHit(1, 4, 1)]), life(0, 4), prevented(ME, [combatHit(1, 1, 0)])]).flat())
-      .toEqual([[1, 0, [4, 1]]]);
+    expect(hitsOf([prevented(ME, [combatHit(11, 4, 1)]), life(0, 4), prevented(ME, [combatHit(11, 1, 0)])]).flat())
+      .toEqual([[11, 0, [4, 1]]]);
   });
 
   it("swing once in each damage step of a double striker", () => {
@@ -179,7 +181,14 @@ describe("prevented hits", () => {
     const blocked = ids[2];
     const blocker = 2;
     const free = ids.filter((id) => id !== blocked);
-    const preEventState = buildGameState({ objects: cards, combat: combatState(ids, { [blocker]: [blocked] }) });
+    const attackers = ids.map((id) => buildGameObject({
+      id, name: "Gladecover Scout", power: 1, toughness: 1, controller: 1,
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: [] },
+    }));
+    const preEventState = buildGameState({
+      objects: { ...cards, ...buildObjectMap(...attackers) },
+      combat: combatState(ids, { [blocker]: [blocked] }),
+    });
     const effects = normalizeEvents([
       prevented(ME, free.map((id) => combatHit(id, 1, 1)), { source: 13 }),
       prevented({ Object: blocked }, [combatHit(blocker, 2, 1)], { source: 13 }),
@@ -380,7 +389,7 @@ describe("prevented hits", () => {
 
   it("puts Hill Giant's swing ahead of the later attacker's unit and keeps Grizzly Bears's life loss with its hit", () => {
     const giant = 8;
-    const bears = 2;
+    const bears = 21;
     const preEventState = buildGameState({ objects: cards, combat: combatState([giant, bears]) });
     const reported = [
       life(0, -1, bears),
@@ -391,7 +400,7 @@ describe("prevented hits", () => {
     const played = withPreventedHits(reported, preEventState.combat);
     const steps = normalizeEvents(reported, { preEventState });
 
-    expect(played.events.map(eventKey)).toEqual(["hit:8:0", "life:0:-1", "hit:2:1", "total:0:1"]);
+    expect(played.events.map(eventKey)).toEqual(["hit:8:0", "life:0:-1", "hit:21:1", "total:0:1"]);
     expect(hitsOf(reported, preEventState)).toEqual([[[giant, 0, [3]]], [[bears, 1, [1]]]]);
     const bearsStep = steps.find((step) => step.effects.some(({ event }) => event.type === "DamageDealt" && event.data.source_id === bears));
     expect(bearsStep?.effects.map(({ event }) => event.type)).toEqual(["DamageDealt", "LifeChanged"]);
@@ -402,7 +411,7 @@ describe("prevented hits", () => {
   it("places a blocker's swing ahead of the later attacker's unit: War Mammoth blocks Hill Giant", () => {
     const giant = 8;
     const mammoth = 4;
-    const bears = 2;
+    const bears = 22;
     const preEventState = buildGameState({ objects: cards, combat: combatState([giant, bears], { "4": [giant] }) });
     const reported = [
       life(0, -1, bears),
@@ -412,14 +421,14 @@ describe("prevented hits", () => {
     ];
     const played = withPreventedHits(reported, preEventState.combat);
 
-    expect(played.events.map(eventKey)).toEqual(["hit:4:0", "life:0:-1", "hit:2:1", "total:0:1"]);
+    expect(played.events.map(eventKey)).toEqual(["hit:4:0", "life:0:-1", "hit:22:1", "total:0:1"]);
     expect(hitsOf(reported, preEventState)).toEqual([[[mammoth, 0, [3]]], [[bears, 1, undefined]]]);
   });
 
   it("keeps Jace Beleren's counter removal with the hit behind a prevented attacker's swing", () => {
     const jace = 20;
     const giant = 8;
-    const bears = 2;
+    const bears = 21;
     const attack: AttackTarget = { type: "Planeswalker", data: jace };
     const preEventState = buildGameState({
       objects: cards,
@@ -432,7 +441,7 @@ describe("prevented hits", () => {
     ];
     const played = withPreventedHits(reported, preEventState.combat);
 
-    expect(played.events.map(eventKey)).toEqual(["hit:8:0", "counters:20:1", "hit:2:1"]);
+    expect(played.events.map(eventKey)).toEqual(["hit:8:0", "counters:20:1", "hit:21:1"]);
     expect(presentedHits(reported, preEventState)).toEqual([
       [giant, 0, true, [3]],
       [bears, 1, true, [1]],
@@ -441,24 +450,26 @@ describe("prevented hits", () => {
 
   it("places a swing across two defending players by the later hit's own target's life loss", () => {
     const giant = 8;
-    const bears = 2;
+    const scout = 22;
+    const secondDefender: TargetRef = { Player: 2 };
     const preEventState = buildGameState({
       objects: cards,
+      players: buildPlayers([0, 1, 2]),
       combat: combatTargeting([
         { source: giant, target: { type: "Player", data: 0 } },
-        { source: bears, target: { type: "Player", data: 1 } },
+        { source: scout, target: { type: "Player", data: 2 } },
       ]),
     });
     const reported = [
-      life(1, -1, bears),
-      dealt(bears, OTHER, 1),
-      totalTo(1, [[bears, 1]]),
+      life(2, -1, scout),
+      dealt(scout, secondDefender, 1),
+      totalTo(2, [[scout, 1]]),
       prevented(ME, [combatHit(giant, 3, 1)]),
     ];
     const played = withPreventedHits(reported, preEventState.combat);
 
-    expect(played.events.map(eventKey)).toEqual(["hit:8:0", "life:1:-1", "hit:2:1", "total:1:1"]);
-    expect(hitsOf(reported, preEventState)).toEqual([[[giant, 0, [3]]], [[bears, 1, undefined]]]);
+    expect(played.events.map(eventKey)).toEqual(["hit:8:0", "life:2:-1", "hit:22:1", "total:2:1"]);
+    expect(hitsOf(reported, preEventState)).toEqual([[[giant, 0, [3]]], [[scout, 1, undefined]]]);
   });
 
   it("joins Colossal Dreadmaw's hit on Palisade Giant when one hit already exists, and swings only with none", () => {
@@ -467,8 +478,8 @@ describe("prevented hits", () => {
 
     expect(hitsOf([dealt(dreadmaw, { Object: giant }, 2), prevented({ Object: giant }, [combatHit(dreadmaw, 4, 1)])]))
       .toEqual([[[dreadmaw, 2, [4]]]]);
-    expect(hitsOf([prevented({ Object: giant }, [combatHit(dreadmaw, 4, 1)])]))
-      .toEqual([[[dreadmaw, 0, [4]]]]);
+    expect(hitsOf([prevented({ Object: giant }, [combatHit(dreadmaw, 6, 1)])]))
+      .toEqual([[[dreadmaw, 0, [6]]]]);
   });
 
   it("gives a flurry one share's amount when only one of its report's shares is inside it", () => {
