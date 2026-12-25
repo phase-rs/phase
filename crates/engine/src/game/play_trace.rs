@@ -531,6 +531,14 @@ impl HiddenRead {
     }
 }
 
+/// Where one recorded entry landed: its index in the window's trace, and its index in each live
+/// carried span, by that span's seat and key.
+#[derive(Clone, Debug)]
+struct Recorded {
+    at: usize,
+    carried: Vec<(PlayerId, NodeKey, usize)>,
+}
+
 /// A remembered answer held through a priority pass ([`PlayTrace::held`]).
 #[derive(Clone, Debug)]
 struct HeldAnswer {
@@ -589,7 +597,7 @@ pub(crate) struct PlayTrace {
     held: Option<Vec<HeldAnswer>>,
     /// Each answer or stored answer recorded in the action in progress, with what its asking
     /// resolution drew into view, stamped once the action is applied.
-    reads: Vec<(usize, HiddenRead)>,
+    reads: Vec<(Recorded, HiddenRead)>,
     /// CR 401.2: the entry the last recorded priority pass began resolving, its controller, and
     /// the cards hidden from that controller as it began, each in its zone.
     asking: Option<AskingFrame>,
@@ -738,18 +746,49 @@ impl PlayTrace {
         prior: &PlayTrace,
         entry: TraceEntry,
         continues: Option<(ObjectId, usize)>,
-    ) {
-        self.carry(&entry, continues);
+    ) -> Recorded {
+        let carried = self.carry(&entry, continues);
+        let at = self.entries.len();
         self.append(Some(prior), entry, continues);
+        Recorded { at, carried }
     }
 
-    /// Appends `entry`, whose nodes are this trace's, to every live carried span.
-    fn carry(&mut self, entry: &TraceEntry, continues: Option<(ObjectId, usize)>) {
+    /// Appends `entry`, whose nodes are this trace's, to every live carried span, returning where
+    /// each copy landed.
+    fn carry(
+        &mut self,
+        entry: &TraceEntry,
+        continues: Option<(ObjectId, usize)>,
+    ) -> Vec<(PlayerId, NodeKey, usize)> {
         let nodes = &self.nodes;
-        for span in self.carried.iter_mut() {
-            meter!(carry_appends += 1);
-            let entry = span.trace.reinterned(nodes, entry.clone());
-            span.trace.append(None, entry, continues);
+        self.carried
+            .iter_mut()
+            .map(|span| {
+                meter!(carry_appends += 1);
+                let at = span.trace.entries.len();
+                let entry = span.trace.reinterned(nodes, entry.clone());
+                span.trace.append(None, entry, continues);
+                (span.seat, span.key.clone(), at)
+            })
+            .collect()
+    }
+
+    /// Writes into every copy of the entry `recorded` names, named carried spans included, since
+    /// a carried span's copy is read in place of the window's.
+    fn stamp(&mut self, recorded: &Recorded, write: impl Fn(&mut EntryKind)) {
+        let copies = self
+            .carried
+            .iter_mut()
+            .chain(self.carried_named.iter_mut())
+            .filter_map(|span| {
+                let &(.., at) = recorded
+                    .carried
+                    .iter()
+                    .find(|(seat, key, _)| *seat == span.seat && *key == span.key)?;
+                span.trace.entries.get_mut(at)
+            });
+        for entry in self.entries.get_mut(recorded.at).into_iter().chain(copies) {
+            write(&mut entry.kind);
         }
     }
 
@@ -1556,7 +1595,7 @@ pub(crate) struct TraceSnapshot {
     /// The trace before the action's entry, when no play was in progress before it.
     opening: Option<Box<PlayTrace>>,
     /// The entry of an answer to an object-moving cost, and what the cost offered.
-    cost: Option<(usize, CostChoices)>,
+    cost: Option<(Recorded, CostChoices)>,
 }
 
 /// Records a player's game choice at the outermost action boundary, before it runs.
@@ -1660,7 +1699,7 @@ pub(crate) fn begin_action(
                         state, action,
                     )
                     .map(Box::new);
-                cost = CostChoices::at(state, action).map(|choices| (at, choices));
+                cost = CostChoices::at(state, action);
                 let trace = trace_mut(state);
                 let asked_by = asking.map(|key| trace.intern(key));
                 let entry = TraceEntry {
@@ -1691,8 +1730,9 @@ pub(crate) fn begin_action(
         };
         let opening = (!play_in_progress(state)).then(|| Box::new(prior.clone()));
         let trace = trace_mut(state);
-        trace.record(&prior, entry, continues);
-        trace.reads.extend(read.map(|read| (at, read)));
+        let recorded = trace.record(&prior, entry, continues);
+        let cost = cost.map(|choices| (recorded.clone(), choices));
+        trace.reads.extend(read.map(|read| (recorded, read)));
         Some(TraceSnapshot {
             before,
             reverses: None,
@@ -1779,30 +1819,26 @@ pub(crate) fn end_action(
     let began_play = play_in_progress(state);
     let cost_move = snapshot
         .cost
-        .map(|(at, choices)| (at, choices.moved(state)));
+        .map(|(recorded, choices)| (recorded, choices.moved(state)));
     // CR 401.2 + CR 608.2d: an answer that moved a card its asking resolution drew acted on it.
-    let stamps: Vec<(usize, Option<ObjectId>)> = reads
+    let stamps: Vec<(Recorded, Option<ObjectId>)> = reads
         .into_iter()
-        .map(|(at, read)| (at, read.moved(state)))
+        .map(|(recorded, read)| (recorded, read.moved(state)))
         .collect();
     if let Some(trace) = state.play_trace.as_deref_mut() {
-        for (at, stamp) in stamps {
-            match trace.entries.get_mut(at).map(|entry| &mut entry.kind) {
-                Some(
-                    EntryKind::Answer { hidden_read, .. }
-                    | EntryKind::Remembered { hidden_read, .. },
-                ) => *hidden_read = stamp,
-                Some(EntryKind::Play { .. } | EntryKind::Resolution { .. }) | None => {}
-            }
+        for (recorded, stamp) in stamps {
+            trace.stamp(&recorded, |kind| match kind {
+                EntryKind::Answer { hidden_read, .. }
+                | EntryKind::Remembered { hidden_read, .. } => *hidden_read = stamp,
+                EntryKind::Play { .. } | EntryKind::Resolution { .. } => {}
+            });
         }
-        if let Some((at, moved)) = cost_move {
-            if let Some(TraceEntry {
-                kind: EntryKind::Answer { cost_move, .. },
-                ..
-            }) = trace.entries.get_mut(at)
-            {
-                *cost_move = Some(moved);
-            }
+        if let Some((recorded, moved)) = cost_move {
+            trace.stamp(&recorded, |kind| {
+                if let EntryKind::Answer { cost_move, .. } = kind {
+                    *cost_move = Some(moved.clone());
+                }
+            });
         }
     }
     // Applied after the stamp, which indexes the action's entry in the unreversed trace.
@@ -1966,10 +2002,9 @@ pub(crate) fn note_remembered(state: &mut GameState, seat: PlayerId) {
         });
         return;
     }
-    let at = trace.entries.len();
     let prior = trace.clone();
-    trace.record(&prior, entry, None);
-    trace.reads.extend(read.map(|read| (at, read)));
+    let recorded = trace.record(&prior, entry, None);
+    trace.reads.extend(read.map(|read| (recorded, read)));
 }
 
 /// Records, in order, the held remembered answers made while `during` resolved, or every one

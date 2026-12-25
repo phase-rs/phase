@@ -887,6 +887,17 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             win_kind: WinKind::Advantage,
             spec: offer(28, drive_drake_earthcraft_chulane_remembered_decline),
         },
+        ComboRow {
+            name: "Aggravated Assault + Sword of Feast and Famine + Braulios of Pheres Band, the land drop accepted",
+            cards: &[
+                "Aggravated Assault",
+                "Sword of Feast and Famine",
+                "Braulios of Pheres Band",
+            ],
+            family: ResourceFamily::Combat,
+            win_kind: WinKind::LethalDamage,
+            spec: rules_refusal(HIDDEN_CARD, drive_assault_sword_braulios),
+        },
     ]
 });
 
@@ -4575,17 +4586,39 @@ fn drive_reversal_staff_emeritus(db: &CardDatabase) -> Option<Driven> {
 /// Aggravated Assault's "{3}{R}{R}: Untap all creatures you control. After this main phase, there
 /// is an additional combat phase": 4 a combat, P1 at 12, ⌈12/4⌉ = 3.
 fn drive_assault_sword(db: &CardDatabase) -> Option<Driven> {
+    assault_sword(db, "Grizzly Bears", 40, OFFER_STOP, |_, _| 0)
+}
+
+/// [`drive_assault_sword`] on Braulios of Pheres Band, whose "Whenever Braulios attacks, draw a
+/// card, then you may put a land card from your hand onto the battlefield" is accepted each extra
+/// combat (CR 500.8), so each repetition puts the card its draw showed (CR 401.2). Read at the
+/// sixth postcombat main phase, since Braulios grows with each land it puts and wins before the
+/// offer stop.
+fn drive_assault_sword_braulios(db: &CardDatabase) -> Option<Driven> {
+    assault_sword(db, "Braulios of Pheres Band", 200, 109, |_, a| accepts(a))
+}
+
+/// Aggravated Assault and five Mountains beside `creature` wearing Sword of Feast and Famine, P1 at
+/// `life` holding seven Islands; P0 attacks with everything and activates Assault each main phase,
+/// read at `stop`.
+fn assault_sword(
+    db: &CardDatabase,
+    creature: &str,
+    life: i32,
+    stop: usize,
+    score: Score,
+) -> Option<Driven> {
     let mut sc = scenario(db, 30)?;
-    let bears = put(&mut sc, db, P0, "Grizzly Bears", Zone::Battlefield)?;
+    let wearer = put(&mut sc, db, P0, creature, Zone::Battlefield)?;
     put(&mut sc, db, P0, "Aggravated Assault", Zone::Battlefield)?;
     put_n(&mut sc, db, P0, "Mountain", Zone::Battlefield, 5)?;
     put_n(&mut sc, db, P1, "Island", Zone::Hand, 7)?;
-    sc.with_life(P1, 40);
+    sc.with_life(P1, life);
     let mut runner = finish(sc);
-    install(&mut runner, db, "Sword of Feast and Famine", Some(bears))?;
+    install(&mut runner, db, "Sword of Feast and Famine", Some(wearer))?;
     played(
         runner,
-        OFFER_STOP,
+        stop,
         |s| {
             if let Some(attack) = widest_attack(s) {
                 return Some(attack);
@@ -4596,7 +4629,7 @@ fn drive_assault_sword(db: &CardDatabase) -> Option<Driven> {
                 .then(|| ab(s, "Aggravated Assault", nonmana))
                 .flatten()
         },
-        |_, _| 0,
+        score,
     )
 }
 

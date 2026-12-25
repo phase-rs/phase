@@ -250,14 +250,15 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
         }
     }
 
-    // CR 732.2a + CR 401.2: an answer that acted on the card Chulane's draw showed is refused as a
-    // final reading, however the answer was given.
+    // CR 732.2a + CR 401.2: an answer that acted on the card its asking trigger's draw showed is
+    // refused as a final reading, however the answer was given and in whichever step it was given.
     for name in [
         DRAKE_CHULANE.to_string(),
         format!("{DRAKE_CHULANE}, the drawn Island put over a held Forest"),
         "Chulane, Teller of Tales + Selvala, Heart of the Wilds + Village Bell-Ringer, the land drop accepted".to_string(),
         format!("{DRAKE_CHULANE}, the drawn Island put over two held Forests"),
         format!("{DRAKE_CHULANE}, the land drop remembered as accepted"),
+        "Aggravated Assault + Sword of Feast and Famine + Braulios of Pheres Band, the land drop accepted".to_string(),
     ] {
         let status = &reports[row_idx(&name)].status;
         assert!(
