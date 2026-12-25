@@ -3,6 +3,7 @@ use engine::ai_support::is_pact_payment_ability;
 use engine::ai_support::{
     certify_pact_plan, current_target_selection_targets, find_copy_targets, is_pact_payment_cast,
 };
+use engine::game::casting::pending_cast_payable_with_targets;
 use engine::game::combat;
 use engine::game::cost_payability::AbilityCostPayability;
 use engine::game::effects::draw::can_draw_at_least_one;
@@ -178,9 +179,10 @@ fn reject_reason(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
         {
             Some(PolicyReason::new("anti_self_harm_lethal_life_cost"))
         }
-        GameAction::ChooseTarget { target } => target
-            .as_ref()
-            .and_then(|target| target_reject_reason(ctx, 0, target, slot_reading(ctx, 0, target))),
+        GameAction::ChooseTarget { target } => target.as_ref().and_then(|target| {
+            target_reject_reason(ctx, 0, target, slot_reading(ctx, 0, target))
+                .or_else(|| extra_target_unpayable(ctx, target))
+        }),
         GameAction::SelectTargets { targets } => {
             targets.iter().enumerate().find_map(|(position, target)| {
                 target_reject_reason(ctx, position, target, slot_reading(ctx, position, target))
@@ -188,6 +190,38 @@ fn reject_reason(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
         }
         _ => None,
     }
+}
+
+/// CR 601.2f + CR 601.2h: a further target of a spell that costs more for each one
+/// (Fireball, strive), when the AI cannot pay the raised total. The cast could only
+/// be reversed (CR 733.1).
+fn extra_target_unpayable(ctx: &PolicyContext<'_>, target: &TargetRef) -> Option<PolicyReason> {
+    let WaitingFor::TargetSelection {
+        player,
+        pending_cast,
+        target_slots,
+        selection,
+        ..
+    } = &ctx.decision.waiting_for
+    else {
+        return None;
+    };
+    let chosen = selection.selected_slots.get(..selection.current_slot)?;
+    if !chosen.iter().any(Option::is_some)
+        || ctx
+            .state
+            .objects
+            .get(&pending_cast.object_id)?
+            .strive_cost
+            .is_none()
+    {
+        return None;
+    }
+    let mut slots = chosen.to_vec();
+    slots.push(Some(target.clone()));
+    slots.resize(target_slots.len(), None);
+    (!pending_cast_payable_with_targets(ctx.state, *player, pending_cast, &slots))
+        .then(|| PolicyReason::new("extra_target_unpayable"))
 }
 
 /// Whether a beneficial effect's target can be a creature on the battlefield.

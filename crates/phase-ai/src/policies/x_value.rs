@@ -23,9 +23,11 @@
 //!
 //! An X paid with life ("pay X life") is legal up to the whole life total
 //! (CR 119.4), and paying all of it loses the game before the spell resolves
-//! (CR 704.5a). [`LifePrompt`] rejects those amounts and ranks the amounts that
-//! buy something above the rest, so the search considers them. Which of them is
-//! worth its life is left to the search.
+//! (CR 704.5a). [`LifePrompt`] rejects those amounts, every amount above the
+//! smallest when the payoff is kills and nothing can be killed, and every amount of
+//! divided damage beyond what kills everything. It ranks the
+//! amounts that buy something above the rest, so the search considers them. Which
+//! of them is worth its life is left to the search.
 //!
 //! Build for the class, not the card: the only signal needed is whether the
 //! spell's effect references X. Damage-X (Fireball/Banefire), draw-X
@@ -234,6 +236,13 @@ fn is_exactly_x(expr: &QuantityExpr) -> bool {
 /// The amounts worth searching, each with its score.
 type Rungs = Vec<(u32, f64)>;
 
+/// What the life paid for X can buy.
+struct LifePayoff {
+    rungs: Rungs,
+    /// The largest X that can buy something. The life above it is wasted.
+    most: u32,
+}
+
 /// Any safe amount that is not a rung.
 const OFF_LADDER: f64 = -10.0;
 
@@ -305,8 +314,14 @@ impl<'a> LifePrompt<'a> {
             }
             self.max.min(life.saturating_sub(1)).max(self.min)
         };
-        let delta = self
-            .rungs(sweep, max_safe)?
+        let LifePayoff { rungs, most } = self.payoff(sweep, max_safe)?;
+        // The smallest legal X stays available, as above.
+        if x > most && x != self.min {
+            return Some(PolicyVerdict::reject(
+                PolicyReason::new("x_life_payment_buys_nothing").with_fact("most", i64::from(most)),
+            ));
+        }
+        let delta = rungs
             .into_iter()
             .filter(|&(amount, _)| amount == x)
             .map(|(_, score)| score)
@@ -319,7 +334,7 @@ impl<'a> LifePrompt<'a> {
     }
 
     /// `None` for a payoff this policy does not read.
-    fn rungs(&self, sweep: &mut PolicySweep<'_>, max_safe: u32) -> Option<Rungs> {
+    fn payoff(&self, sweep: &mut PolicySweep<'_>, max_safe: u32) -> Option<LifePayoff> {
         let ability = &self.pending.ability;
         if ability.sub_ability.is_some() || ability.else_ability.is_some() {
             return None;
@@ -335,25 +350,25 @@ impl<'a> LifePrompt<'a> {
                 && targets_creatures_only(effect) =>
             {
                 let kills = self.damage_kills(sweep, target, max_safe);
-                Some(self.kill_rungs(kills, KillBudget::Divided, max_safe))
+                Some(self.kill_payoff(kills, KillBudget::Divided, max_safe))
             }
             Effect::PumpAll {
                 toughness, target, ..
             } if is_signed_x(toughness, "-X") => {
                 let kills = self.shrink_kills(target, max_safe);
-                Some(self.kill_rungs(kills, KillBudget::Shared, max_safe))
+                Some(self.kill_payoff(kills, KillBudget::Shared, max_safe))
             }
             Effect::Pump { power, target, .. } if is_signed_x(power, "X") => {
-                Some(self.growing_rungs(self.lethal_pump(target), max_safe))
+                Some(self.growing_payoff(self.lethal_pump(target), max_safe))
             }
             Effect::LoseLife {
                 amount,
                 target: None,
-            } if is_exactly_x(amount) => Some(self.growing_rungs(self.lethal_loss(), max_safe)),
+            } if is_exactly_x(amount) => Some(self.growing_payoff(self.lethal_loss(), max_safe)),
             Effect::Draw { count: amount, .. } | Effect::Endure { amount, .. }
                 if is_exactly_x(amount) =>
             {
-                Some(self.growing_rungs(None, max_safe))
+                Some(self.growing_payoff(None, max_safe))
             }
             _ => None,
         }
@@ -361,17 +376,18 @@ impl<'a> LifePrompt<'a> {
 
     /// A payoff that arrives at thresholds: each amount between two of them pays
     /// life for nothing.
-    fn kill_rungs(&self, mut kills: Vec<Kill>, budget: KillBudget, max_safe: u32) -> Rungs {
+    fn kill_payoff(&self, mut kills: Vec<Kill>, budget: KillBudget, max_safe: u32) -> LifePayoff {
         kills.sort_by_key(|kill| kill.needed);
-        let mut rungs = vec![(max_safe, -1.0)];
         let (Some(cheapest), Some(best)) = (
             kills.first(),
             kills
                 .iter()
                 .reduce(|best, kill| if kill.value > best.value { kill } else { best }),
         ) else {
-            rungs.push((self.min, 2.0));
-            return rungs;
+            return LifePayoff {
+                rungs: vec![(self.min, 2.0)],
+                most: self.min,
+            };
         };
         // CR 601.2d: a division that cannot kill everything kills as many as it can.
         let every = kills.iter().fold(0, |total: u32, kill| match budget {
@@ -381,18 +397,27 @@ impl<'a> LifePrompt<'a> {
                 .filter(|&sum| sum <= max_safe)
                 .unwrap_or(total),
         });
-        rungs.extend([
-            (cheapest.needed, 4.0),
-            (best.needed, 3.0),
-            (every, 2.0),
-            (self.min, -2.0),
-        ]);
-        rungs
+        let most = match budget {
+            KillBudget::Shared => max_safe,
+            KillBudget::Divided => kills
+                .iter()
+                .fold(0, |total: u32, kill| total.saturating_add(kill.needed)),
+        };
+        LifePayoff {
+            rungs: vec![
+                (max_safe, -1.0),
+                (cheapest.needed, 4.0),
+                (best.needed, 3.0),
+                (every, 2.0),
+                (self.min, -2.0),
+            ],
+            most,
+        }
     }
 
     /// A payoff that grows with every X. `winning` is the least X that makes an
     /// opponent lose; paying more than that buys nothing.
-    fn growing_rungs(&self, winning: Option<u32>, max_safe: u32) -> Rungs {
+    fn growing_payoff(&self, winning: Option<u32>, max_safe: u32) -> LifePayoff {
         let mut rungs = vec![
             (max_safe.div_ceil(2), 2.0),
             (max_safe, 1.0),
@@ -405,7 +430,10 @@ impl<'a> LifePrompt<'a> {
                 .filter(|&x| x <= max_safe)
                 .map(|x| (x, 4.0)),
         );
-        rungs
+        LifePayoff {
+            rungs,
+            most: max_safe,
+        }
     }
 
     fn damage_kills(

@@ -14605,6 +14605,24 @@ pub(super) fn apply_target_dependent_cost_modifiers(
     );
 }
 
+/// CR 601.2f + CR 601.2h: whether `player` could still pay for `pending` if its
+/// target slots were answered with `slots`, one entry per announced slot and
+/// `None` for each slot left empty. Slots the ability cannot take count as payable.
+pub fn pending_cast_payable_with_targets(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    slots: &[Option<TargetRef>],
+) -> bool {
+    let mut ability = (*pending.ability).clone();
+    if super::ability_utils::assign_selected_slots_in_chain(state, &mut ability, slots).is_err() {
+        return true;
+    }
+    let mut cost = pending.cost.clone();
+    apply_target_dependent_cost_modifiers(state, player, pending.object_id, &ability, &mut cost);
+    can_pay_cost_after_auto_tap(state, player, pending.object_id, &cost)
+}
+
 /// CR 601.2f: as [`apply_target_dependent_cost_modifiers`], but against an
 /// already-collected modifier set and honoring the caster's elected reduction
 /// order when one has been made.

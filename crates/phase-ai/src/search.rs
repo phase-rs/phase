@@ -374,6 +374,8 @@ pub fn select_from_worker_scores(
     rng: &mut impl Rng,
     diagnostics: bool,
 ) -> AiDecisionSelection {
+    let seat = contract.semantic_owner;
+    session.note_reversed_casts(state, seat);
     if let Some(action) = take_session_follow_up(state, session, contract) {
         return AiDecisionSelection {
             receipt: diagnostics
@@ -384,6 +386,7 @@ pub fn select_from_worker_scores(
     let admissible: Vec<(GameAction, f64)> = scored
         .into_iter()
         .filter(|(action, _)| contract.contains_action(state, action))
+        .filter(|(action, _)| !session.repeats_reversed_cast(state, seat, action))
         .collect();
     let Some(index) = select_safe_action_index_from_scores(state, &admissible, temperature, rng)
     else {
@@ -438,6 +441,7 @@ fn choose_action_with_session_inner(
 ) -> AiDecisionSelection {
     let state = &*ai_decision_state(state);
     let ai_player = contract.semantic_owner;
+    session.note_reversed_casts(state, ai_player);
     let direct = |action: Option<GameAction>| AiDecisionSelection {
         receipt: diagnostics
             .then(|| {
@@ -674,6 +678,7 @@ fn choose_action_with_session_inner(
     let root_domain = RootPriorityDomain::new(state, ai_player);
     let root_answer =
         certified_lethal_action(config, ensemble_deadline, &root_domain, Some(contract))
+            .filter(|action| !session.repeats_reversed_cast(state, ai_player, action))
             .or_else(|| fast_priority_action(&root_domain, config, session, Some(contract)));
     // Only an absent answer is reusable. `None` means certification declined
     // and then the priority shortcut ran last on this state and found nothing
@@ -738,6 +743,7 @@ fn choose_action_with_session_inner(
             root,
             prompt_answers,
         );
+        scored.retain(|(action, _)| !session.repeats_reversed_cast(state, ai_player, action));
         if durable_pact_routes {
             draft_pact_routes_for_scored_actions(state, ai_player, &scored, session);
         } else {
@@ -1649,6 +1655,9 @@ fn large_board_main_phase_fast_action_from_actions(
         // retain only those candidates before applying the same tactical and
         // loop-safety gates that the normal scoring path uses.
         .filter(|candidate| actions.contains(&candidate.action))
+        // The scorer runs this shortcut again, so a cast that was taken back is dropped
+        // here and the next best play is found in the same bounded pass.
+        .filter(|candidate| !session.repeats_reversed_cast(state, ai_player, &candidate.action))
         .cloned()
         .collect();
     admitted_scores(state, &decision, ai_player, candidates, config, session)

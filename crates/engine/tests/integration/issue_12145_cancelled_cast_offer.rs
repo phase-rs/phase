@@ -184,12 +184,14 @@ impl Game {
         self.runner.act(GameAction::ChooseTarget { target })
     }
 
-    /// Chooses no target for Violent Eruption, which is then paid for before it is divided.
+    /// Targets P1 and their Grizzly Bears with Violent Eruption, up to dividing its damage.
     #[track_caller]
     fn reach_division(&mut self) {
-        self.pick(None).expect("any number of targets can be none");
-        let at = &self.runner.state().waiting_for;
-        assert!(matches!(at, WaitingFor::DistributeAmong { targets, .. } if targets.is_empty()));
+        let bears = TargetRef::Object(self.id(P1, "Grizzly Bears"));
+        for target in [Some(bears), Some(TargetRef::Player(P1)), None] {
+            self.pick(target).expect("two targets are legal and enough");
+        }
+        assert_eq!(self.runner.waiting_for_kind(), "DistributeAmong");
     }
 
     /// Cancels the cast, which must lead back to its offer.
@@ -379,28 +381,20 @@ fn a_departure_that_removes_every_target_reopens_the_offer() {
     }
 }
 
+/// CR 601.2d: with no targets there is nothing to divide, so the cast ends without a prompt to
+/// cancel at. `a_cancel_while_dividing_damage_reopens_the_offer` covers a cancel at the division.
 #[test]
-fn a_cancel_at_the_division_prompt_reopens_the_offer() {
-    for cancelled in [false, true] {
-        let mut scenario = board(Library, &["Mountain"; 6]);
-        let card = add(&mut scenario, P0, "Violent Eruption", Hand);
-        let mut game = Game::madness(scenario, LOOTER, card, cost(1, &[Red, Red]));
+fn a_madness_cast_with_no_targets_is_paid_once_without_a_division() {
+    let mut scenario = board(Library, &["Mountain"; 6]);
+    let card = add(&mut scenario, P0, "Violent Eruption", Hand);
+    let mut game = Game::madness(scenario, LOOTER, card, cost(1, &[Red, Red]));
 
-        game.cast(Auto).expect("announce Violent Eruption");
-        game.reach_division();
-        assert_eq!(game.tapped_lands(), 3);
-        if cancelled {
-            game.cancel();
-            assert_eq!(game.tapped_lands(), 0);
-            game.decline();
-        } else {
-            let distribution = vec![];
-            game.act(GameAction::DistributeAmong { distribution });
-            game.runner.advance_until_stack_empty();
-            game.assert_at(&PRIORITY, Graveyard);
-            assert_eq!(game.tapped_lands(), 3, "paid once");
-        }
-    }
+    game.cast(Auto).expect("announce Violent Eruption");
+    game.pick(None).expect("any number of targets can be none");
+    assert_eq!(game.runner.state().objects[&card].zone, Zone::Stack);
+    game.runner.advance_until_stack_empty();
+    game.assert_at(&PRIORITY, Graveyard);
+    assert_eq!(game.tapped_lands(), 3, "paid once");
 }
 
 /// With targets, the damage is divided before the spell is paid for (CR 601.2d).
@@ -459,7 +453,8 @@ fn a_granted_miracle_keeps_its_cost_after_lorehold_leaves() {
 
     game.cast(Auto).expect("announce the miracle cast");
     game.reach_division();
-    assert_eq!(game.tapped_lands(), 3, "the Island paid for Unsummon");
+    // CR 601.2d comes before CR 601.2g: the damage is divided before any land is tapped for mana.
+    assert_eq!(game.tapped_lands(), 1, "the Island paid for Unsummon");
     game.cancel();
     assert_eq!(game.tapped_lands(), 1);
     game.decline();
@@ -471,7 +466,7 @@ fn a_granted_miracle_keeps_its_cost_after_lorehold_leaves() {
         payment_mode: Auto,
     });
     game.reach_division();
-    assert_eq!(game.tapped_lands(), 5);
+    assert_eq!(game.tapped_lands(), 1, "divided before payment again");
     game.act(GameAction::CancelCast);
     game.assert_at(&PRIORITY, Hand);
     assert_eq!(game.tapped_lands(), 1);
