@@ -473,7 +473,28 @@ async function markerPaint(marker: Locator) {
   }, shots);
 }
 
-test.describe("a granted outlined shield", () => {
+/** The marker at the floor and at the ceiling of its size clamp: no gold changes under the drawing. */
+async function expectWholeInFrame(trigger: Locator, marker: Locator) {
+  // The strip's marker is one em: 11px is the floor of its clamp, the ceiling is what this 4K board draws.
+  const ceiling = await trigger.evaluate((element) => {
+    const root = getComputedStyle(document.documentElement);
+    return 24 * (Number.parseFloat(getComputedStyle(element).getPropertyValue("--deco-scale") || root.getPropertyValue("--screen-scale")) || 1);
+  });
+  expect(ceiling).toBeGreaterThan(24);
+  for (const size of [11, ceiling]) {
+    await test.step(`${size}px marker`, async () => {
+      await trigger.evaluate((element, px) => { (element as HTMLElement).style.fontSize = `${px}px`; }, size);
+      await expect.poll(async () => Math.round((await marker.boundingBox())!.width)).toBe(Math.round(size));
+      const paint = await markerPaint(marker);
+      expect(paint.gold).toBeGreaterThan(0);
+      expect(paint.goldChanged).toBe(0);
+      expect(paint.width).toBeGreaterThan(0.35);
+      expect(paint.height).toBeGreaterThan(0.45);
+    });
+  }
+}
+
+test.describe("a granted quality shield", () => {
   test.use({ deviceScaleFactor: 4 });
 
   test("stays whole inside an unbroken gold frame at the smallest and largest marker", async ({ page }) => {
@@ -502,23 +523,27 @@ test.describe("a granted outlined shield", () => {
     const marker = trigger.locator('[data-marker-shape="diamond"]');
     await expect(marker).toBeVisible();
     await page.mouse.move(0, 0);
-    // The strip's marker is one em: 11px is the floor of its clamp, the ceiling is what this 4K board draws.
-    const ceiling = await trigger.evaluate((element) => {
-      const root = getComputedStyle(document.documentElement);
-      return 24 * (Number.parseFloat(getComputedStyle(element).getPropertyValue("--deco-scale") || root.getPropertyValue("--screen-scale")) || 1);
+    await expectWholeInFrame(trigger, marker);
+  });
+
+  test("holds for a filled colored shield too", async ({ page }) => {
+    const [bears, source] = [343, 344];
+    await page.setViewportSize({ width: 3840, height: 2160 });
+    await loadBoard(page, 2, {
+      customize: (state) => {
+        state.objects[bears] = boardObject("grizzly bears", bears, 0, "Battlefield", { attachments: [source] });
+        state.objects[source] = boardObject("benevolent blessing", source, 0, "Battlefield", {
+          attached_to: { type: "Object", data: bears }, chosen_attributes: [{ type: "Color", value: "Black" }], timestamp: 2,
+        });
+        for (const id of [SERRA, WALL, MEMORIAL]) delete state.objects[id];
+        state.battlefield = [bears, source, bearOf(1)];
+        Object.assign(state, { next_timestamp: 3, ring_bearer: {} });
+      },
     });
-    expect(ceiling).toBeGreaterThan(24);
-    for (const size of [11, ceiling]) {
-      await test.step(`${size}px marker`, async () => {
-        await trigger.evaluate((element, px) => { (element as HTMLElement).style.fontSize = `${px}px`; }, size);
-        await expect.poll(async () => Math.round((await marker.boundingBox())!.width)).toBe(Math.round(size));
-        const paint = await markerPaint(marker);
-        expect(paint.gold).toBeGreaterThan(0);
-        expect(paint.goldChanged).toBe(0);
-        expect(paint.width).toBeGreaterThan(0.35);
-        expect(paint.height).toBeGreaterThan(0.45);
-      });
-    }
+    const trigger = keywordTrigger(page, bears);
+    const marker = trigger.locator('[data-marker-shape="diamond"]');
+    await expect(marker).toBeVisible();
+    await expectWholeInFrame(trigger, marker);
   });
 });
 

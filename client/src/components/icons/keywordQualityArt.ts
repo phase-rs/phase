@@ -5,10 +5,13 @@ export const KEYWORD_QUALITY_BASE_SHAPES = {
 
 export type KeywordQualityShape = keyof typeof KEYWORD_QUALITY_BASE_SHAPES;
 
-/** An outlined drawing shrinks about the art centre in the granted diamond, so it stays inside the gold frame. */
-export const KEYWORD_QUALITY_DIAMOND_SCALE: Record<KeywordQualityShape, number> = {
-  Protection: 0.71,
-  HexproofFrom: 0.85,
+/**
+ * In the granted diamond a quality drawing shrinks about the art centre, so it stays inside the gold frame.
+ * The shield also moves down: its upper corners reach the gold long before its bottom tip does.
+ */
+export const KEYWORD_QUALITY_DIAMOND_FIT: Record<KeywordQualityShape, { scale: number; dy: number }> = {
+  Protection: { scale: 0.83, dy: 2.3 },
+  HexproofFrom: { scale: 0.85, dy: 0 },
 };
 
 export interface KeywordQualityArt {

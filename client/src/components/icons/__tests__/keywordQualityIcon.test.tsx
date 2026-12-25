@@ -126,36 +126,48 @@ describe("keyword quality drawings", () => {
     expect(hexproof).not.toBe(protection);
   });
 
-  // No printed card grants an outlined hexagon, so the rendered marker is measured here.
-  it.each<[KeywordQualityShape, Keyword]>([
-    ["Protection", artifactProtection],
-    ["HexproofFrom", { HexproofFrom: { type: "CardType", data: "artifacts" } }],
-  ])("keeps the outlined %s drawing inside the gold diamond", (_shape, keyword) => {
+  // No printed card grants an outlined hexagon, so the rendered markers are measured here.
+  it.each<[string, Keyword]>([
+    ["outlined shield", artifactProtection],
+    ["outlined hexagon", { HexproofFrom: { type: "CardType", data: "artifacts" } }],
+    ["filled shield", { Protection: { Color: "Black" } }],
+    ["filled hexagon", { HexproofFrom: { type: "Color", data: "Black" } }],
+  ])("keeps the %s inside the gold diamond", (_name, keyword) => {
     const { container } = render(<KeywordMarker keyword={keyword} diamond />);
-    const group = container.querySelector("[data-keyword-icon] svg > g");
-    const scale = Number(group?.getAttribute("transform")?.match(/scale\(([\d.]+)\)/)?.[1] ?? 1);
+    const transform = container.querySelector("[data-keyword-icon] svg > g")?.getAttribute("transform");
+    const [, cy = 12, scale = 1] = transform?.match(/translate\(12 ([\d.]+)\) scale\(([\d.]+)\)/)?.map(Number) ?? [];
     const path = container.querySelector("[data-keyword-icon] svg path")!;
-    const halfStroke = Number(path.getAttribute("stroke-width")) / 2;
-    // The furthest corner or control point from the centre, measured toward the diamond's sides.
+    const halfStroke = Number(path.getAttribute("stroke-width")) / 2 * scale;
+    // Walk the outline and take its furthest point from the middle, measured toward the diamond's sides.
     let x = 0, y = 0, reach = 0;
+    const visit = (px: number, py: number) => {
+      reach = Math.max(reach, Math.abs(scale * (px - 12)) + Math.abs(cy - 12 + scale * (py - 12)));
+    };
     for (const [, command, rest] of path.getAttribute("d")!.matchAll(/([MLQVZ])([^MLQVZ]*)/g)) {
-      const values = rest.trim().split(/\s+/).filter(Boolean).map(Number);
-      for (let i = 0; i < values.length; i += command === "V" ? 1 : 2) {
-        if (command !== "V") x = values[i];
-        y = values[command === "V" ? i : i + 1];
-        reach = Math.max(reach, Math.abs(x - 12) + Math.abs(y - 12));
+      const v = rest.trim().split(/\s+/).filter(Boolean).map(Number);
+      if (command === "Q") {
+        for (let k = 0; k < v.length; k += 4) {
+          for (let t = 0; t <= 1; t += 0.01) {
+            visit((1 - t) ** 2 * x + 2 * t * (1 - t) * v[k] + t * t * v[k + 2], (1 - t) ** 2 * y + 2 * t * (1 - t) * v[k + 1] + t * t * v[k + 3]);
+          }
+          x = v[k + 2]; y = v[k + 3];
+        }
+      } else if (command === "V") {
+        for (const value of v) visit(x, y = value);
+      } else {
+        for (let k = 0; k < v.length; k += 2) visit(x = v[k], y = v[k + 1]);
       }
     }
     // The gold line's inner edge, 15 - sqrt(2) marker units from the centre, on the art grid.
-    expect(scale * (reach + halfStroke * Math.SQRT2)).toBeLessThan((15 - Math.SQRT2) * 24 / 21.76);
+    expect(reach + halfStroke * Math.SQRT2).toBeLessThan((15 - Math.SQRT2) * 24 / 21.76);
   });
 
-  it("shrinks an outlined drawing only in the diamond, and never a filled one", () => {
-    for (const [keyword, diamond, shrunk] of [
-      [artifactProtection, false, false], [artifactProtection, true, true], [redProtection, true, false],
+  it("shrinks a quality drawing only in the diamond", () => {
+    for (const [keyword, diamond] of [
+      [artifactProtection, false], [artifactProtection, true], [redProtection, false], [redProtection, true],
     ] as const) {
       const { container, unmount } = render(<KeywordMarker keyword={keyword} diamond={diamond} />);
-      expect(container.querySelector('[data-keyword-icon] g[transform*="scale"]') !== null, JSON.stringify(keyword)).toBe(shrunk);
+      expect(container.querySelector('[data-keyword-icon] g[transform*="scale"]') !== null, JSON.stringify(keyword)).toBe(diamond);
       unmount();
     }
   });

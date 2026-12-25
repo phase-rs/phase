@@ -3,7 +3,7 @@ import {
   KEYWORD_QUALITY_ART,
   KEYWORD_QUALITY_BASE_SHAPES,
   KEYWORD_QUALITY_CENTER,
-  KEYWORD_QUALITY_DIAMOND_SCALE,
+  KEYWORD_QUALITY_DIAMOND_FIT,
   KEYWORD_QUALITY_MANA_COLORS,
   keywordQualitySymbolOffset,
   type KeywordQualityArt,
@@ -54,31 +54,29 @@ export function KeywordDrawing({ keyword, diamond }: { keyword: Keyword; diamond
     const palette = quality in KEYWORD_QUALITY_MANA_COLORS
       ? KEYWORD_QUALITY_MANA_COLORS[quality as keyof typeof KEYWORD_QUALITY_MANA_COLORS]
       : undefined;
-    if (palette) {
-      return (
-        <>
-          <path
-            d={baseShape}
-            fill={palette.fill}
-            stroke={quality === "Black" ? "#cbd5e1" : "none"}
-            strokeWidth={quality === "Black" ? 1.8 : undefined}
-            strokeLinejoin="round"
-          />
-          <QualitySymbol art={art} fill={palette.ink} outline={palette.fill} shape={qualityShape} quality={quality} />
-        </>
-      );
-    }
-    const scale = diamond ? KEYWORD_QUALITY_DIAMOND_SCALE[qualityShape] : 1;
-    const outlined = (
+    const fit = diamond ? KEYWORD_QUALITY_DIAMOND_FIT[qualityShape] : undefined;
+    // Lines keep their width when the drawing shrinks.
+    const lineWidth = (width: number) => width / (fit?.scale ?? 1);
+    const drawing = palette ? (
       <>
-        {/* The line keeps its width when the drawing shrinks. */}
-        <path d={baseShape} fill="none" stroke="currentColor" strokeWidth={2.4 / scale} strokeLinejoin="round" />
+        <path
+          d={baseShape}
+          fill={palette.fill}
+          stroke={quality === "Black" ? "#cbd5e1" : "none"}
+          strokeWidth={quality === "Black" ? lineWidth(1.8) : undefined}
+          strokeLinejoin="round"
+        />
+        <QualitySymbol art={art} fill={palette.ink} outline={palette.fill} shape={qualityShape} quality={quality} />
+      </>
+    ) : (
+      <>
+        <path d={baseShape} fill="none" stroke="currentColor" strokeWidth={lineWidth(2.4)} strokeLinejoin="round" />
         <QualitySymbol art={art} fill="currentColor" outline="none" shape={qualityShape} quality={quality} />
       </>
     );
-    return diamond
-      ? <g transform={`translate(12 12) scale(${scale}) translate(-12 -12)`}>{outlined}</g>
-      : outlined;
+    return fit
+      ? <g transform={`translate(12 ${12 + fit.dy}) scale(${fit.scale}) translate(-12 -12)`}>{drawing}</g>
+      : drawing;
   }
   const spec = keywordIcon(keyword);
   return (
