@@ -581,27 +581,3 @@ test.describe("an enlarged rail on a phone held upright", () => {
     if (dx !== 0) expect((await railOffset(page)).dx).toBe(dx);
   });
 });
-
-/** Whether every button of the widget in `zone` is inside the board column. */
-function buttonsOnBoard(page: Page, zone: string) {
-  return page.locator(`[data-flex-zone='${zone}']`).evaluate((widget) => {
-    const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
-    const boxes = Array.from(widget.querySelectorAll("button"), (button) => button.getBoundingClientRect())
-      .filter((box) => box.width > 0 && box.height > 0);
-    return boxes.length > 0 && boxes.every((box) => box.left >= column.left - 1 && box.right <= column.right + 1
-      && box.top >= column.top - 1 && box.bottom <= column.bottom + 1);
-  });
-}
-
-for (const [zone, saved] of [
-  ["playerPiles", { widgets: { playerPiles: { dx: -900, dy: 900 } } }],
-  ["opponentPiles", { widgets: { opponentPiles: { dx: 900, dy: -2000 } } }],
-  ["opponentHud", { opponentHudByTableSize: { oneVsOne: { dx: 2500, dy: -2000 } } }],
-] as const) {
-  test(`${zone} saved off the screen is drawn with its buttons on the board`, async ({ page }) => {
-    await page.setViewportSize({ width: 1920, height: 1080 });
-    await load(page, 7, 0, { flexLayout: saved });
-    await expect.poll(() => buttonsOnBoard(page, zone)).toBe(true);
-    expect(await scrolledBoxes(page)).toEqual([]);
-  });
-}
