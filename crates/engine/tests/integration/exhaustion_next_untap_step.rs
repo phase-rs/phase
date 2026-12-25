@@ -11,6 +11,7 @@
 //! player's first untap step that isn't skipped and is retired after the untap action.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::WaitingFor;
@@ -18,6 +19,9 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
@@ -180,6 +184,32 @@ fn icebreaker_kraken_holds_artifacts_and_creatures() {
     assert_eq!(tapped_board(&runner, &boards[1]), (true, false, true));
 }
 
+/// The committed card fixture carries the same deadline as a fresh parse: P0's extra turn does not
+/// end the effect, and P1's artifact untaps one turn later.
+#[test]
+fn icebreaker_kraken_from_the_fixture_outlasts_the_casters_extra_turn() {
+    let db = shared_card_db().expect("committed card fixtures");
+    let mut scenario = GameScenario::new();
+    let boards = board(&mut scenario, 2);
+    let walk = to_hand(
+        &mut scenario,
+        "Time Walk",
+        "{1}{U}",
+        "Take an extra turn after this one.",
+    );
+    let kraken = scenario.add_real_card(P0, "Icebreaker Kraken", Zone::Hand, db);
+    let mut runner = scenario.build();
+    tap_everything(&mut runner);
+    runner.cast(kraken).target_player(P1).resolve();
+    runner.cast(walk).resolve();
+    to_next_upkeep_of(&mut runner, P0);
+    assert_eq!(tapped_board(&runner, &boards[1]), (true, true, true));
+    to_next_upkeep_of(&mut runner, P1);
+    assert_eq!(tapped_board(&runner, &boards[1]), (true, false, true));
+    to_next_upkeep_of(&mut runner, P1);
+    assert_eq!(tapped_board(&runner, &boards[1]), (false, false, false));
+}
+
 #[test]
 fn bontus_last_reckoning_holds_your_lands() {
     let mut scenario = GameScenario::new();
@@ -289,7 +319,7 @@ fn exhaustion_holds_a_land_that_entered_later() {
 }
 
 /// CR 611.2c: the set follows control. A creature taken from the target untaps in its new
-/// controller's untap step.
+/// controller's untap step, here in an extra turn (CR 500.7) while the effect still lasts.
 #[test]
 fn exhaustion_lets_go_of_a_creature_the_target_no_longer_controls() {
     let mut scenario = GameScenario::new();
@@ -304,6 +334,12 @@ fn exhaustion_lets_go_of_a_creature_the_target_no_longer_controls() {
         )
         .with_mana_cost(parse_mtgjson_mana_cost("{2}{U}{U}"))
         .id();
+    let walk = to_hand(
+        &mut scenario,
+        "Time Walk",
+        "{1}{U}",
+        "Take an extra turn after this one.",
+    );
     let mut runner = scenario.build();
     tap_everything(&mut runner);
     runner.cast(spell).target_player(P1).resolve();
@@ -312,9 +348,10 @@ fn exhaustion_lets_go_of_a_creature_the_target_no_longer_controls() {
         .target_object(boards[1].creature)
         .resolve();
     assert_eq!(runner.state().objects[&boards[1].creature].controller, P0);
-    to_next_upkeep_of(&mut runner, P1);
-    assert_eq!(tapped_board(&runner, &boards[1]), (true, true, false));
+    runner.cast(walk).resolve();
     to_next_upkeep_of(&mut runner, P0);
+    assert_eq!(tapped_board(&runner, &boards[1]), (false, true, true));
+    to_next_upkeep_of(&mut runner, P1);
     assert_eq!(tapped_board(&runner, &boards[1]), (false, true, false));
 }
 
