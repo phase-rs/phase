@@ -276,7 +276,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
 
       {/* 5b. GOLDEN DEVOTION/TRACKER BADGE */}
       {!isToken && devotionValue != null && (
-        <div className="game-scaled-chrome absolute -bottom-[2px] -left-[2px] z-20 flex items-center justify-center">
+        <div data-card-devotion="" className="game-scaled-chrome absolute -bottom-[2px] -left-[2px] z-20 flex items-center justify-center">
           <div className="w-[18px] h-[18px] rounded-[2px] bg-gradient-to-br from-[#f2cc59] to-[#c78b1e] border border-[#4a350d] flex items-center justify-center shadow-[inset_0_1px_1px_rgba(255,255,255,0.7),inset_0_-1px_1px_rgba(0,0,0,0.3),0_2px_4px_rgba(0,0,0,0.8)]">
              <span className="font-bold text-[#1a1304] text-[12px] leading-none drop-shadow-[0_1px_0_rgba(255,255,255,0.3)] mt-[1px]">
                {devotionValue}

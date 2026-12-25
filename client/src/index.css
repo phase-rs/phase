@@ -790,9 +790,31 @@ html.game-viewport-lock #root {
 [data-card-turn-ring]::before {
   content: "";
   position: absolute;
-  inset: 0;
+  inset: calc(-1 * var(--turn-hit-top, 0px)) calc(-1 * var(--turn-hit-right, 0px))
+    calc(-1 * var(--turn-hit-bottom, 0px)) calc(-1 * var(--turn-hit-left, 0px));
   z-index: 11;
   border-radius: inherit;
+}
+
+/* The art-crop P/T box and loyalty badge sit a few pixels past the tile's edges
+   at rest, over an attached card's peek. Keep the points they take then for the
+   whole turn, without covering the rest of the peek. */
+.permanent-card-art-crop[data-card-turn-ring]:has([data-permanent-pt]) {
+  --turn-hit-right: 3px;
+  --turn-hit-bottom: 3px;
+}
+.permanent-card-art-crop[data-card-turn-ring]:has([data-loyalty-badge]) {
+  --turn-hit-bottom: 5px;
+}
+.permanent-card-art-crop[data-card-turn-ring]:has([data-loyalty-badge]):has([data-permanent-pt]) {
+  --turn-hit-left: 5px;
+}
+.permanent-card-art-crop[data-card-turn-ring]:has([data-loyalty-badge]):not(:has([data-permanent-pt])) {
+  --turn-hit-right: 5px;
+}
+.permanent-card-art-crop[data-card-turn-ring]:has([data-card-devotion]) {
+  --turn-hit-left: max(var(--turn-hit-left, 0px), 2px);
+  --turn-hit-bottom: max(var(--turn-hit-bottom, 0px), 2px);
 }
 
 /* A copied picture is a canvas; size it as the base styles size an `img`. */

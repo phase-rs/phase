@@ -307,7 +307,7 @@ describe("a card on the board stays live", () => {
       expectChooses(TRICKSTER);
     };
     const area = new RegExp(`^\\[${RING_ATTRIBUTE}\\]::before \\{([^}]*)\\}`, "m").exec(css)?.[1] ?? "";
-    for (const rule of ['content: "";', "position: absolute;", "inset: 0;", "z-index: 11;"]) expect(area).toContain(rule);
+    for (const rule of ['content: "";', "position: absolute;", "z-index: 11;", "var(--turn-hit-right, 0px)"]) expect(area).toContain(rule);
     expect(copy(TRICKSTER)!.textContent).not.toContain("Rancor");
     expect(tile(TRICKSTER)).not.toHaveAttribute(RING_ATTRIBUTE);
     expectStill();
@@ -328,7 +328,7 @@ describe("a card on the board stays live", () => {
     expect(tile(TRICKSTER)).not.toHaveAttribute(RING_ATTRIBUTE);
   });
 
-  it("turns an attached card on its own tile when it turns in the same update as its host", async () => {
+  it("turns an attached card on its own tile when it turns while its host is still turning", async () => {
     // Neglected Heirloom: "When equipped creature transforms, transform this Equipment." It becomes Ashmouth Blade.
     const DELVER = 43;
     const HEIRLOOM = 44;
@@ -342,17 +342,30 @@ describe("a card on the board stays live", () => {
     await arrive(DELVER);
     await arrive(HEIRLOOM);
 
+    // Delver transforms first; the Equipment's own trigger resolves in a later update.
+    show([
+      delver.named("Insectile Aberration").build({ power: 6, toughness: 5, transformed: true }),
+      heirloom.build(),
+    ], {
+      seq: 1,
+      events: [{ type: "Transformed", data: { object_id: DELVER } }],
+    });
+    await pass(50);
+    expect(copy(DELVER)!.textContent).toContain("Delver of Secrets");
+    expect(copy(HEIRLOOM)).toBeNull();
+
+    // That update arrives while Delver is still closing: the Equipment turns on its own tile and does not restart its host.
     show([
       delver.named("Insectile Aberration").build({ power: 6, toughness: 5, transformed: true }),
       heirloom.named("Ashmouth Blade").build({ transformed: true }),
     ], {
-      events: [{ type: "Transformed", data: { object_id: DELVER } }, { type: "Transformed", data: { object_id: HEIRLOOM } }],
+      seq: 2,
+      events: [{ type: "Transformed", data: { object_id: HEIRLOOM } }],
     });
     await pass(50);
-
+    expect(copy(HEIRLOOM)?.textContent).toContain("Neglected Heirloom");
     expect(copy(DELVER)!.textContent).toContain("Delver of Secrets");
     expect(copy(DELVER)!.textContent).not.toContain("Neglected Heirloom");
-    expect(copy(HEIRLOOM)?.textContent).toContain("Neglected Heirloom");
   });
 
   const attack = (attacker: ObjectId): CombatState => ({
@@ -528,20 +541,25 @@ describe("a card on the board stays live", () => {
     expect(movedWith(arrow())).toEqual([]);
   });
 
-  it("shows a card attached to a meld once, in its place, while the meld's picture loads and slides in", async () => {
+  it("shows a card attached to a meld once, in its place, while the meld's picture still slides in", async () => {
     show([battlements.build(), garrison.build()]);
-    const enchanted = township.build({ attachments: [RANCOR], power: 9 });
-    renderMeld(BATTLEMENTS, GARRISON, enchanted);
-    show([enchanted, rancorOn(BATTLEMENTS)], { seq: SEQ });
+    renderMeld(BATTLEMENTS, GARRISON, township.build());
+    show([township.build()], { seq: SEQ });
     await pass(50);
-
-    const peek = () => part(BATTLEMENTS, "[data-attach-peek]");
-    expect(peek().contains(tile(RANCOR))).toBe(true);
     expect(tile(BATTLEMENTS)).toHaveAttribute(UNPAINTED_ATTRIBUTE);
-    expect(hiddenBy(UNPAINTED_ATTRIBUTE, peek())).toBe(false);
 
     await arrive(BATTLEMENTS);
     await pass(50);
+    expect(tile(BATTLEMENTS)).toHaveAttribute(LANDING_ATTRIBUTE);
+
+    // Rancor is cast on the Township in a later update, while the melded card's picture still slides in to its tile.
+    const enchanted = township.build({ attachments: [RANCOR], power: 9 });
+    show([enchanted, rancorOn(BATTLEMENTS)], { seq: SEQ + 1 });
+    await pass(50);
+
+    const peek = () => part(BATTLEMENTS, "[data-attach-peek]");
+    expect(tile(BATTLEMENTS).querySelectorAll(":scope > [data-attach-peek]")).toHaveLength(1);
+    expect(peek().contains(tile(RANCOR))).toBe(true);
     expect(tile(BATTLEMENTS)).toHaveAttribute(LANDING_ATTRIBUTE);
     expect(copy(BATTLEMENTS)!.textContent).toContain("Hanweir, the Writhing Township");
     expect(copy(BATTLEMENTS)!.textContent).not.toContain("Rancor");

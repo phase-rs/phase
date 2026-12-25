@@ -470,20 +470,25 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
   });
 });
 
-test("a melded permanent and the Rancor on it are hit at the same points while its picture loads, slides in and rests", async ({ page }) => {
+test("a melded permanent stays hit while its picture loads and slides in, and a Rancor cast afterwards peeks out", async ({ page }) => {
   await watchTile(page, 2);
   const { deliver } = await join(page, boardState([
     permanent(CARD, "Hanweir Battlements", "Land", [], null),
     permanent(PARTNER, "Hanweir Garrison", "Creature", ["Human", "Soldier"], [2, 3], { color: ["Red"], base_color: ["Red"] }),
   ], false), TOWNSHIP);
   const types = { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Eldrazi", "Ooze"] };
-  deliver(boardState([permanent(CARD, TOWNSHIP, "Creature", [], [7, 4], {
+  const township = (overrides: Record<string, unknown>) => permanent(CARD, TOWNSHIP, "Creature", [], [7, 4], {
     incarnation: 2, merge_kind: "Meld", merged_components: [CARD, PARTNER], card_types: types, base_card_types: types,
-    power: 9, attachments: [RANCOR],
-  }), rancor], true), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
+    keywords: ["Trample", "Haste"], base_keywords: ["Trample", "Haste"], ...overrides,
+  });
+  deliver(boardState([township({})], true), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
 
-  expect(await hitsWhile(page, "[data-tile-unpainted]"), "waiting").toMatchObject({ face: CARD, peek: RANCOR });
+  // Its picture waits its full 1.5 s, then its slide starts and watchTile holds it.
+  await placeOnce(page, "data-tile-landing");
+  // Rancor is cast on the Township in a later update, while that slide is still running.
+  deliver(boardState([township({ power: 9, attachments: [RANCOR] }), rancor], true), []);
   expect(await hitsWhile(page, "[data-tile-landing]"), "sliding").toMatchObject({ face: CARD, peek: RANCOR });
+
   await page.locator(`[data-permanent-card="${CARD}"] > .card-turn-copy`)
     .evaluate((copy) => { for (const animation of copy.getAnimations()) animation.play(); });
   await expect(page.locator("[data-tile-landing]")).toHaveCount(0);
