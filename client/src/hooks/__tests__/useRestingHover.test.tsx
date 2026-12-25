@@ -1,7 +1,7 @@
 import { act, cleanup, createEvent, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { useRestingHover } from "../useRestingHover.ts";
+import { landReorder, startReorderFlight, useRestingHover } from "../useRestingHover.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -50,6 +50,26 @@ describe("useRestingHover", () => {
     const { onRest, probe, wait } = setup();
     fireEvent.pointerEnter(probe, { pointerType: "mouse", buttons: 0 });
     expect(onRest).not.toHaveBeenCalled();
+    wait();
+    expect(onRest).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits while a reordered card flies to its place, and rests on what is under the pointer then", () => {
+    const { onRest, probe, wait } = setup();
+    startReorderFlight("flight");
+    // One that only passes under the pointer never rests.
+    fireEvent.pointerEnter(probe, { pointerType: "mouse", buttons: 0 });
+    wait();
+    fireEvent.pointerLeave(probe, { pointerType: "mouse" });
+    act(() => landReorder("flight"));
+    wait();
+    expect(onRest).not.toHaveBeenCalled();
+
+    startReorderFlight("flight");
+    fireEvent.pointerEnter(probe, { pointerType: "mouse", buttons: 0 });
+    wait();
+    expect(onRest).not.toHaveBeenCalled();
+    act(() => landReorder("flight"));
     wait();
     expect(onRest).toHaveBeenCalledTimes(1);
   });

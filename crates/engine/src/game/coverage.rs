@@ -2198,6 +2198,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
         }
         QuantityRef::VoteCount { choice_index } => format!("# of votes for choice {choice_index}"),
         QuantityRef::DieResultCount { filter } => format!("# of die results matching {filter:?}"),
+        QuantityRef::CoinFlipCount { filter } => format!("# of coin flips matching {filter:?}"),
         QuantityRef::InstructionResultAmount { producer } => {
             format!("instruction result amount {producer:?}")
         }
@@ -2452,12 +2453,11 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             "times the repeated optional cost was paid this resolution".into()
         }
         QuantityRef::ManaSpentToCast { scope, metric } => match metric {
-            // CR 106.3: the per-color leaf names a concrete color, so render it
-            // in words. The other three metrics keep their existing `{metric:?}`
-            // rendering byte-identically.
             crate::types::ability::CastManaSpentMetric::OfColor { color } => format!(
                 "mana spent to cast ({scope:?}, {} mana)",
-                fmt_mana_color_full(color)
+                crate::game::mana_sources::mana_type_to_color(*color)
+                    .as_ref()
+                    .map_or("Colorless", fmt_mana_color_full)
             ),
             crate::types::ability::CastManaSpentMetric::Total
             | crate::types::ability::CastManaSpentMetric::DistinctColors
@@ -12812,6 +12812,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => Handled,
     }
 }
@@ -13306,6 +13307,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::DistinctCounterKindsAmong { .. } => ("DistinctCounterKindsAmong", Handled),
         QuantityRef::VoteCount { .. } => ("VoteCount", Handled),
         QuantityRef::DieResultCount { .. } => ("DieResultCount", Handled),
+        QuantityRef::CoinFlipCount { .. } => ("CoinFlipCount", Handled),
         QuantityRef::PreviousEffectAmount { .. } => ("PreviousEffectAmount", Handled),
         QuantityRef::InstructionResultAmount { .. } => ("InstructionResultAmount", Handled),
         QuantityRef::PreviousEffectCount => ("PreviousEffectCount", Handled),
@@ -14606,20 +14608,23 @@ fn split_trigger_variants(norm: &str) -> Option<Vec<String>> {
     None
 }
 
-// CR 603.2c: a single printed "attack or block" trigger can be represented by
-// two events. An Unknown event retains its description, so text alone cannot
-// establish that the parser kept both branches.
-fn split_self_combat_trigger<'a>(
-    norm: &str,
-    card_name_lower: &str,
-    elements: &'a [ParsedElement<'a>],
-) -> Option<Vec<&'a ParsedElement<'a>>> {
-    let head: nom::IResult<&str, (&str, &str)> = (
+fn self_combat_trigger_head(input: &str) -> nom::IResult<&str, &str> {
+    nom::sequence::terminated(
         alt((tag("whenever"), tag("when"))),
         tag(" ~ attack or block,"),
     )
-        .parse(norm);
-    let (body, (keyword, _)) = head.ok()?;
+    .parse(input)
+}
+
+// CR 603.1b: a single printed "attack or block" trigger can be represented by
+// two events. An Unknown event retains its description, so text alone cannot
+// establish that the parser kept both branches.
+fn split_self_combat_trigger<'a>(
+    keyword: &str,
+    body: &str,
+    card_name_lower: &str,
+    elements: &'a [ParsedElement<'a>],
+) -> Option<Vec<&'a ParsedElement<'a>>> {
     [
         ("attack", TriggerMode::Attacks),
         ("block", TriggerMode::Blocks),
@@ -14822,25 +14827,41 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
         let norm = normalize_for_matching(&effective_lower, &card_name_lower);
         // --- Match this line to parsed element(s) ---
         let mut matched_via_split = false;
-        let mut matched: Vec<&ParsedElement<'_>> = elements
-            .iter()
-            .filter(|e| {
-                if let Some(desc) = e.description_lower() {
-                    // Try both raw and normalized matching against the effective text.
-                    // Also normalize the description side to handle cases where the
-                    // description has card-name references that norm also replaced.
-                    let desc_norm = normalize_for_matching(&desc, &card_name_lower);
-                    desc.contains(effective_lower.as_str())
-                        || effective_lower.contains(desc.as_str())
-                        || desc.contains(&norm)
-                        || norm.contains(desc.as_str())
-                        || desc_norm.contains(&norm)
-                        || norm.contains(desc_norm.as_str())
-                } else {
-                    false
-                }
-            })
-            .collect();
+        let mut matched: Vec<&ParsedElement<'_>> = if let Ok((body, keyword)) =
+            self_combat_trigger_head(&norm)
+        {
+            // A surviving branch can retain the full printed line. Require both
+            // typed events before any generic description can credit the line.
+            let Some(pair) = split_self_combat_trigger(keyword, body, &card_name_lower, &elements)
+            else {
+                findings.push(SemanticFinding::SilentDrop {
+                    oracle_line: line.to_string(),
+                });
+                continue;
+            };
+            matched_via_split = true;
+            pair
+        } else {
+            elements
+                .iter()
+                .filter(|e| {
+                    if let Some(desc) = e.description_lower() {
+                        // Try both raw and normalized matching against the effective text.
+                        // Also normalize the description side to handle cases where the
+                        // description has card-name references that norm also replaced.
+                        let desc_norm = normalize_for_matching(&desc, &card_name_lower);
+                        desc.contains(effective_lower.as_str())
+                            || effective_lower.contains(desc.as_str())
+                            || desc.contains(&norm)
+                            || norm.contains(desc.as_str())
+                            || desc_norm.contains(&norm)
+                            || norm.contains(desc_norm.as_str())
+                    } else {
+                        false
+                    }
+                })
+                .collect()
+        };
         if matched.is_empty() {
             if let Some(variants) = split_trigger_variants(&norm) {
                 let split_matched: Vec<&ParsedElement<'_>> = variants
@@ -14859,10 +14880,6 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                     matched = split_matched;
                     matched_via_split = true;
                 }
-            } else if let Some(pair) = split_self_combat_trigger(&norm, &card_name_lower, &elements)
-            {
-                matched = pair;
-                matched_via_split = true;
             }
         }
 
@@ -16910,6 +16927,36 @@ pub fn format_semantic_audit_markdown(summary: &SemanticAuditSummary) -> String 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn named_mana_spent_metric_round_trips_and_renders() {
+        use crate::types::ability::{CastManaObjectScope, CastManaSpentMetric};
+        use crate::types::mana::ManaType;
+
+        for (color, name) in [
+            (ManaType::White, "White"),
+            (ManaType::Blue, "Blue"),
+            (ManaType::Black, "Black"),
+            (ManaType::Red, "Red"),
+            (ManaType::Green, "Green"),
+            (ManaType::Colorless, "Colorless"),
+        ] {
+            let wire = serde_json::json!({"type": "OfColor", "color": name});
+            let metric = CastManaSpentMetric::OfColor { color };
+            assert_eq!(serde_json::to_value(&metric).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<CastManaSpentMetric>(wire).unwrap(),
+                metric
+            );
+            assert_eq!(
+                fmt_quantity_ref(&QuantityRef::ManaSpentToCast {
+                    scope: CastManaObjectScope::SelfObject,
+                    metric,
+                }),
+                format!("mana spent to cast (SelfObject, {name} mana)")
+            );
+        }
+    }
+
     #[test]
     fn library_arrangement_details_report_count_and_holder() {
         let details = effect_details(&Effect::ArrangeLibraryTop {
@@ -29390,20 +29437,41 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         face.name = NAME.to_string();
         face.oracle_text = Some(ORACLE.to_string());
         face.triggers = parsed.triggers;
+        assert_eq!(face.triggers.len(), 2);
         let findings = audit_card_lines(ORACLE, &face);
         assert!(findings.is_empty(), "{findings:?}");
 
+        let assert_drop = |broken: &CardFace| {
+            let findings = audit_card_lines(ORACLE, broken);
+            assert!(
+                findings
+                    .iter()
+                    .any(|f| matches!(f, SemanticFinding::SilentDrop { .. })),
+                "{findings:?}"
+            );
+        };
         for mode in [TriggerMode::Attacks, TriggerMode::Blocks] {
             let mut broken = face.clone();
             let index = broken.triggers.iter().position(|t| t.mode == mode).unwrap();
             broken.triggers[index].mode = TriggerMode::Unknown("unrecognized event".to_string());
-            assert!(audit_card_lines(ORACLE, &broken)
-                .iter()
-                .any(|f| matches!(f, SemanticFinding::SilentDrop { .. })));
+            assert_drop(&broken);
             broken.triggers.remove(index);
-            assert!(audit_card_lines(ORACLE, &broken)
-                .iter()
-                .any(|f| matches!(f, SemanticFinding::SilentDrop { .. })));
+            assert_drop(&broken);
+
+            let survivor = &mut broken.triggers[0];
+            survivor.description = Some(ORACLE.to_string());
+            survivor.execute.as_mut().unwrap().description = None;
+            assert_drop(&broken);
+
+            let mut wrong_subject = face.clone();
+            wrong_subject.triggers[index].valid_card = Some(TargetFilter::Any);
+            assert_drop(&wrong_subject);
+
+            let mut wrong_description = face.clone();
+            let branch = &mut wrong_description.triggers[index];
+            branch.description = Some(ORACLE.to_string());
+            branch.execute.as_mut().unwrap().description = None;
+            assert_drop(&wrong_description);
         }
     }
 

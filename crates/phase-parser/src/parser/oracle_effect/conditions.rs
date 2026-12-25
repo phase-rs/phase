@@ -48,12 +48,12 @@ use crate::types::ability::{
     damage_replacement_source_slot_filter, effect_references_target_player,
     effect_stack_target_declaration_matching, payer_is_declared_target, AbilityCondition,
     AbilityDefinition, AbilityKind, AbilityUseTally, AdditionalCostOrigin, AttachCardinality,
-    AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, CoinFlipResult,
-    Comparator, ControllerRef, CostCategory, CountScope, DamageChannel, DieResultFilter, DigSource,
-    Duration, Effect, EffectOutcomeSignal, FilterProp, GuessOutcome, LibraryPosition, ObjectScope,
-    ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr, QuantityRef, SharedQuality,
-    SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter, TargetSelectionMode, TypeFilter,
-    TypedFilter,
+    AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, CoinFlipFilter,
+    CoinFlipResult, Comparator, ControllerRef, CostCategory, CountScope, DamageChannel,
+    DieResultFilter, DigSource, Duration, Effect, EffectOutcomeSignal, FilterProp, GuessOutcome,
+    LibraryPosition, ObjectScope, ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr,
+    QuantityRef, SharedQuality, SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter,
+    TargetSelectionMode, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
@@ -2102,18 +2102,44 @@ pub(super) fn single_reveal_guard(
 }
 
 fn passive_reveal_description(guard: &str) -> Option<String> {
+    let (polarity, description) = passive_reveal_guard(guard)?;
+    matches!(polarity, ReferentPolarity::Affirmative).then_some(description)
+}
+
+pub(super) fn plural_reveal_guard(text: &str) -> Option<(TargetFilter, String)> {
+    let (guard, body) = split_leading_conditional(text)?;
+    let (ReferentPolarity::Negative, description) = passive_reveal_guard(&guard)? else {
+        return None;
+    };
+    Some((revealed_description_filter(&description)?, body))
+}
+
+fn passive_reveal_guard(guard: &str) -> Option<(ReferentPolarity, String)> {
+    use ReferentPolarity::{Affirmative, Negative};
     let lower = guard.to_lowercase();
     let rest = parse_leading_conditional_prefix(&lower)?;
-    let (desc, _) = nom_primitives::parse_article(rest).ok()?;
+    let (desc, polarity) = alt((
+        value(Affirmative, nom_primitives::parse_article),
+        value(Negative, tag("no ")),
+    ))
+    .parse(rest)
+    .ok()?;
     let tail = nom_primitives::scan_at_word_boundaries(desc, |i| {
+        let agreement = |input| match polarity {
+            Affirmative => alt((tag("is "), tag("was "))).parse(input),
+            Negative => recognize((tag("cards "), tag("were "))).parse(input),
+        };
         all_consuming(recognize((
-            alt((tag("is "), tag("was "))),
+            agreement,
             tag("revealed this way"),
             opt(tag(".")),
         )))
         .parse(i)
     })?;
-    Some(revealed_description(TextPair::new(guard, &lower), desc, tail)?.to_owned())
+    Some((
+        polarity,
+        revealed_description(TextPair::new(guard, &lower), desc, tail)?.to_owned(),
+    ))
 }
 
 pub(super) fn single_reveal_object_condition(description: &str) -> Option<AbilityCondition> {
@@ -2190,7 +2216,7 @@ pub(super) fn named_reveal_condition(description: &str) -> Option<AbilityConditi
     let filter = revealed_description_filter(description)?;
     (crate::types::ability::is_card_with_chosen_name(&filter)
         || crate::types::ability::is_card_with_literal_name(&filter))
-    .then(|| super::revealed_set_contains(filter))
+    .then(|| super::revealed_set_contains(filter, ReferentPolarity::Affirmative))
 }
 
 fn revealed_description_filter(description: &str) -> Option<TargetFilter> {
@@ -3232,7 +3258,7 @@ fn parse_target_anaphoric_subject(
 }
 
 #[derive(Clone, Copy)]
-enum ReferentPolarity {
+pub(super) enum ReferentPolarity {
     Affirmative,
     Negative,
 }
@@ -9802,6 +9828,12 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
         }
     }
 
+    // CR 705.2 + CR 608.2c: "If you won five flips this way" (Yusri). First,
+    // because the bare "you won" arm below would claim it as an event outcome.
+    if let Some(condition) = parse_coin_flip_count_condition(lower.as_str()) {
+        return Some(condition);
+    }
+
     if tag::<_, _, OracleError<'_>>("you win the clash")
         .parse(lower.as_str())
         .is_ok()
@@ -11100,6 +11132,27 @@ fn parse_objects_share_quality_reference<'a>(
     Some((filter, rest))
 }
 
+/// CR 705.2 + CR 608.2c: "you won N flips this way" counts the flips won in the
+/// coin-flip instruction this resolution just followed.
+fn parse_coin_flip_count_condition(lower: &str) -> Option<AbilityCondition> {
+    let (_, wins) = all_consuming(delimited(
+        tag::<_, _, OracleError<'_>>("you won "),
+        map_opt(nom_primitives::parse_number, |n| i32::try_from(n).ok()),
+        (alt((tag(" flips"), tag(" flip"))), tag(" this way")),
+    ))
+    .parse(lower)
+    .ok()?;
+    Some(AbilityCondition::QuantityCheck {
+        lhs: QuantityExpr::Ref {
+            qty: QuantityRef::CoinFlipCount {
+                filter: CoinFlipFilter::Result(CoinFlipResult::Won),
+            },
+        },
+        comparator: Comparator::EQ,
+        rhs: QuantityExpr::Fixed { value: wins },
+    })
+}
+
 fn parse_die_result_condition(lower: &str) -> Option<AbilityCondition> {
     // CR 706.4: "If you rolled N exactly K times" (Luck Bobblehead) counts the
     // individual results of the roll instruction this ability just resolved
@@ -11981,6 +12034,7 @@ mod tests {
         SharedQuality, SharedQualityRelation,
     };
     use crate::types::counter::{CounterMatch, CounterType};
+    use crate::types::mana::ManaType;
     use crate::types::player::PlayerCounterKind;
 
     /// CR 205.4a: a cost-paid supertype predicate consumes the whole property.
@@ -17222,7 +17276,7 @@ mod tests {
                     qty: QuantityRef::ManaSpentToCast {
                         scope: CastManaObjectScope::SelfObject,
                         metric: CastManaSpentMetric::OfColor {
-                            color: ManaColor::Red
+                            color: ManaType::Red
                         },
                     },
                 },
@@ -17265,7 +17319,7 @@ mod tests {
                     qty: QuantityRef::ManaSpentToCast {
                         scope: CastManaObjectScope::TriggeringSpell,
                         metric: CastManaSpentMetric::OfColor {
-                            color: ManaColor::White
+                            color: ManaType::White
                         },
                     },
                 },

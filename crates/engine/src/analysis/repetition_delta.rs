@@ -653,6 +653,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         attribution: _,
         // CR 613.1: a layer cache, rebuilt by `layers::evaluate_layers`.
         remote_type_layer_recipients: _,
+        // CR 613.6: a layer cache, rebuilt by `layers::evaluate_layers`.
+        started_static_effects: _,
         day_night,
         spells_cast_this_turn,
         most_spells_cast_by_one_previous_active_player,
@@ -728,6 +730,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         match_phase,
         match_score,
         match_forfeit_result,
+        // Display-only history (likewise omitted from `PartialEq for GameState`).
+        game_record: _,
         game_number,
         current_starting_player,
         next_game_chooser,
@@ -898,6 +902,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         exile_rider_countered_ids,
         last_vote_ballots,
         die_results_this_resolution,
+        coin_flips_this_resolution,
         player_actions_this_way,
         settled_discards_this_way,
         last_effect_amount,
@@ -1090,7 +1095,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         last_parent_target_missing_reason, last_searched_zone_owner, private_look_ids,
         private_look_player, last_zone_changed_ids, last_put_at_library_position_arrived,
         exile_rider_countered_ids, last_vote_ballots, die_results_this_resolution,
-        last_effect_amount,
+        coin_flips_this_resolution, last_effect_amount,
         last_effect_excess_amount, die_result_this_resolution, die_result_publication,
         last_effect_count, control_change_captures, next_control_change_capture_id,
         control_change_observations, next_control_change_observation_id,
@@ -7076,6 +7081,8 @@ impl AdvanceOperands for GameEvent {
                 source_id,
                 target,
                 amount,
+                hits: _,
+                is_combat: _,
             } => {
                 source_id.operands(f);
                 target.operands(f);
