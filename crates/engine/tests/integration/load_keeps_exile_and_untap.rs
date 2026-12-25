@@ -619,3 +619,167 @@ fn known_limit_exile_clause_stays_with_the_stored_front() {
         assert_eq!(zone(&front_up, delver), expected, "{loads} loads");
     }
 }
+
+/// Where a save is loaded in [`fable_twice`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadAt {
+    Never,
+    FirstReflectionLocked,
+    FableInHand,
+    SagaOnBattlefield,
+    SecondReflectionEntered,
+}
+
+/// Plays on to the next first main phase of P0, with the draw step's lore counter and its chapter
+/// resolved. Nobody attacks, and chapter II ("You may discard up to two cards.") is declined.
+fn play_to_next_main_of_p0(runner: &mut GameRunner) {
+    let turn = runner.state().turn_number;
+    for _ in 0..200 {
+        let state = runner.state();
+        let action = match &state.waiting_for {
+            WaitingFor::Priority { .. } => {
+                if state.turn_number > turn
+                    && state.active_player == P0
+                    && state.phase == Phase::PreCombatMain
+                    && state.stack.is_empty()
+                {
+                    return;
+                }
+                GameAction::PassPriority
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: false }
+            }
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            other => panic!("not expected: {other:?}"),
+        };
+        runner.act(action).expect("the game goes on");
+    }
+    panic!("the next main phase of P0 isn't reached");
+}
+
+/// P0 casts Fable of the Mirror-Breaker and has it on the battlefield as Reflection of Kiki-Jiki
+/// two turns of P0 later: "III — Exile this Saga, then return it to the battlefield transformed
+/// under your control."
+fn play_fable(runner: &mut GameRunner, fable: ObjectId, load_as_saga: bool) {
+    cast(runner, fable, &[]);
+    assert_eq!(
+        runner.state().objects[&fable].name,
+        "Fable of the Mirror-Breaker"
+    );
+    if load_as_saga {
+        *runner = GameRunner::from_state(load(runner.state()));
+    }
+    play_to_next_main_of_p0(runner);
+    play_to_next_main_of_p0(runner);
+    assert_eq!(zone(runner, fable), Zone::Battlefield);
+    assert_eq!(
+        runner.state().objects[&fable].name,
+        "Reflection of Kiki-Jiki"
+    );
+    assert!(!tapped(runner, fable));
+}
+
+/// P0's first Reflection is locked by P1's Spider-Woman, and P0 returns it to the hand and plays
+/// the card again. Returns whether the first Reflection was still locked when it left, and
+/// whether the second one stays tapped in P0's untap step after its ability was used once.
+fn fable_twice(load_at: LoadAt) -> (bool, bool) {
+    let (mut runner, ids) = board(&[
+        (P0, "Fable of the Mirror-Breaker", Zone::Hand),
+        (P0, "Unsummon", Zone::Hand),
+        (P1, "Spider-Woman, Secret Agent", Zone::Hand),
+    ]);
+    let [fable, unsummon, spider_woman] = ids[..] else {
+        panic!("three cards");
+    };
+    let load_here = |runner: &mut GameRunner, here: LoadAt| {
+        if load_at == here {
+            *runner = GameRunner::from_state(load(runner.state()));
+        }
+    };
+    play_fable(&mut runner, fable, false);
+
+    // Spider-Woman has flash: P1 casts her in P0's main phase.
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    for color in [ManaType::White, ManaType::Blue] {
+        for _ in 0..4 {
+            runner
+                .state_mut()
+                .add_mana_to_pool(P1, ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .expect("the mana is added");
+        }
+    }
+    runner.cast(spider_woman).target_object(fable).resolve();
+    settle(&mut runner);
+    assert!(tapped(&runner, fable));
+    assert_eq!(count(&runner, fable, is_lock), (1, 1));
+    load_here(&mut runner, LoadAt::FirstReflectionLocked);
+    let first_locked = count(&runner, fable, is_lock) == (1, 1);
+
+    cast(&mut runner, unsummon, &[fable]);
+    assert_eq!(zone(&runner, fable), Zone::Hand);
+    load_here(&mut runner, LoadAt::FableInHand);
+
+    play_fable(&mut runner, fable, load_at == LoadAt::SagaOnBattlefield);
+    assert_eq!(zone(&runner, spider_woman), Zone::Battlefield);
+    load_here(&mut runner, LoadAt::SecondReflectionEntered);
+
+    // "{1}, {T}: Create a token that's a copy of another target nonlegendary creature you
+    // control, except it has haste. Sacrifice it at the beginning of the next end step."
+    play_to_next_main_of_p0(&mut runner);
+    let goblins = |runner: &GameRunner| -> Vec<ObjectId> {
+        let state = runner.state();
+        state
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| state.objects[id].name == "Goblin Shaman")
+            .collect()
+    };
+    let before = goblins(&runner);
+    assert_eq!(before.len(), 2, "one from each chapter I");
+    fund(&mut runner);
+    runner.activate(fable, 0).target_object(before[0]).resolve();
+    settle(&mut runner);
+    assert_eq!(goblins(&runner).len(), 3, "{load_at:?}");
+    assert!(tapped(&runner, fable));
+
+    play_to_next_main_of_p0(&mut runner);
+    assert_eq!(zone(&runner, fable), Zone::Battlefield);
+    assert_eq!(zone(&runner, spider_woman), Zone::Battlefield);
+    (first_locked, tapped(&runner, fable))
+}
+
+/// KNOWN FAULT, the one of `known_fault_lock_on_a_back_face_returns_with_a_new_object` with a
+/// single copy of a much played card. By CR 400.7 the second Reflection of Kiki-Jiki isn't the
+/// creature Spider-Woman tapped, so it should untap. It doesn't, for as long as P1 controls her,
+/// and that needs no load. A load while the lock is in the stored back face prints that face
+/// again and ends the fault; a load while Reflection is up keeps the lock with it.
+///
+/// A fix has to clean the stored face when the card leaves. Then the second value is false in
+/// every row.
+#[test]
+fn known_fault_second_fable_returns_with_the_lock_of_the_first() {
+    let rows = [
+        LoadAt::Never,
+        LoadAt::FirstReflectionLocked,
+        LoadAt::FableInHand,
+        LoadAt::SagaOnBattlefield,
+        LoadAt::SecondReflectionEntered,
+    ]
+    .map(|load_at| (load_at, fable_twice(load_at)));
+    assert_eq!(
+        rows,
+        [
+            (LoadAt::Never, (true, true)),
+            (LoadAt::FirstReflectionLocked, (true, true)),
+            (LoadAt::FableInHand, (true, false)),
+            (LoadAt::SagaOnBattlefield, (true, false)),
+            (LoadAt::SecondReflectionEntered, (true, true)),
+        ],
+        "(first Reflection locked, second Reflection stays tapped)"
+    );
+}
