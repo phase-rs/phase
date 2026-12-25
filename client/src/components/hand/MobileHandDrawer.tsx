@@ -17,11 +17,14 @@ import {
 import { AnimatePresence, motion, useIsPresent } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
+import { CardBackFallback } from "../card/CardBackFallback.tsx";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { spellCostDisplay } from "../../viewmodel/costLabel.ts";
 import { useBackFaceSpellCost } from "../../hooks/useBackFaceSpellCost.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useHandFlightVeil } from "../../hooks/useFlightVeil.ts";
+import { useObjectBack } from "../../hooks/useObjectBack.ts";
+import { isWatchedCardBack } from "../../viewmodel/cardProps.ts";
 import { pendingCastForSeat } from "../../viewmodel/pendingCast.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -158,6 +161,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   const playerId = usePerspectivePlayerId();
   const player = useGameStore((s) => s.gameState?.players[playerId]);
   const objects = useGameStore((s) => s.gameState?.objects);
+  const gameMode = useGameStore((s) => s.gameMode);
   const prospectiveStormCounts = useGameStore(
     (s) => s.gameState?.derived?.prospective_storm_counts ?? EMPTY_STORM_COUNTS,
   );
@@ -227,7 +231,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   });
   const reorderHand = player?.hand;
   // A card left out of the drawer shifts every slot after it, so it locks reorder too.
-  const reorderEnabled = pendingObjectId === null && handCardIds.length === (reorderHand?.length ?? 0)
+  const reorderEnabled = gameMode !== "spectate" && pendingObjectId === null && handCardIds.length === (reorderHand?.length ?? 0)
     && drawerOrderIsEditable(handSort, handFilter, handCardIds.length);
   const moveCard = useCallback((objectId: ObjectId, targetSlot: number) => {
     const ui = useUiStore.getState();
@@ -389,7 +393,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                     if (!obj) return null;
                     return (
                       <div key={obj.id} data-drawer-slot={obj.id} className="min-w-0">
-                        {drawerCard(obj)}
+                        {isWatchedCardBack(obj, gameMode) ? <DrawerCardBack objectId={obj.id} /> : drawerCard(obj)}
                         {reorderEnabled && (
                           <DrawerReorderControls
                             objectId={obj.id}
@@ -540,6 +544,22 @@ interface DrawerCardProps {
   theme?: ZoneTheme;
   onPlay: (objectId: number, surface: HTMLButtonElement | null) => Promise<void>;
   onDebugOpen: (objectId: number, x: number, y: number) => void;
+}
+
+/** A watched player's hidden card: the same back as in the other hands, and nothing to press. */
+function DrawerCardBack({ objectId }: { objectId: ObjectId }) {
+  const veil = useHandFlightVeil(objectId);
+  return (
+    <div
+      className={DRAWER_CARD_BOX_CLASS}
+      style={{ visibility: veil.invisible ? "hidden" : undefined, opacity: veil.interrupt ? 0 : 1 }}
+      data-object-id={objectId}
+      data-draw-hand-card={objectId}
+      data-drawer-card={objectId}
+    >
+      <CardBackFallback sleeve={useObjectBack(objectId)} className="h-full w-full rounded-lg border border-gray-600 shadow-md" />
+    </div>
+  );
 }
 
 const DrawerCard = memo(function DrawerCard({

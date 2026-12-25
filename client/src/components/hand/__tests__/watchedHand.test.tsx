@@ -1,0 +1,102 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { SPECTATOR_PLAYER_ID } from "../../../constants/game.ts";
+import type { GameMode } from "../../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
+import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { gameStateFactory, playerFactory } from "../../../test/factories/gameStateFactory.ts";
+import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
+import { MobileHandDrawer } from "../MobileHandDrawer.tsx";
+import { OpponentHand } from "../OpponentHand.tsx";
+import { PlayerHand } from "../PlayerHand.tsx";
+
+vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
+  useCardImage: (name: string) => ({ src: `${name}.png`, isLoading: false, isRotated: false, isFlip: false }),
+}));
+
+const HIDDEN = [401, 402];
+const REVEALED = 403;
+
+/** Seat 0 holds two cards nobody else sees and one revealed one, seat 1 a hidden one. */
+function setHands(gameMode: GameMode) {
+  // The server sends a watcher this name in place of a hidden card's own.
+  const hidden = [...HIDDEN, 501].map((id) =>
+    ({ ...gameObjectFactory.withId(id).inHand().named("Hidden Card").build(), display_visible_to_viewer: false }));
+  const revealed = { ...gameObjectFactory.withId(REVEALED).inHand().named("Grizzly Bears").build(), display_visible_to_viewer: true };
+  setGameStoreForTest({
+    gameMode,
+    gameState: gameStateFactory
+      .withPlayers(playerFactory.withId(0).build({ hand: [...HIDDEN, REVEALED] }), playerFactory.withId(1).build({ hand: [501] }))
+      .withObjects(...hidden, revealed)
+      .build(),
+    legalActionsByObject: {},
+  });
+  const watching = gameMode === "spectate";
+  useMultiplayerStore.setState({ isSpectator: watching, activePlayerId: watching ? SPECTATOR_PLAYER_ID : 0 });
+}
+
+const handCard = (id: number) => document.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${id}"]`)!;
+const drawerCard = (id: number) => document.querySelector<HTMLElement>(`[data-drawer-card="${id}"]`)!;
+
+beforeEach(() => useUiStore.setState(useUiStore.getInitialState()));
+afterEach(() => {
+  cleanup();
+  useMultiplayerStore.setState(useMultiplayerStore.getInitialState());
+});
+
+describe("the hand of a player who is being watched", () => {
+  it.each([false, true])("shows the other hands' card back for each hidden card, slim bar %s", (slimBar) => {
+    setHands("spectate");
+    render(<><OpponentHand playerId={1} /><PlayerHand slimBar={slimBar} /></>);
+
+    const theirs = document.querySelector("[data-opponent-hand-card] img")!;
+    expect(document.querySelectorAll("[data-hand-card]")).toHaveLength(3);
+    for (const id of HIDDEN) {
+      const back = handCard(id).querySelector("img")!;
+      expect(back.getAttribute("src")).toBe(theirs.getAttribute("src"));
+      expect(back.alt).toBe(theirs.getAttribute("alt"));
+    }
+    expect(document.body.innerHTML).not.toContain("Hidden Card");
+    // A revealed card still shows its face.
+    expect(handCard(REVEALED).innerHTML).toContain("Grizzly Bears");
+  });
+
+  it("opens no preview for a hidden card, and still one for a revealed card", () => {
+    setHands("spectate");
+    render(<PlayerHand />);
+    // The browser gives such a card no pointer at all.
+    expect(handCard(HIDDEN[0]).style.pointerEvents).toBe("none");
+    expect(handCard(REVEALED).style.pointerEvents).toBe("");
+    act(() => { fireEvent.mouseEnter(handCard(REVEALED)); });
+    expect(useUiStore.getState().inspectedObjectId).toBe(REVEALED);
+  });
+
+  it("shows the backs in the phone drawer too, with nothing to press or move", () => {
+    setHands("spectate");
+    act(() => useUiStore.getState().setMobileHandOpen(true));
+    render(<MobileHandDrawer />);
+
+    for (const id of HIDDEN) {
+      expect(drawerCard(id).querySelector("img")?.getAttribute("src")).toBe("card-back.png");
+      expect(drawerCard(id).tagName).toBe("DIV");
+    }
+    expect(document.body.innerHTML).not.toContain("Hidden Card");
+    expect(screen.queryByRole("button", { name: /^Move / })).toBeNull();
+  });
+
+  it("changes nothing for a seated player, whatever the marks on their cards say", () => {
+    setHands("online");
+    act(() => useUiStore.getState().setMobileHandOpen(true));
+    render(<><PlayerHand /><MobileHandDrawer /></>);
+
+    for (const id of HIDDEN) {
+      expect(handCard(id).querySelector("img")?.getAttribute("src")).toBe("Hidden Card.png");
+      expect(handCard(id).style.pointerEvents).toBe("");
+      expect(drawerCard(id).tagName).toBe("BUTTON");
+    }
+    expect(screen.getAllByRole("button", { name: /^Move / }).length).toBeGreaterThan(0);
+  });
+});
