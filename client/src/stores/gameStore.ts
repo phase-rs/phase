@@ -554,7 +554,19 @@ interface GameStoreActions {
       localResume?: LocalSavedResume;
       /** The in-flight local claim allowed to publish its own verified live pair. */
       localRecovery?: LocalInstallAttempt;
-    },
+    } & (
+      | { deliveries?: undefined }
+      | {
+          events?: undefined;
+          logEntries?: undefined;
+          /**
+           * Replaces `events` and `logEntries` on a route that can hand the store the same
+           * transition twice (an authority answers a command and also publishes it). Each
+           * delivery is recorded by the first commit that carries it and skipped by any other.
+           */
+          deliveries: readonly EngineDelivery[];
+        }
+    ),
   ) => boolean;
   setGameMode: (mode: GameMode) => void;
   setEngineMode: (mode: "native" | "wasm" | null, fallbackReason?: string | null) => void;
@@ -564,6 +576,20 @@ interface GameStoreActions {
   clearManaPaymentPreview: () => void;
   /** Clear the starting-player contest after the overlay has consumed it. */
   clearStartingContest: () => void;
+}
+
+/** The events and log lines of one engine transition, as one message carried them. */
+export interface EngineDelivery {
+  events: GameEvent[];
+  logEntries?: GameLogEntry[];
+}
+
+/** Deliveries already in the history, by the event list that carries each one. */
+const recordedDeliveries = new WeakSet<GameEvent[]>();
+
+/** Whether a commit has already put this delivery in the history. */
+export function isDeliveryRecorded({ events }: EngineDelivery): boolean {
+  return recordedDeliveries.has(events);
 }
 
 let latestGameSessionGeneration = 0;
@@ -1956,6 +1982,19 @@ export const useGameStore = create<GameStore>()(
       if (opts?.localDelivery && (!accepted || !binding || !retainsLocalGameBinding(binding))) return false;
       if (!installation && binding?.delivery.length && !batch && position?.installation === binding.installation
         && position.position !== previous.localPosition?.position) return false;
+
+      // Claimed here, past every refusal: a commit that records nothing must leave
+      // the delivery to the other route.
+      if (opts?.deliveries) {
+        const unrecorded = opts.deliveries.filter((delivery) => !isDeliveryRecorded(delivery));
+        for (const { events } of unrecorded) recordedDeliveries.add(events);
+        opts = {
+          ...opts,
+          deliveries: undefined,
+          events: unrecorded.length > 0 ? unrecorded.flatMap(({ events }) => events) : undefined,
+          logEntries: unrecorded.flatMap(({ logEntries }) => logEntries ?? []),
+        };
+      }
 
       const live = accepted ? snapshot.localPosition : previous.localPosition;
       const retired = accepted && (previous.localPosition?.scope !== live?.scope
