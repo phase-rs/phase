@@ -6,7 +6,8 @@
     "mulliganBottom": "第1张牌将位于这叠牌的顶部，最后一张牌将位于你的牌库底。"
   },
   "animation": {
-    "hiddenCard": "未公开的牌"
+    "hiddenCard": "未公开的牌",
+    "regenerated": "重生"
   },
   "priorZoneChoices": {
     "heading": "先前的选择",

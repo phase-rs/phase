@@ -6,7 +6,8 @@
     "mulliganBottom": "Karta na pozycji 1 trafi na wierzch tej sterty. Ostatnia karta trafi na spód twojej biblioteki."
   },
   "animation": {
-    "hiddenCard": "Ukryta karta"
+    "hiddenCard": "Ukryta karta",
+    "regenerated": "Zregenerowana"
   },
   "priorZoneChoices": {
     "heading": "Poprzednie wybory",

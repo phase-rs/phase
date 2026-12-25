@@ -6,7 +6,8 @@
     "mulliganBottom": "Position 1 liegt danach oben auf diesem Stapel. Die letzte Karte liegt unter deiner Bibliothek."
   },
   "animation": {
-    "hiddenCard": "Verdeckte Karte"
+    "hiddenCard": "Verdeckte Karte",
+    "regenerated": "Regeneriert"
   },
   "priorZoneChoices": {
     "heading": "Bisherige Entscheidungen",

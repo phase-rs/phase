@@ -6,7 +6,8 @@
     "mulliganBottom": "1番目のカードがこの束の一番上になり、最後のカードがライブラリーの一番下になります。"
   },
   "animation": {
-    "hiddenCard": "非公開のカード"
+    "hiddenCard": "非公開のカード",
+    "regenerated": "再生"
   },
   "priorZoneChoices": {
     "heading": "これまでの選択",

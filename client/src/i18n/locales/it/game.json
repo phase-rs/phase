@@ -6,7 +6,8 @@
     "mulliganBottom": "La posizione 1 finisce in cima a questa pila. L’ultima carta finisce in fondo al tuo grimorio."
   },
   "animation": {
-    "hiddenCard": "Carta nascosta"
+    "hiddenCard": "Carta nascosta",
+    "regenerated": "Rigenerata"
   },
   "priorZoneChoices": {
     "heading": "Scelte precedenti",
