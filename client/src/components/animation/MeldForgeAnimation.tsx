@@ -3,9 +3,10 @@ import { motion, useReducedMotion } from "framer-motion";
 
 import type { ObjectId } from "../../adapter/types.ts";
 import {
-  copyTilePicture,
+  copyTileFace,
   faceKey,
   findTurnTile,
+  fitMarkers,
   LANDING_ATTRIBUTE,
   TURN_PICTURE_WAIT_MS,
   tilePaintsFace,
@@ -351,9 +352,10 @@ export function MeldForgeAnimation({
         translate: `${x * Math.cos(turn) - y * Math.sin(turn)}px ${x * Math.sin(turn) + y * Math.cos(turn)}px`,
         scale: String(width ? resultSize.width / width : 1),
       };
-      const picture = copyTilePicture(tile);
+      const picture = copyTileFace(tile);
       landing = { tile, picture };
       tile.append(picture);
+      fitMarkers(picture, tile);
       tile.setAttribute(LANDING_ATTRIBUTE, "");
       const fade = root.current.animate([{ opacity: 1 }, { opacity: 0 }], {
         duration: HANDOFF_FADE_MS, fill: "forwards",

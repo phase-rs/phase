@@ -756,12 +756,13 @@ html.game-viewport-lock #root {
 }
 
 /* The melded tile once its picture is there: a copy of the picture slides in from
-   the forge, over the other cards, to the tile, which stands in its place. */
+   the forge, markers included, over the other cards, to the tile, which stands in
+   its place with its live marks. */
 [data-tile-landing] {
   z-index: 60 !important;
 }
 
-[data-tile-landing] > :not(.card-turn-copy, [data-live-mark], .permanent-keyword-trigger, .counted-keyword-strip, .permanent-status-lane, [data-attack-arrow], [data-tap-flash]) {
+[data-tile-landing] > :not(.card-turn-copy, [data-live-mark], [data-attack-arrow], [data-tap-flash]) {
   opacity: 0 !important;
 }
 

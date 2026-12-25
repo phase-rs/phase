@@ -292,9 +292,14 @@ describe("a card on the board stays live", () => {
     expect(hiddenBy(UNPAINTED_ATTRIBUTE, outline(BATTLEMENTS))).toBe(false);
     expectChooses(BATTLEMENTS);
 
+    tile(BATTLEMENTS).insertAdjacentHTML("beforeend", '<div class="permanent-status-lane">flying</div>');
+    const marker = tile(BATTLEMENTS).querySelector(":scope > .permanent-status-lane")!;
     await arrive(BATTLEMENTS);
     await pass(50);
     const picture = copy(BATTLEMENTS)!;
+    // The markers come in with the picture; none waits alone on the empty place.
+    expect(hiddenBy(LANDING_ATTRIBUTE, marker)).toBe(true);
+    expect(picture.querySelector(".card-turn-markers")?.textContent).toContain("flying");
     expect(tile(BATTLEMENTS)).toHaveAttribute(LANDING_ATTRIBUTE);
     expect(picture.textContent).toContain("Hanweir, the Writhing Township");
     expect(picture).toHaveAttribute("inert");

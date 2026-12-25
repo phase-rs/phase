@@ -34,7 +34,7 @@ export const TURN_RING_CLASS = "card-turn-ring";
 export const RING_ATTRIBUTE = "data-card-turn-ring";
 /** Marks a tile that something else paints for. Unlike a veiled one it takes hits. */
 export const UNPAINTED_ATTRIBUTE = "data-tile-unpainted";
-/** Marks a tile whose picture still slides in from a meld; see `copyTilePicture`. */
+/** Marks a tile whose picture still slides in from a meld; see `copyTileFace`. */
 export const LANDING_ATTRIBUTE = "data-tile-landing";
 export const TURN_CANVAS_CLASS = "card-turn-canvas";
 
@@ -201,13 +201,6 @@ export function copyTileFace(tile: HTMLElement): HTMLElement {
     copy.append(clone);
   }
   copy.append(markers);
-  return copy;
-}
-
-/** The copy without the tile's markers, which stay where the tile is. */
-export function copyTilePicture(tile: HTMLElement): HTMLElement {
-  const copy = copyTileFace(tile);
-  copy.querySelector(".card-turn-markers")?.remove();
   return copy;
 }
 
