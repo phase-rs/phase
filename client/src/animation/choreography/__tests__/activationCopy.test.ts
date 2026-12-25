@@ -125,6 +125,8 @@ describe("activation copy", () => {
   it("covers its entry until the entry's picture can be painted, for at most 400 ms", async () => {
     present(activated(), state([dragon()]), state([dragon()], [entry()]));
     const { holdLanding } = copies[0].board;
+    // The 400 ms run from the first time the landing is asked about.
+    const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
     expect(holdLanding?.(), "no entry to wait for").toBe(false);
 
     const row = document.createElement("div");
@@ -139,7 +141,6 @@ describe("activation copy", () => {
     shown = new DOMRect(600, -100, 112, 156);
     expect(holdLanding?.(), "the copy lands on the panel, not on a card cut off by it").toBe(false);
     shown = new DOMRect(600, 100, 112, 156);
-    const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
     expect(holdLanding?.(), "the entry is still a loading tile").toBe(true);
     now.mockReturnValue(1_399);
     expect(holdLanding?.()).toBe(true);
