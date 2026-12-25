@@ -18,13 +18,6 @@ const forest = {
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 };
 
-const battle = {
-  name: "Invasion of Zendikar", mana_cost: { type: "Cost", generic: 3, shards: ["Green"] },
-  card_type: { supertypes: [], core_types: ["Battle"], subtypes: ["Siege"] },
-  power: null, toughness: null, loyalty: null, defense: null, oracle_text: "",
-  abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
-};
-
 const LIBRARY = 10;
 
 function drawState(handSize: number, active: number, seats: number, inGraveyard = 0, phase = "Upkeep") {
@@ -59,46 +52,6 @@ function drawState(handSize: number, active: number, seats: number, inGraveyard 
     }),
     next_object_id: next, priority_player: 0, waiting_for: { type: "Priority", data: { player: 0 } },
   };
-}
-
-/** A split board whose viewer seat is crowded enough for useFitSeatZoom to zoom it: each seat holds
- *  three lands and `battles` Sieges in its "other" row, which wraps past the seat. */
-function crowdedSplitState(seats: number, battles: number) {
-  const state = drawState(7, 0, seats);
-  const objects = state.objects as Record<number, Record<string, unknown>>;
-  const battlefield: number[] = [];
-  let next = state.next_object_id;
-  const add = (owner: number, card: typeof forest | typeof battle, overrides: Record<string, unknown> = {}) => {
-    const id = next++;
-    objects[id] = {
-      id, card_id: id, owner, controller: owner, zone: "Battlefield", tapped: false, face_down: false, flipped: false,
-      transformed: false, damage_marked: 0, dealt_deathtouch_damage: false, attached_to: null, attachments: [],
-      counters: {}, name: card.name, base_name: card.name, power: null, toughness: null, loyalty: null,
-      card_types: card.card_type, base_card_types: card.card_type, mana_cost: card.mana_cost,
-      base_mana_cost: card.mana_cost, keywords: [], abilities: [], trigger_definitions: [],
-      replacement_definitions: [], static_definitions: [], color: [], base_power: null, base_toughness: null,
-      base_keywords: [], base_color: [], timestamp: id, entered_battlefield_turn: null,
-      ...overrides,
-    };
-    battlefield.push(id);
-    return id;
-  };
-  for (let seat = 0; seat < seats; seat++) {
-    for (let i = 0; i < 3; i++) add(seat, forest, { counters: { charge: i + 1 } });
-    for (let i = 0; i < battles; i++) add(seat, battle, { defense: i + 1, counters: { defense: i + 1 } });
-  }
-  return { ...state, objects, battlefield, next_object_id: next };
-}
-
-interface Box { left: number; top: number; width: number; height: number }
-interface TrailPoint extends Box { at: number }
-interface Flight {
-  /** The last place the flight painted before it handed over to the hand card. */
-  parked: Box;
-  /** The slot the flight was last aiming at before the hand committed the card. */
-  aimed: Box;
-  /** Whether the hand's row was still gliding sideways when that slot was first predicted. */
-  gliding: boolean;
 }
 
 /** Records every flight from inside the page's own frames. */
@@ -147,7 +100,7 @@ async function load(
   page: Page, handSize: number, active: number, preferences: Record<string, unknown> = {}, seats = 2, inGraveyard = 0,
   phase = "Upkeep", state?: unknown,
 ) {
-  await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest, "invasion of zendikar": battle } }));
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.addInitScript((preferences) => {
@@ -166,7 +119,7 @@ async function load(
   }, preferences);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(state ?? drawState(handSize, active, seats, inGraveyard, phase)));
+  await page.getByRole("textbox").fill(JSON.stringify(drawState(handSize, active, seats, inGraveyard, phase)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await page.mouse.move(10, 10);
 }
@@ -813,41 +766,80 @@ test("a player's piles dragged past the bottom-left corner saves where it stands
   })).toBe(true);
 });
 
-test("a HUD in a zoomed split seat keeps its controls on the board and saves where it draws", async ({ page }) => {
-  await page.setViewportSize({ width: 768, height: 1024 });
-  await load(page, 7, 0, { multiplayerBoardLayout: "split", flexLayout: { widgets: { playerHud: { dx: 2500, dy: 0 } } } }, 4, 0, "Upkeep", crowdedSplitState(4, 24));
-  const hud = page.locator("[data-flex-zone='playerHud']");
-  await expect(hud.locator("[data-hud-plate]")).toBeVisible();
-  // The viewer's own seat is drawn below 1x, so the test cannot pass vacuously.
-  await expect.poll(() => drawnZoom(page, "[data-flex-zone='playerHud']"), { timeout: 10_000 }).toBeLessThan(0.95);
-  // (a) A saved offset far out of bounds is shown inside the board, and at its edge: limits left over
-  // from before the seat was zoomed, or worked out in screen pixels, leave a gap there.
+// The viewer's seat in a split layout is drawn below 1x when its cards do not fit. No board holds that zoom
+// still, so these set the same CSS zoom on the same element themselves.
+const SEAT = '[data-testid="player-area-0"] > div:has([data-flex-zone="playerHud"])';
+const split = (dx: number) => ({
+  multiplayerBoardLayout: "split", multiplayerSplitLayoutNudgeDismissed: true,
+  flexLayout: { widgets: { playerHud: { dx, dy: 0 } } },
+});
+
+async function expectHudAtRightEdge(page: Page) {
+  await expect.poll(() => drawnZoom(page, "[data-flex-zone='playerHud']")).toBeLessThan(0.95);
   await expect.poll(() => controlsOutside(page, "playerHud")).toEqual([]);
+  // At the edge, not merely inside: limits worked out in screen pixels, or left over from 1x, leave a gap.
   await expect.poll(() => rightGap(page, "playerHud")).toBeLessThanOrEqual(2);
-  // (b) Dragged past the right edge in Customize layout, it lands inside and saves where it draws.
+}
+
+async function zoomSeatFromTheStart(page: Page) {
+  await page.addInitScript((selector) => {
+    addEventListener("DOMContentLoaded", () => {
+      const style = document.createElement("style");
+      style.textContent = `${selector} { zoom: 0.6 !important; }`;
+      document.head.append(style);
+    });
+  }, SEAT);
+}
+
+test("a HUD saved far off a seat drawn below 1x is restored at the board's edge", async ({ page }) => {
+  await zoomSeatFromTheStart(page);
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await load(page, 7, 0, split(2500), 4);
+  await expect(page.locator("[data-flex-zone='playerHud'] [data-hud-plate]")).toBeVisible();
+  await expectHudAtRightEdge(page);
+});
+
+test("a HUD dropped past the edge of a seat drawn below 1x saves where it then stands", async ({ page }) => {
+  await zoomSeatFromTheStart(page);
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await load(page, 7, 0, split(0), 4);
+  const plate = page.locator("[data-flex-zone='playerHud'] [data-hud-plate]");
+  await expect(plate).toBeVisible();
+  await expect.poll(() => drawnZoom(page, "[data-flex-zone='playerHud']")).toBeLessThan(0.95);
   await page.getByRole("button", { name: "Game menu", exact: true }).click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await settings.getByRole("button", { name: "Visual", exact: true }).click();
   await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
   await expect(settings).toHaveCount(0);
-  const plate = (await hud.locator("[data-hud-plate]").boundingBox())!;
-  const start = { x: plate.x + 10, y: plate.y + plate.height / 2 };
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await page.mouse.move((start.x + 767) / 2, start.y, { steps: 6 });
-  await page.mouse.move(767, start.y, { steps: 6 });
-  await page.mouse.up();
+  // A drag below 1x travels less than the pointer, so it takes several to pass the edge.
+  for (let drag = 0; drag < 3; drag++) {
+    const box = (await plate.boundingBox())!;
+    const start = { x: box.x + 10, y: box.y + box.height / 2 };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move((start.x + 767) / 2, start.y, { steps: 6 });
+    await page.mouse.move(767, start.y, { steps: 6 });
+    await page.mouse.up();
+  }
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await expect(page.getByRole("button", { name: "Done", exact: true })).toHaveCount(0);
-  await expect.poll(() => controlsOutside(page, "playerHud")).toEqual([]);
+  await expectHudAtRightEdge(page);
   await expect.poll(async () => {
     const stored = await page.evaluate(() =>
-      JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.widgets.playerHud as { dx: number; dy: number } | undefined);
-    if (!stored) return false;
+      JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.widgets.playerHud as { dx: number; dy: number });
     const drawn = await offsetOf(page, "playerHud");
     return stored.dx === drawn.dx && stored.dy === drawn.dy;
   }).toBe(true);
+});
+
+test("a HUD at the edge is fitted again when its seat's zoom changes", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await load(page, 7, 0, split(2500), 4);
+  await expect(page.locator("[data-flex-zone='playerHud'] [data-hud-plate]")).toBeVisible();
+  await expect.poll(() => rightGap(page, "playerHud")).toBeLessThanOrEqual(2);
+  await page.locator(SEAT).evaluate((seat) => { seat.style.zoom = "0.6"; });
+  await expectHudAtRightEdge(page);
 });
 
 // The other widgets that can be moved and hold buttons. (The stack panel has limits of its own.)
