@@ -138,6 +138,8 @@ type Setup = {
 
 const creatureKeys: Key[] = ["serra angel", "grizzly bears", "llanowar elves", "savannah lions", "mother of runes", "birds of paradise", "elvish mystic", "wall of omens", "goblin guide", "dark confidant", "stoneforge mystic", "noble hierarch", "wall of blossoms"];
 const landKeys: Key[] = ["island", "swamp", "restless reef"];
+// CR 702.3b: a creature with defender cannot attack, so these stand in a row but are never attackers.
+const DEFENDERS = new Set([database["wall of omens"].name, database["wall of blossoms"].name]);
 
 function boardObject(key: Key, id: number, owner: number, overrides: Record<string, unknown> = {}) {
   const card = database[key];
@@ -263,7 +265,7 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
     ...(declare ? {
       active_player: 0, phase: "DeclareAttackers",
       waiting_for: { type: "DeclareAttackers", data: {
-        player: 0, valid_attacker_ids: objects.filter((object) => object.controller === 0 && object.card_types.core_types.includes("Creature")).map((object) => object.id),
+        player: 0, valid_attacker_ids: objects.filter((object) => object.controller === 0 && object.card_types.core_types.includes("Creature") && !DEFENDERS.has(object.name)).map((object) => object.id),
         valid_attack_targets: [{ type: "Player", data: 1 }],
       } },
     } : {}),
@@ -2071,12 +2073,13 @@ test("768x1024 split, six seats: an expanded pile wraps at a readable size, and 
 // a few px further; with it, the row's
 // bottom edge holds it. The failure messages carry the row, seat and card numbers so a board whose layout differs is easy to fix.
 test("768x640 split, four seats: an attacker in an opponent's opened scrolling row stops at the row's bottom edge", async ({ page }) => {
-  // Every creature of seat 1 attacks, so that the opened row's last line holds attackers, with nothing below them but the row's edge.
+  // Every creature of seat 1 that can attack does, so that the opened row's last line holds attackers, with nothing below them but the row's edge.
   const setup: Setup = { seats: 4, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 10, tapped: "none", motion: true, attackingSeat: 1, extras: { group: "staggered", copies: 12 } };
   const state = boardState(setup);
   const creatures = Object.values(state.objects).filter((object) => object.controller === 1 && object.zone === "Battlefield" && object.card_types.core_types.includes("Creature"));
-  for (const creature of creatures) Object.assign(creature, { tapped: creature.name !== "Serra Angel" });
-  Object.assign(state, { combat: { ...state.combat!, attackers: creatures.map((creature) => ({ object_id: creature.id, defending_player: 0, attack_target: { type: "Player", data: 0 }, band_id: null })) } });
+  const attacking = creatures.filter((creature) => !DEFENDERS.has(creature.name));
+  for (const creature of attacking) Object.assign(creature, { tapped: creature.name !== "Serra Angel" });
+  Object.assign(state, { combat: { ...state.combat!, attackers: attacking.map((creature) => ({ object_id: creature.id, defending_player: 0, attack_target: { type: "Player", data: 0 }, band_id: null })) } });
   await page.setViewportSize({ width: 768, height: 1024 });
   await loadBoard(page, setup, state);
   const pane = page.getByTestId("player-area-1");
