@@ -24,7 +24,7 @@ export function KeywordMarker({ keyword, diamond }: { keyword: Keyword; diamond:
           : <MarkerCircle />}
         <g data-keyword-icon={variant} aria-hidden="true">
           <svg x={ICON_X} y={ICON_Y} width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 24 24" fill="currentColor" overflow={keywordDrawingOverflows(keyword) ? "visible" : undefined}>
-            <KeywordDrawing keyword={keyword} />
+            <KeywordDrawing keyword={keyword} diamond={diamond} />
           </svg>
         </g>
       </svg>

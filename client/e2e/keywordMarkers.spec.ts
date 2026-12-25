@@ -177,6 +177,9 @@ const database = {
     ...noAbilities, static_abilities: [], keywords: [],
   },
   "lightning bolt": printedCard("l", "lightning bolt"),
+  plains: printedCard("p", "plains"),
+  "silver knight": printedCard("s", "silver knight"),
+  "apostle's blessing": printedCard("a", "apostle's blessing"),
 } as const;
 type CardKey = keyof typeof database;
 const identities: Record<CardKey, { cardId: number; color: string[] }> = {
@@ -199,6 +202,9 @@ const identities: Record<CardKey, { cardId: number; color: string[] }> = {
   "flickering ward": { cardId: 17, color: ["White"] },
   "black knight": { cardId: 18, color: ["Black"] },
   "mother of runes": { cardId: 19, color: ["White"] },
+  plains: { cardId: 20, color: [] },
+  "silver knight": { cardId: 21, color: ["White"] },
+  "apostle's blessing": { cardId: 22, color: ["White"] },
 };
 
 const SERRA = 101;
@@ -430,6 +436,89 @@ test("the sword on a counted, attacked Siege takes a mouse click as a spell targ
   await page.getByRole("button", { name: "Resolve", exact: true }).click();
   await expect(target.getByText("defense x1", { exact: true })).toBeVisible();
   await expect(untargeted.getByText("defense x4", { exact: true })).toBeVisible();
+});
+
+/** Device pixels of the marker with its drawing hidden and then shown, compared in the page. */
+async function markerPaint(marker: Locator) {
+  const drawing = marker.locator("[data-keyword-icon]");
+  const shot = async (visibility: "hidden" | "visible") => {
+    await drawing.evaluate((element, value) => { (element as SVGElement).style.visibility = value; }, visibility);
+    return (await marker.screenshot()).toString("base64");
+  };
+  const shots = [await shot("hidden"), await shot("visible")];
+  return marker.page().evaluate(async ([frameOnly, drawn]) => {
+    const pixels = async (data: string) => {
+      const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+      const context = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, image.width, image.height);
+    };
+    const before = await pixels(frameOnly), after = await pixels(drawn);
+    const { width, height } = before;
+    let gold = 0, goldChanged = 0, left = width, right = 0, top = height, bottom = 0;
+    for (let i = 0; i < before.data.length; i += 4) {
+      const changed = [0, 1, 2].some((c) => Math.abs(before.data[i + c] - after.data[i + c]) > 24);
+      // #f6c453, the granted frame.
+      if ([0xf6, 0xc4, 0x53].every((value, c) => Math.abs(before.data[i + c] - value) <= 24)) {
+        gold += 1;
+        if (changed) goldChanged += 1;
+      }
+      if (changed) {
+        const x = (i / 4) % width, y = Math.floor(i / 4 / width);
+        left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y);
+      }
+    }
+    // What the drawing covers, as shares of the marker: a missing or clipped shield would not reach this far.
+    return { gold, goldChanged, width: (right - left + 1) / width, height: (bottom - top + 1) / height };
+  }, shots);
+}
+
+test.describe("a granted outlined shield", () => {
+  test.use({ deviceScaleFactor: 4 });
+
+  test("stays whole inside an unbroken gold frame at the smallest and largest marker", async ({ page }) => {
+    const [knight, blessing, plains] = [340, 341, 342];
+    await page.setViewportSize({ width: 3840, height: 2160 });
+    await loadBoard(page, 2, {
+      customize: (state) => {
+        state.objects[knight] = boardObject("silver knight", knight, 0, "Battlefield");
+        state.objects[plains] = boardObject("plains", plains, 0, "Battlefield", { tapped: true });
+        state.objects[blessing] = boardObject("apostle's blessing", blessing, 0, "Hand", { entered_battlefield_turn: null });
+        for (const id of [SERRA, WALL, MEMORIAL]) delete state.objects[id];
+        state.battlefield = state.battlefield.filter((id) => ![SERRA, WALL, MEMORIAL].includes(id)).concat(knight, plains);
+        Object.assign(state.players[0], {
+          hand: [blessing],
+          mana_pool: { mana: [1, 2].map((pip_id) => ({ color: "White", source_id: plains, pip_id, snow: false, restrictions: [] })) },
+        });
+      },
+    });
+    await page.locator(`[data-hand-card][data-object-id="${blessing}"]`).dblclick();
+    await card(page, knight).click();
+    await page.getByRole("button", { name: "Resolve", exact: true }).click();
+    await page.getByRole("button", { name: /artifacts/i }).click();
+
+    const trigger = keywordTrigger(page, knight);
+    const marker = trigger.locator('[data-marker-shape="diamond"]');
+    await expect(marker).toBeVisible();
+    await page.mouse.move(0, 0);
+    // The strip's marker is one em: 11px is the floor of its clamp, the ceiling is what this 4K board draws.
+    const ceiling = await trigger.evaluate((element) => {
+      const root = getComputedStyle(document.documentElement);
+      return 24 * (Number.parseFloat(getComputedStyle(element).getPropertyValue("--deco-scale") || root.getPropertyValue("--screen-scale")) || 1);
+    });
+    expect(ceiling).toBeGreaterThan(24);
+    for (const size of [11, ceiling]) {
+      await test.step(`${size}px marker`, async () => {
+        await trigger.evaluate((element, px) => { (element as HTMLElement).style.fontSize = `${px}px`; }, size);
+        await expect.poll(async () => Math.round((await marker.boundingBox())!.width)).toBe(Math.round(size));
+        const paint = await markerPaint(marker);
+        expect(paint.gold).toBeGreaterThan(0);
+        expect(paint.goldChanged).toBe(0);
+        expect(paint.width).toBeGreaterThan(0.35);
+        expect(paint.height).toBeGreaterThan(0.45);
+      });
+    }
+  });
 });
 
 const SIZES = [

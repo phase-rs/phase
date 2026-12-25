@@ -3,6 +3,7 @@ import {
   KEYWORD_QUALITY_ART,
   KEYWORD_QUALITY_BASE_SHAPES,
   KEYWORD_QUALITY_CENTER,
+  KEYWORD_QUALITY_DIAMOND_SCALE,
   KEYWORD_QUALITY_MANA_COLORS,
   keywordQualitySymbolOffset,
   type KeywordQualityArt,
@@ -44,7 +45,7 @@ function QualitySymbol({ art, fill, outline, shape, quality }: {
 }
 
 /** The keyword drawing on the 24-unit art grid. The marker places it in its frame. */
-export function KeywordDrawing({ keyword }: { keyword: Keyword }) {
+export function KeywordDrawing({ keyword, diamond }: { keyword: Keyword; diamond: boolean }) {
   const qualityShape = keywordQualityShape(keyword);
   const quality = keywordQualityKey(keyword);
   if (qualityShape && quality) {
@@ -67,12 +68,17 @@ export function KeywordDrawing({ keyword }: { keyword: Keyword }) {
         </>
       );
     }
-    return (
+    const scale = diamond ? KEYWORD_QUALITY_DIAMOND_SCALE[qualityShape] : 1;
+    const outlined = (
       <>
-        <path d={baseShape} fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinejoin="round" />
+        {/* The line keeps its width when the drawing shrinks. */}
+        <path d={baseShape} fill="none" stroke="currentColor" strokeWidth={2.4 / scale} strokeLinejoin="round" />
         <QualitySymbol art={art} fill="currentColor" outline="none" shape={qualityShape} quality={quality} />
       </>
     );
+    return diamond
+      ? <g transform={`translate(12 12) scale(${scale}) translate(-12 -12)`}>{outlined}</g>
+      : outlined;
   }
   const spec = keywordIcon(keyword);
   return (

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Keyword } from "../../../adapter/types";
 import { KeywordMarker } from "../../board/KeywordMarker";
+import { KEYWORD_QUALITY_BASE_SHAPES, type KeywordQualityShape } from "../keywordQualityArt";
 import { MARKER_ART } from "../markerArt";
 
 const redProtection: Keyword = { Protection: { Color: "Red" } };
@@ -106,6 +107,55 @@ describe("keyword quality drawings", () => {
     for (const [keyword, overflow] of [[artifactProtection, "visible"], [redProtection, null], ["Flying", null]] as const) {
       const { container, unmount } = render(<KeywordMarker keyword={keyword} diamond />);
       expect(container.querySelector("[data-keyword-icon] svg")!.getAttribute("overflow"), JSON.stringify(keyword)).toBe(overflow);
+      unmount();
+    }
+  });
+
+  it("draws a shield for protection and a hexagon for hexproof", () => {
+    const outline = (keyword: Keyword) => {
+      const { container, unmount } = render(<KeywordMarker keyword={keyword} diamond={false} />);
+      const d = container.querySelector("[data-keyword-icon] svg path")?.getAttribute("d");
+      unmount();
+      return d;
+    };
+    // Garruk's Harbinger: "Hexproof from black". White Knight: "First strike, protection from black".
+    const hexproof = outline({ HexproofFrom: { type: "Color", data: "Black" } });
+    const protection = outline({ Protection: { Color: "Black" } });
+    expect(protection).toBe(KEYWORD_QUALITY_BASE_SHAPES.Protection);
+    expect(hexproof).toBe(KEYWORD_QUALITY_BASE_SHAPES.HexproofFrom);
+    expect(hexproof).not.toBe(protection);
+  });
+
+  // No printed card grants an outlined hexagon, so the rendered marker is measured here.
+  it.each<[KeywordQualityShape, Keyword]>([
+    ["Protection", artifactProtection],
+    ["HexproofFrom", { HexproofFrom: { type: "CardType", data: "artifacts" } }],
+  ])("keeps the outlined %s drawing inside the gold diamond", (_shape, keyword) => {
+    const { container } = render(<KeywordMarker keyword={keyword} diamond />);
+    const group = container.querySelector("[data-keyword-icon] svg > g");
+    const scale = Number(group?.getAttribute("transform")?.match(/scale\(([\d.]+)\)/)?.[1] ?? 1);
+    const path = container.querySelector("[data-keyword-icon] svg path")!;
+    const halfStroke = Number(path.getAttribute("stroke-width")) / 2;
+    // The furthest corner or control point from the centre, measured toward the diamond's sides.
+    let x = 0, y = 0, reach = 0;
+    for (const [, command, rest] of path.getAttribute("d")!.matchAll(/([MLQVZ])([^MLQVZ]*)/g)) {
+      const values = rest.trim().split(/\s+/).filter(Boolean).map(Number);
+      for (let i = 0; i < values.length; i += command === "V" ? 1 : 2) {
+        if (command !== "V") x = values[i];
+        y = values[command === "V" ? i : i + 1];
+        reach = Math.max(reach, Math.abs(x - 12) + Math.abs(y - 12));
+      }
+    }
+    // The gold line's inner edge, 15 - sqrt(2) marker units from the centre, on the art grid.
+    expect(scale * (reach + halfStroke * Math.SQRT2)).toBeLessThan((15 - Math.SQRT2) * 24 / 21.76);
+  });
+
+  it("shrinks an outlined drawing only in the diamond, and never a filled one", () => {
+    for (const [keyword, diamond, shrunk] of [
+      [artifactProtection, false, false], [artifactProtection, true, true], [redProtection, true, false],
+    ] as const) {
+      const { container, unmount } = render(<KeywordMarker keyword={keyword} diamond={diamond} />);
+      expect(container.querySelector('[data-keyword-icon] g[transform*="scale"]') !== null, JSON.stringify(keyword)).toBe(shrunk);
       unmount();
     }
   });

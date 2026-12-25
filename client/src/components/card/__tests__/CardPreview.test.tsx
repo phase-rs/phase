@@ -933,19 +933,20 @@ describe("CardPreview chosen attributes", () => {
 
   it("places a keyword marker before each preview keyword without changing its accessible text", () => {
     const protection: Keyword = { Protection: { Color: "Red" } };
-    const object = gameObjectFactory.creature(2, 2).onBattlefield().named("Silver Knight")
-      .params({ keywords: ["Flying", protection, "Vigilance"], base_keywords: ["Flying", protection] }).build();
+    // 3/3: Always Watching gives the 2/2 Knight +1/+1 and vigilance.
+    const object = gameObjectFactory.creature(3, 3).onBattlefield().named("Silver Knight")
+      .params({ keywords: ["FirstStrike", protection, "Vigilance"], base_keywords: ["FirstStrike", protection], base_power: 2, base_toughness: 2 }).build();
     setGameStoreForTest({ gameState: gameStateFactory.withObjects(object).build({
       derived: buildKeywordViews({ [object.id]: [
-        { keyword: "Flying", origin: { kind: "printed" } },
+        { keyword: "FirstStrike", origin: { kind: "printed" } },
         { keyword: protection, origin: { kind: "printed" } },
-        { keyword: "Vigilance", origin: { kind: "granted", source_name: "Akroma's Memorial" } },
+        { keyword: "Vigilance", origin: { kind: "granted", source_name: "Always Watching" } },
       ] }),
     }) });
     render(<CardPreview cardName={object.name} objectId={object.id} position={{ x: 20, y: 20 }} />);
 
     for (const [text, shape] of [
-      ["Flying", "circle"],
+      ["First Strike", "circle"],
       ["Protection from red", "circle"],
       ["Vigilance", "diamond"],
     ] as const) {

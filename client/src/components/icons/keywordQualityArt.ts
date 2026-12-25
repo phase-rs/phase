@@ -5,6 +5,12 @@ export const KEYWORD_QUALITY_BASE_SHAPES = {
 
 export type KeywordQualityShape = keyof typeof KEYWORD_QUALITY_BASE_SHAPES;
 
+/** An outlined drawing shrinks about the art centre in the granted diamond, so it stays inside the gold frame. */
+export const KEYWORD_QUALITY_DIAMOND_SCALE: Record<KeywordQualityShape, number> = {
+  Protection: 0.71,
+  HexproofFrom: 0.85,
+};
+
 export interface KeywordQualityArt {
   readonly path: string;
   readonly disc?: string;
