@@ -859,7 +859,9 @@ fn answers_a_counted_number(state: &GameState, action: &GameAction) -> bool {
 /// lone "choose a number" was another amount: for Yusri, Fortune's Flame the number of
 /// attackers. The answer to such a choice is refused whatever number it names. It is the
 /// first step at which such a game can differ: Yusri's draws, damage and permission all
-/// come after it. A recorded action answers the choice, and Resolve All stops at it.
+/// come after it. A recorded action answers the choice, and Resolve All stops at it. A game of
+/// Choice of Damnations whose caster then declines the life loss would replay unchanged; the
+/// answer does not show that yet, so it is refused too.
 fn reject_pre_chosen_number_count_recording(
     format_version: Option<u32>,
     answers_counted_number: bool,
@@ -2694,8 +2696,9 @@ mod tests {
     /// The concession replays in an older recording. If the choice is still open, its answer is
     /// refused. If the chooser left, the counted instruction does nothing: it left with the
     /// ability of a controller who chose, and for Choice of Damnations it is the life loss of
-    /// the opponent who left. There the ability goes on, so the game is also played on with the
-    /// amount the older engine read ("that much" of the surrounding event), and ends the same.
+    /// the opponent who left. There the ability goes on, so the game is also played on with
+    /// another amount (7), and comes out the same: whatever the older engine read, it did not
+    /// matter.
     #[test]
     fn a_concession_at_a_counted_number_replays_in_an_older_recording() {
         for card in COUNTED_NUMBER_CARDS {
@@ -2738,19 +2741,17 @@ mod tests {
                     continue;
                 }
 
-                let mut earlier_reading = live.clone();
-                let owed = earlier_reading
+                let mut other_amount = live.clone();
+                let owed = other_amount
                     .resolution_stack
                     .active_ability_continuation_mut()
                     .and_then(|frame| frame.pending.chain.effect.count_expr_mut());
                 assert_eq!(owed.is_some(), card == "Choice of Damnations", "{label}");
                 if let Some(count) = owed {
-                    *count = QuantityExpr::Ref {
-                        qty: QuantityRef::EventContextAmount,
-                    };
+                    *count = QuantityExpr::Fixed { value: 7 };
                 }
                 let mut live = live;
-                for state in [&mut live, &mut earlier_reading] {
+                for state in [&mut live, &mut other_amount] {
                     while state.resolving_stack_entry.is_some() {
                         let WaitingFor::Priority { player } = state.waiting_for else {
                             panic!("{label}: {:?}", state.waiting_for);
@@ -2758,7 +2759,7 @@ mod tests {
                         apply(state, player, GameAction::PassPriority).expect("a legal pass");
                     }
                 }
-                assert_eq!(live, earlier_reading, "{label}");
+                assert_eq!(live, other_amount, "{label}");
                 assert!(live.players.iter().all(|player| player.life == 20));
             }
         }

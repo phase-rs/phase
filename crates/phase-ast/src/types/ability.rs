@@ -20512,7 +20512,8 @@ impl StaticCondition {
     /// (`UnlessPayScaling`) carries one without an expression.
     ///
     /// Exhaustive, no wildcard arm: a new variant that carries a quantity must be
-    /// classified here. The leaves compare a printed number or no number at all.
+    /// classified here. Quantities inside a leaf's object filter are not visited, as in
+    /// `any_quantity_expr`.
     pub fn any_quantity_ref(&self, pred: &mut dyn FnMut(&QuantityRef) -> bool) -> bool {
         match self {
             StaticCondition::QuantityComparison { lhs, rhs, .. } => {
