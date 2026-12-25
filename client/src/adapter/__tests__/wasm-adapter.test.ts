@@ -1039,9 +1039,10 @@ describe("WasmAdapter", () => {
     });
   });
 
-  it.each(["worker", "main thread"])("retains optional cost answers and viewer filtering on %s", async (path) => {
+  it.each(["worker", "main thread"].flatMap(path => [0, 1, 2].map(index => [path, index] as const)))(
+    "retains optional cost answers and viewer filtering on %s %i", async (path, index) => {
     const { kickerActions } = await import("./kickerFixture");
-    const { declarationCases, declarationProjection } = await import("./buybackFixture");
+    const { declarationCases, declarationProjection, capturedDeclaration, actionFrames } = await import("./buybackFixture");
     if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
     await adapter.initialize();
     const submit = path === "worker" ? mockWorkerClient.submitAction : submitActionJs;
@@ -1051,21 +1052,44 @@ describe("WasmAdapter", () => {
     }
     for (const name of declarationCases) {
       const { deriveChoice, expectChoice, chooser } = declarationProjection(name);
-      const envelope = { state: buildGameState(), derived: deriveChoice(0) };
-      const transition = { state: { state: buildGameState(), derived: deriveChoice(1) },
-        actions: [], autoPassRecommended: false, events: [] };
-      if (path === "worker") {
-        mockWorkerClient.getState.mockResolvedValueOnce(envelope);
-        mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce(transition);
-      } else {
-        getGameStateJs.mockReturnValueOnce(envelope);
-        getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
-      }
-      expectChoice(await adapter.getState(), chooser === 0);
-      expectChoice((await adapter.getViewerTransitionSnapshot(1, [])).state, chooser === 1);
-      for (const action of kickerActions) {
+      const key = actionFrames.find(frame => frame === name);
+      const capture = key && capturedDeclaration(key);
+      const game = () => capture ? { ...buildGameState(), waiting_for: capture.wait } : buildGameState();
+      {
+        const action = kickerActions[index];
+        const envelope = { state: game(), derived: deriveChoice(0) };
+        const transition = { state: { state: game(), derived: deriveChoice(1) },
+          actions: [], autoPassRecommended: false, events: [], viewerInteraction: chooser === 1 ? capture?.interaction : undefined };
+        if (path === "worker") {
+          mockWorkerClient.getState.mockResolvedValueOnce(envelope);
+          mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce(transition);
+        } else {
+          getGameStateJs.mockReturnValueOnce(envelope);
+          getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
+        }
+        const current = await adapter.getState();
+        const snapshot = await adapter.getViewerTransitionSnapshot(1, []);
+        const next = snapshot.state;
+        if (capture?.interaction) {
+          if (chooser === 0) {
+            const legal = { actions: [], autoPassRecommended: false, viewerInteraction: capture.interaction };
+            if (path === "worker") mockWorkerClient.getLegalActions.mockResolvedValueOnce(legal);
+            else getLegalActionsForViewerJs.mockReturnValueOnce(legal);
+            expect((await adapter.getLegalActions()).viewerInteraction).toEqual(capture.interaction);
+          } else expect(snapshot.viewerInteraction).toEqual(capture.interaction);
+        }
+        expectChoice(current, chooser === 0);
+        expectChoice(next, chooser === 1);
+        if (capture) {
+          expect(current.waiting_for).toEqual(capture.wait);
+          expect(next.waiting_for).toEqual(capture.wait);
+          expect((chooser === 0 ? current : next).derived?.choice_presentation).toEqual(capture.view);
+        }
+        const parallel = path === "worker" ? mockWorkerClient.submitInteraction : fallbackSubmitInteraction;
+        const interactions = parallel.mock.calls.length;
         const before = submit.mock.calls.length;
         await adapter.submitAction(action, chooser);
+        expect(parallel.mock.calls).toHaveLength(interactions);
         expect(submit.mock.calls.slice(before), name).toEqual([[chooser, action]]);
       }
     }

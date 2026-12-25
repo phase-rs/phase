@@ -71,7 +71,7 @@ function keywordOptions(
 ) {
   const { question, source, outcomes, interaction_id: id } = view;
   if (question?.type !== "PayKeywordCost" || cost.type !== "Optional"
-    || cost.data?.cost?.type !== "Mana" || !matchesCost(question.cost, cost.data.cost.cost)
+    || !cost.data?.cost || "cost" in question
     || cost.data.printed_additional_cost_ordinal != null
     || gift_kind != null
     || (opportunity !== undefined && opportunity !== id)
@@ -85,19 +85,50 @@ function keywordOptions(
       && row.label?.type === row.answer.type)) return;
 
   const { family } = question;
-  const current = { cost: symbols(question.cost) };
-  function prompt(title: string, labels: Record<AutoMayChoice["type"], string>) {
+  function prompt(title: string, labels: Record<AutoMayChoice["type"], string>, description?: string) {
     return {
       title,
-      options: outcomes.map(({ answer, tone }) => ({ id: answer.type, label: labels[answer.type], tone })),
+      options: outcomes.map(({ answer, tone }) => ({ id: answer.type, label: labels[answer.type], tone,
+        description: answer.type === "Accept" ? description : undefined,
+        separateDescription: answer.type === "Accept" && description !== undefined,
+      })),
     };
   }
   switch (family?.type) {
     case "Once": {
       if (times_kicked !== 0 || (cost.data.repeatable !== undefined && cost.data.repeatable !== false)
-        || "declared" in family || "next_total" in family) return;
-      const key = family.keyword === "Buyback" && (origin == null || origin === "Other") ? "buyback"
-        : family.keyword === "Offspring" && origin === "Offspring" ? "offspring" : undefined;
+        || "declared" in family || "next_total" in family || "keyword" in family) return;
+      const operand = family.cost;
+      if (operand?.type === "Casualty" || operand?.type === "Teamwork") {
+        const { power } = operand;
+        if (origin !== operand.type || !Number.isSafeInteger(power) || power <= 0 || power > 2147483647
+          || Object.keys(question).length !== 2 || Object.keys(family).length !== 2
+          || Object.keys(operand).length !== 2) return;
+        if (operand.type === "Teamwork") return prompt(t("optionalCost.teamwork.question", { power }), {
+          Accept: t("optionalCost.teamwork.pay", { power }), Decline: t("optionalCost.teamwork.without"),
+        }, t("optionalCost.teamwork.description", { power }));
+        return prompt(t("optionalCost.casualty.question", { power }), {
+          Accept: t("optionalCost.casualty.pay", { power }), Decline: t("optionalCost.casualty.without"),
+        }, t("optionalCost.casualty.description", { power }));
+      }
+      if (operand?.type === "Conspire") {
+        if (origin !== "Conspire" || Object.keys(operand).length !== 1
+          || Object.keys(question).length !== 2 || Object.keys(family).length !== 2) return;
+        return prompt(t("optionalCost.conspire.question"), {
+          Accept: t("optionalCost.conspire.pay"), Decline: t("optionalCost.conspire.without"),
+        }, t("optionalCost.conspire.description"));
+      }
+      if (operand?.type === "Bargain") {
+        if (origin !== "Bargain" || Object.keys(operand).length !== 1
+          || Object.keys(question).length !== 2 || Object.keys(family).length !== 2) return;
+        return prompt(t("optionalCost.bargain.question"), {
+          Accept: t("optionalCost.bargain.pay"), Decline: t("optionalCost.bargain.without"),
+        }, t("optionalCost.bargain.description"));
+      }
+      if (cost.data.cost.type !== "Mana" || !matchesCost(operand?.cost, cost.data.cost.cost)) return;
+      const current = { cost: symbols(operand.cost) };
+      const key = operand.type === "Buyback" && (origin == null || origin === "Other") ? "buyback"
+        : operand.type === "Offspring" && origin === "Offspring" ? "offspring" : undefined;
       if (!key) return;
       return prompt(t(`optionalCost.${key}.question`, current), {
         Accept: t(`optionalCost.${key}.pay`), Decline: t(`optionalCost.${key}.without`),
@@ -105,10 +136,12 @@ function keywordOptions(
     }
     case "Repeatable": {
       const { keyword, declared, next_total } = family;
-      if (cost.data.repeatable !== true || (keyword !== "Squad" && keyword !== "Replicate")
+      if (cost.data.cost.type !== "Mana" || !matchesCost(family.cost, cost.data.cost.cost)
+        || cost.data.repeatable !== true || (keyword !== "Squad" && keyword !== "Replicate")
         || origin !== keyword || declared !== times_kicked
         || !Number.isInteger(declared) || declared < 0 || declared > 0xffffffff
         || !Number.isInteger(next_total) || next_total <= 0 || next_total > 0xffffffff) return;
+      const current = { cost: symbols(family.cost) };
       const key = keyword === "Squad" ? "squad" : "replicate";
       return declared === 0
         ? prompt(t(`optionalCost.repeat.${key}.question`, current), {

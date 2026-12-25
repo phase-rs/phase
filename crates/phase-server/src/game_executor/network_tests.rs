@@ -1156,11 +1156,8 @@ fn codec_spectator_resync_authority() {
                 let mut session = crate::lock_session(&table.app.sessions, &table.key.game_code)
                     .await
                     .unwrap();
-                session.player_tokens.swap(0, 1);
-                assert_ne!(
-                    session.player_for_token(&table.tokens[0]),
-                    Some(PlayerId(0))
-                );
+                session.player_tokens[0].clear();
+                assert_eq!(session.player_for_token(&table.tokens[0]), None);
             }
             let built = table
                 .app
@@ -1183,7 +1180,7 @@ fn codec_spectator_resync_authority() {
                 let mut session = crate::lock_session(&table.app.sessions, &table.key.game_code)
                     .await
                     .unwrap();
-                session.player_tokens.swap(0, 1);
+                session.player_tokens[0] = table.tokens[0].clone();
             }
             table
                 .app
@@ -1265,8 +1262,8 @@ fn codec_resync_rejects_stale_routes() {
                 .denial(crate::FULL_SOCKET_AUTHORITY_REJECTION)
                 .await;
             unattached.fence(false).await;
-            // A current channel is insufficient when its token no longer resolves
-            // to that seat in the SAME session.
+            // A current channel is insufficient when its token now holds a seat
+            // whose route is another socket.
             {
                 let mut session = crate::lock_session(&table.app.sessions, &table.key.game_code)
                     .await
@@ -8039,28 +8036,41 @@ mod oversized_publication {
             });
         }
 
+        /// Ends the live payment's window now, and claims its expiry. Called once a
+        /// saying's frame is held at decode, its arrival already stamped, so the
+        /// saying is in time however long a loaded runner took to seat the table.
+        async fn claim_expiry_due_now(table: &NativeTable) -> Option<crate::SayPhraseExpiryClaim> {
+            let mut session = crate::lock_session(&table.app.sessions, &table.key.game_code)
+                .await
+                .unwrap();
+            // The stamp's clock and age are each rounded to a millisecond, so it can
+            // read one later than the instant the frame arrived.
+            let due = crate::epoch_ms_at_ingress(std::time::Instant::now()) + 1;
+            session.state.say_payment.as_mut().unwrap().deadline_ms = Some(due);
+            crate::claim_say_phrase_expiry(&mut session)
+        }
+
         #[test]
         fn say_phrase_drains_queued_saying_before_expiry() {
             run_async_test(|| async {
                 let table = NativeTable::duel().await;
-                let now = crate::epoch_ms_at_ingress(std::time::Instant::now());
-                let (state, payment_id) = toy_boat_state(Some(now + 200));
+                let (state, payment_id) = toy_boat_state(None);
                 install(&table, state, &[]).await;
                 let mut p0 = table.connect(P0).await;
-                let target = {
-                    let mut session =
-                        crate::lock_session(&table.app.sessions, &table.key.game_code)
-                            .await
-                            .unwrap();
-                    crate::claim_say_phrase_expiry(&mut session)
-                };
                 let saying_action = GameAction::SayPhrase {
                     payment: payment_id,
                     seq: 1,
                     at_ms: 0,
                     report: engine::types::un_actions::SayPhraseReport::Saying,
                 };
+                let decode_gate = table
+                    .app
+                    .context
+                    .socket_hooks
+                    .arm_resync(crate::socket_test_hooks::ResyncPoint::Decode);
                 send_command_frame(&mut p0, &saying_action, 42).await;
+                decode_gate.entered.notified().await;
+                let target = claim_expiry_due_now(&table).await;
                 crate::schedule_say_phrase_expiry(
                     target,
                     &table.app.context.game_executor,
@@ -8077,6 +8087,7 @@ mod oversized_publication {
                     &table.app.lobby_subscribers,
                     &table.app.combos,
                 );
+                decode_gate.release.notify_one();
                 let outcome = tokio::time::timeout(Duration::from_secs(10), async {
                     let comp = completion(&mut p0, 42).await;
                     assert_eq!(comp["command_id"], 42);
@@ -8094,17 +8105,9 @@ mod oversized_publication {
         fn say_phrase_parks_timely_frame_before_decode_while_deadline_elapses() {
             run_async_test(|| async {
                 let table = NativeTable::duel().await;
-                let now = crate::epoch_ms_at_ingress(std::time::Instant::now());
-                let (state, payment_id) = toy_boat_state(Some(now + 200));
+                let (state, payment_id) = toy_boat_state(None);
                 install(&table, state, &[]).await;
                 let mut p0 = table.connect(P0).await;
-                let target = {
-                    let mut session =
-                        crate::lock_session(&table.app.sessions, &table.key.game_code)
-                            .await
-                            .unwrap();
-                    crate::claim_say_phrase_expiry(&mut session)
-                };
                 let saying_action = GameAction::SayPhrase {
                     payment: payment_id,
                     seq: 1,
@@ -8118,7 +8121,7 @@ mod oversized_publication {
                     .arm_resync(crate::socket_test_hooks::ResyncPoint::Decode);
                 send_command_frame(&mut p0, &saying_action, 42).await;
                 decode_gate.entered.notified().await;
-
+                let target = claim_expiry_due_now(&table).await;
                 crate::schedule_say_phrase_expiry(
                     target,
                     &table.app.context.game_executor,

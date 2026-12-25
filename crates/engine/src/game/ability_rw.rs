@@ -2083,6 +2083,7 @@ fn legacy_trigger_condition(x: &TriggerCondition) -> bool {
         | TriggerCondition::SpellCastWithVariantThisTurn { .. }
         | TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::SourceIsHarnessed
         | TriggerCondition::SourceIsTransformed
         | TriggerCondition::SourceIsFaceUp
@@ -2443,11 +2444,13 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { relation: _ }
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::Speed { .. }
         | QuantityRef::DieResultCount { filter: _ }
+        | QuantityRef::CoinFlipCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::ZoneCardCount { .. }
         | QuantityRef::EnteredThisTurn { .. }
@@ -6559,6 +6562,17 @@ fn rw_effect(
             if recipient.filter().is_some() {
                 p.merge(board_value_aggregate_read(target, StateKind::ObjectPt));
             }
+            // CR 707.2: in a swap (Kallist Rhoka) both objects are read as donors
+            // and both are written, the copied one above and the source here.
+            if matches!(recipient, crate::types::ability::CopyRecipient::Exchange) {
+                place_object_write(&mut p, StateKind::ObjectPt, WriteScope::SelfSource);
+                place_object_write(&mut p, StateKind::SetMembership, WriteScope::SelfSource);
+                p.merge(board_value_aggregate_read(target, StateKind::ObjectPt));
+                p.merge(board_value_aggregate_read(
+                    &TargetFilter::SelfRef,
+                    StateKind::ObjectPt,
+                ));
+            }
             (p, sc)
         }
         Effect::Animate {
@@ -7582,7 +7596,9 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { relation: _ }
         | QuantityRef::DieResultCount { filter: _ }
+        | QuantityRef::CoinFlipCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::InstructionResultAmount { producer: _ } => {
             let mut p = RwProfile::empty();
@@ -8064,6 +8080,7 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
         }
         TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::SourceIsHarnessed
         | TriggerCondition::SourceIsTransformed
         | TriggerCondition::SourceIsFaceUp

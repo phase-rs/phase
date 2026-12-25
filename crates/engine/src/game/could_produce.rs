@@ -2189,6 +2189,7 @@ mod tests {
         let land = land_with(
             &mut state,
             colorless_then(green_sub().unless_pay(UnlessPayModifier {
+                kind: Default::default(),
                 cost: red_cost,
                 payer: TargetFilter::Controller,
             })),

@@ -2865,7 +2865,7 @@ pub fn can_activate_mana_ability_now_gated(
     // only pre-announcement checks it lacks are CR 605.3c (an ability begun
     // beneath this decision can't be activated again) and the CR 601.2g
     // reserved sacrifice. Simulating instead would compute the X cap, whose
-    // capacity scan (`x_ceiling_mana_capacity` -> `mana_ability_usable_for_payment`)
+    // capacity scan (`x_ceiling_mana_abilities` -> `mana_ability_usable_for_payment`)
     // reads every other source's `Current` readiness, so a second X-announcing
     // source would simulate its own announcement and read this source's
     // readiness back, without end.
@@ -2969,6 +2969,12 @@ fn mana_ability_announces_x(cost: &Option<AbilityCost>) -> bool {
     cost.as_ref().is_some_and(any_announced_x_leg)
 }
 
+/// CR 107.1c + CR 107.3a: whether the player chooses an amount for this mana
+/// ability's cost: an announced X, or how many counters to remove from its source.
+pub(super) fn mana_ability_cost_amount_is_chosen(cost: &Option<AbilityCost>) -> bool {
+    mana_ability_announces_x(cost) || !chosen_count_self_remove_counter_leaves(cost).is_empty()
+}
+
 /// CR 107.3a + CR 107.3i: the X-announcement prompt for a mana ability's cost —
 /// the resource to name and the largest X the player can pay. With several
 /// X-announcing legs, CR 107.3i makes them share one X, so the announcement is
@@ -3066,7 +3072,7 @@ pub(crate) fn pending_mana_sub_cost(
     Ok(mana_sub_cost_of(&activation_cost).cloned())
 }
 
-fn concretize_announced_mana_x(cost: &AbilityCost, x: u32) -> AbilityCost {
+pub(super) fn concretize_announced_mana_x(cost: &AbilityCost, x: u32) -> AbilityCost {
     match cost {
         AbilityCost::Mana { cost } => {
             let mut cost = cost.clone();
@@ -8466,10 +8472,12 @@ mod tests {
     #[test]
     fn unless_pay_mill_cost_is_not_a_mana_ability() {
         let mill_unless = crate::types::ability::UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Mill { count: 1 },
             payer: TargetFilter::Opponent,
         };
         let paid_unless = crate::types::ability::UnlessPayModifier {
+            kind: Default::default(),
             cost: pay_life_one(),
             payer: TargetFilter::Opponent,
         };

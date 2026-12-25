@@ -3594,10 +3594,11 @@ pub(super) fn match_counter_added(
         count,
         actor,
         instruction_lead: _,
+        zone,
         battlefield_incarnation: _,
     } = event
     {
-        if !valid_card_matches(trigger, state, *object_id, source_context) {
+        if !counter_event_subject_matches(trigger, state, *object_id, *zone, source_context) {
             return false;
         }
         // CR 603.2c: "whenever you put …" / "whenever an opponent puts …" gates
@@ -3795,6 +3796,27 @@ pub(super) fn match_touched(
         && valid_player_matches(trigger, state, *player, source_context)
 }
 
+/// CR 109.2 + CR 110.1 + CR 122.6: a counter trigger whose subject is a type
+/// description without a zone ("a permanent you control") sees only counters
+/// on a permanent, judged where the object was at the counter event (CR 603.10).
+fn counter_event_subject_matches(
+    trigger: &TriggerDefinition,
+    state: &GameState,
+    object_id: ObjectId,
+    zone: Option<Zone>,
+    source_context: &TriggerSourceContext,
+) -> bool {
+    // A `None` zone (an event serialized before the field) reads the live zone.
+    let on_battlefield =
+        zone.or_else(|| state.objects.get(&object_id).map(|o| o.zone)) == Some(Zone::Battlefield);
+    let needs_battlefield = trigger
+        .valid_card
+        .as_ref()
+        .is_some_and(super::filter::filter_denotes_battlefield_permanent);
+    (on_battlefield || !needs_battlefield)
+        && valid_card_matches(trigger, state, object_id, source_context)
+}
+
 pub(super) fn match_counter_removed(
     event: &GameEvent,
     trigger: &TriggerDefinition,
@@ -3804,10 +3826,11 @@ pub(super) fn match_counter_removed(
     if let GameEvent::CounterRemoved {
         object_id,
         counter_type,
+        zone,
         ..
     } = event
     {
-        if !valid_card_matches(trigger, state, *object_id, source_context) {
+        if !counter_event_subject_matches(trigger, state, *object_id, *zone, source_context) {
             return false;
         }
         // CR 310.12b + CR 714.2b-mirror: Apply counter filter (type + optional
@@ -4672,7 +4695,7 @@ pub(super) fn match_milled(
 /// zone the trigger's verb implies when neither field is set (leaves-the-
 /// battlefield defaults to Battlefield; the exiled/changes-zone family to any).
 /// Single authority for every zone-change matcher so the fold cannot drift.
-fn zone_change_origin(
+pub(crate) fn zone_change_origin(
     trigger: &TriggerDefinition,
     default_origin: Option<Zone>,
 ) -> OriginConstraint {
@@ -15724,6 +15747,7 @@ mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
 
@@ -15795,6 +15819,7 @@ mod tests {
             count: 3,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
         assert!(
@@ -15845,6 +15870,7 @@ mod tests {
             count: 3,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
         assert!(
@@ -15873,6 +15899,7 @@ mod tests {
             count: 2,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
         let p1p1_trigger = TriggerDefinition::new(TriggerMode::CounterAdded)
@@ -15914,6 +15941,7 @@ mod tests {
             count: 2, // Added 2 at once
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
 
@@ -15987,6 +16015,7 @@ mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
 
@@ -16030,6 +16059,7 @@ mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
 

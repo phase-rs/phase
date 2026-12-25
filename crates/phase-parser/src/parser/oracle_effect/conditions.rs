@@ -20,6 +20,7 @@ use super::super::oracle_nom::condition::{
     parse_spell_target_superlative_suffix, parse_you_put_onto_battlefield_this_way_clause,
     parse_zone_changed_this_way_clause, DamagedThisWayRecipient,
 };
+use super::super::oracle_nom::filter::parse_color_predicate_atom;
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
 use super::super::oracle_nom::target as nom_target;
@@ -47,12 +48,12 @@ use crate::types::ability::{
     damage_replacement_source_slot_filter, effect_references_target_player,
     effect_stack_target_declaration_matching, payer_is_declared_target, AbilityCondition,
     AbilityDefinition, AbilityKind, AbilityUseTally, AdditionalCostOrigin, AttachCardinality,
-    AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, CoinFlipResult,
-    Comparator, ControllerRef, CostCategory, CountScope, DamageChannel, DieResultFilter, DigSource,
-    Duration, Effect, EffectOutcomeSignal, FilterProp, GuessOutcome, LibraryPosition, ObjectScope,
-    ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr, QuantityRef, SharedQuality,
-    SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter, TargetSelectionMode, TypeFilter,
-    TypedFilter,
+    AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, CoinFlipFilter,
+    CoinFlipResult, Comparator, ControllerRef, CostCategory, CountScope, DamageChannel,
+    DieResultFilter, DigSource, Duration, Effect, EffectOutcomeSignal, FilterProp, GuessOutcome,
+    LibraryPosition, ObjectScope, ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr,
+    QuantityRef, SharedQuality, SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter,
+    TargetSelectionMode, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
@@ -2174,6 +2175,25 @@ fn revealed_description<'a>(
 }
 
 fn revealed_description_condition(description: &str) -> Option<AbilityCondition> {
+    let filter = revealed_description_filter(description)?;
+    Some(referent_condition(
+        filter,
+        ReferentTense::Present,
+        ObjectScope::Target,
+        None,
+    ))
+}
+
+/// CR 608.2c + CR 701.20a: test membership in the disclosed population while
+/// preserving the following instruction's own target.
+pub(super) fn named_reveal_condition(description: &str) -> Option<AbilityCondition> {
+    let filter = revealed_description_filter(description)?;
+    (crate::types::ability::is_card_with_chosen_name(&filter)
+        || crate::types::ability::is_card_with_literal_name(&filter))
+    .then(|| super::revealed_set_contains(filter))
+}
+
+fn revealed_description_filter(description: &str) -> Option<TargetFilter> {
     let (filter, unconsumed) = parse_type_phrase_folding(description);
     if !unconsumed.trim().is_empty() {
         return None;
@@ -2247,12 +2267,7 @@ fn revealed_description_condition(description: &str) -> Option<AbilityCondition>
         | TargetFilter::Owner
         | TargetFilter::AllPlayers => return None,
     }
-    Some(referent_condition(
-        filter,
-        ReferentTense::Present,
-        ObjectScope::Target,
-        None,
-    ))
+    Some(filter)
 }
 
 /// CR 701.20a + CR 608.2c: `"If all cards revealed this way are <types> cards,
@@ -9787,6 +9802,12 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
         }
     }
 
+    // CR 705.2 + CR 608.2c: "If you won five flips this way" (Yusri). First,
+    // because the bare "you won" arm below would claim it as an event outcome.
+    if let Some(condition) = parse_coin_flip_count_condition(lower.as_str()) {
+        return Some(condition);
+    }
+
     if tag::<_, _, OracleError<'_>>("you win the clash")
         .parse(lower.as_str())
         .is_ok()
@@ -10811,49 +10832,10 @@ fn parse_article_type_predicate(rest: &str) -> Option<TypeFilter> {
 /// (`white`/`blue`/`black`/`red`/`green`).
 fn parse_color_property_predicate(input: &str) -> Option<FilterProp> {
     let trimmed = input.trim().trim_end_matches('.').trim();
-    if let Ok((rest, prop)) = alt((
-        value(
-            FilterProp::ColorCount {
-                comparator: Comparator::GE,
-                count: 2,
-            },
-            tag::<_, _, OracleError<'_>>("multicolored"),
-        ),
-        value(
-            FilterProp::ColorCount {
-                comparator: Comparator::EQ,
-                count: 1,
-            },
-            tag("monocolored"),
-        ),
-        value(
-            FilterProp::ColorCount {
-                comparator: Comparator::EQ,
-                count: 0,
-            },
-            tag("colorless"),
-        ),
-        // CR 105.1 + CR 105.2: "all colors" is all five.
-        value(
-            FilterProp::ColorCount {
-                comparator: Comparator::EQ,
-                count: 5,
-            },
-            tag("all colors"),
-        ),
-    ))
-    .parse(trimmed)
-    {
-        if rest.trim().is_empty() {
-            return Some(prop);
-        }
-    }
-    if let Ok((rest, color)) = nom_primitives::parse_color.parse(trimmed) {
-        if rest.trim().is_empty() {
-            return Some(FilterProp::HasColor { color });
-        }
-    }
-    None
+    let (_, prop) = all_consuming(parse_color_predicate_atom)
+        .parse(trimmed)
+        .ok()?;
+    Some(prop)
 }
 
 fn parse_cost_paid_object_type_filter(text: &str) -> Option<TypeFilter> {
@@ -11122,6 +11104,27 @@ fn parse_objects_share_quality_reference<'a>(
         return None;
     }
     Some((filter, rest))
+}
+
+/// CR 705.2 + CR 608.2c: "you won N flips this way" counts the flips won in the
+/// coin-flip instruction this resolution just followed.
+fn parse_coin_flip_count_condition(lower: &str) -> Option<AbilityCondition> {
+    let (_, wins) = all_consuming(delimited(
+        tag::<_, _, OracleError<'_>>("you won "),
+        map_opt(nom_primitives::parse_number, |n| i32::try_from(n).ok()),
+        (alt((tag(" flips"), tag(" flip"))), tag(" this way")),
+    ))
+    .parse(lower)
+    .ok()?;
+    Some(AbilityCondition::QuantityCheck {
+        lhs: QuantityExpr::Ref {
+            qty: QuantityRef::CoinFlipCount {
+                filter: CoinFlipFilter::Result(CoinFlipResult::Won),
+            },
+        },
+        comparator: Comparator::EQ,
+        rhs: QuantityExpr::Fixed { value: wins },
+    })
 }
 
 fn parse_die_result_condition(lower: &str) -> Option<AbilityCondition> {

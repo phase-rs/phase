@@ -433,7 +433,7 @@ fn repeat_abort() {
     cancel_and_recast(CHALICE, "CCCCCCCC", 2);
 }
 
-fn manual(r: &mut GameRunner, id: ObjectId) {
+pub(super) fn manual(r: &mut GameRunner, id: ObjectId) {
     r.act(GameAction::CastSpell {
         object_id: id,
         card_id: r.state().objects[&id].card_id,
@@ -770,6 +770,15 @@ pub(super) fn zone(r: &GameRunner, id: ObjectId) -> Zone {
     r.state().objects[&id].zone
 }
 pub(super) fn response(name: &str, budget: &str) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let (mut r, id, shock, bears) = response_board(name, budget, None);
+    cast(&mut r, id);
+    (r, id, shock, bears)
+}
+pub(super) fn response_board(
+    name: &str,
+    budget: &str,
+    session: Option<InteractionSessionId>,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     let (mut s, id) = board(name, budget);
     let shock = card(&mut s, P1, "Shock", Zone::Hand);
     let bears = card(&mut s, P0, BEARS, Zone::Battlefield);
@@ -782,6 +791,9 @@ pub(super) fn response(name: &str, budget: &str) -> (GameRunner, ObjectId, Objec
     }
     pool(&mut s, P1, "RCCC");
     let mut r = build(s);
+    if let Some(session) = session {
+        bind_interaction_authority(r.state_mut(), session).unwrap();
+    }
     r.act(GameAction::PassPriority).unwrap();
     cast(&mut r, shock);
     select(&mut r, vec![TargetRef::Player(P0)]);
@@ -791,7 +803,6 @@ pub(super) fn response(name: &str, budget: &str) -> (GameRunner, ObjectId, Objec
     ) {
         r.act(GameAction::PassPriority).unwrap();
     }
-    cast(&mut r, id);
     (r, id, shock, bears)
 }
 pub(super) fn target_if_needed(r: &mut GameRunner, id: ObjectId) {
@@ -809,7 +820,12 @@ fn response_costs(name: &str, budget: &str, origin: Origin) {
             assert!(matches!(offer(&r,id).0,AdditionalCost::Choice(v) if v.len()==2));
         } else {
             assert!(offer(&r, id).1.ability.targets.is_empty());
-            queued(&r, id, origin, 0);
+            if origin == Origin::Casualty {
+                super::casualty::admitted(&r, id, 1);
+                assert!(choice(&r, P0).get("interaction_id").is_none());
+            } else {
+                queued(&r, id, origin, 0);
+            }
         }
         answer(&mut r, i);
         if matches!(
@@ -847,11 +863,24 @@ fn response_costs(name: &str, budget: &str, origin: Origin) {
         );
         match origin {
             Origin::Gift => assert_eq!(a.context.gift_recipient, (i == 0).then_some(P1)),
-            Origin::Casualty => assert_eq!(zone(&r, bears) == Zone::Graveyard, i == 0),
-            _ => {
+            Origin::Casualty => {
+                assert_eq!(zone(&r, bears) == Zone::Graveyard, i == 0);
+                let mut casualty = Payment::new(Origin::Casualty, 1);
+                casualty.objects_paid = 1;
+                assert_eq!(a.context.additional_cost_payments, &[casualty][..1 - i]);
+            }
+            Origin::Other => {
                 assert_eq!(zone(&r, opt) == Zone::Exile, i == 0);
                 assert_eq!(r.state().players[0].life, 19 + i as i32);
             }
+            Origin::Kicker
+            | Origin::Offspring
+            | Origin::Squad
+            | Origin::Replicate
+            | Origin::Conspire
+            | Origin::Bargain
+            | Origin::Teamwork
+            | Origin::Printed => panic!("unexpected response origin {origin:?}"),
         }
     }
 }
@@ -930,6 +959,8 @@ pub(super) fn queued_and_printed(
                     && !p.deferred_target_selection
             );
             None
+        } else if origin == Origin::Bargain {
+            Some(super::bargain::admitted(&r, id))
         } else if let Some(price) = offspring_price {
             super::offspring::presented(&r, id, price);
             Some(queue_key(&r, id, origin, 0))
@@ -959,16 +990,16 @@ pub(super) fn queued_and_printed(
         }
         if let Some(key) = key {
             assert_eq!(key.origin_ordinal, 0);
-            let mut expected = Payment::new(origin, 1);
-            if matches!(origin, Origin::Printed | Origin::Bargain) {
-                expected.objects_paid = 1;
-            }
-            assert_eq!(
-                r.state().objects[&id].additional_cost_payments,
-                &[expected][..1 - i],
-                "{name}"
-            );
         }
+        let mut expected = Payment::new(origin, 1);
+        if matches!(origin, Origin::Printed | Origin::Bargain) {
+            expected.objects_paid = 1;
+        }
+        assert_eq!(
+            r.state().objects[&id].additional_cost_payments,
+            &[expected][..1 - i],
+            "{name}"
+        );
         if matches!(origin, Origin::Printed | Origin::Bargain) || extra < 0 {
             assert_eq!(zone(&r, fodder) == Zone::Graveyard, i == 0);
         }
@@ -1017,6 +1048,46 @@ fn offering_optional() {
     queued_and_printed("Patron of the Akki", "CCCCRR", Origin::Other, 6, -1, None);
 }
 
+enum BurstTargets {
+    Selected,
+    AtOffer(Vec<TargetRef>),
+}
+
+fn burst_kicker_offer(r: &mut GameRunner, id: ObjectId) -> BurstTargets {
+    let route = match r.state().waiting_for {
+        WaitingFor::TargetSelection { .. } => {
+            select(r, vec![TargetRef::Player(P1)]);
+            BurstTargets::Selected
+        }
+        WaitingFor::OptionalCostChoice { .. } => {
+            BurstTargets::AtOffer(offer(r, id).1.ability.targets.clone())
+        }
+        _ => panic!("expected target or kicker, got {}", r.waiting_for_kind()),
+    };
+    typed(r, id, "{4}", single());
+    route
+}
+
+fn finished_burst(
+    r: &GameRunner,
+    id: ObjectId,
+    kick: usize,
+    route: BurstTargets,
+) -> &ResolvedAbility {
+    let a = finished(
+        r,
+        id,
+        if kick == 0 { &[First] } else { &[] },
+        if kick == 0 { 5 } else { 1 },
+    )
+    .unwrap();
+    match route {
+        BurstTargets::Selected => assert_eq!(a.targets, [TargetRef::Player(P1)]),
+        BurstTargets::AtOffer(announced) => assert_eq!(a.targets, announced),
+    }
+    a
+}
+
 #[test]
 fn casualty_kicker() {
     for (casualty, kick) in [(1, 0), (1, 1), (0, 1), (0, 0)] {
@@ -1043,33 +1114,33 @@ fn casualty_kicker() {
             }
         };
         answer(&mut r, casualty);
+        if casualty == 0 {
+            pay_cards(&mut r, &[bears]);
+        }
+        let route = burst_kicker_offer(&mut r, id);
         if casualty == 1 {
-            select(&mut r, vec![TargetRef::Player(P1)]);
-        } else {
-            payment(&mut r, &[bears]);
+            assert!(matches!(route, BurstTargets::Selected));
         }
         let p = offer(&r, id).1;
         check(
             p.ability.context.additional_cost_payment_count,
             &p.ability.context.additional_cost_payments,
         );
+
         assert_eq!(p.ability.context.additional_cost_paid, casualty == 0);
-        typed(&r, id, "{4}", single());
         answer(&mut r, kick);
-        payment(&mut r, &[bears]);
-        if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
-            select(&mut r, vec![TargetRef::Player(P1)]);
-        }
-        let a = finished(
-            &r,
-            id,
-            if kick == 0 { &[First] } else { &[] },
-            if kick == 0 { 5 } else { 1 },
-        )
-        .unwrap();
+        let a = finished_burst(&r, id, kick, route);
         assert_eq!(a.context.additional_cost_paid, casualty == 0 || kick == 0);
+        assert_eq!(
+            a.context.additional_cost_payments.len(),
+            usize::from(casualty == 0)
+        );
+        assert!(r.state().objects[&id]
+            .cast_spell_keywords
+            .contains(&engine::types::keywords::Keyword::Casualty(2)));
         assert_eq!(zone(&r, bears) == Zone::Graveyard, casualty == 0);
         if casualty == 0 {
+            assert_eq!(a.context.additional_cost_payments[0].objects_paid, 1);
             // Inspect the original before the separate copy trigger resolves.
             check(
                 a.context.additional_cost_payment_count,
@@ -1145,7 +1216,7 @@ pub(super) fn teamwork_offer() -> (GameRunner, ObjectId, ObjectId, ObjectId, Obj
     card(&mut s, P0, LION, Zone::Graveyard);
     let r = start(s, id);
     assert!(offer(&r, id).1.ability.targets.is_empty());
-    queued(&r, id, Origin::Teamwork, 0);
+    super::teamwork::admitted(&r, id, Some(4));
     (r, id, tapper, high, low)
 }
 #[test]
@@ -1153,7 +1224,13 @@ fn teamwork_targets() {
     for i in [0, 1] {
         let (mut r, id, tapper, high, low) = teamwork_offer();
         answer(&mut r, i);
-        payment(&mut r, &[tapper]);
+        assert_eq!(
+            matches!(r.state().waiting_for, WaitingFor::PayCost { .. }),
+            i == 0
+        );
+        if i == 0 {
+            pay_cards(&mut r, &[tapper]);
+        }
         if i == 1 {
             assert!(matches!(
                 r.state().waiting_for,
@@ -1177,22 +1254,13 @@ fn teamwork_targets() {
 }
 #[test]
 fn teamwork_modes() {
-    let (mut s, id) = board("Atlantis Attacks", "CCCCCUU");
-    card(&mut s, P0, "Serra Angel", Zone::Battlefield);
-    card(&mut s, P1, BEARS, Zone::Battlefield);
-    let mut r = start(s, id);
-    legacy(&r);
-    assert!(matches!(
-        r.state().waiting_for,
-        WaitingFor::ModeChoice { .. }
-    ));
-    assert!(r
-        .act(GameAction::SelectModes {
-            indices: vec![0, 1]
-        })
-        .is_err());
-    r.act(GameAction::SelectModes { indices: vec![0] }).unwrap();
-    select(&mut r, vec![TargetRef::Player(P0)]);
+    let mut r = super::teamwork::historical_atlantis();
+    let WaitingFor::OptionalCostChoice { pending_cast, .. } = &r.state().waiting_for else {
+        panic!("expected historical post-mode offer")
+    };
+    let id = pending_cast.object_id;
+    assert_eq!(pending_cast.ability.context.chosen_modes, [0]);
+    assert_eq!(pending_cast.ability.targets, [TargetRef::Player(P0)]);
     queued(&r, id, Origin::Teamwork, 0);
     answer(&mut r, 1);
     finished(&r, id, &[], 7);
@@ -1205,6 +1273,7 @@ pub(super) fn conspire_offer() -> (GameRunner, ObjectId, [ObjectId; 2]) {
     let bears = card(&mut s, P1, BEARS, Zone::Battlefield);
     let lions = [0, 1].map(|_| card(&mut s, P0, LION, Zone::Battlefield));
     let mut r = build(s);
+    bind_interaction_authority(r.state_mut(), InteractionSessionId("combat".into())).unwrap();
     r.state_mut().active_player = P1;
     r.state_mut().priority_player = P1;
     r.state_mut()
@@ -1215,16 +1284,23 @@ pub(super) fn conspire_offer() -> (GameRunner, ObjectId, [ObjectId; 2]) {
     r.act(GameAction::PassPriority).unwrap();
     cast(&mut r, id);
     assert_eq!(offer(&r, id).1.ability.targets, [TargetRef::Object(bears)]);
-    queued(&r, id, Origin::Conspire, 0);
+    super::teamwork::admitted(&r, id, None);
     (r, id, lions)
 }
 #[test]
 fn conspire_queue() {
     for i in [0, 1] {
         let (mut r, id, lions) = conspire_offer();
+        let attacker = offer(&r, id).1.ability.targets.clone();
         answer(&mut r, i);
-        payment(&mut r, &lions);
-        finished(&r, id, &[], 4);
+        assert_eq!(
+            matches!(r.state().waiting_for, WaitingFor::PayCost { .. }),
+            i == 0
+        );
+        if i == 0 {
+            pay_cards(&mut r, &lions);
+        }
+        assert_eq!(finished(&r, id, &[], 4).unwrap().targets, attacker);
         for lion in lions {
             assert_eq!(r.state().objects[&lion].tapped, i == 0);
         }
@@ -1746,7 +1822,15 @@ fn permission_identity() {
 pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     let (mut s, gonti) = board(
         "Gonti, Lord of Luxury",
-        if name == "Agate Instigator" {
+        if name == "Crossover Collaboration" {
+            "CCBBCCR"
+        } else if name == "Ghastly Discovery" {
+            "CCBBCCU"
+        } else if name == "Join the Maestros" {
+            "CCBBCCCCB"
+        } else if name == "Beseech the Mirror" {
+            "CCBBCBBB"
+        } else if name == "Agate Instigator" {
             "CCBBCCRR"
         } else if name == buyback::DRAW {
             "CCBBCCCCCU"
@@ -1757,6 +1841,19 @@ pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     let id = card(&mut s, P1, name, Zone::Library);
     for _ in 0..2 {
         card(&mut s, P1, "Forest", Zone::Library);
+    }
+    if name == "Ghastly Discovery" {
+        card(
+            &mut s,
+            P0,
+            "Merfolk of the Pearl Trident",
+            Zone::Battlefield,
+        );
+        card(&mut s, P0, "Storm Crow", Zone::Battlefield);
+    } else if matches!(name, "Join the Maestros" | "Crossover Collaboration") {
+        card(&mut s, P0, BEARS, Zone::Battlefield);
+    } else if name == "Beseech the Mirror" {
+        card(&mut s, P0, "Memnite", Zone::Battlefield);
     }
     let mut r = start(s, gonti);
     r.resolve_top();
@@ -1777,7 +1874,13 @@ pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     assert!(r.state().objects[&id].face_down);
     let grants = r.state().objects[&id].casting_permissions.clone();
     cast(&mut r, id);
-    if name != KAVU && name != buyback::DRAW && name != "Agate Instigator" {
+    if !matches!(name, "Crossover Collaboration" | "Ghastly Discovery")
+        && name != KAVU
+        && name != buyback::DRAW
+        && name != "Agate Instigator"
+        && name != "Beseech the Mirror"
+        && name != "Join the Maestros"
+    {
         select(&mut r, vec![TargetRef::Player(P1)]);
     }
     let p = offer(&r, id).1;
@@ -1857,8 +1960,28 @@ pub(super) fn kicker_with_controller(
             card(&mut s, p, "Forest", Zone::Library);
         }
     }
+    if spell == "Rob the Archives" {
+        card(&mut s, P0, "Memnite", Zone::Battlefield);
+    }
+    let torch_target = (spell == "Torch the Tower").then(|| {
+        card(&mut s, P0, "Memnite", Zone::Battlefield);
+        card(&mut s, PlayerId(2), BEARS, Zone::Battlefield);
+        card(&mut s, PlayerId(2), BEARS, Zone::Battlefield)
+    });
     let slaver = card(&mut s, P1, "Mindslaver", Zone::Battlefield);
-    let (lands, land) = if spell == buyback::DRAW {
+    let (lands, land) = if spell == "Crossover Collaboration" {
+        card(&mut s, P0, BEARS, Zone::Battlefield);
+        (3, "Mountain")
+    } else if spell == "Ghastly Discovery" {
+        card(
+            &mut s,
+            P0,
+            "Merfolk of the Pearl Trident",
+            Zone::Battlefield,
+        );
+        card(&mut s, P0, "Storm Crow", Zone::Battlefield);
+        (3, "Island")
+    } else if spell == buyback::DRAW {
         (6, "Island")
     } else {
         (5, "Mountain")
@@ -1915,6 +2038,16 @@ pub(super) fn kicker_with_controller(
             seat,
             GameAction::SelectTargets {
                 targets: vec![TargetRef::Player(P1)],
+            },
+        )
+        .unwrap();
+    }
+    if let Some(target) = torch_target {
+        apply(
+            r.state_mut(),
+            seat,
+            GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(target)],
             },
         )
         .unwrap();
@@ -2337,9 +2470,12 @@ fn live_kicker_frames() -> Value {
         let bears = card(&mut scene, P0, BEARS, Zone::Battlefield);
         let mut casualty = start(scene, spell);
         answer(&mut casualty, 0);
-        payment(&mut casualty, &[bears]);
-        typed(&casualty, spell, "{4}", single());
-        capture(&casualty, P0)
+        pay_cards(&mut casualty, &[bears]);
+        let route = burst_kicker_offer(&mut casualty, spell);
+        let frame = capture(&casualty, P0);
+        answer(&mut casualty, 1);
+        finished_burst(&casualty, spell, 1, route);
+        frame
     }
     json!({
         "Burst":capture(&burst,P0),
