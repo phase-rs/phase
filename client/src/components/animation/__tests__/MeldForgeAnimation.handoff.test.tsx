@@ -185,12 +185,18 @@ describe("MeldForgeAnimation handoff", () => {
     commit();
     await pass(100);
     expect(played).toHaveLength(0);
+    tile().insertAdjacentHTML("beforeend", '<div class="permanent-status-lane">flying</div>');
     await arrive();
     await pass(100);
 
     expect(veiled()).toEqual([]);
     expect(sliding()).not.toBeNull();
     expect(tile()).toHaveAttribute(LANDING_ATTRIBUTE);
+    // The markers come in with the picture; none waits alone on the empty place.
+    expect(sliding()!.querySelector(".card-turn-markers")?.textContent).toContain("flying");
+    const css = readFileSync(`${process.cwd()}/src/index.css`, "utf8");
+    const seenWhileLanding = /^\[data-tile-landing\] > :not\(([^)]*)\) \{/m.exec(css)![1];
+    expect(seenWhileLanding).not.toContain(".permanent-status-lane");
     expect(played.map(({ element }) => element)).toEqual([screen.getByTestId("meld-forge-animation"), sliding()]);
     act(() => { played[1].animation.onfinish?.(); });
     expect(sliding()).toBeNull();
