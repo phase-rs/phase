@@ -5,7 +5,10 @@
 //! CR 603.2b + CR 102.1: "at the beginning of each player's upkeep, that player
 //! ... unless they ..." asks the player whose upkeep began (Blood Clock, Mogis).
 //! CR 707.10: a copy of an ability asks the player who put the copy on the stack
-//! (Rotting Giant's trigger copied by Return the Favor).
+//! (Rotting Giant's trigger copied by Return the Favor), and every other "you" of
+//! the copy is that player too (Springjack Shepherd's trigger).
+//! CR 113.8 + CR 702.59a: recover asks the player whose graveyard the card is in
+//! (Grim Harvest).
 //!
 //! Three stored payer values are involved:
 //! - `OriginalController`: "you", the ability's controller.
@@ -31,6 +34,13 @@
 //! - Return the Favor: "+ {1} — Copy target instant spell, sorcery spell,
 //!   activated ability, or triggered ability. You may choose new targets for the
 //!   copy."
+//! - Springjack Shepherd: "Chroma — When this creature enters, create a 0/1 white
+//!   Goat creature token for each white mana symbol in the mana costs of permanents
+//!   you control."
+//! - Grim Harvest: "Return target creature card from your graveyard to your hand.
+//!   Recover {2}{B} (When a creature is put into your graveyard from the
+//!   battlefield, you may pay {2}{B}. If you do, return this card from your
+//!   graveyard to your hand. Otherwise, exile this card.)"
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -748,6 +758,126 @@ fn a_copy_of_rotting_giants_trigger_asks_the_player_who_copied_it() {
     answer_unless(runner, false);
     runner.advance_until_stack_empty();
     game.assert_giant_sacrificed();
+}
+
+/// CR 109.5 + CR 707.10: P1 copies the trigger of P0's Springjack Shepherd. The copy
+/// counts the white mana symbols of P1's permanents (two Shepherds, {3}{W} each) and
+/// the original those of P0's (one Shepherd).
+#[test]
+fn a_copy_of_springjack_shepherds_trigger_counts_the_permanents_of_the_player_who_copied_it() {
+    const SHEPHERD: &str = "Springjack Shepherd";
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    for _ in 0..3 {
+        scenario.add_basic_land(P1, ManaColor::Red);
+    }
+    for _ in 0..2 {
+        scenario.add_real_card(P1, SHEPHERD, Zone::Battlefield, db);
+    }
+    let shepherd = scenario.add_real_card(P0, SHEPHERD, Zone::Hand, db);
+    let favor = scenario.add_real_card(P1, "Return the Favor", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(shepherd).commit();
+    runner.pass_both_players();
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1);
+    assert_eq!((stack[0].source_id, stack[0].controller), (shepherd, P0));
+    let trigger = stack[0].id;
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority");
+    runner
+        .cast(favor)
+        .modes(&[0])
+        .target_object(trigger)
+        .commit();
+    runner.pass_both_players();
+    let controllers: Vec<_> = runner
+        .state()
+        .stack
+        .iter()
+        .map(|entry| (entry.source_id, entry.controller))
+        .collect();
+    assert_eq!(controllers, [(shepherd, P0), (shepherd, P1)]);
+
+    let goats = |runner: &GameRunner| {
+        [P0, P1].map(|player| {
+            runner
+                .state()
+                .objects
+                .values()
+                .filter(|o| o.is_token && o.zone == Zone::Battlefield && o.controller == player)
+                .count()
+        })
+    };
+    runner.pass_both_players();
+    assert_eq!(runner.state().stack.len(), 1, "the copy resolved");
+    assert_eq!(goats(&runner), [0, 2]);
+    runner.advance_until_stack_empty();
+    assert_eq!(goats(&runner), [1, 2]);
+    assert_settled(&runner);
+}
+
+/// CR 702.59a + CR 113.8: on P0's turn P0's Doom Blade destroys P1's Grizzly Bears
+/// with Grim Harvest in P1's graveyard. P1 is asked, although P0 could pay too.
+/// Paying returns Grim Harvest to P1's hand and declining exiles it.
+#[test]
+fn recover_on_the_opponents_turn_asks_the_player_with_the_card() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    for pay in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..5 {
+            scenario.add_basic_land(P0, ManaColor::Black);
+        }
+        let p1_lands = [(); 3].map(|()| scenario.add_basic_land(P1, ManaColor::Black));
+        let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let harvest = scenario.add_real_card(P1, "Grim Harvest", Zone::Graveyard, db);
+        let blade = scenario.add_real_card(P0, "Doom Blade", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner.cast(blade).target_object(bears).commit();
+        runner.advance_until_stack_empty();
+
+        assert_eq!(runner.state().active_player, P0);
+        assert_eq!(zone(&runner, bears), Zone::Graveyard);
+        assert_eq!(zone(&runner, harvest), Zone::Graveyard);
+        assert_eq!(
+            unless_prompt(&runner),
+            (
+                P1,
+                AbilityCost::Mana {
+                    cost: ManaCost::Cost {
+                        shards: vec![ManaCostShard::Black],
+                        generic: 2,
+                    },
+                }
+            )
+        );
+        answer_unless(&mut runner, pay);
+        runner.advance_until_stack_empty();
+
+        let state = runner.state();
+        assert_eq!(state.players[1].hand.contains(&harvest), pay);
+        assert_eq!(state.exile.contains(&harvest), !pay);
+        assert_eq!(
+            zone(&runner, harvest),
+            if pay { Zone::Hand } else { Zone::Exile }
+        );
+        assert_eq!(zone(&runner, bears), Zone::Graveyard);
+        for land in p1_lands {
+            assert_eq!(state.objects[&land].tapped, pay);
+        }
+        assert_settled(&runner);
+    }
 }
 
 /// The same class, paid: on P0's turn P1's Faerie Impostor enters through Flash,

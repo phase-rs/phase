@@ -42319,15 +42319,10 @@ fn resolve_unless_payer(
         }
         // CR 109.5 + CR 118.12a + CR 707.10: "unless you pay" asks the ability's
         // controller, whosever turn it is; a copy asks the player who put it on
-        // the stack. `resolving_controller` is that player while a per-player
-        // instruction has rebound `controller`. `original_controller` is not
-        // read here: a copied triggered ability keeps the original's.
-        TargetFilter::OriginalController => Some(
-            ability
-                .context
-                .resolving_controller
-                .unwrap_or(ability.controller),
-        ),
+        // the stack.
+        TargetFilter::OriginalController => {
+            crate::game::targeting::resolve_effect_player_ref(state, ability, payer)
+        }
         // Legacy stored payer. Card data and saved games written by earlier
         // versions hold `Controller` both for "unless you" and for the "that
         // player" of an upkeep trigger; the parser and keyword synthesis no
@@ -55557,19 +55552,23 @@ mod tests {
             Some(PlayerId(0))
         );
 
-        // (controller, original_controller, resolving_controller, "you"), with
-        // `active_player` distinct from every "you".
+        // `active_player` is distinct from every "you".
         state.active_player = PlayerId(2);
-        for (controller, original_controller, resolving_controller, you) in [
-            // CR 707.10: P0's copy of P1's triggered ability.
-            (PlayerId(0), Some(PlayerId(1)), None, PlayerId(0)),
-            // CR 109.5: P0's ability while an instruction has P1 act.
-            (PlayerId(1), None, Some(PlayerId(0)), PlayerId(0)),
+        let mut triggered = ability.clone();
+        triggered.controller = PlayerId(1);
+        triggered.original_controller = Some(PlayerId(1));
+        // CR 707.10: P0's copy of P1's triggered ability.
+        let mut copied = triggered.clone();
+        copied.set_ability_controller_recursive(PlayerId(0));
+        // CR 109.5: P0's ability while an instruction has P1 act.
+        let mut activated = ability.clone();
+        activated.controller = PlayerId(0);
+        let instructed = bind_scoped_seat(&activated, PlayerId(0), PlayerId(1));
+        for (ability, you) in [
+            (triggered, PlayerId(1)),
+            (copied, PlayerId(0)),
+            (instructed, PlayerId(0)),
         ] {
-            let mut ability = ability.clone();
-            ability.controller = controller;
-            ability.original_controller = original_controller;
-            ability.context.resolving_controller = resolving_controller;
             assert_eq!(
                 resolve_unless_payer(&state, &ability, &TargetFilter::OriginalController),
                 Some(you)

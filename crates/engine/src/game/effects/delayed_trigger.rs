@@ -1250,11 +1250,8 @@ pub fn resolve(
         // stamps the source's controller, which is another player when the creator
         // is a copy of a triggered ability (CR 707.10: Return the Favor on
         // Ashling, the Limitless).
-        delayed_ability.set_controller_recursive(
-            ability
-                .context
-                .resolving_controller
-                .unwrap_or(ability.controller),
+        delayed_ability.set_ability_controller_recursive(
+            ability.original_controller.unwrap_or(ability.controller),
         );
     }
     // CR 603.7e: the delayed ability has the same source, so the same card.

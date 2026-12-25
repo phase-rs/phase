@@ -5169,11 +5169,11 @@ fn collect_matching_triggers_inner(
             // held before the `ChangesController` side override above. Rebind
             // the ability (and every sub/else branch, via the existing
             // `player_scope` rebinding authority) to the possibly-overridden
-            // `controller` so the ability's controller and its
+            // `controller` so the ability's controller, "you" (CR 109.5), and its
             // `PendingTrigger.controller` agree by construction. A no-op for
             // every trigger mode other than the self-ref `ChangesController`
             // case above.
-            ability.set_controller_recursive(controller);
+            ability.set_ability_controller_recursive(controller);
             // CR 603.4: Stamp the printed-trigger index so per-turn resolution
             // tracking (`AbilityCondition::AbilityUseCountThisTurn`) can identify
             // "this ability" at resolution time.
