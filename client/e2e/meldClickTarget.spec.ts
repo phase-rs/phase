@@ -317,6 +317,22 @@ async function turnTo(page: Page, half: "closing" | "opening", share: number) {
   }, share);
 }
 
+/** The resting points of a face part that sticks past the tile's right edge: its outer half pixel, and the Aura strip beyond it. */
+async function overhangPoints(page: Page, part: string): Promise<Hits["at"]> {
+  const found = await page.waitForFunction(({ host, aura, part }) => {
+    const face = document.querySelector(host)?.getBoundingClientRect();
+    const behind = document.querySelector(aura)?.getBoundingClientRect();
+    const box = document.querySelector(part)?.getBoundingClientRect();
+    if (!face || !behind || !box || box.right <= face.right) return null;
+    const y = box.top + box.height / 2;
+    return {
+      face: [box.right - 0.5, y] as [number, number],
+      peek: [(box.right + behind.right) / 2, y] as [number, number],
+    };
+  }, { host: `[data-permanent-card="${CARD}"]`, aura: `[data-permanent-card="${RANCOR}"]`, part }, { polling: "raf", timeout: 30_000 });
+  return (await found.jsonValue())!;
+}
+
 for (const pointer of ["mouse", "touch"] as const) {
   test.describe(`with ${pointer}`, () => {
     test.use({ hasTouch: pointer === "touch" });
@@ -376,6 +392,83 @@ for (const pointer of ["mouse", "touch"] as const) {
     });
   });
 }
+
+test.describe("tapping face parts that stick past the tile's right edge", () => {
+  test.use({ hasTouch: true });
+
+  test("a tap on the art-crop P/T box's overhang picks the turning host, not the Rancor behind it", async ({ page }) => {
+    await holdTurn(page);
+    const { deliver, picks } = await join(page, boardState([
+      permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor,
+    ], true), TRICKSTER);
+    const at = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-card-label="power"]`);
+
+    const picked: { Object: number }[] = [];
+    const tap = async ([x, y]: [number, number], card: number, moment: string) => {
+      await page.touchscreen.tap(x, y);
+      picked.push({ Object: card });
+      await expect.poll(picks, `card ${card} ${moment}`).toEqual(picked);
+      await page.waitForTimeout(250);
+    };
+    await tap(at.face, CARD, "before the turn");
+    await tap(at.peek, RANCOR, "before the turn");
+
+    deliver(boardState([
+      permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
+        color: ["Blue"], base_color: ["Blue"], power: 4, attachments: [RANCOR],
+      }), rancor,
+    ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
+
+    for (const [moment, half, share] of [
+      ["closing edge-on", "closing", 0.99], ["opening edge-on", "opening", 0.01],
+    ] as const) {
+      await turnTo(page, half, share);
+      await tap(at.face, CARD, moment);
+      await tap(at.peek, RANCOR, moment);
+      await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
+    }
+    await expect(page.locator("[data-card-turn-ring]")).toHaveCount(0);
+    await tap(at.face, CARD, "after the turn");
+    await tap(at.peek, RANCOR, "after the turn");
+  });
+
+  test("a tap on the art-crop loyalty badge's overhang picks the turning host, not the Rancor behind it", async ({ page }) => {
+    const JACE = "Jace, Telepath Unbound";
+    await holdTurn(page);
+    const { deliver, picks } = await join(page, boardState([
+      permanent(CARD, "", "Planeswalker", ["Jace"], null, { face_down: true, loyalty: 5, attachments: [RANCOR] }), rancor,
+    ], true), JACE);
+    const at = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-loyalty-badge]`);
+
+    const picked: { Object: number }[] = [];
+    const tap = async ([x, y]: [number, number], card: number, moment: string) => {
+      await page.touchscreen.tap(x, y);
+      picked.push({ Object: card });
+      await expect.poll(picks, `card ${card} ${moment}`).toEqual(picked);
+      await page.waitForTimeout(250);
+    };
+    await tap(at.face, CARD, "before the turn");
+    await tap(at.peek, RANCOR, "before the turn");
+
+    deliver(boardState([
+      permanent(CARD, JACE, "Planeswalker", ["Jace"], null, {
+        color: ["Blue"], base_color: ["Blue"], loyalty: 5, attachments: [RANCOR],
+      }), rancor,
+    ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
+
+    for (const [moment, half, share] of [
+      ["closing edge-on", "closing", 0.99], ["opening edge-on", "opening", 0.01],
+    ] as const) {
+      await turnTo(page, half, share);
+      await tap(at.face, CARD, moment);
+      await tap(at.peek, RANCOR, moment);
+      await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
+    }
+    await expect(page.locator("[data-card-turn-ring]")).toHaveCount(0);
+    await tap(at.face, CARD, "after the turn");
+    await tap(at.peek, RANCOR, "after the turn");
+  });
+});
 
 test("a melded permanent and the Rancor on it are hit at the same points while its picture loads, slides in and rests", async ({ page }) => {
   await watchTile(page, 2);
