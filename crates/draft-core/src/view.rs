@@ -1208,10 +1208,12 @@ pub struct DraftPlayerView {
     pub play_first_chooser: Option<u8>,
     /// Pick-by-pick draft log visible to this player.
     ///
-    /// Before `DraftStatus::Complete`, contains only the viewer's own picks so
-    /// no hidden information leaks during play. Once `DraftStatus::Complete`,
-    /// contains every seat's picks. `None` when no visible picks exist (Lobby,
-    /// Sealed, Winston, before Pick 1, or pre-log snapshots).
+    /// Before `DraftStatus::Complete`, contains only the viewer's own recorded
+    /// picks so no hidden information leaks during play. Once
+    /// `DraftStatus::Complete`, contains every seat with recorded picks, except
+    /// in Commander Draft, where it still contains only the viewer's.
+    /// `None` when no visible picks exist (Lobby, Sealed, Winston, before Pick 1,
+    /// or pre-log snapshots).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_log: Option<DraftLogView>,
 }

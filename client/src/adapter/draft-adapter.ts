@@ -1385,7 +1385,9 @@ export interface DraftPlayerViewFields {
    * Pick-by-pick draft log visible to this player (`draft_core::view::DraftLogView`).
    *
    * Before `DraftStatus::Complete`, `seats` contains only the viewer's own
-   * seat. Once `DraftStatus::Complete`, `seats` contains every seat in the pod.
+   * seat. Once `DraftStatus::Complete`, `seats` contains every seat with
+   * recorded picks, except in Commander Draft, where it still contains only the
+   * viewer's.
    * Absent when no visible picks exist (Lobby, Sealed, Winston, before Pick 1,
    * or older hosts).
    */
