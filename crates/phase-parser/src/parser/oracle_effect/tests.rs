@@ -119078,9 +119078,11 @@ fn discard_revealed_this_way_lowers_to_the_revealed_subset() {
 /// "other" and characteristic-fence phrases are SYNTHETIC grammar fixtures: no printed
 /// discard has them. The nearest printed cards are Fall ("discards each nonland card
 /// revealed this way"), Nebuchadnezzar ("discards all cards with that name revealed
-/// this way"), Noxious Vapors ("discards all other nonland cards") and Cabal Therapy
-/// (a nonland card name). The bare "cards" leaf is kept because the noun authority
-/// already answers "no filter" for it, and "revealed this way" fixes its meaning.
+/// this way"), Minamo's Meddling ("discards each card with the same name as a card
+/// spliced onto that spell"), Noxious Vapors ("discards all other nonland cards") and
+/// Cabal Therapy ("Choose a nonland card name."). The bare "cards" leaf is kept because
+/// the noun authority already answers "no filter" for it, and "revealed this way" fixes
+/// its meaning.
 #[test]
 fn mass_discard_quantifier_and_revealed_restriction_compose() {
     let parse = |text: &str| {
@@ -119411,7 +119413,8 @@ fn card_name_characteristic_record_gates_the_all_discard() {
 
 /// P2 (SHAPE). CR 701.9a + CR 608.2c: "all <noun>" discards whose noun this unit
 /// cannot represent stay explicit gaps with their base description. Hint of
-/// Insanity's hand-relative pairing fails in the noun grammar, and Noxious Vapors's
+/// Insanity's hand-relative pairing fails in the noun grammar, and so does Minamo's
+/// Meddling's splice-relative "each card with the same name …"; Noxious Vapors's
 /// "all other" fails the `not(tag("other "))` guard; Khorvath's Fury's "all cards from their hand" parses as a noun but names a
 /// zone, so the arm's representability check refuses it. Semantics remain
 /// unsupported.
@@ -119430,6 +119433,12 @@ fn discard_all_unrepresentable_nouns_stay_gaps() {
             "Each player reveals their hand, chooses one card of each color from it, then discards all other nonland cards.",
             &["Sorcery"],
             "discard all other nonland cards",
+        ),
+        (
+            "Minamo's Meddling",
+            "Counter target spell. That spell's controller reveals their hand, then discards each card with the same name as a card spliced onto that spell.",
+            &["Instant"],
+            "discard each card with the same name as a card spliced onto that spell",
         ),
     ];
     for (name, text, types, expected) in reveal_cases {

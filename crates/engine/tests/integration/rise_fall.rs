@@ -1,5 +1,5 @@
-//! Rise // Fall, and Nebuchadnezzar, whose discard is the other printed discard of a
-//! revealed subset. Verbatim Oracle text is in the constants below.
+//! Rise // Fall, and Nebuchadnezzar, the other printed card that discards "all" or "each"
+//! card "revealed this way". Verbatim Oracle text is in the constants below.
 //!
 //! **Fall** (CR 701.20a + CR 608.2c): "discards each nonland card revealed this way"
 //! discards exactly the cards this resolution's reveal showed that match the noun, never
