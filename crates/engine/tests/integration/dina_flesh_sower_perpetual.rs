@@ -518,11 +518,14 @@ fn dina_bonus_stays_on_a_prototyped_creature() {
     assert!(has_trample(&runner, automaton));
 }
 
-/// CR 708.4 + CR 708.8: the bonus belongs to the card under the face-down spell, so
-/// the creature has it once it is turned face up.
+/// CR 708.2 + CR 708.4 + CR 708.8: the bonus belongs to the card under the face-down
+/// spell. A setter on the face-down creature leaves it out, and the creature has it
+/// once it is turned face up.
 #[test]
 fn dina_bonus_survives_a_face_down_cast() {
+    let mut diminish = None;
     let (mut runner, craghorn) = murder_dina_holding(|scenario| {
+        diminish = Some(add_spell(scenario, "Diminish", true, DIMINISH));
         scenario.with_mana_pool(
             P0,
             (0..6)
@@ -550,6 +553,14 @@ fn dina_bonus_survives_a_face_down_cast() {
     let object = &runner.state().objects[&craghorn];
     assert_eq!(object.zone, Zone::Battlefield);
     assert!(object.face_down);
+    assert_eq!(power_toughness(&runner, craghorn), (Some(2), Some(2)));
+
+    runner
+        .cast(diminish.expect("Diminish is in hand"))
+        .target_object(craghorn)
+        .resolve();
+    assert_settled(&runner);
+    assert_eq!(power_toughness(&runner, craghorn), (Some(1), Some(1)));
 
     runner
         .act(GameAction::TurnFaceUp {
@@ -558,6 +569,9 @@ fn dina_bonus_survives_a_face_down_cast() {
         })
         .expect("pay the morph cost");
     assert!(!runner.state().objects[&craghorn].face_down);
+    assert_eq!(power_toughness(&runner, craghorn), (Some(2), Some(2)));
+
+    advance_to(&mut runner, P1, Phase::Upkeep);
     assert_eq!(power_toughness(&runner, craghorn), (Some(4), Some(2)));
     assert!(has_trample(&runner, craghorn));
 }

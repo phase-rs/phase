@@ -2667,8 +2667,15 @@ impl GameObject {
     }
 
     /// The total perpetual +N/+M on this object. Digital-only Alchemy, no CR entry.
+    /// CR 708.2: a face-down spell or permanent has only its face-down characteristics,
+    /// so the bonus of the card under it does not count.
+    // ponytail: a bonus given while face down is not told apart, so a later setter
+    // overwrites it. Record it separately if a card needs it.
     pub(crate) fn perpetual_pt_bonus(&self) -> (i32, i32) {
         use crate::types::ability::{PerpetualModification, QuantityExpr};
+        if self.face_down && matches!(self.zone, Zone::Stack | Zone::Battlefield) {
+            return (0, 0);
+        }
         self.perpetual_mods
             .iter()
             .fold((0, 0), |bonus, modification| match modification {
@@ -5507,7 +5514,8 @@ impl GameObject {
     /// `apply_copiable_values` writes to the live field only, therefore never
     /// reaches the stash this method reads. The face-down entry profile
     /// (`zone_pipeline::apply_face_down_entry_profile`) still stores the live
-    /// `printed_cards::snapshot_object_face`.
+    /// `printed_cards::snapshot_object_face`, except power and toughness, which come
+    /// from the base.
     pub fn mana_value_on_battlefield_exit(&self) -> u32 {
         // CR 712.8a + CR 712.8d: a front-face-up permanent shows its front face, which is the
         // face it keeps off the battlefield, even with both flags set (Lisette Moonmisted into

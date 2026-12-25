@@ -60,8 +60,8 @@ pub fn resolve(
 ///
 /// Distinct from `zone_pipeline::apply_face_down_entry_profile`, which serves a
 /// permanent ENTERING the battlefield: an entrant carries no live continuous
-/// modifications (its live face IS its printed face), owns no flip stash, and
-/// cannot be an on-battlefield DFC/meld — none of the guards below apply there.
+/// modifications (a perpetual edit is in its persistent base), owns no flip stash,
+/// and cannot be an on-battlefield DFC/meld — none of the guards below apply there.
 ///
 /// Returns whether the permanent actually turned; `false` covers CR 708.2b
 /// (already face down — nothing happens) and CR 712.16 / CR 730.2j
@@ -463,9 +463,9 @@ mod tests {
         );
     }
 
-    /// CR 613.4b + CR 613.4c: a perpetual setter that reaches the face-down body
-    /// defines its base, and an earlier perpetual bonus applies on top (High Fae
-    /// Prankster's second mode, with Cyber Conversion in response).
+    /// CR 613.4b + CR 708.2: a perpetual setter that reaches the face-down body
+    /// defines its base, and the hidden card's perpetual bonus stays out of it (High
+    /// Fae Prankster's second mode, with Cyber Conversion in response).
     #[test]
     fn a_perpetual_setter_defines_the_base_of_a_face_down_body() {
         use crate::types::ability::{PerpetualModification, QuantityExpr};
@@ -509,7 +509,7 @@ mod tests {
         );
         assert_eq!(
             (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
-            (Some(5), Some(2)),
+            (Some(4), Some(1)),
             "live"
         );
     }
