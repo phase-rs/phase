@@ -646,10 +646,10 @@ pub struct DraftWorkspaceDeckStatistics {
     /// chosen color (CR 105.4) in all five. A color the card names under a
     /// condition counts too (River of Tears).
     ///
-    /// Not every source the deck has: a color the card leaves to other cards
-    /// (CR 106.7: Reflecting Pool, Exotic Orchard), a commander's color identity
-    /// (Command Tower) or other game state is not counted. A display must say so
-    /// beside the counts.
+    /// Not every source the deck has: mana from a triggered ability (Crumbling
+    /// Vestige), a color the card leaves to other cards (CR 106.7: Reflecting
+    /// Pool, Exotic Orchard), a commander's color identity (Command Tower) or
+    /// other game state is not counted. A display must say so beside the counts.
     pub color_sources: [usize; 5],
 }
 

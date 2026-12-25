@@ -414,7 +414,7 @@
     "manaColor": "Couleur de mana",
     "countInCost": "Nombre dans le coût",
     "manaSources": "Sources",
-    "manaSourcesNote": "Sources compte les terrains selon les couleurs que nomme leur propre carte, y compris toute couleur que vous pourriez choisir et les couleurs soumises à une condition (River of Tears). Les couleurs qu'une carte fait dépendre d'autres cartes, d'un commandant ou de la partie ne sont pas comptées (Reflecting Pool, Command Tower).",
+    "manaSourcesNote": "Sources compte les terrains selon les couleurs que nomme leur propre carte, y compris toute couleur que vous pourriez choisir et les couleurs soumises à une condition (River of Tears). Ne sont pas comptés le mana des capacités déclenchées (Crumbling Vestige) ni les couleurs qu'une carte fait dépendre d'autres cartes, d'un commandant ou de la partie (Reflecting Pool, Command Tower).",
     "type": "Type",
     "count": "Nombre",
     "percent": "%",

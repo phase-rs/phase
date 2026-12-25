@@ -414,7 +414,7 @@
     "manaColor": "Colore del mana",
     "countInCost": "Quantità nel costo",
     "manaSources": "Fonti",
-    "manaSourcesNote": "Fonti conta le terre in base ai colori indicati dalla loro stessa carta, compresi ogni colore che potresti scegliere e i colori soggetti a una condizione (River of Tears). I colori che una carta lascia determinare ad altre carte, a un comandante o alla partita non sono contati (Reflecting Pool, Command Tower).",
+    "manaSourcesNote": "Fonti conta le terre in base ai colori indicati dalla loro stessa carta, compresi ogni colore che potresti scegliere e i colori soggetti a una condizione (River of Tears). Non sono contati il mana delle abilità innescate (Crumbling Vestige) né i colori che una carta lascia determinare ad altre carte, a un comandante o alla partita (Reflecting Pool, Command Tower).",
     "type": "Tipo",
     "count": "Quantità",
     "percent": "%",

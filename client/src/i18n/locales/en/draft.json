@@ -422,7 +422,7 @@
     "manaColor": "Mana Color",
     "countInCost": "Count in Cost",
     "manaSources": "Sources",
-    "manaSourcesNote": "Sources counts lands by the colors their own cards name, including any color you could choose and colors that need a condition (River of Tears). Colors a card leaves to other cards, a commander or the game are not counted (Reflecting Pool, Command Tower).",
+    "manaSourcesNote": "Sources counts lands by the colors their own cards name, including any color you could choose and colors that need a condition (River of Tears). Not counted: mana from triggered abilities (Crumbling Vestige), and colors a card leaves to other cards, a commander or the game (Reflecting Pool, Command Tower).",
     "type": "Type",
     "count": "Count",
     "percent": "%",

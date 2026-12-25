@@ -1607,10 +1607,10 @@ export interface DraftWorkspaceDeckStatistics {
   color_pips: number[];
   /**
    * Lands able to produce each color of mana as far as each card alone tells,
-   * WUBRG. A color the card names under a condition counts (River of Tears). A
-   * color the card leaves to other cards, a commander or other game state
-   * (Reflecting Pool, Command Tower) does not, so a display states that scope
-   * beside the counts.
+   * WUBRG. A color the card names under a condition counts (River of Tears).
+   * Mana from a triggered ability (Crumbling Vestige) and a color the card
+   * leaves to other cards, a commander or other game state (Reflecting Pool,
+   * Command Tower) do not, so a display states that scope beside the counts.
    */
   color_sources: number[];
 }

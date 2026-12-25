@@ -497,7 +497,7 @@
     "manaColor": "マナの色",
     "countInCost": "コスト内の数",
     "manaSources": "マナ源",
-    "manaSourcesNote": "マナ源は、土地カード自体に書かれている色で数えます。選べる色と、条件付きの色（River of Tears など）も含みます。他のカード、統率者、ゲームの状況に委ねられる色は数えません（Reflecting Pool、Command Tower など）。",
+    "manaSourcesNote": "マナ源は、土地カード自体に書かれている色で数えます。選べる色と、条件付きの色（River of Tears など）も含みます。誘発型能力で加えるマナ（Crumbling Vestige など）と、他のカード、統率者、ゲームの状況に委ねられる色（Reflecting Pool、Command Tower など）は数えません。",
     "type": "タイプ",
     "count": "枚数",
     "percent": "%",
