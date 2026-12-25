@@ -324,32 +324,32 @@ for (const [width, height] of [[1920, 1080], [2560, 1440]] as const) {
     await expect(cards).toHaveCount(7);
     // Outlasts the row's own glide after a game loads.
     await page.waitForTimeout(1500);
-    const record = () => page.evaluate(() => {
-      const places: number[] = [];
-      const run = {};
-      Object.assign(window, { buttonPlaces: places, buttonRun: run });
-      // Behind the frame's own callbacks, so this reads what the frame painted.
-      const read = () => places.push(Math.round(document.querySelector("[data-hand-organizer]")!.getBoundingClientRect().left));
-      const frame = () => {
-        setTimeout(read);
-        if ((window as unknown as { buttonRun: object }).buttonRun === run) requestAnimationFrame(frame);
-      };
-      read();
-      requestAnimationFrame(frame);
-    });
-    const places = async () => {
-      await page.waitForTimeout(1200);
-      return page.evaluate(() => (window as unknown as { buttonPlaces: number[] }).buttonPlaces);
-    };
     await cards.first().dblclick({ position: { x: 20, y: 30 } });
     await expect(cards).toHaveCount(6);
     await page.waitForTimeout(1200);
-    await record();
+    const left = () => page.locator("[data-hand-organizer]").evaluate((button) => button.getBoundingClientRect().left);
+    const before = await left();
+    // What the browser is asked to animate, so that a slow machine's missed frames do not matter.
+    await page.evaluate(() => {
+      const glides: number[] = [];
+      Object.assign(window, { buttonGlides: glides });
+      const animate = Element.prototype.animate;
+      Element.prototype.animate = function (this: Element, keyframes, options) {
+        if (this.hasAttribute("data-hand-organizer")) glides.push(Number.parseFloat(String((keyframes as Keyframe[])[0].translate)));
+        return animate.call(this, keyframes, options);
+      };
+    });
     await page.getByRole("button", { name: "Resolve", exact: true }).click();
     await page.mouse.move(10, 10);
     await expect(cards).toHaveCount(7);
-    const path = (await places()).filter((x, i, all) => i === 0 || x !== all[i - 1]);
-    expect(path.length, `the button jumped: ${path.join()}`).toBeGreaterThan(3);
+    await page.waitForTimeout(1200);
+    const after = await left();
+    const glides = await page.evaluate(() => (window as unknown as { buttonGlides: number[] }).buttonGlides);
+    expect(glides, "the button was given one glide").toHaveLength(1);
+    // It starts behind where the button ends, on the side it came from, and covers part of the way.
+    expect(glides[0] * (before - after)).toBeGreaterThan(0);
+    expect(Math.abs(glides[0])).toBeGreaterThan(10);
+    expect(Math.abs(glides[0])).toBeLessThan(Math.abs(after - before));
   });
 }
 
