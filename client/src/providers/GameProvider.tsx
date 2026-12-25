@@ -1812,9 +1812,12 @@ export function GameProvider({
             });
             useMultiplayerStore.getState().setConnectionStatus("connected");
             const wsState = event.snapshot.state;
+            // A watcher's active game is one of their own, not the one that ended here.
             if (
-              wsState.match_phase === "Completed"
-              || (!wsState.match_phase && wsState.waiting_for.type === "GameOver")
+              !isSpectate && (
+                wsState.match_phase === "Completed"
+                || (!wsState.match_phase && wsState.waiting_for.type === "GameOver")
+              )
             ) {
               clearActiveGame();
             }

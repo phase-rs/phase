@@ -51,6 +51,8 @@ interface GameMenuProps {
   menuTriggerRef?: RefObject<HTMLButtonElement | null>;
   onHelpClick: () => void;
   onConcede?: () => void;
+  /** This client only watches the game: it has no seat to concede. */
+  watching?: boolean;
   /** The game has ended. The menu stays open for the log and the replay
    *  export, but offers no way out of a live game: no Concede, since there is
    *  nothing left to concede, and no draft exit, since a live draft exit
@@ -98,6 +100,7 @@ export function GameMenu({
   menuTriggerRef,
   onHelpClick,
   onConcede,
+  watching = false,
   gameOver = false,
   onRequestTakeback,
   takebackAudience = "table",
@@ -355,7 +358,7 @@ export function GameMenu({
             />
           )}
           <div className="my-1 border-t border-gray-700" />
-          {!gameOver && (
+          {!gameOver && !watching && (
             <MenuButton
               label={t("gameMenu.concede")}
               variant="danger"

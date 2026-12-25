@@ -382,6 +382,15 @@ describe("GameMenu", () => {
     expect(screen.queryByRole("button", { name: "Concede" })).toBeNull();
   });
 
+  it("offers a watcher no Concede, but the way out", () => {
+    renderGameMenu({ isOnlineMode: true, watching: true, onConcede: vi.fn() });
+
+    fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
+
+    expect(screen.getByRole("button", { name: "Main Menu" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Concede" })).toBeNull();
+  });
+
   // A live draft exit records a loss (quick draft) or leaves the pod. Once the
   // game has ended the results screen records the real result and gates its
   // own exit on it, so the menu offers no draft exit.

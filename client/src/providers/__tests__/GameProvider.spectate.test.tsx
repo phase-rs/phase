@@ -114,6 +114,8 @@ vi.mock("../../services/playerAvatars", () => ({
   fetchAvatarArtUrl: vi.fn(async () => null),
 }));
 
+import { processRemoteUpdate } from "../../game/dispatch";
+import { clearActiveGame } from "../../stores/gameStore";
 import { GameProvider } from "../GameProvider";
 
 class FakeSocket extends EventTarget {
@@ -191,5 +193,50 @@ describe("GameProvider watching a game", () => {
     // A watcher holds no seat, so there is no session to resume or to forget.
     expect(saveWsSession).not.toHaveBeenCalled();
     expect(clearWsSession).not.toHaveBeenCalled();
+  });
+
+  // The active game is what the menu's Resume button opens. The game a watcher sees end is
+  // someone else's; a player's own ended game has nothing left to resume.
+  it.each([
+    { who: "a watcher", mode: "spectate", join: "SpectatorJoin", seat: SPECTATOR_PLAYER_ID, cleared: 0 },
+    { who: "a player", mode: "online", join: "JoinGameWithPassword", seat: 1, cleared: 1 },
+  ] as const)("for $who, the game's end clears the active game $cleared times", async ({ mode, join, seat, cleared }) => {
+    render(
+      <GameProvider gameId="g1" mode={mode} joinCode="GAME01" serverUrl="ws://origin.example/ws">
+        <div />
+      </GameProvider>,
+    );
+    await waitFor(() => expect(FakeSocket.last?.onmessage).toBeTruthy());
+    const socket = FakeSocket.last!;
+    socket.receive({
+      type: "ServerHello",
+      data: { server_version: "0.0.0-test", build_commit: "testhash", protocol_version: PROTOCOL_VERSION, mode: "Full" },
+    });
+    await waitFor(() => expect(socket.sent().map((frame) => frame.type)).toContain(join));
+    const key = { game_code: "GAME01", generation: 1 };
+    socket.receive({
+      type: "GameStarted",
+      data: {
+        state_revision: 4,
+        state: gameStateFactory.build({ turn_number: 3 }),
+        your_player: seat,
+        ...(mode === "online" ? { player_token: "seat-token" } : {}),
+        player_names: ["Ada", "Grace"],
+        legal_actions: [],
+        full_key: key,
+      },
+    });
+    await waitFor(() => expect(boards).toHaveLength(1));
+    vi.mocked(clearActiveGame).mockClear();
+
+    socket.receive({
+      type: "StateUpdate",
+      data: { state_revision: 5, state: gameStateFactory.gameOver(0).build(), events: [], legal_actions: [], full_key: key },
+    });
+
+    // The ending did arrive, for both.
+    await waitFor(() => expect(processRemoteUpdate).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(processRemoteUpdate).mock.calls[0][0]).toMatchObject({ state: { waiting_for: { type: "GameOver" } } });
+    expect(clearActiveGame).toHaveBeenCalledTimes(cleared);
   });
 });
