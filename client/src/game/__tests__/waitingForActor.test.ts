@@ -193,8 +193,9 @@ describe.each(Object.entries(ANSWERED_BY))("who answers %s", (type, field) => {
     expect(waitingForActorMatches(prompt, state, SUBJECT)).toBe(false);
   });
 
-  // CR 723.5: whoever controls the turn submits, as `priority_player`.
-  it("is also the player who controls that turn, for a prompt that asks one player", () => {
+  // CR 723.5: whoever controls the turn submits, as `priority_player`. The engine does not sync
+  // that for Resolve All consent, so this says nothing about it.
+  it.runIf(type !== "ResolveAllConsent")("is also the player who controls that turn, for a prompt that asks one player", () => {
     const asksOne = field !== "nobody" && field !== "pending";
     expect(waitingForActorMatches(prompt, seated(CONTROLLER), CONTROLLER)).toBe(asksOne);
   });

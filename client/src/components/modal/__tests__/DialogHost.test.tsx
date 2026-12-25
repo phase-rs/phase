@@ -544,8 +544,11 @@ describe("DialogHost around an answered prompt", () => {
     await vi.waitFor(() => expect(useGameStore.getState().waitingFor).toEqual(after.waiting_for));
     act(() => setWaitingFor({ type: "AssistPayment", data: { caster: 1, chosen: 0, max_generic: 1 } }));
 
-    await vi.waitFor(() => expect(commit().closest("[inert], .opacity-0")).toBeNull());
+    // At once: the host would drop the mark by itself after a second.
+    expect(commit().closest("[inert], .opacity-0")).toBeNull();
     abandonPendingDispatches();
+    played.mockRestore();
+    useGameStore.setState({ adapter: null, gameMode: null });
   });
 
   it("leaves a board-target prompt's overlay as it was", () => {

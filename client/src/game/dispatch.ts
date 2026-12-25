@@ -545,7 +545,8 @@ export function waitingForActorMatches(
   // Mindslaver; etc.) that seat can differ from the authenticated actor
   // actually submitting (the controller). The engine keeps
   // `gameState.priority_player` synced to the authorized submitter for every
-  // single-actor variant (`sync_priority_player_from_waiting_for` in
+  // single-actor variant but Resolve All consent, whose submitter is frozen at
+  // the proposal (`sync_priority_player_from_waiting_for` in
   // `public_state.rs` runs off `WaitingFor::acting_player()`), so it must be
   // consulted too — otherwise a queued action for e.g. a flashback
   // sacrifice-cost PayCost prompt gets dropped as "stale" purely because the
