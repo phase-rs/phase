@@ -7,6 +7,7 @@ use engine::game::scenario::{CastCommit, CastOutcome, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
@@ -80,6 +81,18 @@ fn player_target_sweeps_only_their_creatures_including_hexproof() {
     assert_eq!(outcome.damage_marked(other), 0);
     // CR 702.16e + CR 120.4b: protection prevents the red spell's damage.
     assert_eq!(outcome.damage_marked(protected), 0);
+    assert!(outcome.events().iter().any(|event| matches!(
+        event,
+        GameEvent::DamagePrevented {
+            target: TargetRef::Object(id),
+            amount: 1,
+            hits,
+            is_combat,
+            ..
+        } if *id == protected
+            && hits.get().iter().map(|hit| (hit.source_id, hit.amount)).eq([(fury, 1)])
+            && *is_combat.get() == Some(false)
+    )));
 }
 
 #[test]

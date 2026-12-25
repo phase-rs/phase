@@ -1356,6 +1356,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Nur für {{spellType}}-Zaubersprüche oder Fähigkeiten von {{spellType}}s.",
       "onlyForTypeSpellsOrAbilitiesAny": "Nur für {{spellType}}-Zaubersprüche oder -Fähigkeiten.",
       "onlyForActivation": "Nur zum Aktivieren von Fähigkeiten.",
+      "onlyForActivationOfTypeSources": "Nur zum Aktivieren von Fähigkeiten von {{spellType}}-Quellen.",
+      "forMana": "{{mana}}: {{restrictions}}",
       "onlyForTaggedActivation": "Nur zum Aktivieren von {{tag}}-Fähigkeiten.",
       "onlyForXCosts": "Nur für Kosten, die X enthalten.",
       "onlyForSpellWithKeywordKind": "Nur für Zaubersprüche mit {{keyword}}.",
@@ -2321,6 +2323,18 @@
       "more": "Noch einmal bezahlen (insgesamt {{total}})",
       "stop": "Bei {{declared}} aufhören"
     },
+    "teamwork": {
+      "question": "Teamwork {{power}} nutzen?",
+      "pay": "Teamwork {{power}} nutzen",
+      "description": "Tappe beliebig viele Kreaturen, die du kontrollierst und die zusammen Stärke {{power}} oder mehr haben",
+      "without": "Ohne Teamwork fortfahren"
+    },
+    "conspire": {
+      "question": "Verschwören?",
+      "pay": "Verschwören",
+      "description": "Tappe zwei ungetappte Kreaturen, die du kontrollierst und die jeweils eine Farbe mit diesem Zauberspruch gemeinsam haben",
+      "without": "Ohne Verschwören fortfahren"
+    },
     "casualty": {
       "question": "Todesopfer {{power}} bezahlen?",
       "pay": "Todesopfer {{power}} bezahlen",
@@ -3061,7 +3075,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Behalte eine der Münzen und ignoriere die übrigen.",
+      "subtitle_few": "Alle {{count}} Würfe liegen auf dem Tisch. Behalte je eine Münze und ignoriere die übrigen.",
+      "subtitle_many": "Alle {{count}} Würfe liegen auf dem Tisch. Behalte je eine Münze und ignoriere die übrigen.",
+      "subtitle_other": "Alle {{count}} Würfe liegen auf dem Tisch. Behalte je eine Münze und ignoriere die übrigen.",
+      "flipLabel": "Wurf {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },
