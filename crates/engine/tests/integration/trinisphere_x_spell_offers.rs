@@ -585,22 +585,28 @@ fn offered_beside(
     creatures: usize,
     others: &[(&str, Zone)],
 ) -> bool {
-    let (runner, spell) = board(Untapped, lands, color, |scenario| {
+    let (mut runner, (spell, placed)) = board(Untapped, lands, color, |scenario| {
         scenario.add_vanilla(P1, 2, 2);
         for _ in 0..creatures {
             scenario.add_vanilla(P0, 1, 1);
         }
-        for &(name, zone) in others {
-            real_card(scenario, P0, name, zone);
-        }
-        match spell {
+        let placed: Vec<_> = others
+            .iter()
+            .map(|&(name, zone)| real_card(scenario, P0, name, zone))
+            .collect();
+        let spell = match spell {
             "Battle at the Bridge" => {
                 sorcery(scenario, spell, "improvise", BATTLE_AT_THE_BRIDGE, "{X}{B}")
             }
             "Delve too Deep" => sorcery(scenario, spell, "delve", DELVE_TOO_DEEP, "{X}{B}"),
             _ => real_card(scenario, P0, spell, Zone::Hand),
-        }
+        };
+        (spell, placed)
     });
+    // Nyx Lotus enters tapped.
+    for id in placed {
+        runner.state_mut().objects.get_mut(&id).unwrap().tapped = false;
+    }
     offered(&runner, spell)
 }
 
@@ -804,6 +810,25 @@ fn x_spells_are_offered_when_repeated_or_hand_mana_abilities_pay_three() {
                 ("Lotus Petal", Battlefield),
                 relic,
             ],
+        ),
+        // Mana Confluence adds {R}, and Nyx Lotus {G}{G}{G} for Leatherback Baloth's devotion.
+        (
+            "Blaze",
+            (0, RED),
+            0,
+            &[
+                ("Nyx Lotus", Battlefield),
+                ("Mana Confluence", Battlefield),
+                ("Leatherback Baloth", Battlefield),
+                ("Raging Goblin", Battlefield),
+            ],
+        ),
+        // Jeweled Lotus's mana is for a commander, but delve exiles the sacrificed Lotus.
+        (
+            "Delve too Deep",
+            (1, BLACK),
+            0,
+            &[("Jeweled Lotus", Battlefield), ("Shock", Graveyard)],
         ),
         // Badgermole Cub adds {G} for Shaman of Forgotten Ways, whose mana is for creatures.
         (

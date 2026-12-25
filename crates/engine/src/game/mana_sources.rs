@@ -3263,9 +3263,10 @@ pub(super) fn reserved_offer_coverage(
 /// pay for another ability with it, or use it beside improvise or life paid for {G/P}. Nor
 /// does it for triggered mana (Badgermole Cub's {G} for a creature whose own mana can't pay
 /// for `spell`), a source outside the battlefield (Simian Spirit Guide), an ability that
-/// costs mana, a permanent that convoke or improvise can tap instead, or an ability it plans
-/// for less than it can add (Mage-Ring Network's "Remove any number of storage counters
-/// from this land").
+/// costs mana, a permanent that convoke or improvise can tap instead or whose sacrifice
+/// gives delve a card, or an ability it can plan for less than it adds (Mage-Ring Network's
+/// "Remove any number of storage counters from this land"). A cost that isn't sized
+/// ([`auto_cost_is_sized`]), such as Millikin's "Mill a card", counts as one of these.
 pub(super) fn usable_mana_coverage(
     state: &GameState,
     player: PlayerId,
@@ -3284,9 +3285,18 @@ pub(super) fn usable_mana_coverage(
     {
         return ManaCoverage::MayFallShort;
     }
+    let mut abilities = super::casting::witness_mana_ability_candidates(state, player);
+    // CR 702.66a: a sacrificed Jeweled Lotus is a card for delve to exile, though its mana
+    // can't pay for `spell`.
+    if super::casting::spell_has_delve_payment_for(state, player, spell, false)
+        && abilities
+            .iter()
+            .any(|(_, _, ability)| cost_includes_sacrifice(&ability.cost))
+    {
+        return ManaCoverage::MayFallShort;
+    }
     let spell_meta = super::casting::build_spell_meta(state, player, spell);
     let payment_context = spell_meta.as_ref().map(PaymentContext::Spell);
-    let mut abilities = super::casting::witness_mana_ability_candidates(state, player);
     abilities.retain(|(id, index, ability)| {
         *id != spell
             && (mana_ability_usable_for_payment(
@@ -3330,6 +3340,13 @@ pub(super) fn usable_mana_coverage(
             && abilities
                 .iter()
                 .any(|(other, _, second)| other != id && cost_includes_sacrifice(&second.cost));
+        // For Blaze's {R} it can plan Nyx Lotus at a devotion to red of one, whatever the
+        // devotion to other colors, and leave Mana Confluence for the rest.
+        let amount_reads_color = matches!(
+            &*ability.effect,
+            Effect::Mana { produced, .. }
+                if super::effects::mana::any_one_color_count_reads_choice(produced)
+        );
         // Of two abilities of one permanent it plans one, and not always the larger one
         // (Crystal Vein). Blood Pet under Cryptolith Rite can use both.
         let is_second_ability = abilities.iter().any(|(other, other_index, second)| {
@@ -3345,6 +3362,7 @@ pub(super) fn usable_mana_coverage(
             || is_tap_payment
             || !is_sized
             || loses_to_sacrifice
+            || amount_reads_color
             || is_second_ability
     };
     if abilities.iter().any(planned_for_less) {
