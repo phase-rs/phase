@@ -23,11 +23,19 @@ on:
       - '.github/actions/build-browser-wasm/**'
       - '.github/actions/run-browser-tests/**'
       - '.github/workflows/browser-tests.yml'
+  # The whole suite on one commit, such as a deployed one whose push run was
+  # replaced by a newer push or whose paths started none.
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit SHA, branch or tag to test (default, the selected branch)
+        required: false
 
-# As in ci.yml: a run on main finishes, with at most the newest push waiting.
+# As in ci.yml: a run on main finishes, with at most the newest push waiting. A
+# manual run has its own group, so it neither replaces a push run nor is replaced.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -40,6 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - uses: ./.github/actions/build-browser-wasm
@@ -67,7 +76,7 @@ jobs:
     # The suite runs on one worker, so it is split across nine shards. The first
     # two-worker attempt timed out in a stack-review hover test; a retry passed.
     # The split is by test count, so shards take 18 to 42 minutes.
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     name: Suite (shard ${{ matrix.shard }}/9)
     needs: wasm
     runs-on: ubuntu-latest
@@ -79,6 +88,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - uses: ./.github/actions/run-browser-tests
