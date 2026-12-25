@@ -2063,7 +2063,8 @@ test("768x1024 split, six seats: an expanded pile wraps at a readable size, and 
 });
 
 // Red proof: the scroller's edge in freeAttackRoom (attackSlide.ts) for an opponent's own row that scrolls (BattlefieldRow's ordinary
-// row, once a pile is opened). Without it the attacker steps down past the row's bottom edge into the row below; with it, the row's
+// row, once a pile is opened). Without it the attacker steps down past the row's bottom edge, which cuts it off, toward the seat's edge
+// a few px further; with it, the row's
 // bottom edge holds it. The failure messages carry the row, seat and card numbers so a board whose layout differs is easy to fix.
 test("768x640 split, four seats: an attacker in an opponent's opened scrolling row stops at the row's bottom edge", async ({ page }) => {
   // Every creature of seat 1 attacks, so that the opened row's last line holds attackers, with nothing below them but the row's edge.
@@ -2095,7 +2096,8 @@ test("768x640 split, four seats: an attacker in an opponent's opened scrolling r
       ? Array.from(row.querySelectorAll<HTMLElement>("[data-permanent-card]"))
       : [row.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!];
     let last = "";
-    for (let steps = 0, frames = 0; steps < 30 && frames < 600; frames++) {
+    let steps = 0;
+    for (let frames = 0; steps < 30 && frames < 600; frames++) {
       await new Promise((resolve) => requestAnimationFrame(resolve));
       const now = cards.map((card) => {
         const box = card.getBoundingClientRect();
@@ -2104,6 +2106,7 @@ test("768x640 split, four seats: an attacker in an opponent's opened scrolling r
       steps = now === last ? steps + 1 : 0;
       last = now;
     }
+    if (steps < 30) throw new Error("the cards did not come to rest within 600 frames");
   }, id);
   await still();
   // Pick the attacker that can be the row's last visible line and scroll it there: its slot bottom sits 1 px inside the row's bottom
@@ -2192,10 +2195,12 @@ test("768x640 split, four seats: an attacker in an opponent's opened scrolling r
   expect(final.arrow, `the picked card ${picked.id} is an attacker: ${where}`).toBe(true);
   expect(final.overflowY, `the opened row scrolls itself: ${where}`).toBe("auto");
   expect(final.scrollHeight, `the opened row really overflows: ${where}`).toBeGreaterThan(final.clientHeight);
-  expect(final.seatBottom, `the row's bottom edge is above seat 1's bottom edge: ${where}`).toBeGreaterThan(final.clientBottom);
+  // Without the row's edge the step would have this much room, to the seat's edge or the next card: enough to pass the row's edge by
+  // well over the 1 px allowed below.
+  expect(Math.min(final.seatBottom, final.nextTop) - final.slotBottom, `there is room past the row's edge: ${where}`).toBeGreaterThanOrEqual(4);
   expect(final.nextTop, `no card below is nearer than the row's bottom edge: ${where}`).toBeGreaterThan(final.clientBottom + 1);
-  expect(final.slotBottom, `attacker ${picked.id} is in the row's last visible line, its slot inside the row: ${where}`).toBeGreaterThan(final.clientBottom - 1);
-  expect(final.slotBottom, `attacker ${picked.id}'s slot bottom is inside the row's bottom edge: ${where}`).toBeLessThanOrEqual(final.clientBottom + 2);
+  expect(final.slotBottom, `attacker ${picked.id} is in the row's last visible line: ${where}`).toBeGreaterThanOrEqual(final.clientBottom - 2);
+  expect(final.slotBottom, `attacker ${picked.id}'s slot is inside the row's bottom edge: ${where}`).toBeLessThanOrEqual(final.clientBottom + 0.5);
   expect(final.cardBottom - final.clientBottom, `attacker ${picked.id} passes the row's bottom edge by ${(final.cardBottom - final.clientBottom).toFixed(1)}px: ${where}`)
     .toBeLessThanOrEqual(1);
 });
@@ -2278,6 +2283,7 @@ for (const [width, height] of [[375, 812], [390, 844]] as const) {
 
 // Red proof: the same scroller's edge for a lunge picked in the viewer's scrolling creature grid (followLunge's `clip`). Without it
 // the picked attacker steps up out of the grid's top and is cut off there; with it, the lunge only pulls back and returns to its slot.
+// Both of the grid's edges are read on every sampled frame (every 40 ms).
 for (const [width, height] of [[375, 812], [390, 844]] as const) {
   test(`${width}x${height} 4 seats split: a picked attacker's lunge in your scrolling creature grid stays inside its top`, async ({ page }) => {
     await page.setViewportSize({ width, height });
@@ -2293,6 +2299,9 @@ for (const [width, height] of [[375, 812], [390, 844]] as const) {
     expect(scroll.scrollHeight, `the grid really scrolls (scrollHeight ${scroll.scrollHeight}, clientHeight ${scroll.clientHeight})`).toBeGreaterThan(scroll.clientHeight);
     expect(frames.every((frame) => frame.clip !== null), "the picked card is in the grid on every frame").toBe(true);
     expect(Math.min(...frames.map((frame) => frame.reach)), "the lunge runs: it pulls back, the wind-up keeping its full length with no room").toBeLessThan(-3);
+    expect(await grid.evaluate((box) => box.scrollTop), "the grid is not scrolled").toBe(0);
+    expect(Math.abs(settled(frames)), "it comes back to its slot").toBeLessThan(3);
+    expect(Math.max(...frames.map((frame) => frame.clip!.bottom)), "px of the attacker below the grid's bottom edge").toBeLessThanOrEqual(1);
     const past = Math.max(...frames.map((frame) => frame.clip!.top));
     expect(past, `px of the attacker above the grid's top edge (per frame: ${frames.map((frame) => frame.clip!.top.toFixed(1)).join(", ")})`).toBeLessThanOrEqual(1);
   });
