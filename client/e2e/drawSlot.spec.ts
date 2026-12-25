@@ -786,14 +786,14 @@ const split = (dx: number) => ({
 });
 
 async function expectHudAtRightEdge(page: Page) {
-  await expect.poll(() => controlsOutside(page, "playerHud")).toEqual([]);
-  // At the edge, not merely inside: limits worked out in screen pixels, or left over from 1x, leave a gap.
+  // At the edge, neither short of it nor past it: limits worked out in screen pixels, or left over from 1x, leave a gap.
   // The zoom is read in the same frame as the gap, so a zoom lost in between cannot pass.
   await expect.poll(async () => {
     const zoom = await drawnZoom(page, "[data-flex-zone='playerHud']");
     const gap = await rightGap(page, "playerHud");
-    return { zoomed: zoom < 0.95, atEdge: gap <= 2 };
-  }).toEqual({ zoomed: true, atEdge: true });
+    const outside = await controlsOutside(page, "playerHud");
+    return { zoomed: zoom < 0.95, atEdge: Math.abs(gap) <= 2, outside };
+  }).toEqual({ zoomed: true, atEdge: true, outside: [] });
 }
 
 async function zoomSeatFromTheStart(page: Page) {
