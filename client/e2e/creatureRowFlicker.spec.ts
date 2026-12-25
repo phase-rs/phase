@@ -425,7 +425,6 @@ test("four players split at 1920x1080: a zoomed seat holds still with crowded ro
   expect.soft(zoomed, "the seat was zoomed on some board").toBeGreaterThan(0);
 });
 
-// The two bigger boards take one move more: the creature row is asked again once the row below it has made room.
 const LOAD_BOARDS: { name: string; seats: Seat[]; moves: number }[] = [
   { name: "7 lands and 7 support cards, 12 creatures", moves: 1,
     seats: [{ lands: 7, artifacts: 7, creatures: 12, tokens: 0, commander: true }, { lands: 3, creatures: 2, tokens: 0 }] },
