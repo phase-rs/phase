@@ -19631,6 +19631,16 @@ fn trial_resolution_cost_selection(
     })
 }
 
+fn trial_held_sacrifices(
+    pending: &PendingCast,
+) -> impl Iterator<Item = (ObjectId, ReservedUse)> + '_ {
+    pending
+        .deferred_sacrificed_permanents
+        .iter()
+        .filter_map(|sacrifice| sacrifice.selected_object())
+        .map(|id| (id, ReservedUse::Present))
+}
+
 /// CR 601.2g + CR 118.10: whether mana abilities may still pay `pending`'s mana
 /// though the planner found no payment. The sacrifices it already holds and
 /// `chosen`, held for `reserved_use`, can't pay it. An ability like Ashnod's
@@ -19644,11 +19654,7 @@ fn trial_resolution_mana_beside_held(
     chosen: &[ObjectId],
     reserved_use: ReservedUse,
 ) -> bool {
-    let held: Vec<_> = pending
-        .deferred_sacrificed_permanents
-        .iter()
-        .filter_map(|sacrifice| sacrifice.selected_object())
-        .map(|id| (id, ReservedUse::Present))
+    let held: Vec<_> = trial_held_sacrifices(pending)
         .chain(chosen.iter().map(|&id| (id, reserved_use)))
         .collect();
     let prompt = Some(prompt);
@@ -19690,6 +19696,58 @@ fn trial_resolution_mana_may_be_paid(
             &[],
             ReservedUse::Present,
         )
+}
+
+/// CR 601.2g + CR 601.2h: the queued costs are still owed when mana
+/// abilities are activated. A permanent to exile or return may tap for mana
+/// first, but it must survive the window alongside any chosen sacrifices.
+fn trial_resolution_payment(
+    state: &GameState,
+    player: PlayerId,
+    prompt: &WaitingFor,
+    pending: &PendingCast,
+    tap_payment: Option<ConvokeMode>,
+    used: &TrialCount,
+) -> bool {
+    let costs: Vec<_> = pending
+        .unpaid_spell_costs
+        .iter()
+        .map(|leg| leg.cost.clone())
+        .collect();
+    let legs = super::cost_payability::reservable_battlefield_legs(
+        state,
+        player,
+        pending.object_id,
+        &costs,
+    );
+    if legs.is_empty() {
+        return trial_resolution_mana_may_be_paid(state, player, prompt, pending, tap_payment);
+    }
+
+    let mut held = trial_held_sacrifices(pending).collect();
+    // Count every partial selection against the same limit as targets and X.
+    used.start();
+    casting_costs::assign_reserved_legs_until(
+        &legs,
+        &|_| false,
+        &mut held,
+        &mut || used.is_spent(),
+        &|held| {
+            #[cfg(test)]
+            record_resolution_cast_projection_measurement(|measurements| {
+                measurements.trial_cost_selections += 1;
+            });
+            !casting_costs::mana_refusal_is_final(
+                state,
+                player,
+                pending,
+                Some(prompt),
+                &pending.cost,
+                held,
+            )
+        },
+    )
+    .unwrap_or(true)
 }
 
 /// CR 700.2a + CR 601.2c + CR 601.2f: the required cost must be payable under a legal
@@ -20140,7 +20198,7 @@ fn trial_resolution_required_cost(
         // still pay alone or share the locked generic cost with one helper.
         WaitingFor::ManaPayment { convoke_mode, .. }
         | WaitingFor::AssistChoosePlayer { convoke_mode, .. } => {
-            trial_resolution_mana_may_be_paid(state, player, &prompt, pending, *convoke_mode)
+            trial_resolution_payment(state, player, &prompt, pending, *convoke_mode, used)
         }
         _ => false,
     }

@@ -59226,6 +59226,7 @@ mod malcolm_cost_selection {
                     (offered, 1),
                     "{others:?} against {bears} Grizzly Bears"
                 );
+                assert_eq!(cast.selections, 1);
             }
         }
     }

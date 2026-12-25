@@ -3129,6 +3129,27 @@ fn assign_reserved_legs(
     budget: usize,
     payable: &impl Fn(&[(ObjectId, super::casting::ReservedUse)]) -> bool,
 ) -> Option<bool> {
+    assign_reserved_legs_until(
+        legs,
+        inert,
+        held,
+        &mut || {
+            *explored += 1;
+            *explored > budget
+        },
+        payable,
+    )
+}
+
+/// A resolution cast shares its stopping condition with the rest of the
+/// announcement, including choices made before the payment window.
+pub(super) fn assign_reserved_legs_until(
+    legs: &[super::cost_payability::ReservableLeg],
+    inert: &impl Fn(ObjectId) -> bool,
+    held: &mut Vec<(ObjectId, super::casting::ReservedUse)>,
+    stop: &mut impl FnMut() -> bool,
+    payable: &impl Fn(&[(ObjectId, super::casting::ReservedUse)]) -> bool,
+) -> Option<bool> {
     let Some((leg, rest)) = legs.split_first() else {
         return Some(payable(held));
     };
@@ -3151,13 +3172,12 @@ fn assign_reserved_legs(
     );
     let mut cursor: Vec<usize> = (0..remainder).collect();
     let verdict = loop {
-        *explored += 1;
-        if *explored > budget {
+        if stop() {
             break None;
         }
         held.truncate(start + from_inert);
         held.extend(cursor.iter().map(|&i| (active[i], leg.reserved_use)));
-        match assign_reserved_legs(rest, inert, held, explored, budget, payable) {
+        match assign_reserved_legs_until(rest, inert, held, stop, payable) {
             Some(false) => {}
             settled => break settled,
         }
@@ -22597,20 +22617,21 @@ fn evaluate_cascade_constraint_with_resulting_mv(
     )?;
 
     if accepted {
-        // CR 118.9 + CR 118.9a: consuming the resulting-MV constraint does not
-        // change the selected cost or its provenance. Free casts (Invoke
+        // CR 118.9 + CR 118.9a: checking the resulting MV does not change
+        // the selected cost or its provenance. Free casts (Invoke
         // Calamity, Cascade), explicit alternative mana costs (The Face of Boe),
         // non-mana alternatives (Amped Raptor), and normal-cost casts
         // (Quistis Trepe) retain their exact payment authority at the same slot.
-        // The cleanup remains available for cancellation; in particular, a
-        // free cast must not acquire a legacy paid-offer owner on restore.
+        // CR 733.1: a cost can still pause after this check. Keep the
+        // constraint paired with the cleanup's face policy so cancellation
+        // can identify the elected permission and resume its parent.
         let cleanup_for_pending_cancel = cleanup.clone();
         if let Some(obj) = state.objects.get_mut(&object_id) {
             obj.casting_permissions[index] = CastingPermission::ExileWithAltCost {
                 cost,
                 cost_provenance,
                 cast_transformed: false,
-                constraint: None,
+                constraint,
                 granted_to,
                 resolution_cleanup: Some(cleanup_for_pending_cancel),
                 duration: None,

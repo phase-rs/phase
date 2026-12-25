@@ -1094,6 +1094,9 @@ impl TaxedDiscard {
         answer_cast(&mut self.r, self.malcolm, true);
         let choose = target_thalia(&self.r, self.spell, thalia, self.malcolm);
         self.r.act(choose).unwrap();
+    }
+
+    fn exile_malcolm_and_resolve(&mut self, thalia: ObjectId) {
         assert!(
             matches!(&self.r.state().waiting_for, WaitingFor::PayCost {
                 player: P0, kind: PayCostKind::ExilePermanent { .. }, choices,
@@ -1102,6 +1105,17 @@ impl TaxedDiscard {
             "expected Malcolm's exile, got {:?}",
             self.r.state().waiting_for
         );
+        self.r
+            .act(GameAction::SelectCards {
+                cards: vec![self.malcolm],
+            })
+            .unwrap();
+        self.assert_cast_for(1);
+        self.assert_zones(&[self.malcolm], Zone::Exile);
+        self.r.resolve_top();
+        self.assert_zones(&[thalia], Zone::Exile);
+        self.assert_zones(&[self.spell], Zone::Graveyard);
+        assert_finished(&self.r, 20);
     }
 }
 
@@ -1283,28 +1297,22 @@ fn necrotic_fumes_with_an_island_exiles_malcolm_and_thalia() {
     let island = s.add_real_card(P0, "Island", Zone::Battlefield, shared_card_db().unwrap());
     let mut cast = TaxedDiscard::new(s, FUMES, false);
     cast.target_thalia_before_exiling_malcolm(thalia);
-    cast.r
-        .act(GameAction::SelectCards {
-            cards: vec![cast.malcolm],
-        })
-        .unwrap();
-    cast.assert_cast_for(1);
+    cast.exile_malcolm_and_resolve(thalia);
     assert!(cast.r.state().objects[&island].tapped);
-    cast.assert_zones(&[cast.malcolm], Zone::Exile);
-    cast.r.resolve_top();
-    cast.assert_zones(&[thalia], Zone::Exile);
-    cast.assert_zones(&[cast.spell], Zone::Graveyard);
-    assert_finished(&cast.r, 20);
 }
 
-// Checks the offer only. The engine exiles Malcolm before the mana payment and
-// then finds no payment, because it doesn't look for the Guide in hand.
+// CR 601.2g: exile the Guide for Thalia's {1} before exiling Malcolm.
 #[test]
 fn necrotic_fumes_stays_offered_with_simian_spirit_guide() {
     let mut s = GameScenario::new();
     let thalia = altar_against_thalia(&mut s);
     let mut cast = TaxedDiscard::new(s, FUMES, true);
     cast.target_thalia_before_exiling_malcolm(thalia);
+    cast.assert_zones(&[cast.malcolm], Zone::Battlefield);
+    cast.activate(cast.kept, 0);
+    cast.assert_zones(&[cast.kept], Zone::Exile);
+    cast.finish_payment();
+    cast.exile_malcolm_and_resolve(thalia);
 }
 
 // Malcolm is tapped from attacking and can't be tapped for Shared Discovery.
@@ -1356,10 +1364,8 @@ fn shared_discovery_with_a_fourth_grizzly_bears_draws_three() {
     cast.assert_draws_three(4);
 }
 
-// CR 601.2g: the Elves can tap for Thalia's {1} before they are exiled. This
-// checks only that the cast starts, because the engine exiles them before the
-// mana payment. With the Elves already tapped, or with Goblin Chieftain instead,
-// the copy can't be cast: the Altar can't sacrifice the exiled creature.
+// CR 601.2g + CR 601.2h: the Elves can tap for Thalia's {1} before
+// they are exiled. The Altar would leave no creature to exile.
 #[test]
 fn necrotic_fumes_copy_can_tap_the_creature_it_exiles() {
     let db = shared_card_db().unwrap();
@@ -1418,6 +1424,38 @@ fn necrotic_fumes_copy_can_tap_the_creature_it_exiles() {
         assert!(target_slots[0]
             .legal_targets
             .contains(&TargetRef::Object(thalia)));
+        let copy = pending_cast.object_id;
+        let choose = target_thalia(&r, copy, thalia, creature);
+        r.act(choose).unwrap();
+        assert!(matches!(&r.state().waiting_for, WaitingFor::PayCost {
+            player: P0, kind: PayCostKind::ExilePermanent { .. }, choices,
+            count: 1, min_count: 1, ..
+        } if choices.as_slice() == [creature]));
+        assert!(r.state().objects[&creature].tapped);
+        r.act(GameAction::SelectCards {
+            cards: vec![creature],
+        })
+        .unwrap();
+        let state = r.state();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert_eq!(state.objects[&creature].zone, Zone::Exile);
+        assert_eq!(state.stack.len(), 1);
+        assert_eq!(state.stack[0].id, copy);
+        assert!(matches!(
+            state.stack[0].kind,
+            StackEntryKind::Spell {
+                actual_mana_spent: 1,
+                ..
+            }
+        ));
+        assert!(state.players[0].mana_pool.is_empty());
+        r.resolve_top();
+        assert_eq!(r.state().objects[&thalia].zone, Zone::Exile);
+        assert!(r.state().stack.is_empty());
+        assert!(r.state().resolution_stack.is_empty());
     }
 }
 
