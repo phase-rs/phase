@@ -21554,17 +21554,12 @@ fn complete_retarget(
     player: PlayerId,
     stack_entry_index: usize,
 ) -> Result<WaitingFor, EngineError> {
-    events.push(GameEvent::EffectResolved {
-        kind: EffectKind::ChangeTargets,
-        source_id: state
-            .stack
-            .get(stack_entry_index)
-            .map(|e| e.source_id)
-            .unwrap_or(ObjectId(0)),
-        subject: None,
-    });
-    state.set_waiting_for(WaitingFor::Priority { player });
-    state.priority_player = player;
+    effects::change_targets::finish_retarget_instruction(
+        state,
+        events,
+        player,
+        Some(stack_entry_index),
+    );
     resume_pending_continuation_if_priority(state, events)?;
     Ok(state.waiting_for.clone())
 }
@@ -21981,9 +21976,10 @@ pub(crate) fn validate_retarget_submission(
     }
     let pool_controller =
         crate::game::effects::change_targets::retarget_pool_controller(state, entry, &mutated);
-    // CR 115.7d + CR 707.10c: "the new targets must be legal". A fanout target
-    // that changed to another player's object takes that player's seat. Outer-
-    // empty `slots` are root positions of an old payload, not fanout addresses.
+    // CR 115.7d + CR 115.7e: "the new targets must be legal", judged as a final
+    // set. A fanout target that changed to another player's object takes that
+    // player's seat, which no other final target may hold. Outer-empty `slots`
+    // are root positions of an old payload, not fanout addresses.
     if !slots.is_empty()
         && !crate::game::ability_utils::reseat_changed_fanout_targets(
             state,
@@ -21997,7 +21993,7 @@ pub(crate) fn validate_retarget_submission(
         )
     {
         return Err(EngineError::InvalidAction(
-            "Retarget: a new target belongs to no open seat of the declaration".into(),
+            "Retarget: the new targets are not one for each player of the declaration".into(),
         ));
     }
     crate::game::ability_utils::restamp_derived_chain_targets(&mut mutated);

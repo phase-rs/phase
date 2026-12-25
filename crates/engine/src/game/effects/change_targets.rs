@@ -1,5 +1,6 @@
 use crate::game::ability_utils;
 use crate::game::ability_utils::{RetargetSlotBinding, SlotEnforcement};
+use crate::game::engine_resolution_choices::DepartureSettlement;
 use crate::game::targeting;
 use crate::types::ability::{
     Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
@@ -204,19 +205,21 @@ pub fn resolve(
         )
         .and_then(|search| {
             new_targets.into_iter().find_map(|new_target| {
-                let i = forced_retarget_target_position(
+                forced_retarget_target_positions(
                     exposed,
                     &slot_pools,
                     &current_targets,
                     &new_target,
-                )?;
-                let position = search
-                    .slots()
-                    .iter()
-                    .position(|slot| *slot == exposed[i].address)?;
-                let mut picks = vec![None; search.len()];
-                picks[position] = Some(new_target);
-                search.validate(&picks).ok()
+                )
+                .find_map(|i| {
+                    let position = search
+                        .slots()
+                        .iter()
+                        .position(|slot| *slot == exposed[i].address)?;
+                    let mut picks = vec![None; search.len()];
+                    picks[position] = Some(new_target.clone());
+                    search.validate(&picks).ok()
+                })
             })
         });
         if let Some(post) = accepted {
@@ -415,13 +418,19 @@ fn base_exposed_prefix(bindings: &[RetargetSlotBinding]) -> &[RetargetSlotBindin
     &bindings[..n]
 }
 
-/// CR 115.7a + CR 115.7b: Determine which addressed slot (if any) a forced
-/// single-target retarget's candidate legally changes. Mirrors
+/// CR 115.7a + CR 115.7b: the addressed slots a forced single-target
+/// retarget's candidate may change. Mirrors
 /// `ability_utils::retarget_slot_violation`'s "changes && legal" conjunction on
-/// slot identity — the FIRST exposed position whose slot pool admits the
-/// candidate AND whose current target actually differs from it. CR 115.7a: "If
-/// a target can't be changed to another legal target, the original target is
-/// unchanged" — if no slot qualifies, `None`.
+/// slot identity — every exposed position whose slot pool admits the candidate
+/// AND whose current target actually differs from it. CR 115.7a: "If a target
+/// can't be changed to another legal target, the original target is unchanged"
+/// — if no slot qualifies, there are none.
+///
+/// A slot pool can admit a candidate the final set refuses (CR 115.7e): with
+/// one of its controller's creatures targeted already, Spellskite is a legal
+/// target only in that creature's place. The caller therefore keeps the first
+/// position the retarget validator accepts. When several are legal the player
+/// would choose among them (CR 115.7b); that choice is not offered.
 ///
 /// SINGLE-POSITION CASE (`exposed.len() == 1`, the overwhelming majority of
 /// forced retargets — BASE's `None => Some(0)` fallback for a non-mana-role
@@ -430,27 +439,137 @@ fn base_exposed_prefix(bindings: &[RetargetSlotBinding]) -> &[RetargetSlotBindin
 /// write is a genuine change OR a same-TargetRef re-incarnation (CR 400.7 +
 /// CR 603.7c) that still needs its pin refreshed; gating candidacy on raw
 /// `TargetRef` inequality here would make that same-ID case unreachable, since
-/// `forced_retarget_target_position` has no incarnation context to tell the
+/// `forced_retarget_target_positions` has no incarnation context to tell the
 /// two apart. A MULTI-position node (mana `Both`) keeps the `changes` gate,
 /// matching BASE's `Some(role)` branch, which never had this single-slot
 /// special case to begin with.
-fn forced_retarget_target_position(
-    exposed: &[RetargetSlotBinding],
-    slot_pools: &[Vec<TargetRef>],
-    current_targets: &[TargetRef],
-    new_target: &TargetRef,
-) -> Option<usize> {
-    if exposed.len() == 1 {
-        return slot_pools
-            .first()
-            .is_some_and(|p| p.contains(new_target))
-            .then_some(0);
-    }
-    (0..exposed.len()).find(|&i| {
+fn forced_retarget_target_positions<'a>(
+    exposed: &'a [RetargetSlotBinding],
+    slot_pools: &'a [Vec<TargetRef>],
+    current_targets: &'a [TargetRef],
+    new_target: &'a TargetRef,
+) -> impl Iterator<Item = usize> + 'a {
+    let single_position = exposed.len() == 1;
+    (0..exposed.len()).filter(move |&i| {
         let changes = current_targets.get(i).is_some_and(|cur| cur != new_target);
         let legal = slot_pools.get(i).is_some_and(|p| p.contains(new_target));
-        changes && legal
+        (single_position || changes) && legal
     })
+}
+
+/// CR 608.2c: report the instruction finished and return priority to `player`.
+/// The caller resumes what is left of the resolution. `stack_entry_index` is
+/// where the retargeted spell or ability is now, `None` when it has left the
+/// stack.
+pub(crate) fn finish_retarget_instruction(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    player: PlayerId,
+    stack_entry_index: Option<usize>,
+) {
+    let source_id = stack_entry_index
+        .and_then(|index| state.stack.get(index))
+        .map_or(ObjectId(0), |entry| entry.source_id);
+    events.push(GameEvent::EffectResolved {
+        kind: EffectKind::ChangeTargets,
+        source_id,
+        subject: None,
+    });
+    state.set_waiting_for(WaitingFor::Priority { player });
+    state.priority_player = player;
+}
+
+/// CR 104.3a + CR 800.4a + CR 115.7d: bring an open "choose new targets" or
+/// "change the target" choice back in line with the game after a player left.
+/// The new targets are judged on the board the departure leaves behind: the
+/// departed player's permanents and the effects they controlled are gone, and
+/// "opponent" names the players who are left.
+///
+/// - The prompt is built again for its chooser, from the same spell or ability,
+///   found by identity because the departure can remove stack objects below it.
+/// - When the chooser left and had taken control of the resolving spell, it is
+///   its previous controller's again (CR 109.5: "you" is that player now), and
+///   the choice is theirs. `spell_controller` is who controlled the resolving
+///   spell before the departure.
+/// - When the spell or ability left the stack, no target can be changed (CR
+///   115.7a), or nobody is left to choose, the instruction is finished with its
+///   targets as they are.
+///
+/// Reports `Settled` in the last case, so the caller resumes the rest of the
+/// resolution. A resolution that left with its chooser and has no instruction
+/// to follow is not settled: the departure retires it.
+pub(crate) fn reconcile_retarget_prompt_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    spell_controller: Option<PlayerId>,
+) -> DepartureSettlement {
+    let WaitingFor::RetargetChoice {
+        player,
+        stack_entry_index,
+        stack_entry_id,
+        scope,
+        ..
+    } = state.waiting_for.clone()
+    else {
+        return DepartureSettlement::NotSettled;
+    };
+    let live_index = match stack_entry_id {
+        Some(id) => state.stack.iter().position(|entry| entry.id == id),
+        // Only a prompt saved by an older version lacks the identity, and
+        // loading one builds it again.
+        None => Some(stack_entry_index),
+    };
+    let Some(chooser) = surviving_retarget_chooser(state, player, spell_controller) else {
+        if state.active_ability_continuation().is_none() {
+            return DepartureSettlement::NotSettled;
+        }
+        let next = crate::game::players::next_player(state, player);
+        finish_retarget_instruction(state, events, next, live_index);
+        return DepartureSettlement::Settled;
+    };
+    let rebuilt = live_index.and_then(|index| retarget_prompt(state, index, &scope, chooser));
+    match rebuilt {
+        Some(prompt) => {
+            state.set_waiting_for(prompt);
+            DepartureSettlement::NotSettled
+        }
+        None => {
+            finish_retarget_instruction(state, events, chooser, live_index);
+            DepartureSettlement::Settled
+        }
+    }
+}
+
+/// CR 109.5 + CR 800.4a: who chooses the new targets now — `chooser`, or the
+/// player the resolving spell reverted to when `chooser` controlled it and left.
+/// That player also follows the instructions that are left. `None` when the
+/// spell has no controller in the game, or asked `chooser` as another player.
+fn surviving_retarget_chooser(
+    state: &mut GameState,
+    chooser: PlayerId,
+    spell_controller: Option<PlayerId>,
+) -> Option<PlayerId> {
+    if crate::game::players::is_alive(state, chooser) {
+        return Some(chooser);
+    }
+    if spell_controller != Some(chooser) {
+        return None;
+    }
+    let resolving = state.resolving_stack_entry.as_ref()?;
+    let live = crate::game::stack::resolving_object_controller(state, resolving);
+    if !crate::game::players::is_alive(state, live) {
+        return None;
+    }
+    super::rebind_parked_ability_to_live_controller(state, |state| {
+        Some(
+            state
+                .active_ability_continuation_frame_mut()?
+                .pending
+                .chain
+                .as_mut(),
+        )
+    });
+    Some(live)
 }
 
 /// CR 109.5 (+ CR 400.7a for a permanent spell whose controller changed):
@@ -482,7 +601,7 @@ pub(crate) fn retarget_pool_controller(
 /// CR 115.7d + INVARIANT SC: THE candidate set for ONE addressed position.
 /// This is the ONLY expression in the engine that produces one at an addressed
 /// position. Its value is stored in `WaitingFor::RetargetChoice::slot_pools[i]`;
-/// `apply_retarget`, `retarget_slot_violation`, `forced_retarget_target_position`
+/// `apply_retarget`, `retarget_slot_violation`, `forced_retarget_target_positions`
 /// and `ai_support::candidates::retarget_actions` all READ that stored vector
 /// and none derives another.
 ///
@@ -725,10 +844,10 @@ fn legal_new_targets_for_entry(
 
     // CR 115.1 + CR 115.7d: the flat fanout pool is the union of the legal
     // object pools for the seats in the fanout, as the entry's current
-    // controller counts them (CR 109.5). The addressing layer enforces the
-    // original seat binding per position, or, once that seat left the fanout's
-    // population, the seats with no target yet. An empty union still belongs
-    // to this branch so the generic filter cannot offer unrelated objects.
+    // controller counts them (CR 109.5). Each position offers this same pool;
+    // the retarget validator keeps the final set to one target per seat (CR
+    // 115.7e). An empty union still belongs to this branch so the generic
+    // filter cannot offer unrelated objects.
     if crate::game::ability_utils::per_player_target_fanout_population(active_ability).is_some() {
         return crate::game::ability_utils::per_player_fanout_retarget_options(
             state,

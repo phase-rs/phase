@@ -4581,7 +4581,7 @@ fn retarget_proposals(
         // one-element list and TRUNCATES the remaining slots — contrary to BOTH
         // subrules that reach this arm (CR 115.7a / CR 115.7b), neither of which
         // permits an undisturbed slot to be dropped.
-        // `change_targets::forced_retarget_target_position` already implements that slot
+        // `change_targets::forced_retarget_target_positions` already implements that slot
         // preservation on the FORCED path; the interactive path has no
         // equivalent, and cannot have one while the reducer's arm rejects any
         // length but 1.

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, TargetRef, WaitingFor } from "../../../adapter/types.ts";
@@ -21,12 +21,13 @@ vi.mock("../../../hooks/useGameDispatch.ts", () => ({
   useGameDispatch: () => dispatchMock,
 }));
 
-function setUp(data: Partial<RetargetChoiceWaitingFor["data"]>) {
+function setUp(data: Partial<RetargetChoiceWaitingFor["data"]>, promptIdentity?: string) {
   const waitingFor = retargetChoiceWaitingForFactory.withData(data).build();
   const state: GameState = buildGameState({
     players: [buildPlayer({ id: 0, life: 40 }), buildPlayer({ id: 1, life: 40 })],
     format_config: buildCommanderFormatConfig(),
     waiting_for: waitingFor,
+    ...(promptIdentity ? { derived: { waiting_for_identity: promptIdentity } } : {}),
   });
   useGameStore.setState({
     gameMode: "online",
@@ -198,6 +199,29 @@ describe("RetargetChoiceModal (via CardChoiceModal)", () => {
     expect(dispatchMock).toHaveBeenLastCalledWith({
       type: "RetargetSpell",
       data: { new_targets: [opp1] },
+    });
+  });
+
+  // CR 800.4a: the engine builds the prompt again when a player leaves while it
+  // is open, so a target chosen from the earlier offer must not be submitted.
+  it("drops the choice made for an earlier prompt when the offer changes", () => {
+    const offer = {
+      player: 0,
+      scope: { type: "All" } as const,
+      current_targets: [opp1],
+    };
+    setUp({ ...offer, slot_pools: [[opp1, opp2]], legal_new_targets: [opp1, opp2] }, "before");
+    render(<CardChoiceModal />);
+    fireEvent.click(screen.getByRole("button", { name: /^Opp 2/ }));
+
+    act(() => {
+      setUp({ ...offer, slot_pools: [[opp1]], legal_new_targets: [opp1] }, "after");
+    });
+    expect(screen.queryByRole("button", { name: /^Opp 2/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({
+      type: "RetargetSpell",
+      data: { new_targets: [null] },
     });
   });
 

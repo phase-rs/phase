@@ -21,6 +21,7 @@ use crate::types::game_state::WaitingFor;
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaCost;
 use crate::types::phase::Phase;
+use crate::types::player::PlayerId;
 
 const TWINCAST: &str =
     "Copy target instant or sorcery spell. You may choose new targets for the copy.";
@@ -630,4 +631,106 @@ fn counters_on_chain_root_read_at_the_root_needs_no_staging() {
         );
         assert_walk_matches_brute_force(state);
     }
+}
+
+/// Blatant Thievery's text.
+const BLATANT_THIEVERY: &str =
+    "For each opponent, gain control of target permanent that player controls.";
+
+/// P0 casts Blatant Thievery on the first creature of each opponent and copies
+/// it with Twincast. `creatures[n]` is how many creatures the nth opponent
+/// controls. Before the copy's walk is read, each `(from, to)` pair gives the
+/// first creature of one opponent to another, as a control effect does.
+fn thievery_walk_board(
+    creatures: &[usize],
+    stolen: &[(usize, usize)],
+) -> (GameRunner, Vec<Vec<ObjectId>>) {
+    let seat = |opponent: usize| PlayerId(opponent as u8 + 1);
+    let mut s = GameScenario::new_n_player(creatures.len() as u8 + 1, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let ids: Vec<Vec<ObjectId>> = creatures
+        .iter()
+        .enumerate()
+        .map(|(opponent, &count)| {
+            (0..count)
+                .map(|_| s.add_creature(seat(opponent), "Bear", 2, 2).id())
+                .collect()
+        })
+        .collect();
+    let spell = free_spell(&mut s, "Blatant Thievery", BLATANT_THIEVERY);
+    let twincast = free_spell(&mut s, "Twincast", TWINCAST);
+    let announced: Vec<ObjectId> = ids.iter().map(|own| own[0]).collect();
+    let mut r = copy_walk_board(s.build(), spell, &announced, twincast);
+    for &(from, to) in stolen {
+        let object = r.state_mut().objects.get_mut(&announced[from]);
+        object.expect("the announced creature").controller = seat(to);
+    }
+    (r, ids)
+}
+
+/// CR 115.7d + CR 115.7e: a fanout's targets may change to any opponent's
+/// creatures as long as the final set holds one for each opponent. The walk
+/// offers exactly what some accepted final set extends, at every prefix, also
+/// when another opponent now controls an announced creature: it then counts for
+/// its announced player while it is kept, and for its new controller when it is
+/// chosen. The matching solver answers in every case.
+#[test]
+fn fanout_walk_matches_the_validator_at_every_prefix() {
+    for (creatures, stolen) in [
+        (&[2, 1, 2][..], &[][..]),
+        (&[2, 1, 2], &[(0, 1)]),
+        // The first opponent has nothing left to choose in the creature's place.
+        (&[1, 1, 2], &[(0, 1)]),
+        (&[1, 2, 1], &[(2, 0)]),
+        // Two opponents hold each other's announced creature and nothing else.
+        (&[1, 1, 2], &[(0, 1), (1, 0)]),
+    ] {
+        let (r, _) = thievery_walk_board(creatures, stolen);
+        let state = r.state();
+        let (walk, _) = walk_of(&state.waiting_for).unwrap();
+        let search = search_of(state, &walk);
+        assert_eq!(search.len(), 3, "reach: one position for each opponent");
+        assert_eq!(
+            search.component_census(),
+            (1, 1),
+            "one run component, solved by matching"
+        );
+        let checked = assert_walk_matches_brute_force(state);
+        assert!(checked > 4, "reach: the walk explored {checked} prefixes");
+    }
+}
+
+/// CR 115.7e: when the seats can be matched only by naming one creature twice,
+/// the search that proves it tries one creature for each opponent, however many
+/// they control. The last opponent's only creature is the first opponent's now:
+/// choosing it for the first opponent leaves the last one without a target,
+/// because keeping it there as well names it twice.
+#[test]
+fn fanout_search_is_bounded_by_the_number_of_opponents() {
+    let (r, ids) = thievery_walk_board(&[6, 6, 6, 6, 1], &[(4, 0)]);
+    let state = r.state();
+    let (walk, _) = walk_of(&state.waiting_for).unwrap();
+    let search = search_of(state, &walk);
+    let lost = TargetRef::Object(ids[4][0]);
+    for position in 0..search.len() {
+        assert_eq!(
+            search.slot_pools()[position].len(),
+            25,
+            "reach: every creature is in the pool of position {position}"
+        );
+        assert_eq!(
+            search.completing_candidates(position).len(),
+            5,
+            "keep, and one creature for each opponent who has another"
+        );
+    }
+    let offered = search.offered(&[]);
+    assert!(offered.can_keep);
+    assert!(!offered.alternatives.contains(&lost));
+    assert_eq!(
+        offered.alternatives.len(),
+        ids[..4].iter().map(Vec::len).sum::<usize>() - 1,
+        "every other creature but the one already targeted here"
+    );
+    assert!(!search.admits(&[], &Some(lost)));
 }
