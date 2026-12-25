@@ -7,6 +7,7 @@ import {
   type RegenerationRingCue,
 } from "../../animation/regenerationRings.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { scrollportClip } from "../../utils/visibleRect.ts";
 import { permanentSurface, viewportCardPose, type CardPose } from "./cardVfx/cardAnchors.ts";
 
 const RING_PAD = REGENERATION_RING_GAP_PX + REGENERATION_RING_STROKE_PX;
@@ -87,27 +88,20 @@ function paintRing(
   }
 }
 
-/** How wide the card will be on screen once it rests, which the upright word must fit.
- *  Layout size times the seat's zoom ignores the row and tap transforms still running;
- *  a card resting a quarter turned offers its height. */
-function restingRoom(card: HTMLElement, pose: CardPose): number {
-  const quarter = Math.abs(Number(card.dataset.tapAngle ?? 0) % 180) > 45;
-  let zoom = 1;
-  for (let node: Element | null = card; node; node = node.parentElement) {
-    zoom *= Number(getComputedStyle(node).zoom) || 1;
-  }
-  const layout = quarter ? card.offsetHeight : card.offsetWidth;
-  return layout ? layout * zoom : quarter ? pose.h : pose.w;
+/** Whether the upright word lies inside the card as painted now, turn and scale
+ *  included, with `margin` to spare at each end. */
+function wordFits(chip: { width: number; height: number }, { w, h, angleDeg }: CardPose, margin: number): boolean {
+  const cos = Math.abs(Math.cos((angleDeg * Math.PI) / 180));
+  const sin = Math.abs(Math.sin((angleDeg * Math.PI) / 180));
+  const half = chip.width / 2 + margin;
+  return half * cos + (chip.height / 2) * sin <= w / 2 && half * sin + (chip.height / 2) * cos <= h / 2;
 }
 
-/** Measures the word once, as soon as it is in the document, and keeps the answer. */
-function wordFits(
-  chip: HTMLDivElement | null,
-  room: number,
-  answer: { current: boolean | null },
-): boolean {
-  if (answer.current === null && chip) answer.current = chip.offsetWidth + CHIP_MARGIN_PX * 2 <= room;
-  return answer.current === true;
+/** Whether any of the card shows through the scroll boxes around it. */
+function inView(card: Element): boolean {
+  const box = card.getBoundingClientRect();
+  const clip = scrollportClip(card);
+  return box.right > clip.left && box.left < clip.right && box.bottom > clip.top && box.top < clip.bottom;
 }
 
 /** A collapsed pile's one card stands in for every member: only the first of
@@ -133,12 +127,23 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
   const chipRef = useRef<HTMLDivElement>(null);
   const poseRef = useRef<CardPose | null>(null);
   const shownRef = useRef(false);
-  // The card's room for the word as it will rest, and whether the word fits it: both
-  // settled once, when the ring starts, so the word never appears or leaves mid-effect.
-  const restRoomRef = useRef(0);
-  const chipFitsRef = useRef<boolean | null>(null);
+  // The word's own size, read while it is laid out, and whether it shows.
+  const chipSizeRef = useRef<{ width: number; height: number } | null>(null);
+  const chipShownRef = useRef(false);
   const reduceMotionRef = useRef(reduceMotion);
   reduceMotionRef.current = reduceMotion;
+
+  // The word needs its margin to appear and leaves only once it no longer lies on the
+  // card at all, so a card turning past the edge of the rule does not blink it.
+  const chipFitsNow = (pose: CardPose): boolean => {
+    const chip = chipRef.current;
+    if (!chipSizeRef.current && chip?.offsetWidth) {
+      chipSizeRef.current = { width: chip.offsetWidth, height: chip.offsetHeight };
+    }
+    const size = chipSizeRef.current;
+    chipShownRef.current = !!size && wordFits(size, pose, chipShownRef.current ? 0 : CHIP_MARGIN_PX);
+    return chipShownRef.current;
+  };
 
   useEffect(() => {
     let alive = true;
@@ -160,7 +165,7 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
       // A veiled card keeps its layout while an effect stands in for it; a ring there
       // would circle nothing.
       const pose = card && onBattlefield && getComputedStyle(card).visibility !== "hidden"
-        && drawsFor(card, cue.objectId)
+        && drawsFor(card, cue.objectId) && inView(card)
         ? viewportCardPose(card)
         : null;
       if (!pose) {
@@ -173,7 +178,6 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
         return;
       }
       poseRef.current = pose;
-      restRoomRef.current ||= restingRoom(card as HTMLElement, pose);
       if (!shownRef.current) {
         shownRef.current = true;
         setMounted(true);
@@ -188,14 +192,14 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
           pose,
           elapsed,
           cue.durationMs,
-          wordFits(chipRef.current, restRoomRef.current, chipFitsRef),
+          chipFitsNow(pose),
           reduceMotionRef.current,
         );
       }
       raf = requestAnimationFrame(tick);
     };
-    restRoomRef.current = 0;
-    chipFitsRef.current = null;
+    chipSizeRef.current = null;
+    chipShownRef.current = false;
     raf = requestAnimationFrame(tick);
     return () => {
       alive = false;
@@ -213,7 +217,7 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
       pose,
       performance.now() - cue.startedAt,
       cue.durationMs,
-      wordFits(chipRef.current, restRoomRef.current, chipFitsRef),
+      chipFitsNow(pose),
       reduceMotion,
     );
   }, [mounted, cue, reduceMotion]);

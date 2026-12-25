@@ -2,7 +2,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import type { RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { EngineAdapter, GameAction, GameEvent, GameState, LocalMutationResult } from "../../adapter/types.ts";
+import type { EngineAdapter, EngineSnapshot, GameAction, GameEvent, GameState, LocalMutationResult } from "../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../adapter/types.ts";
 import { cancelPresentationTails } from "../../animation/presentationTail.ts";
 import {
@@ -130,7 +130,7 @@ async function ownedLocalMutationGame(gameId: string, pre: GameState, post: Game
     admission.settled(receipt);
     return receipt;
   });
-  return { adapter, pair };
+  return { adapter, pair, receipt };
 }
 
 async function advanceFrames(ms: number): Promise<void> {
@@ -292,6 +292,72 @@ describe("regeneration ring after a committed batch", () => {
     expect(rings()).toEqual([]);
   });
 
+  // The engine took the action but its pair was unreadable: the store publishes the retried read.
+  it.each<[string, (read: EngineSnapshot, post: GameState) => EngineSnapshot, number]>([
+    ["starts one ring when the retried read shows the action's board", (read) => read, 1],
+    ["starts no ring when the retried read is refused", (read) => ({ ...read, localPosition: undefined }), 0],
+    ["starts no ring when the retried read answers with a later board", (read, post) => ({
+      ...read, localPosition: mockLocalPosition({ ...post, turn_number: post.turn_number + 1 }),
+    }), 0],
+  ])("%s", async (name, answer, count) => {
+    const pre = board(true, BOA);
+    const post = { ...pre, turn_number: 2 };
+    const { adapter, receipt } = await ownedLocalMutationGame(`regen-retry-${name}`, pre, post, [REGENERATED(BOA)]);
+    (receipt as { pair: unknown }).pair = { kind: "failed", message: "pair unreadable" };
+    const read = adapter.getSnapshot.getMockImplementation()!;
+    adapter.getSnapshot.mockImplementation(async () => answer(await read(), post));
+    mountCard(BOA);
+    render(<AnimationOverlay containerRef={containerRef} />);
+
+    await act(async () => { await dispatchActionWithOutcome(PASS, 0); });
+    await advanceFrames(64);
+
+    expect(getRegenerationRingsSnapshot()).toHaveLength(count);
+    expect(rings()).toHaveLength(count);
+  });
+
+  it("draws no ring round a card scrolled out of its row, and draws once it shows", async () => {
+    useGameStore.setState({ gameState: board(true, BOA), waitingFor: buildGameState().waiting_for, lastCommittedSeq: 0 });
+    const mounted = mountCard(BOA);
+    const row = document.createElement("div");
+    row.setAttribute("data-battlefield-row", "creatures");
+    row.style.overflowY = "auto";
+    row.getBoundingClientRect = () => new DOMRect(380, 320, 200, 100);
+    document.body.appendChild(row);
+    row.appendChild(mounted.card);
+    render(<AnimationOverlay containerRef={containerRef} />);
+
+    await deliver(board(true, BOA), [REGENERATED(BOA)]);
+    await advanceFrames(64);
+    expect(getRegenerationRingsSnapshot()).toHaveLength(1);
+    expect(rings()).toEqual([]);
+
+    mounted.move(400, 330);
+    await advanceFrames(64);
+    expect(rings()).toHaveLength(1);
+  });
+
+  it("hides the word while the card is painted too narrow for it", async () => {
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute("data-regeneration-chip") ? 90 : 0;
+    });
+    useGameStore.setState({ gameState: board(true, BOA), waitingFor: buildGameState().waiting_for, lastCommittedSeq: 0 });
+    const { card } = mountCard(BOA, 400, 200, 107, 150);
+    render(<AnimationOverlay containerRef={containerRef} />);
+    await deliver(board(true, BOA), [REGENERATED(BOA)]);
+    await advanceFrames(64);
+    const word = () => rings()[0]!.querySelector<HTMLElement>("[data-regeneration-chip]")!.style.display;
+    expect(word()).toBe("");
+
+    card.style.transform = "scale(0.7)";
+    await advanceFrames(32);
+    expect(word()).toBe("none");
+
+    card.style.transform = "";
+    await advanceFrames(32);
+    expect(word()).toBe("");
+  });
+
   it("draws nothing around a veiled card, and draws once it shows again", async () => {
     const pre = board(true, BOA);
     useGameStore.setState({ gameState: pre, waitingFor: pre.waiting_for });
@@ -376,15 +442,15 @@ describe("regeneration ring after a committed batch", () => {
   it.each<[string, number, number, (card: HTMLElement) => void, string]>([
     ["leaves the word off a card it does not fit", 63, 150, () => {}, "none"],
     ["shows the word on a card with room on both sides of it", 107, 150, () => {}, ""],
-    ["judges a quarter-turned card by its height", 107, 80, (card) => card.setAttribute("data-tap-angle", "90"), "none"],
-    ["judges a card still growing by the size it will rest at", 107, 150,
-      (card) => { card.style.transform = "scale(0.7)"; }, ""],
+    ["judges a quarter-turned card by the width it then has", 107, 80,
+      (card) => { card.style.transform = "rotate(90deg)"; }, "none"],
+    ["judges a shrunk card by the size it is painted", 107, 150,
+      (card) => { card.style.transform = "scale(0.7)"; }, "none"],
     ["judges a card in a zoomed seat by its zoomed size", 110, 150, (card) => {
       const seat = document.createElement("div");
       seat.style.zoom = "0.8";
       document.body.appendChild(seat);
       seat.appendChild(card);
-      card.style.transform = "scale(1.25)";
     }, "none"],
   ])("%s", async (_name, width, height, stand, display) => {
     // The word as laid out is 90 px wide; happy-dom measures nothing itself.

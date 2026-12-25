@@ -937,8 +937,8 @@ async function runAction(
           quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
         });
     const steps = normalized?.steps ?? [];
-    // A board already in the store (`committed`) or a stale reply is not this dispatch's to show.
-    const pendingRegenerationRings = committed || !normalized || result.stale
+    // A stale reply's events are not this board's. A board the store already shows still wears its rings.
+    const pendingRegenerationRings = !normalized || result.stale
       ? []
       : regeneratedObjects(normalized.collected);
 
@@ -984,7 +984,12 @@ async function runAction(
     // A board the store published without this dispatch's presentation (a retried read).
     const shown = binding.delivered.get(completed)?.snapshot;
     if (shown && !boardPresented && shown.localPosition?.position === completed.after?.position && canPresentTyped()) {
-      await presentOwnBoard(events, shown, true);
+      const rings = await presentOwnBoard(events, shown, true);
+      // Rings only while the board the store published is still the one shown.
+      if (canPresentTyped() && useGameStore.getState().lastCommittedSeq === shown.seq) {
+        startRegenerationRings(rings, shown.seq);
+        commitPresentationTail(shown.seq);
+      }
     }
     if (canPresentTyped()) playGameOverStinger(events);
     else if (events.some((event) => event.type === "GameOver")) {
