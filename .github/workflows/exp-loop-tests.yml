@@ -2,7 +2,7 @@
 name: Experiment - loop tests build settings
 on:
   push:
-    branches: [exp/rust-test-profile]
+    branches: [exp/rust-mir-flags]
 permissions:
   contents: read
 jobs:
@@ -15,8 +15,9 @@ jobs:
       matrix:
         include:
           - { name: today, opt: "0", flags: "" }
-          - { name: opt1, opt: "1", flags: "" }
-          - { name: inline-mir, opt: "0", flags: "-Zinline-mir=yes -Zub-checks=no" }
+          - { name: inline, opt: "0", flags: "-Zinline-mir=yes" }
+          - { name: inline-ub-off, opt: "0", flags: "-Zinline-mir=yes -Zub-checks=no" }
+          - { name: mir2, opt: "0", flags: "-Zmir-opt-level=2 -Zinline-mir=yes" }
     env:
       CARGO_PROFILE_TEST_OPT_LEVEL: ${{ matrix.opt }}
       CARGO_PROFILE_DEV_OPT_LEVEL: ${{ matrix.opt }}
@@ -34,7 +35,4 @@ jobs:
       - name: Compile
         run: cargo nextest run --no-run -p phase-engine --features proptest --test integration --test integration_4
       - name: Run loop tests
-        run: cargo nextest run --profile ci -p phase-engine --features proptest --test integration --test integration_4 -E 'test(/mandatory_loop_draws|period_confirm_rows|fantastic_four_bounded_loop|loop_|three_opponent_drain|wba_loop|precast_copy_shortcut/)' --status-level fail --final-status-level slow
-      - name: Run Luck Bobblehead tests
-        if: always()
-        run: cargo nextest run --profile ci -p phase-engine --features proptest --test integration --test integration_4 -E 'test(luck_bobblehead_die_results)' --status-level pass
+        run: cargo nextest run --profile ci -p phase-engine --features proptest --test integration --test integration_4 -E 'test(/mandatory_loop_draws::a_(co|d|m)|period_confirm_rows::a_[a-m]/)' --status-level fail --final-status-level slow
