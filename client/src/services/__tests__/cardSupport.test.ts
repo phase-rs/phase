@@ -32,12 +32,21 @@ const AGENT_OF_ACQUISITIONS_GAP: UnsupportedCard = {
   ],
 };
 
-// Split card demonstrating requested-spelling resolution via `entry_names`.
-const FIRE_ICE_GAP: UnsupportedCard = {
-  name: "Fire",
-  entry_names: ["Fire // Ice"],
-  gaps: ["Effect:Unimplemented"],
-  gap_details: [{ handler: "Effect:Unimplemented", source_text: "Tap target permanent." }],
+// Real Duskmourn Room card whose left door (`Weight Room`) is flagged in
+// `crates/phase-ast/data/confirmed-misparses.toml` while its right door
+// (`Moldering Gym`) is supported. Demonstrates requested-spelling resolution
+// via `entry_names` (see `deck_compatibility_entry_names_cover_every_spelling_of_a_double_named_card`).
+const WEIGHT_ROOM_GAP: UnsupportedCard = {
+  name: "Weight Room",
+  entry_names: ["Weight Room // Moldering Gym"],
+  gaps: ["Misparse:wrong_object"],
+  gap_details: [
+    {
+      handler: "Misparse:wrong_object",
+      source_text:
+        "When you unlock this door, manifest dread, then put three +1/+1 counters on that creature.",
+    },
+  ],
 };
 
 function engineCompatibilityResponse(
@@ -72,16 +81,17 @@ describe("lookupCardSupport through evaluateDeckCompatibility", () => {
   it("batches one tick's cards into one engine compatibility call, maps entry_names, and caches verdicts", async () => {
     adapterStub.checkDeckCompatibility.mockResolvedValue(
       engineCompatibilityResponse(
-        [AGENT_OF_ACQUISITIONS_GAP, FIRE_ICE_GAP],
+        [AGENT_OF_ACQUISITIONS_GAP, WEIGHT_ROOM_GAP],
         ["Unknown Promo"],
-        5,
+        6,
       ),
     );
 
     const answers = await Promise.all(
       [
         "Agent of Acquisitions",
-        "Fire // Ice",
+        "Weight Room // Moldering Gym",
+        "Moldering Gym",
         "Cogwork Librarian",
         "Unknown Promo",
         "Shock",
@@ -91,7 +101,8 @@ describe("lookupCardSupport through evaluateDeckCompatibility", () => {
 
     expect(answers).toEqual([
       { status: "unsupported", card: AGENT_OF_ACQUISITIONS_GAP },
-      { status: "unsupported", card: FIRE_ICE_GAP },
+      { status: "unsupported", card: WEIGHT_ROOM_GAP },
+      { status: "supported" },
       { status: "supported" },
       { status: "unknown" },
       { status: "supported" },
@@ -104,7 +115,8 @@ describe("lookupCardSupport through evaluateDeckCompatibility", () => {
       expect.objectContaining({
         main_deck: [
           "Agent of Acquisitions",
-          "Fire // Ice",
+          "Weight Room // Moldering Gym",
+          "Moldering Gym",
           "Cogwork Librarian",
           "Unknown Promo",
           "Shock",

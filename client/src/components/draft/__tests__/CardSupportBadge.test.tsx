@@ -13,6 +13,7 @@ import type { DeckCompatibilityResult, UnsupportedCard } from "../../../services
 import { resetCardSupportCache } from "../../../services/cardSupport";
 import { useDraftStore } from "../../../stores/draftStore";
 import { CardSupportBadge } from "../CardSupportBadge";
+import { LimitedDeckBuilder } from "../LimitedDeckBuilder";
 import { PackDisplay } from "../PackDisplay";
 import { PoolPanel } from "../PoolPanel";
 import { SealedPackOpening } from "../SealedPackOpening";
@@ -32,6 +33,11 @@ const adapterStub = vi.hoisted(() => ({
 
 vi.mock("../../../adapter/wasm-adapter", () => ({
   getSharedAdapter: () => adapterStub,
+}));
+
+vi.mock("../../../adapter/draft-adapter", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../adapter/draft-adapter")>()),
+  ...(await import("../../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
 }));
 
 vi.mock("../../../hooks/useEngineCardData", () => ({ useEngineCardData: () => null }));
@@ -494,7 +500,7 @@ describe("draft card support surfaces (real lookup -> compatibility path)", () =
     expect(screen.getByRole("tooltip")).toHaveTextContent(AGENT_CLAUSE);
   });
 
-  it("also badges unsupported rows in legacy PoolPanel and DeckTextList", async () => {
+  it("also badges unsupported rows in legacy PoolPanel", async () => {
     const agent = makeCard("leg-agent", "Agent of Acquisitions", "54", 2);
     const shock = makeCard("leg-shock", "Shock", "156", 1);
     useDraftStore.setState({
@@ -532,11 +538,23 @@ describe("draft card support surfaces (real lookup -> compatibility path)", () =
       },
     });
 
-    const onRowActivate = vi.fn();
-    render(
-      <>
-        <PoolPanel />
+    const { container } = render(<PoolPanel />);
+
+    expect(
+      await screen.findByRole("button", { name: /Instead of drafting a card from a booster pack/ }),
+    ).toBeInTheDocument();
+    expect(container.querySelectorAll("[data-card-support]")).toHaveLength(1);
+  });
+
+  it.each(["row", "button"] as const)(
+    "badges unsupported rows in DeckTextList (rowAction=%s) without firing row or preview actions",
+    async (rowAction) => {
+      const onRowActivate = vi.fn();
+      const onCardHover = vi.fn();
+      const { container } = render(
         <DeckTextList
+          rowAction={rowAction}
+          onCardHover={onCardHover}
           sections={[
             {
               key: "creatures",
@@ -552,22 +570,130 @@ describe("draft card support surfaces (real lookup -> compatibility path)", () =
                   actionLabel: "Remove Deal Broker",
                   onActivate: onRowActivate,
                 },
+                {
+                  key: "shock",
+                  name: "Shock",
+                  count: 1,
+                  instanceIds: ["sh-1"],
+                  colorClass: "bg-red-500",
+                  preview: { name: "Shock" },
+                  actionLabel: "Remove Shock",
+                  onActivate: onRowActivate,
+                },
               ],
             },
           ]}
-        />
-      </>,
-    );
+        />,
+      );
 
-    expect(
-      await screen.findByRole("button", { name: /Instead of drafting a card from a booster pack/ }),
-    ).toBeInTheDocument();
-    const deckListBadge = await screen.findByRole("button", {
-      name: /Immediately after the draft, you may reveal a card in your card pool/,
+      const deckListBadge = await screen.findByRole("button", {
+        name: /Immediately after the draft, you may reveal a card in your card pool/,
+      });
+      expect(container.querySelectorAll("[data-card-support]")).toHaveLength(1);
+      expect(
+        container.querySelector('[data-deck-text-row="Shock"] [data-card-support]'),
+      ).toBeNull();
+      touchTap(deckListBadge);
+      expect(screen.getByRole("tooltip")).toBeVisible();
+      expect(screen.getByRole("tooltip")).toHaveTextContent(DEAL_BROKER_CLAUSE);
+      expect(onRowActivate).not.toHaveBeenCalled();
+      expect(onCardHover).not.toHaveBeenCalled();
+    },
+  );
+
+  it("badges unsupported cards in the phone deck drawer (LimitedDeckBuilder rowAction=button)", async () => {
+    const agent = makeCard("drawer-agent", "Agent of Acquisitions", "54", 2);
+    const shock = makeCard("drawer-shock", "Shock", "156", 1);
+    const broker = makeCard("drawer-broker", "Deal Broker", "61", 3);
+    const pool = [agent, shock, broker];
+    const view: DraftPlayerView = {
+      status: "Deckbuilding",
+      kind: "Quick",
+      launch_capability: "None",
+      distribution: "PickAndPass",
+      commanders_required: 0,
+      current_pack_number: 2,
+      pick_number: 15,
+      pass_direction: "Left",
+      current_pack: null,
+      required_pick_count: 0,
+      pick_selection_mode: "Direct",
+      pool,
+      draft_effects: [],
+      pool_groups: makePoolGroups(pool),
+      seats: [],
+      cards_per_pack: 15,
+      pick_steps_per_pack: 15,
+      pack_count: 3,
+      min_deck_size: 40,
+      addable_cards: [],
+      timer_remaining_ms: null,
+      standings: [],
+      current_round: 0,
+      next_pairing_round: 1,
+      tournament_format: "Swiss",
+      pod_policy: "Competitive",
+      pairings: [],
+      match_config: { match_type: "Bo1" },
+    };
+
+    const onWorkspaceChange = vi.fn();
+    function PhoneDrawerHarness() {
+      const [workspace, setWorkspace] = useState<DraftWorkspaceState>({
+        schemaVersion: 1,
+        placements: {
+          "drawer-agent": { zone: "deck", row: 0, column: 0, order: 0 },
+          "drawer-shock": { zone: "deck", row: 0, column: 0, order: 1 },
+          "drawer-broker": { zone: "sideboard", row: 0, column: 0, order: 0 },
+        },
+        virtualBasics: [],
+      });
+      return (
+        <LimitedDeckBuilder
+          local={{
+            view,
+            workspace,
+            preferences: {
+              ...createDefaultDraftWorkspacePreferences(),
+              phoneBuilderLayout: "drawer",
+            },
+            interactionLocked: false,
+            onWorkspaceChange: (next) => {
+              onWorkspaceChange(next);
+              setWorkspace(next);
+            },
+            onPreferencesChange: () => {},
+            onSubmitDeck: () => {},
+            onWorkspaceTransaction: (next) => next,
+            onAddBasicLand: () => {},
+            onRemoveBasicLand: () => {},
+          }}
+          responsiveLayout="phone-portrait"
+        />
+      );
+    }
+
+    const { container } = render(<PhoneDrawerHarness />);
+    // Let the workspace deck analysis settle so the drawer renders its Deck rows.
+    await act(async () => {
+      for (let tick = 0; tick < 5; tick += 1) await Promise.resolve();
     });
-    touchTap(deckListBadge);
-    expect(screen.getByRole("tooltip")).toHaveTextContent(DEAL_BROKER_CLAUSE);
-    expect(onRowActivate).not.toHaveBeenCalled();
+
+    const drawer = container.querySelector<HTMLElement>("[data-phone-deck-drawer]")!;
+    fireEvent.click(within(drawer).getByRole("button", { name: "View deck" }));
+
+    const sheet = within(drawer).getByRole("region", { name: "Deck" });
+    const agentRow = sheet.querySelector<HTMLElement>('[data-deck-text-row="Agent of Acquisitions"]')!;
+    const shockRow = sheet.querySelector<HTMLElement>('[data-deck-text-row="Shock"]')!;
+    const badge = await within(agentRow).findByRole("button", {
+      name: /Instead of drafting a card from a booster pack/,
+    });
+    expect(shockRow.querySelector("[data-card-support]")).toBeNull();
+
+    touchTap(badge);
+    expect(screen.getByRole("tooltip")).toBeVisible();
+    expect(screen.getByRole("tooltip")).toHaveTextContent(AGENT_CLAUSE);
+    expect(onWorkspaceChange).not.toHaveBeenCalled();
   });
 
   it("displays the support notice in SetSelector", async () => {
