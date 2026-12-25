@@ -8,6 +8,7 @@ import { GROW_READY_MAX_MS } from "../../animation/growMotion.ts";
 import type { BoardArcRequest } from "../../animation/presenters/types.ts";
 import { landingSpecFor } from "../../animation/landingSpec.ts";
 import type { BackPresentation } from "../../services/sleeves.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import type { BoardFlightLayer } from "../../animation/boardMotion.ts";
 import { CardBackFallback } from "../card/CardBackFallback.tsx";
@@ -98,6 +99,7 @@ export function CastArcAnimation({
     const landing = mode === "resolve-permanent" ? landingSpecFor(board.objectId) : null;
     const startsMidFlight = board.timing?.startedAtMs !== undefined;
     let began = board.timing?.startedAtMs;
+    const mayGrow = usePreferencesStore.getState().battlefieldCardDisplay === "art_crop";
     let dueAt: number | null = null;
     let holdFrom: number | null = null;
     let heldForGrow = false;
@@ -191,7 +193,7 @@ export function CastArcAnimation({
           const img = departureRef.current?.querySelector<HTMLImageElement>("img") ?? null;
           const tile = growTileFor();
           // Hold at the origin while the departure face or the grow tile loads.
-          if (img && growRef.current !== null && (tile === null || tile.poll() === "wait")) {
+          if (mayGrow && img && growRef.current !== null && (tile === null || tile.poll() === "wait")) {
             holdFrom ??= due;
             heldForGrow = true;
             if (now < holdFrom + GROW_READY_MAX_MS) {
