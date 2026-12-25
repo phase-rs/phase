@@ -21921,6 +21921,21 @@ pub(crate) fn validate_retarget_submission(
             "Retarget: chosen target is not legal for target slot {slot}"
         )));
     }
+    // CR 115.7e + CR 601.2c: the final targets of a per-opponent spell are still
+    // one per opponent.
+    if !slots.is_empty()
+        && crate::game::ability_utils::retarget_repeats_fanout_seat(
+            state,
+            pre,
+            &written,
+            new_targets,
+            &positions_changed,
+        )
+    {
+        return Err(EngineError::InvalidAction(
+            "Retarget: two targets would be under the same opponent".into(),
+        ));
+    }
     // A compat payload (no `derived` bindings to read) is still pool-checked.
     if derived.is_empty() {
         for (i, pick) in new_targets.iter().enumerate() {
@@ -21977,6 +21992,18 @@ pub(crate) fn validate_retarget_submission(
                 node.target_pin_at(address.slot)
             };
             node.set_target_at(address.slot, new_target.clone(), pin);
+        }
+        // CR 608.2b + CR 102.3: resolution judges a changed per-opponent target
+        // under the opponent who controls it.
+        for (address, _) in written
+            .iter()
+            .zip(&positions_changed)
+            .filter(|(_, changed)| **changed)
+        {
+            if let Some(node) = crate::game::ability_utils::node_at_mut(&mut mutated, &address.path)
+            {
+                crate::game::ability_utils::follow_fanout_seat(state, node, address.slot);
+            }
         }
     }
     crate::game::ability_utils::restamp_derived_chain_targets(&mut mutated);

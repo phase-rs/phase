@@ -8,11 +8,13 @@ use engine::parser::parse_oracle_text;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, ManaChoice, TargetSelectionSlot, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, GameState, ManaChoice, ShardChoice, TargetSelectionSlot, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::{Phase, TurnDirection};
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -29,13 +31,24 @@ const JUNKER: &str = "Demonic Junker";
 const ABSENCE: &str = "Unexplained Absence";
 const DESECRATE: &str = "Desecrate Reality";
 const VRONOS: &str = "Vronos, Masked Inquisitor";
-const JUDGMENT_TEXT: &str =
-    "For any number of opponents, destroy target nonland permanent that player controls.";
+const JUDGMENT: &str = "Windgrace's Judgment";
+const BONUS_ROUND: &str = "Bonus Round";
+const PRECURSOR_GOLEM: &str = "Precursor Golem";
 
 fn printed(scenario: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
     let db = shared_card_db().expect("printed card fixture");
     if ![
-        NILS, HELVAULT, VAULT_13, FENRIC, JUNKER, ABSENCE, DESECRATE, VRONOS,
+        NILS,
+        HELVAULT,
+        VAULT_13,
+        FENRIC,
+        JUNKER,
+        ABSENCE,
+        DESECRATE,
+        VRONOS,
+        JUDGMENT,
+        BONUS_ROUND,
+        PRECURSOR_GOLEM,
     ]
     .contains(&name)
     {
@@ -93,8 +106,13 @@ fn team_table(phase: Phase) -> GameScenario {
 
 fn funded(mut scenario: GameScenario, phase: Phase) -> GameScenario {
     scenario.at_phase(phase);
+    fund(&mut scenario, P0);
+    scenario
+}
+
+fn fund(scenario: &mut GameScenario, player: PlayerId) {
     scenario.with_mana_pool(
-        P0,
+        player,
         [
             ManaType::White,
             ManaType::Blue,
@@ -107,17 +125,10 @@ fn funded(mut scenario: GameScenario, phase: Phase) -> GameScenario {
         .map(|kind| ManaUnit::new(kind, ObjectId(9900), false, vec![]))
         .collect(),
     );
-    scenario
 }
 
 fn judgment(scenario: &mut GameScenario) -> ObjectId {
-    scenario
-        .add_spell_to_hand_from_oracle(P0, "Windgrace's Judgment", true, JUDGMENT_TEXT)
-        .with_mana_cost(ManaCost::Cost {
-            generic: 3,
-            shards: vec![ManaCostShard::Black, ManaCostShard::Green],
-        })
-        .id()
+    printed(scenario, P0, JUDGMENT, Zone::Hand)
 }
 
 fn bear(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
@@ -1303,9 +1314,10 @@ fn judgment_can_skip_every_opponent() {
     let (entry, announced) = targets(&runner, spell);
     assert_eq!(announced, []);
     let events = complete(&mut runner);
-    assert!(events.iter().any(
-        |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == entry)
-    ));
+    assert_eq!(
+        outcome(&events, entry),
+        Some(StackResolutionOutcome::Resolved)
+    );
     assert_eq!(zones(&runner, [spell]), [Zone::Graveyard]);
     assert_eq!(zones(&runner, creatures), [Zone::Battlefield; 3]);
 }
@@ -1402,4 +1414,725 @@ fn blatant_thievery_requires_no_target_from_a_teammate() {
         [P0, P0, P2]
     );
     assert_eq!(zones(&runner, [spell]), [Zone::Graveyard]);
+}
+
+/// How the stack object `id` left the stack.
+fn outcome(events: &[GameEvent], id: ObjectId) -> Option<StackResolutionOutcome> {
+    events.iter().find_map(|event| match event {
+        GameEvent::StackResolved { object_id, outcome } if *object_id == id => Some(*outcome),
+        _ => None,
+    })
+}
+
+/// The controllers of the spell copies `events` reports, in creation order.
+fn copy_controllers(events: &[GameEvent]) -> Vec<PlayerId> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCopied { controller, .. } => Some(*controller),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Pass priority, keeping trigger orders and accepting optional effects, until
+/// `stop` holds.
+fn pass_until(runner: &mut GameRunner, stop: impl Fn(&GameState) -> bool) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    for _ in 0..64 {
+        if stop(runner.state()) {
+            return events;
+        }
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            other => panic!("unexpected prompt {other:?}"),
+        };
+        events.extend(runner.act(action).expect("advance the stack").events);
+    }
+    panic!("the expected state was never reached");
+}
+
+fn pass_to(runner: &mut GameRunner, player: PlayerId) {
+    pass_until(
+        runner,
+        |state| matches!(state.waiting_for, WaitingFor::Priority { player: holder } if holder == player),
+    );
+}
+
+fn pass_to_copy_prompt(runner: &mut GameRunner) -> Vec<GameEvent> {
+    pass_until(runner, |state| {
+        matches!(state.waiting_for, WaitingFor::CopyRetarget { .. })
+    })
+}
+
+fn pass_until_off_stack(runner: &mut GameRunner, id: ObjectId) -> Vec<GameEvent> {
+    assert!(runner.state().stack.iter().any(|entry| entry.id == id));
+    pass_until(runner, |state| {
+        state.stack.iter().all(|entry| entry.id != id)
+    })
+}
+
+/// Assert the copy prompt for position `slot` and return the copy's id.
+fn assert_copy_prompt(
+    runner: &GameRunner,
+    chooser: PlayerId,
+    slot: usize,
+    current: TargetRef,
+    alternatives: &[ObjectId],
+) -> ObjectId {
+    let WaitingFor::CopyRetarget {
+        player,
+        copy_id,
+        target_slots,
+        current_slot,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected a copy's target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!((*player, *current_slot), (chooser, slot));
+    let offered = &target_slots[slot];
+    assert_eq!(offered.current, Some(current));
+    assert!(offered.can_keep);
+    assert_same_objects(&offered.legal_alternatives, alternatives);
+    *copy_id
+}
+
+fn assert_same_objects(offered: &[TargetRef], expected: &[ObjectId]) {
+    assert_eq!(offered.len(), expected.len(), "{offered:?} vs {expected:?}");
+    assert!(
+        expected
+            .iter()
+            .all(|id| offered.contains(&TargetRef::Object(*id))),
+        "{offered:?} vs {expected:?}"
+    );
+}
+
+/// Let P0's spell reach `copier`, who copies it with `twincast`, and stop at the
+/// copy's first target prompt.
+fn twincast_by(runner: &mut GameRunner, copier: PlayerId, twincast: ObjectId, spell: ObjectId) {
+    pass_to(runner, copier);
+    runner.cast(twincast).target_object(spell).commit();
+    pass_to_copy_prompt(runner);
+}
+
+/// Two players, one bear each: P0's Judgment targets P1's bear and P1 has cast
+/// Twincast on it. Returns the spell and the bears.
+fn twincast_judgment_duel() -> (GameRunner, ObjectId, [ObjectId; 2]) {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    fund(&mut scenario, P1);
+    let spell = judgment(&mut scenario);
+    let twincast = printed(&mut scenario, P1, "Twincast", Zone::Hand);
+    let bears = [P0, P1].map(|player| bear(&mut scenario, player));
+    let mut runner = scenario.build();
+    cast(&mut runner, spell);
+    choose_seats(&mut runner, &[(P1, Some(bears[1]))]);
+    twincast_by(&mut runner, P1, twincast, spell);
+    (runner, spell, bears)
+}
+
+/// CR 707.10c + CR 102.2: the copy's controller chooses among the permanents of
+/// that player's own opponents.
+#[test]
+fn judgment_copy_can_target_the_original_casters_permanent() {
+    let (mut runner, spell, [a, b]) = twincast_judgment_duel();
+    let copy = assert_copy_prompt(&runner, P1, 0, TargetRef::Object(b), &[a]);
+    assert!(
+        legal_actions(runner.state()).contains(&GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(a))
+        })
+    );
+    choose(&mut runner, Some(TargetRef::Object(a)));
+    let events = pass_until_off_stack(&mut runner, copy);
+    assert_eq!(
+        outcome(&events, copy),
+        Some(StackResolutionOutcome::Resolved)
+    );
+    assert_eq!(zones(&runner, [a, b]), [Zone::Graveyard, Zone::Battlefield]);
+    let events = complete(&mut runner);
+    assert_eq!(
+        outcome(&events, spell),
+        Some(StackResolutionOutcome::Resolved)
+    );
+    assert_eq!(zones(&runner, [b]), [Zone::Graveyard]);
+}
+
+/// CR 608.2b + CR 102.2: a copy that keeps its controller's own permanent has
+/// no legal target, because that player is not their own opponent.
+#[test]
+fn judgment_copy_that_keeps_its_controllers_permanent_does_nothing() {
+    let (mut runner, spell, [a, b]) = twincast_judgment_duel();
+    let WaitingFor::CopyRetarget { copy_id, .. } = runner.state().waiting_for else {
+        panic!("expected the copy's target prompt");
+    };
+    choose(&mut runner, None);
+    let events = pass_until_off_stack(&mut runner, copy_id);
+    assert_eq!(
+        outcome(&events, copy_id),
+        Some(StackResolutionOutcome::AllTargetsIllegal)
+    );
+    assert_eq!(zones(&runner, [a, b]), [Zone::Battlefield; 2]);
+    let events = complete(&mut runner);
+    assert_eq!(
+        outcome(&events, spell),
+        Some(StackResolutionOutcome::Resolved)
+    );
+    assert_eq!(zones(&runner, [a, b]), [Zone::Battlefield, Zone::Graveyard]);
+}
+
+/// CR 115.7e: a copy's target may move to another opponent, and the final
+/// targets stay one per opponent.
+#[test]
+fn judgment_copy_moves_a_target_to_another_opponent_one_per_opponent() {
+    let mut scenario = table(3, Phase::PreCombatMain);
+    fund(&mut scenario, P1);
+    let spell = judgment(&mut scenario);
+    let twincast = printed(&mut scenario, P1, "Twincast", Zone::Hand);
+    let [a1, a2, b, c1, c2] = [P0, P0, P1, P2, P2].map(|player| bear(&mut scenario, player));
+    let mut runner = scenario.build();
+    cast(&mut runner, spell);
+    choose_seats(&mut runner, &[(P1, Some(b)), (P2, Some(c1))]);
+    twincast_by(&mut runner, P1, twincast, spell);
+    let copy = assert_copy_prompt(&runner, P1, 0, TargetRef::Object(b), &[a1, a2, c1, c2]);
+    choose(&mut runner, Some(TargetRef::Object(a1)));
+    assert_copy_prompt(&runner, P1, 1, TargetRef::Object(c1), &[c2]);
+    choose(&mut runner, None);
+    pass_until_off_stack(&mut runner, copy);
+    assert_eq!(
+        zones(&runner, [a1, a2, b, c1, c2]),
+        [
+            Zone::Graveyard,
+            Zone::Battlefield,
+            Zone::Battlefield,
+            Zone::Graveyard,
+            Zone::Battlefield,
+        ]
+    );
+    complete(&mut runner);
+    assert_eq!(
+        zones(&runner, [a2, b, c2]),
+        [Zone::Battlefield, Zone::Graveyard, Zone::Battlefield]
+    );
+}
+
+/// Teams {P0, P1} and {P2, P3}, one bear each: P0's Judgment targets P2's and
+/// P3's bears and P2 has cast Twincast on it.
+fn twincast_judgment_two_headed() -> (GameRunner, ObjectId, [ObjectId; 4]) {
+    let mut scenario = team_table(Phase::PreCombatMain);
+    fund(&mut scenario, P2);
+    let spell = judgment(&mut scenario);
+    let twincast = printed(&mut scenario, P2, "Twincast", Zone::Hand);
+    let bears = [P0, P1, P2, P3].map(|player| bear(&mut scenario, player));
+    let mut runner = scenario.build();
+    cast(&mut runner, spell);
+    choose_seats(&mut runner, &[(P2, Some(bears[2])), (P3, Some(bears[3]))]);
+    twincast_by(&mut runner, P2, twincast, spell);
+    (runner, spell, bears)
+}
+
+/// CR 608.2b + CR 102.3: neither the copy's controller nor a teammate is an
+/// opponent, so a copy that keeps both targets has no legal target.
+#[test]
+fn judgment_copy_that_keeps_its_teams_permanents_does_nothing() {
+    let (mut runner, spell, bears) = twincast_judgment_two_headed();
+    let WaitingFor::CopyRetarget { copy_id, .. } = runner.state().waiting_for else {
+        panic!("expected the copy's target prompt");
+    };
+    runner
+        .act(GameAction::KeepAllCopyTargets)
+        .expect("keep both targets");
+    let events = pass_until_off_stack(&mut runner, copy_id);
+    assert_eq!(
+        outcome(&events, copy_id),
+        Some(StackResolutionOutcome::AllTargetsIllegal)
+    );
+    assert_eq!(zones(&runner, bears), [Zone::Battlefield; 4]);
+    let events = complete(&mut runner);
+    assert_eq!(
+        outcome(&events, spell),
+        Some(StackResolutionOutcome::Resolved)
+    );
+    assert_eq!(
+        zones(&runner, bears),
+        [
+            Zone::Battlefield,
+            Zone::Battlefield,
+            Zone::Graveyard,
+            Zone::Graveyard
+        ]
+    );
+}
+
+/// CR 102.3 + CR 707.10c: the copy's new targets are the other team's
+/// permanents, one per opponent.
+#[test]
+fn judgment_copy_can_target_the_other_teams_permanents() {
+    let (mut runner, _, bears) = twincast_judgment_two_headed();
+    let copy = assert_copy_prompt(
+        &runner,
+        P2,
+        0,
+        TargetRef::Object(bears[2]),
+        &[bears[0], bears[1]],
+    );
+    choose(&mut runner, Some(TargetRef::Object(bears[0])));
+    assert_copy_prompt(&runner, P2, 1, TargetRef::Object(bears[3]), &[bears[1]]);
+    choose(&mut runner, Some(TargetRef::Object(bears[1])));
+    pass_until_off_stack(&mut runner, copy);
+    assert_eq!(
+        zones(&runner, bears),
+        [
+            Zone::Graveyard,
+            Zone::Graveyard,
+            Zone::Battlefield,
+            Zone::Battlefield
+        ]
+    );
+}
+
+/// CR 109.5 + CR 608.2b: after Aethersnatch, "opponents" are the new
+/// controller's. A kept target that player controls is illegal, and a changed
+/// one may be the caster's permanent.
+#[test]
+fn aethersnatched_judgment_reads_its_new_controllers_opponents() {
+    for change in [false, true] {
+        let mut scenario = table(3, Phase::PreCombatMain);
+        fund(&mut scenario, P1);
+        let spell = judgment(&mut scenario);
+        let snatch = printed(&mut scenario, P1, "Aethersnatch", Zone::Hand);
+        let [a, b, c] = [P0, P1, P2].map(|player| bear(&mut scenario, player));
+        let mut runner = scenario.build();
+        cast(&mut runner, spell);
+        choose_seats(&mut runner, &[(P1, Some(b)), (P2, Some(c))]);
+        pass_to(&mut runner, P1);
+        runner.cast(snatch).target_object(spell).commit();
+        pass_until(&mut runner, |state| {
+            matches!(state.waiting_for, WaitingFor::RetargetChoice { .. })
+        });
+        assert_eq!(runner.state().objects[&spell].controller, P1);
+        let WaitingFor::RetargetChoice {
+            player,
+            current_targets,
+            slot_pools,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            unreachable!("the loop stops at the prompt");
+        };
+        assert_eq!(*player, P1);
+        assert_eq!(current_targets, &[b, c].map(TargetRef::Object));
+        assert_same_objects(&slot_pools[0], &[a, c]);
+        runner
+            .act(GameAction::RetargetSpell {
+                new_targets: vec![change.then_some(TargetRef::Object(a)), None],
+            })
+            .expect("answer Aethersnatch's new targets");
+        let events = complete(&mut runner);
+        assert_eq!(
+            outcome(&events, spell),
+            Some(StackResolutionOutcome::Resolved)
+        );
+        let a_zone = if change {
+            Zone::Graveyard
+        } else {
+            Zone::Battlefield
+        };
+        assert_eq!(
+            zones(&runner, [a, b, c]),
+            [a_zone, Zone::Battlefield, Zone::Graveyard]
+        );
+    }
+}
+
+/// CR 115.7a: the single target may change to a permanent of an opponent who
+/// was not chosen at casting.
+#[test]
+fn bolt_bend_moves_judgment_to_another_opponent() {
+    let mut scenario = table(3, Phase::PreCombatMain);
+    let spell = judgment(&mut scenario);
+    let bend = printed(&mut scenario, P0, "Bolt Bend", Zone::Hand);
+    let [a, b, b2, c] = [P0, P1, P1, P2].map(|player| bear(&mut scenario, player));
+    let mut runner = scenario.build();
+    cast(&mut runner, spell);
+    choose_seats(&mut runner, &[(P1, Some(b)), (P2, None)]);
+    runner.cast(bend).target_object(spell).commit();
+    pass_until(&mut runner, |state| {
+        matches!(state.waiting_for, WaitingFor::RetargetChoice { .. })
+    });
+    let WaitingFor::RetargetChoice {
+        player, slot_pools, ..
+    } = &runner.state().waiting_for
+    else {
+        unreachable!("the loop stops at the prompt");
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(slot_pools.len(), 1);
+    assert_same_objects(&slot_pools[0], &[b2, c]);
+    choose(&mut runner, Some(TargetRef::Object(c)));
+    complete(&mut runner);
+    assert_eq!(
+        zones(&runner, [a, b, b2, c]),
+        [
+            Zone::Battlefield,
+            Zone::Battlefield,
+            Zone::Battlefield,
+            Zone::Graveyard
+        ]
+    );
+}
+
+/// Three players, a bear each for P1 and P2: P0's Judgment targets P1's bear
+/// and, if `both`, P2's. `holder` then activates Spellskite on it and the stack
+/// empties. Returns the zones of [P1's bear, P2's bear, Spellskite].
+fn judgment_after_spellskite(holder: PlayerId, both: bool) -> [Zone; 3] {
+    let mut scenario = table(3, Phase::PreCombatMain);
+    fund(&mut scenario, P2);
+    let spell = judgment(&mut scenario);
+    let [b, c] = [P1, P2].map(|player| bear(&mut scenario, player));
+    let spellskite = printed(&mut scenario, holder, "Spellskite", Zone::Battlefield);
+    let mut runner = scenario.build();
+    cast(&mut runner, spell);
+    choose_seats(&mut runner, &[(P1, Some(b)), (P2, both.then_some(c))]);
+    pass_to(&mut runner, holder);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: spellskite,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Spellskite");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::PhyrexianPayment { .. }
+    ));
+    runner
+        .act(GameAction::SubmitPhyrexianChoices {
+            choices: vec![ShardChoice::PayMana],
+        })
+        .expect("pay {U}");
+    let ability = runner
+        .state()
+        .stack
+        .back()
+        .expect("Spellskite's ability")
+        .id;
+    let mut events = pass_until_off_stack(&mut runner, ability);
+    events.extend(complete(&mut runner));
+    for id in [ability, spell] {
+        assert_eq!(outcome(&events, id), Some(StackResolutionOutcome::Resolved));
+    }
+    zones(&runner, [b, c, spellskite])
+}
+
+/// CR 115.7b: Spellskite's controller is an opponent, so the target changes.
+#[test]
+fn spellskite_takes_judgments_target_for_an_opponent() {
+    assert_eq!(
+        judgment_after_spellskite(P2, false),
+        [Zone::Battlefield, Zone::Battlefield, Zone::Graveyard]
+    );
+}
+
+/// CR 115.7a + CR 102.2: the caster's own Spellskite is not a legal target.
+#[test]
+fn spellskite_of_judgments_controller_changes_nothing() {
+    assert_eq!(
+        judgment_after_spellskite(P0, false),
+        [Zone::Graveyard, Zone::Battlefield, Zone::Battlefield]
+    );
+}
+
+/// CR 115.7b: changing P1's position would leave two targets under P2, so the
+/// change is made at P2's own position.
+#[test]
+fn spellskite_replaces_its_own_controllers_judgment_target() {
+    assert_eq!(
+        judgment_after_spellskite(P2, true),
+        [Zone::Graveyard, Zone::Battlefield, Zone::Graveyard]
+    );
+}
+
+/// Make P1 the active player, holding priority.
+fn give_turn_to_p1(runner: &mut GameRunner) {
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+}
+
+/// CR 707.10 + CR 707.10d: P0 cast the spell, so P0 controls each copy made by
+/// P1's Precursor Golem. Each copy is judged under the opponent who controls
+/// its own Golem, and P0's Golem gets no copy.
+#[test]
+fn precursor_golem_copies_judgment_for_each_golem_of_an_opponent() {
+    let mut scenario = table(3, Phase::PreCombatMain);
+    fund(&mut scenario, P1);
+    let spell = judgment(&mut scenario);
+    let precursor = printed(&mut scenario, P1, PRECURSOR_GOLEM, Zone::Hand);
+    let [own, other] =
+        [P0, P2].map(|player| printed(&mut scenario, player, "Stone Golem", Zone::Battlefield));
+    let mut runner = scenario.build();
+    give_turn_to_p1(&mut runner);
+    cast(&mut runner, precursor);
+    pass_until(&mut runner, |state| state.stack.is_empty());
+    let tokens: Vec<_> = runner
+        .state()
+        .objects
+        .values()
+        .filter(|object| object.zone == Zone::Battlefield && object.is_token)
+        .map(|object| (object.id, object.controller))
+        .collect();
+    assert_eq!(
+        tokens.iter().map(|(_, player)| *player).collect::<Vec<_>>(),
+        [P1; 2]
+    );
+    pass_to(&mut runner, P0);
+    cast(&mut runner, spell);
+    choose_seats(&mut runner, &[(P1, Some(precursor)), (P2, None)]);
+    let events = pass_until(&mut runner, |state| state.stack.is_empty());
+    assert_eq!(copy_controllers(&events), [P0; 3]);
+    assert_eq!(
+        zones(&runner, [precursor, other, own]),
+        [Zone::Graveyard, Zone::Graveyard, Zone::Battlefield]
+    );
+    for (token, _) in tokens {
+        assert!(!runner.state().battlefield.contains(&token));
+    }
+}
+
+/// CR 707.10c: "for each opponent, gain control of target permanent that player
+/// controls" reads its opponents the same way.
+#[test]
+fn blatant_thievery_copy_takes_the_original_casters_permanent() {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    fund(&mut scenario, P1);
+    let spell = printed(&mut scenario, P0, "Blatant Thievery", Zone::Hand);
+    let twincast = printed(&mut scenario, P1, "Twincast", Zone::Hand);
+    // P1's second bear keeps P0's announcement a choice.
+    let [a, b, _] = [P0, P1, P1].map(|player| bear(&mut scenario, player));
+    let mut runner = scenario.build();
+    cast(&mut runner, spell);
+    choose_seats(&mut runner, &[(P1, Some(b))]);
+    twincast_by(&mut runner, P1, twincast, spell);
+    let copy = assert_copy_prompt(&runner, P1, 0, TargetRef::Object(b), &[a]);
+    choose(&mut runner, Some(TargetRef::Object(a)));
+    pass_until_off_stack(&mut runner, copy);
+    let controllers = |runner: &GameRunner| [a, b].map(|id| runner.state().objects[&id].controller);
+    assert_eq!(controllers(&runner), [P1, P1]);
+    complete(&mut runner);
+    assert_eq!(controllers(&runner), [P1, P0]);
+}
+
+/// CR 608.2b: with every chosen target gone, the spell doesn't resolve.
+#[test]
+fn judgment_does_not_resolve_when_every_target_left() {
+    let mut scenario = table(3, Phase::PreCombatMain);
+    let spell = judgment(&mut scenario);
+    let unsummons = [P0, P0].map(|player| printed(&mut scenario, player, "Unsummon", Zone::Hand));
+    let bears = [P1, P2].map(|player| bear(&mut scenario, player));
+    let mut runner = scenario.build();
+    cast(&mut runner, spell);
+    choose_seats(&mut runner, &[(P1, Some(bears[0])), (P2, Some(bears[1]))]);
+    for (unsummon, bear) in unsummons.into_iter().zip(bears) {
+        runner.cast(unsummon).target_object(bear).commit();
+    }
+    let events = complete(&mut runner);
+    for unsummon in unsummons {
+        assert_eq!(
+            outcome(&events, unsummon),
+            Some(StackResolutionOutcome::Resolved)
+        );
+    }
+    assert_eq!(
+        outcome(&events, spell),
+        Some(StackResolutionOutcome::AllTargetsIllegal)
+    );
+    assert_eq!(zones(&runner, [spell]), [Zone::Graveyard]);
+    assert_eq!(zones(&runner, bears), [Zone::Hand; 2]);
+}
+
+/// P1's Bonus Round has resolved on P1's turn and P0, holding `spell`, has
+/// priority.
+fn after_bonus_round(mut scenario: GameScenario, spell_name: &str) -> (GameRunner, ObjectId) {
+    fund(&mut scenario, P1);
+    let spell = printed(&mut scenario, P0, spell_name, Zone::Hand);
+    let bonus_round = printed(&mut scenario, P1, BONUS_ROUND, Zone::Hand);
+    let mut runner = scenario.build();
+    give_turn_to_p1(&mut runner);
+    cast(&mut runner, bonus_round);
+    let events = complete(&mut runner);
+    assert_eq!(
+        outcome(&events, bonus_round),
+        Some(StackResolutionOutcome::Resolved)
+    );
+    pass_to(&mut runner, P0);
+    (runner, spell)
+}
+
+/// CR 707.10: "that player copies it" is the player who cast the spell, so the
+/// caster's opponents are the copy's opponents.
+#[test]
+fn bonus_round_gives_the_copy_of_judgment_to_its_caster() {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    let [a, b, b2] = [P0, P1, P1].map(|player| bear(&mut scenario, player));
+    let (mut runner, spell) = after_bonus_round(scenario, JUDGMENT);
+    cast(&mut runner, spell);
+    choose_seats(&mut runner, &[(P1, Some(b))]);
+    pass_to_copy_prompt(&mut runner);
+    assert_copy_prompt(&runner, P0, 0, TargetRef::Object(b), &[b2]);
+    choose(&mut runner, Some(TargetRef::Object(b2)));
+    complete(&mut runner);
+    assert_eq!(
+        zones(&runner, [a, b, b2]),
+        [Zone::Battlefield, Zone::Graveyard, Zone::Graveyard]
+    );
+}
+
+fn lives(runner: &GameRunner) -> [i32; 2] {
+    [P0, P1].map(|player| runner.life(player))
+}
+
+/// P0 casts Lightning Helix at P1 after P1's Bonus Round, and each prompt for a
+/// copy asserts P0 as the chooser and P1's face as the current target. `picks`
+/// answers the prompts in order. Returns every event until the stack is empty.
+fn helix_after_bonus_round(
+    runner: &mut GameRunner,
+    helix: ObjectId,
+    picks: &[Option<ObjectId>],
+) -> Vec<GameEvent> {
+    let mut events = runner
+        .cast(helix)
+        .target_player(P1)
+        .commit()
+        .events()
+        .to_vec();
+    for pick in picks {
+        events.extend(pass_to_copy_prompt(runner));
+        assert_helix_copy_prompt(runner);
+        events.extend(
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: pick.map(TargetRef::Object),
+                })
+                .expect("answer the copy's prompt")
+                .events,
+        );
+    }
+    events.extend(complete(runner));
+    events
+}
+
+fn assert_helix_copy_prompt(runner: &GameRunner) {
+    let WaitingFor::CopyRetarget {
+        player,
+        target_slots,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected a copy's target prompt");
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(target_slots[0].current, Some(TargetRef::Player(P1)));
+}
+
+/// CR 707.10: the caster controls the copy, so "you gain 3 life" is the caster.
+#[test]
+fn bonus_round_gives_the_copy_of_lightning_helix_to_its_caster() {
+    let (mut runner, helix) = after_bonus_round(table(2, Phase::PreCombatMain), "Lightning Helix");
+    let [p0, p1] = lives(&runner);
+    let events = helix_after_bonus_round(&mut runner, helix, &[None]);
+    assert_eq!(copy_controllers(&events), [P0]);
+    assert_eq!(lives(&runner), [p0 + 6, p1 - 6]);
+}
+
+/// CR 614.1a + CR 707.10: "if you would copy a spell" reads the player who
+/// copies it, so only the caster's Twinning Staff adds a copy, and that copy is
+/// the caster's too.
+#[test]
+fn bonus_round_copy_count_reads_the_casters_twinning_staff() {
+    for (staff_holder, copies) in [(P1, 1), (P0, 2)] {
+        let mut scenario = table(2, Phase::PreCombatMain);
+        printed(
+            &mut scenario,
+            staff_holder,
+            "Twinning Staff",
+            Zone::Battlefield,
+        );
+        let (mut runner, helix) = after_bonus_round(scenario, "Lightning Helix");
+        let [p0, p1] = lives(&runner);
+        let events = helix_after_bonus_round(&mut runner, helix, &vec![None; copies]);
+        assert_eq!(copy_controllers(&events), vec![P0; copies]);
+        let total = 3 * (copies as i32 + 1);
+        assert_eq!(lives(&runner), [p0 + total, p1 - total]);
+    }
+}
+
+/// CR 707.10c: the additional copy is a copy of the original spell, not of the
+/// first copy, whose target changed.
+#[test]
+fn twinning_staffs_added_copy_starts_from_the_original_targets() {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    printed(&mut scenario, P0, "Twinning Staff", Zone::Battlefield);
+    let b = bear(&mut scenario, P1);
+    let (mut runner, helix) = after_bonus_round(scenario, "Lightning Helix");
+    let [p0, p1] = lives(&runner);
+    let events = helix_after_bonus_round(&mut runner, helix, &[Some(b), None]);
+    assert_eq!(copy_controllers(&events), [P0; 2]);
+    assert_eq!(zones(&runner, [b]), [Zone::Graveyard]);
+    assert_eq!(lives(&runner), [p0 + 9, p1 - 6]);
+}
+
+/// CR 800.4a + CR 800.4d: when the copying player leaves between two copies,
+/// the repetition finishes without another copy.
+#[test]
+fn a_departed_caster_makes_no_further_bonus_round_copy() {
+    let mut scenario = table(3, Phase::PreCombatMain);
+    printed(&mut scenario, P0, "Twinning Staff", Zone::Battlefield);
+    let (mut runner, helix) = after_bonus_round(scenario, "Lightning Helix");
+    let mut events = runner
+        .cast(helix)
+        .target_player(P1)
+        .commit()
+        .events()
+        .to_vec();
+    events.extend(pass_to_copy_prompt(&mut runner));
+    assert_helix_copy_prompt(&runner);
+    assert_eq!(copy_controllers(&events), [P0]);
+    events.extend(
+        runner
+            .act(GameAction::Concede { player_id: P0 })
+            .expect("P0 concedes")
+            .events,
+    );
+
+    // The repetition is still parked under Bonus Round's trigger.
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    assert!(runner.state().resolving_stack_entry.is_some());
+    let parked = runner
+        .state()
+        .active_repeat_for()
+        .expect("the parked repetition");
+    assert_eq!((parked.next_iteration, parked.total_iterations), (1, 2));
+
+    events.extend(pass(&mut runner));
+    assert!(runner.state().resolution_stack.is_empty());
+    assert!(runner.state().resolving_stack_entry.is_none());
+    assert_eq!(copy_controllers(&events), [P0]);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player != P0
+    ));
+    assert_eq!([P1, P2].map(|player| runner.life(player)), [20; 2]);
 }

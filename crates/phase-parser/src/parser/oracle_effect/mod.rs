@@ -40863,6 +40863,13 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
     }
 
     match effect {
+        // CR 707.10: "that player copies it": the player who puts the copy on the
+        // stack controls it.
+        Effect::CopySpell { copier, .. }
+            if copier.is_none() && subject_filter == TargetFilter::TriggeringPlayer =>
+        {
+            *copier = Some(ControllerRef::TriggeringPlayer);
+        }
         // CR 601.2c + CR 121.1: "Target player draws ..." — each Draw mode of a
         // modal spell is its own targeting instance. The imperative path emits
         // `target: TargetFilter::Controller` (the no-subject default); when a

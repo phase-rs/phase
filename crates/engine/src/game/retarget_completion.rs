@@ -18,8 +18,9 @@
 //!
 //! # Components (W3)
 //! Positions are coupled only by what the validator evaluates across positions:
-//! CR 115.3 distinctness inside a multi-target run, and filters that read
-//! another declared slot or exclude all earlier occurrences.
+//! CR 115.3 distinctness inside a multi-target run, the one target per opponent
+//! of a per-opponent run (CR 601.2c), and filters that read another declared
+//! slot or exclude all earlier occurrences.
 //! [`retarget_dependencies`] classifies target-dependent filter reads
 //! exhaustively; any read it does not name
 //! (`SharesQuality`, target-dependent quantities, target-relative
@@ -31,18 +32,23 @@
 //! search as the fallback if that ever disagrees.
 //!
 //! # Solvers (W2')
-//! A pure distinctness run whose announced identities are all different is
-//! solved by bipartite matching (augmenting paths): there, W2's "no changed
-//! pair repeats an identity" equals "the final vector is all-different". Every
-//! other component (a run that already repeats an identity, a declared-slot
-//! dependency, the combined component) is solved by validator-checked
-//! depth-first search, pruned only by fixed pairs that already violate W2.
+//! A pure distinctness run whose announced identities and opponents are all
+//! different is solved by bipartite matching (augmenting paths): there, W2's "no
+//! changed pair repeats an identity or an opponent" equals "the final vector is
+//! all-different". A position is matched to the opponent it sits under, or to its
+//! object where it has none. One object can sit under two opponents only when it
+//! changed controller after it was announced; such a matching is solved again
+//! without each of the two picks. Every other component (a run that already
+//! repeats an identity or an opponent, a declared-slot dependency, the combined
+//! component) is solved by validator-checked depth-first search, pruned only by
+//! fixed pairs that already violate W2.
 
 use std::cell::Cell;
 
 use crate::game::ability_utils::{
-    chain_retarget_slots, declared_position_addresses, retarget_final_identities,
-    retarget_keep_is_distinct, retarget_positions_changed, SlotEnforcement,
+    chain_retarget_slots, declared_position_addresses, fanout_final_seat, node_at,
+    retarget_final_identities, retarget_keep_is_distinct, retarget_positions_changed,
+    SlotEnforcement,
 };
 use crate::game::engine::{validate_retarget_submission, EngineError, RetargetProposal};
 use crate::game::game_object::ObjectIncarnationRefExt;
@@ -56,6 +62,7 @@ use crate::types::game_state::{
     GameState, RetargetScope, RetargetSlotAddress, StackEntry, StackEntryKind,
 };
 use crate::types::identifiers::ObjectIncarnationRef;
+use crate::types::player::PlayerId;
 
 /// What a retarget position's legality reads of the OTHER positions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -413,10 +420,31 @@ pub(crate) type RetargetPick = Option<TargetRef>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ComponentSolver {
-    /// A pure distinctness run with all-different announced identities.
+    /// A pure distinctness run with all-different announced match keys.
     Matching,
     /// Validator-checked depth-first search.
     Search,
+}
+
+/// What a pick occupies in a matched run, at most one position each: the
+/// opponent it sits under (CR 601.2c), or its object (CR 115.3) in a run without
+/// per-opponent positions.
+#[derive(Debug, Clone)]
+enum MatchKey {
+    Seat(PlayerId),
+    Object(OccurrenceIdentity),
+}
+
+impl MatchKey {
+    fn same(&self, other: &MatchKey) -> bool {
+        match (self, other) {
+            (MatchKey::Seat(a), MatchKey::Seat(b)) => a == b,
+            (MatchKey::Object(a), MatchKey::Object(b)) => a.same_object(b),
+            (MatchKey::Seat(_), MatchKey::Object(_)) | (MatchKey::Object(_), MatchKey::Seat(_)) => {
+                false
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -621,10 +649,18 @@ impl<'s> RetargetSearch<'s> {
                 .iter()
                 .map(|&i| search.identity(i, &None))
                 .collect();
+            let keys: Vec<MatchKey> = positions
+                .iter()
+                .map(|&i| search.match_key(i, &None))
+                .collect();
             let all_different = announced
                 .iter()
                 .enumerate()
-                .all(|(a, x)| announced[..a].iter().all(|y| !x.same_object(y)));
+                .all(|(a, x)| announced[..a].iter().all(|y| !x.same_object(y)))
+                && keys
+                    .iter()
+                    .enumerate()
+                    .all(|(a, x)| keys[..a].iter().all(|y| !x.same(y)));
             search.components[k].solver = if pure_run && all_different {
                 ComponentSolver::Matching
             } else {
@@ -824,8 +860,25 @@ impl<'s> RetargetSearch<'s> {
         .expect("one identity per position")
     }
 
-    /// W2 (CR 115.3): whether two positions' picks are an admissible pair —
-    /// different runs, both unchanged, or different objects.
+    /// CR 601.2c + CR 102.3: the opponent `pick` sits under at `position`; `None`
+    /// outside a per-opponent run.
+    fn seat(&self, position: usize, pick: &RetargetPick) -> Option<PlayerId> {
+        let address = &self.slots[position];
+        let node = node_at(self.entry.ability()?, &address.path)?;
+        let changed_to = pick.as_ref().filter(|_| self.changed(position, pick));
+        fanout_final_seat(self.state, node, address.slot, changed_to)
+    }
+
+    fn match_key(&self, position: usize, pick: &RetargetPick) -> MatchKey {
+        match self.seat(position, pick) {
+            Some(player) => MatchKey::Seat(player),
+            None => MatchKey::Object(self.identity(position, pick)),
+        }
+    }
+
+    /// W2 (CR 115.3 + CR 601.2c): whether two positions' picks are an admissible
+    /// pair — different runs, both unchanged, or different objects under
+    /// different opponents.
     fn pair_admissible(
         &self,
         a: usize,
@@ -839,9 +892,13 @@ impl<'s> RetargetSearch<'s> {
         if !self.changed(a, pick_a) && !self.changed(b, pick_b) {
             return true;
         }
-        !self
+        let same_object = self
             .identity(a, pick_a)
-            .same_object(&self.identity(b, pick_b))
+            .same_object(&self.identity(b, pick_b));
+        let same_seat = self
+            .seat(a, pick_a)
+            .is_some_and(|seat| self.seat(b, pick_b) == Some(seat));
+        !same_object && !same_seat
     }
 
     /// Validate `assignment` with every other position kept.
@@ -860,11 +917,11 @@ impl<'s> RetargetSearch<'s> {
     ) -> Option<Vec<(usize, RetargetPick)>> {
         let component = &self.components[k];
         if component.solver == ComponentSolver::Matching {
-            // A pure distinctness run with all-different announced identities:
-            // every legal completion is an all-different matching, so a failed
+            // A pure distinctness run with all-different announced keys: every
+            // legal completion is an all-different matching, so a failed
             // matching is conclusive and never escalates to search. Only a
             // matching the validator refuses locally falls back to search.
-            let assignment = self.solve_matching(&component.positions, fixed)?;
+            let assignment = self.solve_matching(&component.positions, fixed, &[])?;
             if self.locally_accepted(&assignment) {
                 return Some(assignment);
             }
@@ -872,13 +929,17 @@ impl<'s> RetargetSearch<'s> {
         self.solve_search(&component.positions, fixed)
     }
 
-    /// Augmenting-path bipartite matching of positions to identities.
+    /// Augmenting-path bipartite matching of positions to match keys, without
+    /// the `banned` picks. Two matched picks that still are not an admissible
+    /// pair (one object under two opponents) cannot both stand, so a completion
+    /// lacks one of them: each is banned in turn.
     fn solve_matching(
         &self,
         positions: &[usize],
         fixed: &[Option<RetargetPick>],
+        banned: &[(usize, RetargetPick)],
     ) -> Option<Vec<(usize, RetargetPick)>> {
-        let options: Vec<Vec<(RetargetPick, OccurrenceIdentity)>> = positions
+        let options: Vec<Vec<(RetargetPick, MatchKey)>> = positions
             .iter()
             .map(|&position| {
                 let picks = match fixed.get(position).cloned().flatten() {
@@ -887,23 +948,28 @@ impl<'s> RetargetSearch<'s> {
                 };
                 picks
                     .into_iter()
+                    .filter(|pick| {
+                        !banned
+                            .iter()
+                            .any(|(at, banned)| *at == position && banned == pick)
+                    })
                     .map(|pick| {
-                        let identity = self.identity(position, &pick);
-                        (pick, identity)
+                        let key = self.match_key(position, &pick);
+                        (pick, key)
                     })
                     .collect()
             })
             .collect();
-        let mut keys: Vec<OccurrenceIdentity> = Vec::new();
-        for option in options.iter().flatten() {
-            if !keys.iter().any(|key| key.same_object(&option.1)) {
-                keys.push(option.1.clone());
+        let mut keys: Vec<MatchKey> = Vec::new();
+        for (_, key) in options.iter().flatten() {
+            if !keys.iter().any(|known| known.same(key)) {
+                keys.push(key.clone());
             }
         }
-        let key_of = |identity: &OccurrenceIdentity| {
+        let key_index = |key: &MatchKey| {
             keys.iter()
-                .position(|key| key.same_object(identity))
-                .expect("every identity has a key")
+                .position(|known| known.same(key))
+                .expect("every option's key is listed")
         };
         let edges: Vec<Vec<(usize, usize)>> = options
             .iter()
@@ -911,7 +977,7 @@ impl<'s> RetargetSearch<'s> {
                 option
                     .iter()
                     .enumerate()
-                    .map(|(choice, (_, identity))| (key_of(identity), choice))
+                    .map(|(choice, (_, key))| (key_index(key), choice))
                     .collect()
             })
             .collect();
@@ -950,7 +1016,19 @@ impl<'s> RetargetSearch<'s> {
             .map(|&(left, choice)| (positions[left], options[left][choice].0.clone()))
             .collect();
         assignment.sort_by_key(|(position, _)| *position);
-        Some(assignment)
+        let conflict = assignment.iter().enumerate().find_map(|(i, first)| {
+            assignment[..i]
+                .iter()
+                .find(|second| !self.pair_admissible(first.0, &first.1, second.0, &second.1))
+                .map(|second| [second.clone(), first.clone()])
+        });
+        let Some(conflict) = conflict else {
+            return Some(assignment);
+        };
+        conflict.into_iter().find_map(|pick| {
+            let banned: Vec<_> = banned.iter().cloned().chain([pick]).collect();
+            self.solve_matching(positions, fixed, &banned)
+        })
     }
 
     /// Validator-checked depth-first search over the undecided positions.
@@ -1005,8 +1083,9 @@ impl<'s> RetargetSearch<'s> {
     /// CR 115.7e: a complete pick vector extending `prefix` that the validator
     /// accepts, or `None` when none exists.
     pub(crate) fn completion(&self, prefix: &[RetargetPick]) -> Option<Vec<RetargetPick>> {
-        // W2 (CR 115.3): a decided prefix that already names one object twice
-        // inside a run (with a changed position) has no completion; no search
+        // W2 (CR 115.3 + CR 601.2c): a decided prefix that already names one
+        // object or one opponent twice inside a run (with a changed position)
+        // has no completion; no search
         // over the open positions can repair a fixed pair.
         let decided = &prefix[..prefix.len().min(self.len())];
         for (a, pick_a) in decided.iter().enumerate() {

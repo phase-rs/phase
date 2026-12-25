@@ -56590,7 +56590,9 @@ fn any_number_of_opponents_target_fanout_stays_one_clause() {
 }
 
 /// SYNTHETIC: no printed card gives this head a counted or further-restricted
-/// target. The nearest is Windgrace's Judgment, whose text is the reach guard.
+/// target. The nearest are Windgrace's Judgment, whose text is the reach guard,
+/// and, for "without reminder text", The Gaming Explainer's "For each player"
+/// ability.
 #[test]
 fn any_number_of_opponents_target_fanout_rejects_unsupported_bodies() {
     assert_any_number_of_opponents_target_fanout(&parse_effect_chain(
@@ -56616,6 +56618,86 @@ fn any_number_of_opponents_target_fanout_rejects_unsupported_bodies() {
         assert_eq!(def.multi_target, None, "{body}");
         assert_eq!(def.repeat_for, None, "{body}");
         assert_eq!(def.sub_ability, None, "{body}");
+    }
+}
+
+/// The `copier` of every spell copy `text` creates.
+fn copy_spell_copiers(name: &str, core_type: &str, text: &str) -> Vec<Option<ControllerRef>> {
+    let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+    let mut copiers = Vec::new();
+    let mut collect = |node: DefinitionNode<'_>| {
+        if let DefinitionNode::Ability(ability) = node {
+            if let Effect::CopySpell { copier, .. } = &*ability.effect {
+                copiers.push(copier.clone());
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    };
+    for ability in &parsed.abilities {
+        let _ = nodes::visit_ability_def(ability, &mut collect);
+    }
+    for trigger in &parsed.triggers {
+        let _ = nodes::visit_trigger(trigger, &mut collect);
+    }
+    copiers
+}
+
+/// CR 707.10: "that player copies it" puts the copy on the stack under the
+/// player whose spell triggered the ability.
+#[test]
+fn that_player_copies_names_the_triggering_player_as_copier() {
+    for (name, core_type, text) in [
+        (
+            "Precursor Golem",
+            "Creature",
+            "When this creature enters, create two 3/3 colorless Golem artifact creature tokens.\nWhenever a player casts an instant or sorcery spell that targets only a single Golem, that player copies that spell for each other Golem that spell could target. Each copy targets a different one of those Golems.",
+        ),
+        (
+            "Bonus Round",
+            "Sorcery",
+            "Until end of turn, whenever a player casts an instant or sorcery spell, that player copies it and may choose new targets for the copy.",
+        ),
+        (
+            "Mirrorwing Dragon",
+            "Creature",
+            "Flying\nWhenever a player casts an instant or sorcery spell that targets only this creature, that player copies that spell for each other creature they control that the spell could target. Each copy targets a different one of those creatures.",
+        ),
+        (
+            "Glimmervoid Basin",
+            "Plane",
+            "Whenever a player casts an instant or sorcery spell with a single target, that player copies that spell for each other spell, permanent, card not on the battlefield, and/or player the spell could target. Each copy targets a different one of them.\nWhenever chaos ensues, choose target creature. Each player except that creature's controller creates a token that's a copy of that creature.",
+        ),
+        (
+            "Izzet Steam Maze",
+            "Plane",
+            "Whenever a player casts an instant or sorcery spell, that player copies it. The player may choose new targets for the copy.\nWhenever chaos ensues, instant and sorcery spells you cast this turn cost {3} less to cast.",
+        ),
+    ] {
+        assert_eq!(
+            copy_spell_copiers(name, core_type, text),
+            [Some(ControllerRef::TriggeringPlayer)],
+            "{name}"
+        );
+    }
+}
+
+/// A copy whose printed copier is not the triggering player keeps no copier:
+/// Chain of Smog's is its target player, and Hive Mind's is each other player.
+#[test]
+fn other_copy_subjects_do_not_name_the_triggering_player_as_copier() {
+    for (name, core_type, text) in [
+        (
+            "Chain of Smog",
+            "Sorcery",
+            "Target player discards two cards. That player may copy this spell and may choose a new target for that copy.",
+        ),
+        (
+            "Hive Mind",
+            "Enchantment",
+            "Whenever a player casts an instant or sorcery spell, each other player copies that spell. Each of those players may choose new targets for their copy.",
+        ),
+    ] {
+        assert_eq!(copy_spell_copiers(name, core_type, text), [None], "{name}");
     }
 }
 

@@ -145,6 +145,10 @@ fn prepare_from_source(
     // copy this spell"): the targeted player. CR 702.144a (Demonstrate): the
     // `copier` override routes the copy to a player relative to the controller.
     let copy_controller = resolve_copy_controller(state, ability);
+    // CR 800.4d: a player who has left the game creates no copy.
+    if !crate::game::players::is_alive(state, copy_controller) {
+        return Ok(None);
+    }
 
     let (additional_modifications, starting_loyalty_from_casualty_sacrifice) = match &ability.effect
     {
@@ -373,6 +377,7 @@ fn prepare_from_source(
                 .map(ObjectIncarnationRef::from_object);
             if let Some(copy_ability) = entry.ability_mut() {
                 rewrite_copy_spell_object_targets(copy_ability, member, member_pin);
+                follow_fanout_seats(state, copy_ability);
             }
         }
     }
@@ -634,8 +639,9 @@ pub(crate) fn resolve_copy_controller(state: &GameState, ability: &ResolvedAbili
 
 /// CR 702.144a + CR 102.2 / CR 102.3: Resolve a `copier` `ControllerRef` to a
 /// concrete player relative to the copy's controller. Only the variants
-/// meaningful as a copier are handled: `You` (the controller) and `Opponent`
-/// (the controller's opponent). Other refs return `None`, so the caller falls
+/// meaningful as a copier are handled: `You` (the controller), `Opponent`
+/// (the controller's opponent) and `TriggeringPlayer` (CR 707.10: "that player
+/// copies it"). Other refs return `None`, so the caller falls
 /// back to the default controller. NOTE: with multiple opponents, "choose an
 /// opponent" (CR 702.144a) resolves to the first opponent in turn order; an
 /// interactive multiplayer choice is left as a follow-up. In two-player games
@@ -650,6 +656,18 @@ fn resolve_copier_player(
         ControllerRef::Opponent => crate::game::players::opponents(state, controller)
             .into_iter()
             .next(),
+        // CR 608.2c + CR 707.10: a copy created after a prompt still belongs to the player
+        // named by the resolving ability's own trigger event.
+        ControllerRef::TriggeringPlayer => crate::game::quantity::triggering_event_player(state)
+            .or_else(|| {
+                let entry = state.resolving_stack_entry.as_ref()?;
+                crate::game::quantity::triggering_event_player_in(
+                    state,
+                    Some(crate::game::targeting::StackTriggerContext::for_entry(
+                        state, entry,
+                    )),
+                )
+            }),
         ControllerRef::ScopedPlayer
         | ControllerRef::TargetPlayer
         | ControllerRef::TargetOpponent
@@ -660,7 +678,6 @@ fn resolve_copier_player(
         | ControllerRef::DefendingPlayer { .. }
         | ControllerRef::ChosenPlayer { .. }
         | ControllerRef::SourceChosenPlayer
-        | ControllerRef::TriggeringPlayer
         // CR 303.4b: Enchanted-player scope cannot resolve a copier. Fail closed.
         | ControllerRef::EnchantedPlayer
         // CR 102.1: no card scopes "the active player copies this spell";
@@ -722,7 +739,7 @@ pub(super) fn copy_count_for_source(
 
     // CR 707.10 / CR 614.1a: "if you would copy" — only the copy controller's
     // copy-additional replacements apply.
-    let controller = copy_controller(ability);
+    let controller = resolve_copy_controller(state, ability);
     // Keep `count` as `usize` and widen the `u32` modification values into it.
     // Widening (`value as usize`) is always lossless; the earlier `base as u32`
     // was a narrowing cast that could truncate on 64-bit targets.
@@ -1301,6 +1318,17 @@ fn rewrite_copy_spell_object_targets(
     ability.replace_target_occurrences(occurrences);
     for (_, child) in ability.child_links_mut() {
         rewrite_copy_spell_object_targets(child, new_target, new_target_pin);
+    }
+}
+
+/// CR 707.10d + CR 102.3: a per-opponent copy judges its new target under the
+/// opponent who controls it, on every link of the chain.
+fn follow_fanout_seats(state: &GameState, ability: &mut ResolvedAbility) {
+    for slot in 0..ability.targets.len() {
+        crate::game::ability_utils::follow_fanout_seat(state, ability, slot);
+    }
+    for (_, child) in ability.child_links_mut() {
+        follow_fanout_seats(state, child);
     }
 }
 
@@ -4253,6 +4281,126 @@ mod tests {
 
         let copy = copy_top_ability(PlayerId(0));
         assert_eq!(copy_count_with_replacements(&state, &copy, 1), 1);
+    }
+
+    /// CR 614.1a + CR 707.10: "if you would copy a spell" is the player who puts
+    /// the copy on the stack, so only that player's Twinning Staff adds a copy.
+    #[test]
+    fn copy_count_reads_the_copiers_twinning_staff() {
+        let staff = crate::parser::parse_oracle_text(
+            "If you would copy a spell one or more times, instead copy it that many times plus an additional time. You may choose new targets for the additional copy.\n{7}, {T}: Copy target instant or sorcery spell you control. You may choose new targets for the copy.",
+            "Twinning Staff",
+            &[],
+            &["Artifact".to_string()],
+            &[],
+        );
+        assert_eq!(staff.replacements.len(), 1);
+
+        for (staff_holder, copies) in [(PlayerId(1), 2), (PlayerId(0), 1)] {
+            let mut state = GameState::new_two_player(42);
+            push_twinning_staff(&mut state, ObjectId(50), staff_holder);
+            state
+                .objects
+                .get_mut(&ObjectId(50))
+                .expect("Twinning Staff")
+                .replacement_definitions = staff.replacements.clone().into();
+            let spell = ResolvedAbility::new(
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+                vec![],
+                ObjectId(10),
+                PlayerId(0),
+            );
+            push_spell(
+                &mut state,
+                ObjectId(10),
+                CardId(1),
+                PlayerId(0),
+                "Divination",
+                spell,
+                CastingVariant::Normal,
+            );
+            let mut copy = copy_top_ability(PlayerId(0));
+            let Effect::CopySpell { copier, .. } = &mut copy.effect else {
+                unreachable!("copy_top_ability copies a spell");
+            };
+            *copier = Some(ControllerRef::Opponent);
+            let source = state.stack.back().expect("the spell").clone();
+            assert_eq!(
+                copy_count_for_source(&state, &copy, &source, 1),
+                copies,
+                "Twinning Staff under {staff_holder:?}"
+            );
+        }
+    }
+
+    /// CR 707.10 + CR 800.4d: the triggering player puts the copy on the stack,
+    /// and a player who left the game puts none.
+    #[test]
+    fn copy_spell_copier_triggering_player_copies_only_while_in_the_game() {
+        for in_game in [true, false] {
+            let mut state = GameState::new(crate::types::format::FormatConfig::standard(), 3, 42);
+            let spell = ResolvedAbility::new(
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+                vec![],
+                ObjectId(10),
+                PlayerId(1),
+            );
+            push_spell(
+                &mut state,
+                ObjectId(10),
+                CardId(1),
+                PlayerId(1),
+                "Divination",
+                spell,
+                CastingVariant::Normal,
+            );
+            state.current_trigger_event = Some(GameEvent::SpellCast {
+                card_id: CardId(1),
+                object_id: ObjectId(10),
+                controller: PlayerId(1),
+                cast_mana_value: None,
+                cast_mana_spent: None,
+                cast_incarnation: None,
+                linked_exile: Vec::new(),
+            });
+            // The flag alone: leaving the game also removes the player's spell,
+            // which would stop the copy before the copier is read.
+            state.players[1].is_eliminated = !in_game;
+            let copy = ResolvedAbility::new(
+                Effect::CopySpell {
+                    target: TargetFilter::TriggeringSource,
+                    retarget: CopyRetargetPermission::KeepOriginalTargets,
+                    copier: Some(ControllerRef::TriggeringPlayer),
+                    additional_modifications: Vec::new(),
+                    starting_loyalty_from_casualty_sacrifice: false,
+                },
+                vec![],
+                ObjectId(20),
+                PlayerId(0),
+            );
+            let mut events = Vec::new();
+            resolve(&mut state, &copy, &mut events).expect("the copy effect resolves");
+
+            let controllers: Vec<_> = state.stack.iter().map(|entry| entry.controller).collect();
+            if in_game {
+                assert_eq!(controllers, [PlayerId(1), PlayerId(1)]);
+            } else {
+                assert_eq!(controllers, [PlayerId(1)]);
+            }
+            assert!(events.iter().any(|event| matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::CopySpell,
+                    ..
+                }
+            )));
+        }
     }
 
     /// CR 707.10 + CR 614.5: Regression — copying a *targeted* spell with

@@ -204,19 +204,26 @@ pub fn resolve(
         )
         .and_then(|search| {
             new_targets.into_iter().find_map(|new_target| {
-                let i = forced_retarget_target_position(
-                    exposed,
-                    &slot_pools,
-                    &current_targets,
-                    &new_target,
-                )?;
-                let position = search
-                    .slots()
-                    .iter()
-                    .position(|slot| *slot == exposed[i].address)?;
-                let mut picks = vec![None; search.len()];
-                picks[position] = Some(new_target);
-                search.validate(&picks).ok()
+                let next = |from| {
+                    forced_retarget_target_position(
+                        exposed,
+                        &slot_pools,
+                        &current_targets,
+                        &new_target,
+                        from,
+                    )
+                };
+                // CR 115.7b: a change that is illegal at one position may be
+                // legal at a later one.
+                std::iter::successors(next(0), |&i| next(i + 1)).find_map(|i| {
+                    let position = search
+                        .slots()
+                        .iter()
+                        .position(|slot| *slot == exposed[i].address)?;
+                    let mut picks = vec![None; search.len()];
+                    picks[position] = Some(new_target.clone());
+                    search.validate(&picks).ok()
+                })
             })
         });
         if let Some(post) = accepted {
@@ -418,8 +425,8 @@ fn base_exposed_prefix(bindings: &[RetargetSlotBinding]) -> &[RetargetSlotBindin
 /// CR 115.7a + CR 115.7b: Determine which addressed slot (if any) a forced
 /// single-target retarget's candidate legally changes. Mirrors
 /// `ability_utils::retarget_slot_violation`'s "changes && legal" conjunction on
-/// slot identity — the FIRST exposed position whose slot pool admits the
-/// candidate AND whose current target actually differs from it. CR 115.7a: "If
+/// slot identity — the FIRST exposed position at or after `from` whose slot pool
+/// admits the candidate AND whose current target actually differs from it. CR 115.7a: "If
 /// a target can't be changed to another legal target, the original target is
 /// unchanged" — if no slot qualifies, `None`.
 ///
@@ -439,14 +446,13 @@ fn forced_retarget_target_position(
     slot_pools: &[Vec<TargetRef>],
     current_targets: &[TargetRef],
     new_target: &TargetRef,
+    from: usize,
 ) -> Option<usize> {
     if exposed.len() == 1 {
-        return slot_pools
-            .first()
-            .is_some_and(|p| p.contains(new_target))
+        return (from == 0 && slot_pools.first().is_some_and(|p| p.contains(new_target)))
             .then_some(0);
     }
-    (0..exposed.len()).find(|&i| {
+    (from..exposed.len()).find(|&i| {
         let changes = current_targets.get(i).is_some_and(|cur| cur != new_target);
         let legal = slot_pools.get(i).is_some_and(|p| p.contains(new_target));
         changes && legal
@@ -725,13 +731,14 @@ fn legal_new_targets_for_entry(
 
     // CR 115.1 + CR 115.7d: the flat fanout pool is the union of the legal
     // object pools for the seats in the fanout. The addressing layer enforces
-    // the original seat binding per position. An empty union still belongs
+    // each position's own pool. An empty union still belongs
     // to this branch so the generic filter cannot offer unrelated objects.
     if crate::game::ability_utils::per_player_target_fanout_population(active_ability).is_some() {
-        return crate::game::ability_utils::per_player_fanout_retarget_options(
-            state,
-            active_ability,
-        );
+        // CR 115.7 + CR 109.5: the seats are those the spell's current controller
+        // sees; the ability is re-stamped only at resolution.
+        let mut controlled = active_ability.clone();
+        controlled.set_controller_recursive(pool_controller);
+        return crate::game::ability_utils::per_player_fanout_retarget_options(state, &controlled);
     }
 
     // CR 115.7: Standard targeted spell/ability — re-evaluate its own declared
