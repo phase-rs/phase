@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use engine::ai_support::{adversarial_swarm_witness, SwarmWitnessResult};
 use engine::game::combat::{
-    can_block_pair, can_block_pair_with_precomputed, collect_block_restriction_statics,
-    collect_blocker_allowed_statics, collect_blocker_restriction_statics,
-    creatures_not_held_by_defender, get_valid_attacker_ids, AttackTarget, BlockRestrictions,
-    CombatTaxPosture,
+    build_declare_attackers_waiting_for, can_block_pair, can_block_pair_with_precomputed,
+    collect_block_restriction_statics, collect_blocker_allowed_statics,
+    collect_blocker_restriction_statics, creatures_not_held_by_defender, AttackTarget,
+    BlockRestrictions, CombatTaxPosture,
 };
 use engine::game::combat_damage::combat_damage_amount;
 use engine::game::commander::commander_lethal_headroom;
@@ -20,7 +20,7 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::format::FormatTopology;
-use engine::types::game_state::GameState;
+use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::player::PlayerId;
@@ -3641,7 +3641,8 @@ fn can_attack(state: &GameState, obj_id: ObjectId) -> bool {
 
 /// Returns true when the AI can deal lethal damage this turn by attacking:
 /// - All opponent creatures are tapped (no blockers available)
-/// - The damage assigned by the AI's creatures that can attack >= the opponents' minimum life total
+/// - For some opponent, the damage assigned by the AI's creatures that can attack that
+///   player >= that player's life total
 ///
 /// Used in the pre-combat main phase to discourage spending resources (mana from
 /// dorks, convoke creatures) before attacking when a winning attack is available.
@@ -3671,14 +3672,38 @@ pub fn is_lethal_attack_available(state: &GameState, ai_player: PlayerId) -> boo
     if any_untapped_blocker {
         return false;
     }
-    // CR 508.1a: the engine lists the attacking team's eligible creatures; sum the AI's own.
-    let attack_power: i32 = get_valid_attacker_ids(state)
+    // Cheap upper bound: build the engine's attack prompt only if the board could kill.
+    let board_damage: i32 = state
+        .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .filter(|obj| obj.controller == ai_player)
+        .filter(|obj| {
+            obj.controller == ai_player && obj.card_types.core_types.contains(&CoreType::Creature)
+        })
         .map(assigned_damage)
         .sum();
-    attack_power >= min_opp_life
+    if board_damage < min_opp_life {
+        return false;
+    }
+    // CR 508.1b + CR 508.1c: a creature may be able to attack only some players, so
+    // read the engine's targets per attacker and total each opponent's separately.
+    let WaitingFor::DeclareAttackers {
+        valid_attack_targets_by_attacker: Some(targets_by_attacker),
+        ..
+    } = build_declare_attackers_waiting_for(state)
+    else {
+        return false;
+    };
+    opponents.iter().any(|&opp| {
+        let damage: i32 = targets_by_attacker
+            .iter()
+            .filter(|(_, targets)| targets.contains(&AttackTarget::Player(opp)))
+            .filter_map(|(id, _)| state.objects.get(id))
+            .filter(|obj| obj.controller == ai_player)
+            .map(assigned_damage)
+            .sum();
+        damage >= state.players[opp.0 as usize].life
+    })
 }
 
 /// Check if a creature has the absolute "can't be blocked" static ability.
@@ -4318,7 +4343,7 @@ mod tests {
     use crate::config::{create_config, AiDifficulty, Platform};
     use crate::planner::cached_position_hash;
     use crate::projection::ProjectionKey;
-    use engine::game::combat::{AttackerInfo, CombatState};
+    use engine::game::combat::{get_valid_attacker_ids, AttackerInfo, CombatState};
     use engine::game::game_object::ObjectIncarnationRefExt;
     use engine::game::scenario::{GameScenario, P0};
     use engine::game::scenario_db::GameScenarioDbExt;
@@ -4327,7 +4352,6 @@ mod tests {
         ContinuousModification, Duration, Effect, EffectScope, PreventionAmount, PreventionScope,
         ResolvedAbility, TargetFilter,
     };
-    use engine::types::game_state::WaitingFor;
     use engine::types::identifiers::CardId;
     use engine::types::keywords::ProtectionTarget;
     use rand::{rngs::SmallRng, SeedableRng};
@@ -13245,6 +13269,79 @@ Whenever this creature attacks while you have the most life or are tied for most
                 matches!(action, GameAction::CastSpell { object_id, .. } if object_id == ids[9]),
                 casts,
                 "one Wall tapped: {wall_tapped}, got {action:?}"
+            );
+        }
+    }
+
+    /// P0's ready Weathered Sentinels (2 damage) and two Forests, with Grizzly
+    /// Bears (the returned id) in hand, against opponents at `lives`. During its
+    /// last turn `attacked_by` attacked P0.
+    fn sentinels_board(lives: &[i32], attacked_by: Option<PlayerId>) -> (GameState, ObjectId) {
+        let mut scenario = GameScenario::new_n_player(lives.len() as u8 + 1, 42);
+        scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+        let sentinels = scenario
+            .add_creature_from_oracle(
+                PlayerId(0),
+                "Weathered Sentinels",
+                2,
+                5,
+                "Defender, reach, vigilance, trample\nThis creature can attack players who attacked you during their last turn as though it didn't have defender.\nWhenever this creature attacks, it gets +3/+3 and gains indestructible until end of turn.",
+            )
+            .id();
+        let db = crate::test_support::shared_integration_card_db();
+        for _ in 0..2 {
+            scenario.add_real_card(PlayerId(0), "Forest", Zone::Battlefield, db);
+        }
+        let bears = scenario.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Hand, db);
+        let mut state = scenario.build().state().clone();
+        for (player, &life) in state.players.iter_mut().skip(1).zip(lives) {
+            player.life = life;
+        }
+        if let Some(attacker) = attacked_by {
+            state
+                .attacked_defenders_last_turn
+                .entry(attacker)
+                .or_default()
+                .insert(PlayerId(0));
+        }
+        engine::game::layers::evaluate_layers(&mut state);
+        // The engine lists the Sentinels before a defending player is named.
+        assert_eq!(get_valid_attacker_ids(&state), [sentinels]);
+        (state, bears)
+    }
+
+    /// CR 702.3b + CR 508.1c: Weathered Sentinels can attack only a player who
+    /// attacked its controller last turn, so only that player's life counts.
+    #[test]
+    fn lethal_attack_counts_a_defender_only_against_players_it_can_attack() {
+        for (lives, attacked_by, lethal) in [
+            (&[2][..], None, false),
+            (&[2], Some(PlayerId(1)), true),
+            (&[3], Some(PlayerId(1)), false),
+            (&[2, 20], Some(PlayerId(2)), false),
+            (&[2, 20], Some(PlayerId(1)), true),
+            (&[1, 2], Some(PlayerId(2)), true),
+        ] {
+            let (state, _) = sentinels_board(lives, attacked_by);
+            assert_eq!(
+                is_lethal_attack_available(&state, PlayerId(0)),
+                lethal,
+                "lives {lives:?}, attacked by {attacked_by:?}"
+            );
+        }
+    }
+
+    /// With no player for the Sentinels to attack the Bears are cast; a lethal
+    /// Sentinels attack comes before them.
+    #[test]
+    fn holds_a_precombat_spell_only_when_a_defender_can_attack_for_lethal() {
+        for (attacked_by, casts) in [(None, true), (Some(PlayerId(1)), false)] {
+            let (state, bears) = sentinels_board(&[2], attacked_by);
+            let action = stable_combat_choice(&state, PlayerId(0));
+            assert_eq!(
+                matches!(action, GameAction::CastSpell { object_id, .. } if object_id == bears),
+                casts,
+                "attacked by {attacked_by:?}, got {action:?}"
             );
         }
     }
