@@ -66,7 +66,6 @@ const NON_VISUAL_EVENTS = new Set([
   // SagaChapterAbilityResolved; the observed ability's stack entry animates.
   "AbilityTriggered",
   "ReplacementApplied",
-  "Regenerated",
   "AttackersDeclared",
   "BlockersDeclared",
   "CombatDamageDealtToPlayer",
@@ -108,6 +107,27 @@ function isNonVisualEvent(event: GameEvent): boolean {
   return NON_VISUAL_EVENTS.has(event.type)
     || (event.type === "AbilityActivated" && event.data.kind === "Mana")
     || (event.type === "PlayerPerformedAction" && event.data.action === "FaceDilemma");
+}
+
+/** Events the normalizer takes out of the timed stream and hands back for a
+ *  later presenter: a regeneration shield consumed (CR 701.19a), a permanent
+ *  phased out (CR 702.26b) or back in (CR 702.26c). They add no step, take no
+ *  time, and never close or split the open beat. */
+export type CollectedEvent = Extract<
+  GameEvent,
+  { type: "Regenerated" | "PermanentPhasedOut" | "PermanentPhasedIn" }
+>;
+
+/** The timed steps and collected events from one normalization pass. */
+export interface NormalizedEventsResult {
+  steps: AnimationStep[];
+  collected: CollectedEvent[];
+}
+
+function isCollectedEvent(event: GameEvent): event is CollectedEvent {
+  return event.type === "Regenerated"
+    || event.type === "PermanentPhasedOut"
+    || event.type === "PermanentPhasedIn";
 }
 
 /** Events that always begin a new step, regardless of context. */
@@ -1124,7 +1144,23 @@ export function normalizeEvents(
   reported: GameEvent[],
   options?: NormalizeEventsOptions,
 ): AnimationStep[] {
-  let events = reported;
+  return normalizeEventsWithCollected(reported, options).steps;
+}
+
+/** Normalizes `reported` into timed steps, also returning the events collected
+ *  out of the timed stream for the dispatcher to read without spending a beat. */
+export function normalizeEventsWithCollected(
+  reported: GameEvent[],
+  options?: NormalizeEventsOptions,
+): NormalizedEventsResult {
+  const collected: CollectedEvent[] = [];
+  let events = reported.some(isCollectedEvent)
+    ? reported.filter((event) => {
+        if (!isCollectedEvent(event)) return true;
+        collected.push(event);
+        return false;
+      })
+    : reported;
   // Pair a marker to the move it reports, not to an earlier tutor of the same
   // object. Gallery/replayed batches can also report the marker first.
   let pendingMoves = new Map<number, GameEvent>();
@@ -1461,8 +1497,11 @@ export function normalizeEvents(
     step.duration = stepDuration(step.effects);
   }
 
-  return holdNamedGainsInReportOrder(
-    attachTargetsIllegalReports(events, steps, targetsIllegalReports, pacingMultipliers),
-    options?.preEventState,
-  );
+  return {
+    steps: holdNamedGainsInReportOrder(
+      attachTargetsIllegalReports(events, steps, targetsIllegalReports, pacingMultipliers),
+      options?.preEventState,
+    ),
+    collected,
+  };
 }
