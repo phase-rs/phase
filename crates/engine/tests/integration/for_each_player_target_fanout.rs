@@ -2114,7 +2114,10 @@ fn a_departed_caster_makes_no_further_bonus_round_copy() {
             .events,
     );
 
-    // The repetition is still parked under Bonus Round's trigger.
+    // The repetition is still parked under Bonus Round's trigger. Priority here
+    // is a known defect, not the rule (CR 117.2e: no player has priority while an
+    // ability is resolving); it is asserted only to show that the repetition is
+    // unfinished when P0 leaves.
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::Priority { player: P1 }
