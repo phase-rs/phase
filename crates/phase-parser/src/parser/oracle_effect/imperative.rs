@@ -3282,6 +3282,7 @@ pub(super) fn parse_targeted_action_ast(
                 let enters_under = bind_control_clause(
                     d.control,
                     name_entry_control_antecedent(Some(&target), ctx),
+                    ctx.entry_controller_for(Zone::Battlefield),
                 );
                 if is_mass {
                     Some(TargetedImperativeAst::ReturnAllToZone {
@@ -11556,6 +11557,7 @@ fn parse_destination_first_mass_put(
     let enters_under = bind_control_clause(
         destination.control,
         name_entry_control_antecedent(Some(&target), ctx),
+        ctx.entry_controller_for(destination.zone),
     );
     Some(TargetedImperativeAst::ReturnAllToZone {
         target,

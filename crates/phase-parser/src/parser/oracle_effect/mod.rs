@@ -27035,6 +27035,7 @@ fn try_parse_verb_and_target<'a>(
                 let enters_under = bind_control_clause(
                     d.control,
                     name_entry_control_antecedent(Some(&target), ctx),
+                    ctx.entry_controller_for(Zone::Battlefield),
                 );
                 // CR 400.7: Mass returns to the battlefield route to
                 // `ChangeZoneAll` regardless of `enter_with_counters`, threading
@@ -55648,23 +55649,6 @@ fn single_reveal_choice(clause: &ClauseIr) -> bool {
         && is_plain_effect_clause(clause)
 }
 
-/// CR 110.2a: the revealing player puts the card onto the battlefield.
-/// Explicit owner's control also lowers to None, so check the printed clause.
-#[inline(never)]
-fn bind_reveal_choice_entry(effect: &mut Effect, lower: &str) {
-    if let Effect::ChangeZone {
-        destination: Zone::Battlefield,
-        target: TargetFilter::ParentTarget,
-        enters_under,
-        ..
-    } = effect
-    {
-        if enters_under.is_none() && fold_control_clauses(lower).is_none() {
-            *enters_under = Some(ControllerRef::You);
-        }
-    }
-}
-
 /// CR 701.20e + CR 608.2d: "revealed it" names the optional disclosure of
 /// the single card just seen. No intervening instruction may change the top.
 fn optional_reveal_of_peek(clauses: &[ClauseIr]) -> bool {
@@ -58422,14 +58406,15 @@ fn parse_effect_chain_ir_body(
             Some(Effect::RevealHand { .. } | Effect::SearchLibrary { .. })
         );
         let mut named_hand_guard = false;
-        let mut reveal_choice_guard = false;
+        let mut instructed_entry_controller = None;
         let (condition, text) = if condition.is_none() {
             match leading_reveal_guard(&text, builder.clauses(), hand_or_search) {
                 Ok(None) => (None, text),
                 Ok(Some(guard)) => {
                     named_hand_guard = guard.named_hand;
-                    reveal_choice_guard =
-                        builder.clauses().last().is_some_and(single_reveal_choice);
+                    if builder.clauses().last().is_some_and(single_reveal_choice) {
+                        instructed_entry_controller = Some(ControllerRef::You);
+                    }
                     (Some(guard.gate), guard.body)
                 }
                 Err(UnboundRevealGuard) => {
@@ -60106,6 +60091,7 @@ fn parse_effect_chain_ir_body(
             .then(|| unless_payer_controller_antecedent(builder.clauses()))
             .flatten();
         let mut chunk_ctx = ParseContext {
+            instructed_entry_controller,
             subject: chunk_subject,
             // CR 608.2k: precedence for a bare object anaphor, nearest antecedent
             // first. A referent established by an EARLIER CLAUSE OF THIS CHAIN wins
@@ -61959,9 +61945,6 @@ fn parse_effect_chain_ir_body(
             } else {
                 replace_target_with_parent(&mut clause.effect);
             }
-        }
-        if reveal_choice_guard {
-            bind_reveal_choice_entry(&mut clause.effect, &text_lower);
         }
         crate::parser::oracle_ir::history_provenance::capture_own_history(
             &mut clause,
@@ -64848,6 +64831,7 @@ fn try_parse_put_zone_change_parts(
             let enters_under_spec = bind_control_clause(
                 fold_control_clauses(after_put_tp.lower),
                 name_entry_control_antecedent(Some(&target), ctx),
+                ctx.entry_controller_for(destination),
             );
             let enters_under = enters_under_spec.as_controller_ref();
             // CR 122.1 + CR 614.1c: Detect a trailing "with [N] [type] counter(s)
