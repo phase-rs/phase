@@ -2179,10 +2179,13 @@ fn reveal_this_way_gate_condition() -> AbilityCondition {
 /// selections, and peek-and-put-back forms are excluded: the count gate's
 /// population proof needs a fixed, unconditional reveal.
 fn is_plain_reveal_top_dig(effect: &Effect) -> bool {
-    matches!(
-        effect,
+    plain_reveal_top_player(effect) == Some(&TargetFilter::Controller)
+}
+
+fn plain_reveal_top_player(effect: &Effect) -> Option<&TargetFilter> {
+    match effect {
         Effect::Dig {
-            player: TargetFilter::Controller,
+            player,
             count: QuantityExpr::Fixed { .. },
             destination: None,
             keep_count: None,
@@ -2192,8 +2195,9 @@ fn is_plain_reveal_top_dig(effect: &Effect) -> bool {
             rest_destination: None,
             reveal: true,
             ..
-        }
-    )
+        } => Some(player),
+        _ => None,
+    }
 }
 
 /// CR 701.20a + CR 608.2c: the into-hand completion of a plain reveal-top
@@ -2287,11 +2291,21 @@ fn strip_reveal_top_count_gate(
 /// reveal-top is the chain's sole instruction, so the set holds only its
 /// revealed cards.
 fn reveal_top_gate_condition(filter: TargetFilter) -> AbilityCondition {
-    AbilityCondition::when_you_do_with_guard(revealed_set_contains(filter))
+    AbilityCondition::when_you_do_with_guard(revealed_set_contains(
+        filter,
+        conditions::ReferentPolarity::Affirmative,
+    ))
 }
 
 // CR 701.20a + CR 608.2c: test existence in the producer's disclosed set.
-fn revealed_set_contains(filter: TargetFilter) -> AbilityCondition {
+fn revealed_set_contains(
+    filter: TargetFilter,
+    polarity: conditions::ReferentPolarity,
+) -> AbilityCondition {
+    let (comparator, value) = match polarity {
+        conditions::ReferentPolarity::Affirmative => (Comparator::GE, 1),
+        conditions::ReferentPolarity::Negative => (Comparator::EQ, 0),
+    };
     AbilityCondition::QuantityCheck {
         lhs: QuantityExpr::Ref {
             qty: QuantityRef::FilteredTrackedSetSize {
@@ -2300,8 +2314,8 @@ fn revealed_set_contains(filter: TargetFilter) -> AbilityCondition {
                 destination: None,
             },
         },
-        comparator: Comparator::GE,
-        rhs: QuantityExpr::Fixed { value: 1 },
+        comparator,
+        rhs: QuantityExpr::Fixed { value },
     }
 }
 
@@ -55214,10 +55228,17 @@ fn is_plain_effect_clause(clause: &ClauseIr) -> bool {
 
 // A possessive subject can carry its only instruction as a wrapped child.
 fn is_plain_clause_head(clause: &ClauseIr) -> bool {
+    clause.player_scope.is_none()
+        && clause.repeat_for.is_none()
+        && clause.condition.is_none()
+        && has_no_instruction_riders(clause)
+}
+
+// Scope, repetition and the leading condition are checked by the caller.
+fn has_no_instruction_riders(clause: &ClauseIr) -> bool {
     !clause.is_optional
         && !clause.parsed.optional
         && !clause.parsed.optional_targeting
-        && clause.condition.is_none()
         && clause.parsed.condition.is_none()
         && clause.parsed.unlowered_guard.is_none()
         && clause.unless_pay.is_none()
@@ -55225,9 +55246,7 @@ fn is_plain_clause_head(clause: &ClauseIr) -> bool {
         && clause.parsed.duration.is_none()
         && clause.delayed_condition.is_none()
         && clause.prefix_delayed_condition.is_none()
-        && clause.player_scope.is_none()
         && clause.opponent_may_scope.is_none()
-        && clause.repeat_for.is_none()
         && clause.multi_target.is_none()
         && clause.parsed.multi_target.is_none()
         && clause.parsed.distribute.is_none()
@@ -55508,6 +55527,74 @@ fn named_hand_reveal(clauses: &[ClauseIr]) -> bool {
     }
 }
 
+// CR 701.20a: whose library a one-card public reveal shows. Assembly demotes
+// an unpatched public library Dig to RevealTop, so both shapes are the reveal.
+fn single_top_reveal_player(effect: &Effect) -> Option<&TargetFilter> {
+    match effect {
+        Effect::RevealTop { player, count: 1 } => Some(player),
+        Effect::Dig {
+            count: QuantityExpr::Fixed { value: 1 },
+            source,
+            ..
+        } if source.is_library() => plain_reveal_top_player(effect),
+        _ => None,
+    }
+}
+
+// CR 608.2c + CR 701.20a: one public disclosure per seat, then one copy
+// per matching card. The independent sibling must run even at zero copies.
+fn bind_revealed_copies(clauses: &mut [ClauseIr], filter: &TargetFilter) -> Option<()> {
+    let [reveal, copy, guard] = clauses else {
+        return None;
+    };
+    if ![&*reveal, &*copy, &*guard].iter().all(|c| {
+        c.disposition.is_plain_emit()
+            && has_no_instruction_riders(c)
+            && c.parsed.sub_ability.is_none()
+    }) || reveal.player_scope != Some(PlayerFilter::All)
+        || reveal.repeat_for.is_some()
+        || reveal.condition.is_some()
+        || single_top_reveal_player(&reveal.parsed.effect) != Some(&TargetFilter::ScopedPlayer)
+        || copy.incoming_link(reveal.boundary) != SubAbilityLink::SequentialSibling
+        || copy.player_scope.is_some()
+        || copy.condition.is_some()
+        || copy.repeat_timing != RepeatForTiming::SimultaneousInstances
+        || guard.incoming_link(copy.boundary) != SubAbilityLink::SequentialSibling
+        || guard.player_scope.is_some()
+        || guard.repeat_for.is_some()
+        || guard.condition
+            != Some(revealed_set_contains(
+                filter.clone(),
+                conditions::ReferentPolarity::Negative,
+            ))
+    {
+        return None;
+    }
+    let Some(AbilityCondition::QuantityCheck { lhs, .. }) = &guard.condition else {
+        return None;
+    };
+    if copy.repeat_for.as_ref() != Some(lhs) {
+        return None;
+    }
+    let Effect::CopyTokenOf {
+        target: target @ TargetFilter::ParentTarget,
+        source_filter: None,
+        owner: TargetFilter::Controller,
+        count: QuantityExpr::Fixed { value: 1 },
+        ..
+    } = &mut copy.parsed.effect
+    else {
+        return None;
+    };
+    *target = TargetFilter::TrackedSetFiltered {
+        id: TrackedSetId(0),
+        filter: Box::new(filter.clone()),
+        caused_by: None,
+    };
+    (copy.repeat_for, copy.repeat_timing) = RepeatCount::into_parts(None);
+    Some(())
+}
+
 /// CR 608.2c + CR 701.20a: bind a pile only across the placement of all
 /// its members. Before assembly a public library reveal can still be a Dig.
 fn placed_library_reveal(clauses: &[ClauseIr]) -> bool {
@@ -55535,26 +55622,16 @@ fn placed_library_reveal(clauses: &[ClauseIr]) -> bool {
     }
 }
 
-/// CR 701.20a + CR 608.2c: assembly turns an unpatched public Dig into
-/// RevealTop. Only its immediate child receives that reveal's object.
+/// CR 701.20a + CR 608.2c: only a single reveal's immediate child receives
+/// that reveal's object.
 fn single_top_reveal(clause: &ClauseIr) -> bool {
-    let effect = &clause.parsed.effect;
     clause.disposition.is_plain_emit()
         && clause.parsed.sub_ability.is_none()
         && clause.repeat_for.is_none()
         && clause.player_scope.is_none()
         && clause.delayed_condition.is_none()
         && clause.prefix_delayed_condition.is_none()
-        && (matches!(
-            effect,
-            Effect::RevealTop {
-                player: TargetFilter::Controller,
-                count: 1
-            }
-        ) || (is_plain_reveal_top_dig(effect)
-            && matches!(effect, Effect::Dig {
-                count: QuantityExpr::Fixed { value: 1 }, source, ..
-            } if source.is_library())))
+        && single_top_reveal_player(&clause.parsed.effect) == Some(&TargetFilter::Controller)
 }
 
 /// CR 701.20e + CR 608.2d: "revealed it" names the optional disclosure of
@@ -56305,6 +56382,7 @@ fn parse_effect_chain_ir_body(
     // the leading duration a later coordinated chunk of the sentence cannot see.
     let sentence_leading_duration = compute_sentence_leading_duration(&chunks);
     let mut builder = ClauseIrBuilder::new(full_text);
+    let mut plural_reveal_filter = None;
     let mut search_local_where_x = HashSet::new();
     let mut search_delivery_evidence = HashMap::new();
     let mut search_actor_carry = None;
@@ -58273,6 +58351,27 @@ fn parse_effect_chain_ir_body(
                 Some((cond, body)) => (Some(cond), body),
                 None => (None, text),
             }
+        } else {
+            (condition, text)
+        };
+        // CR 608.2c + CR 701.20a: reserve the plural route before hand and
+        // search fallback. Check the final sibling after clause construction.
+        let (condition, text) = if let Some((filter, body)) = conditions::plural_reveal_guard(&text)
+        {
+            if condition.is_some() || builder.clauses().len() != 2 || plural_reveal_filter.is_some()
+            {
+                unimplemented_clause(
+                    &mut builder,
+                    "reveal_outcome_unbound",
+                    normalized_text,
+                    chunk.boundary_after,
+                );
+                continue;
+            }
+            let gate =
+                revealed_set_contains(filter.clone(), conditions::ReferentPolarity::Negative);
+            plural_reveal_filter = Some(filter);
+            (Some(gate), body)
         } else {
             (condition, text)
         };
@@ -63871,6 +63970,13 @@ fn parse_effect_chain_ir_body(
     // anywhere in the chain is seen.
     let repeats_a_process = builder.repeats_a_process();
     demote_unproven_reveal_this_way_gates(builder.clauses_mut(), repeats_a_process);
+    if let Some(filter) = plural_reveal_filter {
+        if repeats_a_process || bind_revealed_copies(builder.clauses_mut(), &filter).is_none() {
+            if let Some(guard) = builder.clauses_mut().get_mut(2) {
+                guard.replace_with_gap("reveal_outcome_unbound");
+            }
+        }
+    }
 
     // CR 113.10 + chunk-splitter normalization: Bronzehide Lion's "and it loses
     // all other abilities" was pre-split by
