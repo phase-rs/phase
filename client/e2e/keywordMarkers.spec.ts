@@ -493,7 +493,8 @@ test.describe("a granted outlined shield", () => {
       },
     });
     await page.locator(`[data-hand-card][data-object-id="${blessing}"]`).dblclick();
-    await card(page, knight).click();
+    // Silver Knight is the only legal target; the {W/P} symbol asks how to pay.
+    await page.getByRole("button", { name: "Pay", exact: true }).click();
     await page.getByRole("button", { name: "Resolve", exact: true }).click();
     await page.getByRole("button", { name: /artifacts/i }).click();
 
