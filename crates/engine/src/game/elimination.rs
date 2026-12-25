@@ -917,6 +917,13 @@ pub(crate) fn eliminate_players(
         super::engine::take_and_restore_stack_resolution_session(state);
     }
     let object_departure = ObjectDeparture::for_game(state);
+    // CR 121.6b: whether a leaver is asked inside a substitute in work that goes on,
+    // read while the leavers' objects are still on the stack.
+    let left_inside_surviving_work = state
+        .waiting_for
+        .acting_player()
+        .is_some_and(|chooser| leaving_set.contains(&chooser))
+        && super::replacement::departed_choice_sits_in_surviving_work(state, &leaving_set);
     let interrupted_replacement =
         super::engine_replacement::capture_replacement_before_departure(state, &leaving_set);
     let staged_optional_sacrifice_decline =
@@ -1230,6 +1237,32 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 }
             };
+        // CR 121.6b + CR 117.2e: finish the draw a departed chooser left in flight; the
+        // resolution it belongs to is then owed its remaining instructions.
+        if left_inside_surviving_work
+            && matches!(
+                replacement_settlement,
+                super::engine_resolution_choices::DepartureSettlement::NotSettled
+            )
+        {
+            match super::engine_replacement::finish_work_a_departed_choice_left(
+                state,
+                &leaving_set,
+                events,
+            ) {
+                Ok(super::engine_resolution_choices::DepartureSettlement::Settled) => {
+                    resume = DepartureResume::ResolutionTail;
+                }
+                Ok(super::engine_resolution_choices::DepartureSettlement::NotSettled) => {}
+                Err(error) => {
+                    tracing::error!(%error, "a surviving player's work was not finished after a departure");
+                    debug_assert!(
+                        false,
+                        "a surviving player's work was not finished after a departure: {error}"
+                    );
+                }
+            }
+        }
         // CR 800.4a + CR 608.2m + CR 800.4g/800.4h: once every departure,
         // control-effect end and stack removal above has settled, reconcile an
         // active per-player zone choice against the final set of living
@@ -1859,6 +1892,23 @@ pub(crate) fn eliminate_players(
                     None,
                 );
             }
+        }
+
+        // CR 800.4a: a surviving player's keep choice belongs to the ability that flips.
+        // Once that ability's controller has left, there is nothing to answer.
+        if super::effects::flip_coin::keep_choice_is_orphaned(state, &leaving_set) {
+            state.set_waiting_for(WaitingFor::Priority {
+                player: super::engine::living_priority_seat(state),
+            });
+        }
+
+        // CR 800.4a: a coin-flip run parked beneath a prompt this departure ended
+        // goes with its controller, and so do the instructions after it. A run whose
+        // flipper left ends too, and a surviving controller's next instruction is owed.
+        if matches!(state.waiting_for, WaitingFor::Priority { .. })
+            && super::effects::flip_coin::abandon_runs_of_departed(state, &leaving_set)
+        {
+            resume = DepartureResume::ResolutionTail;
         }
 
         // CR 800.4a + CR 608.2m + CR 608.2n: a paused spell the departure sweeps
@@ -4565,16 +4615,17 @@ fn abandon_source_bound_resolution_prompt(
         return;
     }
 
-    // CR 800.4a + CR 121.6b + CR 117.2e: under a parked draw unless payment that outlives
-    // this departure, the leaver's prompt is a choice inside a substitute for
-    // one of the payment's draws (Abundance's land-or-nonland, after Notion
-    // Thief made that draw the leaver's). Only the leaver's part of that
-    // substitute is abandoned: their draw instructions, the continuations
-    // they control and the one their choice deferred. The payer's own draw
-    // sequence and the resolution the payment settles are not the leaver's to
-    // abandon; they stay, and resume at the concession's action boundary
+    // CR 800.4a + CR 121.6b + CR 117.2e: the leaver's prompt can be a choice inside a
+    // substitute in a surviving player's work (Abundance's land-or-nonland, after
+    // Notion Thief made that player's draw the leaver's). Only the
+    // leaver's part of that substitute is abandoned: their draw instructions, the
+    // continuations they control and the one their choice deferred. The survivor's
+    // own draw sequence and the resolution it belongs to are not the leaver's to
+    // abandon. They stay, and resume once every departure has settled
+    // (`engine_replacement::finish_work_a_departed_choice_left`), or for a parked
+    // unless payment at the concession's action boundary
     // (`engine::reconcile_parked_unless_payment_after_departure`).
-    if super::engine_payment_choices::draw_payment_is_parked(state)
+    if super::replacement::departed_choice_sits_in_surviving_work(state, leaving_set)
         && !selecting_resolution_sacrifice
         && !parked_resolution_sacrifice
     {

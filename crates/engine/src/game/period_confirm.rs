@@ -3290,14 +3290,15 @@ fn proof_forced_answer(replay: &GameState) -> Option<GameAction> {
             } => Some(GameAction::SelectDieRolls {
                 ignore_indices: ignorable_indices[..*ignore_count].to_vec(),
             }),
-            // CR 614.1a + CR 705.1: when every coin shows one result, keeping any keeps it.
-            WaitingFor::CoinFlipKeepChoice {
-                results,
-                keep_count,
-                ..
-            } if results.iter().all(|won| *won == results[0]) => {
+            // CR 614.1a + CR 705.1: when every coin of a set shows one result, keeping any
+            // keeps it.
+            WaitingFor::CoinFlipKeepChoice { sets, .. }
+                if sets
+                    .iter()
+                    .all(|coins| coins.iter().all(|coin| *coin == coins[0])) =>
+            {
                 Some(GameAction::SelectCoinFlips {
-                    keep_indices: (0..*keep_count).collect(),
+                    keep_indices: vec![0; sets.len()],
                 })
             }
             _ => None,
@@ -6047,6 +6048,7 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::ZoneCardCount { .. }
         | Q::TargetZoneCardCount { .. }
         | Q::CardsExiledBySource { .. }
+        | Q::CrewHistoryCount { .. }
         | Q::DeployedBossCount
         | Q::Devotion { .. }
         | Q::UnspentMana { .. }
@@ -10503,6 +10505,16 @@ mod tests {
         assert!(crossing_explains(&[five], &[six]));
     }
 
+    /// CR 702.122c: crew payments record crewed-by pairs in this turn's crew ledger, so its count changes within a turn.
+    #[test]
+    fn in_class_reads_crew_history_count_on_both_sides() {
+        use crate::types::ability::{CrewRelation, QuantityRef};
+
+        for relation in [CrewRelation::CrewedSource, CrewRelation::CrewedBySource] {
+            assert!(in_class(&QuantityRef::CrewHistoryCount { relation }));
+        }
+    }
+
     /// CR 500.1 + CR 514.2 + CR 603.4: `DamageDealtThisTurn` is in-class only for
     /// `TurnWindow::ThisTurn` (Wall of Resistance on the battlefield), not for
     /// `TurnWindow::LastTurn` (Command the Stage in the graveyard, whose last-turn snapshot is
@@ -11195,12 +11207,12 @@ mod tests {
             };
             state
         };
-        let coin_keep = |results: Vec<bool>| {
+        use crate::types::ability::CoinFlipResult;
+        let coin_keep = |sets: &[&[CoinFlipResult]]| {
             let mut state = GameState::new_two_player(7);
             state.waiting_for = WaitingFor::CoinFlipKeepChoice {
                 player: PlayerId(0),
-                results,
-                keep_count: 1,
+                sets: sets.iter().map(|coins| coins.to_vec()).collect(),
                 call: None,
             };
             state
@@ -11220,14 +11232,22 @@ mod tests {
             zone(vec![a, b], 1, false, false),
             zone(vec![a, b], 2, false, false),
             die_keep(),
-            coin_keep(vec![false, false]),
+            coin_keep(&[&[CoinFlipResult::Lost, CoinFlipResult::Lost]]),
+            coin_keep(&[
+                &[CoinFlipResult::Lost, CoinFlipResult::Lost],
+                &[CoinFlipResult::Won, CoinFlipResult::Won],
+            ]),
         ];
         let refused = [
             named(&["1", "2"], Some(FreeEntry::Number { min: 0, max: 9 })),
             zone(vec![a, b], 1, true, false),
             zone(vec![a, b], 1, false, true),
             zone(vec![a, b], 2, false, true),
-            coin_keep(vec![true, false]),
+            coin_keep(&[&[CoinFlipResult::Won, CoinFlipResult::Lost]]),
+            coin_keep(&[
+                &[CoinFlipResult::Lost, CoinFlipResult::Lost],
+                &[CoinFlipResult::Won, CoinFlipResult::Lost],
+            ]),
         ];
         let live_reads = [
             (Some(ChoicePoint::ResolutionSet), None),
@@ -11258,6 +11278,12 @@ mod tests {
                     None,
                     Some(GameAction::SelectCoinFlips {
                         keep_indices: vec![0]
+                    })
+                ),
+                (
+                    None,
+                    Some(GameAction::SelectCoinFlips {
+                        keep_indices: vec![0, 0]
                     })
                 ),
             ]
