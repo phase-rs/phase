@@ -1835,8 +1835,6 @@ function GamePageContent({
       let fanRight = -Infinity;
       // The fan's right edge includes the graveyard wing and the companion, which are not hand cards.
       for (const card of document.querySelectorAll(FAN_EDGE_SELECTOR)) {
-        // A leaving card fades where it stood: it is no longer part of the fan.
-        if (card.closest("[data-hand-leaving]")) continue;
         fanRight = Math.max(fanRight, card.getBoundingClientRect().right);
       }
       if (Number.isFinite(fanRight) && baseWidth > 0) {
