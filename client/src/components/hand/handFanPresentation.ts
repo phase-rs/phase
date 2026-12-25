@@ -287,7 +287,8 @@ function sliverTest(card: HTMLElement, reach: number): (y: number) => boolean {
   if (document.querySelector("[data-hand-hold-patch]")) return () => true;
   const near = HOLD_PATCH_TIP_PX + reach * HOLD_PATCH_TIP_ROUNDING;
   const tips = Array.from(document.querySelectorAll("[data-hand-card], [data-zone-fan-card], [data-companion-fan-card]"))
-    .filter((other) => other !== card)
+    // A leaving card is painted out of the way and the page's hit test never finds it.
+    .filter((other) => other !== card && !other.closest("[inert]"))
     .flatMap((other) => [other.querySelector("[data-card-carry]") ?? other, ...other.querySelectorAll("[data-fan-badge]")])
     .flatMap((part) => {
       const { top, bottom } = part.getBoundingClientRect();

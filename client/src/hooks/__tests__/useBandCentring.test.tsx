@@ -69,6 +69,26 @@ function element(parent: HTMLElement, attributes: Record<string, string>, rect: 
   return node;
 }
 
+/** Records what a node's style transition is set to. */
+function recordTransitionWrites(node: HTMLElement) {
+  const writes: string[] = [];
+  const style = node.style;
+  const own = Object.getOwnPropertyDescriptor(style, "transition");
+  let value = style.transition;
+  Object.defineProperty(style, "transition", {
+    configurable: true,
+    get: () => value,
+    set: (next: string) => { writes.push(next); value = next; },
+  });
+  return {
+    writes,
+    restore: () => {
+      if (own) Object.defineProperty(style, "transition", own);
+      else Reflect.deleteProperty(style, "transition");
+    },
+  };
+}
+
 const shift = () => Number.parseFloat(document.documentElement.style.getPropertyValue("--band-centre-shift"));
 
 describe("centreBandWithHand", () => {
@@ -128,6 +148,89 @@ describe("centreBandWithHand", () => {
       [{ translate: `${before - shift()}px 0` }, { translate: "0px 0" }],
       { duration: 220, easing: "cubic-bezier(0.2, 0, 0, 1)", composite: "add" },
     );
+  });
+
+  it("leaves the row's transition and offset alone when a hand change keeps the target", () => {
+    renderHook(() => useBandCentring(true));
+    const before = shift();
+    const watch = recordTransitionWrites(row);
+    let reads = 0;
+    Object.defineProperty(row, "offsetLeft", { get: () => { reads += 1; return 0; } });
+    try {
+      hand.append(element(hand, { "data-hand-card": "" }, () => box(320, 60)));
+      centreBandWithHand();
+      expect(shift()).toBe(before);
+      expect(watch.writes).toEqual([]);
+      expect(reads).toBe(0);
+    } finally {
+      watch.restore();
+    }
+  });
+
+  it("leaves the row's transition and offset alone when a card leaves, with the target unchanged", () => {
+    renderHook(() => useBandCentring(true));
+    const before = shift();
+    const watch = recordTransitionWrites(row);
+    let reads = 0;
+    Object.defineProperty(row, "offsetLeft", { get: () => { reads += 1; return 0; } });
+    try {
+      const leaving = element(hand, {}, () => box(0, 0));
+      leaving.setAttribute("inert", "");
+      element(leaving, { "data-hand-card": "" }, () => box(1000, CARD));
+      centreBandWithHand();
+      expect(shift()).toBe(before);
+      expect(watch.writes).toEqual([]);
+      expect(reads).toBe(0);
+    } finally {
+      watch.restore();
+    }
+  });
+
+  it("glides the organizer button once when its layout moves and the target stays", () => {
+    const button = element(row, { "data-hand-organizer": "" }, () => box(950, 24));
+    Object.defineProperty(button, "offsetWidth", { get: () => 24 });
+    const animate = vi.fn();
+    button.animate = animate;
+    renderHook(() => useBandCentring(true));
+    const watch = recordTransitionWrites(row);
+    try {
+      const before = shift();
+      button.getBoundingClientRect = () => box(900, 24);
+      centreBandWithHand();
+      expect(shift()).toBe(before);
+      expect(animate).toHaveBeenCalledOnce();
+      expect(watch.writes).toEqual([]);
+    } finally {
+      watch.restore();
+    }
+  });
+
+  it("does not take the row out of its glide for a resize", () => {
+    renderHook(() => useBandCentring(true));
+    const before = shift();
+    const watch = recordTransitionWrites(row);
+    try {
+      pilesWidth = 200;
+      window.dispatchEvent(new Event("resize"));
+      expect(shift()).not.toBe(before);
+      expect(watch.writes).toEqual([]);
+    } finally {
+      watch.restore();
+    }
+  });
+
+  it("does not take the row out of its glide when the piles widget is restyled", async () => {
+    renderHook(() => useBandCentring(true));
+    const before = shift();
+    const watch = recordTransitionWrites(row);
+    try {
+      pilesWidth = 200;
+      document.querySelector<HTMLElement>('[data-flex-zone="playerPiles"]')!.setAttribute("style", "left: 10px");
+      await vi.waitFor(() => expect(shift()).not.toBe(before));
+      expect(watch.writes).toEqual([]);
+    } finally {
+      watch.restore();
+    }
   });
 
   it("does not count a card that is leaving as the hand's width", () => {

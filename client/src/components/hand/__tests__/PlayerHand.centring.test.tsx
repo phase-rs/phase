@@ -1,6 +1,8 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { CompanionInfo, GameAction } from "../../../adapter/types.ts";
+
 const centring = vi.hoisted(() => ({ centre: vi.fn() }));
 vi.mock("../../../hooks/useBandCentring.ts", () => ({ centreBandWithHand: () => centring.centre() }));
 
@@ -17,6 +19,20 @@ const stateWith = (hand: number[]) => gameStateFactory
   .withObjects(...CARDS)
   .activePlayer(0).inPhase("PreCombatMain").priority(0)
   .build();
+// Flashback and "cast from exile" cards: they appear as wings only through legal actions.
+const GRAVEYARD_CARD = gameObjectFactory.withId(405).instant().inGraveyard().named("Think Twice").build();
+const EXILE_CARD = gameObjectFactory.withId(406).creature(3, 3).inExile().named("Misthollow Griffin").build();
+const cast = (id: number): GameAction => ({ type: "CastSpell", data: { object_id: id, card_id: id, targets: [] } });
+const stateWithWings = ({ hand, graveyard = [], exile = [], companion }: {
+  hand: number[];
+  graveyard?: number[];
+  exile?: number[];
+  companion?: CompanionInfo;
+}) => gameStateFactory
+  .withPlayers({ id: 0, hand, graveyard, companion }, 1)
+  .withObjects(...CARDS, GRAVEYARD_CARD, EXILE_CARD)
+  .activePlayer(0).inPhase("PreCombatMain").priority(0)
+  .build({ exile });
 
 describe("PlayerHand centring", () => {
   beforeEach(() => {
@@ -57,10 +73,40 @@ describe("PlayerHand centring", () => {
     const next = stateWith([402]);
     next.players[0].graveyard = [401];
     next.objects[401] = { ...next.objects[401], zone: "Graveyard" };
-    act(() => useGameStore.setState({
-      gameState: next, legalActionsByObject: { 401: [{ type: "CastSpell", data: { object_id: 401, card_id: 401, targets: [] } }] },
-    }));
+    setGameStoreForTest({
+      gameState: next, legalActionsByObject: { 401: [cast(401)] },
+    });
     expect(container.querySelector("[data-zone-fan-card]")).not.toBeNull();
+    expect(centring.centre).toHaveBeenCalledOnce();
+  });
+
+  it("is asked for when a castable graveyard card loses its action, with the hand unchanged", () => {
+    const state = stateWithWings({ hand: [401, 402], graveyard: [405] });
+    setGameStoreForTest({ gameMode: "local", gameState: state, legalActionsByObject: { 405: [cast(405)] } });
+    const { container } = render(<PlayerHand slimBar />);
+    expect(container.querySelector("[data-zone-fan-card]")).not.toBeNull();
+    centring.centre.mockClear();
+    setGameStoreForTest({ gameState: state, legalActionsByObject: {} });
+    expect(centring.centre).toHaveBeenCalledOnce();
+  });
+
+  it("is asked for when a castable exile card loses its action, with the hand unchanged", () => {
+    const state = stateWithWings({ hand: [401, 402], exile: [406] });
+    setGameStoreForTest({ gameMode: "local", gameState: state, legalActionsByObject: { 406: [cast(406)] } });
+    const { container } = render(<PlayerHand slimBar />);
+    expect(container.querySelector("[data-zone-fan-card]")).not.toBeNull();
+    centring.centre.mockClear();
+    setGameStoreForTest({ gameState: state, legalActionsByObject: {} });
+    expect(centring.centre).toHaveBeenCalledOnce();
+  });
+
+  it("is asked for when the companion leaves the fan, with the hand unchanged", () => {
+    const companion: CompanionInfo = { card: { card: { name: "Lurrus of the Dream-Den" }, count: 1 }, used: false };
+    setGameStoreForTest({ gameMode: "local", gameState: stateWithWings({ hand: [401, 402], companion }) });
+    const { container } = render(<PlayerHand slimBar />);
+    expect(container.querySelector("[data-companion-fan-card]")).not.toBeNull();
+    centring.centre.mockClear();
+    setGameStoreForTest({ gameState: stateWithWings({ hand: [401, 402], companion: { ...companion, used: true } }) });
     expect(centring.centre).toHaveBeenCalledOnce();
   });
 
@@ -70,7 +116,7 @@ describe("PlayerHand centring", () => {
       usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
       setGameStoreForTest({ gameMode: "local", gameState: stateWith([401, 402]) });
       render(<PlayerHand slimBar />);
-      act(() => useGameStore.setState({ gameState: stateWith([401, 402, 403]) }));
+      setGameStoreForTest({ gameState: stateWith([401, 402, 403]) });
       expect(centring.centre).not.toHaveBeenCalled();
       // The row may still be on its way when motion comes back: it is not taken out of its glide.
       act(() => usePreferencesStore.setState({ animationSpeedMultiplier: 1 }));

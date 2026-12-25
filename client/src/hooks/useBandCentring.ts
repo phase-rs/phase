@@ -27,9 +27,9 @@ function glide(button: HTMLElement, from: DOMRect): void {
 }
 
 /**
- * Centre the band for a hand that just got wider or narrower, from the layout effect of that render. The
- * hand's row takes its new place at once: the cards then make room and follow the row in one movement,
- * where a row gliding on its own would carry them back and forth. The bar keeps its glide.
+ * Centre the band for a hand that just got wider or narrower, from the layout effect of that render. When the
+ * band's centre moves, the hand's row takes its new place at once: the cards then make room and follow the row
+ * in one movement, where a row gliding on its own would carry them back and forth. The bar keeps its glide.
  */
 export function centreBandWithHand(): void {
   recentre?.();
@@ -172,13 +172,16 @@ export function useBandCentring(active: boolean): void {
       // The organizer button rides in the row and no card carries it along: it takes the row's glide itself.
       const button = row?.querySelector<HTMLElement>("[data-hand-organizer]");
       const from = button?.getBoundingClientRect();
-      if (row) row.style.transition = "none";
+      const before = root.style.getPropertyValue("--band-centre-shift");
       measureAndSettle();
+      // A target that stayed put needs no jump: a glide already running is left to finish.
+      if (row && root.style.getPropertyValue("--band-centre-shift") !== before) {
+        row.style.transition = "none";
+        // Read the new place while no transition applies, so that none starts.
+        void row.offsetLeft;
+        row.style.transition = "";
+      }
       if (button && from) glide(button, from);
-      if (!row) return;
-      // Read the new place while no transition applies, so that none starts.
-      void row.offsetLeft;
-      row.style.transition = "";
     };
     measureAndSettle();
     const mounts = new MutationObserver(measureAndSettle);
