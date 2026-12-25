@@ -113,6 +113,8 @@ vi.mock("../ParticleCanvas.tsx", async () => {
 const X = 7;
 const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
 const elves = gameObjectFactory.withId(X).named("Llanowar Elves").creature(1, 1);
+// Colossal Dreadmaw — 6/6 Dinosaur with trample for {4}{G}{G}.
+const dreadmaw = gameObjectFactory.withId(X).named("Colossal Dreadmaw").creature(6, 6);
 
 function stateWith(object: GameObject): GameState {
   return buildGameState({ objects: buildObjectMap({ ...object, display_visible_to_viewer: true }) });
@@ -133,9 +135,9 @@ function seedCast() {
   seed(spellCast, elves.inHand().build(), elves.params({ zone: "Stack" }).build());
 }
 
-function seedResolve(manaValue: number) {
-  const before = elves.params({ zone: "Stack", incarnation: 3 }).build();
-  const after: GameObject = elves.onBattlefield().params({ incarnation: 4 }).build();
+function seedResolve(card: typeof elves, manaValue: number) {
+  const before = card.params({ zone: "Stack", incarnation: 3 }).build();
+  const after: GameObject = card.onBattlefield().params({ incarnation: 4 }).build();
   const event = { type: "ZoneChanged", data: {
     object_id: X, from: "Stack", to: "Battlefield", record: { entered_incarnation: 4 },
   } } as const;
@@ -332,7 +334,7 @@ describe("commit-owned cast and arrival", () => {
     // Classic: no WebGL layer is mounted, so the DOM landing press carries the mana band.
     usePreferencesStore.setState({ cardAnimationStyle: "classic" });
     layer.supported = true;
-    const classicEvent = seedResolve(6);
+    const classicEvent = seedResolve(dreadmaw, 6);
     const classicView = render(<div />);
     renderOverlay();
     const classicSurface = landingSurface();
@@ -365,7 +367,7 @@ describe("commit-owned cast and arrival", () => {
     usePreferencesStore.setState({ cardAnimationStyle: "webgl" });
     useAnimationStore.getState().clearQueue();
     useGameStore.getState().reset();
-    const reducedEvent = seedResolve(6);
+    const reducedEvent = seedResolve(dreadmaw, 6);
     const reducedView = render(<div />);
     renderOverlay();
     const reducedSurface = landingSurface();

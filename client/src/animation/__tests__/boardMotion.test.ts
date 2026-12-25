@@ -25,18 +25,23 @@ afterEach(() => {
 describe("boardFlightFrame landing", () => {
   it("travels on t^1.6 only with a landing spec; casts and spell fades keep the smoothstep", () => {
     const landing: LandingSpec = { power: 1.6, pressX: 1.025, pressY: 0.96, specks: 70, dust: true };
-    const t = 0.5;
+    // A quarter of the way: smoothstep progress is 0.15625, not a linear 0.25.
+    const t = 0.25;
     const smooth = t * t * (3 - 2 * t);
+    expect(smooth).toBe(0.15625);
     const permanent = boardFlightFrame("resolve-permanent", FROM, TO, BOARD_LAND_MS * t, BOARD_LAND_MS, 0, landing);
     expect(permanent.x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * t ** 1.6, 6);
     expect(permanent.x).not.toBeCloseTo(FROM.x + (TO.x - FROM.x) * smooth, 3);
 
     const cast = boardFlightFrame("cast", FROM, TO, BOARD_CAST_MS * t, BOARD_CAST_MS, 0, null);
     expect(cast.x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * smooth, 6);
+    expect(cast.x).not.toBeCloseTo(FROM.x + (TO.x - FROM.x) * t, 3);
     const fadeMs = boardFlightMs("resolve-spell");
     const fade = boardFlightFrame("resolve-spell", FROM, TO, fadeMs * t, fadeMs, 0, null);
     expect(fade.x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * smooth, 6);
+    expect(fade.x).not.toBeCloseTo(FROM.x + (TO.x - FROM.x) * t, 3);
     expect(fade.alpha).toBeCloseTo(1 - smooth, 6);
+    expect(fade.alpha).not.toBeCloseTo(1 - t, 3);
   });
 
   it("presses deepest 30 ms after touchdown and is back at rest at 110 ms", () => {
