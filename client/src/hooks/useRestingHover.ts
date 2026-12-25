@@ -98,12 +98,16 @@ export function useRestingHover(
   const unhold = useRef<(() => void) | null>(null);
   const stopWaiting = useRef<(() => void) | null>(null);
   const unfollow = useRef<(() => void) | null>(null);
-  const forgetRest = useCallback(() => {
+  // Drops the timer or the wait for a flight, and keeps following the pointer.
+  const forgetWait = useCallback(() => {
     window.clearTimeout(timer.current);
     stopWaiting.current?.();
     stopWaiting.current = null;
-    unfollow.current?.();
   }, []);
+  const forgetRest = useCallback(() => {
+    forgetWait();
+    unfollow.current?.();
+  }, [forgetWait]);
   useEffect(() => () => {
     forgetRest();
     unhold.current?.();
@@ -125,6 +129,8 @@ export function useRestingHover(
   // While a rest is pending, follow the pointer itself: an element that moves from under it may get no
   // leave, and a flying card does. A pointer that is gone leaves nothing to rest.
   const follow = () => {
+    // The owner only changes after `forgetRest`, so a running follower is this pointer's.
+    if (unfollow.current) return;
     const id = owner.current;
     const move = (event: PointerEvent) => {
       if (event.pointerId === id) lastPoint.current = { x: event.clientX, y: event.clientY };
@@ -142,22 +148,27 @@ export function useRestingHover(
     };
   };
 
+  // For a rest that comes later than the event that asked for it: the card may have moved from under
+  // the pointer, which the browser reports late or not at all.
+  const look = () => {
+    forgetWait();
+    if (!document.elementFromPoint) return settle();
+    // Nothing there means the pointer is outside the window.
+    const under = document.elementFromPoint(lastPoint.current.x, lastPoint.current.y);
+    if (under && element.current?.contains(under)) return settle();
+    forsake();
+  };
+
   const settle = () => {
-    forgetRest();
+    forgetWait();
     if (restingRef.current) return;
-    const look = () => {
-      forgetRest();
-      // The browser reports a card that moved away from the pointer late.
-      const under = document.elementFromPoint?.(lastPoint.current.x, lastPoint.current.y);
-      if (!under || element.current?.contains(under)) settle();
-      else reset();
-    };
     const stop = afterReorderFlight(look);
     if (stop) {
       stopWaiting.current = stop;
       follow();
       return;
     }
+    unfollow.current?.();
     restingRef.current = true;
     setResting(true);
     if (element.current) onRest(element.current, lastPoint.current);
@@ -181,8 +192,8 @@ export function useRestingHover(
     // `onRest`: it measures the element where it rests, and this one is lifted.
     if (returned) corner?.back();
     if (restingRef.current) return;
-    forgetRest();
-    if (event.buttons !== 0) return;
+    forgetWait();
+    if (event.buttons !== 0) return forgetRest();
     const sample = { x: event.clientX, y: event.clientY, time: event.timeStamp };
     const previous = last.current;
     last.current = sample;
@@ -191,7 +202,7 @@ export function useRestingHover(
     const slow = previous !== null && elapsed > 0
       && Math.hypot(sample.x - previous.x, sample.y - previous.y) / elapsed < PASSING_PX_PER_MS;
     if (slow) settle();
-    else timer.current = window.setTimeout(settle, STOPPED_MS);
+    else timer.current = window.setTimeout(look, STOPPED_MS);
   };
 
   // A press is a grab or a click, not a rest: drop the pending one.

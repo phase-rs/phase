@@ -1,7 +1,13 @@
 import { act, cleanup, createEvent, fireEvent, render } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landReorder, startReorderFlight, useRestingHover } from "../useRestingHover.ts";
+
+// The test DOM's hit test always finds nothing. Without one the hook takes the card to be there;
+// `hitTestAt` gives a test its own.
+beforeEach(() => {
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: undefined });
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -126,9 +132,33 @@ describe("useRestingHover", () => {
     fireEvent.pointerMove(document.body, { pointerId: 7, pointerType: "pen", clientX: 600, clientY: 8 });
     act(() => landReorder("flight"));
     wait();
-    fireEvent.pointerEnter(probe, { pointerId: 1, pointerType: "mouse", buttons: 0, clientX: 254, clientY: 444 });
+    expect(onRest).not.toHaveBeenCalled();
+    fireEvent.pointerEnter(probe, { pointerId: 1, pointerType: "mouse", buttons: 0, clientX: 262, clientY: 450 });
     wait();
     expect(onRest).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["another element", () => document.body], ["nothing, outside the window", () => null]])(
+    "does not rest when the card has moved away and the pointer is over %s",
+    (_name, under) => {
+      const { onRest, probe, wait } = setup();
+      hitTestAt(probe, 254, 444);
+      fireEvent.pointerEnter(probe, { pointerId: 1, pointerType: "mouse", buttons: 0, clientX: 254, clientY: 444 });
+      // No reorder, no leave: the card just moved before the rest was due.
+      Object.defineProperty(document, "elementFromPoint", { configurable: true, value: under });
+      wait();
+      expect(onRest).not.toHaveBeenCalled();
+      expect(probe.dataset.resting).toBe("false");
+    },
+  );
+
+  it("keeps one set of listeners while the same pointer is pending", () => {
+    const { probe } = setup();
+    const added = vi.spyOn(window, "addEventListener");
+    sample(probe, "pointerMove", 0, 100);
+    sample(probe, "pointerMove", 40, 108);
+    sample(probe, "pointerMove", 80, 116);
+    expect(added.mock.calls.filter(([type, , capture]) => type === "pointermove" && capture === true)).toHaveLength(1);
   });
 
   it("does not rest when the pointer's leave arrives during the flight", () => {
