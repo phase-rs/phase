@@ -91,6 +91,7 @@ fn final_blow(
     // middle of an event whose other half is still to come.
     if state.pending_replacement.is_some()
         || state.pending_damage_post_loss.is_some()
+        || state.pending_damage_post_counter.is_some()
         || state
             .resolution_stack
             .staged_batch_owners()
