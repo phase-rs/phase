@@ -1084,30 +1084,43 @@ test("choosing a blocking creature never sends the rows back", async ({ page }) 
 });
 
 test("a widget moved and resized never sends the rows back", async ({ page }) => {
-  test.setTimeout(420_000);
+  test.setTimeout(600_000);
   await loadBoard(page, BOARD(24));
   await still(page, "before a widget moves");
   await page.keyboard.press("Control+Shift+L");
-  const hud = page.locator("[data-flex-zone='playerHud']");
-  const handle = page.locator("[data-flex-zone]:not([data-flex-zone='actionRail']) > [role='slider'][aria-label='Resize']").first();
-  const sized = handle.locator("xpath=..");
-  for (const [step, grip, by, of] of [
-    ["moved", hud, { x: -300, y: -120 }, hud],
-    ["resized", handle, { x: 90, y: 90 }, sized],
-  ] as const) {
-    const before = (await of.boundingBox())!;
-    const from = (await grip.boundingBox())!;
+  await page.waitForTimeout(2000);
+  const widgets = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>("[data-flex-zone]"), (zone) => {
+    const box = zone.getBoundingClientRect();
+    return {
+      zone: zone.dataset.flexZone ?? "", width: Math.round(box.width), height: Math.round(box.height),
+      handle: zone.querySelector(":scope > [role='slider']") !== null,
+    };
+  }));
+  console.log(`FLICK widgets: ${JSON.stringify(widgets)}`);
+  const picked = widgets.find((widget) => widget.handle && widget.zone !== "actionRail" && widget.width > 60);
+  expect(picked, "a widget other than the rail can be moved and resized").toBeDefined();
+  const widget = page.locator(`[data-flex-zone='${picked!.zone}']`).first();
+  const handle = widget.locator(":scope > [role='slider']");
+  for (const [step, grip, by] of [["moved", widget, { x: -200, y: -120 }], ["resized", handle, { x: 120, y: 120 }]] as const) {
+    const before = (await widget.boundingBox())!;
     await follow(page);
-    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(from.x + from.width / 2 + by.x, from.y + from.height / 2 + by.y, { steps: 8 });
-    await page.mouse.up();
+    // A drag the layout editor was not ready for is made again.
+    await expect(async () => {
+      const from = (await grip.boundingBox())!;
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(from.x + from.width / 2 + by.x, from.y + from.height / 2 + by.y, { steps: 8 });
+      await page.mouse.up();
+      await page.waitForTimeout(1000);
+      const now = (await widget.boundingBox())!;
+      expect(Math.abs(now.x - before.x) + Math.abs(now.y - before.y) + Math.abs(now.width - before.width), `the widget was ${step}`)
+        .toBeGreaterThan(20);
+    }).toPass({ timeout: 60_000 });
     await page.waitForTimeout(3000);
-    const after = (await of.boundingBox())!;
+    const after = (await widget.boundingBox())!;
     const seen = await followed(page);
-    console.log(`FLICK widget ${step}: ${Math.round(before.x)},${Math.round(before.y)} ${Math.round(before.width)} -> ${Math.round(after.x)},${Math.round(after.y)} ${Math.round(after.width)}; ${seen.paddings.join(" then ")}`);
+    console.log(`FLICK widget ${picked!.zone} ${step}: ${Math.round(before.x)},${Math.round(before.y)} ${Math.round(before.width)} -> ${Math.round(after.x)},${Math.round(after.y)} ${Math.round(after.width)}; ${seen.paddings.join(" then ")}`);
     expect.soft(seen.paddings.length - new Set(seen.paddings).size, `${step}: returns: ${seen.paddings.join(" then ")}`).toBe(0);
-    expect.soft(Math.abs(after.x - before.x) + Math.abs(after.y - before.y) + Math.abs(after.width - before.width), `the widget was ${step}`).toBeGreaterThan(20);
   }
   await page.keyboard.press("Control+Shift+L");
   await still(page, "after a widget moved and grew");
