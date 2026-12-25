@@ -51,8 +51,8 @@ const REGENERATED = (objectId: number): GameEvent => ({ type: "Regenerated", dat
 
 /** Each card's printed cost and stats. */
 const PRINTED = {
-  [BOA]: { name: "River Boa", power: 2, toughness: 1, mana_cost: { type: "Cost" as const, shards: ["Green" as const], generic: 1 } },
-  [BEAR]: { name: "Grizzly Bears", power: 2, toughness: 2, mana_cost: { type: "Cost" as const, shards: ["Green" as const], generic: 1 } },
+  [BOA]: { name: "River Boa", card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Snake"] }, power: 2, toughness: 1, mana_cost: { type: "Cost" as const, shards: ["Green" as const], generic: 1 } },
+  [BEAR]: { name: "Grizzly Bears", card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] }, power: 2, toughness: 2, mana_cost: { type: "Cost" as const, shards: ["Green" as const], generic: 1 } },
 };
 
 function permanent(id: number, tapped: boolean) {
