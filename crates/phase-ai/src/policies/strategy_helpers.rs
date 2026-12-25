@@ -18,7 +18,6 @@ use engine::types::keywords::{Keyword, KeywordKind, WardCost};
 use engine::types::mana::ManaSourceQuantity;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 
 use crate::ability_chain::collect_chain_effects;
@@ -27,9 +26,11 @@ use crate::config::PolicyPenalties;
 use crate::eval::{
     evaluate_creature, evaluate_creature_intrinsic, opponent_battlefield_creature_threat_value,
 };
+use crate::features::devotion::mana_production_count;
 
 use super::context::PolicyContext;
 use super::fetch_land_patience::cost_sacrifices_self;
+use super::redundancy_avoidance::object_has_live_regen_shield;
 use super::stack_awareness::{
     can_be_destroyed, has_pending_removal, removal_step, RemovalStep, StackForecast,
 };
@@ -187,26 +188,18 @@ pub(crate) fn removal_takes_effect(
         return false;
     };
     if removal_step(removal) == Some(RemovalStep::Destroy)
-        && (!can_be_destroyed(object) || destruction_is_replaced(object))
+        // CR 122.1c + CR 701.19a: a shield counter or a regeneration shield
+        // keeps the permanent on the battlefield.
+        && (!can_be_destroyed(object)
+            || object
+                .counters(Reader::Outside)
+                .get(&CounterType::Shield)
+                .is_some_and(|&count| count > 0)
+            || object_has_live_regen_shield(object))
     {
         return false;
     }
     !object.has_keyword_kind(KeywordKind::Ward) && !has_pending_removal(stack, object_id)
-}
-
-/// CR 122.1c + CR 701.19a: whether a shield counter or a regeneration shield
-/// would keep `object` on the battlefield.
-fn destruction_is_replaced(object: &GameObject) -> bool {
-    object
-        .counters(Reader::Outside)
-        .get(&CounterType::Shield)
-        .is_some_and(|&count| count > 0)
-        || object
-            .replacement_definitions
-            .iter_unchecked()
-            .any(|replacement| {
-                replacement.event == ReplacementEvent::Destroy && !replacement.is_consumed
-            })
 }
 
 /// Whether `object_id` is an opponent's land that is fully read as doing no more
@@ -305,6 +298,12 @@ fn makes_exactly_one_mana(ability: &AbilityDefinition) -> bool {
 
 /// The amount of mana one activation adds, when the text fixes it.
 fn mana_yield(produced: &ManaProduction) -> ManaSourceQuantity {
+    if let Some(count) = mana_production_count(produced) {
+        return match count {
+            QuantityExpr::Fixed { value } => ManaSourceQuantity::Fixed((*value).max(0) as u32),
+            _ => ManaSourceQuantity::Variable,
+        };
+    }
     match produced {
         ManaProduction::Fixed { colors, .. } => ManaSourceQuantity::Fixed(colors.len() as u32),
         ManaProduction::Mixed {
@@ -321,28 +320,8 @@ fn mana_yield(produced: &ManaProduction) -> ManaSourceQuantity {
         ManaProduction::ChoiceAmongExiledColors { .. } | ManaProduction::TriggerEventManaType => {
             ManaSourceQuantity::Fixed(1)
         }
-        ManaProduction::DistinctColorsAmongPermanents { .. } => ManaSourceQuantity::Variable,
-        ManaProduction::Colorless { count }
-        | ManaProduction::AnyOneColor { count, .. }
-        | ManaProduction::AnyCombination { count, .. }
-        | ManaProduction::ChosenColor { count, .. }
-        | ManaProduction::NotedType { count }
-        | ManaProduction::AnyCombinationOfObjectColors { count, .. }
-        | ManaProduction::AnyProduceableBy { count, .. }
-        | ManaProduction::AnyInCommandersColorIdentity { count, .. }
-        | ManaProduction::AnyOneColorAmongPermanents { count, .. } => match count {
-            QuantityExpr::Fixed { value } => ManaSourceQuantity::Fixed((*value).max(0) as u32),
-            QuantityExpr::Ref { .. }
-            | QuantityExpr::DivideRounded { .. }
-            | QuantityExpr::Offset { .. }
-            | QuantityExpr::ClampMin { .. }
-            | QuantityExpr::Multiply { .. }
-            | QuantityExpr::Sum { .. }
-            | QuantityExpr::UpTo { .. }
-            | QuantityExpr::Power { .. }
-            | QuantityExpr::Difference { .. }
-            | QuantityExpr::Max { .. } => ManaSourceQuantity::Variable,
-        },
+        // `DistinctColorsAmongPermanents`: the amount depends on the board.
+        _ => ManaSourceQuantity::Variable,
     }
 }
 

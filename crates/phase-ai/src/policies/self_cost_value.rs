@@ -4432,6 +4432,9 @@ mod noncreature_removal_tests {
     const DISPERSING_ORB: &str =
         "{3}{U}, Sacrifice a permanent: Return target permanent to its owner's hand.";
     const TOUCH: &str = "When this enchantment enters, exile up to one target artifact or creature until this enchantment leaves the battlefield.\nChannel \u{2014} {1}{W}, Discard this card: Exile target artifact or creature. Return it to the battlefield under its owner's control at the beginning of the next end step.";
+    const SHIVAN_HARVEST: &str = "{1}{R}, Sacrifice a creature: Destroy target nonbasic land.";
+    const GOBLIN_TRASHMASTER: &str =
+        "Other Goblins you control get +1/+1.\nSacrifice a Goblin: Destroy target artifact.";
     const TREASURE: &str = "{T}, Sacrifice this token: Add one mana of any color.";
     const WILD_GROWTH: &str = "Enchant land\nWhenever enchanted land is tapped for mana, its controller adds an additional {G}.";
 
@@ -4976,6 +4979,72 @@ mod noncreature_removal_tests {
             }),
             Gate::Finite
         );
+    }
+
+    /// Shivan Harvest against a lone Mutavault, with `creatures` to sacrifice.
+    fn harvest_board(creatures: &[(&str, i32, i32)]) -> (GameState, ObjectId) {
+        let (mut scenario, harvest) = source_board(
+            |scenario| {
+                scenario
+                    .add_enchantment_from_oracle(AI, "Shivan Harvest", SHIVAN_HARVEST)
+                    .with_mana_cost(cost(&[ManaCostShard::Red], 1))
+                    .id()
+            },
+            &[(ManaColor::Red, 2)],
+        );
+        for &(name, power, toughness) in creatures {
+            scenario.add_creature(AI, name, power, toughness);
+        }
+        MUTAVAULT.add(&mut scenario, OPP);
+        (built(scenario), harvest)
+    }
+
+    #[test]
+    fn a_creature_worth_more_than_a_land_is_not_traded_for_one() {
+        const APE: (&str, i32, i32) = ("Silverback Ape", 5, 5);
+        const RAIDERS: (&str, i32, i32) = ("Mons's Goblin Raiders", 1, 1);
+        const BEARS: (&str, i32, i32) = ("Grizzly Bears", 2, 2);
+        const GIANT: (&str, i32, i32) = ("Hill Giant", 3, 3);
+        for (creatures, expected) in [
+            (&[APE][..], TRIVIAL),
+            (&[GIANT], TRIVIAL),
+            (&[BEARS], Gate::Finite),
+            (&[RAIDERS], Gate::Finite),
+            (&[APE, RAIDERS], Gate::Finite),
+        ] {
+            let (state, harvest) = harvest_board(creatures);
+            assert_eq!(gate(&state, harvest), expected, "{creatures:?}");
+        }
+
+        let (mut state, harvest) = harvest_board(&[("Goblin", 1, 1)]);
+        let goblin = named(&state, "Goblin");
+        state.objects.get_mut(&goblin).unwrap().is_token = true;
+        assert_eq!(gate(&state, harvest), Gate::Finite, "a Goblin token");
+    }
+
+    /// Goblin Trashmaster is itself a Goblin, so it can always pay.
+    #[test]
+    fn a_trashmaster_is_not_traded_for_an_artifact_but_a_lesser_goblin_is() {
+        for (raiders, expected) in [(false, TRIVIAL), (true, Gate::Finite)] {
+            let mut scenario = scenario(2);
+            let trashmaster = scenario
+                .add_creature_from_oracle(AI, "Goblin Trashmaster", 3, 3, GOBLIN_TRASHMASTER)
+                .with_subtypes(vec!["Goblin", "Warrior"])
+                .with_mana_cost(cost(&[ManaCostShard::Red, ManaCostShard::Red], 2))
+                .id();
+            if raiders {
+                scenario
+                    .add_creature(AI, "Mons's Goblin Raiders", 1, 1)
+                    .with_subtypes(vec!["Goblin"])
+                    .with_mana_cost(cost(&[ManaCostShard::Red], 0));
+            }
+            scenario.add_artifact_from_oracle(OPP, "Sol Ring", SOL_RING);
+            assert_eq!(
+                gate(&built(scenario), trashmaster),
+                expected,
+                "raiders: {raiders}"
+            );
+        }
     }
 
     #[test]

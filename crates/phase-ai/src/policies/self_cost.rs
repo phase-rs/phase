@@ -93,6 +93,10 @@ const FACE_DAMAGE_TRIVIAL_CEILING: i32 = 2;
 /// Gaining this much life or less, with the AI not under life pressure, is not
 /// worth a real self-cost (Zuran Orb's 2 is the flagship case).
 const TRIVIAL_LIFEGAIN_CEILING: i32 = 3;
+/// The most the AI gives up, priced by [`real_self_cost`], to remove a permanent
+/// that isn't a creature worth removing. 5.0 is the price of a plain 2/2: a
+/// token, a 1/1, a land or Qasali Pridemage may pay, a 3/3 or a 5/5 may not.
+const NONCREATURE_REMOVAL_COST_CEILING: f64 = 5.0;
 /// Multiplier applied to the per-point pay-life cost when the AI's life is a
 /// pressured resource (mirrors `LifeTotalResourcePolicy`'s criticality test).
 const PAY_LIFE_CRITICALITY_MULT: f64 = 4.0;
@@ -482,9 +486,11 @@ enum RecipientClass {
 /// Ordered state shared by the classifier while it walks one payoff chain.
 /// Opponent draws can only make later mandatory parent-target discards trivial
 /// up to the cards they supplied.
-#[derive(Default)]
-struct BenefitClassificationContext {
+struct BenefitClassificationContext<'a> {
     remaining_opponent_draw_churn: u32,
+    /// Prices the ability's own cost. `None` when the caller asks only about the
+    /// payoff.
+    cost_penalties: Option<&'a PolicyPenalties>,
 }
 
 /// Ordered state shared by pricing while it walks one classified payoff chain.
@@ -520,7 +526,14 @@ pub(crate) fn appraise_benefit(
 ) -> BenefitAppraisal {
     let state = stack.state();
     let effects = collect_chain_effects(ability);
-    let classified = classify_effects(stack, ai_player, source_id, ability, &effects);
+    let classified = classify_effects(
+        stack,
+        ai_player,
+        source_id,
+        ability,
+        &effects,
+        Some(penalties),
+    );
     let mut total = 0.0;
     let mut any_nontrivial = false;
     let mut any_unmodeled = false;
@@ -666,10 +679,14 @@ fn classify_effects<'a>(
     source_id: ObjectId,
     ability: &AbilityDefinition,
     effects: &[&'a Effect],
+    cost_penalties: Option<&PolicyPenalties>,
 ) -> Vec<(&'a Effect, RecipientClass, EffectTriviality)> {
     let state = stack.state();
     let recipients = recipient_classes(state, ai_player, source_id, ability, effects);
-    let mut context = BenefitClassificationContext::default();
+    let mut context = BenefitClassificationContext {
+        remaining_opponent_draw_churn: 0,
+        cost_penalties,
+    };
     effects
         .iter()
         .copied()
@@ -704,6 +721,7 @@ pub(crate) fn chain_effect_trivialities(
         source_id,
         ability,
         &effects,
+        None,
     )
     .into_iter()
     .map(|(_, _, triviality)| triviality)
@@ -727,7 +745,8 @@ pub(crate) fn residual_effects_at_x_zero(
     effects: &[&Effect],
 ) -> ResidualVerdict {
     let mut verdict = ResidualVerdict::TrivialAtXZero;
-    for (_, _, triviality) in classify_effects(stack, ai_player, source_id, ability, effects) {
+    for (_, _, triviality) in classify_effects(stack, ai_player, source_id, ability, effects, None)
+    {
         match triviality {
             EffectTriviality::Trivial => {}
             EffectTriviality::Unmodeled => return ResidualVerdict::Unknown,
@@ -946,7 +965,7 @@ fn effect_triviality(
     ability: &AbilityDefinition,
     effect: &Effect,
     recipient: RecipientClass,
-    context: &mut BenefitClassificationContext,
+    context: &mut BenefitClassificationContext<'_>,
 ) -> EffectTriviality {
     let state = stack.state();
     match effect {
@@ -1011,7 +1030,13 @@ fn effect_triviality(
         // Removal is non-trivial when a worthwhile opponent permanent can be hit.
         Effect::Destroy { target, .. } | Effect::Bounce { target, .. } => {
             EffectTriviality::from_is_trivial(removal_is_trivial(
-                stack, ai_player, source_id, ability, effect, target,
+                stack,
+                ai_player,
+                source_id,
+                ability,
+                effect,
+                target,
+                context.cost_penalties,
             ))
         }
         Effect::ChangeZone {
@@ -1019,7 +1044,13 @@ fn effect_triviality(
             target,
             ..
         } => EffectTriviality::from_is_trivial(removal_is_trivial(
-            stack, ai_player, source_id, ability, effect, target,
+            stack,
+            ai_player,
+            source_id,
+            ability,
+            effect,
+            target,
+            context.cost_penalties,
         )),
         // A beneficial counter (e.g. an indestructible keyword counter) is
         // non-trivial by default; a harmful counter is removal. The one trivial
@@ -1150,23 +1181,42 @@ fn removal_is_trivial(
     ability: &AbilityDefinition,
     removal: &Effect,
     target: &TargetFilter,
+    cost_penalties: Option<&PolicyPenalties>,
 ) -> bool {
     creature_removal_is_trivial(stack.state(), ai_player, source_id, target)
-        && !removes_worthwhile_permanent(stack, ai_player, source_id, ability, removal)
+        && !removes_worthwhile_permanent(
+            stack,
+            ai_player,
+            source_id,
+            ability,
+            removal,
+            cost_penalties,
+        )
 }
 
 /// Whether `removal`, an instruction of `ability`, must hit one target, can take
 /// a worthwhile opposing permanent off the battlefield for good, and costs at
-/// most one permanent, which isn't a land the AI's hand still needs.
+/// most one permanent, which isn't a land the AI's hand still needs and, priced
+/// with `cost_penalties`, isn't worth more than
+/// [`NONCREATURE_REMOVAL_COST_CEILING`].
 fn removes_worthwhile_permanent(
     stack: &mut StackForecast<'_>,
     ai_player: PlayerId,
     source_id: ObjectId,
     ability: &AbilityDefinition,
     removal: &Effect,
+    cost_penalties: Option<&PolicyPenalties>,
 ) -> bool {
     let state = stack.state();
     if !costs_at_most_one_permanent(ability)
+        || ability
+            .cost
+            .as_ref()
+            .zip(cost_penalties)
+            .is_some_and(|(cost, penalties)| {
+                real_self_cost(state, ai_player, source_id, cost, penalties)
+                    > NONCREATURE_REMOVAL_COST_CEILING
+            })
         || (cost_sacrifices_land(state, source_id, ability)
             && hand_needs_every_land(state, ai_player))
         || matches!(removal, Effect::Bounce { .. })
