@@ -99,8 +99,15 @@ pub(crate) fn score_legend_rule_keep(state: &GameState, keep: ObjectId) -> f64 {
 }
 
 /// CR 704.5j: the legend the AI keeps. Of equals, CR 302.6: the one that is not
-/// summoning sick, then the older one, which holds any counters and attachments.
+/// summoning sick, then one not yet used this turn, then the older one, which holds
+/// any counters and attachments.
 pub(crate) fn legend_rule_keep(state: &GameState, candidates: &[ObjectId]) -> Option<GameAction> {
+    let is_spent = |id| {
+        state
+            .objects
+            .get(&id)
+            .is_some_and(|object| object.tapped || object.loyalty_activations_this_turn > 0)
+    };
     let entry_turn = |id| {
         let object = state.objects.get(&id)?;
         object.entered_battlefield_turn
@@ -111,6 +118,7 @@ pub(crate) fn legend_rule_keep(state: &GameState, candidates: &[ObjectId]) -> Op
             score_legend_rule_keep(state, left)
                 .total_cmp(&score_legend_rule_keep(state, right))
                 .then_with(|| is_summoning_sick(state, right).cmp(&is_summoning_sick(state, left)))
+                .then_with(|| is_spent(right).cmp(&is_spent(left)))
                 .then_with(|| entry_turn(right).cmp(&entry_turn(left)))
         })
         .map(|&keep| GameAction::ChooseLegend { keep })
@@ -948,6 +956,37 @@ mod tests {
             assert_eq!(
                 legend_rule_keep(&state, &order),
                 Some(GameAction::ChooseLegend { keep: ready })
+            );
+        }
+    }
+
+    /// The untapped land still makes mana this turn.
+    #[test]
+    fn legend_rule_keeps_the_untapped_land_over_an_older_tapped_one() {
+        use engine::game::scenario::{GameScenario, P0};
+        let text = "{T}: Add {G}.\nChannel — {1}{G}, Discard this card: Destroy target artifact, enchantment, or nonbasic land an opponent controls. That player may search their library for a land card with a basic land type, put it onto the battlefield, then shuffle. This ability costs {1} less to activate for each legendary creature you control.";
+        let mut scenario = GameScenario::new();
+        let [old, fresh] = [(); 2].map(|()| {
+            scenario
+                .add_land_from_oracle(P0, "Boseiju, Who Endures", text)
+                .as_legendary()
+                .id()
+        });
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.turn_number = 5;
+        for (id, turn) in [(old, 3), (fresh, 5)] {
+            state.objects.get_mut(&id).unwrap().entered_battlefield_turn = Some(turn);
+        }
+        state.objects.get_mut(&old).unwrap().tapped = true;
+        assert_eq!(
+            score_legend_rule_keep(state, old),
+            score_legend_rule_keep(state, fresh)
+        );
+        for order in [[old, fresh], [fresh, old]] {
+            assert_eq!(
+                legend_rule_keep(state, &order),
+                Some(GameAction::ChooseLegend { keep: fresh })
             );
         }
     }
