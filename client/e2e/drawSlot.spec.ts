@@ -360,7 +360,17 @@ for (const [width, height] of [[3840, 2160], [1920, 1080]] as const) {
     await page.setViewportSize({ width, height });
     await load(page, 7, 0);
     await expect(page.locator("[data-hand-card]")).toHaveCount(7);
-    const { flight, slot } = await drawForTurn(page, "[data-hand-card]", 7, undefined, async () => {
+    const centre = () => page.evaluate(() => document.documentElement.style.getPropertyValue("--band-centre-shift"));
+    let target = "";
+    let afterCommit = { target: "", gliding: 0 };
+    const { flight, slot } = await drawForTurn(page, "[data-hand-card]", 7, async () => {
+      await expect(page.locator("[data-hand-card]")).toHaveCount(8);
+      afterCommit = {
+        target: await centre(),
+        gliding: await page.locator('[data-flex-zone="playerHandRow"]').evaluate((row) => row.getAnimations().length),
+      };
+    }, async () => {
+      target = await centre();
       const toGo = await page.locator('[data-flex-zone="playerHandRow"]').evaluate((row) => {
         row.style.transition = "none";
         row.style.left = "0px";
@@ -377,6 +387,8 @@ for (const [width, height] of [[3840, 2160], [1920, 1080]] as const) {
       expect(toGo, "the hand has a way to go").toBeGreaterThan(40);
     });
     expect(flight.gliding, "the hand was still gliding when the draw took aim").toBe(true);
+    expect(afterCommit.target, "the draw leaves the hand's centre where it was").toBe(target);
+    expect(afterCommit.gliding, "the draw leaves the running glide to finish").toBeGreaterThan(0);
     expectSameSlot(flight.aimed, slot);
   });
 }

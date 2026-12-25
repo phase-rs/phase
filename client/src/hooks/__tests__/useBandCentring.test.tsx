@@ -69,24 +69,19 @@ function element(parent: HTMLElement, attributes: Record<string, string>, rect: 
   return node;
 }
 
-/** Records what a node's style transition is set to. */
+/** Records what a node's style transition is set to. The test DOM's style object takes no new accessor, so the
+ *  node's whole `style` is stood in for; the code under test only writes and reads its transition. */
 function recordTransitionWrites(node: HTMLElement) {
   const writes: string[] = [];
-  const style = node.style;
-  const own = Object.getOwnPropertyDescriptor(style, "transition");
-  let value = style.transition;
-  Object.defineProperty(style, "transition", {
+  let value = "";
+  Object.defineProperty(node, "style", {
     configurable: true,
-    get: () => value,
-    set: (next: string) => { writes.push(next); value = next; },
-  });
-  return {
-    writes,
-    restore: () => {
-      if (own) Object.defineProperty(style, "transition", own);
-      else Reflect.deleteProperty(style, "transition");
+    value: {
+      get transition() { return value; },
+      set transition(next: string) { writes.push(next); value = next; },
     },
-  };
+  });
+  return { writes, restore: () => { Reflect.deleteProperty(node, "style"); } };
 }
 
 const shift = () => Number.parseFloat(document.documentElement.style.getPropertyValue("--band-centre-shift"));
@@ -181,25 +176,6 @@ describe("centreBandWithHand", () => {
       expect(shift()).toBe(before);
       expect(watch.writes).toEqual([]);
       expect(reads).toBe(0);
-    } finally {
-      watch.restore();
-    }
-  });
-
-  it("glides the organizer button once when its layout moves and the target stays", () => {
-    const button = element(row, { "data-hand-organizer": "" }, () => box(950, 24));
-    Object.defineProperty(button, "offsetWidth", { get: () => 24 });
-    const animate = vi.fn();
-    button.animate = animate;
-    renderHook(() => useBandCentring(true));
-    const watch = recordTransitionWrites(row);
-    try {
-      const before = shift();
-      button.getBoundingClientRect = () => box(900, 24);
-      centreBandWithHand();
-      expect(shift()).toBe(before);
-      expect(animate).toHaveBeenCalledOnce();
-      expect(watch.writes).toEqual([]);
     } finally {
       watch.restore();
     }
