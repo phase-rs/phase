@@ -11815,18 +11815,11 @@ pub(super) fn parse_put_ast(
                 // the rest zone so the lowering emits the complement move for
                 // the cards the producer left behind (Winding Way). Only the
                 // tracked-set partition form carries a rest clause — a non-
-                // tracked mass move keeps `rest_destination: None`. When "the
-                // rest" is the clause's own subject ("put the rest of the cards
-                // revealed this way on the bottom …" — Aethermage's Touch) there
-                // is no second half: the clause IS the rest move.
-                let subject_is_rest = (tag::<_, _, OracleError<'_>>("put "), tag("the rest"))
-                    .parse(lower.trim_start())
-                    .is_ok();
-                let rest_destination = (!subject_is_rest
-                    && matches!(
-                        target,
-                        TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. }
-                    ))
+                // tracked mass move keeps `rest_destination: None`.
+                let rest_destination = matches!(
+                    target,
+                    TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. }
+                )
                 .then(|| super::parse_put_rest_destination(lower))
                 .flatten();
                 // CR 401.4: only meaningful when the rest returns to the

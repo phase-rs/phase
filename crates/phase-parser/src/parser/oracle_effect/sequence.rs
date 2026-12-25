@@ -1127,9 +1127,20 @@ fn parse_revealed_not_put_remainder(input: &str) -> OracleResult<'_, RevealedNot
 /// "that player's", "that library") selects no player; it must not decide whether
 /// the order instruction is read (Black Cat / Gonti: "... of their library in a
 /// random order" / "... of that library in a random order").
+///
+/// CR 608.2c: "the rest of the/those cards [revealed this way]" names the same
+/// remainder as "the rest". "of the revealed cards" and "of the exiled cards"
+/// name other piles and are not accepted here.
 fn parse_put_rest_on_bottom_line(input: &str) -> OracleResult<'_, DigRestOrder> {
     let (input, _) = (
-        tag("put the rest on the bottom of "),
+        tag("put the rest"),
+        opt((
+            tag(" of "),
+            alt((tag("the"), tag("those"))),
+            tag(" cards"),
+            opt(tag(" revealed this way")),
+        )),
+        tag(" on the bottom of "),
         alt((
             value((), tag("that library")),
             value((), (parse_partition_owner_possessive, tag("library"))),
@@ -10280,6 +10291,33 @@ pub(super) fn clause_is_dig_lookback_transparent(effect: &Effect) -> bool {
         Effect::GrantCastingPermission {
             target: TargetFilter::ParentTarget,
             ..
+        } => true,
+        // CR 608.2c: a continuous effect whose every affected object is the kept
+        // card (Winota's "It gains indestructible until end of turn.",
+        // Aethermage's Touch's granted trigger) moves no library card and names
+        // no other pile.
+        Effect::GenericEffect {
+            static_abilities,
+            target: None | Some(TargetFilter::ParentTarget),
+            ..
+        } if !static_abilities.is_empty()
+            && static_abilities
+                .iter()
+                .all(|def| matches!(def.affected, Some(TargetFilter::ParentTarget))) =>
+        {
+            true
+        }
+        // CR 701.3a + CR 608.2c: attaching the kept card (Armored Skyhunter)
+        // leaves the looked-at pile as it is.
+        Effect::Attach {
+            attachment: TargetFilter::ParentTarget,
+            ..
+        } => true,
+        // CR 701.27a + CR 608.2c: transforming the kept permanent (Nick Fury,
+        // Agent of S.H.I.E.L.D.) leaves the looked-at pile as it is.
+        Effect::Transform {
+            target: TargetFilter::ParentTarget,
+            scope: EffectScope::Single,
         } => true,
         // CR 406.3: turning the exiled card face up is its own resolving effect,
         // not a Dig-lookback-transparent clause.
@@ -21187,6 +21225,9 @@ mod tests {
             "put the rest on the bottom of their library in a random order",
             "put the rest on the bottom of that library in a random order.",
             "put the rest on the bottom of that player's library in a random order",
+            "put the rest of the cards on the bottom of your library in a random order.",
+            "put the rest of those cards on the bottom of your library in a random order.",
+            "put the rest of the cards revealed this way on the bottom of your library in a random order",
         ] {
             assert_eq!(
                 parse_put_rest_on_bottom_line(text)
@@ -21202,6 +21243,16 @@ mod tests {
                 .map(|(_, order)| order),
             Some(DigRestOrder::Preserve)
         );
+        // "of the revealed cards" names another pile; the same line without the
+        // qualifier parses.
+        assert!(parse_put_rest_on_bottom_line(
+            "put the rest of the revealed cards on the bottom of your library in a random order"
+        )
+        .is_err());
+        assert!(parse_put_rest_on_bottom_line(
+            "put the rest on the bottom of your library in a random order"
+        )
+        .is_ok());
     }
 
     /// CR 401.4: "in any order" is the owner's arrangement instruction on the
@@ -21214,6 +21265,9 @@ mod tests {
             "put the rest on the bottom of their library in any order",
             "put the rest on the bottom of that library in any order.",
             "put the rest on the bottom of that player's library in any order",
+            "put the rest of the cards on the bottom of your library in any order",
+            "put the rest of those cards on the bottom of your library in any order",
+            "put the rest of the cards revealed this way on the bottom of your library in any order.",
         ] {
             assert_eq!(
                 parse_put_rest_on_bottom_line(text)
@@ -21223,6 +21277,82 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// CR 608.2c: an instruction about the kept card alone does not hide the
+    /// Dig from a later "put the rest"; the same effect about anything else does.
+    #[test]
+    fn dig_lookback_skips_only_instructions_about_the_kept_card() {
+        let effect_of = |text: &str| {
+            *super::super::parse_effect_chain(text, AbilityKind::Spell)
+                .effect
+                .clone()
+        };
+        let grant = |affected: TargetFilter| {
+            // Withstand Death.
+            let mut effect = effect_of("Target creature gains indestructible until end of turn.");
+            let Effect::GenericEffect {
+                static_abilities,
+                target,
+                ..
+            } = &mut effect
+            else {
+                panic!("expected a keyword grant");
+            };
+            *target = Some(affected.clone());
+            for def in static_abilities.iter_mut() {
+                def.affected = Some(affected.clone());
+            }
+            effect
+        };
+
+        assert!(clause_is_dig_lookback_transparent(&grant(
+            TargetFilter::ParentTarget
+        )));
+        assert!(clause_is_dig_lookback_transparent(&Effect::Transform {
+            target: TargetFilter::ParentTarget,
+            scope: EffectScope::Single,
+        }));
+        // Magnetic Theft.
+        let mut attach = effect_of("Attach target Equipment to target creature.");
+        let Effect::Attach { attachment, .. } = &mut attach else {
+            panic!("expected an attach");
+        };
+        *attachment = TargetFilter::ParentTarget;
+        assert!(clause_is_dig_lookback_transparent(&attach));
+
+        assert!(!clause_is_dig_lookback_transparent(&grant(
+            TargetFilter::SelfRef
+        )));
+        assert!(!clause_is_dig_lookback_transparent(&effect_of(
+            "You gain 3 life."
+        )));
+
+        // Ellywick Tumblestrum: the life gain keeps the bottom move its own step.
+        let ellywick = super::super::parse_effect_chain(
+            "Look at the top six cards of your library. You may reveal a creature card from \
+             among them and put it into your hand. If it's legendary, you gain 3 life. Put the \
+             rest on the bottom of your library in a random order.",
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(
+                *ellywick.effect,
+                Effect::Dig {
+                    destination: Some(Zone::Hand),
+                    ..
+                }
+            ),
+            "{ellywick:#?}"
+        );
+        let mut tail = &ellywick;
+        while let Some(sub) = tail.sub_ability.as_deref() {
+            tail = sub;
+        }
+        assert!(
+            matches!(*tail.effect, Effect::PutAtLibraryPosition { .. }),
+            "{ellywick:#?}"
+        );
     }
 
     /// Black Cat, Cunning Thief: the number axis is the shared `parse_number`, so "two"
