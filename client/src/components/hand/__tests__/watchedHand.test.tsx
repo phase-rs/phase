@@ -22,9 +22,9 @@ const REVEALED = 403;
 
 /** Seat 0 holds two cards nobody else sees and one revealed one, seat 1 a hidden one. */
 function setHands(gameMode: GameMode) {
-  // The server sends a watcher this name in place of a hidden card's own.
+  // What the server sends a watcher in place of a hidden card.
   const hidden = [...HIDDEN, 501].map((id) =>
-    ({ ...gameObjectFactory.withId(id).inHand().named("Hidden Card").build(), display_visible_to_viewer: false }));
+    ({ ...gameObjectFactory.withId(id).inHand().named("Hidden Card").build(), face_down: true, display_visible_to_viewer: false }));
   const revealed = { ...gameObjectFactory.withId(REVEALED).inHand().named("Grizzly Bears").build(), display_visible_to_viewer: true };
   setGameStoreForTest({
     gameMode,
@@ -58,6 +58,8 @@ describe("the hand of a player who is being watched", () => {
       const back = handCard(id).querySelector("img")!;
       expect(back.getAttribute("src")).toBe(theirs.getAttribute("src"));
       expect(back.alt).toBe(theirs.getAttribute("alt"));
+      // The phone's hold looks for this mark.
+      expect(handCard(id).dataset.cardBack).toBe("true");
     }
     expect(document.body.innerHTML).not.toContain("Hidden Card");
     // A revealed card still shows its face.
@@ -72,6 +74,19 @@ describe("the hand of a player who is being watched", () => {
     expect(handCard(REVEALED).style.pointerEvents).toBe("");
     act(() => { fireEvent.mouseEnter(handCard(REVEALED)); });
     expect(useUiStore.getState().inspectedObjectId).toBe(REVEALED);
+  });
+
+  it("drops a card held on the phone once it is hidden", () => {
+    setHands("spectate");
+    render(<PlayerHand />);
+    const hold = (objectId: number) => act(() => useUiStore.getState().setMobileHandGesture({
+      objectId, phase: "drag", offsetX: 0, offsetY: -40, playable: false, castReady: false,
+      sourceOrigin: { bottom: 180, centerX: 50, height: 140, rotation: 0, top: 40, width: 100 },
+    }));
+    hold(REVEALED);
+    expect(document.querySelector("[data-held-hand-card]")).not.toBeNull();
+    hold(HIDDEN[0]);
+    expect(document.querySelector("[data-held-hand-card]")).toBeNull();
   });
 
   it("shows the backs in the phone drawer too, with nothing to press or move", () => {

@@ -1185,7 +1185,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       <MobileHeldHandCard
         gesture={mobileHandGesture}
         object={
-          mobileHandGesture && objects[mobileHandGesture.objectId]
+          // A held card that has just been hidden from its watcher leaves the finger: it has no face to carry.
+          mobileHandGesture && objects[mobileHandGesture.objectId] && !isWatchedCardBack(objects[mobileHandGesture.objectId], gameMode)
             ? objects[mobileHandGesture.objectId]
             : null
         }

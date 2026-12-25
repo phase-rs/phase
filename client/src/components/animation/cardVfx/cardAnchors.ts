@@ -836,7 +836,7 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
     let reorderStrip: HTMLElement | null = null;
     // The drawer's own lock: only this seat's cast hides its reorder strip.
     const locked = pendingCastForSeat(post, ownerId) !== null;
-    if (!locked && ids.length === player.hand.length && drawerOrderIsEditable(sort, filter, ids.length)) {
+    if (!locked && ids.length === player.hand.length && drawerOrderIsEditable(sort, filter, ids.length, useGameStore.getState().gameMode)) {
       reorderStrip = document.createElement("div");
       reorderStrip.className = DRAWER_REORDER_STRIP_CLASS;
       for (let control = 0; control < 3; control++) {

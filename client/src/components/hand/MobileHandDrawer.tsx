@@ -231,8 +231,8 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   });
   const reorderHand = player?.hand;
   // A card left out of the drawer shifts every slot after it, so it locks reorder too.
-  const reorderEnabled = gameMode !== "spectate" && pendingObjectId === null && handCardIds.length === (reorderHand?.length ?? 0)
-    && drawerOrderIsEditable(handSort, handFilter, handCardIds.length);
+  const reorderEnabled = pendingObjectId === null && handCardIds.length === (reorderHand?.length ?? 0)
+    && drawerOrderIsEditable(handSort, handFilter, handCardIds.length, gameMode);
   const moveCard = useCallback((objectId: ObjectId, targetSlot: number) => {
     const ui = useUiStore.getState();
     if (!ui.mobileHandOpen || interactionDisabled || ui.boardChoiceLayerActive || !reorderEnabled || !reorderHand) return;
