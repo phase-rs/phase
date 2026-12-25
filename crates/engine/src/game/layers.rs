@@ -19653,6 +19653,37 @@ mod tests {
         );
     }
 
+    /// CR 609.3 + CR 608.2c: an object with an EMPTY printed list still loses a
+    /// gained ability — the Necrotic Ooze shape, where every activated ability
+    /// comes from elsewhere and a printed-slot identity could only no-op.
+    ///
+    /// Hand-built: no printed card witnesses this, because Calming Licid's type change
+    /// ends Agatha's Soul Cauldron's grant whether or not the removal runs.
+    #[test]
+    fn remove_source_ability_works_with_an_empty_printed_ability_list() {
+        let mut state = setup();
+        let ooze = creature_with_abilities(&mut state, "Ooze", vec![]);
+        install_until_end_of_turn(
+            &mut state,
+            ooze,
+            ContinuousModification::GrantAbility {
+                definition: Box::new(draw_ability(5)),
+            },
+        );
+        relayer(&mut state);
+        assert_eq!(
+            state.objects[&ooze].abilities.as_slice(),
+            &[draw_ability(5)],
+            "reach: the grant is the object's only ability"
+        );
+        install_until_end_of_turn(&mut state, ooze, removal_of(draw_ability(5)));
+        relayer(&mut state);
+        assert!(
+            state.objects[&ooze].abilities.is_empty(),
+            "CR 113.10: the gained ability is lost even with no printed track"
+        );
+    }
+
     fn add_unspent_blue_mana(state: &mut GameState, player: PlayerId, count: usize) {
         let player = state
             .players
