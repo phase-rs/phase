@@ -37666,8 +37666,7 @@ fn settle_witness_mana_ability(
             let mut ranked = choices.clone();
             if let WitnessSearch::GraveyardExile(exile) = &mut *search {
                 ranked.sort_by_key(|id| !exile.payers.contains(id));
-                // Sacrificing a source before tapping it gives up that mana, and
-                // this search doesn't try tapping it first.
+                // `tap_for_mana_before_sacrifice` tries one ability and one color.
                 let untapped_source = |id: &ObjectId| {
                     state.objects.get(id).is_some_and(|object| {
                         !object.tapped
@@ -37703,6 +37702,9 @@ fn settle_witness_mana_ability(
                 let Some(mut next) = search.copy_board(&state) else {
                     return;
                 };
+                if matches!(search, WitnessSearch::GraveyardExile(_)) {
+                    tap_for_mana_before_sacrifice(&mut next, player, &chosen, mana_cost);
+                }
                 let mut events = Vec::new();
                 let Ok(next_waiting) = super::mana_abilities::handle_sacrifice_for_mana_ability(
                     &mut next,
@@ -38271,42 +38273,112 @@ pub(super) fn sacrifice_remaining_payers(
         {
             continue;
         }
-        let mut events = Vec::new();
-        let mut waiting = super::mana_abilities::activate_mana_ability(
-            board,
-            id,
-            player,
-            index,
-            &ability,
-            &mut events,
-            ManaAbilityResume::Priority,
-            None,
-        );
-        if let Ok(WaitingFor::ChooseManaColor {
-            choice,
-            context: ManaChoiceContext::ManaAbility(pending),
-            ..
-        }) = &waiting
-        {
-            let answer = witness_mana_choices(choice, &ManaCost::NoCost)
-                .into_iter()
-                .next();
-            if let Some(answer) = answer {
-                waiting = super::mana_abilities::handle_choose_mana_color(
-                    board,
-                    pending,
-                    choice,
-                    answer,
-                    &mut events,
-                );
-            }
-        }
-        if !matches!(waiting, Ok(WaitingFor::Priority { .. })) {
+        if !activate_mana_ability_in_place(board, player, id, index, &ability, &ManaCost::NoCost) {
             search.mark_inconclusive();
             return;
         }
     }
     super::layers::flush_layers(board);
+}
+
+/// CR 601.2g: tap each of `sacrificed` on this (already copied) `board` for mana
+/// toward `mana_cost` before another mana ability's cost sacrifices it, as a player
+/// would have done first (Mox Sapphire, then Krark-Clan Stoker). Only a cost of {T}
+/// alone is paid, so nothing is given up for the mana.
+fn tap_for_mana_before_sacrifice(
+    board: &mut GameState,
+    player: PlayerId,
+    sacrificed: &[ObjectId],
+    mana_cost: &ManaCost,
+) {
+    let gates = super::mana_abilities::ManaActivationGates::compute_for(
+        board,
+        super::mana_abilities::ManaActivationPurpose::Explicit,
+    );
+    for &id in sacrificed {
+        let ready = board.objects.get(&id).and_then(|object| {
+            object
+                .abilities
+                .iter()
+                .enumerate()
+                .find(|&(index, ability)| {
+                    super::mana_abilities::is_mana_ability(ability)
+                        && ability.cost == Some(AbilityCost::Tap)
+                        && super::mana_abilities::mana_ability_ready_without_simulation_gated(
+                            board,
+                            player,
+                            id,
+                            index,
+                            ability,
+                            super::mana_abilities::ManaPayabilityMode::Planning,
+                            &gates,
+                        )
+                })
+                .map(|(index, ability)| (index, ability.clone()))
+        });
+        if let Some((index, ability)) = ready {
+            activate_mana_ability_in_place(board, player, id, index, &ability, mana_cost);
+        }
+    }
+}
+
+/// CR 605.3b: activate and resolve one mana ability on `board`, answering a color
+/// prompt with the color of a symbol in `mana_cost` that the pool holds least of.
+/// `false` when the ability needs any other choice.
+fn activate_mana_ability_in_place(
+    board: &mut GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: usize,
+    ability: &AbilityDefinition,
+    mana_cost: &ManaCost,
+) -> bool {
+    let mut events = Vec::new();
+    let mut waiting = super::mana_abilities::activate_mana_ability(
+        board,
+        source_id,
+        player,
+        ability_index,
+        ability,
+        &mut events,
+        ManaAbilityResume::Priority,
+        None,
+    );
+    if let Ok(WaitingFor::ChooseManaColor {
+        choice,
+        context: ManaChoiceContext::ManaAbility(pending),
+        ..
+    }) = &waiting
+    {
+        let symbols = match mana_cost {
+            ManaCost::Cost { shards, .. } => ManaCost::Cost {
+                shards: shards.clone(),
+                generic: 0,
+            },
+            _ => ManaCost::NoCost,
+        };
+        let answer = witness_mana_choices(choice, &symbols)
+            .into_iter()
+            .min_by_key(|answer| match answer {
+                ManaChoice::SingleColor(color) => (
+                    !witness_mana_cost_accepts_mana_type(&symbols, *color),
+                    board.players[player.0 as usize]
+                        .mana_pool
+                        .count_color(*color),
+                ),
+                ManaChoice::Combination(_) => (false, 0),
+            });
+        if let Some(answer) = answer {
+            waiting = super::mana_abilities::handle_choose_mana_color(
+                board,
+                pending,
+                choice,
+                answer,
+                &mut events,
+            );
+        }
+    }
+    matches!(waiting, Ok(WaitingFor::Priority { .. }))
 }
 
 /// CR 601.2g: bounded witness-frontier deduplication key — the tapped state of

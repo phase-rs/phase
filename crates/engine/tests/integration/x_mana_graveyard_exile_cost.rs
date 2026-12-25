@@ -1192,6 +1192,55 @@ fn copies(action: impl FnOnce()) -> u64 {
     count() - before
 }
 
+/// CR 601.2g: Krark-Clan Stoker: "{T}, Sacrifice an artifact: Add {R}{R}." Mox Sapphire
+/// ("{T}: Add {U}.") or Darksteel Ingot ("{T}: Add one mana of any color.") pays for Winter's blue
+/// first, and is then sacrificed and exiled.
+#[test]
+fn winter_exiles_an_artifact_that_was_tapped_and_then_sacrificed() {
+    let mana = [ManaType::Colorless, ManaType::Colorless, ManaType::Black];
+    for name in ["Mox Sapphire", "Darksteel Ingot"] {
+        let (mut b, extra) = board_with(WINTER, &[], &mana, |s| {
+            permanents(s, &[name, "Krark-Clan Stoker"])
+        });
+        let [artifact, stoker] = extra[..] else {
+            unreachable!()
+        };
+        b.activate();
+        assert_eq!(b.x_range(), (0, 1));
+        b.choose_x(1);
+        b.make_mana(artifact, "{T}: Add", ManaType::Blue, None);
+        b.make_mana(
+            stoker,
+            "Sacrifice an artifact",
+            ManaType::Red,
+            Some(artifact),
+        );
+        b.pass();
+        assert_eq!(b.exile_prompt(), (vec![artifact], 1));
+        b.exile(&[artifact]);
+        b.resolve();
+        assert_eq!(b.zones(&[artifact]), [Zone::Exile]);
+    }
+}
+
+/// CR 304.5 + CR 605.1: Lion's Eye Diamond ("Discard your hand, Sacrifice this artifact: Add three
+/// mana of any one color. Activate only as an instant.") needs priority, which nobody has while
+/// Winter is being paid for.
+#[test]
+fn winter_does_not_count_lions_eye_diamond() {
+    for hand in [&[][..], &["Sol Ring"]] {
+        let (mut b, _) = board_with(WINTER, &[], &WINTER_FULL, |s| {
+            for name in hand {
+                s.add_real_card(P0, name, Zone::Hand, db());
+            }
+            permanents(s, &["Lion's Eye Diamond"])
+        });
+        b.activate();
+        assert_eq!(b.x_range(), (0, 0), "hand: {hand:?}");
+        b.refuses(GameAction::ChooseX { value: 1 });
+    }
+}
+
 /// Listing the legal actions never searches the mana window: the copies it makes don't grow with the
 /// mana sources, the cards in the graveyard or the mana that is missing.
 #[test]
