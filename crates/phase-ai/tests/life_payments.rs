@@ -7,13 +7,14 @@
 //!   life total loses the game before the spell resolves, so it is rejected; the
 //!   amounts that buy something outrank the rest, so the search considers them.
 //! - `WaitingFor::Priority`, where the first action of a cast or activation can
-//!   itself be the fatal payment (Elven Passage, a pain land).
+//!   itself be the fatal payment (Elven Passage, a pain land, a flashback cost).
 
 use std::collections::{BTreeMap, HashSet};
 
 use engine::ai_support::build_decision_context;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::prepare::prepare_object;
+use engine::game::keywords::effective_keyword_instances;
 use engine::game::players::teammates;
 use engine::game::printed_cards::snapshot_object_face;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -23,6 +24,7 @@ use engine::types::card::LayoutKind;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::KeywordKind;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -48,6 +50,13 @@ const KRUMAR_INITIATE: &str = "{X}{B}, {T}, Pay X life: This creature endures X.
 const HARMONIZED_TRIO: &str = "{T}, Tap two untapped creatures you control: This creature becomes prepared. (While it's prepared, you may cast a copy of its spell. Doing so unprepares it.)";
 const BRAINSTORM: &str =
     "Draw three cards, then put two cards from your hand on top of your library in any order.";
+const ELVES_OF_DEEP_SHADOW: &str = "{T}: Add {B}. This creature deals 1 damage to you.";
+const DARK_RITUAL: &str = "Add {B}{B}{B}.";
+const FENCING_ACE: &str =
+    "Double strike (This creature deals both first-strike and regular combat damage.)";
+const ACORN_HARVEST: &str = "Create two 1/1 green Squirrel creature tokens.\nFlashback—{1}{G}, Pay 3 life. (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
+const LIER: &str = "Spells can't be countered.\nEach instant and sorcery card in your graveyard has flashback. The flashback cost is equal to that card's mana cost.";
+const BOLASS_CITADEL: &str = "You may look at the top card of your library any time.\nYou may play lands and cast spells from the top of your library. If you cast a spell this way, pay life equal to its mana value rather than pay its mana cost.\n{T}, Sacrifice ten nonland permanents: Each opponent loses 10 life.";
 
 const SEEDS: std::ops::Range<u64> = 0..4;
 /// Every search tier with a distinct selection rule: sampling without search,
@@ -182,10 +191,24 @@ fn bond_of_agony(ai_life: i32, opponent_lives: &[i32]) -> GameState {
     runner.state().clone()
 }
 
-/// Hatred cast after blocks, on an unblocked 2-power attacker.
-fn hatred_after_blocks(ai_life: i32, opponent_life: i32) -> GameState {
+/// Who Hatred pumps.
+#[derive(Clone, Copy)]
+enum Attacker {
+    GrizzlyBears,
+    FencingAce,
+}
+
+/// Hatred cast after blocks, on an unblocked attacker.
+fn hatred_after_blocks(ai_life: i32, opponent_life: i32, attacker: Attacker) -> GameState {
     let mut scenario = scenario(ai_life, opponent_life);
-    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let attacker = match attacker {
+        Attacker::GrizzlyBears => scenario.add_creature(P0, "Grizzly Bears", 2, 2).id(),
+        Attacker::FencingAce => {
+            let mut ace = scenario.add_creature(P0, "Fencing Ace", 1, 1);
+            ace.from_oracle_text_with_keywords(&["Double strike"], FENCING_ACE);
+            ace.id()
+        }
+    };
     lands(&mut scenario, ManaColor::Black, 5);
     let spell = scenario
         .add_spell_to_hand_from_oracle(P0, "Hatred", true, HATRED)
@@ -194,7 +217,7 @@ fn hatred_after_blocks(ai_life: i32, opponent_life: i32) -> GameState {
     let mut runner = scenario.build();
     runner.advance_to_combat();
     runner
-        .declare_attackers(&[(bears, AttackTarget::Player(P1))])
+        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
         .expect("the attack must be legal");
     for _ in 0..6 {
         if runner.state().phase == Phase::DeclareBlockers
@@ -216,7 +239,7 @@ fn hatred_after_blocks(ai_life: i32, opponent_life: i32) -> GameState {
         (Phase::DeclareBlockers, opponent_life),
         "reach guard: blocks are done and no damage has been dealt"
     );
-    cast_to_x_prompt(&mut runner, spell, Some(bears));
+    cast_to_x_prompt(&mut runner, spell, Some(attacker));
     runner.state().clone()
 }
 
@@ -421,16 +444,25 @@ fn bond_of_agony_is_paid_for_the_win() {
 
 #[test]
 fn hatred_ranks_the_smallest_lethal_pump_first() {
-    let state = hatred_after_blocks(20, 18);
+    let state = hatred_after_blocks(20, 18, Attacker::GrizzlyBears);
     let verdicts = x_verdicts(&state);
     assert_eq!(ranked(&verdicts)[0], 16, "{verdicts:?}");
     assert_searched(&state, &[16]);
     assert_no_losing_amount(&state, 20);
 }
 
+/// CR 702.4b: Fencing Ace hits twice, so X=8 deals 9 twice to the opponent at 17.
+#[test]
+fn hatred_on_a_double_striker_ranks_half_the_missing_damage_first() {
+    let state = hatred_after_blocks(20, 17, Attacker::FencingAce);
+    let verdicts = x_verdicts(&state);
+    assert_eq!(ranked(&verdicts)[0], 8, "{verdicts:?}");
+    assert_searched(&state, &[8]);
+}
+
 #[test]
 fn hatred_is_paid_for_the_win() {
-    let state = hatred_after_blocks(20, 18);
+    let state = hatred_after_blocks(20, 18, Attacker::GrizzlyBears);
     for seed in SEEDS {
         let x = chosen_x(&state, AiDifficulty::VeryHard, seed);
         assert!((16..20).contains(&x), "seed {seed} paid {x}");
@@ -676,39 +708,126 @@ fn elven_passage_is_not_activated_at_one_life_with_three_players() {
     assert!(!gate_keeps(&state, &action));
 }
 
-/// A payment prompt offers no pass, so the gate leaves its answers alone.
+fn cast_action(state: &GameState, spell: ObjectId, payment_mode: CastPaymentMode) -> GameAction {
+    GameAction::CastSpell {
+        object_id: spell,
+        card_id: state.objects[&spell].card_id,
+        targets: Vec::new(),
+        payment_mode,
+    }
+}
+
+/// Acorn Harvest in the graveyard, with two Forests for its flashback mana.
+fn acorn_harvest(ai_life: i32) -> (GameScenario, ObjectId) {
+    let mut scenario = scenario(ai_life, 20);
+    lands(&mut scenario, ManaColor::Green, 2);
+    let mut harvest = scenario.add_spell_to_graveyard(P0, "Acorn Harvest", false);
+    harvest
+        .with_mana_cost(cost(3, &[ManaCostShard::Green]))
+        .from_oracle_text_with_keywords(&["Flashback"], ACORN_HARVEST);
+    let harvest = harvest.id();
+    (scenario, harvest)
+}
+
+/// CR 702.34a: the life in a flashback cost is paid by the first action.
+#[test]
+fn acorn_harvest_flashback_is_not_cast_with_the_last_life() {
+    let (scenario, harvest) = acorn_harvest(3);
+    let state = scenario.build().state().clone();
+    let action = cast_action(&state, harvest, CastPaymentMode::Auto);
+    assert_never_taken(&state, &action);
+}
+
+#[test]
+fn acorn_harvest_flashback_stays_available_when_it_is_survivable() {
+    let (scenario, harvest) = acorn_harvest(5);
+    let state = scenario.build().state().clone();
+    let action = cast_action(&state, harvest, CastPaymentMode::Auto);
+    assert!(gate_keeps(&state, &action));
+    let mut runner = GameRunner::from_state(state);
+    runner.act(action).expect("the cast is legal");
+    assert_eq!(runner.life(P0), 2, "the first action pays the life");
+}
+
+/// CR 113.2c: Lier gives Acorn Harvest a second flashback for {3}{G}. Two Forests pay
+/// only the printed one, so the cast announces it without asking.
+#[test]
+fn acorn_harvest_with_a_second_flashback_is_not_cast_with_the_last_life() {
+    for (life, kept) in [(3, false), (5, true)] {
+        let (mut scenario, harvest) = acorn_harvest(life);
+        scenario.add_creature_from_oracle(P0, "Lier, Disciple of the Drowned", 3, 4, LIER);
+        let state = scenario.build().state().clone();
+        assert_eq!(
+            effective_keyword_instances(&state, harvest, KeywordKind::Flashback).len(),
+            2,
+            "reach guard: both flashback costs apply"
+        );
+        let action = cast_action(&state, harvest, CastPaymentMode::Auto);
+        if kept {
+            assert!(gate_keeps(&state, &action));
+        } else {
+            assert_never_taken(&state, &action);
+        }
+    }
+}
+
+/// CR 118.9: Bolas's Citadel replaces Elvish Mystic's {G} with 1 life.
+#[test]
+fn bolass_citadel_cast_is_not_taken_with_the_last_life() {
+    for (life, kept) in [(1, false), (2, true)] {
+        let mut scenario = scenario(life, 20);
+        scenario.add_artifact_from_oracle(P0, "Bolas's Citadel", BOLASS_CITADEL);
+        let mystic = scenario
+            .add_creature_to_library_top(P0, "Elvish Mystic", 1, 1)
+            .with_mana_cost(cost(0, &[ManaCostShard::Green]))
+            .from_oracle_text(ELVISH_MYSTIC)
+            .id();
+        let state = scenario.build().state().clone();
+        let action = cast_action(&state, mystic, CastPaymentMode::Auto);
+        if kept {
+            assert!(gate_keeps(&state, &action));
+        } else {
+            assert_never_taken(&state, &action);
+        }
+    }
+}
+
+/// The gate leaves a payment prompt's answers alone. Dark Ritual's {B} can only come from
+/// Elves of Deep Shadow, whose damage is fatal at 1 life.
 #[test]
 fn payment_prompt_keeps_every_answer_at_one_life() {
-    let (state, action) = mystic_beside_coast(1, 0);
-    let GameAction::CastSpell {
-        object_id, card_id, ..
-    } = action
-    else {
-        panic!("expected a cast");
-    };
-    let mut runner = GameRunner::from_state(state);
-    runner
-        .act(GameAction::CastSpell {
-            object_id,
-            card_id,
-            targets: Vec::new(),
-            payment_mode: CastPaymentMode::Manual,
-        })
-        .expect("the cast is legal");
+    let mut scenario = scenario(1, 20);
+    let elves = scenario
+        .add_creature_from_oracle(P0, "Elves of Deep Shadow", 1, 1, ELVES_OF_DEEP_SHADOW)
+        .id();
+    let ritual = scenario
+        .add_spell_to_hand_from_oracle(P0, "Dark Ritual", true, DARK_RITUAL)
+        .with_mana_cost(cost(0, &[ManaCostShard::Black]))
+        .id();
+    let mut runner = scenario.build();
+    let cast = cast_action(runner.state(), ritual, CastPaymentMode::Manual);
+    runner.act(cast).expect("the cast is legal");
     let state = runner.state();
     assert!(
         matches!(state.waiting_for, WaitingFor::ManaPayment { .. }),
         "{:?}",
         state.waiting_for
     );
-    let decision = build_decision_context(state);
-    let mana: Vec<_> = decision
-        .candidates
-        .iter()
-        .filter(|candidate| candidate.action != GameAction::CancelCast)
-        .collect();
-    assert!(!mana.is_empty(), "reach guard: the Coast must be offered");
-    for candidate in mana {
-        assert!(gate_keeps(state, &candidate.action));
+    let tap_elves = GameAction::ActivateAbility {
+        source_id: elves,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    };
+    let mut after = GameRunner::from_state(state.clone());
+    after.act(tap_elves.clone()).expect("the Elves tap for {B}");
+    assert!(
+        after.life(P0) <= 0,
+        "reach guard: the answer must be the fatal payment"
+    );
+    assert!(gate_keeps(state, &tap_elves));
+    for candidate in build_decision_context(state).candidates {
+        if candidate.action != GameAction::CancelCast {
+            assert!(gate_keeps(state, &candidate.action), "{candidate:?}");
+        }
     }
 }

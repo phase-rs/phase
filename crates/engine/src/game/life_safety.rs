@@ -4,21 +4,24 @@
 //! serialized, displayed, or used to resolve a real game action.
 
 use crate::ai_support::CandidateAction;
-use crate::game::casting::activation_ability_definition;
+use crate::game::casting::{activation_ability_definition, selected_object_cast_permission_index};
+use crate::game::casting_costs::{
+    alternative_cost_residual, elected_cast_alternative_ability_cost,
+};
 use crate::game::effects::prepare::linked_prepared_copy_if_idle_id;
 use crate::game::engine;
 use crate::game::mana_abilities::is_mana_ability;
 use crate::game::mana_sources::object_mana_ability_penalty;
 use crate::game::players::{opponents, team_life_total};
-use crate::game::quantity::resolve_quantity;
 use crate::game::sba::player_has_cant_lose;
 use crate::game::turn_control::authorized_submitter_for_player;
+use crate::game::x_funding::life_paid_for;
 use crate::types::ability::{
     AbilityCost, AdditionalCost, AdditionalCostInstanceKey, AdditionalCostOrigin,
     AdditionalCostRepeatability,
 };
 use crate::types::actions::GameAction;
-use crate::types::game_state::{GameState, PendingCast, WaitingFor};
+use crate::types::game_state::{CastingVariant, GameState, PendingCast, WaitingFor};
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaCost;
 use crate::types::player::PlayerId;
@@ -345,7 +348,9 @@ pub fn preview_commit_life_safety(
         return CandidateLifeSafety::NotUnsafe;
     };
     // The clone is only worth taking when the known life costs could be fatal.
-    if before <= 0 || announced.saturating_add(mana_source_life_cost(state, payer)) < before {
+    if before <= 0
+        || announced.saturating_add(mana_source_life_cost(state, payer)) < i64::from(before)
+    {
         return CandidateLifeSafety::NotUnsafe;
     }
 
@@ -361,7 +366,7 @@ pub fn preview_commit_life_safety(
         return CandidateLifeSafety::NotUnsafe;
     }
     let after = team_life_total(&preview, payer);
-    // CR 104.4a: an opponent who loses at the same time makes the game a draw,
+    // CR 104.4a: an opponent who loses at the same time can make the game a draw,
     // which can be worth taking.
     if after > 0
         || player_has_cant_lose(&preview, payer)
@@ -378,24 +383,17 @@ pub fn preview_commit_life_safety(
     }
 }
 
-/// The life the announced spell or ability itself asks for, or `None` for an
-/// action that announces neither.
-fn announced_life_cost(state: &GameState, payer: PlayerId, action: &GameAction) -> Option<i32> {
-    let spell_cost = |id: ObjectId| match &state.objects.get(&id)?.additional_cost {
-        Some(AdditionalCost::Required(cost)) => Some(life_in_cost(state, payer, id, cost)),
-        Some(
-            AdditionalCost::Optional { .. }
-            | AdditionalCost::Kicker { .. }
-            | AdditionalCost::Choice(_),
-        )
-        | None => Some(0),
-    };
+/// The most life the announced spell or ability itself can ask for, or `None` for
+/// an action that announces neither.
+fn announced_life_cost(state: &GameState, payer: PlayerId, action: &GameAction) -> Option<i64> {
     match action {
-        GameAction::CastSpell { object_id, .. } => spell_cost(*object_id),
+        GameAction::CastSpell { object_id, .. } => spell_life_cost(state, payer, *object_id),
         // CR 722.3c: the prepared permanent's linked copy is the spell being cast.
-        GameAction::CastPreparedCopy { source } => {
-            spell_cost(linked_prepared_copy_if_idle_id(state, *source)?)
-        }
+        GameAction::CastPreparedCopy { source } => spell_life_cost(
+            state,
+            payer,
+            linked_prepared_copy_if_idle_id(state, *source)?,
+        ),
         GameAction::ActivateAbility {
             source_id,
             ability_index,
@@ -406,26 +404,60 @@ fn announced_life_cost(state: &GameState, payer: PlayerId, action: &GameAction) 
                 ability
                     .cost
                     .as_ref()
-                    .map_or(0, |cost| life_in_cost(state, payer, *source_id, cost)),
+                    .map_or(0, |cost| life_paid_for(state, payer, *source_id, cost)),
             )
         }
         _ => None,
     }
 }
 
-fn life_in_cost(state: &GameState, payer: PlayerId, source: ObjectId, cost: &AbilityCost) -> i32 {
-    match cost {
-        AbilityCost::PayLife { amount } => resolve_quantity(state, amount, payer, source).max(0),
-        AbilityCost::Composite { costs } => costs
-            .iter()
-            .map(|cost| life_in_cost(state, payer, source, cost))
-            .fold(0, i32::saturating_add),
-        _ => 0,
-    }
+/// The required additional cost plus the dearest alternative the spell could be cast for.
+fn spell_life_cost(state: &GameState, payer: PlayerId, id: ObjectId) -> Option<i64> {
+    let object = state.objects.get(&id)?;
+    let life = |cost: AbilityCost| life_paid_for(state, payer, id, &cost);
+    let additional = match &object.additional_cost {
+        Some(AdditionalCost::Required(cost)) => life_paid_for(state, payer, id, cost),
+        Some(
+            AdditionalCost::Optional { .. }
+            | AdditionalCost::Kicker { .. }
+            | AdditionalCost::Choice(_),
+        )
+        | None => 0,
+    };
+    // CR 118.9: the card's own alternative cost (Acorn Harvest's flashback). The action
+    // doesn't name the casting method, so each one that can cost life counts.
+    let own = [
+        CastingVariant::Flashback,
+        CastingVariant::Escape,
+        CastingVariant::Evoke,
+        CastingVariant::Bestow,
+        CastingVariant::Blitz,
+    ]
+    .into_iter()
+    .map(
+        |variant| match alternative_cost_residual(state, payer, id, variant, None) {
+            Ok(residual) => residual.map_or(0, life),
+            // CR 113.2c: the card has several costs of this kind and the cast may
+            // settle on any of them, so only the preview can tell.
+            Err(_) => i64::MAX,
+        },
+    )
+    .max()
+    .unwrap_or(0);
+    // CR 118.9: a permission's alternative cost (Bolas's Citadel).
+    let granted = elected_cast_alternative_ability_cost(
+        state,
+        payer,
+        id,
+        CastingVariant::Normal,
+        selected_object_cast_permission_index(state, object, payer, Some(CastingVariant::Normal)),
+    )
+    .map_or(0, life);
+    Some(additional.saturating_add(own.max(granted)))
 }
 
 /// The most life `payer`'s untapped mana sources take if each is used once.
-fn mana_source_life_cost(state: &GameState, payer: PlayerId) -> i32 {
+fn mana_source_life_cost(state: &GameState, payer: PlayerId) -> i64 {
     state
         .battlefield
         .iter()
@@ -440,10 +472,9 @@ fn mana_source_life_cost(state: &GameState, payer: PlayerId) -> i32 {
                     object_mana_ability_penalty(state, object.id, ability).expected_life_cost()
                 })
                 .max()
-                .and_then(|life| i32::try_from(life).ok())
-                .unwrap_or(0)
+                .map_or(0, i64::from)
         })
-        .fold(0, i32::saturating_add)
+        .sum()
 }
 
 /// Marks work that can carry a raw reducer action beyond its direct payment
