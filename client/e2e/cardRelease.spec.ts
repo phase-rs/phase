@@ -872,8 +872,6 @@ test.describe("desktop, a drop while a played card still fades", () => {
     const order = await shownHand(page);
     const [first, forest, third] = order;
     const land = await pointOn(page, forest);
-    const grab = await pointOn(page, third);
-    const target = (await restingBox(page, first)).x + 5;
     await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
     // A drag starts and moves only in a frame, which the paused clock does not give by itself.
     await page.mouse.move(land.x, land.y);
@@ -889,6 +887,10 @@ test.describe("desktop, a drop while a played card still fades", () => {
       await page.clock.runFor(16);
       return page.locator(leaving).count();
     }, { intervals: [50] }).toBe(1);
+    // The others have their new places by now, well inside the fade: take the points where they are.
+    await page.clock.runFor(160);
+    const grab = await pointOn(page, third);
+    const target = (await page.locator(`[data-hand-card][data-object-id="${first}"]`).boundingBox())!.x + 5;
     await page.evaluate((selector) => {
       const card = document.querySelector<HTMLElement>(selector)!;
       const offsetLeft = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetLeft")!.get!;
