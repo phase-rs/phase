@@ -35,7 +35,25 @@ interface Change {
 
 /** With what its tile showed before the board repainted, if it was on screen. */
 interface Departure extends Change {
-  from: { pose: CardPose; picture: CardPicture; pictured: boolean } | null;
+  from: { pose: CardPose; picture: CardPicture; pictured: boolean; attached: string } | null;
+}
+
+/** The ids of the cards attached to a tile, as its picture shows them. */
+function attachedIds(tile: HTMLElement): string {
+  return [...tile.querySelectorAll<HTMLElement>("[data-permanent-card]")]
+    .map((card) => card.dataset.permanentCard ?? "")
+    .sort()
+    .join(" ");
+}
+
+/**
+ * Whether a tile stands for cards that did not change controller in this
+ * update. Only then may it stay painted: a pile whose every member crossed is
+ * what the flying copy stands for.
+ */
+function standsForOthers(tile: HTMLElement, crossed: ReadonlySet<ObjectId>): boolean {
+  return (tile.dataset.groupedIds ?? "").trim().split(/\s+/).filter(Boolean)
+    .some((id) => !crossed.has(Number(id)));
 }
 
 interface Effect extends Change {
@@ -83,9 +101,8 @@ export function ControlCrossLayer() {
       running.set(change.id, effect);
     };
 
-    const cross = (change: Change, from: NonNullable<Departure["from"]>, tile: HTMLElement, pace: number) => {
-      // A pile's card stands for the others too: it stays painted and the one card joins it.
-      const joinsPile = (tile.dataset.groupedIds ?? "").includes(" ");
+    const cross = (change: Change, from: NonNullable<Departure["from"]>, pace: number,
+      crossed: ReadonlySet<ObjectId>) => {
       const layer = document.createElement("div");
       layer.dataset.controlCross = String(change.id);
       layer.setAttribute("aria-hidden", "true");
@@ -99,7 +116,9 @@ export function ControlCrossLayer() {
       document.body.append(layer);
 
       let held: HTMLElement | null = null;
-      let repictured = joinsPile;
+      let repictured = false;
+      /** The cards the picture in flight was taken with. */
+      let attached = from.attached;
       /** How strongly the new tile painted last frame, and for how many frames in a row. */
       let seen: number | undefined;
       let still = 0;
@@ -134,8 +153,16 @@ export function ControlCrossLayer() {
           effect.end();
           return;
         }
+        // An attachment that left or moved no longer matches the picture in flight.
+        if (attachedIds(current) !== attached) {
+          effect.end();
+          return;
+        }
+        // A pile's card stands for the others too: it stays painted and the one card joins it.
+        // Decided each frame: the tile can become a pile (or stop being one) mid-flight.
+        const joinsPile = standsForOthers(current, crossed);
         // The tile's own picture, with what the new side shows on it, once it has loaded.
-        if (!repictured && pictured(current)) {
+        if (!repictured && !joinsPile && pictured(current)) {
           current.removeAttribute(CROSSING_ATTRIBUTE);
           // A tile just mounted on its new side is still fading in: its picture would fly unseen.
           // Wait until it paints as strongly as the card seen, or has done fading: a seat that is
@@ -147,18 +174,20 @@ export function ControlCrossLayer() {
             const next = pictureOf(current);
             picture.element.replaceWith(next.element);
             picture = next;
+            attached = attachedIds(current);
             repictured = true;
           }
         }
-        if (!joinsPile) current.setAttribute(CROSSING_ATTRIBUTE, "");
-        const t = Math.min(1, Math.max(0, (now - began) / duration));
+        if (joinsPile) current.removeAttribute(CROSSING_ATTRIBUTE);
+        else current.setAttribute(CROSSING_ATTRIBUTE, "");
+        const t = Math.min(1, Math.max(0, (now - begun) / duration));
         const at = crossFrame(from.pose, to, t);
         card.style.width = `${picture.width}px`;
         card.style.height = `${picture.height}px`;
         card.style.transform = `translate(${at.x - picture.width / 2}px, ${at.y - picture.height / 2}px) `
           + `rotate(${at.angleDeg}deg) scale(${at.width / picture.width})`;
         // The tile takes over once it has its picture, if it ever had one, and the board's glide is over.
-        const ready = (repictured || !from.pictured) && glided(current);
+        const ready = (repictured || joinsPile || !from.pictured) && glided(current);
         if (t === 1 && (ready || now >= began + duration + CROSS_PICTURE_WAIT_MS)) {
           effect.end();
           glow(change, current, pace);
@@ -187,7 +216,7 @@ export function ControlCrossLayer() {
         if (host && moving.has(Number(host.dataset.permanentCard))) continue;
         taken.add(tile);
         if (!from || Math.hypot(to.x - from.pose.x, to.y - from.pose.y) < to.w / 4) glow(change, tile, pace);
-        else cross(change, from, tile, pace);
+        else cross(change, from, pace, moving);
       }
     };
 
@@ -229,6 +258,7 @@ export function ControlCrossLayer() {
             pose,
             picture: pictureOf(tile, (member) => changed.has(member) && after.objects[member]?.controller === object.controller),
             pictured: pictured(tile),
+            attached: attachedIds(tile),
           };
         }
         return [{ id, incarnation: object.incarnation ?? 0, controller: object.controller, from }];
