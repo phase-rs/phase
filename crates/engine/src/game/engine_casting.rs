@@ -1645,36 +1645,99 @@ fn invalid_cast_undo_rules(error: serde_json::Error) -> EngineError {
 }
 
 /// CR 733.1: whether `after` is the game `before` was, apart from what a cancelled
-/// activation leaves behind (the allocators and the journal), the order of a hand, and each
+/// activation leaves behind (the allocators and the journal), the identity of floating mana
+/// (a land untapped and tapped again adds the same mana) and the activation counts nothing
+/// reads, the order of a hand, and each
 /// seat's settings for passing priority. No cost or mana ability depends on those. A board
 /// that can't be compared counts as changed.
 pub(super) fn boards_differ_only_in_records(before: &GameState, after: &GameState) -> bool {
-    let members = CastUndoMembers::changed(before, after, &[]);
+    let mut members = CastUndoMembers::changed(before, after, &[]);
+    members.shared.insert(JOURNAL_KEY);
+    if activation_counts_read_alike(before, after) {
+        members.shared.extend([
+            "activated_abilities_this_turn",
+            "activated_abilities_this_game",
+        ]);
+    }
     cast_undo_edits(before, after, &[], |side| {
         cast_undo_projected_value(side, &members, CastUndoForm::Exact)
     })
     .is_ok_and(|edits| edits.iter().all(is_record_edit))
 }
 
+/// CR 602.5b: whether the two boards count activations alike, except of abilities whose
+/// count nothing reads. Taking back a land's tap for mana leaves its count in place.
+fn activation_counts_read_alike(before: &GameState, after: &GameState) -> bool {
+    [
+        (
+            &before.activated_abilities_this_turn,
+            &after.activated_abilities_this_turn,
+        ),
+        (
+            &before.activated_abilities_this_game,
+            &after.activated_abilities_this_game,
+        ),
+    ]
+    .into_iter()
+    .all(|(before, after_counts)| {
+        before
+            .keys()
+            .chain(after_counts.keys())
+            .filter(|key| before.get(key) != after_counts.get(key))
+            .all(|key| activation_count_is_unread(after, key))
+    })
+}
+
+/// CR 602.5b: whether `key` counts a mana ability with no restriction and no further
+/// instruction, so that neither its legality nor its effect can read the count.
+fn activation_count_is_unread(
+    state: &GameState,
+    key: &crate::types::game_state::AbilityUsageKey,
+) -> bool {
+    let Some(source) = state.objects.get(&key.source) else {
+        return false;
+    };
+    (0..source.abilities.len())
+        .filter_map(|index| casting::activation_ability_definition(state, key.source, index))
+        .find(|ability| restrictions::ability_usage_key_for_definition(key.source, ability) == *key)
+        .is_some_and(|ability| {
+            mana_abilities::is_mana_ability(&ability)
+                && ability.activation_restrictions.is_empty()
+                && ability.condition.is_none()
+                && ability.sub_ability.is_none()
+                && ability.else_ability.is_none()
+        })
+}
+
 fn is_record_edit(edit: &SpellCastUndo) -> bool {
     match edit {
         SpellCastUndo::Hand { removed, added, .. } => removed.is_empty() && added.is_empty(),
         SpellCastUndo::Value { path, .. } | SpellCastUndo::Splice { path, .. } => {
-            path.first().is_some_and(|member| {
-                [
-                    JOURNAL_KEY,
-                    "cancelled_casts",
-                    "active_interaction_slots",
-                    "auto_pass",
-                    "phase_stops",
-                    "priority_passing_modes",
-                    "priority_passing_returns",
-                    "priority_passing_interrupted",
-                ]
-                .contains(&member.as_str())
-            })
+            is_mana_identity(path)
+                || path.first().is_some_and(|member| {
+                    [
+                        "cancelled_casts",
+                        "active_interaction_slots",
+                        "auto_pass",
+                        "phase_stops",
+                        "priority_passing_modes",
+                        "priority_passing_returns",
+                        "priority_passing_interrupted",
+                    ]
+                    .contains(&member.as_str())
+                })
         }
     }
+}
+
+/// Whether `path` names the id of one unit in a player's mana pool. Two units that differ
+/// only in it are equal (`ManaUnit`).
+fn is_mana_identity(path: &[String]) -> bool {
+    matches!(
+        path,
+        [players, _, pool, mana, _, id]
+            if players == "players" && pool == "mana_pool" && mana == "mana" && id == "pip_id"
+    )
 }
 
 fn cast_undo_preserves(field: &str) -> bool {
@@ -3131,6 +3194,48 @@ mod tests {
             &with_records(&base, &[&r2]),
         );
         assert_ne!(rules_twin.comparison, removal.comparison);
+    }
+
+    /// CR 602.5b: one more activation of a plain mana ability is no difference between two
+    /// boards; of an ability limited to a number of activations, it is.
+    #[test]
+    fn boards_differ_by_an_activation_count_only_where_it_limits() {
+        use crate::types::ability::{
+            AbilityDefinition, AbilityKind, ActivationRestriction, Effect, ManaContribution,
+            ManaProduction,
+        };
+        use crate::types::mana::ManaColor;
+        let limited = |limits| {
+            let (mut before, ids) = state_with_objects(&[(PlayerId(0), Zone::Battlefield)]);
+            let ability = AbilityDefinition::new(
+                AbilityKind::Activated,
+                Effect::Mana {
+                    produced: ManaProduction::Fixed {
+                        colors: vec![ManaColor::Green],
+                        contribution: ManaContribution::Base,
+                    },
+                    restrictions: vec![],
+                    grants: vec![],
+                    expiry: None,
+                    target: None,
+                },
+            )
+            .cost(AbilityCost::Tap)
+            .activation_restrictions(limits);
+            let source = before.objects.get_mut(&ids[0]).expect("fixture object");
+            std::sync::Arc::make_mut(&mut source.abilities).push(ability);
+            let key = restrictions::ability_usage_key(&before, ids[0], 0).expect("its key");
+            let mut after = before.clone();
+            after.activated_abilities_this_turn.insert(key.clone(), 1);
+            after.activated_abilities_this_game.insert(key, 1);
+            !boards_differ_only_in_records(&before, &after)
+        };
+        assert!(!limited(vec![]));
+        assert!(limited(vec![ActivationRestriction::OnlyOnceEachTurn]));
+        assert!(limited(vec![ActivationRestriction::OnlyOnce]));
+        assert!(limited(vec![ActivationRestriction::MaxTimesEachTurn {
+            count: 2
+        }]));
     }
 
     /// An inverse edit restoring `id`'s untapped status.

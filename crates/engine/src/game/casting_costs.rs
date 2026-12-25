@@ -3279,13 +3279,10 @@ fn graveyard_exile_x_range(
     (min, max): (u32, u32),
     copies: u32,
 ) -> Option<(u32, u32)> {
-    let Some(residual) = pending
+    let residual = pending
         .activation_cost
         .as_ref()
-        .filter(|_| pending.activation_ability_index.is_some())
-    else {
-        return None;
-    };
+        .filter(|_| pending.activation_ability_index.is_some())?;
     let mut exile = None;
     let mut other_legs = 0;
     for_each_joint_cost_leg(residual, &mut |leg| {
@@ -3295,9 +3292,7 @@ fn graveyard_exile_x_range(
             other_legs += 1;
         }
     });
-    let Some(exile) = exile.filter(|_| other_legs == 0) else {
-        return None;
-    };
+    let exile = exile.filter(|_| other_legs == 0)?;
     // CR 601.2g: only a mana payment opens the window.
     if pending.cost.is_without_paying_mana() {
         return None;

@@ -9,7 +9,7 @@
 //! driven through the public `GameRunner` actions from `GameAction::ActivateAbility` until the stack
 //! is empty again.
 
-use engine::ai_support::legal_actions;
+use engine::ai_support::{legal_actions, legal_actions_full};
 use engine::database::card_db::CardDatabase;
 use engine::game::engine::EngineError;
 use engine::game::interaction::{
@@ -1808,6 +1808,42 @@ fn announcing_x_again_after_a_cancel_does_not_search_again() {
     let copied = copies(|| b.activate());
     assert_eq!(b.x_range(), range);
     assert!(copied <= 1, "{copied} copies in a copy of the game");
+}
+
+/// Tapping a land again after untapping it adds the same mana, so a cancel in between doesn't start
+/// a new search either.
+#[test]
+fn retapping_a_land_between_announcements_does_not_search_again() {
+    let mut names = vec!["Forest", "Krark-Clan Ironworks"];
+    names.extend(["Sol Ring"; 12]);
+    let (mut b, extra) = board_with(FIEND, &["Mind Stone"; 5], &[], |s| permanents(s, &names));
+    let forest = extra[0];
+    let tap = |b: &mut Board| {
+        let (_, _, grouped) = legal_actions_full(b.runner.state());
+        let action = grouped[&forest]
+            .iter()
+            .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+            .expect("the land can be tapped")
+            .clone();
+        b.runner.act(action).expect("the land taps for mana");
+        assert_eq!(b.mana_left(), 1);
+    };
+    tap(&mut b);
+    let first = copies(|| b.activate());
+    let range = b.x_range();
+    assert!(first > 20, "the board needs a search: {first} copies");
+    let mut again = 0;
+    for _ in 0..10 {
+        cancel(&mut b);
+        b.runner
+            .act(GameAction::UntapLandForMana { object_id: forest })
+            .expect("the unspent mana can be taken back");
+        assert_eq!(b.mana_left(), 0);
+        tap(&mut b);
+        again += copies(|| b.activate());
+        assert_eq!(b.x_range(), range);
+    }
+    assert!(again <= 10, "{again} copies for ten more announcements");
 }
 
 /// A range searched for before is not offered once the board pays for another one: Ornithopter ({0}) is
