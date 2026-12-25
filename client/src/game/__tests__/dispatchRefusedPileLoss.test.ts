@@ -3,7 +3,7 @@
 // Dispatch, normalizer, Director, stores and slide are real.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { EngineSnapshot, GameAction, GameEvent, ObjectId } from "../../adapter/types.ts";
+import type { EngineSnapshot, GameAction, GameEvent, ObjectId, Zone } from "../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../adapter/types.ts";
 import { presentEffect } from "../../animation/choreography/index.ts";
 import { director } from "../../animation/director.ts";
@@ -31,7 +31,7 @@ const PASS: GameAction = { type: "PassPriority" };
 const LOSS: GameEvent[] = [{ type: "CreatureDestroyed", data: { object_id: 100, source_id: 50 } }];
 const { commitEngineSnapshot } = useGameStore.getState();
 const board = (lost?: ObjectId) => gameStateFactory.withPlayers(0, 1)
-  .withObjects(...BEARS.map((id) => ({ ...runeclawBear(id), zone: id === lost ? "Graveyard" : "Battlefield" })))
+  .withObjects(...BEARS.map((id) => ({ ...runeclawBear(id), zone: (id === lost ? "Graveyard" : "Battlefield") as Zone })))
   .priority(0).onTurn(3).build();
 
 let snapshot: EngineSnapshot;
