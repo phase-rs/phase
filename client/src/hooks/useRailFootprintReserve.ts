@@ -298,6 +298,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const { place, holds } = rowKey(row, box);
       return [
         settingsRef.current, row.style.paddingLeft, row.style.paddingRight, place, Math.round(box.height),
+        // A zoomed seat can keep the painted box and still need other padding.
+        row.offsetWidth,
         row.querySelectorAll(CARD_SURFACES).length, row.querySelectorAll("[data-exile-ghost]").length, ...holds,
         ...footprints.flatMap(Object.values).map(Math.round),
       ].join();
