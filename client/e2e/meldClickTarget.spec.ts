@@ -476,14 +476,32 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
 
   for (const pointer of ["touch", "mouse"] as const) {
     for (const spot of ["P/T overhang", "exposed Aura strip"] as const) {
-      // As at rest: on the strip both hold timers run and the host's fires last, so either point previews the host.
-      test(`a long ${pointer} press on the ${spot} through the turn previews the host and picks nothing`, async ({ page }) => {
+      test(`a long ${pointer} press on the ${spot} through the turn does what it does at rest`, async ({ page }) => {
         await holdTurn(page);
         const { deliver, picks } = await join(page, boardState([
           permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor,
         ], false), TRICKSTER);
         const at = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-card-label="power"]`);
         const [x, y] = spot === "P/T overhang" ? at.face : at.peek;
+        const touches = pointer === "touch" ? await page.context().newCDPSession(page) : null;
+        const down = async () => {
+          if (touches) await touches.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+          else {
+            await page.mouse.move(x, y);
+            await page.mouse.down();
+          }
+        };
+        const up = async () => {
+          if (touches) await touches.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          else await page.mouse.up();
+        };
+        /** Which of the two cards the preview names, once the hold has fired and any outgoing preview has left. */
+        const previewed = async () => {
+          await page.waitForTimeout(800);
+          await expect(page.locator("[data-card-preview]").first()).toBeVisible();
+          const html = (await page.locator("[data-card-preview]").evaluateAll((nodes) => nodes.map((node) => node.innerHTML))).join("");
+          return { host: html.includes(TRICKSTER), aura: html.includes("Rancor") };
+        };
         deliver(boardState([
           permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
             color: ["Blue"], base_color: ["Blue"], power: 4, attachments: [RANCOR],
@@ -491,24 +509,20 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
         ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
 
         await turnTo(page, "closing", 0.99);
-        const touches = pointer === "touch" ? await page.context().newCDPSession(page) : null;
-        if (touches) await touches.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
-        else {
-          await page.mouse.move(x, y);
-          await page.mouse.down();
-        }
-        // The hold fires while the card is edge-on; an outgoing preview has left by then.
-        await page.waitForTimeout(800);
-        await expect.poll(() => page.evaluate(() => Array.from(document.querySelectorAll("[data-card-preview]"), (node) => node.innerHTML).join("")))
-          .toContain(TRICKSTER);
-        // And it is still held when the turn ends.
+        await down();
+        // The hold fires while the card is edge-on, and is still held when the turn ends.
+        const turning = await previewed();
         await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
         await turnTo(page, "opening", 0.99);
         await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
         await page.waitForFunction(() => document.querySelector("[data-card-turn-ring]") === null, undefined, { polling: "raf" });
-        if (touches) await touches.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-        else await page.mouse.up();
-        await page.waitForTimeout(250);
+        await up();
+        // A held preview stays until a press outside it.
+        await page.mouse.click(4, 4);
+        await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+        await down();
+        expect(turning, "during the turn as at rest").toEqual(await previewed());
+        await up();
         expect(picks(), "a long press is no pick").toEqual([]);
       });
     }
