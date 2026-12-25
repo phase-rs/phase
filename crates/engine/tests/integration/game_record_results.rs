@@ -163,8 +163,8 @@ fn four_players_are_placed_by_when_they_left() {
     );
 }
 
-/// CR 810.8b: a conceding head takes the team along; a shared life total of 0 is each
-/// head's own loss.
+/// CR 810.8b: a conceding head takes the team along. CR 810.8c: at a shared life total of 0
+/// the team loses, and the record gives both heads that reason.
 #[test]
 fn a_two_headed_team_has_one_standing() {
     let mut runner = main_phase_game(FormatConfig::two_headed_giant(), 4);
