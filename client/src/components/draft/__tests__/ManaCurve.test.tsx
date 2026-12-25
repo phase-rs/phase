@@ -103,11 +103,11 @@ describe("ManaCurve", () => {
       .toHaveTextContent("Deck statistics are unavailable");
   });
 
-  it("renders preview curve deltas as stacked segments without mutating committed meter values", () => {
+  it("renders engine-supplied signed preview deltas without mutating committed meter values", () => {
     const { container } = render(
       <ManaCurve
-        curve={[0, 1, 0, 1, 0, 0, 0]}
-        previewCurve={[0, 2, 1, 1, 0, 0, 0]}
+        curve={[0, 1, 0, 1, 2, 0, 0]}
+        previewDeltas={[0, 1, 1, 0, -1, 0, 0]}
         unavailableLabel="unavailable"
         colorDistribution={[]}
         presentation="compact"
@@ -119,7 +119,7 @@ describe("ManaCurve", () => {
     expect(oneDrop).toHaveAttribute("aria-valuetext", "1 (+1 preview)");
     expect(oneDrop).toHaveAttribute("data-mana-curve-preview-delta", "1");
     expect(oneDrop.querySelector("[data-mana-curve-count]")).toHaveTextContent("1+1");
-    expect(oneDrop.querySelector("[data-mana-curve-preview-bar]")).not.toBeNull();
+    expect(oneDrop.querySelector("[data-mana-curve-preview-bar]")).toHaveAttribute("data-mana-curve-preview-direction", "increase");
     expect(oneDrop.querySelector("[data-mana-curve-bar]")).not.toBeNull();
 
     const twoDrop = container.querySelector<HTMLElement>("[data-mana-curve-meter='2']")!;
@@ -133,21 +133,37 @@ describe("ManaCurve", () => {
     expect(threeDrop).not.toHaveAttribute("aria-valuetext");
     expect(threeDrop.querySelector("[data-mana-curve-count]")).toHaveTextContent("1");
     expect(threeDrop.querySelector("[data-mana-curve-preview-bar]")).toBeNull();
+
+    const fourDrop = container.querySelector<HTMLElement>("[data-mana-curve-meter='4']")!;
+    expect(fourDrop).toHaveAttribute("aria-valuenow", "2");
+    expect(fourDrop).toHaveAttribute("aria-valuetext", "2 (-1 preview)");
+    expect(fourDrop).toHaveAttribute("data-mana-curve-preview-delta", "-1");
+    expect(fourDrop.querySelector("[data-mana-curve-count]")).toHaveTextContent("2-1");
+    expect(fourDrop.querySelector("[data-mana-curve-preview-bar]")).toHaveAttribute("data-mana-curve-preview-direction", "decrease");
+    expect(fourDrop.querySelector("[data-mana-curve-bar]")).not.toBeNull();
   });
 
-  it("renders preview bar segments in the tiny presentation", () => {
+  it("renders positive and negative preview bar segments in the tiny presentation", () => {
     const { container } = render(
       <ManaCurve
-        curve={[0, 1, 0, 0, 0, 0, 0]}
-        previewCurve={[0, 1, 0, 1, 0, 0, 0]}
+        curve={[0, 1, 0, 0, 1, 0, 0]}
+        previewDeltas={[0, 0, 0, 1, -1, 0, 0]}
         unavailableLabel="unavailable"
         colorDistribution={[]}
         presentation="tiny"
       />,
     );
 
-    expect(container.querySelector("[data-mana-curve-meter='3'] [data-mana-curve-preview-bar]")).not.toBeNull();
+    expect(container.querySelector("[data-mana-curve-meter='3'] [data-mana-curve-preview-bar]")).toHaveAttribute(
+      "data-mana-curve-preview-direction",
+      "increase",
+    );
     expect(container.querySelector("[data-mana-curve-meter='3']")).toHaveAttribute("aria-valuetext", "0 (+1 preview)");
+    expect(container.querySelector("[data-mana-curve-meter='4'] [data-mana-curve-preview-bar]")).toHaveAttribute(
+      "data-mana-curve-preview-direction",
+      "decrease",
+    );
+    expect(container.querySelector("[data-mana-curve-meter='4']")).toHaveAttribute("aria-valuetext", "1 (-1 preview)");
     expect(container.querySelector("[data-mana-curve-count]")).toBeNull();
   });
 });

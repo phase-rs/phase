@@ -16,6 +16,8 @@
  */
 import type {
   DraftCardInstance,
+  DraftPickPreviewAnalysis,
+  DraftPickPreviewRequest,
   DraftPoolGroupKind,
   DraftRegistration,
   DraftRegistrationCopy,
@@ -434,11 +436,74 @@ export function projectPoolListingFake(
 }
 
 /** The adapter exports the fakes replace. */
+const PREVIEW_SECTIONS: readonly DraftWorkspaceDeckSectionKind[] = [
+  "creatures", "noncreature_spells", "lands",
+];
+
+function sectionCount(analysis: DraftWorkspaceDeckAnalysis, kind: DraftWorkspaceDeckSectionKind): number {
+  return analysis.sections.find((section) => section.kind === kind)?.count ?? 0;
+}
+
+/** Mirrors `draft_core::workspace::analyze_pick_preview` and `pick_pass::apply_pool_pick_transition`. */
+export async function analyzePickPreviewFake(
+  request: DraftPickPreviewRequest,
+): Promise<DraftPickPreviewAnalysis> {
+  const projectedPool = [...request.pool];
+  const seen = new Set<string>();
+  for (const effectId of request.activated_effect_ids) {
+    if (seen.has(effectId)) return { projected: null, impact: null };
+    seen.add(effectId);
+    const index = projectedPool.findIndex(
+      (card) => card.instance_id === effectId && card.draft_effect === "additional_pick",
+    );
+    if (index < 0) return { projected: null, impact: null };
+    projectedPool.splice(index, 1);
+  }
+  projectedPool.push(...request.candidate_cards);
+
+  const base = await analyzeWorkspaceDeckFake({
+    physical_deck: request.pool,
+    virtual_deck: [],
+    authorized_addition_names: [],
+  });
+  const projected = await analyzeWorkspaceDeckFake({
+    physical_deck: projectedPool,
+    virtual_deck: [],
+    authorized_addition_names: [],
+  });
+
+  if (base.statistics === null || projected.statistics === null) {
+    return { projected, impact: null };
+  }
+  const baseColors = base.statistics.color_counts ?? { white: 0, blue: 0, black: 0, red: 0, green: 0 };
+  const projectedColors = projected.statistics.color_counts ?? { white: 0, blue: 0, black: 0, red: 0, green: 0 };
+  return {
+    projected,
+    impact: {
+      curve_deltas: projected.statistics.curve.map((count, index) => count - base.statistics!.curve[index]),
+      section_deltas: PREVIEW_SECTIONS.map((kind) => ({
+        kind,
+        delta: sectionCount(projected, kind) - sectionCount(base, kind),
+      })),
+      color_deltas: {
+        white: projectedColors.white - baseColors.white,
+        blue: projectedColors.blue - baseColors.blue,
+        black: projectedColors.black - baseColors.black,
+        red: projectedColors.red - baseColors.red,
+        green: projectedColors.green - baseColors.green,
+      },
+      mean_mana_value: projected.statistics.mean_mana_value,
+      mean_mana_value_delta: projected.statistics.mean_mana_value - base.statistics.mean_mana_value,
+    },
+  };
+}
+
 export const draftWorkspaceEngineFakeExports = {
   prepareWorkspacePolicy: async () => {},
   workspacePolicyPrepared: () => true,
   resolveWorkspacePolicy: resolveWorkspacePolicyFake,
   planWorkspaceSuggestion: planWorkspaceSuggestionFake,
   analyzeWorkspaceDeck: analyzeWorkspaceDeckFake,
+  analyzePickPreview: analyzePickPreviewFake,
   resolveDeckRegistration: resolveDeckRegistrationFake,
 };

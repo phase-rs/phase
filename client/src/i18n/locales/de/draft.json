@@ -86,7 +86,7 @@
   "manaCurve": {
     "title": "Manakurve",
     "bucketLabel": "Manawert {{bucket}}",
-    "bucketPreviewValue": "{{count}} (+{{delta}} Vorschau)"
+    "bucketPreviewValue": "{{count}} ({{delta}} Vorschau)"
   },
   "pickTimer": {
     "label": "Pick-Timer",
@@ -324,7 +324,7 @@
       "stats": "Statistik",
       "statsLabel": "Pick-Statistik",
       "previewHeading": "Vorschau mit {{names}}",
-      "colorPreview": "{{color}}: {{count}} (+{{delta}} Vorschau)"
+      "colorPreview": "{{color}}: {{count}} ({{delta}} Vorschau)"
     },
     "stacks": { "rail": "Deck-Übersicht", "otherLands": "Weitere Länder" },
     "filters": {

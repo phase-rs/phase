@@ -1375,6 +1375,32 @@ fn workspace_analysis_inner(
     })
 }
 
+/// The engine's projection and signed impact of committing candidate pack
+/// card(s) and any activated draft-effect card(s) onto a pool
+/// (`draft_core::workspace::analyze_pick_preview`), read against the installed
+/// card database. Stateless with respect to any draft session.
+#[wasm_bindgen]
+pub fn analyze_pick_preview(request_json: &str) -> Result<JsValue, JsValue> {
+    pick_preview_analysis_inner(request_json)
+        .map(|analysis| to_js(&analysis))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Native-testable core for `analyze_pick_preview`.
+fn pick_preview_analysis_inner(
+    request_json: &str,
+) -> Result<draft_core::workspace::DraftPickPreviewAnalysis, String> {
+    let request: draft_core::workspace::DraftPickPreviewRequest =
+        serde_json::from_str(request_json)
+            .map_err(|error| format!("Failed to parse pick preview request: {error}"))?;
+    CARD_DB.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|db| draft_core::workspace::analyze_pick_preview(db, &request))
+            .ok_or_else(|| "Card database is not loaded".to_string())
+    })
+}
+
 /// The complete engine-owned filter option lists for a pool, computed from
 /// the instances alone (review round 5): the stateless path a display uses
 /// when its delivered view predates the option fields, so legacy controls
@@ -13542,6 +13568,36 @@ mod workspace_bridge_tests {
                 "card_type": { "supertypes": ["Legendary"], "core_types": ["Land"], "subtypes": [] },
                 "basic_land": false, "land": true, "snow": false, "spell_stack": null
             }])
+        );
+
+        let preview_request = json!({
+            "pool": [{
+                "instance_id": "wastes", "name": "Wastes", "set_code": "OGW",
+                "collector_number": "183", "rarity": "common"
+            }],
+            "candidate_cards": [{
+                "instance_id": "ruins", "name": "Academy Ruins", "set_code": "TSP",
+                "collector_number": "269", "rarity": "rare"
+            }],
+            "activated_effect_ids": []
+        })
+        .to_string();
+        let preview = serde_json::to_value(
+            pick_preview_analysis_inner(&preview_request).expect("preview loaded"),
+        )
+        .unwrap();
+        assert_eq!(preview["projected"]["total"], json!(2));
+        assert_eq!(
+            preview["impact"]["curve_deltas"],
+            json!([0, 0, 0, 0, 0, 0, 0])
+        );
+        assert_eq!(
+            preview["impact"]["section_deltas"],
+            json!([
+                { "kind": "creatures", "delta": 0 },
+                { "kind": "noncreature_spells", "delta": 0 },
+                { "kind": "lands", "delta": 1 }
+            ])
         );
     }
 }

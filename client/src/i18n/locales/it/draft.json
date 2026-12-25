@@ -86,7 +86,7 @@
   "manaCurve": {
     "title": "Curva del mana",
     "bucketLabel": "Valore di mana {{bucket}}",
-    "bucketPreviewValue": "{{count}} (+{{delta}} anteprima)"
+    "bucketPreviewValue": "{{count}} ({{delta}} anteprima)"
   },
   "pickTimer": {
     "label": "Timer di scelta",
@@ -324,7 +324,7 @@
       "stats": "Statistiche",
       "statsLabel": "Statistiche delle scelte",
       "previewHeading": "Anteprima con {{names}}",
-      "colorPreview": "{{color}}: {{count}} (+{{delta}} anteprima)"
+      "colorPreview": "{{color}}: {{count}} ({{delta}} anteprima)"
     },
     "stacks": { "rail": "Riepilogo del mazzo", "otherLands": "Altre terre" },
     "filters": {

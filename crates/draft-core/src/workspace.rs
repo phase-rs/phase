@@ -689,12 +689,71 @@ const TYPE_ROWS: [CoreType; 7] = [
     CoreType::Instant,
 ];
 
+/// Signed card-count delta per WUBRG color between base and projected pools.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftPoolColorDeltas {
+    pub white: i32,
+    pub blue: i32,
+    pub black: i32,
+    pub red: i32,
+    pub green: i32,
+}
+
+/// Signed count delta for one workspace section (`Creatures`, `NoncreatureSpells`, `Lands`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftWorkspaceSectionDelta {
+    pub kind: DraftWorkspaceDeckSectionKind,
+    pub delta: i32,
+}
+
+/// Engine-computed signed impact of committing a candidate pick onto the pool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftPickPreviewImpact {
+    /// Signed change in nonland spell count per mana-value bucket (0, 1, 2, 3, 4, 5, 6+).
+    pub curve_deltas: [i32; 7],
+    /// Signed change in card count per display section (creatures, noncreature_spells, lands).
+    pub section_deltas: Vec<DraftWorkspaceSectionDelta>,
+    /// Signed change in card count per WUBRG color (multicolor counts once per color).
+    pub color_deltas: DraftPoolColorDeltas,
+    /// Projected mean mana value after the pick.
+    pub mean_mana_value: f64,
+    /// Signed change in mean mana value (`projected - base`).
+    pub mean_mana_value_delta: f64,
+}
+
+/// Request to project a candidate pick (including any activated draft-effect
+/// cards that leave the pool per CR 905.2 + CR 905.2c) onto the drafter's pool.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftPickPreviewRequest {
+    /// Cards currently in the drafter's pool.
+    #[serde(default)]
+    pub pool: Vec<DraftCardInstance>,
+    /// Candidate pack card(s) under consideration before committing.
+    #[serde(default)]
+    pub candidate_cards: Vec<DraftCardInstance>,
+    /// Activated draft-effect card instance IDs in `pool` that leave the pool
+    /// when this pick commits (CR 905.2 + CR 905.2c).
+    #[serde(default)]
+    pub activated_effect_ids: Vec<String>,
+}
+
+/// Engine projection of a candidate pick against the current pool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftPickPreviewAnalysis {
+    /// Full analysis of the projected pool after applying the pick transition.
+    /// `None` when the requested effect transition is invalid against `pool`.
+    pub projected: Option<DraftWorkspaceDeckAnalysis>,
+    /// Signed impact between the current pool and the projected pool.
+    /// `None` when the effect transition is invalid or when either pool has unresolved cards.
+    pub impact: Option<DraftPickPreviewImpact>,
+}
+
 /// A card's off-stack characteristics, read through the engine's authorities.
 struct ResolvedCard {
     card_type: CardType,
     mana_value: u32,
     mana_costs: Vec<ManaCost>,
-    colors: Vec<String>,
+    colors: Vec<ManaColor>,
 }
 
 impl ResolvedCard {
@@ -739,7 +798,7 @@ fn resolve_card(db: &CardDatabase, name: &str) -> Option<ResolvedCard> {
         card_type: entry.off_stack_card_type().clone(),
         mana_value: entry.off_stack_mana_value(),
         mana_costs: entry.off_stack_mana_costs().to_vec(),
-        colors: crate::cube::card_colors(db, &entry),
+        colors: db.off_stack_colors_for_face(entry.off_stack_face()),
     })
 }
 
@@ -849,7 +908,7 @@ pub fn analyze_workspace_deck(
                 instance_id: copy.instance_id.clone(),
                 name: copy.name.clone(),
                 cmc: u8::try_from(card.mana_value).unwrap_or(u8::MAX),
-                colors: card.colors.clone(),
+                colors: crate::cube::mana_color_letters(&card.colors),
                 type_line: crate::cube::type_line(&card.card_type),
                 rarity: String::new(),
                 set_code: String::new(),
@@ -917,7 +976,9 @@ fn deck_sections<'a>(
                 instance_ids: Vec::new(),
                 count: 0,
                 mana_value: card.map(|card| card.mana_value),
-                colors: card.map(|card| card.colors.clone()).unwrap_or_default(),
+                colors: card
+                    .map(|card| crate::cube::mana_color_letters(&card.colors))
+                    .unwrap_or_default(),
                 land_kind: card.map(|card| {
                     if !card.is_land() {
                         DraftWorkspaceLandKind::Nonland
@@ -963,14 +1024,13 @@ fn deck_statistics(deck: &[&ResolvedCard]) -> DraftWorkspaceDeckStatistics {
     let mut color_pips = [0usize; 5];
     let mut color_counts = DraftPoolColorCounts::default();
     for card in deck {
-        for color in &card.colors {
-            match color.as_str() {
-                "W" => color_counts.white += 1,
-                "U" => color_counts.blue += 1,
-                "B" => color_counts.black += 1,
-                "R" => color_counts.red += 1,
-                "G" => color_counts.green += 1,
-                _ => {}
+        for &color in &card.colors {
+            match color {
+                ManaColor::White => color_counts.white += 1,
+                ManaColor::Blue => color_counts.blue += 1,
+                ManaColor::Black => color_counts.black += 1,
+                ManaColor::Red => color_counts.red += 1,
+                ManaColor::Green => color_counts.green += 1,
             }
         }
         // CR 709.4b: a split card's symbols are read from each half's cost.
@@ -1017,6 +1077,123 @@ fn deck_statistics(deck: &[&ResolvedCard]) -> DraftWorkspaceDeckStatistics {
             .collect(),
         color_pips,
         color_counts,
+    }
+}
+
+fn signed_delta(projected: usize, base: usize) -> i32 {
+    let projected = i64::try_from(projected).unwrap_or(i64::MAX);
+    let base = i64::try_from(base).unwrap_or(i64::MAX);
+    i32::try_from(projected - base).unwrap_or(if projected >= base {
+        i32::MAX
+    } else {
+        i32::MIN
+    })
+}
+
+fn section_count(
+    analysis: &DraftWorkspaceDeckAnalysis,
+    kind: DraftWorkspaceDeckSectionKind,
+) -> usize {
+    analysis
+        .sections
+        .iter()
+        .find(|section| section.kind == kind)
+        .map_or(0, |section| section.count)
+}
+
+/// CR 905.2 + CR 905.2c: Project committing `candidate_cards` (and returning any
+/// `activated_effect_ids` from `pool` back to the pack) using the same pool-change
+/// transition as the pick reducers, returning the projected analysis and signed
+/// curve, section, color, and mean-mana-value deltas.
+pub fn analyze_pick_preview(
+    db: &CardDatabase,
+    request: &DraftPickPreviewRequest,
+) -> DraftPickPreviewAnalysis {
+    let mut projected_pool = request.pool.clone();
+    if crate::pick_pass::apply_pool_pick_transition(
+        &mut projected_pool,
+        request.candidate_cards.clone(),
+        &request.activated_effect_ids,
+    )
+    .is_err()
+    {
+        return DraftPickPreviewAnalysis {
+            projected: None,
+            impact: None,
+        };
+    }
+
+    let base = analyze_workspace_deck(
+        db,
+        &DraftWorkspaceDeckRequest {
+            physical_deck: request.pool.clone(),
+            ..Default::default()
+        },
+    );
+    let projected = analyze_workspace_deck(
+        db,
+        &DraftWorkspaceDeckRequest {
+            physical_deck: projected_pool,
+            ..Default::default()
+        },
+    );
+
+    let impact = match (&base.statistics, &projected.statistics) {
+        (Some(base_stats), Some(projected_stats)) => {
+            let curve_deltas = std::array::from_fn(|index| {
+                signed_delta(projected_stats.curve[index], base_stats.curve[index])
+            });
+            const PREVIEW_SECTIONS: [DraftWorkspaceDeckSectionKind; 3] = [
+                DraftWorkspaceDeckSectionKind::Creatures,
+                DraftWorkspaceDeckSectionKind::NoncreatureSpells,
+                DraftWorkspaceDeckSectionKind::Lands,
+            ];
+            let section_deltas = PREVIEW_SECTIONS
+                .into_iter()
+                .map(|kind| DraftWorkspaceSectionDelta {
+                    kind,
+                    delta: signed_delta(
+                        section_count(&projected, kind),
+                        section_count(&base, kind),
+                    ),
+                })
+                .collect();
+            let color_deltas = DraftPoolColorDeltas {
+                white: signed_delta(
+                    projected_stats.color_counts.white,
+                    base_stats.color_counts.white,
+                ),
+                blue: signed_delta(
+                    projected_stats.color_counts.blue,
+                    base_stats.color_counts.blue,
+                ),
+                black: signed_delta(
+                    projected_stats.color_counts.black,
+                    base_stats.color_counts.black,
+                ),
+                red: signed_delta(
+                    projected_stats.color_counts.red,
+                    base_stats.color_counts.red,
+                ),
+                green: signed_delta(
+                    projected_stats.color_counts.green,
+                    base_stats.color_counts.green,
+                ),
+            };
+            Some(DraftPickPreviewImpact {
+                curve_deltas,
+                section_deltas,
+                color_deltas,
+                mean_mana_value: projected_stats.mean_mana_value,
+                mean_mana_value_delta: projected_stats.mean_mana_value - base_stats.mean_mana_value,
+            })
+        }
+        _ => None,
+    };
+
+    DraftPickPreviewAnalysis {
+        projected: Some(projected),
+        impact,
     }
 }
 
@@ -2264,5 +2441,498 @@ mod tests {
                 "additions": [{ "name": "Island", "count": 2 }]
             })
         );
+    }
+
+    #[test]
+    fn pick_preview_matches_committed_legacy_draft_effect_pick_and_reports_signed_deltas() {
+        use crate::pack_source::PackSource;
+        use crate::session;
+        use crate::types::{
+            DraftAction, DraftClockPolicy, DraftConfig, DraftFlow, DraftKind, DraftPack, DraftSeat,
+            DraftSelectionPolicy, DraftSession, DraftSource, PodPolicy, SpectatorVisibility,
+            TournamentFormat,
+        };
+        use crate::view::filter_for_player;
+        use engine::types::card::DraftEffect;
+        use engine::types::player::PlayerId;
+
+        struct EffectCubeSource;
+        impl PackSource for EffectCubeSource {
+            fn generate_pack(&self, _: &mut dyn rand::RngCore, seat: u8, round: u8) -> DraftPack {
+                let make =
+                    |id: &str,
+                     name: &str,
+                     cmc: u8,
+                     colors: &[&str],
+                     type_line: &str,
+                     effect: Option<DraftEffect>| DraftCardInstance {
+                        instance_id: format!("s{seat}-r{round}-{id}"),
+                        name: name.to_string(),
+                        set_code: "CUB".to_string(),
+                        collector_number: "1".to_string(),
+                        printing: None,
+                        rarity: "common".to_string(),
+                        colors: colors.iter().map(|c| (*c).to_string()).collect(),
+                        cmc,
+                        type_line: type_line.to_string(),
+                        draft_effect: effect,
+                    };
+                DraftPack(vec![
+                    make(
+                        "lib",
+                        "Cogwork Librarian",
+                        4,
+                        &[],
+                        "Artifact Creature — Construct",
+                        Some(DraftEffect::AdditionalPick),
+                    ),
+                    make("shock", "Shock", 1, &["R"], "Instant", None),
+                    make("serra", "Serra Angel", 5, &["W"], "Creature — Angel", None),
+                    make("bolt", "Lightning Bolt", 1, &["R"], "Instant", None),
+                ])
+            }
+        }
+
+        let db = fixture_db(&[
+            (
+                "cogwork librarian",
+                face(
+                    "Cogwork Librarian",
+                    "o-lib",
+                    cost(&[], 4),
+                    &[],
+                    &["Artifact", "Creature"],
+                    &["Construct"],
+                ),
+            ),
+            (
+                "shock",
+                face(
+                    "Shock",
+                    "o-shock",
+                    cost(&["Red"], 0),
+                    &[],
+                    &["Instant"],
+                    &[],
+                ),
+            ),
+            (
+                "serra angel",
+                face(
+                    "Serra Angel",
+                    "o-serra",
+                    cost(&["White", "White"], 3),
+                    &[],
+                    &["Creature"],
+                    &["Angel"],
+                ),
+            ),
+            (
+                "lightning bolt",
+                face(
+                    "Lightning Bolt",
+                    "o-bolt",
+                    cost(&["Red"], 0),
+                    &[],
+                    &["Instant"],
+                    &[],
+                ),
+            ),
+        ]);
+
+        let pod_size = 8u8;
+        let config = DraftConfig {
+            flow: DraftFlow::LegacyBarrier,
+            selection_policy: DraftSelectionPolicy::default(),
+            clock_policy: DraftClockPolicy::default(),
+            source: DraftSource::single_set("CUB".to_string()),
+            set_code: "CUB".to_string(),
+            kind: DraftKind::Premier,
+            pod_size,
+            cards_per_pack: 4,
+            pack_count: 1,
+            min_deck_size: 40,
+            addable_cards: DeckAddableCards::standard_basics(),
+            rng_seed: 7,
+            tournament_format: TournamentFormat::Swiss,
+            pod_policy: PodPolicy::Competitive,
+            spectator_visibility: SpectatorVisibility::default(),
+        };
+        let seats: Vec<DraftSeat> = (0..pod_size)
+            .map(|i| DraftSeat::Human {
+                player_id: PlayerId(i),
+                display_name: format!("Player {i}"),
+            })
+            .collect();
+        let mut session = DraftSession::new(config, seats, "EFFECT-PREVIEW-1".to_string());
+        session::apply(
+            &mut session,
+            DraftAction::StartDraft,
+            Some(&EffectCubeSource),
+        )
+        .unwrap();
+
+        // Pick 1: seat 0 drafts Cogwork Librarian; all other seats pick their first card so packs pass.
+        for seat in 0..pod_size {
+            let pick_id = session.current_pack[usize::from(seat)].as_ref().unwrap().0[0]
+                .instance_id
+                .clone();
+            session::apply(
+                &mut session,
+                DraftAction::Pick {
+                    seat,
+                    card_instance_ids: vec![pick_id],
+                },
+                None,
+            )
+            .unwrap();
+        }
+
+        // Pick 2: seat 0 activates Cogwork Librarian and selects Shock + Serra Angel.
+        let view_before = filter_for_player(&session, 0);
+        let librarian_id = view_before
+            .draft_effects
+            .iter()
+            .find(|card| card.name == "Cogwork Librarian")
+            .expect("Cogwork Librarian is offered as a draft effect")
+            .instance_id
+            .clone();
+        let pack = view_before
+            .current_pack
+            .as_ref()
+            .expect("seat 0 has a pack");
+        let shock = pack.iter().find(|c| c.name == "Shock").unwrap().clone();
+        let serra = pack
+            .iter()
+            .find(|c| c.name == "Serra Angel")
+            .unwrap()
+            .clone();
+
+        let preview = analyze_pick_preview(
+            &db,
+            &DraftPickPreviewRequest {
+                pool: view_before.pool.clone(),
+                candidate_cards: vec![shock.clone(), serra.clone()],
+                activated_effect_ids: vec![librarian_id.clone()],
+            },
+        );
+
+        // Commit through the public PickWithDraftEffect path and compare.
+        session::apply(
+            &mut session,
+            DraftAction::PickWithDraftEffect {
+                seat: 0,
+                effect_card_instance_id: librarian_id,
+                card_instance_ids: vec![shock.instance_id.clone(), serra.instance_id.clone()],
+            },
+            None,
+        )
+        .unwrap();
+        let view_after = filter_for_player(&session, 0);
+        let committed = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                physical_deck: view_after.pool.clone(),
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            preview.projected.as_ref(),
+            Some(&committed),
+            "preview immediately before committing must agree with committed pool and statistics"
+        );
+        let impact = preview.impact.expect("all cards resolved");
+        assert_eq!(impact.curve_deltas, [0, 1, 0, 0, -1, 1, 0]);
+        assert_eq!(
+            impact.section_deltas,
+            vec![
+                DraftWorkspaceSectionDelta {
+                    kind: DraftWorkspaceDeckSectionKind::Creatures,
+                    delta: 0,
+                },
+                DraftWorkspaceSectionDelta {
+                    kind: DraftWorkspaceDeckSectionKind::NoncreatureSpells,
+                    delta: 1,
+                },
+                DraftWorkspaceSectionDelta {
+                    kind: DraftWorkspaceDeckSectionKind::Lands,
+                    delta: 0,
+                },
+            ]
+        );
+        assert_eq!(
+            impact.color_deltas,
+            DraftPoolColorDeltas {
+                white: 1,
+                blue: 0,
+                black: 0,
+                red: 1,
+                green: 0,
+            }
+        );
+        assert!((impact.mean_mana_value - 3.0).abs() < f64::EPSILON);
+        assert!((impact.mean_mana_value_delta - (-1.0)).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn pick_preview_matches_committed_fifo_effect_pick_and_reports_negative_section_and_color_deltas(
+    ) {
+        use crate::pack_source::PackSource;
+        use crate::session;
+        use crate::types::{
+            DraftAction, DraftClockPolicy, DraftConfig, DraftFlow, DraftKind, DraftPack, DraftSeat,
+            DraftSelectionPolicy, DraftSession, DraftSessionId, DraftSource, PodPolicy,
+            SpectatorVisibility, TournamentFormat,
+        };
+        use crate::view::filter_for_player;
+        use engine::types::card::DraftEffect;
+        use engine::types::player::PlayerId;
+
+        struct FifoEffectSource;
+        impl PackSource for FifoEffectSource {
+            fn generate_pack(&self, _: &mut dyn rand::RngCore, seat: u8, round: u8) -> DraftPack {
+                let make =
+                    |id: &str,
+                     name: &str,
+                     cmc: u8,
+                     colors: &[&str],
+                     type_line: &str,
+                     effect: Option<DraftEffect>| DraftCardInstance {
+                        instance_id: format!("s{seat}-r{round}-{id}"),
+                        name: name.to_string(),
+                        set_code: "CUB".to_string(),
+                        collector_number: "1".to_string(),
+                        printing: None,
+                        rarity: "common".to_string(),
+                        colors: colors.iter().map(|c| (*c).to_string()).collect(),
+                        cmc,
+                        type_line: type_line.to_string(),
+                        draft_effect: effect,
+                    };
+                DraftPack(vec![
+                    make(
+                        "lib",
+                        "Cogwork Librarian",
+                        4,
+                        &[],
+                        "Artifact Creature — Construct",
+                        Some(DraftEffect::AdditionalPick),
+                    ),
+                    make("shock", "Shock", 1, &["R"], "Instant", None),
+                    make("bolt", "Lightning Bolt", 1, &["R"], "Instant", None),
+                    make("serra", "Serra Angel", 5, &["W"], "Creature — Angel", None),
+                ])
+            }
+        }
+
+        let db = fixture_db(&[
+            (
+                "cogwork librarian",
+                face(
+                    "Cogwork Librarian",
+                    "o-lib",
+                    cost(&[], 4),
+                    &[],
+                    &["Artifact", "Creature"],
+                    &["Construct"],
+                ),
+            ),
+            (
+                "shock",
+                face(
+                    "Shock",
+                    "o-shock",
+                    cost(&["Red"], 0),
+                    &[],
+                    &["Instant"],
+                    &[],
+                ),
+            ),
+            (
+                "lightning bolt",
+                face(
+                    "Lightning Bolt",
+                    "o-bolt",
+                    cost(&["Red"], 0),
+                    &[],
+                    &["Instant"],
+                    &[],
+                ),
+            ),
+            (
+                "serra angel",
+                face(
+                    "Serra Angel",
+                    "o-serra",
+                    cost(&["White", "White"], 3),
+                    &[],
+                    &["Creature"],
+                    &["Angel"],
+                ),
+            ),
+        ]);
+
+        let pod_size = 2u8;
+        let config = DraftConfig {
+            flow: DraftFlow::FifoAsync,
+            selection_policy: DraftSelectionPolicy::default(),
+            clock_policy: DraftClockPolicy::default(),
+            source: DraftSource::single_set("CUB".to_string()),
+            set_code: "CUB".to_string(),
+            kind: DraftKind::Premier,
+            pod_size,
+            cards_per_pack: 4,
+            pack_count: 1,
+            min_deck_size: 40,
+            addable_cards: DeckAddableCards::standard_basics(),
+            rng_seed: 11,
+            tournament_format: TournamentFormat::Swiss,
+            pod_policy: PodPolicy::Competitive,
+            spectator_visibility: SpectatorVisibility::default(),
+        };
+        let seats: Vec<DraftSeat> = (0..pod_size)
+            .map(|i| DraftSeat::Human {
+                player_id: PlayerId(i),
+                display_name: format!("Player {i}"),
+            })
+            .collect();
+        let mut session = DraftSession::new_fifo(
+            config,
+            seats,
+            "FIFO-EFFECT-PREVIEW".to_string(),
+            DraftSessionId("fifo-effect-preview".to_string()),
+        )
+        .unwrap();
+        session::apply_at(
+            &mut session,
+            DraftAction::StartDraft,
+            Some(&FifoEffectSource),
+            1_000,
+        )
+        .unwrap();
+
+        // Both seats pick card 0 (Cogwork Librarian) via FIFO Select so packs advance.
+        for seat in 0..pod_size {
+            let view = filter_for_player(&session, seat);
+            let prompt_id = session.fifo.as_ref().unwrap().seats[usize::from(seat)]
+                .prompt
+                .as_ref()
+                .unwrap()
+                .id
+                .clone();
+            let pick_id = view.current_pack.as_ref().unwrap()[0].instance_id.clone();
+            session::apply_at(
+                &mut session,
+                DraftAction::Select {
+                    seat,
+                    prompt_id,
+                    picked_card_instance_ids: vec![pick_id],
+                    burned_card_instance_ids: vec![],
+                    effect_card_instance_ids: vec![],
+                },
+                None,
+                2_000 + u64::from(seat),
+            )
+            .unwrap();
+        }
+
+        // Seat 0 activates Cogwork Librarian to take two Instants (Shock + Lightning Bolt),
+        // reducing creatures by 1 and 4-drops by 1.
+        let view_before = filter_for_player(&session, 0);
+        let prompt_id = session.fifo.as_ref().unwrap().seats[0]
+            .prompt
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        let librarian_id = view_before.pool[0].instance_id.clone();
+        let pack = view_before.current_pack.as_ref().unwrap();
+        let shock = pack.iter().find(|c| c.name == "Shock").unwrap().clone();
+        let bolt = pack
+            .iter()
+            .find(|c| c.name == "Lightning Bolt")
+            .unwrap()
+            .clone();
+
+        let preview = analyze_pick_preview(
+            &db,
+            &DraftPickPreviewRequest {
+                pool: view_before.pool.clone(),
+                candidate_cards: vec![shock.clone(), bolt.clone()],
+                activated_effect_ids: vec![librarian_id.clone()],
+            },
+        );
+
+        session::apply_at(
+            &mut session,
+            DraftAction::Select {
+                seat: 0,
+                prompt_id,
+                picked_card_instance_ids: vec![shock.instance_id.clone(), bolt.instance_id.clone()],
+                burned_card_instance_ids: vec![],
+                effect_card_instance_ids: vec![librarian_id],
+            },
+            None,
+            3_000,
+        )
+        .unwrap();
+        let view_after = filter_for_player(&session, 0);
+        let committed = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                physical_deck: view_after.pool.clone(),
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(preview.projected.as_ref(), Some(&committed));
+        let impact = preview.impact.expect("all cards resolved");
+        assert_eq!(impact.curve_deltas, [0, 2, 0, 0, -1, 0, 0]);
+        assert_eq!(
+            impact.section_deltas,
+            vec![
+                DraftWorkspaceSectionDelta {
+                    kind: DraftWorkspaceDeckSectionKind::Creatures,
+                    delta: -1,
+                },
+                DraftWorkspaceSectionDelta {
+                    kind: DraftWorkspaceDeckSectionKind::NoncreatureSpells,
+                    delta: 2,
+                },
+                DraftWorkspaceSectionDelta {
+                    kind: DraftWorkspaceDeckSectionKind::Lands,
+                    delta: 0,
+                },
+            ]
+        );
+        assert_eq!(impact.color_deltas.red, 2);
+
+        // Invalid effect ID suppresses projected analysis and impact entirely.
+        let invalid = analyze_pick_preview(
+            &db,
+            &DraftPickPreviewRequest {
+                pool: view_before.pool.clone(),
+                candidate_cards: vec![shock],
+                activated_effect_ids: vec!["not-in-pool".to_string()],
+            },
+        );
+        assert!(invalid.projected.is_none());
+        assert!(invalid.impact.is_none());
+
+        // Returning a colored effect card yields a negative color delta.
+        let mut colored_effect = physical("blue-effect", "Serra Angel", "Creature — Angel");
+        colored_effect.draft_effect = Some(DraftEffect::AdditionalPick);
+        let colored_preview = analyze_pick_preview(
+            &db,
+            &DraftPickPreviewRequest {
+                pool: vec![colored_effect],
+                candidate_cards: vec![bolt],
+                activated_effect_ids: vec!["blue-effect".to_string()],
+            },
+        );
+        let colored_impact = colored_preview.impact.expect("resolved");
+        assert_eq!(colored_impact.color_deltas.white, -1);
+        assert_eq!(colored_impact.color_deltas.red, 1);
     }
 }

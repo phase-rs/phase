@@ -86,7 +86,7 @@
   "manaCurve": {
     "title": "Courbe de mana",
     "bucketLabel": "Valeur de mana {{bucket}}",
-    "bucketPreviewValue": "{{count}} (+{{delta}} aperçu)"
+    "bucketPreviewValue": "{{count}} ({{delta}} aperçu)"
   },
   "pickTimer": {
     "label": "Minuteur de sélection",
@@ -324,7 +324,7 @@
       "stats": "Stats",
       "statsLabel": "Statistiques des choix",
       "previewHeading": "Aperçu avec {{names}}",
-      "colorPreview": "{{color}} : {{count}} (+{{delta}} aperçu)"
+      "colorPreview": "{{color}} : {{count}} ({{delta}} aperçu)"
     },
     "stacks": { "rail": "Résumé du deck", "otherLands": "Autres terrains" },
     "filters": {

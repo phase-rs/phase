@@ -285,6 +285,8 @@ export interface DraftWorkspaceProps {
   responsiveContext?: "draft" | "builder";
   /** Pack card(s) hovered or selected before committing, for live curve/stats preview. */
   candidateCards?: readonly DraftCardInstance[];
+  /** Activated draft-effect card instance IDs returning to the pack on commit (CR 905.2c). */
+  activatedEffectIds?: readonly string[];
 }
 
 export function DraftWorkspace({
@@ -328,6 +330,7 @@ export function DraftWorkspace({
   onMobileWorkspaceOpenChange,
   responsiveContext = "draft",
   candidateCards,
+  activatedEffectIds,
 }: DraftWorkspaceProps) {
   const { t } = useTranslation(["draft", "common"]);
   const [compactZone, setCompactZone] = useState<DraftZone>("sideboard");
@@ -1635,6 +1638,7 @@ export function DraftWorkspace({
           pool={pool}
           colorCounts={poolGroups.color_counts}
           candidateCards={candidateCards}
+          activatedEffectIds={activatedEffectIds}
           presentation="compact"
         />
       )}
@@ -1657,6 +1661,7 @@ export function DraftWorkspace({
                 pool={pool}
                 colorCounts={poolGroups.color_counts}
                 candidateCards={candidateCards}
+                activatedEffectIds={activatedEffectIds}
               />
               {deck}
             </div>
@@ -1803,7 +1808,11 @@ export function DraftWorkspace({
           <strong className="text-fg">{t("workspace.zone.sideboard")}</strong> {counts.sideboard}
         </span>
         {responsiveContext === "draft" && !mobileWorkspaceOpen && (
-          <DraftPicksInlineCurve pool={pool} candidateCards={candidateCards} />
+          <DraftPicksInlineCurve
+            pool={pool}
+            candidateCards={candidateCards}
+            activatedEffectIds={activatedEffectIds}
+          />
         )}
         <span className="flex-1" />
         <button

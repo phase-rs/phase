@@ -1199,6 +1199,7 @@ function DraftingPhaseContent({
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
   const [hoveredPackCardId, setHoveredPackCardId] = useState<string | null>(null);
   const [additionalSelectedIds, setAdditionalSelectedIds] = useState<readonly string[]>([]);
+  const [activeEffectCardId, setActiveEffectCardId] = useState<string | null>(null);
   const [introDismissed, setIntroDismissed] = useState(false);
   const [workspacePreferences, setWorkspacePreferences] = useDraftWorkspacePreferences();
   const view = useMultiplayerDraftStore((s) => s.view);
@@ -1219,6 +1220,7 @@ function DraftingPhaseContent({
   useEffect(() => {
     setHoveredPackCardId(null);
     setAdditionalSelectedIds([]);
+    setActiveEffectCardId(null);
   }, [view?.current_pack_number, view?.pick_number, hasSharedStack]);
   const candidateCards = useMemo(() => {
     const shared = view?.shared_stack ?? null;
@@ -1229,6 +1231,10 @@ function DraftingPhaseContent({
     }
     return resolveCandidatePackCards(view?.current_pack, hoveredPackCardId, selectedCard, additionalSelectedIds);
   }, [additionalSelectedIds, hoveredPackCardId, seatIndex, selectedCard, view?.current_pack, view?.shared_stack]);
+  const activatedEffectIds = useMemo(
+    () => (!hasSharedStack && activeEffectCardId !== null ? [activeEffectCardId] : []),
+    [activeEffectCardId, hasSharedStack],
+  );
   const phoneToolbarPinned = phoneLayout && !mobileWorkspaceOpen;
   const handlePreferencesChange = useCallback((next: DraftWorkspacePreferences) => {
     if (useMultiplayerDraftStore.getState().pickInteractionLocked) {
@@ -1491,6 +1497,7 @@ function DraftingPhaseContent({
               onCardHover={setHoveredCard}
               onPackCardHover={(card) => setHoveredPackCardId(card?.instance_id ?? null)}
               onAdditionalSelectedChange={setAdditionalSelectedIds}
+              onActiveEffectChange={setActiveEffectCardId}
               responsiveLayout={responsiveLayout}
               phoneToolbarPinned={phoneToolbarPinned}
               mobileWorkspaceOpen={mobileWorkspaceOpen}
@@ -1523,6 +1530,7 @@ function DraftingPhaseContent({
               mobileWorkspaceOpen={mobileWorkspaceOpen}
               onMobileWorkspaceOpenChange={setMobileWorkspaceOpen}
               candidateCards={candidateCards}
+              activatedEffectIds={activatedEffectIds}
             />
           </div>
         )}

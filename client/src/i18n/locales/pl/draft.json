@@ -86,7 +86,7 @@
   "manaCurve": {
     "title": "Krzywa many",
     "bucketLabel": "Wartość many {{bucket}}",
-    "bucketPreviewValue": "{{count}} (+{{delta}} podgląd)"
+    "bucketPreviewValue": "{{count}} ({{delta}} podgląd)"
   },
   "pickTimer": {
     "label": "Czas na wybór",
@@ -324,7 +324,7 @@
       "stats": "Statystyki",
       "statsLabel": "Statystyki wyborów",
       "previewHeading": "Podgląd z {{names}}",
-      "colorPreview": "{{color}}: {{count}} (+{{delta}} podgląd)"
+      "colorPreview": "{{color}}: {{count}} ({{delta}} podgląd)"
     },
     "stacks": { "rail": "Podsumowanie talii", "otherLands": "Inne krainy" },
     "filters": {

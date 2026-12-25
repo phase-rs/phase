@@ -86,7 +86,7 @@
   "manaCurve": {
     "title": "マナカーブ",
     "bucketLabel": "マナ総量{{bucket}}",
-    "bucketPreviewValue": "{{count}}（プレビュー +{{delta}}）"
+    "bucketPreviewValue": "{{count}}（プレビュー {{delta}}）"
   },
   "pickTimer": {
     "label": "ピックの制限時間",
@@ -372,7 +372,7 @@
       "stats": "統計",
       "statsLabel": "ピックの統計",
       "previewHeading": "{{names}} を含むプレビュー",
-      "colorPreview": "{{color}}: {{count}}（プレビュー +{{delta}}）"
+      "colorPreview": "{{color}}: {{count}}（プレビュー {{delta}}）"
     },
     "stacks": {
       "rail": "デッキの概要",

@@ -410,13 +410,19 @@ export function DraftPage() {
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
   const [hoveredPackCardId, setHoveredPackCardId] = useState<string | null>(null);
   const [additionalSelectedIds, setAdditionalSelectedIds] = useState<readonly string[]>([]);
+  const [activeEffectCardId, setActiveEffectCardId] = useState<string | null>(null);
   useEffect(() => {
     setHoveredPackCardId(null);
     setAdditionalSelectedIds([]);
+    setActiveEffectCardId(null);
   }, [draftView?.current_pack_number, draftView?.pick_number]);
   const candidateCards = useMemo(
     () => resolveCandidatePackCards(draftView?.current_pack, hoveredPackCardId, selectedCard, additionalSelectedIds),
     [additionalSelectedIds, draftView?.current_pack, hoveredPackCardId, selectedCard],
+  );
+  const activatedEffectIds = useMemo(
+    () => (activeEffectCardId !== null ? [activeEffectCardId] : []),
+    [activeEffectCardId],
   );
   const [introDismissed, setIntroDismissed] = useState(false);
   const [resumeLoading, setResumeLoading] = useState(false);
@@ -872,6 +878,7 @@ export function DraftPage() {
                 onCardHover={setHoveredCard}
                 onPackCardHover={(card) => setHoveredPackCardId(card?.instance_id ?? null)}
                 onAdditionalSelectedChange={setAdditionalSelectedIds}
+                onActiveEffectChange={setActiveEffectCardId}
                 responsiveLayout={responsiveLayout}
                 phoneToolbarPinned={phoneLayout && !mobileWorkspaceOpen}
                 mobileWorkspaceOpen={mobileWorkspaceOpen}
@@ -905,6 +912,7 @@ export function DraftPage() {
                   onPreferencesChange={handleWorkspacePreferencesChange}
                   onCardHover={setHoveredCard}
                   candidateCards={candidateCards}
+                  activatedEffectIds={activatedEffectIds}
                 />
               </div>
             )}

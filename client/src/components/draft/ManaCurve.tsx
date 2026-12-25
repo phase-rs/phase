@@ -12,11 +12,11 @@ interface ManaCurveProps {
    */
   curve: readonly number[] | null;
   /**
-   * Optional engine-computed projected curve when previewing candidate pick(s)
-   * before committing. Positive deltas render as a distinct preview segment on
-   * top of each affected bucket.
+   * Optional engine-computed signed curve deltas (`DraftPickPreviewImpact.curve_deltas`)
+   * when previewing candidate pick(s) before committing. Positive deltas render
+   * as an emerald addition segment; negative deltas render as a rose removal segment.
    */
-  previewCurve?: readonly number[] | null;
+  previewDeltas?: readonly number[] | null;
   /** Shown in place of the meters while `curve` is unavailable. */
   unavailableLabel: string;
   colorDistribution: readonly DeckColorDistributionEntry[];
@@ -44,7 +44,7 @@ const TINY_CURVE_HEIGHT = 20;
 
 export function ManaCurve({
   curve,
-  previewCurve = null,
+  previewDeltas = null,
   unavailableLabel,
   colorDistribution,
   presentation = "default",
@@ -55,11 +55,11 @@ export function ManaCurve({
   const maxBarHeight = tiny ? TINY_CURVE_HEIGHT : compact ? COMPACT_MAX_BAR_HEIGHT : MAX_BAR_HEIGHT;
   const counts = CMC_BUCKETS.map((label, index) => {
     const count = curve?.[index] ?? 0;
-    const delta = previewCurve !== null ? Math.max(0, (previewCurve[index] ?? 0) - count) : 0;
+    const delta = previewDeltas?.[index] ?? 0;
     return { label, count, delta };
   });
 
-  const maxCount = Math.max(1, ...counts.map((b) => b.count + b.delta));
+  const maxCount = Math.max(1, ...counts.map((b) => Math.max(b.count, b.count + b.delta)));
 
   return (
     <div
@@ -88,14 +88,26 @@ export function ManaCurve({
       >
         {counts.map(({ label, count, delta }) => {
           const minSegment = compact ? 2 : 4;
-          const total = count + delta;
-          const totalHeight = total > 0 ? Math.max(minSegment, (total / maxCount) * maxBarHeight) : 0;
-          const baseHeight = count > 0
-            ? delta > 0
-              ? Math.max(minSegment, Math.min(totalHeight - minSegment, (count / maxCount) * maxBarHeight))
+          const signedDelta = delta > 0 ? `+${delta}` : `${delta}`;
+          const barTotal = Math.max(count, count + delta);
+          const totalHeight = barTotal > 0 ? Math.max(minSegment, (barTotal / maxCount) * maxBarHeight) : 0;
+          const remainingCount = delta < 0 ? Math.max(0, count + delta) : count;
+          const baseHeight = remainingCount > 0
+            ? delta !== 0
+              ? Math.max(minSegment, Math.min(totalHeight - minSegment, (remainingCount / maxCount) * maxBarHeight))
               : totalHeight
             : 0;
-          const previewHeight = delta > 0 ? Math.max(minSegment, totalHeight - baseHeight) : 0;
+          const previewHeight = delta !== 0 ? Math.max(minSegment, totalHeight - baseHeight) : 0;
+          const countLabel = delta > 0
+            ? (count > 0 ? `${count}+${delta}` : `+${delta}`)
+            : delta < 0
+              ? `${count}${delta}`
+              : count > 0 ? count : "";
+          const countTone = delta > 0
+            ? "font-semibold text-emerald-300"
+            : delta < 0
+              ? "font-semibold text-rose-300"
+              : "text-white/50";
           return (
             <div
               key={label}
@@ -104,9 +116,9 @@ export function ManaCurve({
               aria-valuemin={0}
               aria-valuemax={maxCount}
               aria-valuenow={count}
-              aria-valuetext={delta > 0 ? t("manaCurve.bucketPreviewValue", { count, delta }) : undefined}
+              aria-valuetext={delta !== 0 ? t("manaCurve.bucketPreviewValue", { count, delta: signedDelta }) : undefined}
               data-mana-curve-meter={label}
-              data-mana-curve-preview-delta={delta > 0 ? delta : undefined}
+              data-mana-curve-preview-delta={delta !== 0 ? delta : undefined}
               className={compact
                 ? "flex h-full flex-1 flex-col items-center gap-px"
                 : "flex flex-1 flex-col items-center gap-0.5"}
@@ -114,19 +126,20 @@ export function ManaCurve({
               {!tiny && <span
                 data-mana-curve-count
                 className={compact
-                  ? `h-3 text-[8px] leading-3 tabular-nums ${delta > 0 ? "font-semibold text-emerald-300" : "text-white/50"}`
-                  : `h-4 text-[10px] leading-4 tabular-nums ${delta > 0 ? "font-semibold text-emerald-300" : "text-white/50"}`}
+                  ? `h-3 text-[8px] leading-3 tabular-nums ${countTone}`
+                  : `h-4 text-[10px] leading-4 tabular-nums ${countTone}`}
               >
-                {delta > 0 ? (count > 0 ? `${count}+${delta}` : `+${delta}`) : count > 0 ? count : ""}
+                {countLabel}
               </span>}
-              {delta > 0 ? (
+              {delta !== 0 ? (
                 <div className={compact ? "mt-auto flex w-full flex-col justify-end" : "flex w-full flex-col justify-end"}>
                   <div
                     data-mana-curve-preview-bar
-                    className="w-full rounded-t bg-emerald-400/80 transition-all duration-200"
+                    data-mana-curve-preview-direction={delta > 0 ? "increase" : "decrease"}
+                    className={`w-full rounded-t transition-all duration-200 ${delta > 0 ? "bg-emerald-400/80" : "bg-rose-400/80"}`}
                     style={{ height: previewHeight }}
                   />
-                  {count > 0 && (
+                  {remainingCount > 0 && (
                     <div
                       data-mana-curve-bar
                       className="w-full bg-cyan-500/60 transition-all duration-200"

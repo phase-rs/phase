@@ -1610,6 +1610,43 @@ export interface DraftWorkspaceDeckAnalysis {
   land_ids: string[];
 }
 
+/** Signed card-count delta per WUBRG color (`draft_core::workspace::DraftPoolColorDeltas`). */
+export interface DraftPoolColorDeltas {
+  white: number;
+  blue: number;
+  black: number;
+  red: number;
+  green: number;
+}
+
+/** Signed count delta for one workspace section (`draft_core::workspace::DraftWorkspaceSectionDelta`). */
+export interface DraftWorkspaceSectionDelta {
+  kind: DraftWorkspaceDeckSectionKind;
+  delta: number;
+}
+
+/** Engine-computed signed impact of committing a candidate pick (`draft_core::workspace::DraftPickPreviewImpact`). */
+export interface DraftPickPreviewImpact {
+  curve_deltas: number[];
+  section_deltas: DraftWorkspaceSectionDelta[];
+  color_deltas: DraftPoolColorDeltas;
+  mean_mana_value: number;
+  mean_mana_value_delta: number;
+}
+
+/** Request to project a candidate pick onto a pool (`draft_core::workspace::DraftPickPreviewRequest`). */
+export interface DraftPickPreviewRequest {
+  pool: DraftCardInstance[];
+  candidate_cards: DraftCardInstance[];
+  activated_effect_ids: string[];
+}
+
+/** Engine projection of a candidate pick against the current pool (`draft_core::workspace::DraftPickPreviewAnalysis`). */
+export interface DraftPickPreviewAnalysis {
+  projected: DraftWorkspaceDeckAnalysis | null;
+  impact: DraftPickPreviewImpact | null;
+}
+
 /** Mirrors `draft_core::workspace::DraftWorkspaceDeckSectionKind`. */
 export type DraftWorkspaceDeckSectionKind = "creatures" | "noncreature_spells" | "lands" | "unresolved";
 
@@ -1781,6 +1818,25 @@ export async function analyzeWorkspaceDeck(
       lease.loadCardDatabase(database);
     }
     return lease.analyzeWorkspaceDeck(request);
+  });
+}
+
+/**
+ * Project committing candidate pack card(s) (and any activated draft-effect
+ * cards returning to the pack per CR 905.2c) onto the drafter's pool, returning
+ * the projected analysis and engine-computed signed deltas.
+ */
+export async function analyzePickPreview(
+  request: DraftPickPreviewRequest,
+): Promise<DraftPickPreviewAnalysis> {
+  const loaded = await withDraftEngineOperation((lease) => lease.cardDatabaseLoaded());
+  const database = loaded ? null : await fetchDraftCardDatabase();
+  return withDraftEngineOperation((lease) => {
+    if (!lease.cardDatabaseLoaded()) {
+      if (database === null) throw new Error("Card database is not loaded");
+      lease.loadCardDatabase(database);
+    }
+    return lease.analyzePickPreview(request);
   });
 }
 
@@ -1994,6 +2050,11 @@ export class DraftEngineOperationLease {
   analyzeWorkspaceDeck(request: DraftWorkspaceDeckRequest): DraftWorkspaceDeckAnalysis {
     this.assertActive();
     return this.wasm.analyze_workspace_deck(JSON.stringify(request)) as DraftWorkspaceDeckAnalysis;
+  }
+
+  analyzePickPreview(request: DraftPickPreviewRequest): DraftPickPreviewAnalysis {
+    this.assertActive();
+    return this.wasm.analyze_pick_preview(JSON.stringify(request)) as DraftPickPreviewAnalysis;
   }
 
   /** Opt the draft bots in or out of the built-in draft-guide pick enhancements. */

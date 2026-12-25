@@ -86,7 +86,7 @@
   "manaCurve": {
     "title": "Curva de maná",
     "bucketLabel": "Valor de maná {{bucket}}",
-    "bucketPreviewValue": "{{count}} (+{{delta}} vista previa)"
+    "bucketPreviewValue": "{{count}} ({{delta}} vista previa)"
   },
   "pickTimer": {
     "label": "Temporizador de elección",
@@ -324,7 +324,7 @@
       "stats": "Estadísticas",
       "statsLabel": "Estadísticas de elecciones",
       "previewHeading": "Vista previa con {{names}}",
-      "colorPreview": "{{color}}: {{count}} (+{{delta}} vista previa)"
+      "colorPreview": "{{color}}: {{count}} ({{delta}} vista previa)"
     },
     "stacks": { "rail": "Resumen del mazo", "otherLands": "Otras tierras" },
     "filters": {

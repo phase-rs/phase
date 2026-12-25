@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
 
@@ -2352,5 +2352,202 @@ describe("PackDisplay local workspace controller", () => {
       />,
     );
     expect(onPackCardHover).toHaveBeenLastCalledWith(null);
+  });
+
+  it("tracks_pointer_hover_and_keyboard_focus_independently_for_pack_card_previews", () => {
+    const onPackCardHover = vi.fn();
+    const firstCard = packCard("pk-a");
+    const secondCard = packCard("pk-b");
+    const view = {
+      status: "Drafting",
+      kind: "QuickDraft",
+      current_pack_number: 0,
+      pick_number: 0,
+      pass_direction: "Left",
+      current_pack: [firstCard, secondCard],
+      required_pick_count: 1,
+      pool: [],
+      draft_effects: [],
+      pool_groups: {
+        color_groups: [], type_groups: [], cmc_groups: [], rarity_groups: [],
+        type_filter_options: [], color_filter_options: [],
+        color_counts: { white: 0, blue: 0, black: 0, red: 0, green: 0 },
+        workspace_capabilities: { rarity_group_order: null },
+        workspace_row_classification: { creature_instance_ids: [], noncreature_instance_ids: [] },
+      },
+      seats: [],
+      cards_per_pack: 15,
+      pack_count: 3,
+      min_deck_size: 40,
+      addable_cards: [],
+      timer_remaining_ms: null,
+      standings: [],
+      current_round: 0,
+      tournament_format: "Swiss",
+      pod_policy: "Casual",
+      pairings: [],
+      match_config: { match_type: "Bo1" },
+    } as unknown as DraftPlayerView;
+
+    render(
+      <PackDisplay
+        controller={controller({ view })}
+        presentation={{ packScale: 1, setPackScale: vi.fn() }}
+        onCardHover={vi.fn()}
+        onPackCardHover={onPackCardHover}
+      />,
+    );
+
+    const firstButton = screen.getByRole("button", { name: firstCard.name });
+    const secondButton = screen.getByRole("button", { name: secondCard.name });
+    const secondCardRoot = secondButton.closest("[data-instance-id]")!;
+
+    // Tab to first card, hover second card, then leave second card -> restores still-focused first card.
+    fireEvent.focus(firstButton);
+    expect(onPackCardHover).toHaveBeenLastCalledWith(firstCard);
+
+    fireEvent.mouseEnter(secondCardRoot);
+    expect(onPackCardHover).toHaveBeenLastCalledWith(secondCard);
+
+    fireEvent.mouseLeave(secondCardRoot);
+    expect(onPackCardHover).toHaveBeenLastCalledWith(firstCard);
+
+    // Hover second card while first is focused, then blur first -> preserves active pointer preview on second.
+    fireEvent.mouseEnter(secondCardRoot);
+    expect(onPackCardHover).toHaveBeenLastCalledWith(secondCard);
+
+    onPackCardHover.mockClear();
+    fireEvent.blur(firstButton);
+    expect(onPackCardHover).not.toHaveBeenCalled();
+
+    // Leaving second card now clears the preview because neither pointer nor focus remains active.
+    fireEvent.mouseLeave(secondCardRoot);
+    expect(onPackCardHover).toHaveBeenLastCalledWith(null);
+  });
+
+  it("publishes_active_draft_effect_and_keeps_both_selected_cards_previewed_when_focus_stays_on_second_card", async () => {
+    const { DraftPicksSummary } = await import("../workspace/DraftPicksSummary");
+    const { resolveCandidatePackCards } = await import("../workspace/useWorkspaceDeckAnalysis");
+    const draftAdapter = await import("../../../adapter/draft-adapter");
+    const { analyzePickPreviewFake, analyzeWorkspaceDeckFake } = await import("../../../test/helpers/draftWorkspaceEngineFake");
+    const analyzeSpy = vi.spyOn(draftAdapter, "analyzeWorkspaceDeck").mockImplementation(analyzeWorkspaceDeckFake);
+    const previewSpy = vi.spyOn(draftAdapter, "analyzePickPreview").mockImplementation(analyzePickPreviewFake);
+
+    const signet: DraftCardInstance = {
+      ...packCard("signet"),
+      name: "Arcane Signet",
+      cmc: 2,
+      type_line: "Artifact",
+    };
+    const tower: DraftCardInstance = {
+      ...packCard("tower"),
+      name: "Command Tower",
+      cmc: 0,
+      type_line: "Land",
+    };
+    const librarian: DraftCardInstance = {
+      ...packCard("lib-1"),
+      name: "Cogwork Librarian",
+      cmc: 4,
+      type_line: "Artifact Creature — Construct",
+      draft_effect: "additional_pick",
+    };
+    const commanderView = {
+      status: "Drafting",
+      kind: "CommanderDraft",
+      current_pack_number: 0,
+      pick_number: 0,
+      pass_direction: "Left",
+      current_pack: [signet, tower],
+      required_pick_count: 2,
+      pool: [librarian],
+      draft_effects: [librarian],
+      pool_groups: {
+        color_groups: [], type_groups: [], cmc_groups: [], rarity_groups: [],
+        type_filter_options: [], color_filter_options: [],
+        color_counts: { white: 0, blue: 0, black: 0, red: 0, green: 0 },
+        workspace_capabilities: { rarity_group_order: null },
+        workspace_row_classification: { creature_instance_ids: ["lib-1"], noncreature_instance_ids: [] },
+      },
+      seats: [],
+      cards_per_pack: 20,
+      pack_count: 3,
+      min_deck_size: 60,
+      addable_cards: [],
+      timer_remaining_ms: null,
+      standings: [],
+      current_round: 0,
+      tournament_format: "Swiss",
+      pod_policy: "Casual",
+      pairings: [],
+      match_config: { match_type: "Bo1" },
+    } as unknown as DraftPlayerView;
+
+    function PickViewHarness() {
+      const [selectedId, setSelectedId] = useState<string | null>(null);
+      const [additionalIds, setAdditionalIds] = useState<readonly string[]>([]);
+      const [hoveredId, setHoveredId] = useState<string | null>(null);
+      const [activeEffectId, setActiveEffectId] = useState<string | null>(null);
+      const candidateCards = resolveCandidatePackCards(
+        commanderView.current_pack,
+        hoveredId,
+        selectedId,
+        additionalIds,
+      );
+      return (
+        <>
+          <PackDisplay
+            controller={controller({
+              view: commanderView,
+              selectedCard: selectedId,
+              selectCard: setSelectedId,
+            })}
+            presentation={{ packScale: 1, setPackScale: vi.fn() }}
+            enableDraftEffects
+            onCardHover={vi.fn()}
+            onPackCardHover={(card) => setHoveredId(card?.instance_id ?? null)}
+            onAdditionalSelectedChange={setAdditionalIds}
+            onActiveEffectChange={setActiveEffectId}
+          />
+          <DraftPicksSummary
+            pool={commanderView.pool}
+            colorCounts={commanderView.pool_groups.color_counts}
+            candidateCards={candidateCards}
+            activatedEffectIds={activeEffectId !== null ? [activeEffectId] : []}
+          />
+        </>
+      );
+    }
+
+    try {
+      render(<PickViewHarness />);
+
+      // Select Arcane Signet, then Command Tower while keeping focus/hover on Command Tower.
+      const signetButton = screen.getByRole("button", { name: "Arcane Signet" });
+      const towerButton = screen.getByRole("button", { name: "Command Tower" });
+      fireEvent.click(signetButton);
+      fireEvent.focus(towerButton);
+      fireEvent.mouseEnter(towerButton.closest("[data-instance-id]")!);
+      fireEvent.click(towerButton);
+
+      const summary = screen.getByRole("region", { name: "Your picks" });
+      // Both Arcane Signet (+1 noncreature spell, +1 2-drop) and Command Tower (+1 land)
+      // appear in the preview while focus/hover remains on Command Tower before confirmation.
+      await waitFor(() => {
+        expect(summary.querySelector('[data-picks-type-delta="noncreature_spells"]')).toHaveTextContent("+1");
+        expect(summary.querySelector('[data-picks-type-delta="lands"]')).toHaveTextContent("+1");
+        expect(summary.querySelector('[data-mana-curve-meter="2"]')).toHaveAttribute("aria-valuetext", "0 (+1 preview)");
+      });
+
+      // Activating Cogwork Librarian projects its removal (-1 creature, -1 4-drop) alongside the candidate.
+      fireEvent.click(screen.getByRole("checkbox", { name: "Cogwork Librarian" }));
+      await waitFor(() => {
+        expect(summary.querySelector('[data-picks-type-delta="creatures"]')).toHaveTextContent("-1");
+        expect(summary.querySelector('[data-mana-curve-meter="4"]')).toHaveAttribute("aria-valuetext", "1 (-1 preview)");
+      });
+    } finally {
+      analyzeSpy.mockRestore();
+      previewSpy.mockRestore();
+    }
   });
 });

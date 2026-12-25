@@ -127,6 +127,7 @@ interface PoolPanelProps {
   view?: DraftPlayerView | null;
   controlledWorkspace?: ControlledWorkspacePool;
   candidateCards?: readonly DraftCardInstance[];
+  activatedEffectIds?: readonly string[];
 }
 
 /** The phone builder's two zone tabs, Pool first. */
@@ -381,6 +382,7 @@ export function PoolPanel({
   view: viewOverride,
   controlledWorkspace,
   candidateCards,
+  activatedEffectIds,
 }: PoolPanelProps = {}) {
   const { t } = useTranslation("draft");
   const quickView = useDraftStore((s) => s.view);
@@ -446,6 +448,7 @@ export function PoolPanel({
             pool={pool}
             colorCounts={colorCounts}
             candidateCards={candidateCards}
+            activatedEffectIds={activatedEffectIds}
             presentation="compact"
           />
 

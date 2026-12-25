@@ -21,7 +21,7 @@ import {
   type PoolListingProjection,
   type PoolListingRequest,
 } from "../../../adapter/draft-adapter";
-import { analyzeWorkspaceDeckFake, projectPoolListingFake } from "../../../test/helpers/draftWorkspaceEngineFake";
+import { analyzePickPreviewFake, analyzeWorkspaceDeckFake, projectPoolListingFake } from "../../../test/helpers/draftWorkspaceEngineFake";
 import { useMultiplayerDraftStore } from "../../../stores/multiplayerDraftStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { CompactSideboard } from "../workspace/CompactSideboard";
@@ -5556,6 +5556,7 @@ describe("the engine arranges, orders and counts the workspace", () => {
     const picked = card("picked", "Grizzly Bears");
     const candidate = { ...card("cand", "Shock"), colors: ["R"], cmc: 1, type_line: "Instant" };
     const analyzeSpy = vi.spyOn(draftAdapter, "analyzeWorkspaceDeck").mockImplementation(analyzeWorkspaceDeckFake);
+    const previewSpy = vi.spyOn(draftAdapter, "analyzePickPreview").mockImplementation(analyzePickPreviewFake);
     try {
       const { container } = render(
         <DraftWorkspace
@@ -5577,11 +5578,12 @@ describe("the engine arranges, orders and counts the workspace", () => {
       const bar = container.querySelector<HTMLElement>("[data-mobile-workspace-summary]")!;
       await waitFor(() => {
         expect(bar.querySelector("[data-mobile-picks-curve]")).not.toBeNull();
+        expect(bar.querySelector('[data-mana-curve-meter="1"] [data-mana-curve-preview-bar]')).not.toBeNull();
       });
       expect(bar.querySelectorAll('[data-mobile-picks-curve] [role="meter"]')).toHaveLength(7);
-      expect(bar.querySelector('[data-mana-curve-meter="1"] [data-mana-curve-preview-bar]')).not.toBeNull();
     } finally {
       analyzeSpy.mockRestore();
+      previewSpy.mockRestore();
     }
   });
 });

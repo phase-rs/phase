@@ -86,7 +86,7 @@
   "manaCurve": {
     "title": "Mana Curve",
     "bucketLabel": "Mana value {{bucket}}",
-    "bucketPreviewValue": "{{count}} (+{{delta}} preview)"
+    "bucketPreviewValue": "{{count}} ({{delta}} preview)"
   },
   "pickTimer": {
     "label": "Pick Timer",
@@ -324,7 +324,7 @@
       "stats": "Stats",
       "statsLabel": "Pick statistics",
       "previewHeading": "Preview with {{names}}",
-      "colorPreview": "{{color}}: {{count}} (+{{delta}} preview)"
+      "colorPreview": "{{color}}: {{count}} ({{delta}} preview)"
     },
     "stacks": { "rail": "Deck summary", "otherLands": "Other lands" },
     "filters": {

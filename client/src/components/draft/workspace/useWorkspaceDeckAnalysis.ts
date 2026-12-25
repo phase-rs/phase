@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
+  analyzePickPreview,
   analyzeWorkspaceDeck,
   type DraftCardInstance,
+  type DraftPickPreviewAnalysis,
+  type DraftPickPreviewRequest,
   type DraftPlayerView,
   type DraftWorkspaceDeckAnalysis,
   type DraftWorkspaceDeckRequest,
@@ -15,14 +18,21 @@ export type WorkspaceDeckAnalysisState =
   | { status: "resolved"; analysis: DraftWorkspaceDeckAnalysis }
   | { status: "error" };
 
+export type PickPreviewAnalysisState =
+  | { status: "pending" }
+  | { status: "resolved"; preview: DraftPickPreviewAnalysis }
+  | { status: "error" };
+
 const PENDING_ANALYSIS: WorkspaceDeckAnalysisState = { status: "pending" };
+const PENDING_PREVIEW: PickPreviewAnalysisState = { status: "pending" };
 const EMPTY_CANDIDATE_CARDS: readonly DraftCardInstance[] = [];
+const EMPTY_EFFECT_IDS: readonly string[] = [];
 
 /**
  * Resolves the pack card(s) currently under consideration before committing a pick:
- * the hovered/focused pack card takes precedence so a drafter can compare options
- * without unselecting, falling back to all selected pack cards (supporting both
- * single-pick and multi-pick Commander / draft-effect steps).
+ * hovering/focusing an unselected card previews that card alone for comparison,
+ * while hovering/focusing a card already inside the selected set (or clearing
+ * hover) preserves the complete multi-card selection (Commander pick-2 / draft effects).
  */
 export function resolveCandidatePackCards(
   pack: readonly DraftCardInstance[] | null | undefined,
@@ -31,15 +41,19 @@ export function resolveCandidatePackCards(
   additionalSelectedIds: readonly string[] = [],
 ): readonly DraftCardInstance[] {
   if (!pack || pack.length === 0) return EMPTY_CANDIDATE_CARDS;
-  if (hoveredPackCardId !== null) {
-    const hovered = pack.find((card) => card.instance_id === hoveredPackCardId);
-    if (hovered !== undefined) return [hovered];
-  }
   const selectedIds = new Set<string>();
   if (selectedCardId !== null) selectedIds.add(selectedCardId);
   for (const id of additionalSelectedIds) selectedIds.add(id);
-  if (selectedIds.size === 0) return EMPTY_CANDIDATE_CARDS;
-  const selected = pack.filter((card) => selectedIds.has(card.instance_id));
+  const selected = selectedIds.size > 0
+    ? pack.filter((card) => selectedIds.has(card.instance_id))
+    : EMPTY_CANDIDATE_CARDS;
+  if (hoveredPackCardId !== null) {
+    if (selectedIds.has(hoveredPackCardId) && selected.length > 0) {
+      return selected;
+    }
+    const hovered = pack.find((card) => card.instance_id === hoveredPackCardId);
+    if (hovered !== undefined) return [hovered];
+  }
   return selected.length > 0 ? selected : EMPTY_CANDIDATE_CARDS;
 }
 
@@ -136,20 +150,43 @@ export function usePickedCardsAnalysis(pool: readonly DraftCardInstance[]): Work
 }
 
 /**
- * The engine's reading of the picked pool plus candidate pack card(s) under
- * consideration before committing a pick. Disabled (making no engine request)
- * when no candidate is active.
+ * The engine's projection and signed impact of committing candidate pack card(s)
+ * (including any activated draft-effect card IDs that return to the pack) onto
+ * the current pool. Disabled (making no engine request) when no candidate is active.
  */
 export function usePickedCardsPreviewAnalysis(
   pool: readonly DraftCardInstance[],
   candidateCards: readonly DraftCardInstance[],
-): WorkspaceDeckAnalysisState | null {
+  activatedEffectIds: readonly string[] = EMPTY_EFFECT_IDS,
+): PickPreviewAnalysisState | null {
   const enabled = candidateCards.length > 0;
-  const candidate = useMemo<DraftWorkspaceDeckRequest>(() => ({
-    physical_deck: enabled ? [...pool, ...candidateCards] : [],
-    virtual_deck: [],
-    authorized_addition_names: [],
-  }), [candidateCards, enabled, pool]);
-  const reading = useDeckRequestAnalysis(candidate, enabled);
-  return enabled ? reading.current : null;
+  const candidate = useMemo<DraftPickPreviewRequest>(() => ({
+    pool: enabled ? [...pool] : [],
+    candidate_cards: enabled ? [...candidateCards] : [],
+    activated_effect_ids: enabled ? [...activatedEffectIds] : [],
+  }), [activatedEffectIds, candidateCards, enabled, pool]);
+  const key = useMemo(() => (enabled ? JSON.stringify(candidate) : ""), [candidate, enabled]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const request = useMemo(() => ({ ...candidate }), [key]);
+  const [answer, setAnswer] = useState<{
+    request: DraftPickPreviewRequest;
+    state: PickPreviewAnalysisState;
+  } | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    analyzePickPreview(request).then(
+      (preview) => {
+        if (!cancelled) setAnswer({ request, state: { status: "resolved", preview } });
+      },
+      () => {
+        if (!cancelled) setAnswer({ request, state: { status: "error" } });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, request]);
+  if (!enabled) return null;
+  return answer?.request === request ? answer.state : PENDING_PREVIEW;
 }

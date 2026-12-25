@@ -1,6 +1,46 @@
 use std::cmp::Reverse;
+use std::collections::HashSet;
 
 use crate::types::*;
+
+/// CR 905.2 + CR 905.2c: Apply the pool-side transition for a pick that adds
+/// `picked_cards` to `pool` and returns each activated `AdditionalPick`
+/// draft-effect card in `effect_card_instance_ids` from `pool` (in request
+/// order). Validates every effect ID before mutating `pool` so failures leave
+/// `pool` untouched.
+pub(crate) fn apply_pool_pick_transition(
+    pool: &mut Vec<DraftCardInstance>,
+    picked_cards: Vec<DraftCardInstance>,
+    effect_card_instance_ids: &[String],
+) -> Result<Vec<DraftCardInstance>, DraftError> {
+    let mut seen = HashSet::with_capacity(effect_card_instance_ids.len());
+    for effect_id in effect_card_instance_ids {
+        if !seen.insert(effect_id.as_str()) {
+            return Err(DraftError::DraftEffectCardNotInPool {
+                card_instance_id: effect_id.clone(),
+            });
+        }
+        let is_valid = pool.iter().any(|card| {
+            card.instance_id == *effect_id
+                && card.draft_effect == Some(engine::types::card::DraftEffect::AdditionalPick)
+        });
+        if !is_valid {
+            return Err(DraftError::DraftEffectCardNotInPool {
+                card_instance_id: effect_id.clone(),
+            });
+        }
+    }
+    let mut returned = Vec::with_capacity(effect_card_instance_ids.len());
+    for effect_id in effect_card_instance_ids {
+        let index = pool
+            .iter()
+            .position(|card| card.instance_id == *effect_id)
+            .expect("validated effect card must remain in pool");
+        returned.push(pool.remove(index));
+    }
+    pool.extend(picked_cards);
+    Ok(returned)
+}
 
 /// Apply a pick action: remove this seat's drafted cards from its current pack
 /// and add them to its pool. After all seats have picked, trigger pack passing.
@@ -180,18 +220,18 @@ fn apply_pick_with_effect_inner(
         });
     }
 
-    let effect_index = session.pools[seat as usize]
-        .iter()
-        .position(|card| {
-            card.instance_id == effect_card_instance_id
-                && matches!(
-                    card.draft_effect,
-                    Some(engine::types::card::DraftEffect::AdditionalPick)
-                )
-        })
-        .ok_or_else(|| DraftError::DraftEffectCardNotInPool {
-            card_instance_id: effect_card_instance_id.clone(),
-        })?;
+    let has_effect = session.pools[seat as usize].iter().any(|card| {
+        card.instance_id == effect_card_instance_id
+            && matches!(
+                card.draft_effect,
+                Some(engine::types::card::DraftEffect::AdditionalPick)
+            )
+    });
+    if !has_effect {
+        return Err(DraftError::DraftEffectCardNotInPool {
+            card_instance_id: effect_card_instance_id,
+        });
+    }
 
     let pack = session.current_pack[seat as usize]
         .as_ref()
@@ -222,13 +262,16 @@ fn apply_pick_with_effect_inner(
             .collect::<Vec<_>>()
     };
 
-    let effect_card = session.pools[seat as usize].remove(effect_index);
-    session.pools[seat as usize].extend(picked_cards);
+    let returned = apply_pool_pick_transition(
+        &mut session.pools[seat as usize],
+        picked_cards,
+        std::slice::from_ref(&effect_card_instance_id),
+    )?;
     session.current_pack[seat as usize]
         .as_mut()
         .expect("pack was present while selecting the extra cards")
         .0
-        .push(effect_card);
+        .extend(returned);
 
     finish_pick(session, seat, card_instance_ids)
 }
@@ -603,19 +646,16 @@ pub(crate) fn select_fifo(
     }
     // After the picks and burns leave the head, each draft-effect card leaves
     // the pool and joins the end of the remainder, in the action's order.
-    for id in &effects {
-        let index = session.pools[usize::from(seat)]
-            .iter()
-            .position(|card| &card.instance_id == id)
-            .expect("validated effect");
-        let card = session.pools[usize::from(seat)].remove(index);
+    let returned = apply_pool_pick_transition(
+        &mut session.pools[usize::from(seat)],
+        selected_cards,
+        &effects,
+    )?;
+    for card in returned {
+        let id = card.instance_id.clone();
         head.pack.0.push(card);
-        session
-            .fifo_mut()?
-            .returned_effects
-            .insert(id.clone(), pack_id);
+        session.fifo_mut()?.returned_effects.insert(id, pack_id);
     }
-    session.pools[usize::from(seat)].extend(selected_cards);
     let selecting = &mut session.fifo_mut()?.seats[usize::from(seat)];
     selecting.completed_steps = crate::clock::increment(selecting.completed_steps)?;
     selecting.round_completed_steps = crate::clock::increment(selecting.round_completed_steps)?;

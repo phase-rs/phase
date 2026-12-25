@@ -86,7 +86,7 @@
   "manaCurve": {
     "title": "Curva de Mana",
     "bucketLabel": "Valor de mana {{bucket}}",
-    "bucketPreviewValue": "{{count}} (+{{delta}} prévia)"
+    "bucketPreviewValue": "{{count}} ({{delta}} prévia)"
   },
   "pickTimer": {
     "label": "Cronômetro de Escolha",
@@ -324,7 +324,7 @@
       "stats": "Estatísticas",
       "statsLabel": "Estatísticas das escolhas",
       "previewHeading": "Prévia com {{names}}",
-      "colorPreview": "{{color}}: {{count}} (+{{delta}} prévia)"
+      "colorPreview": "{{color}}: {{count}} ({{delta}} prévia)"
     },
     "stacks": { "rail": "Resumo do deck", "otherLands": "Outros terrenos" },
     "filters": {

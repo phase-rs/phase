@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
   DraftCardInstance,
+  DraftPickPreviewAnalysis,
+  DraftPickPreviewRequest,
   DraftPoolColorCounts,
   DraftWorkspaceDeckAnalysis,
   DraftWorkspaceDeckRequest,
@@ -10,14 +12,16 @@ import type {
 import { DraftPicksInlineCurve, DraftPicksSummary } from "../workspace/DraftPicksSummary";
 import { resolveCandidatePackCards } from "../workspace/useWorkspaceDeckAnalysis";
 
-const engine = vi.hoisted(() => ({ analyze: vi.fn() }));
+const engine = vi.hoisted(() => ({ analyze: vi.fn(), preview: vi.fn() }));
 vi.mock("../../../adapter/draft-adapter", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../adapter/draft-adapter")>(),
   analyzeWorkspaceDeck: engine.analyze,
+  analyzePickPreview: engine.preview,
 }));
 afterEach(() => {
   cleanup();
   engine.analyze.mockReset();
+  engine.preview.mockReset();
 });
 
 function pick(instanceId: string, name: string, colors: string[] = []): DraftCardInstance {
@@ -131,45 +135,74 @@ describe("DraftPicksSummary", () => {
     expect(curveCounts()).toEqual([]);
   });
 
-  it("previews how candidate pack cards affect curve, type counts, average mana value and colors before committing", async () => {
-    const pool = [pick("a", "Alpha", ["U"])];
-    const candidate = pick("cand", "Serra Angel", ["W"]);
-    const baseAnswer = answer(1, 0, [0, 0, 1, 0, 0, 0, 0], {
-      mean_mana_value: 2.0,
-      color_pips: [0, 1, 0, 0, 0],
-      color_counts: { ...NO_COLORS, blue: 1 },
+  it("previews engine-supplied signed deltas including negative curve, type, and color changes", async () => {
+    const librarian: DraftCardInstance = {
+      ...pick("lib-1", "Cogwork Librarian", ["W"]),
+      cmc: 4,
+      draft_effect: "additional_pick",
+    };
+    const shock = pick("cand-1", "Shock", ["R"]);
+    const bolt = pick("cand-2", "Lightning Bolt", ["R"]);
+    const baseAnswer = answer(1, 0, [0, 0, 0, 0, 1, 0, 0], {
+      mean_mana_value: 4.0,
+      color_pips: [1, 0, 0, 0, 0],
+      color_counts: { ...NO_COLORS, white: 1 },
     });
-    const previewAnswer = answer(2, 0, [0, 0, 1, 0, 0, 1, 0], {
-      mean_mana_value: 3.5,
-      color_pips: [2, 1, 0, 0, 0],
-      color_counts: { ...NO_COLORS, white: 1, blue: 1 },
+    const projectedAnswer = answer(0, 2, [0, 2, 0, 0, 0, 0, 0], {
+      mean_mana_value: 1.0,
+      color_pips: [0, 0, 0, 2, 0],
+      color_counts: { ...NO_COLORS, red: 2 },
     });
-    engine.analyze.mockImplementation(async (req: DraftWorkspaceDeckRequest) => (
-      req.physical_deck.length === 2 ? previewAnswer : baseAnswer
-    ));
+    engine.analyze.mockResolvedValue(baseAnswer);
+    engine.preview.mockResolvedValue({
+      projected: projectedAnswer,
+      impact: {
+        curve_deltas: [0, 2, 0, 0, -1, 0, 0],
+        section_deltas: [
+          { kind: "creatures", delta: -1 },
+          { kind: "noncreature_spells", delta: 2 },
+          { kind: "lands", delta: 0 },
+        ],
+        color_deltas: { white: -1, blue: 0, black: 0, red: 2, green: 0 },
+        mean_mana_value: 1.0,
+        mean_mana_value_delta: -3.0,
+      },
+    } satisfies DraftPickPreviewAnalysis);
 
     render(
       <DraftPicksSummary
-        pool={pool}
-        colorCounts={{ ...NO_COLORS, blue: 1 }}
-        candidateCards={[candidate]}
+        pool={[librarian]}
+        colorCounts={{ ...NO_COLORS, white: 1 }}
+        candidateCards={[shock, bolt]}
+        activatedEffectIds={["lib-1"]}
       />,
     );
 
     const summary = await screen.findByRole("region", { name: "Your picks" });
-    await screen.findByText("\u21923.5");
-    expect(summary.querySelector('[data-picks-type-delta="creatures"]')).toHaveTextContent("+1");
-    expect(summary.querySelector('[data-picks-type-delta="noncreature_spells"]')).toBeNull();
-    expect(within(summary).getByText("Average mana value: 2.0, 3.5 with preview")).toBeInTheDocument();
-    expect(summary.querySelector("[data-picks-avg-mv]")).toHaveTextContent("2.0");
-    expect(summary.querySelector("[data-picks-avg-mv-preview]")).toHaveTextContent("\u21923.5");
-    expect(within(summary).getByRole("listitem", { name: "White: 0 (+1 preview)" })).toBeInTheDocument();
-    expect(summary.querySelector('[data-mana-curve-meter="5"] [data-mana-curve-preview-bar]')).not.toBeNull();
-    expect(summary.querySelector('[data-mana-curve-meter="5"]')).toHaveAttribute("aria-valuenow", "0");
-    expect(summary.querySelector('[data-mana-curve-meter="5"]')).toHaveAttribute("aria-valuetext", "0 (+1 preview)");
-    expect(engine.analyze).toHaveBeenCalledWith({
-      physical_deck: [...pool, candidate], virtual_deck: [], authorized_addition_names: [],
-    } satisfies DraftWorkspaceDeckRequest);
+    await screen.findByText("\u21921.0");
+    expect(summary.querySelector('[data-picks-type-delta="creatures"]')).toHaveTextContent("-1");
+    expect(summary.querySelector('[data-picks-type-delta="noncreature_spells"]')).toHaveTextContent("+2");
+    expect(summary.querySelector('[data-picks-type-delta="lands"]')).toBeNull();
+    expect(within(summary).getByText("Average mana value: 4.0, 1.0 with preview")).toBeInTheDocument();
+    expect(summary.querySelector("[data-picks-avg-mv]")).toHaveTextContent("4.0");
+    expect(summary.querySelector("[data-picks-avg-mv-preview]")).toHaveTextContent("\u21921.0");
+    expect(within(summary).getByRole("listitem", { name: "White: 1 (-1 preview)" })).toBeInTheDocument();
+    expect(summary.querySelector('[data-picks-color-delta="white"]')).toHaveTextContent("-1");
+    expect(within(summary).getByRole("listitem", { name: "Red: 0 (+2 preview)" })).toBeInTheDocument();
+    expect(summary.querySelector('[data-picks-color-delta="red"]')).toHaveTextContent("+2");
+    expect(summary.querySelector('[data-mana-curve-meter="1"]')).toHaveAttribute("aria-valuetext", "0 (+2 preview)");
+    expect(summary.querySelector('[data-mana-curve-meter="4"]')).toHaveAttribute("aria-valuenow", "1");
+    expect(summary.querySelector('[data-mana-curve-meter="4"]')).toHaveAttribute("aria-valuetext", "1 (-1 preview)");
+    expect(summary.querySelector('[data-mana-curve-meter="4"]')).toHaveAttribute("data-mana-curve-preview-delta", "-1");
+    expect(summary.querySelector('[data-mana-curve-meter="4"] [data-mana-curve-preview-bar]')).toHaveAttribute(
+      "data-mana-curve-preview-direction",
+      "decrease",
+    );
+    expect(engine.preview).toHaveBeenCalledWith({
+      pool: [librarian],
+      candidate_cards: [shock, bolt],
+      activated_effect_ids: ["lib-1"],
+    } satisfies DraftPickPreviewRequest);
   });
 
   it("opens a full DeckStatistics popover live while picking", async () => {
@@ -197,18 +230,37 @@ describe("DraftPicksSummary", () => {
     expect(within(dialog).getAllByRole("meter")).toHaveLength(7);
   });
 
-  it("renders a tiny live curve with preview deltas via DraftPicksInlineCurve", async () => {
+  it("renders a tiny live curve with signed preview deltas via DraftPicksInlineCurve", async () => {
     const pool = [pick("a", "Alpha", ["U"])];
     const candidate = pick("cand", "Shock", ["R"]);
-    engine.analyze.mockImplementation(async (req: DraftWorkspaceDeckRequest) => (
-      req.physical_deck.length === 2
-        ? answer(1, 1, [0, 1, 1, 0, 0, 0, 0])
-        : answer(1, 0, [0, 0, 1, 0, 0, 0, 0])
-    ));
+    engine.analyze.mockResolvedValue(answer(1, 0, [0, 0, 1, 0, 0, 0, 0]));
+    engine.preview.mockResolvedValue({
+      projected: answer(0, 1, [0, 1, 0, 0, 0, 0, 0]),
+      impact: {
+        curve_deltas: [0, 1, -1, 0, 0, 0, 0],
+        section_deltas: [
+          { kind: "creatures", delta: -1 },
+          { kind: "noncreature_spells", delta: 1 },
+          { kind: "lands", delta: 0 },
+        ],
+        color_deltas: { white: 0, blue: -1, black: 0, red: 1, green: 0 },
+        mean_mana_value: 1.0,
+        mean_mana_value_delta: -1.0,
+      },
+    } satisfies DraftPickPreviewAnalysis);
 
-    const { container } = render(<DraftPicksInlineCurve pool={pool} candidateCards={[candidate]} />);
+    const { container } = render(
+      <DraftPicksInlineCurve pool={pool} candidateCards={[candidate]} activatedEffectIds={["a"]} />,
+    );
     expect(await screen.findAllByRole("meter")).toHaveLength(7);
-    expect(container.querySelector('[data-mana-curve-meter="1"] [data-mana-curve-preview-bar]')).not.toBeNull();
+    expect(container.querySelector('[data-mana-curve-meter="1"] [data-mana-curve-preview-bar]')).toHaveAttribute(
+      "data-mana-curve-preview-direction",
+      "increase",
+    );
+    expect(container.querySelector('[data-mana-curve-meter="2"] [data-mana-curve-preview-bar]')).toHaveAttribute(
+      "data-mana-curve-preview-direction",
+      "decrease",
+    );
   });
 
   it("withholds color, type, curve and avg MV preview deltas while preview analysis is pending or unresolved", async () => {
@@ -218,12 +270,11 @@ describe("DraftPicksSummary", () => {
       mean_mana_value: 2.0,
       color_counts: { ...NO_COLORS, blue: 1 },
     });
-    let resolvePreview!: (next: DraftWorkspaceDeckAnalysis) => void;
-    engine.analyze.mockImplementation((req: DraftWorkspaceDeckRequest) => (
-      req.physical_deck.length === 1
-        ? Promise.resolve(baseAnswer)
-        : new Promise<DraftWorkspaceDeckAnalysis>((settle) => { resolvePreview = settle; })
-    ));
+    engine.analyze.mockResolvedValue(baseAnswer);
+    let resolvePreview!: (next: DraftPickPreviewAnalysis) => void;
+    engine.preview.mockImplementation(
+      () => new Promise<DraftPickPreviewAnalysis>((settle) => { resolvePreview = settle; }),
+    );
 
     render(
       <DraftPicksSummary
@@ -240,21 +291,26 @@ describe("DraftPicksSummary", () => {
     expect(within(summary).getByRole("listitem", { name: "White: 0" })).toBeInTheDocument();
     expect(summary.querySelector("[data-mana-curve-preview-bar]")).toBeNull();
 
-    // Unresolved preview response also withholds every delta.
-    await act(async () => resolvePreview({ ...baseAnswer, statistics: null, unresolved_ids: ["cand"] }));
+    // Unresolved or invalid-effect preview response also withholds every delta.
+    await act(async () => resolvePreview({ projected: null, impact: null }));
     expect(summary.querySelector('[data-picks-color-delta="white"]')).toBeNull();
     expect(summary.querySelector("[data-mana-curve-preview-bar]")).toBeNull();
   });
 
-  it("resolves candidate pack cards with hover precedence and multi-pick support", () => {
-    const first = pick("p1", "Opt", ["U"]);
-    const second = pick("p2", "Shock", ["R"]);
-    const third = pick("p3", "Serra Angel", ["W"]);
-    const pack = [first, second, third];
+  it("preserves a completed multi-card selection when hovering or focusing either selected card", () => {
+    const signet = pick("p1", "Arcane Signet", []);
+    const tower = pick("p2", "Command Tower", []);
+    const serra = pick("p3", "Serra Angel", ["W"]);
+    const pack = [signet, tower, serra];
 
-    expect(resolveCandidatePackCards(pack, "p2", "p1", ["p3"])).toEqual([second]);
-    expect(resolveCandidatePackCards(pack, null, "p1", ["p3"])).toEqual([first, third]);
-    expect(resolveCandidatePackCards(pack, "missing", "p1")).toEqual([first]);
+    // Hovering or focusing either card inside the selected set preserves both cards.
+    expect(resolveCandidatePackCards(pack, "p1", "p1", ["p2"])).toEqual([signet, tower]);
+    expect(resolveCandidatePackCards(pack, "p2", "p1", ["p2"])).toEqual([signet, tower]);
+    // Hovering an unselected third card previews that single candidate for comparison.
+    expect(resolveCandidatePackCards(pack, "p3", "p1", ["p2"])).toEqual([serra]);
+    // Clearing hover keeps the full selected set.
+    expect(resolveCandidatePackCards(pack, null, "p1", ["p2"])).toEqual([signet, tower]);
+    expect(resolveCandidatePackCards(pack, "missing", "p1")).toEqual([signet]);
     expect(resolveCandidatePackCards(pack, "missing", "gone")).toEqual([]);
     expect(resolveCandidatePackCards(null, "p1", "p2")).toEqual([]);
   });
