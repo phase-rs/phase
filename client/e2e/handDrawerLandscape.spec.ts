@@ -128,7 +128,7 @@ test.describe("keyboard", () => {
 
   // The game claims Enter on board buttons, so the drawer is opened by a click,
   // which is also what a screen reader sends.
-  test("focus lands on Close, Enter and Escape close, focus returns to the opener", async ({ page }) => {
+  test("focus lands on Close, Enter and Escape close, focus returns to the opener", { tag: "@smoke" }, async ({ page }) => {
     await loadHand(page, 2);
     const open = page.getByRole("button", { name: /^View full hand/ }).first();
     const dialog = page.getByRole("dialog");

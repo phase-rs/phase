@@ -670,7 +670,7 @@ test("two printed enter triggers: a grip drag reorders their stack placement and
     .toEqual([30, 20]);
 });
 
-test("a mulligan grip moves the selected cards in the order saved at the library bottom", async ({ page }) => {
+test("a mulligan grip moves the selected cards in the order saved at the library bottom", { tag: "@smoke" }, async ({ page }) => {
   const hand = cards.slice(0, 2).map((card) => ({ ...card, zone: "Hand" as const }));
   const bottomState = {
     ...state,

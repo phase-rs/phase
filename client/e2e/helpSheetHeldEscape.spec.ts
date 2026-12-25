@@ -6,7 +6,7 @@ import { openScene } from "./phoneLayoutState";
 // the cast. The help sheet focuses its search box on open, so a held Escape
 // first closes the sheet from that input and its repeats must not also reach
 // the game shortcut.
-test("a held Escape from the help sheet search box leaves the pending spell cast", async ({ page }) => {
+test("a held Escape from the help sheet search box leaves the pending spell cast", { tag: "@smoke" }, async ({ page }) => {
   await openScene(page, "target", 2);
   const cancel = page.getByRole("button", { name: "Cancel", exact: true });
   await expect(cancel).toBeVisible();

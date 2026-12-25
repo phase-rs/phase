@@ -9,7 +9,7 @@ import type { TrustedGameStateEnvelope } from "../src/adapter/types";
 const checkpoint = readFileSync(new URL("./ponderKeepOrder.state.json", import.meta.url), "utf8");
 const database: unknown = JSON.parse(readFileSync(new URL("./ponderKeepOrder.cards.json", import.meta.url), "utf8"));
 
-test("Enter keeps Ponder’s chosen order and draws the first card", async ({ page }) => {
+test("Enter keeps Ponder’s chosen order and draws the first card", { tag: "@smoke" }, async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
