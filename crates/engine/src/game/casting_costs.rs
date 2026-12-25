@@ -7800,12 +7800,6 @@ fn record_untracked_cost_exile(
     }
 }
 
-/// CR 601.2h + CR 616.1: Move `chosen[start_at_index..]` through the zone pipeline as
-/// cost moves. A move that parks for a replacement choice leaves the typed `Cast` root
-/// holding `pending`, `completion` and the departure `ledger`, parks the span's
-/// already-raised cost triggers (or withholds them in the ledger while a
-/// simultaneous-departure group can still form), and returns the live prompt; `None`
-/// means every move settled.
 /// CR 701.61a: Recognizes a disjunctive `OneOf` cost that encodes a keyword
 /// action — today Forage ("exile three cards from your graveyard or sacrifice
 /// a Food") — so paying either branch publishes the corresponding
@@ -7880,6 +7874,12 @@ fn exile_from_zone_cost_bounds(count: u32, eligible_len: usize) -> (usize, usize
     }
 }
 
+/// CR 601.2h + CR 616.1: Move `chosen[start_at_index..]` through the zone pipeline as
+/// cost moves. A move that parks for a replacement choice leaves the typed `Cast` root
+/// holding `pending`, `completion` and the departure `ledger`, parks the span's
+/// already-raised cost triggers (or withholds them in the ledger while a
+/// simultaneous-departure group can still form), and returns the live prompt; `None`
+/// means every move settled.
 #[allow(clippy::too_many_arguments)]
 fn move_cost_objects(
     state: &mut GameState,
