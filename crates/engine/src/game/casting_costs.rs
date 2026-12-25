@@ -2907,6 +2907,9 @@ struct GraveyardExileSupply {
     /// The other cards that match and that one of the player's mana abilities could
     /// put into the graveyard first, as its cost or as it resolves.
     arrivals: Vec<ObjectId>,
+    /// The objects that bring the `arrivals` there: themselves, or the merged
+    /// permanents they are components of (CR 730.3), which can have another id.
+    arriving_as: Vec<ObjectId>,
     /// Every card that is, or could be put, there, matching or not.
     cards_in_reach: usize,
     /// Whether a mana ability can also exile cards from there.
@@ -2961,21 +2964,24 @@ fn graveyard_exile_supply(
     }
     reachable.retain(|id| !reserved.contains(id));
     // CR 730.3: a merged permanent is put there as each of its components.
-    let mut reachable: Vec<ObjectId> = reachable
+    let mut reachable: Vec<(ObjectId, ObjectId)> = reachable
         .into_iter()
-        .flat_map(|id| match state.objects.get(&id) {
-            Some(object) if !object.merged_components.is_empty() => {
-                object.merged_components.clone()
-            }
-            _ => vec![id],
+        .flat_map(|id| {
+            let cards = match state.objects.get(&id) {
+                Some(object) if !object.merged_components.is_empty() => {
+                    object.merged_components.clone()
+                }
+                _ => vec![id],
+            };
+            cards.into_iter().map(move |card| (card, id))
         })
         .collect();
     reachable.sort_unstable();
     reachable.dedup();
     // CR 400.3: objects go to their owners' graveyards.
     // CR 111.8: a token there can't move again to pay the exile cost.
-    reachable.retain(|id| {
-        state.objects.get(id).is_some_and(|object| {
+    reachable.retain(|(card, _)| {
+        state.objects.get(card).is_some_and(|object| {
             // CR 730.2d: a merged permanent's own card may be under a token.
             !object.pre_merge_is_token.unwrap_or(object.is_token) && object.owner == player
         })
@@ -2994,19 +3000,28 @@ fn graveyard_exile_supply(
     let filter = super::cost_payability::cost_filter_before_x_announcement(filter);
     let ctx = super::filter::FilterContext::from_source_with_controller(source_id, player)
         .with_granting_object(granting_object);
-    reachable.retain(|id| {
+    // CR 613.1d: an effect can give a card the same type in both zones
+    // (Biotransference), so what matches as it is now counts too if there is one.
+    // The search still pays on real boards.
+    let mut types_reach_graveyard = None;
+    reachable.retain(|&(card, permanent)| {
         filter.as_ref().is_none_or(|filter| {
-            super::filter::matches_target_filter_on_object(
-                state,
-                &as_graveyard_card(state, *id),
-                filter,
-                &ctx,
-            )
+            let matches = |object: &super::game_object::GameObject| {
+                super::filter::matches_target_filter_on_object(state, object, filter, &ctx)
+            };
+            matches(&as_graveyard_card(state, card))
+                || (*types_reach_graveyard
+                    .get_or_insert_with(|| super::layers::type_effect_reaches_graveyard(state))
+                    && matches(&placed_in_graveyard(state.objects[&permanent].clone())))
         })
     });
+    let (arrivals, mut arriving_as): (Vec<_>, Vec<_>) = reachable.into_iter().unzip();
+    arriving_as.sort_unstable();
+    arriving_as.dedup();
     GraveyardExileSupply {
         present,
-        arrivals: reachable,
+        arrivals,
+        arriving_as,
         cards_in_reach,
         window_exiles,
     }
@@ -3017,6 +3032,8 @@ fn graveyard_exile_supply(
 /// creature card there).
 fn as_graveyard_card(state: &GameState, id: ObjectId) -> super::game_object::GameObject {
     let mut card = state.objects[&id].clone();
+    // CR 702.103b: only a bestowed spell or permanent is an Aura and not a creature.
+    super::casting::revert_bestow_aura_form(&mut card);
     super::zones::restore_card_face_on_exit(
         &mut card,
         state.card_identity_rules,
@@ -3024,6 +3041,11 @@ fn as_graveyard_card(state: &GameState, id: ObjectId) -> super::game_object::Gam
         Zone::Graveyard,
     );
     card.revert_layered_characteristics_to_base();
+    placed_in_graveyard(card)
+}
+
+/// The detached copy `card` in its owner's graveyard, otherwise unchanged.
+fn placed_in_graveyard(mut card: super::game_object::GameObject) -> super::game_object::GameObject {
     // allow-raw-zone: a detached copy for filter matching; the object itself does not move.
     card.zone = Zone::Graveyard;
     card.controller = card.owner;
@@ -3182,7 +3204,7 @@ impl GraveyardExileX<'_> {
             if found == Some((first, last)) || search.is_exhausted() {
                 break;
             }
-            for next in super::casting::exile_window_successors(
+            for mut next in super::casting::exile_window_successors(
                 board,
                 self.player,
                 self.pending.object_id,
@@ -3191,6 +3213,8 @@ impl GraveyardExileX<'_> {
                 search,
             ) {
                 if seen.insert(super::casting::ExileWindowKey::of(&next, self.player)) {
+                    // CR 613.1d: a card's types can come from an effect there.
+                    super::layers::flush_layers(&mut next);
                     frontier.push((matching_cards(&next), next));
                 }
             }
@@ -3281,6 +3305,17 @@ fn graveyard_exile_x_range(
     }) {
         return unchanged;
     }
+    // CR 613.1: what follows reads each object's types and mana abilities.
+    let mut flushed;
+    let state = if state.layers_dirty.is_dirty() {
+        crate::game::perf_counters::record_state_clone_for_legality();
+        flushed = state.clone();
+        super::layers::flush_layers(&mut flushed);
+        &flushed
+    } else {
+        state
+    };
+
     let filter = super::casting::find_non_self_exile(exile).and_then(|(_, _, filter)| filter);
     let excluded =
         super::casting::ability_mana_payment_excluded_sources(residual, pending.object_id);
@@ -3295,17 +3330,6 @@ fn graveyard_exile_x_range(
     if !supply.depends_on_mana_window() {
         return unchanged;
     }
-    // CR 613.1: the counts below read which mana abilities each permanent has.
-    let mut flushed;
-    let state = if state.layers_dirty.is_dirty() {
-        crate::game::perf_counters::record_state_clone_for_legality();
-        flushed = state.clone();
-        super::layers::flush_layers(&mut flushed);
-        &flushed
-    } else {
-        state
-    };
-
     let floor = pending.ability.min_x_value;
     let x_is_mana_value = graveyard_exile_mana_value_x(exile).is_some();
     let mut candidates: Vec<u32> = if x_is_mana_value {
@@ -3340,6 +3364,7 @@ fn graveyard_exile_x_range(
         .present
         .iter()
         .chain(&supply.arrivals)
+        .chain(&supply.arriving_as)
         .copied()
         .collect();
     let mut search = super::casting::ExileWindowSearch::new(copies, payers, excluded.clone());
@@ -3352,8 +3377,12 @@ fn graveyard_exile_x_range(
         supply,
         candidates,
     };
-    if mana_sources::mana_window_may_be_underused(state, player, &excluded, &query.supply.arrivals)
-    {
+    if mana_sources::mana_window_may_be_underused(
+        state,
+        player,
+        &excluded,
+        &query.supply.arriving_as,
+    ) {
         search.mark_inconclusive();
     }
     let found = query.search(state, &mut search);

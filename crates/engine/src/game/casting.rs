@@ -34071,7 +34071,10 @@ pub(crate) fn find_eligible_exile_for_cost_targets(
                         .iter()
                         .copied()
                         .filter(|&id| {
+                            // CR 111.8: a token that a mana ability just put here can't
+                            // move again.
                             (id != source || source_card == ExileCostSource::Ability)
+                                && state.objects.get(&id).is_some_and(|card| !card.is_token)
                                 && filter_ref.is_none_or(|f| {
                                     super::filter::matches_target_filter(state, id, f, &ctx)
                                 })
@@ -36922,10 +36925,22 @@ impl WitnessSearch<'_> {
         }
     }
 
-    /// The bounded payments of `count` of `ranked` to try.
+    /// The bounded payments of `count` of `ranked` to try. The graveyard search
+    /// keeps the source while a {T} still needs it, as any other payment is dead.
     fn object_selections(&mut self, ranked: &[ObjectId], count: usize) -> Vec<Vec<ObjectId>> {
-        let selections =
-            witness_object_selection_branches(ranked, count, MAX_WITNESS_OBJECT_SELECTION_BRANCHES);
+        let usable: Vec<ObjectId> = ranked
+            .iter()
+            .copied()
+            .filter(|id| match self {
+                Self::UntapCost => true,
+                Self::GraveyardExile(search) => !search.reserved.contains(id),
+            })
+            .collect();
+        let selections = witness_object_selection_branches(
+            &usable,
+            count,
+            MAX_WITNESS_OBJECT_SELECTION_BRANCHES,
+        );
         if selections.len() == MAX_WITNESS_OBJECT_SELECTION_BRANCHES {
             self.left_answers_untried();
         }

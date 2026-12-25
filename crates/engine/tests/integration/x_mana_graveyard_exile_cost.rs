@@ -22,6 +22,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::TargetRef;
 use engine::types::actions::{AlternativeCastDecision, GameAction};
+use engine::types::card_type::CoreType;
 use engine::types::counter::parse_counter_type;
 use engine::types::game_state::{
     CastPaymentMode, CastingVariant, ManaChoice, PayCostKind, WaitingFor,
@@ -97,6 +98,23 @@ impl Board {
         land.tapped = false;
         land.counters_mut(Reader::Outside)
             .insert(parse_counter_type(counter), count);
+    }
+
+    /// Cast `card` for its mutate cost and put it on top of `host`.
+    fn mutate(&mut self, card: ObjectId, host: ObjectId) {
+        self.runner
+            .cast(card)
+            .casting_variant(CastingVariant::Mutate)
+            .alternative_cast(AlternativeCastDecision::Alternative)
+            .target_object(host)
+            .commit();
+        self.runner.advance_until_stack_empty();
+        self.runner
+            .act(GameAction::ChooseMutateMergeSide {
+                side: engine::game::merge::MergeSide::Top,
+            })
+            .expect("the creatures merge");
+        self.runner.advance_until_stack_empty();
     }
 
     fn activation(&self, payment_mode: CastPaymentMode) -> GameAction {
@@ -1303,10 +1321,8 @@ fn necropolis_fiend_opens_the_mana_window_for_peat_bog() {
     b.activate();
     assert_eq!(b.x_range(), (0, 1));
     b.choose_x(1);
-    if b.zones(&[bog]) == [Zone::Battlefield] {
-        b.make_mana(bog, "Add {B}{B}", ManaType::Black, None);
-        b.pass();
-    }
+    b.make_mana(bog, "Add {B}{B}", ManaType::Black, None);
+    b.pass();
     assert_eq!(b.exile_prompt(), (vec![bog], 1));
     b.exile(&[bog]);
     b.resolve();
@@ -1411,19 +1427,7 @@ fn necropolis_fiend_exiles_both_cards_of_a_merged_creature() {
         )
     });
     engine::game::rehydrate_game_from_card_db(b.runner.state_mut(), db());
-    b.runner
-        .cast(gemrazer)
-        .casting_variant(CastingVariant::Mutate)
-        .alternative_cast(AlternativeCastDecision::Alternative)
-        .target_object(bears)
-        .commit();
-    b.runner.advance_until_stack_empty();
-    b.runner
-        .act(GameAction::ChooseMutateMergeSide {
-            side: engine::game::merge::MergeSide::Top,
-        })
-        .expect("Gemrazer merges with Grizzly Bears");
-    b.runner.advance_until_stack_empty();
+    b.mutate(gemrazer, bears);
     assert_eq!(b.runner.state().objects[&bears].merged_components.len(), 2);
     assert_eq!(b.mana_left(), 1);
 
@@ -1442,6 +1446,154 @@ fn necropolis_fiend_exiles_both_cards_of_a_merged_creature() {
     b.exile(&both);
     b.resolve();
     assert_eq!(b.size(b.source), smaller(before, 2));
+}
+
+/// "The same is true for ... creature cards you own that aren't on the battlefield"
+/// (Biotransference; Encroaching Mycosynth has it for nonland permanent cards): Grizzly Bears is an
+/// artifact card in the graveyard too.
+#[test]
+fn winter_exiles_a_creature_card_that_a_static_makes_an_artifact_there() {
+    let mana = [ManaType::Colorless, ManaType::Blue, ManaType::Black];
+    for (enchantment, range) in [
+        (Some("Biotransference"), (0, 1)),
+        (Some("Encroaching Mycosynth"), (0, 1)),
+        (None, (0, 0)),
+    ] {
+        let (mut b, extra) = board_with(WINTER, &[], &mana, |s| {
+            let extra = permanents(s, &["Phyrexian Altar", "Grizzly Bears"]);
+            permanents(s, enchantment.as_slice());
+            extra
+        });
+        let (altar, bears) = (extra[0], extra[1]);
+        b.activate_manually();
+        assert_eq!(b.x_range(), range, "{enchantment:?}");
+        if enchantment.is_none() {
+            continue;
+        }
+        b.choose_x(1);
+        b.make_mana(altar, "Sacrifice a creature", ManaType::Red, Some(bears));
+        b.pass();
+        assert_eq!(b.exile_prompt(), (vec![bears], 1), "{enchantment:?}");
+        b.exile(&[bears]);
+        b.resolve();
+        assert_eq!(b.zones(&[bears]), [Zone::Exile], "{enchantment:?}");
+    }
+}
+
+/// Mutavault ("{1}: This land becomes a 2/2 creature with all creature types until end of turn. It's
+/// still a land.") can be sacrificed to Phyrexian Altar, but is no creature card in the graveyard.
+#[test]
+fn ludevic_does_not_count_an_animated_land() {
+    let mut mana = LUDEVIC_X2.to_vec();
+    mana.push(ManaType::Colorless);
+    let range = |creature: &str| {
+        let (mut b, extra) = board_with(LUDEVIC, &["Grizzly Bears"], &mana, |s| {
+            permanents(s, &["Phyrexian Altar", creature])
+        });
+        if creature == "Mutavault" {
+            let animate = b.mana_ability(extra[1], "becomes a 2/2");
+            b.runner.act(animate).expect("Mutavault can be animated");
+            b.runner.advance_until_stack_empty();
+            let types = &b.runner.state().objects[&extra[1]].card_types.core_types;
+            assert!(types.contains(&CoreType::Creature));
+        }
+        b.activate();
+        b.x_range()
+    };
+    // Ludevic himself is the second creature card, a real creature the third.
+    assert_eq!(range("Mutavault"), (1, 2));
+    assert_eq!(range("Grizzly Bears"), (1, 3));
+}
+
+/// CR 702.103b: bestowed Boon Satyr isn't a creature, but its card in the graveyard is. Liquimetal
+/// Coating makes it an artifact that Krark-Clan Ironworks can sacrifice for {C}{C}.
+#[test]
+fn ludevic_exiles_a_card_that_was_bestowed() {
+    let mut mana = LUDEVIC_X2[2..].to_vec();
+    mana.extend([ManaType::Colorless; 3]);
+    mana.extend([ManaType::Green; 2]);
+    let (mut b, extra) = board_with(LUDEVIC, &["Grizzly Bears"], &mana, |s| {
+        let mut extra = permanents(
+            s,
+            &[
+                "Krark-Clan Ironworks",
+                "Liquimetal Coating",
+                "Grizzly Bears",
+            ],
+        );
+        extra.push(s.add_real_card(P0, "Boon Satyr", Zone::Hand, db()));
+        extra
+    });
+    let [ironworks, coating, host, satyr] = extra[..] else {
+        unreachable!()
+    };
+    engine::game::rehydrate_game_from_card_db(b.runner.state_mut(), db());
+    b.runner
+        .cast(satyr)
+        .casting_variant(CastingVariant::Bestow)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(host)
+        .resolve();
+    assert_eq!(b.mana_left(), 4);
+    b.runner.activate(coating, 0).target_object(satyr).resolve();
+    let types = &b.runner.state().objects[&satyr].card_types.core_types;
+    assert!(types.contains(&CoreType::Artifact) && !types.contains(&CoreType::Creature));
+
+    b.activate();
+    assert_eq!(b.x_range(), (1, 2));
+    b.choose_x(2);
+    b.make_mana(
+        ironworks,
+        "Sacrifice an artifact",
+        ManaType::Colorless,
+        Some(satyr),
+    );
+    b.pass();
+    let cards = [b.graveyard[0], satyr];
+    let (offered, count) = b.exile_prompt();
+    assert_eq!((offered.len(), count), (2, 2));
+    b.exile(&cards);
+    b.resolve();
+    assert_eq!(b.zones(&cards), [Zone::Exile; 2]);
+}
+
+/// CR 730.3: Gemrazer on top of an Eldrazi Spawn token ("Sacrifice this token: Add {C}.") has the
+/// token's id and ability; the ability puts Gemrazer's card into the graveyard.
+#[test]
+fn taigam_exiles_a_card_merged_with_a_self_sacrificing_token() {
+    let mut mana = vec![ManaType::Colorless; 2];
+    mana.extend([ManaType::Green; 3]);
+    let (mut b, extra) = board_with(TAIGAM, &[], &mana, |s| {
+        let mut extra = permanents(s, &["Basking Broodscale", "Swamp"]);
+        extra.push(s.add_real_card(P0, "Gemrazer", Zone::Hand, db()));
+        extra
+    });
+    let [broodscale, _, gemrazer] = extra[..] else {
+        unreachable!()
+    };
+    engine::game::rehydrate_game_from_card_db(b.runner.state_mut(), db());
+    b.runner.activate(broodscale, 0).accept_optional().resolve();
+    b.runner.advance_until_stack_empty();
+    let state = b.runner.state();
+    let spawn = *state
+        .battlefield
+        .iter()
+        .find(|id| state.objects[id].name == "Eldrazi Spawn")
+        .expect("Basking Broodscale made a token");
+    b.mutate(gemrazer, spawn);
+    assert_eq!(b.runner.state().objects[&spawn].name, "Gemrazer");
+    assert_eq!(b.mana_left(), 0);
+
+    b.activate();
+    assert_eq!(b.x_range(), (0, 1));
+    b.choose_x(1);
+    b.choose_target(b.source);
+    b.make_mana(spawn, "Sacrifice", ManaType::Colorless, None);
+    b.pass();
+    assert_eq!(b.exile_prompt(), (vec![gemrazer], 1));
+    b.exile(&[gemrazer]);
+    b.resolve();
+    assert_eq!(b.zones(&[gemrazer]), [Zone::Exile]);
 }
 
 /// An ability activated from the graveyard may exile its own card, unless its cost says "other".
