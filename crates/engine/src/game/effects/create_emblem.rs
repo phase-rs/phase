@@ -102,22 +102,33 @@ fn emblem_link_binding(
 /// token is gone. `None` when nothing is known of it any more.
 fn emblem_maker(state: &GameState, maker: ObjectIncarnationRef) -> Option<EmblemSource> {
     let object = state.objects.get(&maker.object_id);
-    let (name, printed_ref, printing) =
+    let (name, printed_ref, printing, is_a_card) =
         match object.filter(|object| object.incarnation == maker.incarnation) {
-            Some(live) => (&live.name, &live.printed_ref, &live.printing),
+            Some(live) => (
+                &live.name,
+                &live.printed_ref,
+                &live.printing,
+                live.is_represented_by_a_card(),
+            ),
             None => {
                 let (_, context) = game_record::departure_of(state, maker)?;
-                (&context.lki.name, &context.printed_ref, &context.printing)
+                (
+                    &context.lki.name,
+                    &context.printed_ref,
+                    &context.printing,
+                    !context.is_token,
+                )
             }
         };
-    // The printing is the physical card's, so under a copied name it would show that card.
+    // The printing is the physical card's, so under a copied name it would show that card. The
+    // token that a copied spell becomes carries the original's, but is no card (CR 707.10f).
     let own_card = object.and_then(|object| object.base_printed_ref.as_ref());
     let shows_its_own_card =
         own_card.map(|card| &card.oracle_id) == printed_ref.as_ref().map(|shown| &shown.oracle_id);
     Some(EmblemSource {
         name: name.clone(),
         printed_ref: printed_ref.clone(),
-        printing: if shows_its_own_card {
+        printing: if is_a_card && shows_its_own_card {
             printing.clone()
         } else {
             DisplayOnly::default()

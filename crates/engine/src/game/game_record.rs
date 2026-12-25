@@ -261,6 +261,8 @@ fn public_source<'a>(state: &'a GameState, record: &DamageRecord) -> Option<Publ
 
 /// CR 608.2h: this turn's zone change in which `source` stopped being that object (CR 400.7), with
 /// what it was then. For a merged permanent (CR 730.3) that can be another card of the pile.
+/// The last one: a token made this turn also has a record of its creation, under the same
+/// incarnation, which `GameState::incarnation_departure_record` finds first.
 pub(super) fn departure_of(
     state: &GameState,
     source: ObjectIncarnationRef,
@@ -360,8 +362,11 @@ fn shown_card(name: &str, source: &PublicSource) -> ShownCard {
         PublicSource::Live(object) if object.is_emblem || object.name == name => ShownCard {
             display_source: object.display_source,
             printed_ref: derived_views::live_source_printed_ref(object).cloned(),
-            // The printing is the physical card's, so under a copied face it would name it.
-            printing: (object.is_emblem || object.printed_ref == object.base_printed_ref)
+            // The printing is the physical card's, so under a copied face it would name it. A
+            // copied spell carries the original's, but no card represents it (CR 707.10).
+            printing: (object.is_emblem
+                || object.is_represented_by_a_card()
+                    && object.printed_ref == object.base_printed_ref)
                 .then(|| derived_views::live_source_printing(object).into_inner())
                 .flatten(),
             token_image_ref: object.token_image_ref.clone(),
