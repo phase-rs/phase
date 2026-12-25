@@ -933,3 +933,170 @@ test("a scrolled part of the board stays where the player scrolled it", async ({
   const after = await page.locator("[data-test-scrolled]").evaluateAll((parts) => parts.map((part) => part.scrollTop));
   expect.soft(after, "scroll positions after the look").toEqual(scrolled);
 });
+
+/** How many of the viewer's cards lie under a button of the rail right now. */
+function coveredNow(page: Page) {
+  return page.evaluate(() => {
+    const buttons = Array.from(document.querySelectorAll("[data-mobile-action-right] button, [data-testid='turn-status-line'], [data-commander-home] [data-command-dock]"))
+      .filter((button) => !button.closest("[data-rail-nudge]"))
+      .map((button) => button.getBoundingClientRect())
+      .filter((box) => box.width && box.height);
+    return Array.from(document.querySelectorAll('[data-testid="player-area-0"] [data-rail-yield] [data-permanent-card]'), (card) => card.getBoundingClientRect())
+      .filter((card) => buttons.some((button) =>
+        card.right > button.left && card.left < button.right && card.bottom > button.top && card.top < button.bottom)).length;
+  });
+}
+
+/** Records, after each painted frame, the rows' paddings and where the first creature stands. */
+function follow(page: Page) {
+  return page.evaluate(() => {
+    const counted = window as unknown as { followed: { paddings: string; x: number }[]; followRun?: number };
+    const run = (counted.followRun = (counted.followRun ?? 0) + 1);
+    const seen: { paddings: string; x: number }[] = [];
+    counted.followed = seen;
+    const read = () => {
+      const paddings = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-rail-yield]'),
+        (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
+      const card = document.querySelector('[data-testid="player-area-0"] [data-permanent-card="1050"]');
+      seen.push({ paddings, x: Math.round(card?.getBoundingClientRect().x ?? 0) });
+    };
+    read();
+    const channel = new MessageChannel();
+    channel.port1.onmessage = read;
+    const frame = () => {
+      if (counted.followRun !== run) return;
+      channel.port2.postMessage(0);
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+}
+
+/** The paddings in turn and the positions in turn of what `follow` recorded, each without repeats in a row. */
+async function followed(page: Page) {
+  const seen = await page.evaluate(() => (window as unknown as { followed: { paddings: string; x: number }[] }).followed.slice());
+  const turns = <T,>(values: T[]) => values.filter((value, index) => index === 0 || value !== values[index - 1]);
+  return { paddings: turns(seen.map((frame) => frame.paddings)), xs: turns(seen.map((frame) => frame.x)) };
+}
+
+/** Applies a state with the debug panel already open, and leaves it open. */
+async function apply(page: Page, state: ReturnType<typeof boardState>) {
+  await page.getByPlaceholder("Paste GameState JSON...").fill(JSON.stringify(state));
+  await page.getByRole("button", { name: "Restore", exact: true }).click();
+}
+
+test("cards leaving move nothing by themselves, and room no longer needed goes when something comes", async ({ page }) => {
+  test.setTimeout(420_000);
+  await loadBoard(page, BOARD(24));
+  await still(page, "before cards leave");
+  await page.keyboard.press("Backquote");
+  await follow(page);
+  await apply(page, boardState(BOARD(6)));
+  await page.waitForTimeout(3000);
+  const left = await followed(page);
+  console.log(`FLICK leave many: ${left.paddings.join(" then ")}`);
+  expect.soft(left.paddings.length, `the rows' room after eighteen cards left: ${left.paddings.join(" then ")}`).toBe(1);
+  await follow(page);
+  await apply(page, boardState(BOARD(7)));
+  await page.waitForTimeout(3000);
+  const came = await followed(page);
+  console.log(`FLICK one comes: ${came.paddings.join(" then ")}, x ${came.xs.join(" ")}`);
+  expect.soft(came.paddings.length - new Set(came.paddings).size, `returns: ${came.paddings.join(" then ")}`).toBe(0);
+  // What moves once the board is still glides: positions between where it stood and where it ends.
+  if (came.paddings.length > 1) expect.soft(came.xs.length, `positions in turn: ${came.xs.join(" ")}`).toBeGreaterThan(2);
+  await page.keyboard.press("Backquote");
+  await still(page, "after one came");
+});
+
+test("ten tokens one after another never send the rows back, and no card lies under the rail meanwhile", async ({ page }) => {
+  test.setTimeout(420_000);
+  const tokens = (count: number): Seat[] => [{ lands: 11, creatures: 8, tokens: count, artifacts: 7, commander: true }, OPPONENT];
+  await loadBoard(page, tokens(0));
+  await still(page, "before the tokens");
+  await page.keyboard.press("Backquote");
+  await follow(page);
+  const covered: number[] = [];
+  for (let count = 1; count <= 10; count += 1) {
+    await apply(page, boardState(tokens(count)));
+    await page.evaluate(async () => {
+      for (let frame = 0; frame < 2; frame += 1) await new Promise(requestAnimationFrame);
+    });
+    covered.push(await coveredNow(page));
+  }
+  await page.waitForTimeout(3000);
+  const seen = await followed(page);
+  console.log(`FLICK ten tokens: ${seen.paddings.join(" then ")}, under the rail ${covered.join(" ")}`);
+  expect.soft(seen.paddings.length - new Set(seen.paddings).size, `returns: ${seen.paddings.join(" then ")}`).toBe(0);
+  expect.soft(covered.join(), "cards under the rail after each token").toBe(Array(10).fill(0).join());
+  await page.keyboard.press("Backquote");
+  await still(page, "after ten tokens");
+});
+
+/** The second seat attacks with its first creature and the viewer declares blockers. */
+function blocking() {
+  const state = boardState(BOARD(24));
+  const objects = state.objects as unknown as Record<string, { id: number; owner: number; tapped: boolean; card_types: { core_types: string[] } }>;
+  objects[1150].tapped = true;
+  const blockers = Object.values(objects).filter((object) => object.owner === 0
+    && object.card_types.core_types.includes("Creature") && (state.battlefield as number[]).includes(object.id)).map((object) => object.id);
+  return {
+    ...state, active_player: 1, phase: "DeclareBlockers",
+    combat: {
+      attackers: [{ object_id: 1150, defending_player: 0, attack_target: { type: "Player", data: 0 } }],
+      blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [],
+      pending_blocker_declaration_events: [], damage_assignments: {},
+      first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
+    },
+    waiting_for: {
+      type: "DeclareBlockers", data: {
+        player: 0, valid_blocker_ids: blockers, valid_block_targets: Object.fromEntries(blockers.map((id) => [id, [1150]])),
+      },
+    },
+  } as unknown as ReturnType<typeof boardState>;
+}
+
+test("choosing a blocking creature never sends the rows back", async ({ page }) => {
+  test.setTimeout(420_000);
+  await loadBoard(page, BOARD(24));
+  await restoreState(page, blocking());
+  await still(page, "before a block");
+  await follow(page);
+  await page.locator('[data-testid="player-area-0"] [data-permanent-card="1050"]').click();
+  await page.locator('[data-permanent-card="1150"]').click();
+  await expect.soft(page.locator('[data-arrow-key="1050:1150"]'), "the block is shown").toHaveCount(1);
+  await page.waitForTimeout(3000);
+  const seen = await followed(page);
+  console.log(`FLICK block: ${seen.paddings.join(" then ")}`);
+  expect.soft(seen.paddings.length - new Set(seen.paddings).size, `returns: ${seen.paddings.join(" then ")}`).toBe(0);
+  await still(page, "with a blocker assigned");
+});
+
+test("a widget moved and resized never sends the rows back", async ({ page }) => {
+  test.setTimeout(420_000);
+  await loadBoard(page, BOARD(24));
+  await still(page, "before a widget moves");
+  await page.keyboard.press("Control+Shift+L");
+  const hud = page.locator("[data-flex-zone='playerHud']");
+  const handle = page.locator("[data-flex-zone]:not([data-flex-zone='actionRail']) > [role='slider'][aria-label='Resize']").first();
+  const sized = handle.locator("xpath=..");
+  for (const [step, grip, by, of] of [
+    ["moved", hud, { x: -300, y: -120 }, hud],
+    ["resized", handle, { x: 90, y: 90 }, sized],
+  ] as const) {
+    const before = (await of.boundingBox())!;
+    const from = (await grip.boundingBox())!;
+    await follow(page);
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + from.width / 2 + by.x, from.y + from.height / 2 + by.y, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(3000);
+    const after = (await of.boundingBox())!;
+    const seen = await followed(page);
+    console.log(`FLICK widget ${step}: ${Math.round(before.x)},${Math.round(before.y)} ${Math.round(before.width)} -> ${Math.round(after.x)},${Math.round(after.y)} ${Math.round(after.width)}; ${seen.paddings.join(" then ")}`);
+    expect.soft(seen.paddings.length - new Set(seen.paddings).size, `${step}: returns: ${seen.paddings.join(" then ")}`).toBe(0);
+    expect.soft(Math.abs(after.x - before.x) + Math.abs(after.y - before.y) + Math.abs(after.width - before.width), `the widget was ${step}`).toBeGreaterThan(20);
+  }
+  await page.keyboard.press("Control+Shift+L");
+  await still(page, "after a widget moved and grew");
+});
