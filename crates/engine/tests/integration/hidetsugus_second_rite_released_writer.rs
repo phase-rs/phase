@@ -18,7 +18,9 @@ use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::{CastChoice, GameAction};
-use engine::types::game_state::{AutoPassRequest, GameState, PriorityPassingMode, WaitingFor};
+use engine::types::game_state::{
+    AutoPassRequest, CastOfferKind, GameState, PriorityPassingMode, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -152,8 +154,9 @@ fn no_legal_target(phase: Phase) -> (GameScenario, ObjectId) {
 const PASS: GameAction = GameAction::PassPriority;
 
 /// Omen Machine ("… Otherwise, the player casts it without paying its mana cost if able.")
-/// exiles Second Rite in P0's draw step. Neither the released engine nor this one casts any card
-/// through Omen Machine, so an older recording already shows Second Rite in exile and replays.
+/// exiles Second Rite in P0's draw step. This engine casts no card through Omen Machine. Nor did
+/// v0.149.0 (`74f777c6d7`), checked there by hand with the same board. An older recording
+/// therefore already shows Second Rite in exile, and replays.
 #[test]
 fn omen_machine_leaves_second_rite_in_exile_in_both_formats() {
     let db = shared_card_db().expect("the integration card database");
@@ -289,6 +292,73 @@ fn an_offer_that_is_no_longer_made_is_refused_where_it_was_made() {
     let after = current.seek(2).expect("the current format replays");
     assert!(matches!(after.waiting_for, WaitingFor::Priority { .. }));
     assert_eq!(after.objects[&rite].zone, Zone::Graveyard);
+}
+
+/// Invoke Calamity ("You may cast up to two instant and/or sorcery spells …") still opens its
+/// window for Reach Through Mists, but no longer lists Second Rite in it.
+#[test]
+fn a_window_that_no_longer_lists_second_rite_is_refused() {
+    let db = shared_card_db().expect("the integration card database");
+    let (mut scenario, _) = no_legal_target(Phase::PreCombatMain);
+    for _ in 0..5 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    let rite = scenario.add_real_card(P0, SECOND_RITE, Zone::Hand, db);
+    let mists = scenario.add_real_card(P0, "Reach Through Mists", Zone::Hand, db);
+    let calamity = scenario.add_real_card(P0, "Invoke Calamity", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(calamity).commit();
+
+    let [mut older, mut current] = recorded_from(runner.state(), &[(P0, PASS), (P1, PASS)]);
+    let WaitingFor::CastOffer {
+        kind: CastOfferKind::FreeCastWindow { candidates, .. },
+        ..
+    } = &current.seek(2).expect("the current format").waiting_for
+    else {
+        panic!("Invoke Calamity opens its window");
+    };
+    assert!(candidates.contains(&mists) && !candidates.contains(&rite));
+    older.seek(1).expect("the first pass replays");
+    assert_refused(&mut older, 1);
+}
+
+/// The next window can look the same: Reach Through Mists ("Draw a card.") resolves in the pass
+/// P0 no longer gets, and Psychosis Crawler ("Whenever you draw a card, each opponent loses 1
+/// life.") puts one trigger in its place. P0 stops there with the Lightning Bolt just drawn.
+#[test]
+fn a_window_skipped_for_one_like_it_is_refused() {
+    let db = shared_card_db().expect("the integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        scenario.add_real_card(player, "True Believer", Zone::Battlefield, db);
+    }
+    for _ in 0..5 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+    let crawler = scenario.add_real_card(P0, "Psychosis Crawler", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    scenario.add_real_card(P0, SECOND_RITE, Zone::Hand, db);
+    let mists = scenario.add_real_card(P0, "Reach Through Mists", Zone::Hand, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(mists).commit();
+    runner.cast(bolt).target_object(bears).commit();
+    let request = GameAction::SetAutoPass {
+        mode: AutoPassRequest::UntilStackEmpty,
+    };
+
+    let [mut older, mut current] = recorded_from(runner.state(), &[(P0, PASS), (P1, request)]);
+    let after = current.seek(2).expect("the current format");
+    assert!(matches!(
+        after.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    let sources: Vec<_> = after.stack.iter().map(|entry| entry.source_id).collect();
+    assert_eq!(sources, [crawler], "Reach Through Mists has resolved");
+    assert_refused(&mut older, 1);
 }
 
 /// P1's request to pass until the stack is empty stops for a player who can cast something.

@@ -665,18 +665,15 @@ impl TargetlessRerun {
         })
     }
 
-    /// The window a step stops at. `WaitingFor` itself is not compared: it can hold the
-    /// abilities [`Self::capture`] changed.
-    fn stop(state: &GameState) -> impl PartialEq {
-        (
-            std::mem::discriminant(&state.waiting_for),
-            state.waiting_for.acting_player(),
-            (state.turn_number, state.phase, state.stack.len()),
-        )
+    /// Where a step stops: the prompt with everything it offers, and what waits on the stack.
+    /// Both runs start from the same state, so an unchanged step creates the same ids.
+    fn stop(state: &GameState) -> impl PartialEq + '_ {
+        let stack: Vec<ObjectId> = state.stack.iter().map(|entry| entry.id).collect();
+        (&state.waiting_for, state.turn_number, state.phase, stack)
     }
 
     /// Runs the step again and refuses the recording if that run fails, casts the spell, or
-    /// stops at another window than `after`, the state the real step reached. A copy of the
+    /// stops elsewhere than `after`, the state the real step reached. A copy of the
     /// spell that is on the stack before it is cast (Spellbinder) is refused there too: it
     /// already has the ability that needs a target. A declined cascade and a cast that another
     /// rule prevents are the same in both runs, and replay.
