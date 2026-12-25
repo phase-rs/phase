@@ -453,8 +453,8 @@ fn may_gain(amount: i32) -> Box<AbilityDefinition> {
 /// Resolve "flip `flips`; won: `win_effect`; lost: you may gain 10 life; then draw a
 /// card" with `coins` pinned, under Krark's Thumb if `thumb`. No printed card asks at each
 /// flip of a run and then goes on, so the spell is an effect literal. The nearest is Yusri,
-/// Fortune's Flame, which has a branch for each result and an instruction after them, but
-/// neither branch asks.
+/// Fortune's Flame, which has an instruction for each result and another after them, but
+/// none of them asks.
 fn resolve_asking_run(
     flips: CoinFlipRun,
     win_effect: Box<AbilityDefinition>,
@@ -1236,11 +1236,10 @@ fn cast_beside_thief_and_abundance(
 /// is gone, but the run belongs to P0: the third flip still draws a card, now for P0, and
 /// then P0 gains the life.
 ///
-/// The spell is constructed because no printed card reaches this prompt with a later flip's
-/// draw still owed. The nearest is Yusri, Fortune's Flame ("Flip that many coins. For each
-/// flip you win, draw a card."): its count is read as an event's amount, and nothing shows
-/// that the chosen number reaches it. Mutalith Vortex Beast's "flip a coin for each opponent
-/// you have" is read as one flip without a branch.
+/// The spell is an effect literal: no printed card draws inside the branch of one flip while
+/// other flips' branches are owed. The nearest is Yusri, Fortune's Flame ("For each flip you
+/// win, draw a card."), which draws once for all its won flips, after the run
+/// (`yusri_fortunes_flame.rs` tests the same departure there).
 #[test]
 fn a_run_goes_on_when_another_player_leaves_inside_its_branch() {
     for prompt in [
@@ -1251,15 +1250,30 @@ fn a_run_goes_on_when_another_player_leaves_inside_its_branch() {
     ] {
         let (mut runner, spell) = cast_beside_thief_and_abundance(
             |scenario| {
-                scenario
-                    .add_spell_to_hand_from_oracle(
-                        P0,
-                        "Counsel",
-                        true,
-                        "Flip three coins. For each flip you win, draw a card. You gain 3 life.",
-                    )
-                    .with_mana_cost(ManaCost::zero())
-                    .id()
+                let mut run = AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::FlipCoins {
+                        flips: CoinFlipRun::Exactly {
+                            count: QuantityExpr::Fixed { value: 3 },
+                            call: Default::default(),
+                        },
+                        win_effect: Some(Box::new(parse_effect_chain(
+                            "draw a card",
+                            AbilityKind::Spell,
+                        ))),
+                        lose_effect: None,
+                        flipper: TargetFilter::Controller,
+                    },
+                );
+                run.sub_ability = Some(Box::new(parse_effect_chain(
+                    "you gain 3 life",
+                    AbilityKind::Spell,
+                )));
+                let mut builder = scenario.add_spell_to_hand(P0, "Counsel", true);
+                builder
+                    .with_ability_definition(run)
+                    .with_mana_cost(ManaCost::zero());
+                builder.id()
             },
             &[W, L, W],
         );
