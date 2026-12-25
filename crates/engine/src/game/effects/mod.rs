@@ -1367,7 +1367,7 @@ fn zone_move_source_set(state: &GameState, ability: &ResolvedAbility) -> Option<
     }
 }
 
-/// CR 614.6 + CR 400.7: a member whose return was replaced never returned and is a new object, so a later "those cards" cannot find it.
+/// CR 614.6 + CR 400.7 / CR 406.7: a member whose return was replaced never returned and is a new object, so a later "those cards" cannot find it.
 fn forget_unreturned_members(
     state: &mut GameState,
     set: Option<TrackedSetId>,
