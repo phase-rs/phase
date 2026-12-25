@@ -23,6 +23,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{DamageKindFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::Supertype;
+use engine::types::events::GameEvent;
 use engine::types::format::{ChallengeDeck, FormatConfig, HordeLegendaryDeath};
 use engine::types::game_state::{ActionResult, CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -219,8 +220,29 @@ fn advanced_deployment_duplicate_legends_phase_out_after_etbs_fire() {
         );
     }
 
-    bolt_the_horde(&mut runner, bolt);
+    let outcome = runner.cast(bolt).target_players(&[HORDE]).resolve();
     runner.advance_until_stack_empty();
+
+    let phase_out: Vec<(ObjectId, bool)> = outcome
+        .events()
+        .iter()
+        .filter_map(|event| {
+            if let GameEvent::PermanentPhasedOut {
+                object_id,
+                indirect,
+            } = event
+            {
+                Some((*object_id, *indirect))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        phase_out,
+        vec![(breya1, false), (breya2, false)],
+        "one phase-out event per deployed legend, in mill order"
+    );
 
     // DISCRIMINATORS: phased out, never legend-ruled, ETBs resolved.
     for (i, breya) in [breya1, breya2].iter().enumerate() {
