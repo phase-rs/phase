@@ -156,11 +156,15 @@ beforeEach(() => {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
   vi.mocked(dispatchAction).mockClear();
   vi.mocked(dispatchActionWithOutcome).mockClear();
+  // The test DOM's hit test always finds nothing, which a hover rest reads as a miss. Without one it
+  // takes the card to be there.
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, writable: true, value: undefined });
 });
 
 afterEach(() => {
   vi.useRealTimers();
   cleanup();
+  Reflect.deleteProperty(document, "elementFromPoint");
   useGameStore.setState({ gameMode: null, gameState: null, waitingFor: null, spellCosts: {}, legalActions: [], legalActionsByObject: {} });
   useUiStore.setState({ inspectedObjectId: null, previewSticky: false, touchHoldObjectId: null });
 });
