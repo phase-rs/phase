@@ -3941,11 +3941,24 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
             activeBroker = broker;
             activeBrokerGameCode = registered.gameCode;
             if (settings.queuePairId && settings.queueClaimToken) {
-              broker.claimQueueMatch(
+              const claimed = await broker.claimQueueMatch(
                 settings.queuePairId,
                 settings.queueClaimToken,
                 registered.gameCode,
               );
+              if (!isCurrentAttempt()) {
+                releaseAttempt();
+                return false;
+              }
+              if (!claimed) {
+                // The broker refused the claim (expired pair, wrong token, or
+                // a room it no longer accepts): withdraw the room instead of
+                // leaving the host alone in a game the guest was told is gone.
+                releaseAttempt();
+                resetFailedHosting();
+                get().showToast(i18n.t("multiplayer:queue.claimFailed"));
+                return false;
+              }
             }
           }
 

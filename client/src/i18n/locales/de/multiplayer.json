@@ -390,6 +390,7 @@
     "joinTimeout": "Zeitüberschreitung beim Beitritt zur Warteschlange",
     "connectionLost": "Lobbyverbindung verloren — Warteschlange verlassen",
     "matchExpired": "Zeitüberschreitung beim Match — erneut suchen",
+    "claimFailed": "Match konnte nicht gestartet werden — die Warteschlangen-Paarung ist nicht mehr verfügbar",
     "opponentLeft": "Gegner hat die Warteschlange verlassen — du wartest weiter"
   }
 }

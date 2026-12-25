@@ -11,13 +11,14 @@ function LocationProbe() {
   return <output data-testid="location">{location.pathname}{location.search}</output>;
 }
 
-function renderPrompt() {
+function renderPrompt(entry = "/") {
   return render(
-    <MemoryRouter initialEntries={["/"]}>
+    <MemoryRouter initialEntries={[entry]}>
       <LocationProbe />
       <QueueMatchPrompt />
       <Routes>
         <Route path="/" element={<div>Home</div>} />
+        <Route path="/game/ai" element={<div>AI game</div>} />
         <Route path="/multiplayer" element={<div>Multiplayer</div>} />
       </Routes>
     </MemoryRouter>,
@@ -36,7 +37,7 @@ describe("QueueMatchPrompt", () => {
       pairId: null,
       role: null,
       gameCode: null,
-      counts: {},
+      countsByServer: {},
       hostHandoffPending: false,
     });
   });
@@ -77,5 +78,21 @@ describe("QueueMatchPrompt", () => {
     expect(screen.getByTestId("location")).toHaveTextContent("/multiplayer");
     expect(useQueueStore.getState().hostHandoffPending).toBe(true);
     expect(useQueueStore.getState().status).toBe("matched");
+  });
+
+  it("accepts a match from an AI game and keeps the handoff pending", async () => {
+    useQueueStore.setState({
+      status: "matched",
+      role: "host",
+      pairId: "p1",
+      claimToken: "tok",
+      format: "Standard",
+      originUrl: "wss://broker.test",
+      queueId: "h1",
+    });
+    renderPrompt("/game/ai");
+    await userEvent.click(screen.getByRole("button", { name: "Play" }));
+    expect(screen.getByTestId("location")).toHaveTextContent("/multiplayer");
+    expect(useQueueStore.getState().hostHandoffPending).toBe(true);
   });
 });

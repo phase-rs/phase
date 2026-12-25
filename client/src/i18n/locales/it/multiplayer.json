@@ -390,6 +390,7 @@
     "joinTimeout": "Tempo scaduto per entrare in coda",
     "connectionLost": "Connessione alla lobby persa — coda lasciata",
     "matchExpired": "Tempo scaduto per il match — cerca di nuovo",
+    "claimFailed": "Impossibile avviare la partita — il match non è più disponibile",
     "opponentLeft": "L'avversario ha lasciato la coda — stai ancora aspettando"
   }
 }

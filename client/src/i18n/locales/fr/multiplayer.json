@@ -390,6 +390,7 @@
     "joinTimeout": "Délai dépassé pour rejoindre la file d'attente",
     "connectionLost": "Connexion au lobby perdue — file d'attente quittée",
     "matchExpired": "Délai du match dépassé — relancez la recherche",
+    "claimFailed": "Impossible de lancer la partie — le match n'est plus disponible",
     "opponentLeft": "L'adversaire a quitté la file — vous attendez toujours"
   }
 }

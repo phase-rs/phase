@@ -390,6 +390,7 @@
     "joinTimeout": "Timed out joining the queue",
     "connectionLost": "Lobby connection lost — left the queue",
     "matchExpired": "Queue match timed out — queue again",
+    "claimFailed": "Could not start the match — the queue match is no longer available",
     "opponentLeft": "Opponent left the queue — still waiting"
   }
 }

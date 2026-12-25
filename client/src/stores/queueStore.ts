@@ -23,7 +23,9 @@ interface QueueState {
   pairId: string | null;
   role: "host" | "guest" | null;
   gameCode: string | null;
-  counts: Record<string, number>;
+  /** Last waiting counts per lobby server URL, kept across panel mounts and
+   *  AI games so the panel can show them the moment it opens. */
+  countsByServer: Record<string, Record<string, number>>;
   hostHandoffPending: boolean;
   detachLobby: (() => void) | null;
   detachAmbient: (() => void) | null;
@@ -34,7 +36,7 @@ interface QueueState {
   dismissMatch: () => void;
   clearLocal: () => void;
   watchCounts: (originUrl: string) => () => void;
-  handleFrame: (frame: AmbientLobbyFrame) => void;
+  handleFrame: (frame: AmbientLobbyFrame, sourceUrl?: string) => void;
 }
 
 interface ActiveJoin {
@@ -48,6 +50,7 @@ interface ActiveJoin {
   timer: ReturnType<typeof setTimeout> | null;
   resolve: ((admitted: boolean) => void) | null;
   admitted: boolean;
+  sent: boolean;
 }
 
 let activeJoin: ActiveJoin | null = null;
@@ -99,7 +102,7 @@ export const useQueueStore = create<QueueState>((set, get) => ({
   pairId: null,
   role: null,
   gameCode: null,
-  counts: {},
+  countsByServer: {},
   hostHandoffPending: false,
   detachLobby: null,
   detachAmbient: null,
@@ -131,6 +134,7 @@ export const useQueueStore = create<QueueState>((set, get) => ({
       timer: null,
       resolve: null,
       admitted: false,
+      sent: false,
     };
     activeJoin = attempt;
 
@@ -138,6 +142,17 @@ export const useQueueStore = create<QueueState>((set, get) => ({
       attempt.resolve = resolve;
       const fail = (key: QueueToastKey) => {
         if (activeJoin !== attempt) return;
+        // If the join already left the socket, withdraw it before clearing
+        // local state: a late admission would otherwise leave the player
+        // queued server-side with no UI, and a retry would be refused as
+        // "already queued".
+        if (
+          attempt.sent
+          && attempt.socket
+          && attempt.socket.readyState === WebSocket.OPEN
+        ) {
+          attempt.socket.send(JSON.stringify({ type: "LeaveQueue" }));
+        }
         cleanupJoin(attempt);
         set({
           status: "idle",
@@ -176,7 +191,7 @@ export const useQueueStore = create<QueueState>((set, get) => ({
         attempt.detachLobby = detachLobby;
 
         const detachAmbient = mp.subscribeAmbientLobby((frame, source) => {
-          if (source.url === originUrl) get().handleFrame(frame);
+          if (source.url === originUrl) get().handleFrame(frame, originUrl);
         });
         attempt.detachAmbient = detachAmbient;
 
@@ -243,6 +258,7 @@ export const useQueueStore = create<QueueState>((set, get) => ({
           fail("queue.connectFailed");
           return;
         }
+        attempt.sent = true;
         socket.ws.send(
           JSON.stringify({
             type: "JoinQueue",
@@ -335,7 +351,6 @@ export const useQueueStore = create<QueueState>((set, get) => ({
       pairId: null,
       role: null,
       gameCode: null,
-      counts: {},
       hostHandoffPending: false,
       detachLobby: null,
       detachAmbient: null,
@@ -343,18 +358,23 @@ export const useQueueStore = create<QueueState>((set, get) => ({
   },
 
   watchCounts: (originUrl) => {
-    set({ counts: {} });
     const detach = useMultiplayerStore.getState().subscribeAmbientLobby((frame, source) => {
       if (source.url !== originUrl) return;
-      if (frame.kind === "queueUpdate") set({ counts: countsFromFrame(frame) });
+      if (frame.kind === "queueUpdate") {
+        set((state) => ({
+          countsByServer: {
+            ...state.countsByServer,
+            [source.url]: countsFromFrame(frame),
+          },
+        }));
+      }
     });
     return () => {
       detach();
-      set({ counts: {} });
     };
   },
 
-  handleFrame: (frame) => {
+  handleFrame: (frame, sourceUrl) => {
     const s = get();
     switch (frame.kind) {
       case "queueJoined":
@@ -366,9 +386,15 @@ export const useQueueStore = create<QueueState>((set, get) => ({
           set({ status: "queued", queueId: frame.queueId, claimToken: frame.claimToken });
         }
         break;
-      case "queueUpdate":
-        set({ counts: countsFromFrame(frame) });
+      case "queueUpdate": {
+        const url = sourceUrl ?? s.originUrl;
+        if (!url) break;
+        const counts = countsFromFrame(frame);
+        set((state) => ({
+          countsByServer: { ...state.countsByServer, [url]: counts },
+        }));
         break;
+      }
       case "queueMatched": {
         const pair: QueueMatchView = frame.pair;
         if (pair.host_queue_id === s.queueId) {

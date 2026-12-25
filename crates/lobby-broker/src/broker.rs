@@ -471,6 +471,12 @@ pub struct Broker {
     /// queue-less snapshots keep their exact pre-queue bytes.
     #[serde(default, skip_serializing_if = "crate::queue::QueueManager::is_empty")]
     queues: crate::queue::QueueManager,
+    /// Whether this shell serves queue matchmaking. Runtime-only and not
+    /// snapshotted: the Cloudflare Worker shell enables it, the native
+    /// `phase-server` leaves it off. A shell without the queue must not push
+    /// `QueueUpdate` frames to subscribers that never asked for one.
+    #[serde(skip)]
+    queue_enabled: bool,
 }
 
 /// What one sweep did, reported in the pieces a caller actually needs rather
@@ -526,7 +532,20 @@ impl Broker {
             lobby: LobbyManager::new(),
             tournaments: TournamentManager::new(),
             queues: crate::queue::QueueManager::default(),
+            queue_enabled: false,
         }
+    }
+
+    /// Enable queue matchmaking for this shell. The Worker shell calls this
+    /// after constructing or restoring the broker; the native server leaves it
+    /// off so its lobby subscriptions carry no queue frames.
+    pub fn set_queue_enabled(&mut self, enabled: bool) {
+        self.queue_enabled = enabled;
+    }
+
+    /// Whether this broker serves queue matchmaking.
+    pub fn queue_enabled(&self) -> bool {
+        self.queue_enabled
     }
 
     /// Borrow the underlying registry. The shell uses this for the non-broker
@@ -980,15 +999,21 @@ impl Broker {
                 // `subscribe_emits_add_then_update_then_tournaments_then_count`.
                 let tournaments = self.tournament_summaries();
                 debug!(tournaments = tournaments.len(), "sending tournament state");
-                vec![
+                let mut out = vec![
                     Outbound::AddSubscriber,
                     Outbound::ToSelf(LobbyServerMessage::LobbyUpdate { games }),
                     Outbound::ToSelf(LobbyServerMessage::TournamentListUpdate { tournaments }),
-                    Outbound::ToSelf(LobbyServerMessage::QueueUpdate {
+                ];
+                // Queue counts are only meaningful where the queue exists. A
+                // shell without it (the native server) must not answer a plain
+                // lobby subscription with a queue frame it cannot serve.
+                if self.queue_enabled {
+                    out.push(Outbound::ToSelf(LobbyServerMessage::QueueUpdate {
                         queues: self.queues.counts(),
-                    }),
-                    Outbound::SendPlayerCountToSelf,
-                ]
+                    }));
+                }
+                out.push(Outbound::SendPlayerCountToSelf);
+                out
             }
 
             LobbyClientMessage::UnsubscribeLobby => {
@@ -1083,14 +1108,24 @@ impl Broker {
                         {
                             conn.queue_id = None;
                         }
-                        vec![
-                            Outbound::ToSubscribers(LobbyServerMessage::QueueMatched {
-                                pair: pair.view(),
-                            }),
-                            Outbound::ToSubscribers(LobbyServerMessage::QueueUpdate {
-                                queues: self.queues.counts(),
-                            }),
-                        ]
+                        let view = pair.view();
+                        let mut out = Vec::new();
+                        // Acknowledge the claimant directly when it is not a
+                        // lobby subscriber (the registration socket is a
+                        // separate connection): hosting waits on this answer
+                        // before it keeps the room.
+                        if !conn.subscribed {
+                            out.push(Outbound::ToSelf(LobbyServerMessage::QueueMatched {
+                                pair: view.clone(),
+                            }));
+                        }
+                        out.push(Outbound::ToSubscribers(LobbyServerMessage::QueueMatched {
+                            pair: view,
+                        }));
+                        out.push(Outbound::ToSubscribers(LobbyServerMessage::QueueUpdate {
+                            queues: self.queues.counts(),
+                        }));
+                        out
                     }
                     Err(err) => {
                         let mut out = Vec::new();
@@ -3941,6 +3976,7 @@ mod tests {
     fn subscribe_snapshot_seeds_existing_queue_counts() {
         let env = FakeEnv::new();
         let mut broker = Broker::new();
+        broker.set_queue_enabled(true);
         let mut waiter = ConnState::default();
         hello(&mut waiter, &mut broker, &env);
         broker.handle(
@@ -3982,13 +4018,27 @@ mod tests {
             }
             other => panic!("expected an empty TournamentListUpdate, got {other:?}"),
         }
+        // A shell without the queue (the native server) gets no queue frame on
+        // a plain lobby subscription.
+        assert_eq!(out[3], Outbound::SendPlayerCountToSelf);
+        assert_eq!(out.len(), 4);
+        assert!(conn.subscribed);
+    }
+
+    #[test]
+    fn subscribe_emits_queue_counts_only_when_the_shell_enables_the_queue() {
+        let env = FakeEnv::new();
+        let mut broker = Broker::new();
+        broker.set_queue_enabled(true);
+        let mut conn = ConnState::default();
+        hello(&mut conn, &mut broker, &env);
+        let out = broker.handle(&mut conn, LobbyClientMessage::SubscribeLobby, &env);
         assert_eq!(
             out[3],
             Outbound::ToSelf(LobbyServerMessage::QueueUpdate { queues: vec![] })
         );
         assert_eq!(out[4], Outbound::SendPlayerCountToSelf);
         assert_eq!(out.len(), 5);
-        assert!(conn.subscribed);
     }
 
     #[test]
@@ -9976,6 +10026,14 @@ mod tests {
             Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair })
                 if pair.game_code.as_deref() == Some("ABC126")
         )));
+        assert!(
+            out.iter().any(|o| matches!(
+                o,
+                Outbound::ToSelf(LobbyServerMessage::QueueMatched { pair })
+                    if pair.game_code.as_deref() == Some("ABC126")
+            )),
+            "the non-subscribed claimant gets a direct acknowledgement"
+        );
         assert!(alice.queue_id.is_some(), "claim is on another connection");
         assert!(
             broker.queues.counts().is_empty(),
@@ -9995,6 +10053,90 @@ mod tests {
         assert!(again
             .iter()
             .any(|o| matches!(o, Outbound::ToSelf(LobbyServerMessage::QueueJoined { .. }))));
+    }
+
+    #[test]
+    fn queue_claim_does_not_duplicate_the_ack_for_a_subscribed_claimant() {
+        let env = FakeEnv::new();
+        let mut broker = Broker::new();
+        let mut alice = ConnState::default();
+        let mut bob = ConnState::default();
+        hello(&mut alice, &mut broker, &env);
+        hello(&mut bob, &mut broker, &env);
+        broker.handle(&mut alice, LobbyClientMessage::SubscribeLobby, &env);
+        let alice_join = broker.handle(
+            &mut alice,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Alice".into(),
+            },
+            &env,
+        );
+        let claim_token = alice_join
+            .iter()
+            .find_map(|o| match o {
+                Outbound::ToSelf(LobbyServerMessage::QueueJoined { claim_token, .. }) => {
+                    Some(claim_token.clone())
+                }
+                _ => None,
+            })
+            .expect("alice joined");
+        let bob_join = broker.handle(
+            &mut bob,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Bob".into(),
+            },
+            &env,
+        );
+        let pair = bob_join
+            .iter()
+            .find_map(|o| match o {
+                Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair }) => {
+                    Some(pair.clone())
+                }
+                _ => None,
+            })
+            .expect("matched");
+        broker.handle(
+            &mut alice,
+            LobbyClientMessage::CreateGameWithSettings {
+                deck: test_deck(),
+                display_name: "Alice".into(),
+                public: true,
+                password: None,
+                timer_seconds: None,
+                player_count: 2,
+                match_config: Default::default(),
+                format_config: Some(engine::types::format::FormatConfig::standard()),
+                room_name: None,
+                host_peer_id: Some("peer-alice".into()),
+                draft_metadata: None,
+                start_when_full: true,
+                ranked: false,
+                requested_code: Some("ABC127".into()),
+            },
+            &env,
+        );
+        let out = broker.handle(
+            &mut alice,
+            LobbyClientMessage::ClaimQueueMatch {
+                pair_id: pair.pair_id.clone(),
+                claim_token,
+                game_code: "ABC127".into(),
+            },
+            &env,
+        );
+        assert!(
+            !out.iter()
+                .any(|o| matches!(o, Outbound::ToSelf(LobbyServerMessage::QueueMatched { .. }))),
+            "a subscribed claimant already receives the broadcast"
+        );
+        assert!(out.iter().any(|o| matches!(
+            o,
+            Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair })
+                if pair.game_code.as_deref() == Some("ABC127")
+        )));
     }
 
     #[test]

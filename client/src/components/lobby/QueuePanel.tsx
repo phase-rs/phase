@@ -13,13 +13,17 @@ interface QueuePanelProps {
   onPlay: (format: GameFormat, originUrl: string) => void;
 }
 
+const EMPTY_COUNTS: Record<string, number> = {};
+
 export function QueuePanel({ enabled, onPlay }: QueuePanelProps) {
   const { t } = useTranslation("multiplayer");
   const navigate = useNavigate();
   const originUrl = useMultiplayerStore((s) => s.hostingServer);
   const status = useQueueStore((s) => s.status);
   const format = useQueueStore((s) => s.format);
-  const counts = useQueueStore((s) => s.counts);
+  const counts = useQueueStore((s) =>
+    originUrl ? (s.countsByServer[originUrl] ?? EMPTY_COUNTS) : EMPTY_COUNTS,
+  );
   const leave = useQueueStore((s) => s.leave);
   const watchCounts = useQueueStore((s) => s.watchCounts);
   useEffect(() => {

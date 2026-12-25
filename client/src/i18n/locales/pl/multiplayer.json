@@ -390,6 +390,7 @@
     "joinTimeout": "Przekroczono czas dołączania do kolejki",
     "connectionLost": "Utracono połączenie z lobby — opuszczono kolejkę",
     "matchExpired": "Upłynął czas dopasowania — spróbuj ponownie",
+    "claimFailed": "Nie udało się rozpocząć meczu — dopasowanie nie jest już dostępne",
     "opponentLeft": "Przeciwnik opuścił kolejkę — nadal czekasz"
   }
 }

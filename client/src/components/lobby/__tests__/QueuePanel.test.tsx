@@ -15,7 +15,7 @@ describe("QueuePanel", () => {
       status: "idle",
       format: null,
       originUrl: null,
-      counts: {},
+      countsByServer: {},
       queueId: null,
       claimToken: null,
       pairId: null,
@@ -56,5 +56,21 @@ describe("QueuePanel", () => {
     );
     expect(screen.queryAllByRole("button")).toHaveLength(0);
     expect(container.textContent).toBe("");
+  });
+
+  it("shows the last counts for its server as soon as it opens", () => {
+    useQueueStore.setState({
+      countsByServer: {
+        "wss://broker.test": { Standard: 4 },
+        "wss://other.test": { Standard: 99 },
+      },
+    });
+    render(
+      <MemoryRouter>
+        <QueuePanel enabled onPlay={() => {}} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText(/Always available · 4 waiting/)).toBeTruthy();
+    expect(screen.queryByText(/99/)).toBeNull();
   });
 });

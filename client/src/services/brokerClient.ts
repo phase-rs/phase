@@ -154,7 +154,7 @@ export interface BrokerClient {
     consumedReservationTokens?: string[],
   ): void;
   unregister(gameCode: string): Promise<void>;
-  claimQueueMatch(pairId: string, claimToken: string, gameCode: string): void;
+  claimQueueMatch(pairId: string, claimToken: string, gameCode: string): Promise<boolean>;
   close(): void;
 }
 
@@ -324,14 +324,61 @@ export function makeBrokerClient(socket: PhaseSocket): BrokerClient {
     );
   };
 
-  const claimQueueMatch = (pairId: string, claimToken: string, gameCode: string): void => {
-    if (closed || ws.readyState !== WebSocket.OPEN) return;
-    ws.send(
-      JSON.stringify({
-        type: "ClaimQueueMatch",
-        data: { pair_id: pairId, claim_token: claimToken, game_code: gameCode },
-      }),
-    );
+  const claimQueueMatch = (
+    pairId: string,
+    claimToken: string,
+    gameCode: string,
+  ): Promise<boolean> => {
+    return new Promise<boolean>((resolve) => {
+      if (closed || ws.readyState !== WebSocket.OPEN) {
+        resolve(false);
+        return;
+      }
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const cleanup = () => {
+        settled = true;
+        if (timer !== null) clearTimeout(timer);
+        ws.removeEventListener("message", listener);
+        ws.removeEventListener("close", closeListener);
+      };
+      const listener = (event: MessageEvent) => {
+        if (settled) return;
+        let msg: { type: string; data?: unknown };
+        try {
+          msg = JSON.parse(event.data as string) as { type: string; data?: unknown };
+        } catch {
+          return;
+        }
+        if (msg.type === "QueueMatched") {
+          const data = msg.data as { pair_id?: string; game_code?: string | null };
+          if (data.pair_id !== pairId) return;
+          cleanup();
+          resolve(data.game_code === gameCode);
+        } else if (msg.type === "Error") {
+          cleanup();
+          resolve(false);
+        }
+      };
+      const closeListener = () => {
+        if (settled) return;
+        cleanup();
+        resolve(false);
+      };
+      timer = setTimeout(() => {
+        if (settled) return;
+        cleanup();
+        resolve(false);
+      }, 10_000);
+      ws.addEventListener("message", listener);
+      ws.addEventListener("close", closeListener, { once: true });
+      ws.send(
+        JSON.stringify({
+          type: "ClaimQueueMatch",
+          data: { pair_id: pairId, claim_token: claimToken, game_code: gameCode },
+        }),
+      );
+    });
   };
 
   return {

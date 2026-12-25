@@ -390,6 +390,7 @@
     "joinTimeout": "Se agotó el tiempo para entrar en la cola",
     "connectionLost": "Se perdió la conexión con el lobby — has salido de la cola",
     "matchExpired": "Se agotó el tiempo del emparejamiento — vuelve a buscar",
+    "claimFailed": "No se pudo iniciar la partida — el emparejamiento ya no está disponible",
     "opponentLeft": "El oponente salió de la cola — sigues esperando"
   }
 }

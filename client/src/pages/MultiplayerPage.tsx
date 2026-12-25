@@ -467,7 +467,7 @@ function MultiplayerPageContent({
       void pending.then((ok) => {
         if (ok && attempt === preparationAttempt.current) {
           setPendingAction(null);
-          if (action.type === "queue") setView(deckSelectReturn);
+          if (action.type === "queue") setView("lobby");
         }
       });
       return;
@@ -693,6 +693,7 @@ function MultiplayerPageContent({
           if (refusal !== null) {
             showToast(refusal);
             setPendingAction(action);
+            if (action.type === "queue") setDeckSelectReturn("lobby");
             setView("deck-select");
             return false;
           }
@@ -1385,7 +1386,7 @@ function MultiplayerPageContent({
       setView(
         pendingAction?.type === "host"
           ? "host-setup"
-          : pendingAction?.type === "join"
+          : pendingAction?.type === "join" || pendingAction?.type === "queue"
             ? "lobby"
             : deckSelectReturn,
       );
@@ -1409,7 +1410,9 @@ function MultiplayerPageContent({
       ? pendingAction.settings.formatConfig.format
       : pendingAction?.type === "join"
         ? pendingAction.format
-        : storeFormatConfig?.format;
+        : pendingAction?.type === "queue"
+          ? pendingAction.format
+          : storeFormatConfig?.format;
 
   const title =
     view === "lobby"

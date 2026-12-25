@@ -390,6 +390,7 @@
     "joinTimeout": "Tempo esgotado ao entrar na fila",
     "connectionLost": "Conexão com o lobby perdida — saiu da fila",
     "matchExpired": "Tempo do pareamento esgotado — entre na fila novamente",
+    "claimFailed": "Não foi possível iniciar a partida — o pareamento não está mais disponível",
     "opponentLeft": "O oponente saiu da fila — você continua esperando"
   }
 }

@@ -390,6 +390,7 @@
     "joinTimeout": "加入队列超时",
     "connectionLost": "大厅连接已断开 — 已离开队列",
     "matchExpired": "匹配超时 — 请重新排队",
+    "claimFailed": "无法开始对局 — 该队列匹配已失效",
     "opponentLeft": "对手已离开队列 — 仍在等待"
   }
 }

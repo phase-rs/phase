@@ -27,7 +27,7 @@ describe("queueStore", () => {
       pairId: null,
       role: null,
       gameCode: null,
-      counts: {},
+      countsByServer: {},
     });
     useMultiplayerStore.setState({ showToast: () => {}, toasts: new Map() });
   });
@@ -74,17 +74,41 @@ describe("queueStore", () => {
     expect(useQueueStore.getState().status).toBe("idle");
   });
 
-  it("releases the host queue membership once the claim carries a game code", () => {
+  it("releases the host queue membership once the claim carries a game code", async () => {
+    const ws = fakeSocket();
     const ensure = vi
       .spyOn(useMultiplayerStore.getState(), "ensureSubscriptionSocket")
-      .mockResolvedValue(null);
+      .mockResolvedValue({ ws } as never);
+    vi.spyOn(useMultiplayerStore.getState(), "subscribeLobby")
+      .mockResolvedValue(vi.fn());
+    vi.spyOn(useMultiplayerStore.getState(), "subscribeAmbientLobby")
+      .mockReturnValue(vi.fn());
     useQueueStore.getState().handleFrame({
       kind: "queueMatched",
       pair: pair({ game_code: "ABC123" }),
     });
     expect(useQueueStore.getState().status).toBe("idle");
     expect(useQueueStore.getState().pairId).toBeNull();
+    await vi.waitFor(() =>
+      expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: "LeaveQueue" })),
+    );
     expect(ensure).toHaveBeenCalledWith("wss://broker.example");
+
+    // The host can queue again on the same connection.
+    const again = useQueueStore.getState().join("Standard", "wss://broker.example");
+    await vi.waitFor(() =>
+      expect(ws.send).toHaveBeenCalledWith(
+        expect.stringContaining('"type":"JoinQueue"'),
+      ),
+    );
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({
+        type: "QueueJoined",
+        data: { queue_id: "q2", claim_token: "tok2", format: "Standard" },
+      }),
+    }));
+    expect(await again).toBe(true);
+    expect(useQueueStore.getState().status).toBe("queued");
   });
 
   it("tracks waiting counts from QueueUpdate", () => {
@@ -92,10 +116,12 @@ describe("queueStore", () => {
       kind: "queueUpdate",
       queues: [{ format: "Standard", waiting: 2 }],
     });
-    expect(useQueueStore.getState().counts).toEqual({ Standard: 2 });
+    expect(useQueueStore.getState().countsByServer["wss://broker.example"]).toEqual({
+      Standard: 2,
+    });
   });
 
-  it("scopes waiting counts to the watched lobby source", () => {
+  it("keeps waiting counts per lobby source across panel mounts", () => {
     let listener: ((frame: AmbientLobbyFrame, source: LobbySource) => void) | null = null;
     const detach = vi.fn();
     vi.spyOn(useMultiplayerStore.getState(), "subscribeAmbientLobby").mockImplementation(
@@ -112,15 +138,25 @@ describe("queueStore", () => {
       { kind: "queueUpdate", queues: [{ format: "Standard", waiting: 3 }] },
       sourceA,
     );
-    expect(useQueueStore.getState().counts).toEqual({ Standard: 3 });
+    expect(useQueueStore.getState().countsByServer["wss://source-a"]).toEqual({ Standard: 3 });
     listener!(
       { kind: "queueUpdate", queues: [{ format: "Modern", waiting: 9 }] },
       sourceB,
     );
-    expect(useQueueStore.getState().counts).toEqual({ Standard: 3 });
+    expect(useQueueStore.getState().countsByServer["wss://source-b"]).toBeUndefined();
     stop();
     expect(detach).toHaveBeenCalled();
-    expect(useQueueStore.getState().counts).toEqual({});
+    // The last counts stay readable when the panel reopens on that server,
+    // and switching servers writes under the new server's key.
+    expect(useQueueStore.getState().countsByServer["wss://source-a"]).toEqual({ Standard: 3 });
+    const stopB = useQueueStore.getState().watchCounts("wss://source-b");
+    listener!(
+      { kind: "queueUpdate", queues: [{ format: "Modern", waiting: 5 }] },
+      sourceB,
+    );
+    expect(useQueueStore.getState().countsByServer["wss://source-b"]).toEqual({ Modern: 5 });
+    expect(useQueueStore.getState().countsByServer["wss://source-a"]).toEqual({ Standard: 3 });
+    stopB();
   });
 
   afterEach(() => {
@@ -149,7 +185,7 @@ describe("queueStore", () => {
     vi.spyOn(useMultiplayerStore.getState(), "subscribeAmbientLobby")
       .mockReturnValue(detachAmbient);
     vi.spyOn(useMultiplayerStore.getState(), "showToast").mockImplementation(showToast);
-    useQueueStore.setState({ status: "idle", counts: {}, hostHandoffPending: false });
+    useQueueStore.setState({ status: "idle", countsByServer: {}, hostHandoffPending: false });
 
     const first = useQueueStore.getState().join("Standard", "wss://broker.test");
     const second = useQueueStore.getState().join("Modern", "wss://broker.test");
@@ -182,7 +218,7 @@ describe("queueStore", () => {
     vi.spyOn(useMultiplayerStore.getState(), "subscribeAmbientLobby")
       .mockReturnValue(detachAmbient);
     vi.spyOn(useMultiplayerStore.getState(), "showToast").mockImplementation(showToast);
-    useQueueStore.setState({ status: "idle", counts: {}, hostHandoffPending: false });
+    useQueueStore.setState({ status: "idle", countsByServer: {}, hostHandoffPending: false });
 
     const pending = useQueueStore.getState().join("Standard", "wss://broker.test");
     await vi.waitFor(() => expect(ws.send).toHaveBeenCalledTimes(1));
@@ -206,7 +242,7 @@ describe("queueStore", () => {
     vi.spyOn(useMultiplayerStore.getState(), "subscribeAmbientLobby")
       .mockReturnValue(vi.fn());
     vi.spyOn(useMultiplayerStore.getState(), "showToast").mockImplementation(showToast);
-    useQueueStore.setState({ status: "idle", counts: {}, hostHandoffPending: false });
+    useQueueStore.setState({ status: "idle", countsByServer: {}, hostHandoffPending: false });
 
     const pending = useQueueStore.getState().join("Standard", "wss://broker.test");
     await vi.waitFor(() => expect(ws.send).toHaveBeenCalledTimes(1));
@@ -220,5 +256,59 @@ describe("queueStore", () => {
     ws.dispatchEvent(new Event("close"));
     expect(useQueueStore.getState().status).toBe("idle");
     expect(showToast).toHaveBeenCalled();
+  });
+
+  it("withdraws a timed-out join and allows a fresh join on the same connection", async () => {
+    vi.useFakeTimers();
+    try {
+      const ws = fakeSocket();
+      const showToast = vi.fn();
+      vi.spyOn(useMultiplayerStore.getState(), "ensureSubscriptionSocket")
+        .mockResolvedValue({ ws } as never);
+      vi.spyOn(useMultiplayerStore.getState(), "subscribeLobby")
+        .mockResolvedValue(vi.fn());
+      vi.spyOn(useMultiplayerStore.getState(), "subscribeAmbientLobby")
+        .mockReturnValue(vi.fn());
+      vi.spyOn(useMultiplayerStore.getState(), "showToast").mockImplementation(showToast);
+      useQueueStore.setState({ status: "idle", countsByServer: {}, hostHandoffPending: false });
+
+      const pending = useQueueStore.getState().join("Standard", "wss://broker.test");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ws.send).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(ws.send.mock.calls[0][0] as string)).toMatchObject({
+        type: "JoinQueue",
+      });
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await pending).toBe(false);
+      expect(ws.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "LeaveQueue" }));
+      expect(useQueueStore.getState().status).toBe("idle");
+
+      // A late admission after the timeout must not resurrect the entry.
+      ws.dispatchEvent(new MessageEvent("message", {
+        data: JSON.stringify({
+          type: "QueueJoined",
+          data: { queue_id: "q1", claim_token: "tok", format: "Standard" },
+        }),
+      }));
+      expect(useQueueStore.getState().status).toBe("idle");
+
+      // Joining again on the same connection works.
+      const again = useQueueStore.getState().join("Standard", "wss://broker.test");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ws.send).toHaveBeenLastCalledWith(
+        expect.stringContaining('"type":"JoinQueue"'),
+      );
+      ws.dispatchEvent(new MessageEvent("message", {
+        data: JSON.stringify({
+          type: "QueueJoined",
+          data: { queue_id: "q2", claim_token: "tok2", format: "Standard" },
+        }),
+      }));
+      expect(await again).toBe(true);
+      expect(useQueueStore.getState().status).toBe("queued");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

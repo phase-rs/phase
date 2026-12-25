@@ -131,7 +131,7 @@ const brokerMocks = vi.hoisted(() => ({
     gameCode: "ABCDE",
     playerToken: "host-token",
   })),
-  claimQueueMatch: vi.fn(),
+  claimQueueMatch: vi.fn(async () => true),
   updateMetadata: vi.fn(),
   unregister: vi.fn(async () => undefined),
   close: vi.fn(),
@@ -3574,6 +3574,28 @@ describe("multiplayerStore", () => {
         "claim-token",
         "ABC123",
       );
+    });
+
+    it("withdraws the room when the broker refuses the queue claim", async () => {
+      brokerMocks.registerHost.mockResolvedValueOnce({
+        gameCode: "ABC123",
+        playerToken: "host-token",
+      });
+      brokerMocks.claimQueueMatch.mockResolvedValueOnce(false);
+
+      const ok = await useMultiplayerStore.getState().startP2PHostingSession(
+        hostingSettings({ queuePairId: "pair-1", queueClaimToken: "claim-token" }),
+        deck,
+        { brokerUrl: BROKER_URL },
+      );
+
+      expect(ok).toBe(false);
+      expect(brokerMocks.unregister).toHaveBeenCalledWith("ABC123");
+      expect(brokerMocks.close).toHaveBeenCalled();
+      expect(p2pMocks.hostDestroy).toHaveBeenCalled();
+      const state = useMultiplayerStore.getState();
+      expect(state.hostingServer).toBe("ws://localhost:8787");
+      expect(state.toasts.get("generic")?.message).toBe(multiplayerEn.queue.claimFailed);
     });
 
     it("explains a held code on the P2P host path", async () => {
