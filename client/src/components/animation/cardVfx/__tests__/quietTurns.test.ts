@@ -259,7 +259,7 @@ describe("quiet turns", () => {
     const card = document.body.appendChild(document.createElement("div"));
     card.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, pointerType: "touch", isPrimary: true }));
     const settled = asked();
-    sendPressCancel([card], { pointerId: 1, pointerType: "touch", isPrimary: true });
+    sendPressCancel([card], { pointerId: 1, pointerType: "touch", isPrimary: true, button: 0 });
     await pass(600);
     expect(settled).not.toHaveBeenCalled();
   });
