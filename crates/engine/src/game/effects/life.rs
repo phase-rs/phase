@@ -8,7 +8,9 @@ use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     Effect, EffectError, EffectKind, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
 };
+use crate::types::display_only::DisplayOnly;
 use crate::types::events::{DamageResultSource, GameEvent, LifeTotalReading};
+use crate::types::game_record::DamageDealer;
 use crate::types::game_state::{
     GameState, IngressLifeWindow, PendingEffectResolutionEvent, PendingEffectResolved,
     PendingLifeTotalAssignment, ResidentDrainPolicy, StagedLifeGainSubstitute, StagedLifeGains,
@@ -315,6 +317,7 @@ pub(crate) fn proposed_life_loss(
         amount,
         applied: HashSet::new(),
         damage_source: Default::default(),
+        dealer: Default::default(),
     })
 }
 
@@ -1141,12 +1144,19 @@ pub fn apply_damage_life_loss(
     state: &mut GameState,
     player_id: PlayerId,
     source_id: ObjectId,
+    dealer: Option<DamageDealer>,
     amount: u32,
     events: &mut Vec<GameEvent>,
 ) -> Result<u32, ReplacementDeferred> {
-    let Some(proposed) = proposed_damage_life_loss(state, player_id, source_id, amount) else {
+    let Some(mut proposed) = proposed_damage_life_loss(state, player_id, source_id, amount) else {
         return Ok(0);
     };
+    if let ProposedEvent::LifeLoss {
+        dealer: carried, ..
+    } = &mut proposed
+    {
+        *carried = DisplayOnly::new(dealer);
+    }
     apply_ordinary_life_loss(state, proposed, events)
 }
 
@@ -1176,6 +1186,7 @@ fn settle_life_loss(
         player_id: pid,
         amount: loss_amount,
         damage_source,
+        dealer,
         ..
     } = event
     else {
@@ -1222,6 +1233,7 @@ fn settle_life_loss(
     // A loss of 0 changes nothing: no state mutation and no journal command;
     // the event below still fires as before.
     if loss_amount != 0 {
+        crate::game::game_record::note_life_loss(state, pid, dealer.into_inner());
         let before = crate::game::players::team_life_total(state, pid);
         apply_final_life_change(state, pid, -i64::from(loss_amount));
         let after = crate::game::players::team_life_total(state, pid);
@@ -2346,7 +2358,8 @@ mod tests {
 
         let mut events = Vec::new();
         let lost =
-            apply_damage_life_loss(&mut state, PlayerId(0), ObjectId(100), 4, &mut events).unwrap();
+            apply_damage_life_loss(&mut state, PlayerId(0), ObjectId(100), None, 4, &mut events)
+                .unwrap();
 
         assert_eq!(lost, 0);
         assert_eq!(state.players[0].life, 20);
@@ -4026,6 +4039,7 @@ mod tests {
                 amount: 3,
                 applied: HashSet::new(),
                 damage_source: Default::default(),
+                dealer: Default::default(),
             };
             let mut events = Vec::new();
 

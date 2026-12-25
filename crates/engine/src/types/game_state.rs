@@ -39496,6 +39496,11 @@ declare_game_state! {
     /// `game_record`, and no viewer receives it.
     #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
     pub damage_tally: DisplayOnly<Option<Arc<super::game_record::DamageTally>>>,
+    /// What has brought each player closer to a loss since the last check for one; `None` until
+    /// that check in a game saved before these notes existed. Written only by
+    /// `game::game_record`. Display-only like `game_record`, and no viewer receives it.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+    pub loss_notes: DisplayOnly<Option<Arc<super::game_record::LossNotes>>>,
     #[serde(default = "default_game_number")]
     pub game_number: u8,
     #[serde(default)]
@@ -52439,6 +52444,7 @@ impl GameState {
             match_forfeit_result: None,
             game_record: Default::default(),
             damage_tally: DisplayOnly::new(Some(Arc::default())),
+            loss_notes: DisplayOnly::new(Some(Arc::default())),
             game_number: default_game_number(),
             current_starting_player: starting_player,
             next_game_chooser: None,
@@ -57346,6 +57352,8 @@ impl GameState {
             game_record: _,
             // Display-only: the game's damage per card. No rule reads it.
             damage_tally: _,
+            // Display-only: what brought each player closer to a loss since the last check.
+            loss_notes: _,
             game_number: _,
             current_starting_player: _,
             next_game_chooser: _,
@@ -58801,6 +58809,9 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // `damage_tally`: EXCLUDED (display-only history). No rule reads it; this turn's hits are
         // compared through `damage_dealt_this_turn`.
         damage_tally: _,
+        // `loss_notes`: EXCLUDED (display-only). No rule reads them; the totals they are about are
+        // compared.
+        loss_notes: _,
         game_number: _,
         current_starting_player: _,
         next_game_chooser: _,

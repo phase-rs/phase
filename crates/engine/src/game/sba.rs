@@ -386,6 +386,9 @@ fn run_state_based_action_iterations(
             return (DepartureResume::Settled, performed || any_performed);
         }
 
+        // Not before the guard above: a resolution paused there is one event still under way.
+        super::game_record::forget_loss_notes(state);
+
         // CR 903.9a: A commander in graveyard or exile (since last SBA check) may
         // be put into the command zone by its owner. This pauses the SBA loop to
         // ask the player, similar to the legend rule.

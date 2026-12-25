@@ -7054,6 +7054,7 @@ fn lose_life_applier(
             amount,
             applied,
             damage_source,
+            dealer,
         } = event
         else {
             return ApplyResult::Modified(event);
@@ -7073,6 +7074,7 @@ fn lose_life_applier(
             amount: new_amount,
             applied,
             damage_source,
+            dealer,
         });
     }
 
@@ -7086,6 +7088,7 @@ fn lose_life_applier(
                 amount,
                 applied,
                 damage_source,
+                dealer,
             },
             Effect::LoseLife {
                 amount: replacement_amount,
@@ -7099,6 +7102,7 @@ fn lose_life_applier(
                     amount: new_amount,
                     applied: applied.clone(),
                     damage_source: *damage_source,
+                    dealer: *dealer,
                 });
             }
         }
@@ -28798,6 +28802,7 @@ mod tests {
                     amount: 1,
                     applied: HashSet::new(),
                     damage_source: Default::default(),
+                    dealer: Default::default(),
                 },
                 vec![
                     ReplacementEvent::LoseLife,
@@ -30878,6 +30883,7 @@ mod tests {
             amount,
             applied: HashSet::new(),
             damage_source: Default::default(),
+            dealer: Default::default(),
         }
     }
 
@@ -42059,6 +42065,7 @@ mod tests {
             amount: 3,
             applied: HashSet::new(),
             damage_source: Default::default(),
+            dealer: Default::default(),
         };
         let mut events = Vec::new();
         let result = replace_event(&mut state, proposed, &mut events);
@@ -42127,6 +42134,7 @@ mod tests {
                         amount: 3,
                         applied: HashSet::new(),
                         damage_source: Default::default(),
+                        dealer: Default::default(),
                     },
                     &mut events,
                 );
@@ -42163,6 +42171,7 @@ mod tests {
                 amount: 3,
                 applied: HashSet::new(),
                 damage_source: Default::default(),
+                dealer: Default::default(),
             },
             &mut events,
         );
@@ -42194,6 +42203,7 @@ mod tests {
                 amount: 3,
                 applied: HashSet::new(),
                 damage_source: Default::default(),
+                dealer: Default::default(),
             },
             &mut events,
         );
@@ -42238,6 +42248,7 @@ mod tests {
             amount: 3,
             applied: HashSet::new(),
             damage_source: Default::default(),
+            dealer: Default::default(),
         };
         let mut events = Vec::new();
         let result = replace_event(&mut state, proposed, &mut events);

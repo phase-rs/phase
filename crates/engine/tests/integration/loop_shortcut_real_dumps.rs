@@ -539,6 +539,32 @@ fn niv_take_batched_reaches_the_performed_take() {
         DamageCount::Partial,
         "the dump is older than the count"
     );
+
+    // A loser's final blow is the one ping of the repetition that is played out, not the sum.
+    let out: Vec<_> = game
+        .departures
+        .iter()
+        .flat_map(|departure| &departure.players)
+        .collect();
+    assert_eq!(out.len(), 3, "reach");
+    for loser in out {
+        let blow = loser.final_blow.as_ref().expect("one ping kills");
+        assert!(
+            blow.card.name.starts_with("Niv-Mizzet"),
+            "{}",
+            blow.card.name
+        );
+        assert_eq!(
+            (blow.controller, blow.amount, blow.taken_by),
+            (P0, 1, Some(loser.player))
+        );
+    }
+    let played = performed
+        .game_record
+        .get()
+        .as_ref()
+        .expect("the game ended");
+    assert_eq!(played.finished.last(), Some(game));
 }
 
 /// Declares `template` (the published declaration's pins replaced by `schedule`, when given) at

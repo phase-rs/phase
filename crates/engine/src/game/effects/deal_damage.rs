@@ -37,6 +37,7 @@ use crate::types::counter::CounterType;
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::PreventedHit;
 use crate::types::events::{DamageResultSource, GameEvent};
+use crate::types::game_record::DamageDealer;
 use crate::types::game_state::{
     prevented_shares, CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope,
     DrainStatus, EventLosses, GameState, HeldBatchRider, PendingContinuation,
@@ -1249,6 +1250,12 @@ pub(crate) fn apply_damage_after_replacement(
                     state,
                     *player_id,
                     ctx.source_id,
+                    DamageDealer::new(
+                        ctx.source_id,
+                        ctx.source_incarnation,
+                        ctx.controller,
+                        actual_amount,
+                    ),
                     actual_amount,
                     events,
                 )

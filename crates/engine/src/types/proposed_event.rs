@@ -8,6 +8,8 @@ use crate::game::game_object::{
 
 use super::counter::CounterType;
 use super::definitions::ReplacementIdentity;
+use super::display_only::DisplayOnly;
+use super::game_record::DamageDealer;
 
 use super::ability::{
     AbilityTag, ContinuousModification, CopiableValues, DieRollIgnoreRule, Duration,
@@ -1057,6 +1059,9 @@ pub enum ProposedEvent {
         /// CR 616.1 choice still names its source when it settles.
         #[serde(default, skip_serializing_if = "DamageResultSource::is_unreported")]
         damage_source: DamageResultSource,
+        /// The same hit for `GameState::loss_notes`. No rule reads it.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        dealer: DisplayOnly<Option<DamageDealer>>,
     },
     AddCounter {
         /// CR 122.1 + CR 107.14: Counter placement may affect an object or a

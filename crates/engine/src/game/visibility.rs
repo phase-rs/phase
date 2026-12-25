@@ -2191,6 +2191,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.game_record = Default::default();
     // No viewer receives the running count; a finished game's record holds the best of it.
     filtered.damage_tally = Default::default();
+    // They hold what a source was, also one a player could not see.
+    filtered.loss_notes = Default::default();
     filtered.settled_discards_this_way = None;
     filtered.spell_cast_reversal = None;
     filtered.activation_reversal = None;
@@ -2634,6 +2636,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         filtered.pending_replacement = None;
     } else if let Some(pending) = &mut filtered.pending_replacement {
         pending.damage_delivery_owner = None;
+        if let crate::types::proposed_event::ProposedEvent::LifeLoss { dealer, .. } =
+            &mut pending.proposed
+        {
+            *dealer = Default::default();
+        }
         pending.redact_terminal_spell_report();
         pending.redact_copied_faces();
     }

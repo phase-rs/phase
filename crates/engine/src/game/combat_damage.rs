@@ -24,6 +24,7 @@ use crate::types::ability::{
 use crate::types::counter::CounterType;
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::{DamageResultSource, GameEvent};
+use crate::types::game_record::DamageDealer;
 use crate::types::game_state::{combine_prevented_display, prevented_hits, prevented_shares_less};
 use crate::types::game_state::{
     CombatDamageAssignmentMode, CombatDamageSplit, CombatDamageSubStep, CombatPreventionTally,
@@ -2774,6 +2775,17 @@ fn fold_combat_leg_amount(
 
         // CR 704.6c: Track commander combat damage for the 21-damage loss condition.
         if leg.source_is_commander && actual_amount > 0 {
+            super::game_record::note_commander_damage(
+                state,
+                *player_id,
+                source_id,
+                DamageDealer::new(
+                    source_id,
+                    leg.ctx.source_incarnation,
+                    leg.ctx.controller,
+                    actual_amount,
+                ),
+            );
             if let Some(entry) = state
                 .commander_damage
                 .iter_mut()
