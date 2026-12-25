@@ -3301,6 +3301,10 @@ pub fn score_candidates(
 /// The caller then uses [`choose_action_with_issued_contract`] on the authoritative
 /// worker, which performs proposal drafting and route arming atomically with
 /// root selection.
+///
+/// Only finite scores leave the worker: JSON turns a rejected candidate's `-inf` into
+/// `null`, which the pool's merge adds as 0. When every candidate is rejected the result is
+/// empty, and the caller again decides on the authoritative worker.
 pub fn score_candidates_for_parallel_worker(
     state: &GameState,
     ai_player: PlayerId,
@@ -3317,7 +3321,9 @@ pub fn score_candidates_for_parallel_worker(
     let session = session
         .cloned()
         .unwrap_or_else(|| AiSession::arc_from_game(state));
-    score_candidates_with_session(state, ai_player, config, &session)
+    let mut scored = score_candidates_with_session(state, ai_player, config, &session);
+    scored.retain(|(_, score)| score.is_finite());
+    scored
 }
 
 /// Canonical serialization key for aggregating action scores across
@@ -5549,21 +5555,8 @@ pub(crate) fn deterministic_choice_with_deadline(
     // selection constraint, so ranking its output covers both the single-card
     // and combinatorial cases without a second local beam.
     if matches!(state.waiting_for, WaitingFor::SearchChoice { .. }) {
-        let mut scored: Vec<_> = issued_selections(actions)
-            .map(|cards| {
-                (
-                    cards,
-                    score_search_choice_selection(state, ai_player, cards),
-                )
-            })
-            .collect();
-        // Issue #4878: the enumerator hands these over in `cmp_stable` order and
-        // `sort_by` is stable, so equal scores resolve identically across runs.
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
-        if let Some((chosen, _)) = scored.first() {
-            return Some(GameAction::SelectCards {
-                cards: chosen.to_vec(),
-            });
+        if let Some(action) = best_search_selection(state, ai_player, actions) {
+            return Some(action);
         }
     }
 
@@ -6414,6 +6407,40 @@ fn issued_selections(actions: &[GameAction]) -> impl Iterator<Item = &Vec<Object
         GameAction::SelectCards { cards } => Some(cards),
         _ => None,
     })
+}
+
+/// The issued selection of searched cards that `player` values most, or `None`
+/// when no selection is issued.
+fn best_search_selection(
+    state: &GameState,
+    player: PlayerId,
+    actions: &[GameAction],
+) -> Option<GameAction> {
+    let mut scored: Vec<_> = issued_selections(actions)
+        .map(|cards| (cards, score_search_choice_selection(state, player, cards)))
+        .collect();
+    // Issue #4878: the enumerator hands these over in `cmp_stable` order and
+    // `sort_by` is stable, so equal scores resolve identically across runs.
+    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+    scored.first().map(|(chosen, _)| GameAction::SelectCards {
+        cards: chosen.to_vec(),
+    })
+}
+
+/// The settle loop's answer to a split search's second question (CR 701.23a +
+/// CR 608.2c): the best issued selection takes the primary destination, or
+/// `None` at any other prompt. Not part of [`deterministic_choice`], because the
+/// root searches this choice: which land enters tapped can decide this turn's
+/// plays.
+pub(crate) fn search_partition_answer(
+    state: &GameState,
+    player: PlayerId,
+    actions: &[GameAction],
+) -> Option<GameAction> {
+    if !matches!(state.waiting_for, WaitingFor::SearchPartitionChoice { .. }) {
+        return None;
+    }
+    best_search_selection(state, player, actions)
 }
 
 /// Select a non-Pact action from scored `(GameAction, f64)` pairs using
@@ -8146,6 +8173,124 @@ mod tests {
             !matches!(action, Some(GameAction::CastSpell { object_id, .. }) if object_id == pact),
             "a Pact that loses at its next upkeep must not remain a selectable root"
         );
+    }
+
+    /// A pool worker's scores cross to the main worker as JSON, which has no `-inf`: a
+    /// rejected row arrives as `null`, and the pool's merge adds that as 0, above every
+    /// accepted row of a losing seat.
+    ///
+    /// P0 faces five Baneslayer Angels in its own main phase with Evolving Wilds ("{T},
+    /// Sacrifice this land: Search your library for a basic land card, put it onto the
+    /// battlefield tapped, then shuffle."), two Forests and Grizzly Bears in hand.
+    /// `FetchLandPatiencePolicy` rejects the early crack.
+    #[test]
+    fn parallel_worker_scores_omit_a_rejected_fetch_crack() {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let wilds = scenario.add_real_card(P0, "Evolving Wilds", Zone::Battlefield, db);
+        for _ in 0..2 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        }
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+        for _ in 0..5 {
+            scenario.add_real_card(P1, "Baneslayer Angel", Zone::Battlefield, db);
+        }
+        for player in [P0, P1] {
+            for _ in 0..10 {
+                scenario.add_real_card(player, "Forest", Zone::Library, db);
+            }
+        }
+        let runner = scenario.build();
+        let state = runner.state();
+        let config = create_config(AiDifficulty::VeryHard, Platform::Wasm).into_measurement(1);
+
+        let every_row = score_candidates(state, P0, &config);
+        assert_eq!(
+            activate_score(&every_row, wilds),
+            Some(f64::NEG_INFINITY),
+            "reach guard: the early crack is a scored, rejected row"
+        );
+        let accepted: Vec<_> = every_row
+            .into_iter()
+            .filter(|(action, _)| {
+                !matches!(action, GameAction::ActivateAbility { source_id, .. } if *source_id == wilds)
+            })
+            .collect();
+        assert!(
+            accepted.iter().all(|(_, score)| *score < 0.0),
+            "reach guard: every accepted row is below the 0 a `null` becomes: {accepted:?}"
+        );
+        assert!(accepted
+            .iter()
+            .any(|(action, _)| *action == GameAction::PassPriority));
+        assert!(accepted.iter().any(
+            |(action, _)| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == bears)
+        ));
+
+        let worker_rows = score_candidates_for_parallel_worker(state, P0, &config, None);
+        assert_eq!(
+            worker_rows, accepted,
+            "a worker sends every accepted row with its score, and no rejected row"
+        );
+    }
+
+    /// When every answer is rejected the worker sends no scores, and the authoritative
+    /// chooser still answers the prompt.
+    ///
+    /// P0 casts Dowsing Dagger ("When this Equipment enters, target opponent creates two 0/2
+    /// green Plant creature tokens with defender.") against two opponents. CR 603.3d: the
+    /// trigger's controller must choose a target, and `AntiSelfHarmPolicy` rejects giving
+    /// either opponent the tokens.
+    #[test]
+    fn parallel_worker_sends_no_scores_when_every_answer_is_rejected() {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new_n_player(3, 1);
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..2 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        }
+        let dagger = scenario.add_real_card(P0, "Dowsing Dagger", Zone::Hand, db);
+        for player in [P0, P1, PlayerId(2)] {
+            for _ in 0..10 {
+                scenario.add_real_card(player, "Forest", Zone::Library, db);
+            }
+        }
+        let mut runner = scenario.build();
+        runner.cast(dagger).commit();
+        runner.advance_until_stack_empty();
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::TriggerTargetSelection { player: P0, .. }
+            ),
+            "reach guard: the enters trigger awaits its target, got {:?}",
+            state.waiting_for
+        );
+        let config = create_config_for_players(AiDifficulty::VeryHard, Platform::Wasm, 3)
+            .into_measurement(1);
+
+        let every_row = score_candidates(state, P0, &config);
+        assert_eq!(
+            every_row.len(),
+            2,
+            "reach guard: one row for each opponent, got {every_row:?}"
+        );
+        assert!(
+            every_row
+                .iter()
+                .all(|(_, score)| *score == f64::NEG_INFINITY),
+            "reach guard: every row is rejected, got {every_row:?}"
+        );
+
+        assert_eq!(
+            score_candidates_for_parallel_worker(state, P0, &config, None),
+            vec![]
+        );
+        let action = choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(1))
+            .expect("the authoritative chooser answers a prompt whose every row is rejected");
+        runner.act(action).expect("the chosen target is legal");
     }
 
     #[test]
@@ -31206,5 +31351,354 @@ one on the bottom of your library.";
                 );
             }
         }
+    }
+
+    // ===== Library searches at the root =====
+
+    const RAMPANT_GROWTH_ORACLE: &str =
+        "Search your library for a basic land card, put that card onto the battlefield tapped, then shuffle.";
+
+    /// A play that searches P0's library for basic lands.
+    #[derive(Clone, Copy, Debug)]
+    enum LandSearchPlay {
+        EvolvingWilds,
+        RampantGrowth,
+        Cultivate,
+    }
+
+    /// P0 with three Forests and `play`, at a window where it is worth making: P0's own end step
+    /// for Evolving Wilds (with a Craw Wurm in hand), its main phase for a sorcery. P0's library
+    /// is twenty copies of `library`. P1 has three Forests and no hand.
+    fn land_search_board(play: LandSearchPlay, library: &str) -> (GameState, ObjectId) {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(match play {
+            LandSearchPlay::EvolvingWilds => Phase::End,
+            LandSearchPlay::RampantGrowth | LandSearchPlay::Cultivate => Phase::PreCombatMain,
+        });
+        for _ in 0..3 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+            scenario.add_real_card(P1, "Forest", Zone::Battlefield, db);
+        }
+        for _ in 0..20 {
+            scenario.add_real_card(P0, library, Zone::Library, db);
+            scenario.add_real_card(P1, "Craw Wurm", Zone::Library, db);
+        }
+        let source = match play {
+            LandSearchPlay::EvolvingWilds => {
+                scenario.add_real_card(P0, "Craw Wurm", Zone::Hand, db);
+                scenario.add_real_card(P0, "Evolving Wilds", Zone::Battlefield, db)
+            }
+            LandSearchPlay::RampantGrowth => scenario
+                .add_spell_to_hand_from_oracle(P0, "Rampant Growth", false, RAMPANT_GROWTH_ORACLE)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Green],
+                    generic: 1,
+                })
+                .id(),
+            LandSearchPlay::Cultivate => scenario.add_real_card(P0, "Cultivate", Zone::Hand, db),
+        };
+        (scenario.build().state().clone(), source)
+    }
+
+    /// The board after `play` was made by hand and resolved up to its first prompt, if any.
+    fn after_land_search_play(
+        play: LandSearchPlay,
+        state: &GameState,
+        source: ObjectId,
+    ) -> GameState {
+        let mut runner = GameRunner::from_state(state.clone());
+        match play {
+            LandSearchPlay::EvolvingWilds => {
+                runner.activate(source, 0).pay_with(&[source]).resolve();
+            }
+            LandSearchPlay::RampantGrowth | LandSearchPlay::Cultivate => {
+                runner.cast(source).resolve();
+            }
+        }
+        runner.state().clone()
+    }
+
+    fn makes_the_play(action: &GameAction, source: ObjectId) -> bool {
+        match action {
+            GameAction::ActivateAbility { source_id, .. } => *source_id == source,
+            GameAction::CastSpell { object_id, .. } => *object_id == source,
+            _ => false,
+        }
+    }
+
+    /// What one fetched basic is worth to the planner: the static value of Evolving Wilds' search
+    /// answered with a Forest, less that of the same search answered with nothing.
+    fn fetched_land_worth(config: &AiConfig) -> f64 {
+        let play = LandSearchPlay::EvolvingWilds;
+        let (board, wilds) = land_search_board(play, "Forest");
+        let prompt = after_land_search_play(play, &board, wilds);
+        let WaitingFor::SearchChoice { cards, .. } = &prompt.waiting_for else {
+            panic!("Evolving Wilds must search, got {:?}", prompt.waiting_for);
+        };
+        let policies = PolicyRegistry::default();
+        let services = PlannerServices::new_default(P0, config, &policies);
+        let value = |cards: Vec<ObjectId>| {
+            let mut answered = prompt.clone();
+            engine::game::engine::apply_as_current_for_simulation(
+                &mut answered,
+                GameAction::SelectCards { cards },
+            )
+            .expect("the selection is legal");
+            services.reduce_utility(&answered, &services.evaluate_for_planner(&answered))
+        };
+        value(vec![cards[0]]) - value(Vec::new())
+    }
+
+    /// `play`'s root score less the pass's.
+    fn play_over_pass(state: &GameState, source: ObjectId, config: &AiConfig) -> f64 {
+        let session = AiSession::arc_from_game(state);
+        let scored = score_candidates_with_session(state, P0, config, &session);
+        let score = |matches: &dyn Fn(&GameAction) -> bool| {
+            scored
+                .iter()
+                .find(|(action, _)| matches(action))
+                .unwrap_or_else(|| panic!("the action must be scored: {scored:?}"))
+                .1
+        };
+        score(&|action| makes_the_play(action, source))
+            - score(&|action| matches!(action, GameAction::PassPriority))
+    }
+
+    /// Row 10. A search that finds lands must outscore, by the lands, the same search on a board
+    /// where nothing matches. The two boards differ only in what the library holds.
+    fn assert_the_search_is_credited_with_its_lands(play: LandSearchPlay) {
+        let (with_lands, source) = land_search_board(play, "Forest");
+        let (without_lands, blank_source) = land_search_board(play, "Craw Wurm");
+        assert!(matches!(
+            after_land_search_play(play, &with_lands, source).waiting_for,
+            WaitingFor::SearchChoice { player: P0, .. }
+        ));
+        assert!(matches!(
+            after_land_search_play(play, &without_lands, blank_source).waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+
+        let rows: Vec<_> = [AiDifficulty::Medium, AiDifficulty::Hard]
+            .into_iter()
+            .map(|difficulty| {
+                let config = create_config(difficulty, Platform::Native).into_measurement(0);
+                let worth = fetched_land_worth(&config);
+                let lands = play_over_pass(&with_lands, source, &config);
+                let blanks = play_over_pass(&without_lands, blank_source, &config);
+                println!(
+                    "{play:?} {difficulty:?}: worth {worth:.4}, D(X) {lands:.4}, D(Y) {blanks:.4}"
+                );
+                (difficulty, worth, lands, blanks)
+            })
+            .collect();
+        for (difficulty, worth, lands, blanks) in rows {
+            assert!(worth > 0.0, "reach guard: a land is worth something");
+            assert!(lands.is_finite() && blanks.is_finite());
+            assert!(
+                lands - blanks > worth / 2.0,
+                "{play:?} {difficulty:?}: {lands} - {blanks} must exceed half of {worth}"
+            );
+        }
+    }
+
+    #[test]
+    fn root_credits_evolving_wilds_with_its_land() {
+        assert_the_search_is_credited_with_its_lands(LandSearchPlay::EvolvingWilds);
+    }
+
+    #[test]
+    fn root_credits_rampant_growth_with_its_land() {
+        assert_the_search_is_credited_with_its_lands(LandSearchPlay::RampantGrowth);
+    }
+
+    #[test]
+    fn root_credits_cultivate_with_its_lands() {
+        assert_the_search_is_credited_with_its_lands(LandSearchPlay::Cultivate);
+    }
+
+    /// The seeds in 0..8 on which the chooser makes `play`, sampling close to its argmax.
+    fn seeds_making_the_play(play: LandSearchPlay, difficulty: AiDifficulty) -> Vec<u64> {
+        let (state, source) = land_search_board(play, "Forest");
+        (0..8)
+            .filter(|&seed| {
+                let mut config = create_config(difficulty, Platform::Native).into_measurement(seed);
+                config.temperature = 0.01;
+                let mut rng = SmallRng::seed_from_u64(seed);
+                choose_action(&state, P0, &config, &mut rng)
+                    .is_some_and(|action| makes_the_play(&action, source))
+            })
+            .collect()
+    }
+
+    /// Row 11. A ramp spell with a land to find is cast. VeryHard already did.
+    fn assert_the_ramp_spell_is_cast(play: LandSearchPlay) {
+        let every_seed: Vec<u64> = (0..8).collect();
+        assert_eq!(
+            seeds_making_the_play(play, AiDifficulty::VeryHard),
+            every_seed,
+            "paired case"
+        );
+        let cast = [AiDifficulty::Medium, AiDifficulty::Hard]
+            .map(|difficulty| (difficulty, seeds_making_the_play(play, difficulty)));
+        println!("{play:?}: cast on {cast:?}");
+        for (difficulty, seeds) in cast {
+            assert_eq!(seeds, every_seed, "{play:?} at {difficulty:?}");
+        }
+    }
+
+    #[test]
+    fn ai_casts_rampant_growth_when_it_can_find_a_land() {
+        assert_the_ramp_spell_is_cast(LandSearchPlay::RampantGrowth);
+    }
+
+    #[test]
+    fn ai_casts_cultivate_when_it_can_find_lands() {
+        assert_the_ramp_spell_is_cast(LandSearchPlay::Cultivate);
+    }
+
+    /// Cultivate paid with P0's Forest and two Islands, asking which of the found Forest and
+    /// Island enters the battlefield. P0 has its land drop and a Llanowar Elves in hand.
+    fn cultivate_partition_board() -> (GameState, ObjectId, ObjectId) {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for name in ["Forest", "Island", "Island"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        scenario.add_real_card(P0, "Llanowar Elves", Zone::Hand, db);
+        let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db);
+        let island = scenario.add_real_card(P0, "Island", Zone::Library, db);
+        for _ in 0..5 {
+            scenario.add_real_card(P0, "Craw Wurm", Zone::Library, db);
+            scenario.add_real_card(P1, "Craw Wurm", Zone::Library, db);
+        }
+        let cultivate = scenario.add_real_card(P0, "Cultivate", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner.cast(cultivate).resolve();
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![forest, island],
+            })
+            .expect("both basics can be found");
+        let state = runner.state().clone();
+        assert!(
+            matches!(&state.waiting_for, WaitingFor::SearchPartitionChoice {
+                player: P0, cards, primary_destination: Zone::Battlefield, ..
+            } if *cards == [forest, island]),
+            "Cultivate must ask for the partition, got {:?}",
+            state.waiting_for
+        );
+        assert!(
+            state.battlefield.iter().all(|id| state.objects[id].tapped),
+            "every land paid for Cultivate"
+        );
+        (state, forest, island)
+    }
+
+    /// Row 14. The root searches Cultivate's partition: the Island enters tapped, so the Forest
+    /// can be played and Llanowar Elves cast this turn.
+    #[test]
+    fn root_still_searches_the_cultivate_partition() {
+        let (state, forest, island) = cultivate_partition_board();
+        let actions: Vec<_> = engine::ai_support::build_decision_context(&state)
+            .candidates
+            .iter()
+            .map(|candidate| candidate.action.clone())
+            .collect();
+        assert_eq!(
+            search_partition_answer(&state, P0, &actions),
+            Some(GameAction::SelectCards {
+                cards: vec![forest]
+            }),
+            "reach guard: the settle loop's answer is the other land"
+        );
+        for difficulty in [AiDifficulty::Medium, AiDifficulty::Hard] {
+            for seed in 0..8 {
+                let mut config = create_config(difficulty, Platform::Native).into_measurement(seed);
+                config.temperature = 0.01;
+                let mut rng = SmallRng::seed_from_u64(seed);
+                assert_eq!(
+                    choose_action(&state, P0, &config, &mut rng),
+                    Some(GameAction::SelectCards {
+                        cards: vec![island]
+                    }),
+                    "{difficulty:?}, seed {seed}"
+                );
+            }
+        }
+    }
+
+    /// Row 8. Jarad's Orders puts one found creature into hand and the other into the graveyard,
+    /// so the better one takes the primary destination wherever it was listed. The shared chooser
+    /// stays silent, which keeps the root searching this choice.
+    #[test]
+    fn partition_answer_sends_the_best_card_to_the_primary_destination() {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+        let angel = scenario.add_real_card(P0, "Baneslayer Angel", Zone::Library, db);
+        for _ in 0..5 {
+            scenario.add_real_card(P0, "Forest", Zone::Library, db);
+            scenario.add_real_card(P1, "Forest", Zone::Library, db);
+        }
+        let orders = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Jarad's Orders",
+                false,
+                "Search your library for up to two creature cards and reveal them. Put one into your hand and the other into your graveyard. Then shuffle.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Green],
+                generic: 2,
+            })
+            .id();
+        // Exactly the cost, so nothing is castable afterwards and only the cards are compared.
+        scenario.with_mana_pool(
+            P0,
+            [
+                ManaType::Black,
+                ManaType::Green,
+                ManaType::Green,
+                ManaType::Green,
+            ]
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .to_vec(),
+        );
+        let mut runner = scenario.build();
+        runner.cast(orders).resolve();
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![bears, angel],
+            })
+            .expect("both creatures can be found");
+        let state = runner.state();
+        assert!(
+            matches!(&state.waiting_for, WaitingFor::SearchPartitionChoice {
+                player: P0,
+                cards,
+                primary_destination: Zone::Hand,
+                rest_destination: Zone::Graveyard,
+                ..
+            } if *cards == [bears, angel]),
+            "Jarad's Orders must ask for the partition, got {:?}",
+            state.waiting_for
+        );
+        let actions: Vec<_> = engine::ai_support::build_decision_context(state)
+            .candidates
+            .iter()
+            .map(|candidate| candidate.action.clone())
+            .collect();
+        assert_eq!(
+            search_partition_answer(state, P0, &actions),
+            Some(GameAction::SelectCards { cards: vec![angel] })
+        );
+        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        assert_eq!(
+            deterministic_choice(state, P0, &config, &actions, None),
+            None
+        );
     }
 }

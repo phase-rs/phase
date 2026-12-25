@@ -1156,11 +1156,8 @@ fn codec_spectator_resync_authority() {
                 let mut session = crate::lock_session(&table.app.sessions, &table.key.game_code)
                     .await
                     .unwrap();
-                session.player_tokens.swap(0, 1);
-                assert_ne!(
-                    session.player_for_token(&table.tokens[0]),
-                    Some(PlayerId(0))
-                );
+                session.player_tokens[0].clear();
+                assert_eq!(session.player_for_token(&table.tokens[0]), None);
             }
             let built = table
                 .app
@@ -1183,7 +1180,7 @@ fn codec_spectator_resync_authority() {
                 let mut session = crate::lock_session(&table.app.sessions, &table.key.game_code)
                     .await
                     .unwrap();
-                session.player_tokens.swap(0, 1);
+                session.player_tokens[0] = table.tokens[0].clone();
             }
             table
                 .app
@@ -1265,8 +1262,8 @@ fn codec_resync_rejects_stale_routes() {
                 .denial(crate::FULL_SOCKET_AUTHORITY_REJECTION)
                 .await;
             unattached.fence(false).await;
-            // A current channel is insufficient when its token no longer resolves
-            // to that seat in the SAME session.
+            // A current channel is insufficient when its token now holds a seat
+            // whose route is another socket.
             {
                 let mut session = crate::lock_session(&table.app.sessions, &table.key.game_code)
                     .await
@@ -5816,7 +5813,7 @@ mod oversized_publication {
         runner.state().clone()
     }
 
-    async fn install(table: &NativeTable, state: GameState, ai: &[PlayerId]) {
+    pub(super) async fn install(table: &NativeTable, state: GameState, ai: &[PlayerId]) {
         let ai = ai.to_vec();
         let session = crate::lock_session(&table.app.sessions, &table.key.game_code)
             .await
@@ -7928,6 +7925,9 @@ mod oversized_publication {
                 install(&table, state, &[]).await;
                 let mut p0 = table.connect(P0).await;
                 let mut p1 = table.connect(P1).await;
+                // Hold the server's lapse until the vote is pending, however long
+                // a loaded runner takes to open it.
+                let (reached, release) = gate_say_expiry_drain(&table.key.game_code);
                 let outcome = tokio::time::timeout(Duration::from_secs(15), async {
                     // The first of two sayings opens the window between them.
                     let first = GameAction::SayPhrase {
@@ -7938,26 +7938,20 @@ mod oversized_publication {
                     };
                     send_command_frame(&mut p0, &first, 1).await;
                     completion(&mut p0, 1).await;
-                    let deadline = session_read(&table, |session| {
-                        session
-                            .state
-                            .say_payment
-                            .as_ref()
-                            .and_then(|payment| payment.deadline_ms)
-                    })
-                    .await
-                    .expect("reach guard: one saying of two armed the window");
 
                     request_takeback(&mut p0).await;
                     assert_requested(&mut p1, P0).await;
-                    // Queue the vote decline BEFORE the window closes or during the expiry report
-                    // so the decline arrives while expiry claim is held / when vote is pending.
-                    let now = crate::epoch_ms_at_ingress(std::time::Instant::now());
-                    let remaining = deadline.saturating_sub(now);
-                    tokio::spawn(async move {
-                        tokio::time::sleep(Duration::from_millis(remaining + 10)).await;
-                    });
-                    tokio::time::sleep(Duration::from_millis(remaining + 20)).await;
+                    reached.notified().await;
+                    ungate_say_expiry_drain(&table.key.game_code);
+                    release.notify_one();
+                    // The refused lapse retires its owner and leaves the payment live.
+                    while session_read(&table, |s| s.active_say_expiry_claim.is_some()).await {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    assert!(
+                        session_read(&table, |s| s.state.say_payment.is_some()).await,
+                        "the pending vote refused the lapse"
+                    );
                     send_test_message(
                         &mut p1,
                         &ClientMessage::RespondTakeback { approve: false },
@@ -7972,6 +7966,7 @@ mod oversized_publication {
                     }
                 })
                 .await;
+                ungate_say_expiry_drain(&table.key.game_code);
                 let state = session_read(&table, |session| session.state.clone()).await;
                 table.server.abort();
                 outcome.expect("the payment never lapsed after the vote was declined");
@@ -8053,6 +8048,15 @@ mod oversized_publication {
             crate::claim_say_phrase_expiry(&mut session)
         }
 
+        /// Reads the saying's own publication: the accepted saying opens a real
+        /// one-second window, which can lapse before a loaded runner reads the session.
+        fn assert_first_saying_accepted(completion: &serde_json::Value) {
+            assert_eq!(
+                completion["data"]["state"]["say_payment"]["said"], 1,
+                "the first saying was accepted: {completion}"
+            );
+        }
+
         #[test]
         fn say_phrase_drains_queued_saying_before_expiry() {
             run_async_test(|| async {
@@ -8093,10 +8097,7 @@ mod oversized_publication {
                 decode_gate.release.notify_one();
                 let outcome = tokio::time::timeout(Duration::from_secs(10), async {
                     let comp = completion(&mut p0, 42).await;
-                    assert_eq!(comp["command_id"], 42);
-                    let state = session_read(&table, |s| s.state.clone()).await;
-                    let say_payment = state.say_payment.as_ref().expect("payment still active");
-                    assert_eq!(say_payment.said, 1);
+                    assert_first_saying_accepted(&comp);
                 })
                 .await;
                 table.server.abort();
@@ -8147,10 +8148,7 @@ mod oversized_publication {
 
                 let outcome = tokio::time::timeout(Duration::from_secs(10), async {
                     let comp = completion(&mut p0, 42).await;
-                    assert_eq!(comp["command_id"], 42);
-                    let state = session_read(&table, |s| s.state.clone()).await;
-                    let say_payment = state.say_payment.as_ref().expect("payment still active");
-                    assert_eq!(say_payment.said, 1);
+                    assert_first_saying_accepted(&comp);
                 })
                 .await;
                 table.server.abort();
@@ -8591,31 +8589,26 @@ mod oversized_publication {
                         &table.app.combos,
                     )
                 };
-                let claims = {
-                    let mut session =
-                        crate::lock_session(&table.app.sessions, &table.key.game_code)
-                            .await
-                            .unwrap();
-                    (0..5)
-                        .map(|_| crate::claim_say_phrase_expiry(&mut session))
-                        .collect::<Vec<_>>()
-                };
-                assert!(claims[0].is_some(), "the live payment is claimed once");
-                assert!(
-                    claims[1..].iter().all(Option::is_none),
-                    "an owned payment admits no second task: {claims:?}"
-                );
-                for claim in claims {
-                    schedule(claim);
-                }
-
-                // Rekey the live payment while the first owner sleeps.
+                // One lock hold spans the first claim and the rekey, so the first
+                // owner cannot lapse its payment before it is rekeyed.
                 let rekeyed = payment_id + 100;
                 let rekey_claim = {
                     let mut session =
                         crate::lock_session(&table.app.sessions, &table.key.game_code)
                             .await
                             .unwrap();
+                    let claims = (0..5)
+                        .map(|_| crate::claim_say_phrase_expiry(&mut session))
+                        .collect::<Vec<_>>();
+                    assert!(claims[0].is_some(), "the live payment is claimed once");
+                    assert!(
+                        claims[1..].iter().all(Option::is_none),
+                        "an owned payment admits no second task: {claims:?}"
+                    );
+                    for claim in claims {
+                        schedule(claim);
+                    }
+
                     session
                         .state
                         .say_payment
@@ -8859,9 +8852,9 @@ mod oversized_publication {
             run_async_test(|| async {
                 let table = NativeTable::duel().await;
                 let now = crate::epoch_ms_at_ingress(std::time::Instant::now());
-                // The early report must reach the server before the deadline on
-                // a loaded runner too; the armed timer still lapses it after.
-                let (state, payment_id) = toy_boat_state(Some(now + 2_000));
+                // The deadline stays far ahead until the test itself moves it behind
+                // the clock, so the report is early on a loaded runner too.
+                let (state, payment_id) = toy_boat_state(Some(now + 60_000));
                 install(&table, state, &[]).await;
                 let mut p0 = table.connect(P0).await;
                 let schedule = |claim| {
@@ -8882,6 +8875,8 @@ mod oversized_publication {
                         &table.app.combos,
                     )
                 };
+                // The timer wakes at once and is held in its drain, still the owner.
+                let (reached, release) = gate_say_expiry_drain(&table.key.game_code);
                 let claim = {
                     let mut session =
                         crate::lock_session(&table.app.sessions, &table.key.game_code)
@@ -8889,8 +8884,10 @@ mod oversized_publication {
                             .unwrap();
                     crate::claim_say_phrase_expiry(&mut session)
                 };
-                assert!(claim.is_some(), "the live payment is claimed");
-                schedule(claim);
+                let mut claim = claim.expect("the live payment is claimed");
+                claim.deadline_ms = now;
+                schedule(Some(claim));
+                reached.notified().await;
 
                 let original_claim = session_read(&table, |s| s.active_say_expiry_claim)
                     .await
@@ -8929,7 +8926,18 @@ mod oversized_publication {
                 };
                 assert!(duplicate_claim.is_none(), "duplicate claim rejected");
 
-                // Now wait for the original timer to elapse and lapse the payment.
+                // The deadline passes: the original timer lapses the payment.
+                let passed = crate::epoch_ms_at_ingress(std::time::Instant::now()) - 1;
+                session_read(&table, move |s| {
+                    s.state
+                        .say_payment
+                        .as_mut()
+                        .expect("payment still live")
+                        .deadline_ms = Some(passed);
+                })
+                .await;
+                ungate_say_expiry_drain(&table.key.game_code);
+                release.notify_one();
                 let outcome = tokio::time::timeout(Duration::from_secs(10), async {
                     loop {
                         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -8971,8 +8979,7 @@ mod oversized_publication {
         fn say_phrase_expiry_resolves_submitter_under_turn_control() {
             run_async_test(|| async {
                 let table = NativeTable::duel().await;
-                let now = crate::epoch_ms_at_ingress(std::time::Instant::now());
-                let (mut state, payment_id) = toy_boat_state(Some(now + 150));
+                let (mut state, payment_id) = toy_boat_state(None);
                 // P1 controls P0 during P0's turn
                 state.active_full_turn_control =
                     Some(engine::types::game_state::ActivePlayerControl {
@@ -8985,25 +8992,35 @@ mod oversized_publication {
                 install(&table, state, &[]).await;
                 let mut p1 = table.connect(P1).await;
 
+                // P1 (the controller) submits the first saying, held at decode with
+                // its arrival stamped until the expiry timer is armed.
+                let saying_action = GameAction::SayPhrase {
+                    payment: payment_id,
+                    seq: 1,
+                    at_ms: 0,
+                    report: engine::types::un_actions::SayPhraseReport::Saying,
+                };
+                let decode_gate = table
+                    .app
+                    .context
+                    .socket_hooks
+                    .arm_resync(crate::socket_test_hooks::ResyncPoint::Decode);
+                send_command_frame(&mut p1, &saying_action, 50).await;
+                decode_gate.entered.notified().await;
+                let claim = claim_expiry_due_now(&table).await;
+
                 // Verify authorized submitter is P1 while semantic payer is P0
-                let (payer, submitter) = session_read(&table, |s| {
-                    let (payer, ..) = crate::live_say_phrase_payment(s).expect("payment is live");
-                    let (submitter, ..) = crate::live_say_phrase_submitter(s, payer)
-                        .expect("submitter is authorized");
-                    (payer, submitter)
+                assert_eq!(
+                    claim.as_ref().map(|claim| claim.payer),
+                    Some(P0),
+                    "semantic payer is P0"
+                );
+                let submitter = session_read(&table, |s| {
+                    crate::live_say_phrase_submitter(s, P0).map(|(submitter, _)| submitter)
                 })
                 .await;
-                assert_eq!(payer, P0, "semantic payer is P0");
-                assert_eq!(submitter, P1, "authorized submitter is P1");
+                assert_eq!(submitter, Some(P1), "authorized submitter is P1");
 
-                // Claim and schedule the first expiry timer
-                let claim = {
-                    let mut session =
-                        crate::lock_session(&table.app.sessions, &table.key.game_code)
-                            .await
-                            .unwrap();
-                    crate::claim_say_phrase_expiry(&mut session)
-                };
                 crate::schedule_say_phrase_expiry(
                     claim,
                     &table.app.context.game_executor,
@@ -9021,24 +9038,9 @@ mod oversized_publication {
                     &table.app.combos,
                 );
 
-                // P1 (the controller) submits the first saying
-                let saying_action = GameAction::SayPhrase {
-                    payment: payment_id,
-                    seq: 1,
-                    at_ms: now,
-                    report: engine::types::un_actions::SayPhraseReport::Saying,
-                };
-                send_command_frame(&mut p1, &saying_action, 50).await;
+                decode_gate.release.notify_one();
                 let comp = completion(&mut p1, 50).await;
-                assert_eq!(comp["command_id"], 50);
-
-                let said =
-                    session_read(&table, |s| s.state.say_payment.as_ref().map(|p| p.said)).await;
-                assert_eq!(
-                    said,
-                    Some(1),
-                    "first saying was accepted from controlling seat P1"
-                );
+                assert_first_saying_accepted(&comp);
 
                 // P1 stops. Wait for the authoritative expiry timer for the 2nd saying to lapse the payment.
                 let outcome = tokio::time::timeout(Duration::from_secs(10), async {
@@ -9230,5 +9232,99 @@ fn pt_publication_keeps_rules_through_native_frames() {
             );
         }
         table.server.abort();
+    });
+}
+
+/// Opens a new socket for `player` and returns the `GameStarted` frame that answers their
+/// reconnect.
+async fn reconnect_frame(table: &NativeTable, player: PlayerId) -> serde_json::Value {
+    let mut socket = connect_and_hello(table.url.clone()).await;
+    send_test_message(
+        &mut socket,
+        &ClientMessage::Reconnect {
+            game_code: table.key.game_code.clone(),
+            player_token: table.tokens[usize::from(player.0)].clone(),
+            full_key: table.key.clone(),
+        },
+        false,
+    )
+    .await;
+    loop {
+        let frame = receive_command_frame(&mut socket).await;
+        match frame["type"].as_str() {
+            Some("GameStarted") => return frame,
+            Some("Error") => panic!("{player:?} was refused: {frame}"),
+            _ => {}
+        }
+    }
+}
+
+/// CR 800.4a: the cards of a player who left are out of the game. Whoever reconnects afterwards
+/// is sent the whole state again, and it must not name the leaver's hand or library (CR 402.3,
+/// CR 401.2). The leaver still reads their own cards.
+#[test]
+fn reconnecting_after_a_concession_does_not_reveal_the_leavers_hidden_cards() {
+    run_async_test(|| async {
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::phase::Phase;
+        use engine::types::zones::Zone;
+
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for (name, zone) in [
+            ("Shivan Dragon", Zone::Hand),
+            ("Serra Angel", Zone::Library),
+            ("Craw Wurm", Zone::Graveyard),
+        ] {
+            scenario.add_real_card(P1, name, zone, &db);
+        }
+        let state = scenario.build().state().clone();
+        let table = NativeTable::with_player_count(GameExecutor::new(NonZeroUsize::MIN), 3).await;
+        let outcome = tokio::time::timeout(Duration::from_secs(60), async {
+            let mut remaining = table.connect(P0).await;
+            let mut leaver = table.connect(P1).await;
+            oversized_publication::install(&table, state, &[]).await;
+            send_test_message(&mut leaver, &ClientMessage::Concede, false).await;
+            let live_update = loop {
+                let frame = receive_command_frame(&mut remaining).await;
+                match frame["type"].as_str() {
+                    Some("StateUpdate")
+                        if frame["data"]["eliminated_players"] == serde_json::json!([P1]) =>
+                    {
+                        break frame.to_string();
+                    }
+                    Some("ActionFailed" | "Error") => panic!("the concession failed: {frame}"),
+                    _ => {}
+                }
+            };
+            for name in ["Shivan Dragon", "Serra Angel"] {
+                assert!(
+                    !live_update.contains(name),
+                    "P0 is sent {name} with the concession itself"
+                );
+            }
+            leaver.close(None).await.unwrap();
+            remaining.close(None).await.unwrap();
+
+            let to_leaver = reconnect_frame(&table, P1).await.to_string();
+            for name in ["Shivan Dragon", "Serra Angel", "Craw Wurm"] {
+                assert!(to_leaver.contains(name), "the leaver reads their {name}");
+            }
+            let to_remaining = reconnect_frame(&table, P0).await.to_string();
+            assert!(
+                to_remaining.contains("Craw Wurm"),
+                "CR 400.2: the graveyard was public"
+            );
+            let leaks: Vec<_> = ["Shivan Dragon", "Serra Angel"]
+                .into_iter()
+                .filter(|name| to_remaining.contains(name))
+                .collect();
+            assert!(leaks.is_empty(), "P0 is sent {leaks:?}");
+        })
+        .await;
+        table.server.abort();
+        outcome.expect("the concession and both reconnects finish");
     });
 }

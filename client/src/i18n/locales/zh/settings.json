@@ -214,6 +214,12 @@
     "model": "模型",
     "modelId": "模型 ID",
     "modelPlaceholder": "模型 ID（例如 gpt-5、claude-sonnet-5）",
+    "maxOutputTokens": {
+      "label": "最大输出 Token 数",
+      "defaultHint": "留空则使用默认值（{{limit}}）。",
+      "hint": "推理也会消耗 Token。如果上限太低，模型可能还没回答就用完了所有 Token，此时内置 AI 会接手。对于推理时消耗较多 Token 的模型，提高上限会有帮助，但回答也可能耗时更长、费用更高，甚至超时。建议先试试 8192，尽量不要超过 16000。",
+      "invalid": "请输入 1 到 {{max}} 之间的整数，或留空。"
+    },
     "name": "名称",
     "namePlaceholder": "为此提供方命名（例如“Claude”）",
     "provider": "提供方",
