@@ -1,0 +1,102 @@
+name: Browser tests
+
+# The client/e2e/ tests on the real WASM engines. A push to main runs the whole
+# suite and reports it here; it gates nothing, so a failure needs a fix but does
+# not hold the staging deploy. That gate is ci.yml's browser-smoke job. A pull
+# request that touches the client runs the same `@smoke` tests before it merges.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'client/**'
+      - 'scripts/**'
+      - 'Cargo.*'
+      - '.cargo/**'
+      - '.github/actions/build-browser-wasm/**'
+      - '.github/actions/run-browser-tests/**'
+      - '.github/workflows/browser-tests.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'client/**'
+      - '.github/actions/build-browser-wasm/**'
+      - '.github/actions/run-browser-tests/**'
+      - '.github/workflows/browser-tests.yml'
+  # The whole suite on one commit, such as a deployed one whose push run was
+  # replaced by a newer push or whose paths started none.
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit SHA, branch or tag to test (default, the selected branch)
+        required: false
+
+# As in ci.yml: a run on main finishes, with at most the newest push waiting. A
+# manual run has its own group, so it neither replaces a push run nor is replaced.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  wasm:
+    name: Build WASM
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/build-browser-wasm
+
+  smoke:
+    # One runner, not the nine of the full suite: on 2026-12-23 pull requests
+    # held 55 of the 60 runner slots, 28 of them with browser shards, and merge
+    # queue groups hit the queue's 120-minute limit waiting for a runner.
+    if: github.event_name == 'pull_request'
+    name: Smoke
+    needs: wasm
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/run-browser-tests
+        with:
+          args: --grep @smoke
+          traces: browser-test-results-smoke
+
+  suite:
+    # The suite runs on one worker, so it is split across nine shards. The first
+    # two-worker attempt timed out in a stack-review hover test; a retry passed.
+    # The split is by test count, so shards take 18 to 42 minutes.
+    if: github.event_name != 'pull_request'
+    name: Suite (shard ${{ matrix.shard }}/9)
+    needs: wasm
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/run-browser-tests
+        with:
+          # --fully-parallel lets --shard split by test rather than by file:
+          # gameChromeScale.spec.ts alone takes ~30 minutes. No test depends on
+          # another (no serial describe; the one beforeAll builds a fixed save
+          # and may rerun), and the config's single worker still runs each
+          # shard's tests one at a time.
+          args: --fully-parallel --shard=${{ matrix.shard }}/9
+          traces: browser-test-results-shard-${{ matrix.shard }}

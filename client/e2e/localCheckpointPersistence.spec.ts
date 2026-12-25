@@ -117,7 +117,7 @@ async function warmSave(page: Page) {
   return { key, scry };
 }
 
-test("ordinary saves avoid main-thread parsing and puts and reload the last committed position", async ({ page }) => {
+test("ordinary saves avoid main-thread parsing and puts and reload the last committed position", { tag: "@smoke" }, async ({ page }) => {
   const { key, scry } = await warmSave(page);
   let last;
   for (const step of [1, 2, 3]) {

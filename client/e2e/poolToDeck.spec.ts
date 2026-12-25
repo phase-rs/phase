@@ -315,7 +315,7 @@ test("Sealed desktop drag holds the card under the mouse and lands that exact co
   await expect(page.locator("[data-drop-placeholder]")).toHaveCount(0);
 });
 
-test("Sealed Boards layout moves Pool copies into the full-width Deck by click and by drag", async ({ page }) => {
+test("Sealed Boards layout moves Pool copies into the full-width Deck by click and by drag", { tag: "@smoke" }, async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await startBuilder(page, "Sealed", "mouse");
   await expect(page.locator("[data-builder-layout-switch]").getByRole("button", { name: "Layout", exact: true }))
