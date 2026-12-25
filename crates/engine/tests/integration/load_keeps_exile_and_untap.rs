@@ -721,8 +721,9 @@ fn lock_on_a_transformed_back_face_ends_with_its_object() {
     }
 }
 
-/// CR 400.7 + CR 708.9: a guard, green without the fix. A face-down permanent is turned up before
-/// its effects end, whether it was locked before Cyber Conversion turned it down or after.
+/// CR 400.7 + CR 708.9: a guard, green without the fix. A departing face-down permanent is revealed
+/// as it moves. The engine restores its stored identity before pruning the old object's lock,
+/// whether it was locked before Cyber Conversion turned it down or after.
 #[test]
 fn lock_on_a_face_down_creature_ends_with_its_object() {
     for locked_first in [true, false] {
