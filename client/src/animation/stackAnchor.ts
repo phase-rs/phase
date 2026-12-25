@@ -337,12 +337,26 @@ function wholeStackEntry(rect: DOMRect): boolean {
     && rect.top >= Math.max(0, clip?.top ?? 0) && rect.bottom <= Math.min(window.innerHeight, clip?.bottom ?? Infinity);
 }
 
+/** The entry the open stack shows whole, if it does. */
+function shownStackEntry(id: ObjectId): HTMLElement | null {
+  const tab = document.querySelector('[data-testid="stack-collapsed-tab"]')?.getBoundingClientRect();
+  const entry = tab && tab.width > 0 ? null : stackEntryElement(id, true);
+  return entry && wholeStackEntry(entry.getBoundingClientRect()) ? entry : null;
+}
+
+/** What a shown entry paints its card with: its image, whose `currentSrc` is the rung the browser chose,
+ *  or "blank" once it has settled without one. Null while it is still loading or is not shown. */
+export function stackEntryShownPicture(id: ObjectId): HTMLImageElement | "blank" | null {
+  const entry = shownStackEntry(id);
+  if (!entry) return null;
+  return entry.querySelector("img") ?? (entry.querySelector("[data-stack-art-loading]") ? null : "blank");
+}
+
 /** Whether an entry the open stack shows still has its picture on the way. One
  *  that has settled without a picture has nothing more to wait for. */
 export function stackEntryPicturePending(id: ObjectId): boolean {
-  const tab = document.querySelector('[data-testid="stack-collapsed-tab"]')?.getBoundingClientRect();
-  const entry = tab && tab.width > 0 ? null : stackEntryElement(id, true);
-  if (!entry || !wholeStackEntry(entry.getBoundingClientRect())) return false;
+  const entry = shownStackEntry(id);
+  if (!entry) return false;
   const picture = entry.querySelector("img");
   return picture ? !cardImageDecoded(picture) : entry.querySelector("[data-stack-art-loading]") !== null;
 }

@@ -25,7 +25,7 @@ import {
 } from "../../hand/handFanPresentation.ts";
 import { organizeCards } from "../../modal/cardChoice/gridSelection.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
-import { hasUnclippedAnchor, hasVisibleCardAnchor, type PresentingBounds, visibleCardFraction, visibleRect } from "../../../utils/visibleRect.ts";
+import { CARD_SCROLLPORTS, hasUnclippedAnchor, hasVisibleCardAnchor, type PresentingBounds, visibleCardFraction, visibleRect } from "../../../utils/visibleRect.ts";
 import { playerStruckSelectors } from "../../../utils/objectAnchorSelector.ts";
 import { resolvePileSeat } from "../../../viewmodel/gameStateView.ts";
 import { pendingCastForSeat, stillPendingCastId } from "../../../viewmodel/pendingCast.ts";
@@ -474,7 +474,8 @@ const SHOWN_CARD_MIN_FRACTION = 0.4;
 /** Where `el` stands, while enough of it shows: a card scrolled out of its seat
  *  or row still has a box on screen, hidden under what clips it. */
 export function shownCardPose(el: HTMLElement | null): CardPose | null {
-  if (!el || visibleCardFraction(el.getBoundingClientRect(), visibleRect(el)) < SHOWN_CARD_MIN_FRACTION) return null;
+  const rect = el?.getBoundingClientRect();
+  if (!el || !rect || visibleCardFraction(rect, visibleRect(el, rect, undefined, CARD_SCROLLPORTS)) < SHOWN_CARD_MIN_FRACTION) return null;
   return viewportCardPose(el);
 }
 

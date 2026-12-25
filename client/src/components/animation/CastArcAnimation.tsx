@@ -85,6 +85,8 @@ export function CastArcAnimation({
 }: CastArcAnimationProps) {
   const nodeRef = useRef<HTMLDivElement>(null);
   const arrivalRef = useRef<HTMLDivElement>(null);
+  const ownArrivalRef = useRef<HTMLDivElement>(null);
+  const landingCopyRef = useRef<HTMLImageElement>(null);
   const departureRef = useRef<HTMLDivElement>(null);
   const rowOwnerId = board.opponentRow === true ? board.ownerId ?? board.flight?.route.ownerId : undefined;
   const { stripRef, clipRef, paint: paintOpponentRow, turn } = useOpponentRowFlight(board.opponentRow === true, rowOwnerId);
@@ -99,9 +101,13 @@ export function CastArcAnimation({
     // left with until that one has decoded, and fades across to it.
     const waitsForArrival = board.arrivalImageSize !== undefined
       && (board.arrivalImageSize !== departureSize || board.endFace !== snapshot);
+    // Set once the flight arrives with a copy of the picture it lands on, its own not having decoded.
+    let usesLandingCopy = false;
     const fadeMs = duration * ARRIVAL_FADE_SHARE;
     let fadeFrom: number | undefined;
     let fading = false;
+    // How far across the last painted frame was.
+    let shownFade = 0;
     let began = board.timing?.startedAtMs;
     // A flight with no given timing starts its clock on the tick after its first paint. A frame's
     // timestamp is when it began, which after a long task is well before anything was shown.
@@ -123,12 +129,29 @@ export function CastArcAnimation({
         const hue = wash.look === "water" ? amount * 160 : 0;
         node.style.filter = `grayscale(${amount * 0.8}) brightness(${1 + amount * 0.25}) sepia(${amount * 0.2}) hue-rotate(${hue}deg)`;
       }
-      const arrivalImage = waitsForArrival ? arrivalRef.current?.querySelector("img") : null;
-      const arrivalDecoded = arrivalImage ? cardImageDecoded(arrivalImage) : false;
+      const ownImage = waitsForArrival ? ownArrivalRef.current?.querySelector("img") : null;
+      const landing = waitsForArrival ? board.arrivalPicture?.() : null;
+      const copy = landingCopyRef.current;
+      // The choice between the two pictures of the same card holds once the fade to it has begun.
+      if (fadeFrom === undefined) {
+        usesLandingCopy = false;
+        if (copy && !(ownImage && cardImageDecoded(ownImage))
+          && landing && landing !== "blank" && cardImageDecoded(landing)) {
+          // The very URL the landing paints: the browser holds it already.
+          const url = landing.currentSrc || landing.src;
+          if (copy.getAttribute("src") !== url) copy.setAttribute("src", url);
+          usesLandingCopy = cardImageDecoded(copy);
+        }
+      }
+      if (copy) copy.style.visibility = usesLandingCopy ? "inherit" : "hidden";
+      // A landing drawn without a picture is matched by the flight's own tile.
+      const arrivalDecoded = usesLandingCopy
+        || (ownImage ? cardImageDecoded(ownImage) : landing === "blank");
       const showArrival = t >= 0.5 && (!waitsForArrival || arrivalDecoded);
       // The arriving face lies under the leaving one, so fading the upper one never shows the table through.
       const faded = !showArrival ? 0 : !waitsForArrival ? 1 : Math.min(1, (now - (fadeFrom ??= now)) / fadeMs);
       fading = showArrival && faded < 1;
+      shownFade = faded;
       if (arrivalRef.current) arrivalRef.current.style.visibility = showArrival ? "inherit" : "hidden";
       if (departureRef.current) {
         departureRef.current.style.visibility = faded >= 1 ? "hidden" : "inherit";
@@ -163,11 +186,19 @@ export function CastArcAnimation({
       }
       began ??= Math.max(now, board.timing?.leaveAtMs ?? now);
       const elapsed = Math.max(0, now - began);
+      const fadeBefore = shownFade;
       paint(destination, elapsed, now);
       lastDestination = destination;
       const landed = elapsed >= duration + pressMs;
       // A self-timed flight stays one more frame after painting its landing, so that the landing is shown.
-      if (landed && !fading && (board.timing || landedShown) && board.holdLanding?.() !== true) onComplete();
+      let done = false;
+      if (landed && (board.timing || landedShown)) {
+        const held = board.holdLanding?.() === true;
+        // A picture still crossing over must have been on screen alone before the flight goes.
+        const crossing = fading || (!!board.arrivalPicture?.() && fadeBefore < 1);
+        done = board.landingOver?.() === true || (!held && !crossing);
+      }
+      if (done) onComplete();
       else {
         landedShown = landed;
         frame = requestAnimationFrame(tick);
@@ -188,7 +219,13 @@ export function CastArcAnimation({
       <div style={fill}>
       {/* The stack face leaves upright; only the face that arrives turns as the resting cards do. */}
       <div ref={arrivalRef} style={{ position: "absolute", inset: 0, visibility: "hidden", transform: turn }}>
-        <CastCardImage snapshot={board.endFace} sleeve={board.endBack} size={board.arrivalImageSize ?? board.imageSize} />
+        <div ref={ownArrivalRef} style={fill}>
+          <CastCardImage snapshot={board.endFace} sleeve={board.endBack} size={board.arrivalImageSize ?? board.imageSize} />
+        </div>
+        {board.arrivalPicture && (
+          <img ref={landingCopyRef} alt="" draggable={false}
+            style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover", visibility: "hidden" }} />
+        )}
       </div>
       <div ref={departureRef} style={{ position: "absolute", inset: 0 }}>
         <CastCardImage snapshot={snapshot} sleeve={board.startBack} size={board.imageSize} />

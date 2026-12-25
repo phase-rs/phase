@@ -10,7 +10,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
 import type { BoardArcRequest, ChoreographyContext } from "../presenters/types.ts";
-import { stackCardPose, stackEntryPicturePending } from "../stackAnchor.ts";
+import { stackCardPose, stackEntryPicturePending, stackEntryShownPicture } from "../stackAnchor.ts";
 import type { StepEffect } from "../types.ts";
 
 /** How long a new stack entry may take to show before the copy gives up on it. */
@@ -90,12 +90,18 @@ export function presentActivationCopy(effect: StepEffect, context: ChoreographyC
       return next;
     },
     waitForAim: () => performance.now() < (mountBy ??= performance.now() + ENTRY_MOUNT_MS),
-    holdLanding: () => ((!!aimed && stillFrames < 2) || stackEntryPicturePending(entryId)) && performance.now() < (holdBy ??= performance.now() + LANDING_HOLD_MS),
+    // One deadline, from the first time the landing is asked about, ends the hold and any fade with it.
+    holdLanding: () => {
+      holdBy ??= performance.now() + LANDING_HOLD_MS;
+      return ((!!aimed && stillFrames < 2) || stackEntryPicturePending(entryId)) && performance.now() < holdBy;
+    },
+    landingOver: () => holdBy !== undefined && performance.now() >= holdBy,
     startBack: back, endBack: back, endFace: face && !source.face_down ? stackFace(post, entry) : face,
     // The board shows a token's full picture in both displays.
     imageSize: usePreferencesStore.getState().battlefieldCardDisplay === "art_crop" && !face?.isToken ? "art_crop" : "normal",
     // A face-up copy leaves as the board shows the permanent and lands as the stack entry shows it.
     // A face-down source's copy keeps the back or marker the board shows, not the entry's card.
+    arrivalPicture: face && !source.face_down ? () => stackEntryShownPicture(entryId) : undefined,
     arrivalImageSize: "normal",
     accepts: (game, presentedEvents) => game === post && !!presentedEvents?.has(event) && stillThere(game),
     stillThere,
