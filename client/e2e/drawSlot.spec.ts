@@ -786,10 +786,14 @@ const split = (dx: number) => ({
 });
 
 async function expectHudAtRightEdge(page: Page) {
-  await expect.poll(() => drawnZoom(page, "[data-flex-zone='playerHud']")).toBeLessThan(0.95);
   await expect.poll(() => controlsOutside(page, "playerHud")).toEqual([]);
   // At the edge, not merely inside: limits worked out in screen pixels, or left over from 1x, leave a gap.
-  await expect.poll(() => rightGap(page, "playerHud")).toBeLessThanOrEqual(2);
+  // The zoom is read in the same frame as the gap, so a zoom lost in between cannot pass.
+  await expect.poll(async () => {
+    const zoom = await drawnZoom(page, "[data-flex-zone='playerHud']");
+    const gap = await rightGap(page, "playerHud");
+    return { zoomed: zoom < 0.95, atEdge: gap <= 2 };
+  }).toEqual({ zoomed: true, atEdge: true });
 }
 
 async function zoomSeatFromTheStart(page: Page) {
@@ -849,6 +853,8 @@ test("a HUD at the edge is fitted again when its seat's zoom changes", async ({ 
   await load(page, 7, 0, split(2500), 4);
   await expect(page.locator("[data-flex-zone='playerHud'] [data-hud-plate]")).toBeVisible();
   await expect.poll(() => rightGap(page, "playerHud")).toBeLessThanOrEqual(2);
+  // Held by a stylesheet the seat's own fitting cannot override; the inline write is the one the app makes.
+  await page.addStyleTag({ content: `${SEAT} { zoom: 0.6 !important; }` });
   await page.locator(SEAT).evaluate((seat) => { seat.style.zoom = "0.6"; });
   await expectHudAtRightEdge(page);
 });
