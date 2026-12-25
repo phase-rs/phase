@@ -6,7 +6,9 @@ use crate::types::ability::{
     Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
-use crate::types::game_state::{GameState, RetargetScope, StackEntry, StackEntryKind, WaitingFor};
+use crate::types::game_state::{
+    CopyChoiceMode, GameState, RetargetScope, StackEntry, StackEntryKind, WaitingFor,
+};
 use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::ObjectId;
@@ -62,7 +64,12 @@ pub fn resolve(
         })?;
 
     if forced_to.is_none() {
-        if let Some(prompt) = retarget_prompt(state, stack_entry_index, scope, ability.controller) {
+        // CR 800.4a: an instruction can still be waiting when its controller
+        // leaves the game. That player chooses nothing, so the targets stay.
+        let prompt = crate::game::players::is_alive(state, ability.controller)
+            .then(|| retarget_prompt(state, stack_entry_index, scope, ability.controller))
+            .flatten();
+        if let Some(prompt) = prompt {
             state.set_waiting_for(prompt);
         } else {
             events.push(GameEvent::EffectResolved {
@@ -491,13 +498,15 @@ pub(crate) fn finish_retarget_instruction(
 ///   its previous controller's again (CR 109.5: "you" is that player now), and
 ///   the choice is theirs. `spell_controller` is who controlled the resolving
 ///   spell before the departure.
-/// - When the spell or ability left the stack, no target can be changed (CR
-///   115.7a), or nobody is left to choose, the instruction is finished with its
-///   targets as they are.
+/// - When the spell or ability left the stack, no legal target is left to
+///   offer, or nobody is left to choose, the instruction is finished with its
+///   targets as they are (CR 115.7a, CR 115.7d).
+/// - A chooser who leaves during a copy's choice takes the copy with them (see
+///   [`settle_copy_walk_of_departed_chooser`]).
 ///
-/// Reports `Settled` in the last case, so the caller resumes the rest of the
-/// resolution. A resolution that left with its chooser and has no instruction
-/// to follow is not settled: the departure retires it.
+/// Reports `Settled` in the last two cases, so the caller resumes the rest of
+/// the resolution. A resolution that left with its chooser and has no
+/// instruction to follow is not settled: the departure retires it.
 pub(crate) fn reconcile_retarget_prompt_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -511,7 +520,7 @@ pub(crate) fn reconcile_retarget_prompt_after_departure(
         ..
     } = state.waiting_for.clone()
     else {
-        return DepartureSettlement::NotSettled;
+        return settle_copy_walk_of_departed_chooser(state, spell_controller);
     };
     let live_index = match stack_entry_id {
         Some(id) => state.stack.iter().position(|entry| entry.id == id),
@@ -520,7 +529,7 @@ pub(crate) fn reconcile_retarget_prompt_after_departure(
         None => Some(stack_entry_index),
     };
     let Some(chooser) = surviving_retarget_chooser(state, player, spell_controller) else {
-        if state.active_ability_continuation().is_none() {
+        if state.resolution_stack.is_empty() {
             return DepartureSettlement::NotSettled;
         }
         let next = crate::game::players::next_player(state, player);
@@ -538,6 +547,32 @@ pub(crate) fn reconcile_retarget_prompt_after_departure(
             DepartureSettlement::Settled
         }
     }
+}
+
+/// CR 800.4a + CR 608.2c: the player choosing a copy's new targets left, and the
+/// copy ceased to exist with them. What the resolution still owes, further
+/// copies and the instructions after them, is followed now by whoever controls
+/// the resolving spell, before any player gets priority (CR 117.2e). A
+/// surviving chooser's walk is replayed by
+/// `copy_choice::reconcile_copy_target_walk_after_departure`.
+fn settle_copy_walk_of_departed_chooser(
+    state: &mut GameState,
+    spell_controller: Option<PlayerId>,
+) -> DepartureSettlement {
+    let Some((walk, _)) = super::copy_choice::walk_of(&state.waiting_for) else {
+        return DepartureSettlement::NotSettled;
+    };
+    if walk.mode != CopyChoiceMode::Retarget
+        || crate::game::players::is_alive(state, walk.player)
+        || state.resolution_stack.is_empty()
+    {
+        return DepartureSettlement::NotSettled;
+    }
+    let next = surviving_retarget_chooser(state, walk.player, spell_controller)
+        .unwrap_or_else(|| crate::game::players::next_player(state, walk.player));
+    state.set_waiting_for(WaitingFor::Priority { player: next });
+    state.priority_player = next;
+    DepartureSettlement::Settled
 }
 
 /// CR 109.5 + CR 800.4a: who chooses the new targets now — `chooser`, or the
@@ -561,6 +596,9 @@ fn surviving_retarget_chooser(
         return None;
     }
     super::rebind_parked_ability_to_live_controller(state, |state| {
+        if state.active_repeat_for().is_some() {
+            return Some(state.active_repeat_for_mut()?.ability.as_mut());
+        }
         Some(
             state
                 .active_ability_continuation_frame_mut()?

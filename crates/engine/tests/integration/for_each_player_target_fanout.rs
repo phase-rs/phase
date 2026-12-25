@@ -767,8 +767,8 @@ fn helvault_all_illegal_does_not_resolve() {
 
 /// "For each player, put a +1/+1 counter on up to one target creature that player controls."
 /// CR 115.7d + CR 115.7e: existing targets may stay unchanged, even one Ray of Command moved to
-/// another player, and the final set holds one target for each player. The third target may then
-/// become P2's other creature, but not one of P0's while the target chosen for P0 is kept.
+/// another player, and the final set holds at most one target for each player. The third target may
+/// then become P2's other creature, but not one of P0's while the target chosen for P0 is kept.
 #[test]
 fn nils_deflecting_swat_keeps_one_target_for_each_player() {
     let (mut scenario, nils, ids) = nils_scenario(false);

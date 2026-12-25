@@ -46,9 +46,9 @@
 //! population, whose seat it could then be elected for. The seats can match
 //! while that object is named twice, so the validator can refuse a fanout
 //! matching. Where the positions read no other target, the search that follows
-//! offers each open one a single object per seat
-//! ([`RetargetSearch::completing_candidates`]), which bounds it by the number of
-//! players rather than the number of permanents.
+//! offers each open one a single object per seat, or the announced objects of a
+//! seat that has no other ([`RetargetSearch::completing_candidates`]), which
+//! bounds it by the number of players rather than the number of permanents.
 
 use std::cell::Cell;
 
@@ -440,7 +440,8 @@ enum ComponentSolver {
 enum MatchKey {
     /// CR 115.3: one object may not be chosen twice for one instance of "target".
     Object(OccurrenceIdentity),
-    /// CR 115.7e: a per-player fanout holds one target for each player.
+    /// A per-player fanout declares at most one target for each player, and only
+    /// the final set is judged (CR 115.7e).
     Seat(PlayerId),
 }
 

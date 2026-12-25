@@ -673,7 +673,8 @@ fn thievery_walk_board(
 /// offers exactly what some accepted final set extends, at every prefix, also
 /// when another opponent now controls an announced creature: it then counts for
 /// its announced player while it is kept, and for its new controller when it is
-/// chosen. The matching solver answers in every case.
+/// chosen. Matching is tried first, and the search answers where the matching
+/// names one creature twice.
 #[test]
 fn fanout_walk_matches_the_validator_at_every_prefix() {
     for (creatures, stolen) in [

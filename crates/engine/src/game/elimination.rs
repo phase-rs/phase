@@ -1658,8 +1658,8 @@ pub(crate) fn eliminate_players(
 
         // CR 104.3a + CR 800.4a + CR 115.7d: an open choice of new targets for a
         // spell or ability is offered again from the board the departure left,
-        // before the generic dead-actor repoint. When there is nothing left to
-        // choose the instruction ends there, and the resolution still owes its
+        // before the generic dead-actor repoint. When no legal target is left to
+        // offer the instruction ends there, and the resolution still owes its
         // remaining instructions and its final part (CR 608.2c + CR 608.2n).
         let retarget_choice =
             super::effects::change_targets::reconcile_retarget_prompt_after_departure(

@@ -5,12 +5,12 @@
 //! loaded from the card database through `add_real_card`) and is driven through the public
 //! cast / activate / pass-priority / choose-target actions of `GameRunner` on a three-player table,
 //! so that the "for each opponent" fan-out has two opponents to serve and a caster whose own
-//! permanents must never be offered. One copy test uses a two-player table. The Two-Headed Giant
-//! tests use a four-player table, where the caster also has a teammate, who is no opponent
-//! (CR 102.3). Only textless fillers (vanilla creatures, one with a Knight subtype, textless
-//! artifacts and enchantments) and plain lands are synthetic; the support cards that carry an
-//! ability (Murder, Tropical Island, Return the Favor, Commandeer, Slippery Bogle) and the Grizzly
-//! Bears of the copy tests are printed cards.
+//! permanents must never be offered. One copy test uses a two-player table and one a four-player
+//! free-for-all. The Two-Headed Giant tests use a four-player table, where the caster also has a
+//! teammate, who is no opponent (CR 102.3). Only textless fillers (vanilla creatures, one with a
+//! Knight subtype, textless artifacts and enchantments) and plain lands are synthetic; every
+//! support card that carries an ability is a printed card, and so are the Grizzly Bears of the
+//! copy and new-target tests.
 //!
 //! Each shape asserts the announced slot structure first (CR 601.2c, CR 603.3d: one player slot and
 //! one object slot per opponent, the object slot offering exactly that opponent's eligible
@@ -1488,8 +1488,8 @@ fn theorist_copy_may_move_a_target_to_the_other_opponent_in_two_headed_giant() {
 }
 
 /// Four players: P0 targets a creature of P1 and one of P2, and P3 copies the ability. Every other
-/// player is P3's opponent, and only the copy's final targets have to be one for each of them
-/// (CR 115.7e, CR 707.10c). P3 may give the first target to P2's side although the second is still
+/// player is P3's opponent, and only the copy's final targets have to be at most one for each of
+/// them (CR 115.7e, CR 707.10c). P3 may give the first target to P2's side although the second is still
 /// P2's, and then the second has to move: it can't be kept, and what it may become is a creature of
 /// P0 or P1. If P3 keeps the first target, the second may not become another creature of P1's.
 #[test]
@@ -1771,9 +1771,10 @@ fn spellskite_takes_the_one_target_its_controllers_seat_leaves_open() {
 
 /// P0 targets one of P2's two Grizzly Bears. P1 answers with Deflecting Swat ("You may choose new
 /// targets for target spell or ability."), or with Bolt Bend ("Change the target of target spell or
-/// ability with a single target."), and while P1 is choosing, P2 concedes (CR 104.3a). P2's
-/// creatures leave with it (CR 800.4a), and P1 is P0's one remaining opponent, so the choice now
-/// offers exactly P1's Grizzly Bears. P1 chooses it and The Theorist returns it.
+/// ability with a single target."), and both offer P1's own Grizzly Bears as well as P2's other one.
+/// While P1 is choosing, P2 concedes (CR 104.3a). P2's creatures leave with it (CR 800.4a), and P1
+/// is P0's one remaining opponent, so the choice now offers exactly P1's Grizzly Bears. P1 chooses
+/// it and The Theorist returns it.
 #[test]
 fn conceding_during_the_choice_of_new_targets_offers_the_remaining_opponents_creature() {
     for (name, red) in [("Deflecting Swat", 3), ("Bolt Bend", 4)] {
@@ -1791,9 +1792,13 @@ fn conceding_during_the_choice_of_new_targets_offers_the_remaining_opponents_cre
         activate_loyalty(&mut r, theorist, -2, &[p2_bears]);
         let ability = r.state().stack[0].id;
         answer_to_target_choice(&mut r, P1, answer, ability);
-        let before = &offered_new_targets(&r)[0];
-        assert!(before.contains(&TargetRef::Object(p2_second)), "{name}");
-        assert!(!before.contains(&TargetRef::Object(p0_bear)), "{name}");
+        let mut before = offered_new_targets(&r).remove(0);
+        before.retain(|target| *target != TargetRef::Object(p2_bears));
+        assert_eq!(
+            before,
+            sorted([p1_bears, p2_second].map(TargetRef::Object)),
+            "{name}: another creature of either opponent"
+        );
 
         r.act(GameAction::Concede { player_id: P2 })
             .expect("P2 concedes");
@@ -1826,8 +1831,9 @@ fn conceding_during_the_choice_of_new_targets_offers_the_remaining_opponents_cre
 }
 
 /// P2 answers The Theorist's ability with Alexi's Cloak ("Flash. Enchant creature. Enchanted creature
-/// has shroud.") on P1's creature, so the ability can't target it (CR 702.18a). P2 concedes while P1 chooses new targets, the
-/// Aura leaves the game with P2 (CR 800.4a), and the creature has become a legal new target.
+/// has shroud.") on P1's creature, so the ability can't target it (CR 702.18a). P2 concedes while P1
+/// chooses new targets, the Aura leaves the game with P2 (CR 800.4a), and the creature has become a
+/// legal new target.
 #[test]
 fn conceding_during_the_choice_of_new_targets_offers_what_the_departure_made_legal() {
     let (mut r, (theorist, swat, cloak, p1_bears, p2_bears, p2_second)) = table(|s| {
@@ -1878,7 +1884,7 @@ fn conceding_during_the_choice_of_new_targets_offers_what_the_departure_made_leg
 }
 
 /// P2 concedes while P1 chooses new targets, and no artifact or creature of an opponent of P0 is
-/// left. There is nothing to change the target to, so it stays as it is (CR 115.7a) and Deflecting
+/// left. There is nothing to change the target to, so it stays as it is (CR 115.7d) and Deflecting
 /// Swat finishes resolving. The ability's one target is gone, so it doesn't resolve (CR 608.2b), and
 /// the game goes on between P0 and P1.
 #[test]
@@ -2080,6 +2086,198 @@ fn the_choosing_player_conceding_leaves_the_spell_unchanged() {
         assert_eq!(zone_of(&r, p2_bear), Zone::Hand, "{answer_name}");
         to_next_main_of(&mut r, P2);
     }
+}
+
+/// P1 casts Return the Favor with both of its modes on P0's ability: "Copy target instant spell,
+/// sorcery spell, activated ability, or triggered ability. You may choose new targets for the copy."
+/// and "Change the target of target spell or ability with a single target." P1 concedes while
+/// choosing the copy's targets. Return the Favor and the copy leave with P1 (CR 800.4a), nobody is
+/// asked to change the ability's target, and it returns the creature it was announced for.
+#[test]
+fn the_copier_conceding_does_not_leave_its_second_mode_waiting() {
+    let (mut r, (theorist, favor, p2_bears, p2_second)) = table(|s| {
+        (
+            s.add_real_card(P0, THEORIST, Zone::Hand, db()),
+            add_answer(s, P1, "Return the Favor", 4),
+            s.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db()),
+            s.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db()),
+        )
+    });
+    cast_and_resolve(&mut r, theorist, &[]);
+    activate_loyalty(&mut r, theorist, -2, &[p2_bears]);
+    let ability = r.state().stack[0].id;
+    pass_to(&mut r, P1);
+    r.cast(favor)
+        .modes(&[0, 1])
+        .target_objects(&[ability, ability])
+        .commit();
+    drive_until(&mut r, "the copy's target choice", |r| {
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::CopyRetarget { player: P1, .. }
+        )
+    });
+
+    r.act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes");
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::Priority { player } if player != P1),
+        "nobody is left to choose: {:?}",
+        r.state().waiting_for
+    );
+    assert_eq!(r.state().stack.len(), 1, "only the original ability");
+    assert!(
+        r.state().resolution_stack.is_empty() && r.state().resolving_stack_entry.is_none(),
+        "Return the Favor has finished before anyone has priority (CR 117.2e)"
+    );
+    assert_eq!(
+        resolve_top_entry(&mut r, ability),
+        StackResolutionOutcome::Resolved
+    );
+    assert_eq!(zone_of(&r, p2_bears), Zone::Hand);
+    assert_eq!(zone_of(&r, p2_second), Zone::Battlefield);
+    to_next_main_of(&mut r, P2);
+}
+
+/// P1's Return the Favor has both modes on P0's ability again, but P2 takes it with Commandeer and
+/// concedes while choosing the copy's targets. The copy leaves with P2 and Return the Favor is P1's
+/// again (CR 800.4a), so its second mode is P1's to follow (CR 109.5): P1 moves the ability from one
+/// of its Grizzly Bears to the other, and The Theorist returns that one.
+#[test]
+fn the_copiers_second_mode_returns_with_its_spell() {
+    let (mut r, (theorist, favor, commandeer, first, second)) = table(|s| {
+        s.with_mana_pool(
+            P2,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 7],
+        );
+        (
+            s.add_real_card(P0, THEORIST, Zone::Hand, db()),
+            add_answer(s, P1, "Return the Favor", 4),
+            s.add_real_card(P2, "Commandeer", Zone::Hand, db()),
+            s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db()),
+            s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db()),
+        )
+    });
+    cast_and_resolve(&mut r, theorist, &[]);
+    activate_loyalty(&mut r, theorist, -2, &[first]);
+    let ability = r.state().stack[0].id;
+    pass_to(&mut r, P1);
+    r.cast(favor)
+        .modes(&[0, 1])
+        .target_objects(&[ability, ability])
+        .commit();
+    pass_to(&mut r, P2);
+    r.cast(commandeer).target_object(favor).commit();
+    for _ in 0..20 {
+        match r.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                r.pass_holding_team().expect("pass");
+            }
+            WaitingFor::OptionalEffectChoice { player: P2, .. } => {
+                r.act(GameAction::DecideOptionalEffect { accept: false })
+                    .expect("Return the Favor keeps its targets");
+            }
+            _ => break,
+        }
+    }
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::CopyRetarget { player: P2, .. }
+        ),
+        "the copy is P2's, got {:?}",
+        r.state().waiting_for
+    );
+
+    r.act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes");
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::RetargetChoice { player: P1, .. }
+        ),
+        "the second mode is P1's now, got {:?}",
+        r.state().waiting_for
+    );
+    assert!(offered_new_targets(&r)[0].contains(&TargetRef::Object(second)));
+    r.act(GameAction::RetargetSpell {
+        new_targets: vec![Some(TargetRef::Object(second))],
+    })
+    .expect("P1's other Grizzly Bears");
+    assert_eq!(zone_of(&r, favor), Zone::Graveyard);
+    assert_eq!(r.state().stack.len(), 1, "the copy left with P2");
+    assert_eq!(
+        resolve_top_entry(&mut r, ability),
+        StackResolutionOutcome::Resolved
+    );
+    assert_eq!(zone_of(&r, second), Zone::Hand);
+    assert_eq!(zone_of(&r, first), Zone::Battlefield);
+    to_next_main_of(&mut r, P1);
+}
+
+/// P1 answers P0's Unsummon with Venser, Fervent Forger ("When Venser enters, choose one — • Copy
+/// target instant or sorcery spell an opponent controls twice. You may choose new targets for the
+/// copies.") and concedes while choosing the first copy's target. Venser's ability and the copy
+/// leave with P1 and the second copy is never made (CR 800.4a, CR 800.4d): the resolution is over
+/// when P0, whose turn it is, gets priority (CR 117.2e, CR 117.3b), and Unsummon keeps its target.
+#[test]
+fn the_copier_conceding_makes_no_further_copies() {
+    let (mut r, (unsummon, venser, p2_bear)) = table(|s| {
+        s.add_creature(P2, "P2 Other Bear", 2, 2);
+        (
+            s.add_real_card(P0, "Unsummon", Zone::Hand, db()),
+            add_answer(s, P1, "Venser, Fervent Forger", 6),
+            s.add_creature(P2, "P2 Bear", 2, 2).id(),
+        )
+    });
+    cast_and_announce(&mut r, unsummon, &[p2_bear]);
+    pass_to(&mut r, P1);
+    r.cast(venser).commit();
+    for _ in 0..20 {
+        match r.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                r.pass_holding_team().expect("pass");
+            }
+            WaitingFor::AbilityModeChoice { player: P1, .. } => {
+                r.act(GameAction::SelectModes { indices: vec![0] })
+                    .expect("copy Unsummon twice");
+            }
+            WaitingFor::TriggerTargetSelection { player: P1, .. } => {
+                r.act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(unsummon)),
+                })
+                .expect("target Unsummon");
+            }
+            _ => break,
+        }
+    }
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::CopyRetarget { player: P1, .. }
+        ),
+        "the first copy's target, got {:?}",
+        r.state().waiting_for
+    );
+
+    r.act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes");
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::Priority { player: P0 }),
+        "the active player gets priority: {:?}",
+        r.state().waiting_for
+    );
+    assert!(
+        r.state().resolution_stack.is_empty() && r.state().resolving_stack_entry.is_none(),
+        "the ability has finished"
+    );
+    assert_eq!(r.state().stack.len(), 1, "only Unsummon, no copy");
+    assert_eq!(
+        resolve_top_entry(&mut r, unsummon),
+        StackResolutionOutcome::Resolved
+    );
+    assert_eq!(zone_of(&r, p2_bear), Zone::Hand);
+    to_next_main_of(&mut r, P2);
 }
 
 /// P0 concedes while P1 chooses new targets for P0's ability. The ability ceases to exist with its

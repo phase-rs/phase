@@ -10439,7 +10439,8 @@ fn legal_object_targets_for_fanout_seat(
 /// fanout — the union of the legal object sets of the seats `controller` counts.
 ///
 /// A target may change to any of those seats' objects, because only the final
-/// set of targets must hold one per seat ([`reseat_changed_fanout_targets`]).
+/// set of targets must hold at most one per seat
+/// ([`reseat_changed_fanout_targets`]).
 /// The `You`/unbound controller in the printed filter must not be read against
 /// the retargeting spell's `pool_controller` (that offers the caster's own
 /// permanents), so each seat's objects are found with that seat bound.

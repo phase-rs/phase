@@ -21993,7 +21993,7 @@ pub(crate) fn validate_retarget_submission(
         )
     {
         return Err(EngineError::InvalidAction(
-            "Retarget: the new targets are not one for each player of the declaration".into(),
+            "Retarget: a new target has no player of the declaration left to stand for".into(),
         ));
     }
     crate::game::ability_utils::restamp_derived_chain_targets(&mut mutated);
