@@ -2029,6 +2029,87 @@ fn with_mana_value_constraint_fixed_and_comparators() {
     );
 }
 
+/// SHAPE: a threshold with trailing arithmetic is read whole, never cut to its
+/// leading number. `Another` keeps the source out of the aggregate.
+#[test]
+fn with_mana_value_constraint_reads_arithmetic_threshold_whole() {
+    let constraint = parse_cast_permission_constraint(
+        "you may cast a permanent spell from your hand with mana value equal to 1 plus \
+             the greatest mana value among other permanents you control without paying its mana cost",
+    );
+    let Some(CastPermissionConstraint::ManaValue {
+        comparator: Comparator::EQ,
+        value: QuantityExpr::Offset { inner, offset: 1 },
+    }) = constraint
+    else {
+        panic!("expected ManaValue{{EQ, 1 + aggregate}}, got {constraint:?}");
+    };
+    let QuantityExpr::Ref {
+        qty: QuantityRef::PropertyAggregate(aggregate),
+    } = *inner
+    else {
+        panic!("expected property aggregate, got {inner:?}");
+    };
+    assert_eq!(aggregate.function(), AggregateFunction::Max);
+    assert_eq!(aggregate.property(), ObjectProperty::ManaValue);
+    let CardTypeSetSource::Objects {
+        filter: TargetFilter::Typed(filter),
+    } = aggregate.source()
+    else {
+        panic!("expected typed objects, got {:?}", aggregate.source());
+    };
+    assert_eq!(filter.type_filters, [TypeFilter::Permanent]);
+    assert_eq!(filter.controller, Some(ControllerRef::You));
+    assert_eq!(filter.properties, [FilterProp::Another]);
+}
+
+/// SHAPE: the whole card keeps its threshold and its "If you don't" scry.
+#[test]
+fn in_search_of_greatness_keeps_its_threshold() {
+    let parsed = parse_oracle_text(
+        "At the beginning of your upkeep, you may cast a permanent spell from your hand with mana value equal to 1 plus the greatest mana value among other permanents you control without paying its mana cost. If you don't, scry 1.",
+        "In Search of Greatness",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    let execute = parsed.triggers[0].execute.as_ref().expect("execute");
+    assert!(execute.optional);
+    assert!(
+        matches!(
+            *execute.effect,
+            Effect::CastFromZone {
+                constraint: Some(CastPermissionConstraint::ManaValue {
+                    comparator: Comparator::EQ,
+                    value: QuantityExpr::Offset { offset: 1, .. },
+                }),
+                without_paying_mana_cost: true,
+                ..
+            }
+        ),
+        "got {:?}",
+        execute.effect
+    );
+    let scry = execute.sub_ability.as_ref().expect("scry fallback");
+    assert!(matches!(*scry.effect, Effect::Scry { .. }));
+    assert_eq!(
+        scry.condition,
+        Some(AbilityCondition::Not {
+            condition: Box::new(AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::OptionalEffectPerformed,
+            }),
+        })
+    );
+    assert!(
+        !parsed.parse_warnings.iter().any(|warning| matches!(
+            warning,
+            OracleDiagnostic::SwallowedClause { detector, .. } if detector == "DynamicQty"
+        )),
+        "got {:?}",
+        parsed.parse_warnings
+    );
+}
+
 /// A1 regression guard: the Beseech post-value suffix form is untouched by
 /// the refactor (still dispatched by `parse_beseech_mv_constraint`).
 #[test]
@@ -117783,13 +117864,38 @@ fn put_those_cards_after_a_look_moves_the_whole_looked_at_set() {
          Stomping Slabs deals 7 damage to any target.",
         "Stomping Slabs",
         &[],
-        &["Instant".to_string()],
+        &["Sorcery".to_string()],
         &[],
     );
     let root = parsed
         .abilities
         .first()
         .expect("Stomping Slabs must parse to one spell ability");
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+    let placement = root.sub_ability.as_deref().unwrap();
+    let damage = placement.sub_ability.as_deref().unwrap();
+    assert!(root.condition.is_none() && placement.condition.is_none());
+    assert_eq!(damage.sub_link, SubAbilityLink::SequentialSibling);
+    assert!(matches!(
+        &*damage.effect,
+        Effect::DealDamage {
+            amount: QuantityExpr::Fixed { value: 7 },
+            target: TargetFilter::Any,
+            ..
+        }
+    ));
+    assert!(
+        matches!(&damage.condition, Some(AbilityCondition::QuantityCheck {
+        lhs: QuantityExpr::Ref { qty: QuantityRef::FilteredTrackedSetSize { filter, caused_by: None, destination: None } },
+        comparator: Comparator::GE, rhs: QuantityExpr::Fixed { value: 1 }
+    }) if matches!(filter.as_ref(), TargetFilter::Typed(card)
+        if card.type_filters == [TypeFilter::Card] && matches!(card.properties.as_slice(), [FilterProp::Named { name }] if name == "Stomping Slabs"))),
+        "{damage:?}"
+    );
     let effects = chain(root);
     assert!(
         matches!(effects[0], Effect::RevealTop { .. }),
@@ -129019,4 +129125,149 @@ fn cast_copies_with_count_strict_grammar_and_fold_guards() {
         defs[0].repeat_for, None,
         "constrained CastCopyOfCard must not inherit copy multiplicity repeat_for"
     );
+}
+
+/// The exile whose object is picked or announced, and the counter instruction
+/// that follows it, from one parsed card.
+fn exile_then_counter_nodes(
+    parsed: &crate::parser::oracle::ParsedAbilities,
+) -> (&AbilityDefinition, &AbilityDefinition) {
+    let nodes = parsed_ability_nodes(parsed);
+    let exile = nodes
+        .iter()
+        .find(|node| {
+            matches!(
+                &*node.effect,
+                Effect::ChangeZone {
+                    destination: Zone::Exile,
+                    ..
+                }
+            )
+        })
+        .unwrap_or_else(|| panic!("no exile instruction in {nodes:?}"));
+    let counter = nodes
+        .iter()
+        .find(|node| matches!(&*node.effect, Effect::PutCounter { .. }))
+        .unwrap_or_else(|| panic!("no counter instruction in {nodes:?}"));
+    (exile, counter)
+}
+
+fn put_counter_target(def: &AbilityDefinition) -> &TargetFilter {
+    match &*def.effect {
+        Effect::PutCounter { target, .. } => target,
+        other => panic!("expected PutCounter, got {other:?}"),
+    }
+}
+
+/// CR 400.7j + CR 608.2c: "exile a <card> and put a <kind> counter on it" binds
+/// "it" to the card exiled by a pick made during resolution. Verbatim printed
+/// cards, one per wording in the class.
+#[test]
+fn counter_pronoun_after_resolution_exile_pick_binds_the_exiled_card() {
+    const ALAUNDO: &str = "{T}: Draw a card, then exile a card from your hand and put a number of time counters on it equal to its mana value. It gains \"When the last time counter is removed from this card, if it's exiled, you may cast it without paying its mana cost. If you cast a creature spell this way, it gains haste until end of turn.\" Then remove a time counter from each other card you own in exile.";
+    const UVILDA: &str = "{T}: You may exile an instant or sorcery card from your hand and put three refine counters on it. It gains \"At the beginning of your upkeep, if this card is exiled, remove a refine counter from it\" and \"When the last refine counter is removed from this card, if it's exiled, you may cast it. It costs {4} less to cast this way.\"";
+    const MASTER: &str = "Body Thief — When you cast this spell, you may exile a creature you control and put a takeover counter on it.\nYou may have The Master enter as a copy of a creature card in exile with a takeover counter on it.";
+    const MAIRSIL: &str = "When Mairsil enters, you may exile an artifact or creature card from your hand or graveyard and put a cage counter on it.\nMairsil has all activated abilities of all cards you own in exile with cage counters on them. You may activate each of those abilities only once each turn.";
+
+    for (name, text) in [
+        ("Alaundo the Seer", ALAUNDO),
+        ("Uvilda, Dean of Perfection", UVILDA),
+        ("The Master, Formed Anew", MASTER),
+        ("Mairsil, the Pretender", MAIRSIL),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &["Creature".to_string()], &[]);
+        let (exile, counter) = exile_then_counter_nodes(&parsed);
+        assert_eq!(
+            exile.target_choice_timing,
+            TargetChoiceTiming::Resolution,
+            "{name}"
+        );
+        assert_eq!(
+            put_counter_target(counter),
+            &exiled_caused_tracked_set(),
+            "{name}"
+        );
+    }
+
+    // Alaundo's later sentences are untouched: the grant keeps its referent and
+    // the unsupported counter removal stays an honest gap.
+    let parsed = parse_oracle_text(
+        ALAUNDO,
+        "Alaundo the Seer",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let nodes = parsed_ability_nodes(&parsed);
+    assert!(
+        nodes.iter().any(|node| matches!(
+            &*node.effect,
+            Effect::GenericEffect { static_abilities, .. }
+                if static_abilities
+                    .iter()
+                    .any(|def| def.affected == Some(TargetFilter::ParentTarget))
+        )),
+        "the \"It gains\" grant must keep its ParentTarget subject, got {nodes:?}"
+    );
+    assert!(
+        nodes.iter().any(|node| matches!(
+            &*node.effect,
+            Effect::Unimplemented { description: Some(text), .. }
+                if text.contains("remove a time counter from each other card")
+        )),
+        "the counter removal must stay Unimplemented, got {nodes:?}"
+    );
+}
+
+/// Regression guard for the existing parser binding in these synthetic clauses:
+/// after the same resolution-time exile pick, "that creature" and a conditional
+/// "it" keep the referent they had.
+///
+/// Both texts are synthetic. No printed card puts a counter on "that creature" in
+/// the same sentence as an untargeted exile; the nearest is Heated Argument, whose
+/// "that creature's controller" follows an untargeted graveyard exile. No printed
+/// card has the second shape; the nearest is Imoen, Honorable Trickster ("you may
+/// exile an instant or sorcery card from your graveyard. If you do, put a +1/+1
+/// counter on each creature you control").
+#[test]
+fn counter_after_resolution_exile_pick_keeps_other_referents() {
+    for text in [
+        "{T}: Tap target creature. Exile a card from your hand and put a stun counter on that creature.",
+        "Whenever another creature you control enters, you may exile a card from your graveyard. If you do, put a cage counter on it.",
+    ] {
+        let parsed = parse_oracle_text(
+            text,
+            "Referent Probe",
+            &[],
+            &["Creature".to_string()],
+            &[],
+        );
+        let (exile, counter) = exile_then_counter_nodes(&parsed);
+        assert_eq!(
+            exile.target_choice_timing,
+            TargetChoiceTiming::Resolution,
+            "{text}"
+        );
+        assert_eq!(
+            put_counter_target(counter),
+            &TargetFilter::ParentTarget,
+            "{text}"
+        );
+    }
+}
+
+/// CR 608.2c: when the exiled card was announced as a target, "it" is that target.
+#[test]
+fn counter_pronoun_after_targeted_exile_keeps_the_target() {
+    const LARA: &str = "First strike, reach\nWhenever Lara Croft attacks, exile up to one target legendary artifact card or legendary land card from a graveyard and put a discovery counter on it. You may play a card from exile with a discovery counter on it this turn.\nRaid — At end of combat on your turn, if you attacked this turn, create a Treasure token.";
+    let parsed = parse_oracle_text(
+        LARA,
+        "Lara Croft, Tomb Raider",
+        &["first strike".to_string(), "reach".to_string()],
+        &["Creature".to_string()],
+        &[],
+    );
+    let (exile, counter) = exile_then_counter_nodes(&parsed);
+    assert_eq!(exile.target_choice_timing, TargetChoiceTiming::Stack);
+    assert_eq!(put_counter_target(counter), &TargetFilter::ParentTarget);
 }

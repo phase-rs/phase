@@ -3652,12 +3652,7 @@ fn apply_token_modifications(
             // the copiable keyword set, idempotently, mirroring `extra_keywords`.
             ContinuousModification::AddKeyword { keyword } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    if !token.keywords.contains(keyword) {
-                        token.keywords.push(keyword.clone());
-                    }
-                    if !token.base_keywords.contains(keyword) {
-                        token.base_keywords.push(keyword.clone());
-                    }
+                    super::token::add_copy_exception_keyword(token, keyword);
                 }
             }
             // Other layered-only modifications (CopyValues, ChangeController,
@@ -4007,15 +4002,7 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
                 token.static_definitions.push(static_def);
             }
             ContinuousModification::AddKeyword { keyword } => {
-                if !token.keywords.contains(keyword) {
-                    token.keywords.push(keyword.clone());
-                }
-                if !token.base_keywords.contains(keyword) {
-                    token.base_keywords.push(keyword.clone());
-                }
-                // CR 702.73a + CR 604.3a: Changeling acquired through a copy
-                // effect is the characteristic-defining ability.
-                super::token::ensure_changeling_cda(token);
+                super::token::add_copy_exception_keyword(token, keyword);
             }
             _ => {}
         }
