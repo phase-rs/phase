@@ -820,6 +820,19 @@ pub(crate) enum ContinuationAst {
     /// creation clause — source-defined token P/T printed as a separate
     /// sentence.
     TokenSourcePowerToughness { power: PtValue, toughness: PtValue },
+    /// CR 707.9a + CR 707.9b: a sentence after a token-copy instruction that
+    /// goes on defining the token ("Its equip cost is equal to its mana cost,
+    /// and it has \"<ability>\"" — The Miniaturizer). The modifications join the
+    /// copy's own exceptions, so they are part of the token's copiable values.
+    CopyTokenExceptions {
+        modifications: Vec<ContinuousModification>,
+    },
+    /// CR 707.2 + CR 608.2c: ", and that creature becomes a copy of ~" after
+    /// "~ becomes a copy of that creature" (Kallist Rhoka). Turns the preceding
+    /// self-copy into a swap ([`CopyRecipient::Exchange`]).
+    ///
+    /// [`CopyRecipient::Exchange`]: crate::types::ability::CopyRecipient::Exchange
+    BecomeCopyExchange,
     /// "After that turn, that player takes an extra turn." after a controlled-turn effect.
     GrantExtraTurnAfterControlledTurn,
     /// CR 701.20a: "Put that card [onto the battlefield / into your hand]" after RevealUntil —
@@ -2492,11 +2505,11 @@ pub(crate) enum CostResourceImperativeAst {
     /// The Effect is already fully constructed by try_parse_damage.
     DamageEffect(Box<Effect>),
     /// CR 118.1: `pay {cost}` as an effect verb (mana, life, energy, …) carrying
-    /// the unified `AbilityCost`, plus the resolution-time multiplier when the
-    /// clause scales the cost by a player-chosen amount (`pay any amount of {R}`,
-    /// CR 107.1c + CR 107.3f): lowered to `Effect::PayCost { cost, scale, .. }`;
-    /// `scale` is `Some(Ref(Variable "X"))` only for that clause and `None` for
-    /// every other payment.
+    /// the unified `AbilityCost`, lowered to `Effect::PayCost { cost, scale, .. }`.
+    /// `scale` is the resolution-time multiplier: the bare `Variable "X"` for a
+    /// player-chosen amount (`pay any amount of {R}`, CR 107.1c), a
+    /// count for `pay {1} for each artifact they control` (CR 608.2h), and `None`
+    /// for every other payment.
     Pay {
         cost: AbilityCost,
         scale: Option<QuantityExpr>,

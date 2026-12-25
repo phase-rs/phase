@@ -439,6 +439,7 @@ mod tests {
                 importance,
                 ..LogPresentation::default()
             },
+            token_image_ref: None,
         }
     }
 
