@@ -117,7 +117,7 @@ fn legal_sets_none_and_some_are_distinguishable() {
 fn validate_custom_rules_consistency_accepts_matching_id() {
     let rules = sample_rules(5);
     let config = FormatConfig {
-            custom_rules: Some(Box::new(rules.clone())),
+        custom_rules: Some(Box::new(rules.clone())),
         deck_size_origin: Default::default(),
         ..FormatConfig {
             universes_beyond: Default::default(),

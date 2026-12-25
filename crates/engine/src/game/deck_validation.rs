@@ -672,7 +672,10 @@ fn evaluate_deck_compatibility_summary(
 /// against every card reference in the submission (main, sideboard, commander,
 /// signature spell, companion, and the auxiliary decks). The card flag comes
 /// from the export (`CardDatabase::is_universes_beyond`).
-fn universes_beyond_violations(db: &CardDatabase, request: &DeckCompatibilityRequest) -> Vec<String> {
+fn universes_beyond_violations(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+) -> Vec<String> {
     if request.universes_beyond_policy() != UniversesBeyondPolicy::Banned {
         return Vec::new();
     }
@@ -748,7 +751,8 @@ pub fn validate_deck_for_format(
     // builder-only Maybeboard staging area and the engine drops it at load
     // time, so they are never BO3-ready regardless of slot occupancy.
     let bo3_ready = !request.sideboard.is_empty() && request.commander.is_empty();
-    let (compatible, mut reasons) = evaluate_selected_format(db, request, &unknown_cards, bo3_ready);
+    let (compatible, mut reasons) =
+        evaluate_selected_format(db, request, &unknown_cards, bo3_ready);
     let ub = universes_beyond_violations(db, request);
     match compatible {
         Some(false) => {
@@ -14136,11 +14140,15 @@ mod tests {
         // Banned rejects the same legal Standard deck...
         let err = validate_deck_for_format(
             &db,
-            &request(Some(UniversesBeyondPolicy::Banned), legal_60_main("UB Banger")),
+            &request(
+                Some(UniversesBeyondPolicy::Banned),
+                legal_60_main("UB Banger"),
+            ),
         )
         .expect_err("a Banned policy must reject a deck holding a Universes Beyond card");
         assert!(
-            err.iter().any(|reason| reason == "UB Banger is a Universes Beyond card"),
+            err.iter()
+                .any(|reason| reason == "UB Banger is a Universes Beyond card"),
             "the rejection must name the offending card, got: {err:?}"
         );
 
@@ -14148,7 +14156,10 @@ mod tests {
         assert!(
             validate_deck_for_format(
                 &db,
-                &request(Some(UniversesBeyondPolicy::Banned), legal_60_main("Clean Card"))
+                &request(
+                    Some(UniversesBeyondPolicy::Banned),
+                    legal_60_main("Clean Card")
+                )
             )
             .is_ok(),
             "the ban must not reject decks without Universes Beyond cards"
@@ -14157,7 +14168,10 @@ mod tests {
         // The hint path gives the same answer.
         let hint = evaluate_deck_compatibility(
             &db,
-            &request(Some(UniversesBeyondPolicy::Banned), legal_60_main("UB Banger")),
+            &request(
+                Some(UniversesBeyondPolicy::Banned),
+                legal_60_main("UB Banger"),
+            ),
         );
         assert_eq!(hint.selected_format_compatible, Some(false));
         assert!(

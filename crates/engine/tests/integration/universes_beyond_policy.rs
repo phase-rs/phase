@@ -83,7 +83,8 @@ fn universes_beyond_banned_rejects_a_legal_ub_deck_at_the_gate() {
     )
     .expect_err("Banned must reject a deck holding a Universes Beyond card");
     assert!(
-        err.iter().any(|reason| reason == "The One Ring is a Universes Beyond card"),
+        err.iter()
+            .any(|reason| reason == "The One Ring is a Universes Beyond card"),
         "got: {err:?}"
     );
 }
@@ -94,7 +95,10 @@ fn universes_beyond_banned_rejects_the_sideboard_copy_too() {
     let mut request = request(sixty("Clean Card"), Some(UniversesBeyondPolicy::Banned));
     request.sideboard = vec!["The One Ring".to_string()];
     let err = validate_deck_for_format(&db, &request).expect_err("sideboard UB card rejected");
-    assert!(err.iter().any(|reason| reason.contains("The One Ring")), "got: {err:?}");
+    assert!(
+        err.iter().any(|reason| reason.contains("The One Ring")),
+        "got: {err:?}"
+    );
 }
 
 #[test]
@@ -122,7 +126,10 @@ fn universes_beyond_allowed_and_default_accept_ub_cards() {
         ),
         Ok(())
     );
-    assert_eq!(UniversesBeyondPolicy::default(), UniversesBeyondPolicy::Allowed);
+    assert_eq!(
+        UniversesBeyondPolicy::default(),
+        UniversesBeyondPolicy::Allowed
+    );
 }
 
 #[test]
@@ -138,7 +145,10 @@ fn resolved_format_config_carries_the_policy_without_a_request_override() {
     };
     let err = validate_deck_for_format(&db, &request)
         .expect_err("a Resolved config carrying Banned must be enforced");
-    assert!(err.iter().any(|reason| reason.contains("The One Ring")), "got: {err:?}");
+    assert!(
+        err.iter().any(|reason| reason.contains("The One Ring")),
+        "got: {err:?}"
+    );
 }
 
 #[test]
@@ -157,8 +167,7 @@ fn hint_path_agrees_with_the_gate() {
         full.selected_format_reasons
     );
 
-    let mut summary_request =
-        request(sixty("The One Ring"), Some(UniversesBeyondPolicy::Banned));
+    let mut summary_request = request(sixty("The One Ring"), Some(UniversesBeyondPolicy::Banned));
     summary_request.summary_only = true;
     let summary = evaluate_deck_compatibility(&db, &summary_request);
     assert_eq!(summary.selected_format_compatible, Some(false));
