@@ -1326,54 +1326,71 @@ fn project_face_down_identities(
         .chain(state.stack.iter().map(|entry| entry.id))
         .chain(state.resolving_stack_entry.iter().map(|entry| entry.id))
     {
-        let Some(source) = state.objects.get(&obj_id) else {
-            continue;
-        };
-        if !source.face_down
-            && source.zone == Zone::Battlefield
-            && source.component_face_down == Some(true)
-        {
-            if !game_over && !may_look(obj_id, source.controller) {
-                projections.insert(obj_id, IdentityProjection::FaceDownComponentRedacted);
-            }
-            continue;
+        if let Some(projection) = face_down_identity(state, obj_id, &may_look) {
+            projections.insert(obj_id, projection);
         }
-        if !source.face_down
-            || (source.back_face.is_none()
-                // An older recording's look-ahead passed over a pile it had already blanked.
-                && (source.component_face_down != Some(true)
-                    || state.card_identity_rules == CardIdentityRules::Lost))
-        {
-            continue;
-        }
-        // CR 601.2a + CR 708.5: while a cross-owner cast (e.g., from face-down exile
-        // via Gonti) is announced on the stack and paused during payment before
-        // `finalize_cast`, `source.controller` is still the card's owner while the
-        // live `StackEntry.controller` is the caster. Resolve face-down spell
-        // visibility from the stack entry's controller so the opponent owner cannot
-        // read their exiled card and the caster keeps visibility of their own spell.
-        let controller = state
-            .stack
-            .iter()
-            .chain(state.resolving_stack_entry.iter())
-            .find(|entry| entry.id == obj_id)
-            .map_or(source.controller, |entry| entry.controller);
-        // CR 708.5: the controller always sees their own face-down
-        // permanents and spells. A non-controller viewer may additionally see this
-        // face-down permanent if they control an active "you may look at
-        // face-down [filter] any time" static (CR 708.5 exception) whose
-        // affected filter matches this permanent.
-        // CR 708.9: at the end of each game, all face-down permanents,
-        // components of merged permanents, and spells are revealed to all players.
-        projections.insert(
-            obj_id,
-            if game_over || may_look(obj_id, controller) {
-                IdentityProjection::FaceDownRevealed
-            } else {
-                IdentityProjection::FaceDownRedacted
-            },
-        );
     }
+}
+
+/// The face-down decision for one battlefield, command-zone or stack object. `None` leaves
+/// whatever its zone says.
+fn face_down_identity(
+    state: &GameState,
+    obj_id: ObjectId,
+    may_look: impl Fn(ObjectId, PlayerId) -> bool,
+) -> Option<IdentityProjection> {
+    let game_over = matches!(state.waiting_for, WaitingFor::GameOver { .. });
+    let source = state.objects.get(&obj_id)?;
+    if !source.face_down
+        && source.zone == Zone::Battlefield
+        && source.component_face_down == Some(true)
+    {
+        return (!game_over && !may_look(obj_id, source.controller))
+            .then_some(IdentityProjection::FaceDownComponentRedacted);
+    }
+    if !source.face_down
+        || (source.back_face.is_none()
+            // An older recording's look-ahead passed over a pile it had already blanked.
+            && (source.component_face_down != Some(true)
+                || state.card_identity_rules == CardIdentityRules::Lost))
+    {
+        return None;
+    }
+    // CR 601.2a + CR 708.5: while a cross-owner cast (e.g., from face-down exile
+    // via Gonti) is announced on the stack and paused during payment before
+    // `finalize_cast`, `source.controller` is still the card's owner while the
+    // live `StackEntry.controller` is the caster. Resolve face-down spell
+    // visibility from the stack entry's controller so the opponent owner cannot
+    // read their exiled card and the caster keeps visibility of their own spell.
+    let controller = state
+        .stack
+        .iter()
+        .chain(state.resolving_stack_entry.iter())
+        .find(|entry| entry.id == obj_id)
+        .map_or(source.controller, |entry| entry.controller);
+    // CR 708.5: the controller always sees their own face-down
+    // permanents and spells. A non-controller viewer may additionally see this
+    // face-down permanent if they control an active "you may look at
+    // face-down [filter] any time" static (CR 708.5 exception) whose
+    // affected filter matches this permanent.
+    // CR 708.9: at the end of each game, all face-down permanents,
+    // components of merged permanents, and spells are revealed to all players.
+    Some(if game_over || may_look(obj_id, controller) {
+        IdentityProjection::FaceDownRevealed
+    } else {
+        IdentityProjection::FaceDownRedacted
+    })
+}
+
+/// Whether an effect shows this card, in a zone that hides it, to every player.
+fn shown_to_everyone(state: &GameState, object_id: ObjectId) -> bool {
+    // CR 701.20e + CR 701.62a: the two cards of a pending manifest dread are looked at, not
+    // revealed, although `revealed_cards` holds them.
+    revealed_to_every_seat(state, &state.revealed_cards, object_id)
+        || stack_bound_reveal_unhides(state, object_id)
+        || state.objects.get(&object_id).is_some_and(|object| {
+            state.public_revealed_cards.contains(&object_id) && object.zone != Zone::Library
+        })
 }
 
 /// CR 400.2 + CR 406.3 + CR 708.5: an unseated wire observer has no player ID
@@ -1386,14 +1403,7 @@ pub(crate) fn identity_projection_for_unseated_viewer(
 ) -> BTreeMap<ObjectId, IdentityProjection> {
     let mut projections = BTreeMap::new();
     let mut hide_if_private = |object_id: ObjectId| {
-        // CR 701.20e + CR 701.62a: the two cards of a pending manifest dread are looked at, not
-        // revealed, although `revealed_cards` holds them.
-        let public = revealed_to_every_seat(state, &state.revealed_cards, object_id)
-            || stack_bound_reveal_unhides(state, object_id)
-            || state.objects.get(&object_id).is_some_and(|object| {
-                state.public_revealed_cards.contains(&object_id) && object.zone != Zone::Library
-            });
-        if !public {
+        if !shown_to_everyone(state, object_id) {
             projections.insert(object_id, IdentityProjection::Hidden);
         }
     };
@@ -1426,6 +1436,45 @@ pub(crate) fn identity_projection_for_unseated_viewer(
     }
     project_face_down_identities(state, &mut projections, |_, _| false);
     projections
+}
+
+/// [`identity_projection_for_unseated_viewer`] for one object of a running game, without
+/// building the map.
+pub(crate) fn unseated_identity(state: &GameState, id: ObjectId) -> Option<IdentityProjection> {
+    let object = state.objects.get(&id)?;
+    let may_be_redacted = object.face_down || object.component_face_down == Some(true);
+    // Membership in the lists, not `object.zone`, as in `project_face_down_identities`: a card
+    // cast from face-down exile is still in exile while its id is on the stack.
+    let in_face_down_pass = || {
+        state.battlefield.contains(&id)
+            || state.command_zone.contains(&id)
+            || state
+                .stack
+                .iter()
+                .chain(state.resolving_stack_entry.iter())
+                .any(|entry| entry.id == id)
+    };
+    if may_be_redacted && in_face_down_pass() {
+        if let Some(projection) = face_down_identity(state, id, |_, _| false) {
+            return Some(projection);
+        }
+    }
+    let in_hidden_zone = match object.zone {
+        Zone::Hand | Zone::Library => true,
+        Zone::Exile => object.face_down,
+        Zone::Command => {
+            let in_player_deck = state.players.iter().any(|player| {
+                player.attraction_deck.contains(&id) || player.contraption_deck.contains(&id)
+            });
+            in_player_deck
+                || (object.face_down
+                    && (state.planar_deck.contains(&id)
+                        || state.scheme_deck.contains(&id)
+                        || state.boss_deck.contains(&id)))
+        }
+        Zone::Battlefield | Zone::Stack | Zone::Graveyard => false,
+    };
+    (in_hidden_zone && !shown_to_everyone(state, id)).then_some(IdentityProjection::Hidden)
 }
 
 /// CR 732.2a: the board a loop-shortcut DETECTION drive is entitled to reason about — a
@@ -2140,6 +2189,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.play_trace = None;
     // Viewers receive the record as `DerivedViews::game_record`.
     filtered.game_record = Default::default();
+    // No viewer receives the running count; a finished game's record holds the best of it.
+    filtered.damage_tally = Default::default();
     filtered.settled_discards_this_way = None;
     filtered.spell_cast_reversal = None;
     filtered.activation_reversal = None;
@@ -11241,6 +11292,106 @@ mod tests {
             ("Secret Victim".to_string(), true),
             "the owner keeps the record"
         );
+    }
+
+    /// The reader for one object decides like the map of the whole game (CR 400.2 + CR 406.3 +
+    /// CR 701.62a + CR 708.5 + CR 730.2e).
+    #[test]
+    fn unseated_identity_agrees_with_the_unseated_projection() {
+        fn add(state: &mut GameState, name: &str, zone: Zone) -> ObjectId {
+            let card_id = CardId(state.next_object_id);
+            create_object(state, card_id, P0, name.to_string(), zone)
+        }
+        fn turn_down(state: &mut GameState, id: ObjectId) {
+            let object = state.objects.get_mut(&id).unwrap();
+            object.back_face = Some(snapshot_object_face(object));
+            object.face_down = true;
+            object.name.clear();
+        }
+        let mut state = GameState::new_two_player(42);
+        let state = &mut state;
+        let in_hand = add(state, "In hand", Zone::Hand);
+        let in_library = add(state, "In library", Zone::Library);
+        let revealed = add(state, "Revealed", Zone::Hand);
+        state.revealed_cards.insert(revealed);
+        let shown_before = add(state, "Shown before", Zone::Hand);
+        state.public_revealed_cards.insert(shown_before);
+        let drawn_back = add(state, "Put back", Zone::Library);
+        state.public_revealed_cards.insert(drawn_back);
+        let face_down = add(state, "Face down", Zone::Battlefield);
+        turn_down(state, face_down);
+        let pile = add(state, "Top of a pile", Zone::Battlefield);
+        state.objects.get_mut(&pile).unwrap().component_face_down = Some(true);
+        let exiled = add(state, "Exiled face down", Zone::Exile);
+        state.objects.get_mut(&exiled).unwrap().face_down = true;
+        let exiled_revealed = add(state, "Two faces, revealed", Zone::Exile);
+        turn_down(state, exiled_revealed);
+        state.revealed_cards.insert(exiled_revealed);
+        let cast_from_exile = add(state, "Cast from exile", Zone::Exile);
+        turn_down(state, cast_from_exile);
+        let spell = add(state, "Spell", Zone::Stack);
+        for id in [cast_from_exile, spell] {
+            state.stack.push_back(StackEntry {
+                id,
+                source_id: id,
+                controller: P0,
+                kind: StackEntryKind::Spell {
+                    card_id: CardId(1),
+                    ability: None,
+                    casting_variant: CastingVariant::default(),
+                    actual_mana_spent: 0,
+                },
+            });
+        }
+        let attraction = add(state, "Attraction", Zone::Command);
+        state.players[0].attraction_deck.push_back(attraction);
+        let scheme = add(state, "Scheme", Zone::Command);
+        state.objects.get_mut(&scheme).unwrap().face_down = true;
+        state.scheme_deck.push_back(scheme);
+        let in_graveyard = add(state, "In graveyard", Zone::Graveyard);
+        let looked_at = add(state, "Looked at for manifest dread", Zone::Library);
+        state.revealed_cards.insert(looked_at);
+        state.waiting_for = WaitingFor::ManifestDreadChoice {
+            player: P0,
+            cards: vec![looked_at],
+            source_id: spell,
+        };
+
+        let map = identity_projection_for_unseated_viewer(state);
+        for (id, object) in state.objects.iter() {
+            assert_eq!(
+                unseated_identity(state, *id),
+                map.get(id).copied(),
+                "{:?} {:?}",
+                object.name,
+                object.zone
+            );
+        }
+        use IdentityProjection::{FaceDownComponentRedacted, FaceDownRedacted, Hidden};
+        for (id, expected) in [
+            (in_hand, Some(Hidden)),
+            (in_library, Some(Hidden)),
+            (revealed, None),
+            (shown_before, None),
+            (drawn_back, Some(Hidden)),
+            (face_down, Some(FaceDownRedacted)),
+            (pile, Some(FaceDownComponentRedacted)),
+            (exiled, Some(Hidden)),
+            (exiled_revealed, None),
+            (cast_from_exile, Some(FaceDownRedacted)),
+            (spell, None),
+            (attraction, Some(Hidden)),
+            (scheme, Some(Hidden)),
+            (in_graveyard, None),
+            (looked_at, Some(Hidden)),
+        ] {
+            assert_eq!(
+                unseated_identity(state, id),
+                expected,
+                "{:?}",
+                state.objects[&id].name
+            );
+        }
     }
 
     /// V-1 (CR 400.2 + CR 701.20a + CR 701.62a): `revealed_to_every_seat` is

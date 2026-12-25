@@ -1,13 +1,18 @@
 //! Who left the game, when and why, and how each finished game of the match ended.
 //!
 //! History for the end-of-game screen. No game rule reads it. Written only by
-//! `game::game_record`, and public: every viewer receives the same record.
+//! `game::game_record`, and public: every viewer receives the same record. Only
+//! [`DamageTally`] is never sent; the best of its cards are published when the game ends.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::card::{PrintedCardRef, TokenArtDescriptor, TokenImageRef};
+use super::card_printing::SharedPrinting;
 use super::events::LossReason;
+use super::object_data::DisplaySource;
 use super::player::PlayerId;
 
 /// The departures of the game on the board and the finished games of its match.
@@ -45,6 +50,17 @@ pub struct DepartedPlayer {
     /// without a life total and where a loop made it unbounded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub life: Option<i32>,
+    /// CR 903.10a: the commander whose combat damage they lost to. Absent unless it is certain
+    /// which one it was, and every player could see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commander: Option<LethalCommander>,
+}
+
+/// A commander as it was when it dealt its last combat damage to the player who lost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LethalCommander {
+    pub name: String,
+    pub controller: PlayerId,
 }
 
 /// CR 104.1: the frozen result of one finished game.
@@ -60,6 +76,62 @@ pub struct FinishedGame {
     pub standings: Vec<GameStanding>,
     /// A player is out whose departure was not recorded: the game was saved by a version
     /// without this record.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+    /// Each player's card with the most damage to opponents, in seat order. A player whose
+    /// cards dealt none has no entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top_cards: Vec<TopCard>,
+    /// The winning side's best card. Absent in a draw, and when none of its cards has an entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headline_card: Option<TopCard>,
+    /// See [`DamageTally::partial`]. Always written: a version without the count left it out, so
+    /// a result that lacks it was not counted.
+    #[serde(default = "not_counted")]
+    pub damage_partial: bool,
+}
+
+fn not_counted() -> bool {
+    true
+}
+
+/// What every player could see of a card at the moment it dealt damage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShownCard {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "is_card_display")]
+    pub display_source: DisplaySource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub printed_ref: Option<PrintedCardRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub printing: Option<SharedPrinting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_image_ref: Option<TokenImageRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_art: Option<TokenArtDescriptor>,
+}
+
+fn is_card_display(source: &DisplaySource) -> bool {
+    *source == DisplaySource::Card
+}
+
+/// The damage all cards of one name dealt to opponents of the player who controlled them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopCard {
+    pub player: PlayerId,
+    #[serde(flatten)]
+    pub card: Arc<ShownCard>,
+    pub damage: u32,
+}
+
+/// The running count of the game on the board. Never sent to a viewer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DamageTally {
+    /// In the order each card first dealt damage.
+    #[serde(default)]
+    pub cards: Vec<TopCard>,
+    /// Some damage of this game was not counted: it began before this count existed, or the
+    /// engine ruled an endless loop won and skipped its repetitions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
 }

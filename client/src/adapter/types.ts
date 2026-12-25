@@ -5139,6 +5139,9 @@ export interface DepartedPlayer {
   /** The life total they left with, the team's where it is shared. Absent without a life
    *  total and where a loop made it unbounded. */
   life?: number;
+  /** The commander whose combat damage they lost to and who controlled it then. Absent unless
+   *  it is certain which one it was, and every player could see it. */
+  commander?: { name: string; controller: PlayerId };
 }
 
 /** One life total's place; tied standings share a place. */
@@ -5162,6 +5165,26 @@ export interface FinishedGame {
   standings: GameStanding[];
   /** Someone is out whose departure was not recorded (a save from an older version). */
   partial?: true;
+  /** Each player's card with the most damage to opponents, in seat order. */
+  top_cards?: TopCard[];
+  /** The winning side's best card. Absent in a draw, and when none of its cards has an entry. */
+  headline_card?: TopCard;
+  /** Some damage of this game was not counted: a save from an older version, or an endless
+   *  loop the engine ruled won. Absent from an engine that doesn't count: then nothing was
+   *  counted either. */
+  damage_partial?: boolean;
+}
+
+/** The damage all cards of one name dealt to opponents of the player who controlled them. */
+export interface TopCard {
+  player: PlayerId;
+  name: string;
+  display_source?: "Card" | "Token";
+  printed_ref?: PrintedCardRef;
+  printing?: CardPrinting;
+  token_image_ref?: TokenImageRef;
+  token_art?: TokenArtDescriptor;
+  damage: number;
 }
 
 /** The same for every viewer. */

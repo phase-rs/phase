@@ -39491,6 +39491,11 @@ declare_game_state! {
     /// No rule reads it, so it is display-only and never part of state identity.
     #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
     pub game_record: DisplayOnly<Option<Arc<super::game_record::GameRecord>>>,
+    /// The damage each card dealt to opponents in the game on the board; `None` only in a game
+    /// saved before this count existed. Written only by `game::game_record`. Display-only like
+    /// `game_record`, and no viewer receives it.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+    pub damage_tally: DisplayOnly<Option<Arc<super::game_record::DamageTally>>>,
     #[serde(default = "default_game_number")]
     pub game_number: u8,
     #[serde(default)]
@@ -52433,6 +52438,7 @@ impl GameState {
             match_score: MatchScore::default(),
             match_forfeit_result: None,
             game_record: Default::default(),
+            damage_tally: DisplayOnly::new(Some(Arc::default())),
             game_number: default_game_number(),
             current_starting_player: starting_player,
             next_game_chooser: None,
@@ -57338,6 +57344,8 @@ impl GameState {
             match_score: _,
             match_forfeit_result: _,
             game_record: _,
+            // Display-only: the game's damage per card. No rule reads it.
+            damage_tally: _,
             game_number: _,
             current_starting_player: _,
             next_game_chooser: _,
@@ -58790,6 +58798,9 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // `game_record`: EXCLUDED (display-only history). What it says of the position, who is
         // out and which game of the match it is, is compared through its own fields.
         game_record: _,
+        // `damage_tally`: EXCLUDED (display-only history). No rule reads it; this turn's hits are
+        // compared through `damage_dealt_this_turn`.
+        damage_tally: _,
         game_number: _,
         current_starting_player: _,
         next_game_chooser: _,

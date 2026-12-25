@@ -732,6 +732,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         match_forfeit_result,
         // Display-only history (likewise omitted from `PartialEq for GameState`).
         game_record: _,
+        // Display-only: the game's damage per card. No rule reads it.
+        damage_tally: _,
         game_number,
         current_starting_player,
         next_game_chooser,
