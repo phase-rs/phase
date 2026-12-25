@@ -3326,6 +3326,16 @@ pub(super) fn usable_mana_coverage(
                     if matches!(produced, ManaProduction::AnyCombination { .. })
                         || !adds_fixed_amount(produced)
             );
+        // It can sacrifice Blood Pet before Gaea's Cradle counts creatures, or an artifact
+        // that Mox Opal's metalcraft needs.
+        let loses_to_sacrifice = (!ability.activation_restrictions.is_empty()
+            || matches!(
+                &*ability.effect,
+                Effect::Mana { produced, .. } if !adds_fixed_amount(produced)
+            ))
+            && abilities
+                .iter()
+                .any(|(other, _, second)| other != id && cost_includes_sacrifice(&second.cost));
         // Of two abilities of one permanent it plans one, and not always the larger one
         // (Crystal Vein). Blood Pet under Cryptolith Rite can use both.
         let is_second_ability = abilities.iter().any(|(other, other_index, second)| {
@@ -3341,6 +3351,7 @@ pub(super) fn usable_mana_coverage(
             || is_tap_payment
             || !is_sized
             || costs_mana_for_unknown_amount
+            || loses_to_sacrifice
             || is_second_ability
     };
     // For {1}{G}{G} the Auto payer plans one Island beside two Prophetic Prisms ("{1}, {T}:

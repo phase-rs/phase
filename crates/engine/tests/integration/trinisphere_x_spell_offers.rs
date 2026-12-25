@@ -765,6 +765,24 @@ fn x_spells_are_offered_when_repeated_or_hand_mana_abilities_pay_three() {
                 ("Study Hall", Battlefield),
             ],
         ),
+        // Gaea's Cradle counts Blood Pet and the other creature before Blood Pet is sacrificed.
+        (
+            chalice,
+            (0, RED),
+            1,
+            &[("Gaea's Cradle", Battlefield), ("Blood Pet", Battlefield)],
+        ),
+        // Mox Opal's metalcraft counts Lotus Petal before it is sacrificed.
+        (
+            chalice,
+            (1, RED),
+            0,
+            &[
+                ("Mox Opal", Battlefield),
+                ("Lotus Petal", Battlefield),
+                relic,
+            ],
+        ),
         // Mana Flare doubles the Forest's {G} and Skirk Prospector adds {R}.
         (
             chalice,
