@@ -318,7 +318,21 @@ async function turnTo(page: Page, half: "closing" | "opening", share: number) {
 }
 
 /** The resting points of the same part while its turn is held edge-on, for a tile the row has resized. */
-async function restingOverhang(page: Page, part: string): Promise<Hits["at"] & { high: [number, number] }> {
+type Probes = { high: [number, number]; above: [number, number] };
+
+/** Waits until the tile has stood at one size for two frames in a row. */
+async function settled(page: Page, selector: string) {
+  await page.waitForFunction((wanted) => new Promise<boolean>((done) => {
+    const size = () => {
+      const box = document.querySelector(wanted)!.getBoundingClientRect();
+      return `${box.width}x${box.height}`;
+    };
+    const first = size();
+    requestAnimationFrame(() => requestAnimationFrame(() => done(size() === first)));
+  }), selector, { timeout: 30_000 });
+}
+
+async function restingOverhang(page: Page, part: string): Promise<Hits["at"] & Probes> {
   return page.evaluate(({ host, aura, part }) => {
     const turning = window as unknown as Turning;
     const times = turning.__turn.map((animation) => animation.currentTime);
@@ -328,9 +342,9 @@ async function restingOverhang(page: Page, part: string): Promise<Hits["at"] & {
     const box = document.querySelector(part)!.getBoundingClientRect();
     turning.__turn.forEach((animation, index) => { animation.currentTime = times[index]; });
     const y = box.top + box.height / 2;
-    // `high` is near the top of the overhang, where a box scaled short would miss it.
-    return { face: [box.right - 0.5, y], peek: [(box.right + behind.right) / 2, y], high: [box.right - 0.5, box.top + 3] } as
-      Hits["at"] & { high: [number, number] };
+    // `high` is near the top of the overhang, `above` just over the box beside the card.
+    return { face: [box.right - 0.5, y], peek: [(box.right + behind.right) / 2, y], high: [box.right - 0.5, box.top + 3],
+      above: [face.right + 1, box.top - 4] } as Hits["at"] & Probes;
   }, { host: `[data-permanent-card="${CARD}"]`, aura: `[data-permanent-card="${RANCOR}"]`, part });
 }
 
@@ -492,6 +506,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     await expect(tile).toHaveAttribute("data-card-turn-ring", "");
     await expect(page.locator("[data-card-turn-ring]")).toHaveCount(1);
 
+    await settled(page, host);
     const at = await restingOverhang(page, `${host} [data-card-label="power"]`);
     const edge = await edgeMidpoint(page);
     const overlap: [number, number] = [at.face[0] - 1, at.face[1]];
@@ -503,6 +518,10 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     await page.touchscreen.tap(at.high[0] - 1, at.high[1]);
     picked.push({ Object: CARD });
     await expect.poll(picks, "card CARD near the top of its new overhang").toEqual(picked);
+    await page.waitForTimeout(250);
+    await page.touchscreen.tap(...at.above);
+    picked.push({ Object: RANCOR });
+    await expect.poll(picks, "card RANCOR just above the box").toEqual(picked);
     await page.waitForTimeout(250);
     await page.touchscreen.tap(...edge);
     picked.push({ Object: RANCOR });
@@ -520,8 +539,8 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     ].map(({ name, subtypes, color }, index) => permanent(400 + index, name, "Creature", subtypes, [2, 2], {
       color: [color], base_color: [color],
     }));
-    const newcomer = permanent(410, "Craw Wurm", "Creature", ["Wurm"], [6, 4], {
-      color: ["Green"], base_color: ["Green"],
+    const newcomer = permanent(410, "Ashcoat Bear", "Creature", ["Bear"], [2, 2], {
+      color: ["Green"], base_color: ["Green"], keywords: ["Flash"], base_keywords: ["Flash"],
     });
     const turned = permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
       color: ["Blue"], base_color: ["Blue"], power: 4, attachments: [RANCOR],
@@ -539,7 +558,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     await turnTo(page, "closing", 0.99);
     const clip = await tile.evaluate((node) => (node as HTMLElement).style.getPropertyValue("--turn-hit-clip"));
 
-    // Craw Wurm, cast before the Trickster turned up, resolves once the trigger has: one more creature
+    // Ashcoat Bear has flash: cast with the Trickster's trigger on the stack and resolved after it, it
     // joins the row, so the row refits its cards smaller, and the turn goes on.
     deliver(boardState([turned, rancor, ...companions, newcomer], false), []);
     await page.waitForFunction(({ selector, width }) => {
@@ -552,6 +571,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     await expect(tile).toHaveAttribute("data-card-turning", "");
     await expect(page.locator("[data-card-turn-ring]")).toHaveCount(1);
 
+    await settled(page, host);
     const at = await restingOverhang(page, `${host} [data-card-label="power"]`);
     const edge = await edgeMidpoint(page);
     const overlap: [number, number] = [at.face[0] - 1, at.face[1]];
@@ -561,6 +581,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     }, point);
     expect(await ownerAt(overlap), "the new overhang").toBe(CARD);
     expect(await ownerAt([at.high[0] - 1, at.high[1]]), "near the top of the new overhang").toBe(CARD);
+    expect(await ownerAt(at.above), "just above the box").toBe(RANCOR);
     expect(await ownerAt(edge), "the exposed strip").toBe(RANCOR);
   });
 
