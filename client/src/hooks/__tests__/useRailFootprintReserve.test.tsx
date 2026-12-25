@@ -119,7 +119,10 @@ beforeEach(() => {
   vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => frames.push(frame));
   vi.stubGlobal("cancelAnimationFrame", () => undefined);
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.dataset.part === "rail" ? 200 : 1000;
+    if (this.dataset.part === "rail") return 200;
+    // The row lays out at the width its box has: a narrower window narrows both.
+    if (this.dataset.part === "row") return board.row.width;
+    return 1000;
   });
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
     const part = (this as HTMLElement).dataset.part;
@@ -603,5 +606,95 @@ describe("useRailFootprintReserve", () => {
     look();
     expect(padding()).toBe("");
     expect(element("lower").style.paddingRight).toBe("208px");
+  });
+
+  it("gives the row less room when the window narrows and its box gets narrower", () => {
+    render(<Seat permanents="1" />);
+    look();
+    look();
+    look();
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true]);
+
+    // The window narrowed: the row's box is 100px narrower and its cards moved with it, unchanged.
+    board = { ...board, row: rect(0, 300, 900, 250), card: rect(750, 450, 120, 90) };
+    look();
+    expect(padding()).toBe("108px");
+    expect(sized).toEqual([false, true, false, true]);
+  });
+
+  it("moves the room with the row's left edge when a side panel opens", () => {
+    render(<Seat permanents="1" />);
+    look();
+    look();
+    look();
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true]);
+
+    // A left side panel opens: the row and its cards stand 100px further right, unchanged.
+    board = { ...board, row: rect(100, 300, 1000, 250), card: rect(950, 450, 120, 90), second: rect(200, 450, 100, 90) };
+    look();
+    expect(padding()).toBe("308px");
+    expect(sized).toEqual([false, true, false, true]);
+  });
+
+  it("gives the room back when the hand grows and moves the row up", () => {
+    render(<Seat permanents="1" />);
+    look();
+    look();
+    look();
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true]);
+
+    // The hand grows: the row and its cards stand 100px higher, clear of the rail's lower part.
+    board = { ...board, row: rect(0, 200, 1000, 250), card: rect(850, 350, 120, 90), second: rect(100, 350, 100, 90) };
+    look();
+    expect(padding()).toBe("");
+    expect(sized).toEqual([false, true, false, false]);
+  });
+
+  it("measures again when a neighbor row grows and shrinks this row by more than 24px", () => {
+    render(<Seat permanents="1" />);
+    look();
+    look();
+    look();
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true]);
+
+    // The row below grows: this row is 50px shorter and its cards stand 50px higher, clear of the rail.
+    board = { ...board, row: rect(0, 300, 1000, 200), card: rect(850, 400, 120, 90), second: rect(100, 400, 100, 90) };
+    look();
+    expect(padding()).toBe("");
+    expect(sized).toEqual([false, true, false, false]);
+  });
+
+  it("takes more room when a rail part grows taller into the row's band", () => {
+    render(<Seat permanents="1" />);
+    look();
+    look();
+    look();
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true]);
+
+    // The status line (or life bar) grows taller in the rail, reaching down level with the row.
+    board = { ...board, rail: [rect(500, 100, 500, 240), board.rail[1]] };
+    look();
+    expect(padding()).toBe("508px");
+    expect(sized).toEqual([false, true, true]);
+  });
+
+  it("answers a seat zoom that changes the row's laid-out width while its painted box stays the same", () => {
+    render(<Seat permanents="1" />);
+    look();
+    look();
+    look();
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true]);
+
+    // A seat zoom of 2: the row paints the same 1000px box, but lays out 500px wide.
+    Object.defineProperty(element("row"), "offsetWidth", { configurable: true, get: () => 500 });
+    look();
+    expect(padding()).toBe("104px");
+    expect(sized).toEqual([false, true, true]);
   });
 });
