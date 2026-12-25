@@ -682,21 +682,10 @@ fn search_participants(
         Some(filter) if searcher_is_library_owner(filter) => searched_zone_owner,
         _ => ability.controller,
     };
-    let cause_controller = resolving_ability_controller(ability);
+    let cause_controller = ability.cause_controller();
     let library_prohibited = source_zones.contains(&Zone::Library)
         && is_library_search_prohibited(state, searcher, searched_zone_owner, cause_controller);
     Some((searcher, searched_zone_owner, library_prohibited))
-}
-
-/// CR 109.5: The controller of the resolving spell or ability. A per-player
-/// instruction ("each opponent may search their library") rebinds the acting
-/// controller to the participant; the controller it captured stays the
-/// ability's, so "you" in the instruction still names that player.
-fn resolving_ability_controller(ability: &ResolvedAbility) -> PlayerId {
-    ability
-        .context
-        .resolving_controller
-        .unwrap_or(ability.controller)
 }
 
 /// CR 701.23a + CR 608.2c + CR 110.2a: Bind a split destination's players
@@ -714,7 +703,7 @@ fn resolve_search_split(
     ability: &ResolvedAbility,
     split: &SearchDestinationSplit,
 ) -> Result<ResolvedSearchSplit, EffectError> {
-    let you = resolving_ability_controller(ability);
+    let you = ability.cause_controller();
     let bind = |pile: &str, controller: Option<&ControllerRef>| match controller {
         None => Ok(None),
         Some(controller) => crate::game::filter::controller_ref_player(
