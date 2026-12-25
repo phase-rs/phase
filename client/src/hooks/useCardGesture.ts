@@ -17,9 +17,9 @@
  * (`commitPlay`/`commitReorder`) and its own resting and hover animation. The
  * hook never computes game legality and never chooses an action.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, RefObject } from "react";
-import { useAnimate, useDragControls, useIsPresent, useMotionValue, useReducedMotion, visualElementStore } from "framer-motion";
+import { cancelFrame, frame, useAnimate, useDragControls, useIsPresent, useMotionValue, useReducedMotion, visualElementStore } from "framer-motion";
 import type { DragControls, MotionValue, PanInfo, Transition } from "framer-motion";
 import type { ObjectId } from "../adapter/types.ts";
 import { clearReleaseOrigin, rememberReleaseFromElement } from "../animation/releaseOrigin.ts";
@@ -35,6 +35,7 @@ import {
   UNPLAYABLE_SHAKE_MS,
 } from "../animation/unplayableCard.ts";
 import { markPlaySurface } from "../animation/playSurface.ts";
+import { forgetReorderFlights, landReorder, startReorderFlight } from "./useRestingHover.ts";
 import type { DispatchOutcome } from "../game/dispatch.ts";
 import {
   CARD_GESTURE_IDLE,
@@ -55,10 +56,31 @@ import { useGameStore } from "../stores/gameStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { newCardGestureHoldOwner, useUiStore } from "../stores/uiStore.ts";
 
+const RETURN_STIFFNESS = 340;
+
+/** The speed `x` has towards rest. A card let go while it still moves away, or that is home already, starts still.
+ *  `limit`: the most speed per px still to go. */
+function speedHome(element: HTMLElement | null, move: () => void, limit = Infinity): number {
+  const x = element === null ? undefined : visualElementStore.get(element)?.getValue("x") as MotionValue<number> | undefined;
+  const velocity = x?.getVelocity() ?? 0;
+  move();
+  const toGo = x?.get() ?? 0;
+  return velocity * toGo < 0 ? Math.sign(velocity) * Math.min(Math.abs(velocity), limit * Math.abs(toGo)) : 0;
+}
+
+/** For each card surface, how to move a card that was let go and is not home yet. */
+const letGoCards = new WeakMap<Element, (move: () => void) => boolean>();
+
+/** `move` a card that was let go and is not home yet, and send it on its one way home from there.
+ *  False, and nothing moves, for a card that is home or held. */
+export function moveLetGoCard(card: Element, move: () => void): boolean {
+  return letGoCards.get(card)?.(move) ?? false;
+}
+
 /** The spring that brings home a card that did not play. */
 export const CARD_RETURN_TRANSITION: Transition = {
   type: "spring",
-  stiffness: 340,
+  stiffness: RETURN_STIFFNESS,
   damping: 31,
   mass: 1,
 };
@@ -87,8 +109,8 @@ export interface CardGestureOptions {
   /** The surface's submit action, with its settlement. `null` = the release
    *  opened the surface's own next step (the hand's choice prompt). */
   readonly commitPlay: () => Promise<DispatchOutcome | null>;
-  /** The hand's reorder commit (the gesture ends at once). */
-  readonly commitReorder?: (point: CardGestureReleaseContext["point"]) => void;
+  /** The hand's reorder commit (the gesture ends at once). Whether it changed the order. */
+  readonly commitReorder?: (point: CardGestureReleaseContext["point"]) => boolean;
   /** The surface's own per-sample work (drop arrow, foil tilt). */
   readonly onSample?: (info: PanInfo) => void;
   /** A gesture has lifted. */
@@ -139,12 +161,22 @@ interface CardGesture {
   submitting: boolean;
   /** The return animation or static refusal hold, while it is still running. */
   returnAnimation: { stop?: () => void } | null;
+  /** It dropped the card in a new place, which a refused order takes back. */
+  reordered?: boolean;
+  /** The resting y a reordered card is on its way to. */
+  homeY?: number;
   /** Set when a refusal ran without motion: a resumed return keeps its static cue. */
   staticRefusal: boolean;
   /** The preview request count at the release: a later request is deliberate. */
   releaseMark: number;
   /** A finger was holding some other card's view when this one lifted. */
   heldElsewhere: boolean;
+}
+
+/** The returning card is at rest, or another gesture took it over: previews and hover may show again. */
+function endReturn(owner: string): void {
+  useUiStore.getState().releaseCardReturnPreview(owner);
+  landReorder(owner);
 }
 
 interface CardPress {
@@ -161,6 +193,9 @@ function stopReturn(gesture: CardGesture) {
   gesture.returnAnimation = null;
   animation?.stop?.();
 }
+
+/** How long a reordered card's height may still take once the card stands over its slot. */
+const RETURN_HEIGHT_MS = 250;
 
 /** How long past an animation's own length a return may take to report that it ended. */
 export const RETURN_SETTLE_FALLBACK_MS = 1500;
@@ -284,7 +319,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       gestureRef.current = null;
     }
     endHold(gesture.owner);
-    useUiStore.getState().releaseCardReturnPreview(gesture.owner);
+    endReturn(gesture.owner);
   }, [apply, endHold, roseShadow]);
 
   /**
@@ -307,21 +342,15 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     gesture.returnAnimation = hold;
   }, [animate, finish]);
 
-  /**
-   * Bring the card home. Only the gesture that owns the pose may animate it: an
-   * older one arriving during a newer drag releases nothing but its own hold.
-   * Resuming a paused refusal keeps its preview suppressed until settlement.
-   */
-  const returnToRest = useCallback((gesture: CardGesture) => {
-    endHold(gesture.owner);
-    if (gestureRef.current !== gesture) return;
+  /** Start the owning gesture's way home. `velocityX`: the speed the card was let go with. */
+  const glideHome = useCallback((gesture: CardGesture, velocityX?: number) => {
     optionsRef.current.carry?.release();
-    apply({ type: "return" });
     const element = scope.current;
     if (element === null) {
       finish(gesture);
       return;
     }
+    if (gesture.reordered) gesture.homeY = optionsRef.current.restY();
     if (gesture.staticRefusal) {
       holdStaticRefusal(gesture, element);
       return;
@@ -333,14 +362,93 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     const animation = animate(
       element,
       { x: 0, y: optionsRef.current.restY() },
-      motionOff() ? { duration: 0 } : CARD_RETURN_TRANSITION,
+      motionOff()
+        ? { duration: 0 }
+        : {
+            ...CARD_RETURN_TRANSITION,
+            ...(gesture.reordered && {
+              x: {
+                ...CARD_RETURN_TRANSITION,
+                ...(velocityX !== undefined && { velocity: velocityX }),
+                // The pointer leaving a hovered card replaces the height of its way home, and Motion then never
+                // reports the end. The hand's hover waits for that, so the height gets only a little longer.
+                onComplete: () => settleWhenDone(animation, settle, RETURN_HEIGHT_MS),
+              },
+            }),
+          },
     );
     gesture.returnAnimation = animation as unknown as { stop?: () => void };
     const settle = () => {
       if (gesture.returnAnimation === animation) finish(gesture);
     };
     settleWhenDone(animation, settle, RETURN_SETTLE_FALLBACK_MS);
-  }, [animate, apply, endHold, finish, holdStaticRefusal, motionOff, roseShadow, scope]);
+  }, [animate, finish, holdStaticRefusal, motionOff, roseShadow, scope]);
+
+  /**
+   * Bring the card home. Only the gesture that owns the pose may animate it: an
+   * older one arriving during a newer drag releases nothing but its own hold.
+   * Resuming a paused refusal keeps its preview suppressed until settlement.
+   */
+  const returnToRest = useCallback((gesture: CardGesture, reordered?: { velocity: number }) => {
+    // It passes under the pointer that let it go: the hand's own hover waits until it rests. Any other
+    // preview, of a card on the board say, shows as ever.
+    if ((reordered || gesture.reordered) && gestureRef.current === gesture) startReorderFlight(gesture.owner);
+    // It starts a frame late, and the preview it was picked up from is still open: the carry keeps that hidden.
+    if (reordered && gestureRef.current === gesture) optionsRef.current.carry?.holdForReturn();
+    endHold(gesture.owner);
+    if (gestureRef.current !== gesture) return;
+    apply({ type: "return" });
+    if (reordered) gesture.reordered = true;
+    if (reordered && !motionOff()) {
+      // The new order's work fills this frame. A movement started in it would be
+      // well on its way by the first paint, so the card starts from the next one.
+      const wait = { stop: () => cancelFrame(start) };
+      const start = () => {
+        if (gestureRef.current === gesture && gesture.returnAnimation === wait) glideHome(gesture, reordered.velocity);
+      };
+      gesture.returnAnimation = wait;
+      frame.postRender(start);
+      return;
+    }
+    glideHome(gesture);
+  }, [apply, endHold, glideHome, motionOff]);
+
+  // Every render: `restY` is a callback, and only a render can change what it reads.
+  useLayoutEffect(() => {
+    const gesture = gestureRef.current;
+    if (!gesture?.returnAnimation || gesture.homeY === undefined || gesture.homeY === optionsRef.current.restY()) return;
+    stopReturn(gesture);
+    glideHome(gesture);
+  });
+
+  // A newer order can give a card another slot while it is still on its way.
+  useLayoutEffect(() => {
+    const element = scope.current;
+    if (element === null) return;
+    letGoCards.set(element, (move) => {
+      const gesture = gestureRef.current;
+      if (gesture === null || liveRef.current) return false;
+      const returning = gesture.returnAnimation !== null;
+      stopReturn(gesture);
+      // The new slot can be close by: with more speed than this, the spring would carry the card past it.
+      const velocity = speedHome(element, move, Math.sqrt(RETURN_STIFFNESS));
+      // One caught, or whose play is not answered yet, starts home from here later.
+      if (returning) returnToRest(gesture, { velocity });
+      return true;
+    });
+    return () => { letGoCards.delete(element); };
+  }, [returnToRest, scope]);
+
+  /** Another game has started: a reordered card stands in its place at once, also when React keeps it. */
+  const endReorderFlight = useCallback(() => {
+    forgetReorderFlights();
+    const gesture = gestureRef.current;
+    if (!gesture?.reordered) return;
+    stopReturn(gesture);
+    optionsRef.current.carry?.release();
+    if (scope.current) animate(scope.current, { x: 0, y: optionsRef.current.restY() }, { duration: 0 });
+    finish(gesture);
+  }, [animate, finish, scope]);
 
   /**
    * The refusal: shake the card where it was let go, then glide it home. A
@@ -449,7 +557,11 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     window.addEventListener("pointermove", cancelForeignPan, true);
     const previous = gestureRef.current;
     const pausedReturn = previous?.returnAnimation == null ? null : previous;
-    if (pausedReturn) stopReturn(pausedReturn);
+    if (pausedReturn) {
+      stopReturn(pausedReturn);
+      // Caught, it flies past nothing, and its release may never be reported. Let go, it starts again.
+      landReorder(pausedReturn.owner);
+    }
     pressRef.current = {
       pointerId: event.pointerId, pointerType: event.pointerType, pausedReturn, down: true, cancelled: false,
     };
@@ -519,7 +631,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       if (previous !== null && !previous.submitting) {
         stopReturn(previous);
         endHold(previous.owner);
-        useUiStore.getState().releaseCardReturnPreview(previous.owner);
+        endReturn(previous.owner);
       }
       if (supersededLift) {
         // The old press ended, but Motion still owes us its deferred drag end.
@@ -601,10 +713,14 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       const point = "clientX" in event ? { x: event.clientX, y: event.clientY } : info.point;
       const release = optionsRef.current.decide({ offset: info.offset, point });
       switch (release.kind) {
-        case "reorder":
-          optionsRef.current.commitReorder?.(point);
-          returnToRest(gesture);
+        case "reorder": {
+          let reordered = false;
+          // The commit moves the card to its new slot and leaves it where it is painted.
+          const velocity = speedHome(scope.current, () => { reordered = optionsRef.current.commitReorder?.(point) ?? false; });
+          // Back in its own slot it goes home like any other card.
+          returnToRest(gesture, reordered ? { velocity } : undefined);
           break;
+        }
         case "return":
           returnToRest(gesture);
           break;
@@ -663,7 +779,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       if (lifted) optionsRef.current.onCancel?.();
       if (gesture) {
         stopReturn(gesture);
-        useUiStore.getState().releaseCardReturnPreview(gesture.owner);
+        endReturn(gesture.owner);
       }
       // Only the owners this hook claimed: every fan card mounts its own hook.
       for (const owner of heldOwners) {
@@ -742,13 +858,15 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
   // own prompt change never steals its outcome.
   useEffect(() => {
     const unsubscribe = useGameStore.subscribe((next, prev) => {
+      const newSession = next.gameSessionGeneration !== prev.gameSessionGeneration;
       if (
         (next.pendingUndoId !== prev.pendingUndoId && next.pendingUndoId !== null)
-        || next.gameSessionGeneration !== prev.gameSessionGeneration
+        || newSession
         || next.waitingFor !== prev.waitingFor
       ) {
         cancelGesture();
       }
+      if (newSession) endReorderFlight();
     });
     const onVisibility = () => {
       if (document.hidden) cancelGesture();
@@ -758,7 +876,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       unsubscribe();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [cancelGesture]);
+  }, [cancelGesture, endReorderFlight]);
 
   useEffect(() => {
     if (options.disabled || !isPresent) cancelGesture();

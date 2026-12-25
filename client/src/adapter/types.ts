@@ -799,6 +799,13 @@ export interface MatchScore {
   draws: number;
 }
 
+/** A match decided outside its games: a forfeit, or a settlement by the organized event. */
+export interface MatchForfeitResult {
+  winner: PlayerId;
+  forfeiting_player: PlayerId;
+  cause: "MatchConcede" | "HostKick" | "DisconnectedForfeit" | "EventSettlement";
+}
+
 /** Mirrors the engine's `DeckSection`: the deck-list field a printing annotates.
  *  `"unknown"` is a section a newer peer sent that this build does not know. */
 export type DeckSection =
@@ -4451,7 +4458,8 @@ export type GameEvent =
   | { type: "ResolutionHalted"; data: { involved: ObjectId[] } }
   | { type: "ShortcutRepetition"; data: { controller: PlayerId; repetition: number } }
   | { type: "DamageDealt"; data: { source_id: ObjectId; target: TargetRef; amount: number; is_combat: boolean; excess?: number; source_incarnation?: number; target_incarnation?: number } }
-  | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number } }
+  /** For display: `hits` is each source's share of `amount`, `is_combat` whether it was combat damage. Each is absent when unknown, as from an older host; `is_combat` also when one event covers both kinds. */
+  | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number; hits?: { source_id: ObjectId; amount: number }[]; is_combat?: boolean } }
   | { type: "SpellCountered"; data: { object_id: ObjectId; countered_by: ObjectId } }
   | { type: "SpellCastCancelled"; data: { player_id: PlayerId; object_id: ObjectId; returned_to: Zone | null } }
   | { type: "CounterAdded"; data: { object_id: ObjectId; counter_type: string; count: number; battlefield_incarnation?: number } }
@@ -5112,6 +5120,59 @@ export interface TurnView {
 /** Why the viewer's own Resolve All run waits on the viewer's pass. */
 export type StackRunPause = "FullControl";
 
+/** Who left at the same moment. */
+export interface GameDeparture {
+  /** `turn_number` when it happened: 1 during the mulligans, `null` until the starting player
+   *  is known. */
+  turn: number | null;
+  players: DepartedPlayer[];
+}
+
+export interface DepartedPlayer {
+  player: PlayerId;
+  /** Every reason that applied; never empty. */
+  reasons: LossReason[];
+  /** Left only because a teammate they share life with lost; `reasons` are the teammate's. */
+  with_teammate: boolean;
+  /** Absent while a teammate is still in: their side can still win. */
+  place?: number;
+  /** The life total they left with, the team's where it is shared. Absent without a life
+   *  total and where a loop made it unbounded. */
+  life?: number;
+}
+
+/** One life total's place; tied standings share a place. */
+export interface GameStanding {
+  players: PlayerId[];
+  place: number;
+  won: boolean;
+  /** When the game ended or the last of these players left. Absent as on `DepartedPlayer`,
+   *  and when nobody recorded that departure. */
+  life?: number;
+}
+
+export interface FinishedGame {
+  game_number: number;
+  /** The whole winning side; empty is a draw. */
+  winners: PlayerId[];
+  /** `turn_number` when the game ended, as in `GameDeparture`. */
+  turn: number | null;
+  departures: GameDeparture[];
+  /** In display order. */
+  standings: GameStanding[];
+  /** Someone is out whose departure was not recorded (a save from an older version). */
+  partial?: true;
+}
+
+/** The same for every viewer. */
+export interface GameRecord {
+  /** The game on the board: who has left it so far, in order. */
+  departures: GameDeparture[];
+  /** Finished games of this match, oldest first. A match forfeit or settlement adds none;
+   *  `DerivedViews.shown_result` says which entry belongs to the game on the board. */
+  finished: FinishedGame[];
+}
+
 export interface KeywordView {
   keyword: Keyword;
   origin: KeywordOriginView;
@@ -5136,6 +5197,12 @@ export type PermanentStatusView =
   | { kind: "class_level"; level: number };
 
 export interface DerivedViews {
+  /** Absent until a player has left or a game of the match has ended. */
+  game_record?: GameRecord;
+  /** Index in `game_record.finished` of the result to show. Absent during a game, and when a
+   *  match forfeit or settlement decided the match. A settlement that agrees with a match its
+   *  games already completed leaves it in place. */
+  shown_result?: number;
   choice_presentation?: ChoicePresentation;
   /** Where the viewer's next pass leads. `null` is the engine withholding it
    *  (an explicit null on the wire); absent means a writer that predates it. */
@@ -5715,6 +5782,8 @@ export interface GameState {
   match_config?: MatchConfig;
   match_phase?: MatchPhase;
   match_score?: MatchScore;
+  /** Present only after a match forfeit or a settlement that named a winner. */
+  match_forfeit_result?: MatchForfeitResult;
   game_number?: number;
   current_starting_player?: PlayerId;
   next_game_chooser?: PlayerId | null;
