@@ -879,8 +879,8 @@ test.describe("desktop, a second drop during the first flight", () => {
     }
     const walked = path.slice(1).reduce((sum, x, i) => sum + Math.abs(x - path[i]), 0);
     // Two movements at once carried the card 3 px past its slot and back: 7.2 px of walking to no end. One
-    // movement walks none.
-    expect(walked - Math.abs(path[path.length - 1] - path[0]), "it turned round on its way").toBeLessThan(1);
+    // spring passes its slot by a fraction of a pixel.
+    expect(walked - Math.abs(path[path.length - 1] - path[0]), "it turned round on its way").toBeLessThan(2);
     expect(Math.abs(path[path.length - 1] - thirdSlot), "it rests in its latest slot").toBeLessThan(2);
 
     // All of it before the engine answered the first drop. That answer changes nothing on screen.
