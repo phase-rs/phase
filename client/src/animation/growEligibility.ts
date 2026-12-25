@@ -2,6 +2,7 @@ import type { GameObject, ObjectId } from "../adapter/types.ts";
 import { cardImageLookup } from "../services/cardImageLookup.ts";
 import {
   getCardPrintings,
+  residentCardLayoutSync,
   residentOraclePrintings,
   resolveOracleIdSync,
 } from "../services/scryfall.ts";
@@ -12,7 +13,13 @@ import { skipsDrawMotion } from "./cardFlightTiming.ts";
 
 const ART_PRESERVING_FRAME_EFFECTS: Readonly<Record<string, true>> = { legendary: true };
 const NON_GROW_CORE_TYPES: Readonly<Record<string, true>> = { Battle: true, Planeswalker: true };
-const NON_GROW_SUBTYPES: Readonly<Record<string, true>> = { Saga: true, Class: true, Case: true };
+const NON_GROW_SUBTYPES: Readonly<Record<string, true>> = {
+  Saga: true,
+  Class: true,
+  Case: true,
+  Spacecraft: true,
+  Planet: true,
+};
 
 function hasNormalSingleFaceLayout(obj: GameObject): boolean {
   if (obj.transformed || obj.flipped) return false;
@@ -74,6 +81,9 @@ export function growVerdict(
   if (!identity) return "today";
   const oracleId = oracleIdFor(obj);
   if (!oracleId) return "today";
+  // Levelers and prototypes print a second cost and P/T box below the first,
+  // so their lower half does not line up with a plain `normal` frame.
+  if (residentCardLayoutSync(oracleId) !== "normal") return "today";
   const printings = residentOraclePrintings(oracleId);
   if (!printings) return "unknown";
   const printing = printings.find((entry) =>

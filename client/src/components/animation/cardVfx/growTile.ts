@@ -18,7 +18,7 @@ import {
   TITLE,
 } from "../../../animation/growMotion.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
-import { permanentSurface } from "./cardAnchors.ts";
+import { CARD_SURFACE_IDENTITY_ATTRIBUTES, permanentSurface } from "./cardAnchors.ts";
 
 export interface GrowPaint {
   /** Card centre in viewport px. */
@@ -58,7 +58,9 @@ const DIM_FROM = 0.88;
 /** Frames after landing by which the picture goes, shown tile or not. */
 const HANDOVER_MAX_FRAMES = 30;
 /** Markers other code finds live permanents by; a copy must carry none. */
-const STRIP = ["data-permanent-card", "data-object-id", "data-testid", "data-card-hover", "data-grouped-ids"];
+const STRIP: readonly string[] = [...CARD_SURFACE_IDENTITY_ATTRIBUTES, "data-testid"];
+/** Serialized tile content without the foil clock's animated inline style. */
+const signature = (html: string) => html.replace(/--card-foil-time\s*:\s*[^;"]*;?/g, "");
 
 /** Blank slivers beside the printed power/toughness box, stretched behind it.
  *  Past x .915 is the card's own edge rather than the text box. */
@@ -248,13 +250,24 @@ function buildPicture(
     icon: within(measured.icon),
   };
   const cost = useGameStore.getState().gameState?.objects[id]?.mana_cost;
-  const pips = cost?.type === "Cost" ? (cost.generic > 0 ? 1 : 0) + cost.shards.length : 0;
+  // A printed {0} is one symbol, not none: an empty Cost still has a cost box.
+  const pips = cost?.type === "Cost"
+    ? Math.max(1, (cost.generic > 0 ? 1 : 0) + cost.shards.length)
+    : 0;
 
-  // A non-active player's area is drawn dimmed; the copy takes that on as it
-  // arrives, or the real tile would step paler at the handover.
-  let dim = 1;
-  for (let node = el.parentElement; node; node = node.parentElement) dim *= Number(getComputedStyle(node).opacity) || 1;
-  let shown = el.innerHTML;
+  // A non-active player's area is drawn dimmed, and a tapped permanent is
+  // translucent; the copy takes both on as it arrives, or the real tile would
+  // step paler at the handover. Read the tile at landing, since it may still
+  // be fading to its resting opacity while the copy is built.
+  const areaOpacity = () => {
+    let dim = 1;
+    for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+      dim *= Number(getComputedStyle(node).opacity) || 1;
+    }
+    return dim;
+  };
+  let dim = areaOpacity();
+  let shown = signature(el.innerHTML);
 
   const tilePart = (holder: HTMLElement, placed: (Placed & { opacity: number }) | null) => {
     holder.style.opacity = String(placed?.opacity ?? 0);
@@ -302,14 +315,16 @@ function buildPicture(
       root.style.transform = still && turned === 1
         ? `translate(${x}px, ${y}px)`
         : `translate(${x}px, ${y}px) rotate(${angleDeg}deg) scale(${scaleX * turned}, ${scaleY})`;
+      const done = t >= 1;
+      if (done) dim = areaOpacity();
       const arriving = Math.min(1, Math.max(0, (t - DIM_FROM) / (1 - DIM_FROM)));
       root.style.opacity = String(1 + (dim - 1) * arriving);
 
       const k = pose.toWidth / W;
-      const done = t >= 1;
       // The tile may have changed since take-off; hand over what it shows now.
-      if (done && el.innerHTML !== shown) {
-        shown = el.innerHTML;
+      const now = signature(el.innerHTML);
+      if (done && now !== shown) {
+        shown = now;
         full.holder.replaceChildren(copyTile().copy);
       }
       full.holder.style.opacity = done ? "1" : "0";

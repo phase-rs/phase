@@ -10,6 +10,7 @@ import { growsIntoTile, growVerdict, sameCardPicture, warmGrowPrintings } from "
 
 const scryfallMock = vi.hoisted(() => ({
   resident: new Map<string, PrintingEntry[]>(),
+  layouts: new Map<string, string>(),
   getCardPrintings: vi.fn(async (_oracleId: string) => [] as PrintingEntry[]),
 }));
 
@@ -18,6 +19,7 @@ vi.mock("../../services/scryfall.ts", async (importOriginal) => {
   return {
     ...actual,
     residentOraclePrintings: (oracleId: string) => scryfallMock.resident.get(oracleId),
+    residentCardLayoutSync: (oracleId: string) => scryfallMock.layouts.get(oracleId) ?? null,
     getCardPrintings: scryfallMock.getCardPrintings,
   };
 });
@@ -26,6 +28,11 @@ const X = 7;
 const LLANOWAR_ORACLE = "eef9b8a1-9b3e-4f8e-a0e6-5d1b6c4e8f21";
 const ATRAXA_ORACLE = "2f1c5d7e-6a4b-4c8d-9e0f-1a2b3c4d5e6f";
 const WITNESS_ORACLE = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+const HEXDRINKER_ORACLE = "69bc2afd-9f53-47f2-b9c8-f12732784e10";
+const GOLEM_ORACLE = "82caf3e2-da42-4851-b4db-546e2403c4bf";
+const SPACECRAFT_ORACLE = "db0894e1-2644-48d4-8de4-8cc43e940bc1";
+const PLANET_ORACLE = "70d35dbd-1d91-4a2a-a643-6870d168f4f5";
+const JORAGA_ORACLE = "a011aefe-5853-4435-b686-179e931ba897";
 
 function printing(id: string, overrides: Partial<PrintingEntry> = {}): PrintingEntry {
   return {
@@ -131,6 +138,10 @@ beforeEach(() => {
   });
   setReducedMotion(false);
   scryfallMock.getCardPrintings.mockClear();
+  scryfallMock.layouts.clear();
+  scryfallMock.layouts.set(LLANOWAR_ORACLE, "normal");
+  scryfallMock.layouts.set(ATRAXA_ORACLE, "normal");
+  scryfallMock.layouts.set(WITNESS_ORACLE, "normal");
 });
 
 afterEach(() => {
@@ -253,7 +264,6 @@ describe("growsIntoTile", () => {
     ["extendedart"],
     ["showcase"],
     ["inverted"],
-    ["leveler"],
     ["legendary", "showcase"],
     ["future-effect"],
   ].map((frame_effects) => ({ frame_effects })))("rejects art-moving frame effects %j", ({ frame_effects }) => {
@@ -270,42 +280,113 @@ describe("growsIntoTile", () => {
     ["The Restoration of Eiganjo", { supertypes: [], core_types: ["Enchantment"], subtypes: ["Saga"] }],
     ["Monk Class", { supertypes: [], core_types: ["Enchantment"], subtypes: ["Class"] }],
     ["Case of the Filched Falcon", { supertypes: [], core_types: ["Enchantment"], subtypes: ["Case"] }],
-    ["Joraga Treespeaker", { supertypes: [], core_types: ["Creature"], subtypes: ["Elf", "Druid"] }],
     ["Invasion of Zendikar", { supertypes: [], core_types: ["Battle"], subtypes: ["Siege"] }],
     ["Jace, the Mind Sculptor", { supertypes: [], core_types: ["Planeswalker"], subtypes: ["Jace"] }],
     ["Fire // Ice", { supertypes: [], core_types: ["Instant"], subtypes: [] }],
-  ])("rejects %s by layout or type", (name, card_types) => {
-    const object = card({
-      name,
-      card_types,
-      power: name === "Joraga Treespeaker" ? 1 : null,
-      toughness: name === "Joraga Treespeaker" ? 1 : null,
+  ])("rejects %s by type", (name, card_types) => {
+    expect(place(card({ name, card_types }))).toBe(false);
+  });
+
+  it("rejects Joraga Treespeaker, a leveler whose second P/T box misaligns", () => {
+    scryfallMock.layouts.set(JORAGA_ORACLE, "leveler");
+    const joraga = card({
+      name: "Joraga Treespeaker",
+      power: 1,
+      base_power: 1,
+      toughness: 1,
+      base_toughness: 1,
+      mana_cost: { type: "Cost", shards: ["Green"], generic: 0 },
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Elf", "Druid"] },
+      printed_ref: { oracle_id: JORAGA_ORACLE, face_name: "Joraga Treespeaker" },
     });
-    if (name === "Joraga Treespeaker") {
-      const leveler = printing("leveler", { frame_effects: ["leveler"] });
-      expect(place(object, faceUrl(leveler), [leveler])).toBe(false);
-      return;
-    }
-    expect(place(object)).toBe(false);
+    const leveler = printing("leveler", { frame: "2003", set: "roe", collector_number: "190" });
+    expect(place(joraga, faceUrl(leveler), [leveler])).toBe(false);
+  });
+
+  it("rejects Hexdrinker, a leveler with a plain 2015 frame", () => {
+    scryfallMock.layouts.set(HEXDRINKER_ORACLE, "leveler");
+    const hexdrinker = card({
+      name: "Hexdrinker",
+      power: 2,
+      base_power: 2,
+      toughness: 1,
+      base_toughness: 1,
+      mana_cost: { type: "Cost", shards: ["Green"], generic: 0 },
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Snake"] },
+      printed_ref: { oracle_id: HEXDRINKER_ORACLE, face_name: "Hexdrinker" },
+    });
+    const row = printing("hexdrinker", { set: "mh1", set_name: "Modern Horizons", collector_number: "168" });
+    expect(place(hexdrinker, faceUrl(row), [row])).toBe(false);
+  });
+
+  it("rejects Boulderbranch Golem, a prototype card with a second cost and P/T", () => {
+    scryfallMock.layouts.set(GOLEM_ORACLE, "prototype");
+    const golem = card({
+      name: "Boulderbranch Golem",
+      power: 6,
+      base_power: 6,
+      toughness: 5,
+      base_toughness: 5,
+      mana_cost: { type: "Cost", shards: [], generic: 7 },
+      card_types: { supertypes: [], core_types: ["Artifact", "Creature"], subtypes: ["Golem"] },
+      printed_ref: { oracle_id: GOLEM_ORACLE, face_name: "Boulderbranch Golem" },
+    });
+    const row = printing("golem", { set: "bro", set_name: "The Brothers' War", collector_number: "197" });
+    expect(place(golem, faceUrl(row), [row])).toBe(false);
+  });
+
+  it("rejects Debris Field Crusher, a Spacecraft with a station box below the text", () => {
+    const spacecraft = card({
+      name: "Debris Field Crusher",
+      power: 1,
+      base_power: 1,
+      toughness: 5,
+      base_toughness: 5,
+      mana_cost: { type: "Cost", shards: ["Red"], generic: 4 },
+      card_types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Spacecraft"] },
+      printed_ref: { oracle_id: SPACECRAFT_ORACLE, face_name: "Debris Field Crusher" },
+    });
+    const row = printing("spacecraft", { set: "eoe", set_name: "Edge of Eternities", collector_number: "131" });
+    expect(place(spacecraft, faceUrl(row), [row])).toBe(false);
+  });
+
+  it("rejects Adagia, Windswept Bastion, a Planet land with a station box", () => {
+    const planet = card({
+      name: "Adagia, Windswept Bastion",
+      power: null,
+      base_power: null,
+      toughness: null,
+      base_toughness: null,
+      mana_cost: { type: "NoCost" },
+      card_types: { supertypes: [], core_types: ["Land"], subtypes: ["Planet"] },
+      printed_ref: { oracle_id: PLANET_ORACLE, face_name: "Adagia, Windswept Bastion" },
+    });
+    const row = printing("planet", { set: "eoe", set_name: "Edge of Eternities", collector_number: "250" });
+    expect(place(planet, faceUrl(row), [row])).toBe(false);
+  });
+
+  it("rejects a printing whose card layout is not resident", () => {
+    scryfallMock.layouts.delete(LLANOWAR_ORACLE);
+    expect(place(card())).toBe(false);
   });
 
   it.each<[string, "Adventure" | "Flip" | "Transform" | "Modal"]>([
-    ["Bonecrusher Giant // Stomp", "Adventure"],
-    ["Budoka Gardener // Dokai, Weaver of Life", "Flip"],
-    ["Delver of Secrets // Insectile Aberration", "Transform"],
-    ["Agadeem's Awakening // Agadeem, the Undercrypt", "Modal"],
+    ["Bonecrusher Giant", "Adventure"],
+    ["Budoka Gardener", "Flip"],
+    ["Delver of Secrets", "Transform"],
+    ["Agadeem's Awakening", "Modal"],
   ])("rejects %s with a stored alternate face", (name, layout_kind) => {
     const object = card({
       name,
       back_face: {
-        name: name.split(" // ")[1]!,
+        name: "Stomp",
         power: null,
         toughness: null,
-        card_types: { supertypes: [], core_types: ["Creature"], subtypes: [] },
-        mana_cost: { type: "NoCost" },
+        card_types: { supertypes: [], core_types: ["Instant"], subtypes: [] },
+        mana_cost: { type: "Cost", shards: ["Red"], generic: 1 },
         keywords: [],
         abilities: [],
-        color: [],
+        color: ["Red"],
         layout_kind,
       },
     });

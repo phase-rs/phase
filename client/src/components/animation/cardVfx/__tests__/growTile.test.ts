@@ -12,6 +12,7 @@ import { createGrowTile, type GrowPaint } from "../growTile.ts";
 
 const scryfallMock = vi.hoisted(() => ({
   resident: new Map<string, PrintingEntry[]>(),
+  layouts: new Map<string, string>(),
   getCardPrintings: vi.fn(async (_oracleId: string) => [] as PrintingEntry[]),
 }));
 
@@ -20,6 +21,7 @@ vi.mock("../../../../services/scryfall.ts", async (importOriginal) => {
   return {
     ...actual,
     residentOraclePrintings: (oracleId: string) => scryfallMock.resident.get(oracleId),
+    residentCardLayoutSync: (oracleId: string) => scryfallMock.layouts.get(oracleId) ?? null,
     getCardPrintings: scryfallMock.getCardPrintings,
   };
 });
@@ -99,6 +101,7 @@ interface TileOptions {
   artLoaded?: boolean;
   nameText?: string;
   parentOpacity?: number;
+  tileOpacity?: number;
 }
 
 function makeTile({
@@ -108,6 +111,7 @@ function makeTile({
   artLoaded = true,
   nameText = "Llanowar Elves",
   parentOpacity,
+  tileOpacity,
 }: TileOptions = {}) {
   const tile = document.createElement("div");
   const permanentId = grouped ? X + 100 : X;
@@ -116,6 +120,7 @@ function makeTile({
   tile.dataset.objectId = String(X);
   if (artCropClass) tile.classList.add("permanent-card-art-crop");
   Object.assign(tile.style, { width: `${TILE_W}px`, height: `${TILE_H}px` });
+  if (tileOpacity !== undefined) tile.style.opacity = String(tileOpacity);
   tile.dataset.box = `0,0,${TILE_W},${TILE_H}`;
   Object.defineProperty(tile, "offsetWidth", { configurable: true, value: TILE_W });
   Object.defineProperty(tile, "offsetHeight", { configurable: true, value: TILE_H });
@@ -214,6 +219,8 @@ beforeEach(() => {
     artOverrides: {},
   });
   scryfallMock.resident.clear();
+  scryfallMock.layouts.clear();
+  scryfallMock.layouts.set(ORACLE, "normal");
   scryfallMock.getCardPrintings.mockReset();
   scryfallMock.getCardPrintings.mockResolvedValue([]);
   decodeMock.mockReset();
@@ -394,13 +401,27 @@ describe("createGrowTile", () => {
   });
 
   it("strips live-tile markers from every copied layer", async () => {
-    const { grow } = await readyGrowTile();
+    placeCard();
+    const { tile, pt } = makeTile();
+    tile.id = "live-tile";
+    tile.dataset.exileGhost = "";
+    tile.dataset.cardPreview = "";
+    tile.dataset.testid = "live-tile";
+    pt.id = "live-pt";
+    pt.dataset.cardPreview = "";
+    const grow = createGrowTile(X, makeFace());
+    if (!grow) throw new Error("expected the card to grow into its tile");
+    expect(grow.poll()).toBe("wait");
+    await settle();
+    expect(grow.poll()).toBe("grow");
     expect(grow.paint(growPose())).toBe(true);
     const root = overlay();
     if (!root) throw new Error("expected the grow overlay");
     expect(root.hasAttribute("data-permanent-card")).toBe(false);
     expect(root.hasAttribute("data-object-id")).toBe(false);
-    expect(root.querySelectorAll("[data-permanent-card], [data-object-id]")).toHaveLength(0);
+    expect(root.querySelector(
+      "[data-permanent-card], [data-object-id], [data-exile-ghost], [data-card-preview], [data-testid], #live-tile, #live-pt",
+    )).toBeNull();
   });
 
   it("shows only the full tile copy at t = 1", async () => {
@@ -436,6 +457,56 @@ describe("createGrowTile", () => {
     root = overlay();
     if (!root) throw new Error("expected the grow overlay");
     expect(Number(root.style.opacity)).toBeCloseTo(0.82, 6);
+  });
+
+  it("takes a tapped tile's own opacity at landing, not the area above it", async () => {
+    const { grow, tile } = await readyGrowTile();
+    expect(grow.paint(growPose({ t: 0.5 }))).toBe(true);
+    expect(Number(overlay()?.style.opacity)).toBe(1);
+    // The tapped permanent settles to 0.85 after the copy was built.
+    tile.style.opacity = "0.85";
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe(true);
+    expect(Number(overlay()?.style.opacity)).toBeCloseTo(0.85, 6);
+  });
+
+  it("does not rebuild the copy when only the foil clock advances", async () => {
+    const { grow, tile } = await readyGrowTile();
+    const name = tile.querySelector('[data-card-label="name"]')!;
+    const foil = document.createElement("span");
+    foil.style.setProperty("--card-foil-time", "0");
+    tile.append(foil);
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe(true);
+    const clone = vi.spyOn(Element.prototype, "cloneNode");
+    foil.style.setProperty("--card-foil-time", "100");
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe(true);
+    expect(clone).not.toHaveBeenCalled();
+    name.textContent = "Changed Llanowar";
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe(true);
+    expect(clone).toHaveBeenCalled();
+  });
+
+  it("shows the cost plate for Ornithopter's printed {0}", async () => {
+    const ornithopter = card({
+      name: "Ornithopter",
+      power: 0,
+      base_power: 0,
+      toughness: 2,
+      base_toughness: 2,
+      mana_cost: { type: "Cost", shards: [], generic: 0 },
+      card_types: { supertypes: [], core_types: ["Artifact", "Creature"], subtypes: ["Thopter"] },
+    });
+    placeCard(ornithopter);
+    const { tile } = makeTile({ nameText: "Ornithopter" });
+    const grow = createGrowTile(X, makeFace());
+    if (!grow) throw new Error("expected the card to grow into its tile");
+    expect(grow.poll()).toBe("wait");
+    await settle();
+    expect(grow.poll()).toBe("grow");
+    expect(grow.paint(growPose({ t: 0.5 }))).toBe(true);
+    const root = overlay();
+    const title = root?.children[4] as HTMLElement | undefined;
+    expect(title?.children[1]?.style.opacity).toBe("1");
+    tile.remove();
   });
 
   it("keeps the overlay while the tile is hidden and removes it once the tile is visible", async () => {

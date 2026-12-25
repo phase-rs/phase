@@ -1031,6 +1031,13 @@ export function isCardImageFlipLayoutSync(oracleId: string, cardName: string): b
   return isFlipLayout(entry?.layout);
 }
 
+/** The Scryfall `layout` of `oracleId`'s resident card data, or `null` when the
+ *  data has not loaded or the entry carries none. */
+export function residentCardLayoutSync(oracleId: string): string | null {
+  const layout = scryfallDataResolved?.[oracleId.toLowerCase()]?.layout;
+  return typeof layout === "string" ? layout : null;
+}
+
 const SCRYFALL_DELAY_MS = 100;
 const MAX_RETRIES = 3;
 const BASE_BACKOFF_MS = 1000;
