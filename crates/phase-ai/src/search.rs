@@ -50,7 +50,7 @@ use crate::planner::{
 };
 use crate::policies::activation_patience::HeldLine;
 use crate::policies::context::{PolicyContext, PolicySweep, SearchDepth};
-use crate::policies::copy_value::score_legend_rule_keep;
+use crate::policies::copy_value::legend_rule_keep;
 use crate::policies::effect_classify::{
     ability_is_temporary_combat_modifier, aura_polarity, EffectPolarity,
 };
@@ -2865,14 +2865,9 @@ pub fn fallback_action(
         }
 
         // CR 704.5j: keep the commander / original over ephemeral copy tokens.
-        WaitingFor::ChooseLegend { candidates, .. } => candidates
-            .iter()
-            .max_by(|&&left, &&right| {
-                score_legend_rule_keep(state, left)
-                    .partial_cmp(&score_legend_rule_keep(state, right))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .map(|&keep| GameAction::ChooseLegend { keep }),
+        WaitingFor::ChooseLegend { candidates, .. } => {
+            legend_rule_keep(state, candidates)
+        }
 
         // Battle protector: pick the first candidate.
         WaitingFor::BattleProtectorChoice { candidates, .. } => candidates
@@ -3951,6 +3946,32 @@ fn evoke_variant_choice(state: &GameState, ai_player: PlayerId) -> Option<GameAc
             ..
         } => Some(evoke_action),
     }
+}
+
+fn legend_rule_choice(state: &GameState, ai_player: PlayerId) -> Option<GameAction> {
+    match &state.waiting_for {
+        WaitingFor::ChooseLegend {
+            player, candidates, ..
+        } if *player == ai_player => legend_rule_keep(state, candidates),
+        _ => None,
+    }
+}
+
+/// CR 702.103a: bestowing is optional. A bestowed Aura that helps its creature is
+/// wasted on an opponent's, so with no friendly creature to enchant the card is
+/// cast as a creature.
+fn bestow_variant_choice(state: &GameState, ai_player: PlayerId) -> Option<GameAction> {
+    let facts =
+        engine::ai_support::bestow_prompt_facts(state).filter(|facts| facts.player == ai_player)?;
+    if aura_polarity(state.objects.get(&facts.object_id)?) != EffectPolarity::Beneficial {
+        return None;
+    }
+    let has_friendly_host = facts.legal_targets(state).iter().any(|target| {
+        matches!(target, TargetRef::Object(id) if state.objects.get(id).is_some_and(|host| {
+            !engine::game::players::is_opponent(state, ai_player, host.controller)
+        }))
+    });
+    (!has_friendly_host).then_some(facts.creature_action)
 }
 
 /// Rank the root beam after validation and gating, retaining already-witnessed
@@ -5125,6 +5146,8 @@ pub(crate) fn deterministic_choice_with_deadline(
     }
     if let Some(action) = resolving_effect_mana_choice(state, ai_player, actions)
         .or_else(|| evoke_variant_choice(state, ai_player))
+        .or_else(|| bestow_variant_choice(state, ai_player))
+        .or_else(|| legend_rule_choice(state, ai_player))
         .or_else(|| {
             crate::policies::graveyard_authority::same_method_announcement(
                 state,

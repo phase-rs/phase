@@ -2,9 +2,12 @@ use engine::ai_support::{
     copy_effect_adds_flying, copy_target_filter, copy_target_mana_value_ceiling, find_copy_targets,
     project_copy_mana_spent_for_x,
 };
+use engine::game::combat::has_summoning_sickness;
 use engine::game::game_object::GameObject;
 use engine::game::object_reads::Reader;
-use engine::types::ability::{AbilityDefinition, ContinuousModification, Effect, TargetRef};
+use engine::types::ability::{
+    AbilityDefinition, ContinuousModification, Duration, Effect, TargetFilter, TargetRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
 use engine::types::game_state::{GameState, PendingCast, WaitingFor};
@@ -89,7 +92,39 @@ pub(crate) fn score_legend_rule_keep(state: &GameState, keep: ObjectId) -> f64 {
     if object.is_token {
         score -= 60.0;
     }
+    if is_copy_until_end_of_turn(state, keep) {
+        score -= 60.0;
+    }
     score
+}
+
+/// CR 704.5j: the legend the AI keeps. Of equals, CR 302.6: the one that is not
+/// summoning sick.
+pub(crate) fn legend_rule_keep(state: &GameState, candidates: &[ObjectId]) -> Option<GameAction> {
+    candidates
+        .iter()
+        .max_by(|&&left, &&right| {
+            score_legend_rule_keep(state, left)
+                .total_cmp(&score_legend_rule_keep(state, right))
+                .then_with(|| is_summoning_sick(state, right).cmp(&is_summoning_sick(state, left)))
+        })
+        .map(|&keep| GameAction::ChooseLegend { keep })
+}
+
+fn is_summoning_sick(state: &GameState, id: ObjectId) -> bool {
+    state.objects.get(&id).is_some_and(has_summoning_sickness)
+}
+
+/// CR 707.2 + CR 514.2: a copy that turns back into something else at cleanup.
+fn is_copy_until_end_of_turn(state: &GameState, id: ObjectId) -> bool {
+    state.transient_continuous_effects.iter().any(|effect| {
+        effect.duration == Duration::UntilEndOfTurn
+            && effect.affected == TargetFilter::SpecificObject { id }
+            && effect
+                .modifications
+                .iter()
+                .any(|m| matches!(m, ContinuousModification::CopyValues { .. }))
+    })
 }
 
 fn evaluate_legend_keep_permanent(state: &GameState, keep: ObjectId, object: &GameObject) -> f64 {
@@ -102,7 +137,8 @@ fn evaluate_legend_keep_permanent(state: &GameState, keep: ObjectId, object: &Ga
         .core_types
         .contains(&CoreType::Planeswalker)
     {
-        return object.mana_cost.mana_value() as f64 + 2.0;
+        // The duplicates share a mana value; loyalty is what tells them apart.
+        return f64::from(object.loyalty(Reader::Outside).unwrap_or(0));
     }
 
     if object.card_types.core_types.contains(&CoreType::Land) {
@@ -411,7 +447,7 @@ mod tests {
     use engine::game::zones::create_object;
     use engine::types::ability::{
         AbilityKind, ContinuousModification, CopyManaValueLimit, Effect, QuantityExpr,
-        ReplacementDefinition, StaticDefinition, TargetFilter,
+        ReplacementDefinition, StaticDefinition,
     };
     use engine::types::card_type::CoreType;
     use engine::types::game_state::PendingCast;
@@ -851,6 +887,114 @@ mod tests {
             vanilla_score > legendary_score,
             "own non-legendary copy target must outscore own legendary: vanilla={vanilla_score}, legendary={legendary_score}"
         );
+    }
+
+    /// CR 704.5j + CR 306.5c: two of one planeswalker differ only in loyalty.
+    #[test]
+    fn legend_rule_keeps_the_planeswalker_with_more_loyalty() {
+        use engine::game::scenario::{GameScenario, P0};
+        let jace = "[+2]: Each player draws a card.\n[−1]: Target player draws a card.\n[−10]: Target player mills twenty cards.";
+        for (old, fresh) in [(7, 3), (1, 3)] {
+            let mut scenario = GameScenario::new();
+            let ids = [old, fresh].map(|loyalty| {
+                scenario
+                    .add_planeswalker_from_oracle(P0, "Jace Beleren", "Jace", loyalty, jace)
+                    .as_legendary()
+                    .id()
+            });
+            let runner = scenario.build();
+            let best = if old > fresh { ids[0] } else { ids[1] };
+            for order in [ids, [ids[1], ids[0]]] {
+                assert_eq!(
+                    legend_rule_keep(runner.state(), &order),
+                    Some(GameAction::ChooseLegend { keep: best })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn legend_rule_keeps_the_commander() {
+        let mut state = make_state();
+        let commander = legendary_creature(&mut state, 1, "Adeline, Resplendent Cathar");
+        let other = legendary_creature(&mut state, 2, "Adeline, Resplendent Cathar");
+        state.objects.get_mut(&commander).unwrap().is_commander = true;
+        for order in [[commander, other], [other, commander]] {
+            assert_eq!(
+                legend_rule_keep(&state, &order),
+                Some(GameAction::ChooseLegend { keep: commander })
+            );
+        }
+    }
+
+    /// CR 302.6: of two equal creatures, the one that can attack.
+    #[test]
+    fn legend_rule_keeps_the_creature_that_is_not_summoning_sick() {
+        let mut state = make_state();
+        let ready = legendary_creature(&mut state, 1, "Adeline, Resplendent Cathar");
+        let fresh = legendary_creature(&mut state, 2, "Adeline, Resplendent Cathar");
+        state.objects.get_mut(&ready).unwrap().summoning_sick = false;
+        state.objects.get_mut(&fresh).unwrap().summoning_sick = true;
+        assert_eq!(
+            score_legend_rule_keep(&state, ready),
+            score_legend_rule_keep(&state, fresh)
+        );
+        for order in [[ready, fresh], [fresh, ready]] {
+            assert_eq!(
+                legend_rule_keep(&state, &order),
+                Some(GameAction::ChooseLegend { keep: ready })
+            );
+        }
+    }
+
+    /// CR 514.2: only the copy that ends this turn is discounted.
+    #[test]
+    fn legend_rule_keeps_the_lasting_copy_over_a_temporary_one() {
+        use engine::game::scenario::{GameScenario, P0};
+        let saheeli = "Whenever you cast a noncreature spell, create a 1/1 colorless Servo artifact creature token.\n[−2]: Target artifact you control becomes a copy of another target artifact or creature you control until end of turn, except it's an artifact in addition to its other types.";
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+        let source = scenario
+            .add_planeswalker_from_oracle(P0, "Saheeli, Sublime Artificer", "Saheeli", 5, saheeli)
+            .id();
+        let legend = scenario
+            .add_creature(P0, "Adeline, Resplendent Cathar", 4, 4)
+            .as_legendary()
+            .id();
+        let [temporary, lasting] = [(); 2].map(|()| {
+            scenario
+                .add_creature(P0, "Ornithopter", 0, 2)
+                .as_artifact_creature()
+                .id()
+        });
+        let mut runner = scenario.build();
+        runner
+            .activate(source, 0)
+            .target_objects(&[temporary, legend])
+            .resolve();
+        let state = runner.state_mut();
+        let mut copy = state
+            .transient_continuous_effects
+            .iter()
+            .find(|effect| effect.affected == TargetFilter::SpecificObject { id: temporary })
+            .expect("Saheeli's copy effect")
+            .clone();
+        assert_eq!(copy.duration, Duration::UntilEndOfTurn);
+        copy.id += 1;
+        copy.duration = Duration::Permanent;
+        copy.affected = TargetFilter::SpecificObject { id: lasting };
+        state.transient_continuous_effects.push_back(copy);
+        state.layers_dirty.mark_full();
+        engine::game::layers::evaluate_layers(state);
+        for id in [temporary, lasting] {
+            assert_eq!(state.objects[&id].name, "Adeline, Resplendent Cathar");
+        }
+        for order in [[temporary, lasting], [lasting, temporary]] {
+            assert_eq!(
+                legend_rule_keep(state, &order),
+                Some(GameAction::ChooseLegend { keep: lasting })
+            );
+        }
     }
 
     #[test]

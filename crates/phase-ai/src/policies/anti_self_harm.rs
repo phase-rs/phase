@@ -24,8 +24,9 @@ use engine::types::ability::AbilityCondition;
 #[cfg(test)]
 use engine::types::ability::DelayedTriggerPlayerBinding;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, DelayedTriggerCondition,
-    Duration, Effect, QuantityExpr, ReplacementMode, TargetFilter, TargetRef,
+    become_copy_recipient_slot_filter, extract_target_filter_from_effect, AbilityCost,
+    AbilityDefinition, AbilityKind, ContinuousModification, DelayedTriggerCondition, Duration,
+    Effect, QuantityExpr, ReplacementMode, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -51,9 +52,9 @@ use super::copy_value::{
 };
 use super::effect_classify::{
     aggregate_player_impact, aura_polarity, effect_polarity, effect_targets_object,
-    exact_pending_player_impact, extract_target_filter, is_spell_beneficial, lethal_to_creature,
-    targeted_object_impact, targeted_player_impact, targets_creatures, targets_creatures_only,
-    EffectPolarity, PLAYER_IMPACT_PREFERENCE_BAND,
+    exact_pending_player_impact, extract_target_filter, filter_admits_creature,
+    is_spell_beneficial, lethal_to_creature, targeted_object_impact, targeted_player_impact,
+    targets_creatures, targets_creatures_only, EffectPolarity, PLAYER_IMPACT_PREFERENCE_BAND,
 };
 use super::effect_legs::{slot_reading, slot_targets, untaps_one, SlotReading, StealRider};
 use super::registry::{
@@ -229,7 +230,7 @@ fn beneficial_creature_spell_has_no_friendly_recipient(ctx: &PolicyContext<'_>) 
         return false;
     }
 
-    if ai_controls_a_creature(ctx) {
+    if beneficial_spell_reaches_an_own_creature(ctx) {
         return false;
     }
 
@@ -452,7 +453,7 @@ fn score_pre_cast(ctx: &PolicyContext<'_>) -> f64 {
         return legend_penalty + etb_whiff_penalty + copy_whiff_penalty;
     }
 
-    let has_own_creature = ai_controls_a_creature(ctx);
+    let has_own_creature = beneficial_spell_reaches_an_own_creature(ctx);
     // Targeting legality (CR 702.11/702.16/702.18) is owned by the engine.
     // Ask `find_legal_targets` with the spell's own creature-only harmful
     // filter so Shroud, Hexproof-vs-opponents, "Hexproof from [quality]",
@@ -460,7 +461,7 @@ fn score_pre_cast(ctx: &PolicyContext<'_>) -> f64 {
     // `!Hexproof && !Shroud` check would whiff on Protection / HexproofFrom and
     // mis-score a fizzling removal spell as castable.
     let has_targetable_opponent_creature = if effects.is_empty() {
-        harmful_aura_has_opponent_creature_target(ctx)
+        harmful_aura_has_opposing_host(ctx)
     } else {
         effects
             .iter()
@@ -703,18 +704,36 @@ fn has_opponent_bounce_target(ctx: &PolicyContext<'_>, effects: &[&Effect]) -> b
         .any(|target| ctx.has_legal_opponent_creature_target(target, source.id, |_| true))
 }
 
-fn harmful_aura_has_opponent_creature_target(ctx: &PolicyContext<'_>) -> bool {
+/// Whether a harmful Aura has an opposing host worth casting it for. One that
+/// takes control of its host gains from any permanent; the rest are priced against
+/// creatures.
+fn harmful_aura_has_opposing_host(ctx: &PolicyContext<'_>) -> bool {
     let Some(source) = ctx.source_object() else {
         return true;
     };
-    source
-        .keywords
-        .iter()
-        .find_map(|keyword| match keyword {
-            Keyword::Enchant(filter) => Some(filter),
-            _ => None,
+    let Some(filter) = source.keywords.iter().find_map(|keyword| match keyword {
+        Keyword::Enchant(filter) => Some(filter),
+        _ => None,
+    }) else {
+        return true;
+    };
+    // CR 613.1b: "You control enchanted land" takes the land.
+    let takes_control = source.static_definitions.iter_unchecked().any(|granted| {
+        granted
+            .modifications
+            .contains(&ContinuousModification::ChangeController)
+    });
+    if !takes_control {
+        return ctx.has_legal_opponent_creature_target(filter, source.id, |_| true);
+    }
+    find_legal_targets(ctx.state, filter, ctx.ai_player, source.id)
+        .into_iter()
+        .any(|target| {
+            matches!(target, TargetRef::Object(id)
+            if ctx.state.objects.get(&id).is_some_and(|host| {
+                players::is_opponent(ctx.state, ctx.ai_player, host.controller)
+            }))
         })
-        .is_none_or(|filter| ctx.has_legal_opponent_creature_target(filter, source.id, |_| true))
 }
 
 /// Resolve the harmful creature-only effect's target filter and check, via the
@@ -1275,6 +1294,47 @@ fn ai_controls_a_creature(ctx: &PolicyContext<'_>) -> bool {
     })
 }
 
+/// CR 601.2c + CR 702.18a: whether the AI controls a creature this spell can
+/// help. A spell that announces its creatures needs one it may target.
+fn beneficial_spell_reaches_an_own_creature(ctx: &PolicyContext<'_>) -> bool {
+    if !ai_controls_a_creature(ctx) {
+        return false;
+    }
+    let Some(source) = ctx.source_object() else {
+        return true;
+    };
+    let mut announced = ctx
+        .effects_without_created_token_placements()
+        .into_iter()
+        // A creature card put onto the battlefield is not a creature the spell
+        // helps, and may come from an opponent's graveyard.
+        .filter(|effect| {
+            !matches!(
+                effect,
+                Effect::ChangeZone {
+                    destination: Zone::Battlefield,
+                    ..
+                }
+            )
+        })
+        .filter(|effect| {
+            matches!(effect, Effect::TargetOnly { .. })
+                || effect_polarity(effect) == EffectPolarity::Beneficial
+        })
+        .filter_map(extract_target_filter_from_effect)
+        .filter(|filter| filter_admits_creature(filter))
+        .peekable();
+    announced.peek().is_none()
+        || announced.any(|filter| {
+            find_legal_targets(ctx.state, filter, ctx.ai_player, source.id)
+                .iter()
+                .any(|target| {
+                    matches!(target, TargetRef::Object(id)
+                        if ctx.state.objects.get(id).is_some_and(|object| object.controller == ctx.ai_player))
+                })
+        })
+}
+
 /// `reading` is what filling the slot at `position` of the submission with
 /// `target` does to it.
 fn target_reject_reason(
@@ -1404,13 +1464,60 @@ fn score_target_ref(ctx: &PolicyContext<'_>, position: usize, target: &TargetRef
                 }
             }
             SlotReading::NoOp => 0.0,
-            SlotReading::Unread => {
-                let object_beneficial =
-                    slot_is_beneficial(ctx, targeted_object_impact(ctx, *object_id), beneficial);
-                score_target_object(ctx, *object_id, object_beneficial)
-            }
+            SlotReading::Unread => match own_copy_recipient(ctx, position) {
+                Some(recipient) => score_copy_source(ctx, *object_id, recipient),
+                None => {
+                    let object_beneficial = slot_is_beneficial(
+                        ctx,
+                        targeted_object_impact(ctx, *object_id),
+                        beneficial,
+                    );
+                    score_target_object(ctx, *object_id, object_beneficial)
+                }
+            },
         },
     }
+}
+
+/// CR 601.2c: the AI's own permanent that becomes a copy of whatever fills this
+/// slot. The recipient is announced first.
+fn own_copy_recipient<'a>(ctx: &'a PolicyContext<'_>, position: usize) -> Option<&'a GameObject> {
+    let WaitingFor::TargetSelection {
+        pending_cast,
+        selection,
+        ..
+    } = &ctx.decision.waiting_for
+    else {
+        return None;
+    };
+    become_copy_recipient_slot_filter(&pending_cast.ability.effect)?;
+    if position != 0 || selection.current_slot != 1 {
+        return None;
+    }
+    let Some(Some(TargetRef::Object(id))) = selection.selected_slots.first() else {
+        return None;
+    };
+    ctx.state
+        .objects
+        .get(id)
+        .filter(|recipient| recipient.controller == ctx.ai_player)
+}
+
+/// What making the copy costs, so that turning a permanent into an equal one
+/// scores below not doing it.
+const COPY_ACTIVATION_PRICE: f64 = 2.0;
+
+/// CR 707.2: the copy is worth what the copied permanent is, whoever controls it,
+/// in place of what the recipient was, less what the legend rule then costs.
+fn score_copy_source(ctx: &PolicyContext<'_>, object_id: ObjectId, recipient: &GameObject) -> f64 {
+    let Some(object) = ctx.state.objects.get(&object_id) else {
+        return -10.0;
+    };
+    let strips = ctx.effects().into_iter().any(copy_effect_strips_legendary);
+    permanent_value(ctx.state, object)
+        - permanent_value(ctx.state, recipient)
+        - COPY_ACTIVATION_PRICE
+        - copy_target_penalties(ctx.state, ctx.ai_player, None, object, strips)
 }
 
 /// The part of an object target's score that depends only on whose it is.
@@ -5607,6 +5714,95 @@ mod tests {
         assert!(
             score < -5.0,
             "Casting beneficial aura with no friendly creatures should be penalised, got {score}"
+        );
+    }
+
+    /// The cast score of an Aura in P0's hand, with a Forest on P1's board and
+    /// whatever `opposing` adds there.
+    fn aura_cast_score(
+        name: &str,
+        oracle: &str,
+        enchant: TargetFilter,
+        opposing: impl FnOnce(&mut engine::game::scenario::GameScenario),
+    ) -> f64 {
+        use engine::game::scenario::{GameScenario, P0, P1};
+        let mut scenario = GameScenario::new();
+        scenario.add_creature(P0, "Grizzly Bears", 2, 2);
+        scenario.add_basic_land(P1, engine::types::mana::ManaColor::Green);
+        opposing(&mut scenario);
+        let aura = scenario
+            .add_enchantment_to_hand_from_oracle(P0, name, oracle)
+            .with_subtypes(vec!["Aura"])
+            .with_keyword(Keyword::Enchant(enchant))
+            .id();
+        let runner = scenario.build();
+        let state = runner.state();
+        let config = AiConfig::default();
+        AntiSelfHarmPolicy.score(&PolicyContext {
+            state,
+            decision: &AiDecisionContext {
+                waiting_for: WaitingFor::Priority { player: P0 },
+                candidates: Vec::new(),
+            },
+            candidate: &CandidateAction {
+                action: GameAction::CastSpell {
+                    object_id: aura,
+                    card_id: state.objects[&aura].card_id,
+                    targets: Vec::new(),
+                    payment_mode: CastPaymentMode::Auto,
+                },
+                metadata: ActionMetadata::for_actor(Some(P0), TacticalClass::Spell),
+            },
+            ai_player: P0,
+            config: &config,
+            context: &crate::context::AiContext::empty(&config.weights),
+            cast_facts: None,
+            search_depth: crate::policies::context::SearchDepth::Root,
+        })
+    }
+
+    #[test]
+    fn a_control_aura_needs_an_opposing_host_of_any_type() {
+        let annex = "Enchant land (Target a land as you cast this. This card enters attached to that land.)\nYou control enchanted land.";
+        let steal_artifact = "Enchant artifact\nYou control enchanted artifact.";
+        let of = |t| TargetFilter::Typed(TypedFilter::new(t));
+
+        assert_eq!(
+            aura_cast_score("Annex", annex, of(TypeFilter::Land), |_| {}),
+            0.0,
+            "the opposing Forest is worth taking"
+        );
+        assert!(
+            aura_cast_score(
+                "Steal Artifact",
+                steal_artifact,
+                of(TypeFilter::Artifact),
+                |_| {}
+            ) < -5.0,
+            "no opposing artifact to take"
+        );
+    }
+
+    #[test]
+    fn a_removal_aura_still_needs_an_opposing_creature() {
+        let text = "Enchant artifact, creature, or planeswalker\nEnchanted permanent can't attack or block, and its activated abilities can't be activated.";
+        let enchant = || TargetFilter::Or {
+            filters: [
+                TypeFilter::Artifact,
+                TypeFilter::Creature,
+                TypeFilter::Planeswalker,
+            ]
+            .into_iter()
+            .map(|t| TargetFilter::Typed(TypedFilter::new(t)))
+            .collect(),
+        };
+
+        assert!(aura_cast_score("Planar Disruption", text, enchant(), |_| {}) < -5.0);
+        assert_eq!(
+            aura_cast_score("Planar Disruption", text, enchant(), |scenario| {
+                scenario.add_creature(engine::game::scenario::P1, "Colossal Dreadmaw", 6, 6);
+            }),
+            0.0
         );
     }
 

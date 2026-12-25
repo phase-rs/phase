@@ -35032,6 +35032,17 @@ fn bestowed_aura_targets(
         .unwrap_or_default()
 }
 
+/// CR 702.103b + CR 303.4a: what `object_id` could enchant if cast bestowed.
+pub(crate) fn bestow_targets(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> Vec<TargetRef> {
+    bestowed_form(state, object_id)
+        .map(|bestowed| bestowed_aura_targets(&bestowed, player, object_id))
+        .unwrap_or_default()
+}
+
 /// A Blitz cast on offer for this object: its effective mana sub-cost, its
 /// non-mana residual, and whether both are payable now.
 struct BlitzOffer {
