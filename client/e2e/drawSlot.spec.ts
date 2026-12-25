@@ -324,11 +324,15 @@ for (const [width, height] of [[1920, 1080], [1366, 768]] as const) {
       const painted = () => page.evaluate(() => (window as unknown as { drawPath: PathPoint[] }).drawPath.length);
       const { flight, slot } = await drawForTurn(page, "[data-hand-card]", 7, async () => {
         // Toggle only after the flight has painted a while, with the hand still showing the old count.
-        for (let i = 0; i < 100 && await painted() < 12; i++) await frame();
+        // The wait is partly real time (the engine's replies), so it is bounded by the clock and not by a count.
+        let until = Date.now() + 15_000;
+        while (await painted() < 12 && Date.now() < until) await frame();
+        expect(await painted(), "frames the flight painted before the hand changes").toBeGreaterThanOrEqual(12);
         if (change === "raised") await raise();
         else await page.mouse.move(10, 10);
         const flying = page.locator("[data-hand-draw-flight]");
-        for (let i = 0; i < 300 && await flying.count() > 0; i++) await frame();
+        until = Date.now() + 30_000;
+        while (await flying.count() > 0 && Date.now() < until) await frame();
         await page.clock.resume();
       }, async () => {
         await recordPath(page);
