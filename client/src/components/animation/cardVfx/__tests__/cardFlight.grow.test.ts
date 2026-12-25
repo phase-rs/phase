@@ -10,6 +10,7 @@ import type { Aim, CardPose } from "../cardAnchors.ts";
 import {
   type CardFlightParams,
   createCardFlight,
+  type FlightFlip,
   type FlightRelease,
   type CardFlight,
   restingState,
@@ -79,6 +80,7 @@ function boardFor(mode: "resolve-permanent" | "cast"): NonNullable<CardFlightPar
 
 interface FlyOptions {
   front?: Texture | null;
+  flip?: FlightFlip;
   board?: NonNullable<CardFlightParams["board"]>;
   route?: CardFlightRoute;
   origin?: DOMRect;
@@ -105,10 +107,10 @@ function flyGrow(options: FlyOptions = {}) {
   const flight: CardFlight = createCardFlight(effectHost, {
     objectId: X,
     route: options.route ?? RESOLVE,
-    from: restingState(FROM, "none"),
+    from: restingState(FROM, options.flip ?? "none"),
     front,
     back: effectHost.backTexture,
-    flip: "none",
+    flip: options.flip ?? "none",
     pace: 1,
     delayMs: 0,
     wash: null,
@@ -260,6 +262,22 @@ it("ends the flight on a stale tile without drawing the card again", () => {
   expect(fake.dispose).toHaveBeenCalledTimes(1);
   expect(fake.finish).not.toHaveBeenCalled();
   expect(harness.releases).toEqual(["land"]);
+});
+
+it("hands the grow tile the arriving face of a hidden-hand card while the back turns away", () => {
+  const fake = setupGrow("grow");
+  const arrival = document.createElement("img");
+  arrival.src = "https://cards.scryfall.io/normal/front/8/f/8f7a1b2c-3d4e-4f50-9a6b-7c8d9e0f1a2b.jpg?1783905591";
+  // A hidden hand leaves showing the back (`startFace: null`): the GL layer
+  // loads the end face as the front texture and flies a toFront turn.
+  const harness = flyGrow({ front: new Texture(arrival), flip: "toFront" });
+
+  expect(harness.frame(0)).toBe(true);
+  expect(growMock.create).toHaveBeenCalledWith(X, arrival);
+  expect(fake.paints[0].flip).toBeGreaterThan(Math.PI / 2);
+  // Half way the front shows; the picture is now facing the viewer.
+  expect(harness.frame(BOARD_LAND_MS * 0.5)).toBe(true);
+  expect(fake.paints.at(-1)?.flip).toBeLessThan(Math.PI / 2);
 });
 
 it("calls finish when the flight releases after the press", () => {

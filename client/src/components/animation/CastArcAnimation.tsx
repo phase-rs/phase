@@ -100,17 +100,22 @@ export function CastArcAnimation({
     const startsMidFlight = board.timing?.startedAtMs !== undefined;
     let began = board.timing?.startedAtMs;
     const mayGrow = usePreferencesStore.getState().battlefieldCardDisplay === "art_crop";
+    // A hidden hand shows the back until the middle of the flight; the growing
+    // picture is the arriving face, so it appears from there.
+    const backFirst = snapshot === null && board.endFace !== null;
     let dueAt: number | null = null;
     let holdFrom: number | null = null;
     let heldForGrow = false;
     let lastDestination: CardPose | null = null;
     let raf: number;
-    /** The grow tile, built once the departure face has loaded. `null` stays
+    /** The grow tile, built once its face has loaded. `null` stays
      *  "no grow" for this flight. */
     const growTileFor = (): GrowTile | null => {
       const current = growRef.current;
       if (current !== undefined) return current;
-      const img = departureRef.current?.querySelector<HTMLImageElement>("img") ?? null;
+      // The arriving face's picture, else the departure one without a separate end face.
+      const img = (board.endFace ? arrivalRef.current : departureRef.current)
+        ?.querySelector<HTMLImageElement>("img") ?? null;
       if (!img || !img.complete || img.naturalWidth === 0) return null;
       const created = createGrowTile(board.objectId, img, boardFlightZIndex(board.layer) - 1);
       growRef.current = created;
@@ -148,6 +153,8 @@ export function CastArcAnimation({
         return null;
       }
       if (state === "wait") return null;
+      // The departure back is still showing until the flip at the middle.
+      if (backFirst && pose.t < 0.5) return null;
       const result = grow.paint({
         x: pose.x, y: pose.y, angleDeg: pose.angleDeg, scaleX: pose.scaleX, scaleY: pose.scaleY,
         flip: 0, t: pose.t, progress: pose.progress, from: origin, toWidth: destination.w,
@@ -190,10 +197,10 @@ export function CastArcAnimation({
           return;
         }
         if (mode === "resolve-permanent" && !startsMidFlight) {
-          const img = departureRef.current?.querySelector<HTMLImageElement>("img") ?? null;
           const tile = growTileFor();
-          // Hold at the origin while the departure face or the grow tile loads.
-          if (mayGrow && img && growRef.current !== null && (tile === null || tile.poll() === "wait")) {
+          // Hold at the origin while a visible face or the grow tile loads.
+          if (mayGrow && (board.endFace !== null || snapshot !== null)
+            && growRef.current !== null && (tile === null || tile.poll() === "wait")) {
             holdFrom ??= due;
             heldForGrow = true;
             if (now < holdFrom + GROW_READY_MAX_MS) {
@@ -229,7 +236,7 @@ export function CastArcAnimation({
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [board, mode, onComplete, paintOpponentRow, timeScale]);
+  }, [board, mode, onComplete, paintOpponentRow, snapshot, timeScale]);
 
   const zIndex = boardFlightZIndex(board.layer);
   return createPortal(

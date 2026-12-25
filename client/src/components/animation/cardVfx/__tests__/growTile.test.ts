@@ -539,6 +539,25 @@ describe("createGrowTile", () => {
     expect(clone).toHaveBeenCalled();
   });
 
+  it("does not rebuild the copy when the tile's own style changes", async () => {
+    const { grow, tile } = await readyGrowTile();
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
+    const clone = vi.spyOn(Element.prototype, "cloneNode");
+    // The tapped permanent's fade and turn write the tile's own inline style.
+    tile.style.opacity = "0.9";
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
+    tile.style.opacity = "0.85";
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
+    expect(clone).not.toHaveBeenCalled();
+    tile.classList.add("tapped");
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
+    expect(clone).toHaveBeenCalledTimes(1);
+    const name = tile.querySelector('[data-card-label="name"]')!;
+    name.textContent = "Changed Llanowar";
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
+    expect(clone).toHaveBeenCalledTimes(2);
+  });
+
   it("shows the cost plate for Ornithopter's printed {0}", async () => {
     const ornithopter = card({
       name: "Ornithopter",

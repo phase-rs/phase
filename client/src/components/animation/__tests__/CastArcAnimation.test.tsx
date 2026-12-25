@@ -66,10 +66,13 @@ function loadedFace(): HTMLImageElement {
   return img;
 }
 
-function growBoard(timing?: BoardArcRequest["timing"]): BoardArcRequest {
+function growBoard(
+  timing?: BoardArcRequest["timing"],
+  endFace: BoardArcRequest["endFace"] = null,
+): BoardArcRequest {
   return {
     objectId: 7, ownerId: 0, snapshotSeq: 1, from: FROM, aim: () => TO,
-    accepts: () => true, stillThere: () => true, endFace: null, timing,
+    accepts: () => true, stillThere: () => true, endFace, timing,
   };
 }
 
@@ -442,4 +445,62 @@ it("takes over a Classic flight mounted mid-flight once the grow tile is ready, 
   advance(startedAtMs + 66);
   expect(fake.paint).toHaveBeenCalledTimes(1);
   expect(shell.style.visibility).toBe("hidden");
+});
+
+it("grows a hidden-hand Classic landing from the arrival face once the back turns away", () => {
+  const fake = makeGrowTile("grow");
+  fake.setPaintResult("drawn");
+  growMock.create.mockReturnValue(fake.tile);
+  const onComplete = vi.fn();
+  const { advance } = frames();
+  render(<CastArcAnimation
+    snapshot={null} mode="resolve-permanent" onComplete={onComplete} board={growBoard(undefined, SNAPSHOT)}
+  />);
+  const face = loadedFace();
+  advance(0);
+  expect(growMock.create).toHaveBeenCalledWith(7, face, 45);
+  const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
+  // The back is showing: the grow picture waits for the flip at the middle.
+  expect(fake.paint).not.toHaveBeenCalled();
+  expect(shell.style.visibility).toBe("visible");
+  advance(BOARD_LAND_MS * 0.25);
+  expect(fake.paint).not.toHaveBeenCalled();
+
+  advance(BOARD_LAND_MS * 0.5);
+  expect(fake.paint).toHaveBeenCalledTimes(1);
+  expect(fake.paint.mock.calls[0][0].t).toBeCloseTo(0.5, 6);
+  expect(shell.style.visibility).toBe("hidden");
+  advance(BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
+  expect(fake.finish).toHaveBeenCalledTimes(1);
+  expect(onComplete).toHaveBeenCalledTimes(1);
+});
+
+it("holds at the origin for a hidden-hand landing until the arrival face loads", () => {
+  const fake = makeGrowTile("grow");
+  fake.setPaintResult("drawn");
+  growMock.create.mockReturnValue(fake.tile);
+  const { advance } = frames();
+  render(<CastArcAnimation
+    snapshot={null} mode="resolve-permanent" onComplete={vi.fn()} board={growBoard(undefined, SNAPSHOT)}
+  />);
+  const face = document.querySelector<HTMLImageElement>("[data-board-card-flight] img")!;
+  const parent = face.parentElement!;
+  face.remove();
+  Object.defineProperty(face, "complete", { configurable: true, value: false });
+  Object.defineProperty(face, "naturalWidth", { configurable: true, value: 0 });
+  advance(0);
+  expect(growMock.create).not.toHaveBeenCalled();
+  const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
+  const start = shell.style.transform;
+  advance(50);
+  expect(shell.style.transform).toBe(start);
+
+  parent.append(face);
+  Object.defineProperty(face, "complete", { configurable: true, value: true });
+  Object.defineProperty(face, "naturalWidth", { configurable: true, value: 100 });
+  advance(66);
+  expect(growMock.create).toHaveBeenCalledWith(7, face, 45);
+  expect(fake.paint).not.toHaveBeenCalled();
+  advance(66 + BOARD_LAND_MS * 0.5);
+  expect(fake.paint).toHaveBeenCalledTimes(1);
 });

@@ -85,6 +85,12 @@ const warmers = vi.hoisted(() => ({
 vi.mock("../../../hooks/useWarmGrowPrintings.ts", () => ({ useWarmGrowPrintings: warmers.useWarmGrowPrintings }));
 vi.mock("../GrowArtWarmers.tsx", () => ({ GrowArtWarmers: warmers.GrowArtWarmers }));
 
+const growWarm = vi.hoisted(() => ({ warm: vi.fn<(id: number) => Promise<void>>(async () => {}) }));
+vi.mock("../../../animation/growEligibility.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../animation/growEligibility.ts")>()),
+  warmGrowPrintings: growWarm.warm,
+}));
+
 const motion = vi.hoisted(() => ({ reduced: false }));
 
 vi.mock("framer-motion", async (importOriginal) => ({
@@ -212,6 +218,7 @@ beforeEach(() => {
   useGameStore.setState({ lastCommittedSeq: 0 });
   layer.supported = undefined;
   usePreferencesStore.setState({
+    battlefieldCardDisplay: "art_crop",
     cardAnimationStyle: "webgl",
     vfxQuality: "full",
     stackDockSide: "right",
@@ -341,6 +348,74 @@ describe("commit-owned cast and arrival", () => {
     expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
     expect(flightVeilCovers(useAnimationStore.getState(), X, from)).toBe(false);
     expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+  });
+
+  it.each(["classic", "webgl"] as const)(
+    "warms the landing object's printing list when a %s resolve-permanent flight launches",
+    (style) => {
+      layer.supported = style === "webgl";
+      usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", cardAnimationStyle: style });
+      const event = seedResolve(elves, 1);
+      const { container } = render(<div />);
+      mountAnchor(container, "data-stack-entry", X, 40, 270);
+      renderOverlay();
+      const surface = landingSurface();
+      container.appendChild(surface);
+      commitPresentedState([event]);
+      expect(growWarm.warm).not.toHaveBeenCalled();
+      const generation = useGameStore.getState().gameSessionGeneration;
+      act(() => takeCardLanding(X, 4, generation, 1, surface));
+      expect(growWarm.warm).toHaveBeenCalledWith(X);
+      const offer = layer.present.mock.calls[0]?.[0];
+      if (style === "webgl") {
+        expect(offer).toMatchObject({ board: { mode: "resolve-permanent" } });
+        if (offer?.kind === "flight") act(() => offer.board?.complete());
+      } else {
+        act(() => castArcs().at(-1)?.onComplete());
+      }
+    },
+  );
+
+  it("does not warm the landing list when the display cannot grow", () => {
+    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card", cardAnimationStyle: "classic" });
+    const event = seedResolve(elves, 1);
+    const { container } = render(<div />);
+    mountAnchor(container, "data-stack-entry", X, 40, 270);
+    renderOverlay();
+    const surface = landingSurface();
+    container.appendChild(surface);
+    commitPresentedState([event]);
+    const generation = useGameStore.getState().gameSessionGeneration;
+    act(() => takeCardLanding(X, 4, generation, 1, surface));
+    expect(castArcs().at(-1)).toBeDefined();
+    expect(growWarm.warm).not.toHaveBeenCalled();
+    act(() => castArcs().at(-1)?.onComplete());
+  });
+
+  it("does not warm a landing object the viewer cannot see", () => {
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", cardAnimationStyle: "classic" });
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from: "Stack", to: "Battlefield", record: { entered_incarnation: 4 },
+    } } as const;
+    const before = elves.params({ zone: "Stack", incarnation: 3 }).build();
+    const after = { ...elves.onBattlefield().params({ incarnation: 4 }).build(), display_visible_to_viewer: false };
+    currentSnapshot.set(X, new DOMRect(40, 600, 63, 88));
+    act(() => {
+      useGameStore.setState({ gameState: stateWith(before) });
+      useAnimationStore.getState().setAnimationNewState(buildGameState({ objects: buildObjectMap(after), battlefield: [X] }));
+      useAnimationStore.getState().enqueueSteps([{ effects: [{ event, duration: 500 }], duration: 500 }], 1);
+    });
+    const { container } = render(<div />);
+    mountAnchor(container, "data-stack-entry", X, 40, 270);
+    renderOverlay();
+    const surface = landingSurface();
+    container.appendChild(surface);
+    commitPresentedState([event]);
+    const generation = useGameStore.getState().gameSessionGeneration;
+    act(() => takeCardLanding(X, 4, generation, 1, surface));
+    expect(castArcs().at(-1)).toBeDefined();
+    expect(growWarm.warm).not.toHaveBeenCalled();
+    act(() => castArcs().at(-1)?.onComplete());
   });
 
   it("never raises WebGL landing dust for a Classic or reduced-motion arrival", () => {

@@ -276,17 +276,23 @@ function buildPicture(
     return dim;
   };
   let dim = areaOpacity();
-  // Tile mutations mark it dirty unless only the foil clock advanced; the full
-  // copy is rebuilt once the flight lands.
+  // Tile mutations run the stale checks unless only the foil clock advanced,
+  // and rebuild the full copy once the flight lands, except for the tile's own
+  // inline style (its tap fade and turn, which the copy overrides).
   let dirty = false;
   let changed = false;
   const markDirty = (records: MutationRecord[]) => {
     for (const record of records) {
-      if (record.type === "attributes" && record.attributeName === "style"
-        && signature(record.oldValue ?? "") === signature(
-          record.target instanceof Element ? record.target.getAttribute("style") ?? "" : "",
-        )) continue;
+      if (record.type === "attributes" && record.attributeName === "style") {
+        const style = record.target instanceof Element ? record.target.getAttribute("style") ?? "" : "";
+        if (signature(record.oldValue ?? "") === signature(style)) continue;
+        dirty = true;
+        if (record.target === el) continue;
+        changed = true;
+        return;
+      }
       dirty = true;
+      changed = true;
       return;
     }
   };
@@ -306,7 +312,6 @@ function buildPicture(
     const w = parseFloat(nowStyle.width) || el.offsetWidth;
     const h = parseFloat(nowStyle.height) || el.offsetHeight;
     if (w > 0 && h > 0 && Math.abs(w / h / (W / H) - 1) > 0.01) return true;
-    changed = true;
     return false;
   };
 

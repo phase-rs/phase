@@ -26,6 +26,7 @@ import { createClassicPresenter, nextDeathCloneId } from "../../animation/presen
 import { createCardVfxPresenter } from "../../animation/presenters/cardVfx.ts";
 import { cancelLaterReturnedQuietRemoval, cancelReturnedQuietRemoval, releaseQuietRemovalVeil, veilQuietRemoval } from "../../animation/presenters/quietRemovalVeil.ts";
 import { skipsDrawMotion, subscribeDrawMotion } from "../../animation/cardFlightTiming.ts";
+import { useGrowWarmEnabled, warmGrowPrintings } from "../../animation/growEligibility.ts";
 import type {
   ActiveCastArc,
   CastArc,
@@ -156,6 +157,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   const reduceMotion = useReducedMotion();
   const instant = usePreferencesStore((s) => s.animationSpeedMultiplier <= 0);
   const motionEnabled = !reduceMotion && !liveReducedMotion && !instant;
+  const growWarmEnabled = useGrowWarmEnabled();
   const cardAnimationStyle = usePreferencesStore((s) => s.cardAnimationStyle);
   // Style Classic, tier minimal, reduced motion and no WebGL 2 mount no layer,
   // so every effect takes the Classic path and no three.js is loaded.
@@ -330,6 +332,10 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
             ? { kind: "cancelled-cast-return", complete }
             : "all");
           const launch = () => {
+            if (!settled && growWarmEnabled && arc.mode === "resolve-permanent"
+              && game.gameState?.objects[board.objectId]?.display_visible_to_viewer === true) {
+              void warmGrowPrintings(board.objectId);
+            }
             const currentBoard = boardAtLaunch();
             const layer = cardVfxRef.current;
             if (!layer || !board.flight || (currentBoard.layer ?? "board") !== "board" || currentBoard.opponentRow) {
@@ -373,7 +379,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     board.signal?.addEventListener("abort", complete, { once: true });
     subscriptions.push(useGameStore.subscribe(onCommit));
     onCommit(initial);
-  }, [motionEnabled]);
+  }, [growWarmEnabled, motionEnabled]);
 
   const spawnQuietRemoval = useCallback((request: QuietRemovalRequest) => {
     if (request.signal?.aborted || skipsDrawMotion() || !(request.timeScale > 0)
