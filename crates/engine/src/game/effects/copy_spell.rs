@@ -131,9 +131,23 @@ fn prepare_from_source(
     // CR 608.2h: once the copy source has departed the stack, its object is the
     // departed record's — never a live object that merely reuses the same
     // storage id (a later recast).
+    // CR 707.10 + CR 707.2: a live spell another effect made a copy is copied with
+    // those values. A departed one had them materialized when it was recorded.
+    let live_as_copy: Option<GameObject> = top_entry
+        .departed_object
+        .is_none()
+        .then(|| state.objects.get(&top_entry.entry.id))
+        .flatten()
+        .filter(|object| object.layer1_copy_effect.is_some())
+        .map(|object| {
+            let mut object = object.clone();
+            materialize_spell_copy_values(state, &mut object);
+            object
+        });
     let source_object: Option<&GameObject> = top_entry
         .departed_object
         .as_deref()
+        .or(live_as_copy.as_ref())
         .or_else(|| state.objects.get(&top_entry.entry.id));
 
     if stack_entry_cant_be_copied(state, &top_entry.entry, source_object) {
@@ -401,6 +415,30 @@ fn prepare_from_source(
             .get(&top_entry.entry.id)
             .cloned(),
     }))
+}
+
+/// CR 707.2 + CR 707.3 + CR 707.10: make a detached spell object's base the
+/// copiable values it has as a copy (Kallist Rhoka's spell after the swap). A copy
+/// of that spell, and its last-known record, must not fall back to the printed
+/// card: neither is named by the effect that made the original a copy. A spell
+/// that is no copy is left alone.
+pub(crate) fn materialize_spell_copy_values(state: &GameState, spell: &mut GameObject) {
+    // CR 708.2: a face-down spell's characteristics come from its face-down
+    // state, which the spell-copy path reads itself.
+    if spell.face_down || spell.layer1_copy_effect.is_none() {
+        return;
+    }
+    let Some(values) = crate::game::layers::compute_current_copiable_values(state, spell.id) else {
+        return;
+    };
+    let display = spell.display_identity();
+    spell.install_display_identity_as_base(&display);
+    // CR 707.2: the printed card's other face isn't part of what was copied.
+    spell.back_face = None;
+    spell.modal_back_face = false;
+    spell.transformed = false;
+    crate::game::printed_cards::install_copiable_values_as_base(spell, &values);
+    spell.layer1_copy_effect = None;
 }
 
 pub(super) fn may_retarget(ability: &ResolvedAbility) -> bool {

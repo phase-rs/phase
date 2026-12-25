@@ -37371,9 +37371,12 @@ fn lower_subject_predicate_ast(
     {
         ctx.damage_recipient_binding = DamageRecipientBinding::PreferDeclaredSlot;
     }
-    let result =
+    let subject_may = subject.is_optional;
+    let mut result =
         lower_subject_predicate_ast_inner(subject, predicate, ctx, original_clause, damage_context);
     ctx.damage_recipient_binding = previous_binding;
+    // CR 608.2d: the subject's "may" offers its choice whichever predicate lowering claims the clause.
+    result.optional |= subject_may;
     result
 }
 
@@ -37620,7 +37623,6 @@ fn lower_targeted_opponent_causative(
     });
     clause.sub_ability = Some(Box::new(inner));
     clause.multi_target = subject.multi_target.clone();
-    clause.optional = subject.is_optional;
     carry_nested_clause_history(
         &mut clause.history,
         history,
@@ -37672,7 +37674,6 @@ fn lower_targeted_pool_chooser(
     });
     clause.sub_ability = Some(Box::new(inner));
     clause.multi_target = subject.multi_target.clone();
-    clause.optional = subject.is_optional;
     carry_nested_clause_history(
         &mut clause.history,
         history,
@@ -38055,7 +38056,6 @@ fn lower_subject_predicate_ast_body(
                             // CR 115.1d: the subject phrase's target count
                             // ("up to two target players") opens both slots.
                             clause.multi_target = multi_target.clone();
-                            clause.optional = subject.is_optional;
                             return clause;
                         }
                     }
@@ -38646,12 +38646,6 @@ fn lower_subject_predicate_ast_body(
             retarget_player_scoped_keyword_grant(&mut clause.effect, &affected);
             if clause.multi_target.is_none() {
                 clause.multi_target = subject.multi_target;
-            }
-            // CR 608.2c + CR 608.2d: Propagate the subject phrase's "may" modal
-            // so the lowered ability is marked optional (e.g., "its controller
-            // may search their library").
-            if subject.is_optional {
-                clause.optional = true;
             }
             clause
         }
@@ -63085,6 +63079,19 @@ fn parse_effect_chain_ir_body(
                 followup_continuation = None;
                 clause.effect =
                     Effect::unimplemented("choice_assignment_antecedent", normalized_text);
+            }
+            // CR 608.2c + CR 707.3: only one sentence describes a swap. A second
+            // sentence, or a "then", is a later instruction that reads the values
+            // the first copy left behind.
+            if matches!(
+                followup_continuation,
+                Some(ContinuationAst::BecomeCopyExchange)
+            ) && builder
+                .clauses()
+                .last()
+                .is_none_or(|previous| previous.boundary != Some(ClauseBoundary::Comma))
+            {
+                followup_continuation = None;
             }
             // CR 608.2c + CR 109.5: a clause that itself runs per player makes its own
             // reveal choice as that player. `AnyNumber` is representable only when the

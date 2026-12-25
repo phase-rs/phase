@@ -101,7 +101,7 @@ per-player target announcement.
 | 30 | Token/named-card name corrupted by normalization or overrun | 5 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The top **5** root causes cover 2264/4302 ≈ 52.6% of all misparse appearances; the top 10 cover 3211/4302 ≈ 74.6%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The top **5** root causes cover 2260/4296 ≈ 52.6% of all misparse appearances; the top 10 cover 3207/4296 ≈ 74.7%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
@@ -1300,7 +1300,6 @@ per-player target announcement.
 - Urza's Miter
 - Vadrik, Astral Archmage
 - Valiant Emberkin
-- Vampire Scrivener
 - Vampire Socialite
 - Vantress Paladin
 - Venom's Hunger
