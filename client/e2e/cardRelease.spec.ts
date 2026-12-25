@@ -887,8 +887,14 @@ test.describe("desktop, a drop while a played card still fades", () => {
       await page.clock.runFor(16);
       return page.locator(leaving).count();
     }, { intervals: [50] }).toBe(1);
-    // The others have their new places by now, well inside the fade: take the points where they are.
-    await page.clock.runFor(160);
+    // Take the points right before pressing, once the hand has stopped moving: the same places in two frames.
+    let places = "";
+    await expect.poll(async () => {
+      await page.clock.runFor(16);
+      const last = places;
+      places = await page.locator("[data-hand-card]:not([inert] *)").evaluateAll((cards) => JSON.stringify(cards.map((card) => card.getBoundingClientRect())));
+      return places === last;
+    }, { intervals: [16] }).toBe(true);
     const grab = await pointOn(page, third);
     const target = (await page.locator(`[data-hand-card][data-object-id="${first}"]`).boundingBox())!.x + 5;
     await page.evaluate((selector) => {
@@ -904,6 +910,7 @@ test.describe("desktop, a drop while a played card still fades", () => {
       await page.mouse.move(grab.x + (target - grab.x) * part, grab.y);
       await page.clock.runFor(16);
     }
+    await expect(page.locator(`[data-hand-carried] [data-hand-card][data-object-id="${third}"]`), "a drag of the other card began").toHaveCount(1);
     await expect(page.locator(leaving), "the played card still fades when the other is dropped").toHaveCount(1);
     await page.mouse.up();
     await page.clock.resume();
