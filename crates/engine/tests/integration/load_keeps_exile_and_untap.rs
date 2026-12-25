@@ -621,13 +621,13 @@ fn double_faced_card_keeps_an_effect_on_the_face_that_is_up() {
 
 /// P1's Delver of Secrets, transformed by Moonmist ("Transform all Humans.") and then locked by
 /// Spider-Woman as Insectile Aberration.
-fn locked_aberration(hand: &[(PlayerId, &str, Zone)]) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+fn locked_aberration(extra: &[(PlayerId, &str, Zone)]) -> (GameRunner, ObjectId, Vec<ObjectId>) {
     let mut cards = vec![
         (P1, "Delver of Secrets", Zone::Battlefield),
         (P0, "Moonmist", Zone::Hand),
         (P0, "Spider-Woman, Secret Agent", Zone::Hand),
     ];
-    cards.extend_from_slice(hand);
+    cards.extend_from_slice(extra);
     let (mut runner, ids) = board(&cards);
     cast(&mut runner, ids[1], &[]);
     assert_eq!(runner.state().objects[&ids[0]].name, "Insectile Aberration");
@@ -648,15 +648,29 @@ fn double_faced_card_keeps_a_lock_on_its_back_face() {
     }
 }
 
-/// KNOWN FAULT, written down as it is today: it needs no load, and a load before the creature dies
-/// doesn't change it. The locked Insectile Aberration dies. The card turns to its front first, so the lock is in the
-/// stored face when the effects of the old object are removed, and it stays there. Gruesome Encore
-/// returns the card and Moonmist transforms it: the new object is locked again. By CR 400.7 it
-/// isn't the creature Spider-Woman tapped, and Hijack ("Untap it.") should untap it.
-///
-/// A fix has to clean the stored face too. Then the stored count and the last two checks change.
+/// Icy Manipulator taps the creature and Hijack ("Untap it.") untaps it: no lock is left.
+fn assert_can_be_untapped(
+    game: &mut GameRunner,
+    creature: ObjectId,
+    icy: ObjectId,
+    hijack: ObjectId,
+) {
+    assert!(!tapped(game, creature));
+    fund(game);
+    game.activate(icy, 0).target_object(creature).resolve();
+    settle(game);
+    assert!(tapped(game, creature));
+    cast(game, hijack, &[creature]);
+    assert_eq!(count(game, creature, is_lock), (0, 0));
+    assert!(!tapped(game, creature));
+}
+
+/// CR 400.7 + CR 712.8a: the locked Insectile Aberration dies. The card turns to its front as it
+/// leaves, so the lock is in the stored back face when the effects of the old object end. Gruesome
+/// Encore returns the card and Moonmist transforms it: the new object isn't the creature that
+/// Spider-Woman tapped.
 #[test]
-fn known_fault_lock_on_a_back_face_returns_with_a_new_object() {
+fn lock_on_a_transformed_back_face_ends_with_its_object() {
     let (runner, delver, others) = locked_aberration(&[
         (P0, "Murder", Zone::Hand),
         (P0, "Gruesome Encore", Zone::Hand),
@@ -672,20 +686,186 @@ fn known_fault_lock_on_a_back_face_returns_with_a_new_object() {
         assert_eq!(zone(&game, delver), Zone::Graveyard);
         assert_eq!(game.state().objects[&delver].name, "Delver of Secrets");
         assert_eq!(count(&game, delver, is_lock), (0, 0));
-        assert_eq!(stored(&game, delver, is_lock), 1, "{loads} loads");
+        assert_eq!(stored(&game, delver, is_lock), 0, "{loads} loads");
 
         cast(&mut game, encore, &[delver]);
         cast(&mut game, moonmist, &[]);
         assert_eq!(game.state().objects[&delver].name, "Insectile Aberration");
-        assert!(!tapped(&game, delver));
-        fund(&mut game);
-        game.activate(icy, 0).target_object(delver).resolve();
-        settle(&mut game);
-        assert!(tapped(&game, delver));
-        cast(&mut game, hijack, &[delver]);
-        assert_eq!(count(&game, delver, is_lock), (1, 1), "{loads} loads");
-        assert!(tapped(&game, delver), "{loads} loads");
+        assert_can_be_untapped(&mut game, delver, icy, hijack);
     }
+}
+
+/// CR 400.7 + CR 708.9: a guard, green without the fix. A face-down permanent is turned up before
+/// its effects end, whether it was locked before Cyber Conversion turned it down or after.
+#[test]
+fn lock_on_a_face_down_creature_ends_with_its_object() {
+    for locked_first in [true, false] {
+        let (mut runner, ids) = board(&[
+            (P1, "Grizzly Bears", Zone::Battlefield),
+            (P0, "Spider-Woman, Secret Agent", Zone::Hand),
+            (P0, "Cyber Conversion", Zone::Hand),
+            (P0, "Murder", Zone::Hand),
+            (P0, "Gruesome Encore", Zone::Hand),
+            (P0, "Hijack", Zone::Hand),
+            (P0, "Icy Manipulator", Zone::Battlefield),
+        ]);
+        let [bears, spider_woman, conversion, murder, encore, hijack, icy] = ids[..] else {
+            panic!("seven cards");
+        };
+        let order = if locked_first {
+            [spider_woman, conversion]
+        } else {
+            [conversion, spider_woman]
+        };
+        for spell in order {
+            cast(&mut runner, spell, &[bears]);
+        }
+        assert!(runner.state().objects[&bears].face_down);
+        assert!(tapped(&runner, bears));
+        assert_eq!(count(&runner, bears, is_lock).0, usize::from(!locked_first));
+        assert_eq!(stored(&runner, bears, is_lock), usize::from(locked_first));
+        for (_, mut game) in with_loads(&runner) {
+            cast(&mut game, murder, &[bears]);
+            cast(&mut game, encore, &[bears]);
+            assert_eq!(game.state().objects[&bears].name, "Grizzly Bears");
+            assert_can_be_untapped(&mut game, bears, icy, hijack);
+        }
+    }
+}
+
+/// P0 casts the back face of a modal double-faced card.
+fn cast_back_face(runner: &mut GameRunner, card: ObjectId, back: &str) {
+    fund(runner);
+    runner.cast(card).modal_face(true).resolve();
+    settle(runner);
+    assert_eq!(zone(runner, card), Zone::Battlefield);
+    assert_eq!(runner.state().objects[&card].name, back);
+}
+
+/// P1 casts Spider-Woman, who has flash, in P0's main phase and locks P0's creature.
+fn spider_woman_of_p1(runner: &mut GameRunner, spider_woman: ObjectId, creature: ObjectId) {
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    for color in [ManaType::White, ManaType::Blue] {
+        for _ in 0..4 {
+            runner
+                .state_mut()
+                .add_mana_to_pool(P1, ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .expect("the mana is added");
+        }
+    }
+    runner.cast(spider_woman).target_object(creature).resolve();
+    settle(runner);
+    assert!(tapped(runner, creature));
+    assert_eq!(count(runner, creature, is_lock), (1, 1));
+}
+
+/// CR 400.7 + CR 712.8a: a modal double-faced card. P0 casts Kianne, Dean of Substance as
+/// Imbraham, Dean of Theory, P1 locks him, Unsummon returns him and P0 casts him again. The new
+/// Imbraham untaps in P0's untap step although P1 still controls Spider-Woman.
+#[test]
+fn lock_on_a_modal_back_face_ends_with_its_object() {
+    let (mut runner, ids) = board(&[
+        (P0, "Kianne, Dean of Substance", Zone::Hand),
+        (P0, "Unsummon", Zone::Hand),
+        (P0, "Icy Manipulator", Zone::Battlefield),
+        (P1, "Spider-Woman, Secret Agent", Zone::Hand),
+    ]);
+    let [dean, unsummon, icy, spider_woman] = ids[..] else {
+        panic!("four cards");
+    };
+    cast_back_face(&mut runner, dean, "Imbraham, Dean of Theory");
+    spider_woman_of_p1(&mut runner, spider_woman, dean);
+    for (loads, mut game) in with_loads(&runner) {
+        cast(&mut game, unsummon, &[dean]);
+        assert_eq!(zone(&game, dean), Zone::Hand);
+        assert_eq!(
+            game.state().objects[&dean].name,
+            "Kianne, Dean of Substance"
+        );
+        assert_eq!(stored(&game, dean, is_lock), 0, "{loads} loads");
+
+        cast_back_face(&mut game, dean, "Imbraham, Dean of Theory");
+        fund(&mut game);
+        game.activate(icy, 0).target_object(dean).resolve();
+        settle(&mut game);
+        assert!(tapped(&game, dean));
+        play_to_next_main_of_p0(&mut game);
+        assert_eq!(zone(&game, dean), Zone::Battlefield);
+        assert_eq!(zone(&game, spider_woman), Zone::Battlefield);
+        assert!(!tapped(&game, dean), "{loads} loads");
+    }
+}
+
+/// CR 400.7 + CR 710.4: a flip card, which goes back to its normal half as it leaves. Nezumi
+/// Graverobber of P0 flips when its ability ("Exile target card from an opponent's graveyard. If
+/// no cards are in that graveyard, flip this creature.") empties P1's graveyard. P1 locks
+/// Nighteyes the Desecrator, Unsummon returns the card, and it flips again.
+#[test]
+fn lock_on_a_flipped_half_ends_with_its_object() {
+    let (mut runner, ids) = board(&[
+        (P0, "Nezumi Graverobber", Zone::Battlefield),
+        (P0, "Unsummon", Zone::Hand),
+        (P0, "Murder", Zone::Hand),
+        (P0, "Icy Manipulator", Zone::Battlefield),
+        (P1, "Spider-Woman, Secret Agent", Zone::Hand),
+        (P1, "Forest", Zone::Graveyard),
+        (P1, "Grizzly Bears", Zone::Battlefield),
+    ]);
+    let [nezumi, unsummon, murder, icy, spider_woman, forest, bears] = ids[..] else {
+        panic!("seven cards");
+    };
+    let flip = |runner: &mut GameRunner, last_card: ObjectId| {
+        fund(runner);
+        runner
+            .activate(nezumi, 0)
+            .target_object(last_card)
+            .resolve();
+        settle(runner);
+        assert_eq!(
+            runner.state().objects[&nezumi].name,
+            "Nighteyes the Desecrator"
+        );
+    };
+    flip(&mut runner, forest);
+    spider_woman_of_p1(&mut runner, spider_woman, nezumi);
+    for (loads, mut game) in with_loads(&runner) {
+        cast(&mut game, unsummon, &[nezumi]);
+        assert_eq!(zone(&game, nezumi), Zone::Hand);
+        assert_eq!(game.state().objects[&nezumi].name, "Nezumi Graverobber");
+        assert_eq!(stored(&game, nezumi, is_lock), 0, "{loads} loads");
+
+        cast(&mut game, nezumi, &[]);
+        cast(&mut game, murder, &[bears]);
+        flip(&mut game, bears);
+        fund(&mut game);
+        game.activate(icy, 0).target_object(nezumi).resolve();
+        settle(&mut game);
+        assert!(tapped(&game, nezumi));
+        play_to_next_main_of_p0(&mut game);
+        assert_eq!(zone(&game, spider_woman), Zone::Battlefield);
+        assert!(!tapped(&game, nezumi), "{loads} loads");
+    }
+}
+
+/// CR 611.2b: the lock is on the front of a Delver of Secrets that has transformed since. It ends
+/// when Spider-Woman leaves, so it can't come back with her and the front face.
+#[test]
+fn lock_in_a_stored_face_ends_when_spider_woman_leaves() {
+    let (mut runner, ids) = board(&[
+        (P1, "Delver of Secrets", Zone::Battlefield),
+        (P0, "Spider-Woman, Secret Agent", Zone::Hand),
+        (P0, "Moonmist", Zone::Hand),
+        (P0, "Murder", Zone::Hand),
+    ]);
+    let [delver, spider_woman, moonmist, murder] = ids[..] else {
+        panic!("four cards");
+    };
+    cast(&mut runner, spider_woman, &[delver]);
+    cast(&mut runner, moonmist, &[]);
+    assert_eq!(runner.state().objects[&delver].name, "Insectile Aberration");
+    assert_eq!(stored(&runner, delver, is_lock), 1);
+    cast(&mut runner, murder, &[spider_woman]);
+    assert_eq!(stored(&runner, delver, is_lock), 0);
 }
 
 /// KNOWN LIMIT, written down as it is today. By CR 712.18 the clause of Gruesome Encore applies to
@@ -802,20 +982,7 @@ fn fable_twice(load_at: LoadAt) -> (bool, bool) {
     };
     play_fable(&mut runner, fable, false);
 
-    // Spider-Woman has flash: P1 casts her in P0's main phase.
-    runner.act(GameAction::PassPriority).expect("P0 passes");
-    for color in [ManaType::White, ManaType::Blue] {
-        for _ in 0..4 {
-            runner
-                .state_mut()
-                .add_mana_to_pool(P1, ManaUnit::new(color, ObjectId(0), false, vec![]))
-                .expect("the mana is added");
-        }
-    }
-    runner.cast(spider_woman).target_object(fable).resolve();
-    settle(&mut runner);
-    assert!(tapped(&runner, fable));
-    assert_eq!(count(&runner, fable, is_lock), (1, 1));
+    spider_woman_of_p1(&mut runner, spider_woman, fable);
     load_here(&mut runner, LoadAt::FirstReflectionLocked);
     let first_locked = count(&runner, fable, is_lock) == (1, 1);
 
@@ -853,35 +1020,25 @@ fn fable_twice(load_at: LoadAt) -> (bool, bool) {
     (first_locked, tapped(&runner, fable))
 }
 
-/// KNOWN FAULT, the one of `known_fault_lock_on_a_back_face_returns_with_a_new_object` with a
-/// single copy of a much played card. By CR 400.7 the second Reflection of Kiki-Jiki isn't the
-/// creature Spider-Woman tapped, so it should untap. It doesn't, for as long as P1 controls her,
-/// and that needs no load. A load while the lock is in the stored back face prints that face
-/// again and ends the fault; a load while Reflection is up keeps the lock with it.
-///
-/// A fix has to clean the stored face when the card leaves. Then the second value is false in
-/// every row.
+/// CR 400.7: the case of `lock_on_a_transformed_back_face_ends_with_its_object` with a single copy
+/// of a much played card. The second Reflection of Kiki-Jiki isn't the creature that Spider-Woman
+/// tapped, so it untaps although P1 still controls her, with a load at any point and without one.
+/// The first Reflection stays locked over a load.
 #[test]
-fn known_fault_second_fable_returns_with_the_lock_of_the_first() {
-    let rows = [
+fn second_fable_returns_without_the_lock_of_the_first() {
+    for load_at in [
         LoadAt::Never,
         LoadAt::FirstReflectionLocked,
         LoadAt::FableInHand,
         LoadAt::SagaOnBattlefield,
         LoadAt::SecondReflectionEntered,
-    ]
-    .map(|load_at| (load_at, fable_twice(load_at)));
-    assert_eq!(
-        rows,
-        [
-            (LoadAt::Never, (true, true)),
-            (LoadAt::FirstReflectionLocked, (true, true)),
-            (LoadAt::FableInHand, (true, false)),
-            (LoadAt::SagaOnBattlefield, (true, false)),
-            (LoadAt::SecondReflectionEntered, (true, true)),
-        ],
-        "(first Reflection locked, second Reflection stays tapped)"
-    );
+    ] {
+        assert_eq!(
+            fable_twice(load_at),
+            (true, false),
+            "{load_at:?}: (first Reflection locked, second Reflection stays tapped)"
+        );
+    }
 }
 
 /// CR 611.2b + CR 709.5: a Room that Opalescence makes a creature and Spider-Woman locks stays

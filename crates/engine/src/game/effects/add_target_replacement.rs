@@ -786,8 +786,9 @@ pub fn resolve(
                     // `UntilHostLeavesPlay`) is the same class: it must survive
                     // every CR 613.1 reseed so the redirect still fires after the
                     // returned permanent gains/loses characteristics, and its
-                    // base+live copies are pruned together the instant the host
-                    // leaves the battlefield (`prune_controller_controls_source_on_leave`,
+                    // base+live copies, and one in the stored face, are pruned together
+                    // the instant the host leaves the battlefield
+                    // (`prune_controller_controls_source_on_leave`,
                     // CR 400.7) so it never revives on a same-ObjectId re-entry.
                     //
                     // Acknowledged out-of-scope edges (NOT fixed here): (1) Cleave
