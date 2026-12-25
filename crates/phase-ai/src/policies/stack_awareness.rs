@@ -15,7 +15,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::eval::evaluate_creature;
 use crate::features::DeckFeatures;
@@ -235,10 +235,20 @@ impl StackLink<'_> {
             .as_ref()
             .is_some_and(|aims| aims.contains(&object))
     }
+
+    /// CR 118.12a: whether the controller of what this counters can pay to keep
+    /// it, as with Mana Leak and ward.
+    fn is_payable_counter(&self) -> bool {
+        self.entry.ability().is_some_and(|root| {
+            collect_resolved_abilities(root)
+                .into_iter()
+                .filter(|node| is_counter(&node.effect))
+                .all(|node| node.unless_pay.is_some())
+        })
+    }
 }
 
-/// What becomes of one stack object in a [`CounterForecast`] walk, whatever is
-/// aimed at it.
+/// How the AI's counter changes what becomes of one stack object.
 #[derive(Clone, Copy)]
 enum Fate {
     Resolves,
@@ -314,7 +324,7 @@ impl<'a> CounterForecast<'a> {
         Self {
             state,
             ai,
-            resolves: resolving(&links, None),
+            resolves: resolving(&links, |_, counters| counters.is_empty()),
             waiting_is_free: links
                 .first()
                 .is_some_and(|top| leaves_later_counters_castable(top.entry)),
@@ -373,8 +383,14 @@ impl<'a> CounterForecast<'a> {
         // counter already aimed at it may fail, or leaves its owner the card.
         let changes: Vec<(&StackLink<'_>, Fate)> =
             if link.aims.as_ref().is_some_and(|aims| !aims.is_empty()) {
-                let standing = resolving(&self.links, Some((target, Fate::Resolves)));
-                let without = resolving(&self.links, Some((target, Fate::Leaves)));
+                let standing = resolving(&self.links, |at, counters| {
+                    at == index || counters.is_empty()
+                });
+                let without = resolving(&self.links, |at, counters| {
+                    at != index
+                        && (counters.is_empty()
+                            || self.only_payment_is_left(at, counters, &standing))
+                });
                 self.links
                     .iter()
                     .zip(standing.into_iter().zip(without))
@@ -402,9 +418,9 @@ impl<'a> CounterForecast<'a> {
                 (true, Fate::Leaves) => net -= value,
                 (false, Fate::Resolves) => net -= value,
                 (false, Fate::Leaves) => {
-                    // A counter is worth stopping for what it stops, which the
-                    // other changes hold, or for what else it does.
-                    stops |= value > 0.0 || !chain_has_effect(changed.entry, is_counter);
+                    // A counter is worth stopping only for what it stops, which
+                    // the other changes hold: the card it draws is no reason.
+                    stops |= !chain_has_effect(changed.entry, is_counter);
                     net += value;
                 }
             }
@@ -418,6 +434,23 @@ impl<'a> CounterForecast<'a> {
         } else {
             CounterWorth::Nothing
         }
+    }
+
+    /// Whether the AI's counter leaves the entry at `at`, one of ours, under
+    /// nothing but counters its controller can pay for. `counters` are the ones
+    /// still aimed at it, and one that would have resolved in `standing` must be
+    /// gone: paying alone is no gain from the AI's counter.
+    fn only_payment_is_left(&self, at: usize, counters: &[usize], standing: &[bool]) -> bool {
+        let entry = self.links[at].entry;
+        self.is_ours(entry)
+            && counters
+                .iter()
+                .all(|&counter| self.links[counter].is_payable_counter())
+            && (0..at).any(|above| {
+                standing[above]
+                    && self.links[above].is_aimed_at(entry.id)
+                    && !counters.contains(&above)
+            })
     }
 
     /// CR 102.3 + CR 112.2: teammates' stack objects and spells the AI's side
@@ -486,20 +519,21 @@ impl<'a> CounterForecast<'a> {
     }
 }
 
-/// Whether each of `links`, top of the stack first, resolves. `fixed` settles
-/// one entry's fate whatever is aimed at it.
-fn resolving(links: &[StackLink<'_>], fixed: Option<(ObjectId, Fate)>) -> Vec<bool> {
-    let mut countered = HashSet::new();
+/// Whether each of `links`, top of the stack first, resolves. `judge` answers
+/// for one entry, given its index and those of the resolving counters aimed at
+/// it.
+fn resolving(links: &[StackLink<'_>], judge: impl Fn(usize, &[usize]) -> bool) -> Vec<bool> {
+    let mut counters: HashMap<ObjectId, Vec<usize>> = HashMap::new();
     links
         .iter()
-        .map(|link| {
-            let resolves = match fixed {
-                Some((id, Fate::Resolves)) if id == link.entry.id => true,
-                Some((id, Fate::Leaves)) if id == link.entry.id => false,
-                _ => !countered.contains(&link.entry.id),
-            };
+        .enumerate()
+        .map(|(at, link)| {
+            let aimed_here = counters.get(&link.entry.id).map_or(&[][..], Vec::as_slice);
+            let resolves = judge(at, aimed_here);
             if resolves {
-                countered.extend(link.aims.iter().flatten().copied());
+                for &aim in link.aims.iter().flatten() {
+                    counters.entry(aim).or_default().push(at);
+                }
             }
             resolves
         })
@@ -3500,6 +3534,8 @@ mod tests {
     const DISMISS: &str = "Counter target spell.\nDraw a card.";
     const NEGATE: &str = "Counter target noncreature spell.";
     const ESSENCE_SCATTER: &str = "Counter target creature spell.";
+    const MANA_LEAK: &str = "Counter target spell unless its controller pays {3}.";
+    const TOLARIAN_TERROR: &str = "This spell costs {1} less to cast for each instant and sorcery card in your graveyard.\nWard {2} (Whenever this creature becomes the target of a spell or ability an opponent controls, counter it unless that player pays {2}.)";
     const MENTAL_MISSTEP: &str =
         "({U/P} can be paid with either {U} or 2 life.)\nCounter target spell with mana value 1.";
     const FORCE_OF_WILL: &str = "You may pay 1 life and exile a blue card from your hand rather than pay this spell's mana cost.\nCounter target spell.";
@@ -4022,6 +4058,137 @@ mod tests {
         cast_onto(&mut runner, P1, dismiss, Some(craterhoof));
         let targets = counter_target_scores(&mut runner, P2, counter);
         assert_eq!(targets[&dismiss], -10.0);
+    }
+
+    #[test]
+    fn a_ward_the_ai_can_pay_does_not_doom_its_spell() {
+        let mut scenario = free_for_all(2);
+        scenario.at_phase(engine::types::phase::Phase::PostCombatMain);
+        let terror = scenario
+            .add_creature_from_oracle(P1, "Tolarian Terror", 5, 5, TOLARIAN_TERROR)
+            .id();
+        let murder = instant(&mut scenario, P0, "Murder", "{1}{B}{B}", MURDER);
+        let rival = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let counter = instant(&mut scenario, P0, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let mut runner = fight_runner(scenario);
+        runner.cast(murder).target_object(terror).commit();
+        let ward = runner.state().stack.back().expect("the ward trigger").id;
+        assert!(
+            ward != murder
+                && judged_reaches(
+                    runner.state(),
+                    runner.state().stack.back().expect("the ward trigger"),
+                    is_counter
+                )
+                .iter()
+                .any(|reach| acts_on(reach, murder)),
+            "reach guard: ward is above Murder and aimed at it"
+        );
+        cast_onto(&mut runner, P1, rival, Some(murder));
+        assert_eq!(runner.state().stack.len(), 3, "reach guard");
+        let score = counter_cast_score(&mut runner, P0, counter);
+        let targets = counter_target_scores(&mut runner, P0, counter);
+        assert!(
+            score > 0.0 && targets[&rival] > 0.0,
+            "cast {score}, targets {targets:?}"
+        );
+    }
+
+    #[test]
+    fn a_payable_counter_beside_a_hard_one_does_not_doom_the_ais_spell() {
+        for leak_first in [true, false] {
+            let mut scenario = free_for_all(2);
+            let wurm = creature_card(&mut scenario, P0, CRAW_WURM);
+            let leak = instant(&mut scenario, P1, "Mana Leak", "{1}{U}", MANA_LEAK);
+            let hard = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+            let counter = instant(&mut scenario, P0, "Counterspell", "{U}{U}", COUNTERSPELL);
+            let mut runner = fight_runner(scenario);
+            cast_onto(&mut runner, P0, wurm, None);
+            for rival in if leak_first {
+                [leak, hard]
+            } else {
+                [hard, leak]
+            } {
+                cast_onto(&mut runner, P1, rival, Some(wurm));
+            }
+            let score = counter_cast_score(&mut runner, P0, counter);
+            let targets = counter_target_scores(&mut runner, P0, counter);
+            assert!(
+                score > 0.0 && targets[&hard] > 0.0,
+                "leak first {leak_first}: cast {score}, targets {targets:?}"
+            );
+            assert_eq!(targets[&leak], -10.0, "the hard counter remains");
+        }
+    }
+
+    /// Paying for Mana Leak saves the Wurm whatever becomes of the rivals' fight.
+    #[test]
+    fn a_payable_counter_gives_no_credit_to_an_unrelated_one() {
+        let mut scenario = free_for_all(3);
+        let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let wurm = creature_card(&mut scenario, P0, CRAW_WURM);
+        let leak = instant(&mut scenario, P1, "Mana Leak", "{1}{U}", MANA_LEAK);
+        let murder = instant(&mut scenario, P2, "Murder", "{1}{B}{B}", MURDER);
+        let rival = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let counter = instant(&mut scenario, P0, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, wurm, None);
+        cast_onto(&mut runner, P1, leak, Some(wurm));
+        cast_onto(&mut runner, P2, murder, Some(bears));
+        cast_onto(&mut runner, P1, rival, Some(murder));
+        let targets = counter_target_scores(&mut runner, P0, counter);
+        assert_eq!(targets[&rival], -10.0, "{targets:?}");
+        assert!(targets[&leak] > 0.0, "{targets:?}");
+    }
+
+    #[test]
+    fn a_rival_counters_card_is_no_reason_to_counter_it() {
+        // Sol Ring under Dismiss.
+        let mut scenario = free_for_all(3);
+        let ring = scenario
+            .add_artifact_to_hand_from_oracle(P0, "Sol Ring", "{T}: Add {C}{C}.")
+            .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{1}"))
+            .id();
+        let dismiss = instant(&mut scenario, P1, "Dismiss", "{2}{U}{U}", DISMISS);
+        let counter = instant(&mut scenario, P2, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, ring, None);
+        cast_onto(&mut runner, P1, dismiss, Some(ring));
+        assert_eq!(counter_cast_score(&mut runner, P2, counter), hold_value());
+        assert_eq!(
+            counter_target_scores(&mut runner, P2, counter),
+            HashMap::from([(ring, -10.0), (dismiss, -10.0)])
+        );
+    }
+
+    #[test]
+    fn a_rival_counters_card_does_not_price_a_counter_that_cannot_reach_it() {
+        let mut scenario = free_for_all(3);
+        let birds = creature_card(
+            &mut scenario,
+            P0,
+            (
+                "Birds of Paradise",
+                "{G}",
+                0,
+                1,
+                "Flying\n{T}: Add one mana of any color.",
+            ),
+        );
+        let first = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let dismiss = instant(&mut scenario, P1, "Dismiss", "{2}{U}{U}", DISMISS);
+        let scatter = instant(
+            &mut scenario,
+            P2,
+            "Essence Scatter",
+            "{1}{U}",
+            ESSENCE_SCATTER,
+        );
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, birds, None);
+        cast_onto(&mut runner, P1, first, Some(birds));
+        cast_onto(&mut runner, P1, dismiss, Some(birds));
+        assert_eq!(counter_cast_score(&mut runner, P2, scatter), hold_value());
     }
 
     /// Leyline of the Void replaces where the Wurm would go, so the engine does
