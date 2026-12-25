@@ -3,6 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DialogHost, isClickThroughWaitingFor } from "../DialogHost.tsx";
 import { DialogShell } from "../DialogShell.tsx";
+import { AssistPaymentUI } from "../../mana/AssistPaymentUI.tsx";
+import { director } from "../../../animation/director.ts";
+import { abandonPendingDispatches } from "../../../game/dispatch.ts";
+import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
+import { buildLegalActionsResult, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { nextSnapshotSeq } from "../../../adapter/types.ts";
 import { GAME_Z_LAYER } from "../../../constants/ui.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
@@ -503,6 +509,43 @@ describe("DialogHost around an answered prompt", () => {
 
     act(() => setWaitingFor(priority));
     expect(faded()).toContain("opacity-0");
+  });
+
+  // CR 702.132a: the chosen helper answers, and the prompt has no `player` field.
+  it("fades the Assist payment panel the helper answered, and leaves the next payment usable", async () => {
+    const owed: WaitingFor = { type: "AssistPayment", data: { caster: 1, chosen: 0, max_generic: 2 } };
+    const before = gameStateFactory.withPlayers(0, 1).priority(1).onTurn(3).build();
+    const after = { ...before, waiting_for: { type: "Priority" as const, data: { player: 1 } } };
+    const animating: { end?: () => void } = {};
+    const played = vi.spyOn(director, "play").mockImplementation(() => new Promise<void>((resolve) => {
+      animating.end = resolve;
+    }));
+    useGameStore.setState({
+      adapter: buildEngineAdapterMock(before, {
+        submitAction: vi.fn().mockResolvedValue({ events: [{ type: "LifeChanged", data: { player_id: 0, amount: -2 } }] }),
+        getSnapshot: vi.fn(async () => ({ state: after, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq() })),
+      }),
+      gameMode: "ai", gameState: { ...before, waiting_for: owed }, lastCommittedSeq: 0,
+    });
+    setWaitingFor(owed);
+    abandonPendingDispatches();
+    render(<DialogHost><AssistPaymentUI /></DialogHost>);
+    const commit = () => screen.getByRole("button", { name: /pay/i });
+    const panel = commit();
+
+    await act(async () => { fireEvent.click(panel); });
+    await vi.waitFor(() => expect(played).toHaveBeenCalled());
+
+    expect(useGameStore.getState().waitingFor).toBe(owed);
+    expect(panel.closest(".opacity-0")).not.toBeNull();
+    expect(panel.closest("[inert]")).not.toBeNull();
+
+    await act(async () => { animating.end?.(); });
+    await vi.waitFor(() => expect(useGameStore.getState().waitingFor).toEqual(after.waiting_for));
+    act(() => setWaitingFor({ type: "AssistPayment", data: { caster: 1, chosen: 0, max_generic: 1 } }));
+
+    await vi.waitFor(() => expect(commit().closest("[inert], .opacity-0")).toBeNull());
+    abandonPendingDispatches();
   });
 
   it("leaves a board-target prompt's overlay as it was", () => {
