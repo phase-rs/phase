@@ -117,6 +117,15 @@ it("still waits for a seat with no seconds left, but shows no countdown", () => 
   expect(countdowns()).toEqual([playerToastKey(2)]);
 });
 
+it("ends a running countdown at once when its seat has no seconds left, and still waits for the seat", () => {
+  replace([[1, 60], [2, 60]]);
+  const other = toastOf(2);
+  expect(replace([[1, 0], [2, 60]])).toBe(true);
+  expect(awaited()).toEqual([1, 2]);
+  expect(countdowns()).toEqual([playerToastKey(2)]);
+  expect(toastOf(2)).toBe(other);
+});
+
 it("names the seat in a running countdown once its name is known", () => {
   replace([[1, 60]]);
   replace([[1, 60]], () => "Ann is away");

@@ -1080,6 +1080,9 @@ export function GameProvider({
         useMultiplayerStore.setState({ playerNames: new Map(), playerAvatars: new Map() });
       }
     }
+    // Names are kept by seat number alone. A waiting room gets its own only with
+    // GameStarted, and must not show the last game's until then.
+    if (isOnline) useMultiplayerStore.setState({ playerNames: new Map() });
     const hasSession = loadWsSession() !== null;
     const isReconnect = isOnline && !joinCode && hasSession;
 

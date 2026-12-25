@@ -39,9 +39,12 @@ export function applyAwaitedSeats(
   for (const { playerId, graceSeconds } of seats) {
     const store = useMultiplayerStore.getState();
     if (!store.disconnectedPlayers.has(playerId)) store.setPlayerDisconnected(playerId);
-    // Lapsed, but listed until the server ends the game: nothing left to count.
-    if (graceSeconds === 0) continue;
     const key = playerToastKey(playerId);
+    // Lapsed, but listed until the server ends the game: nothing left to count.
+    if (graceSeconds === 0) {
+      store.clearToast(key);
+      continue;
+    }
     const toast = store.toasts.get(key);
     const message = toastMessage(playerId);
     const endsAt = now + graceSeconds * 1000;

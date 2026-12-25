@@ -252,6 +252,15 @@ describe("GamePage — the server's awaited seats", () => {
     expect(toastOf(2)).toBe(second);
   });
 
+  it("takes a countdown down at zero seconds, and keeps the popup", () => {
+    awaiting({ playerId: 2, graceSeconds: 60 });
+    expect(toastMessage(2)).toContain("Ben");
+    awaiting({ playerId: 2, graceSeconds: 0 });
+    expect(toastOf(2)).toBeUndefined();
+    expect(awaited()).toEqual([2]);
+    expect(popup()).toBeInTheDocument();
+  });
+
   it("changes neither popup nor countdown on the old disconnect and reconnect notices", () => {
     awaiting({ playerId: 2, graceSeconds: 120 }, { playerId: 3, graceSeconds: 120 });
     send({ type: "opponentDisconnected" });
