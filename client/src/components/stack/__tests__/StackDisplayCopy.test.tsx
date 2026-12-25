@@ -16,8 +16,6 @@ import { resetStackThroughput } from "../../../utils/stackThroughput.ts";
 
 vi.mock("framer-motion", async (importOriginal) => ({
   ...await importOriginal<typeof FramerMotion>(),
-  // Only exit-animation retention is removed: StackDisplay, StackEntry and the copy peel stay real.
-  AnimatePresence: ({ children }: { children: ReactNode }) => <>{children}</>,
   useReducedMotion: () => false,
 }));
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -174,7 +172,9 @@ describe("a copied spell's card on the real stack", () => {
     const original = cardAt(BOLT);
     const copyCard = cardAt(COPY);
     expect(copyCard).toHaveAttribute("data-copy-peel", "waiting");
+    expect(cardAt(REVERBERATE)).toHaveAttribute("data-stack-departing");
     await waitFor(() => expect(peelFlights).toHaveLength(1));
+    expect(cardAt(REVERBERATE)).not.toBeInTheDocument();
     await someFrames();
 
     expect(peelFlights).toHaveLength(1);
