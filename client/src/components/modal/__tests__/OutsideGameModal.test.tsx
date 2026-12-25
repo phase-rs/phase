@@ -169,4 +169,131 @@ describe("OutsideGameModal", () => {
       data: { selections: [{ type: "Companion" }] },
     });
   });
+
+  it("caps per-entry selection at 1 while preserving sideboard copy count for distinct-name prompts", () => {
+    const waitingFor: WaitingFor = {
+      type: "OutsideGameChoice",
+      data: {
+        player: 0,
+        source_id: 1,
+        choices: [
+          {
+            source: {
+              type: "Sideboard",
+              data: { sideboard_index: 0, card: { name: "Pyroclasm" } },
+            },
+            count: 2,
+            name: "Pyroclasm",
+          },
+          {
+            source: {
+              type: "Sideboard",
+              data: { sideboard_index: 1, card: { name: "Dark Ritual" } },
+            },
+            count: 1,
+            name: "Dark Ritual",
+          },
+        ],
+        count: 2,
+        reveal: true,
+        up_to: false,
+        destination: "Hand",
+        constraint: {
+          type: "SharesQualities",
+          qualities: ["Name"],
+          relation: "DoesNotShare",
+        },
+        stage: {
+          type: "RevealForSubsetChoice",
+          data: { chooser: "Opponent", choose_count: 1 },
+        },
+      },
+    };
+    setWaitingFor(waitingFor);
+    render(<CardChoiceModal />);
+
+    expect(
+      screen.getByText("Choose 2 with different names"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("x2")).toBeInTheDocument();
+
+    const pyroBtn = screen.getByRole("button", { name: /Pyroclasm/ });
+    const confirmBtn = screen.getByRole("button", { name: "Confirm" });
+
+    // First click selects 1 copy (1/x2); Confirm still disabled (need 2).
+    fireEvent.click(pyroBtn);
+    expect(screen.getByText("1/x2")).toBeInTheDocument();
+    expect(confirmBtn).toBeDisabled();
+
+    // Second click toggles Pyroclasm back off (0 ↔ 1), never 2/x2.
+    fireEvent.click(pyroBtn);
+    expect(screen.getByText("x2")).toBeInTheDocument();
+    expect(confirmBtn).toBeDisabled();
+
+    // Selecting both distinct cards enables Confirm and dispatches both.
+    fireEvent.click(pyroBtn);
+    fireEvent.click(screen.getByRole("button", { name: /Dark Ritual/ }));
+    expect(confirmBtn).toBeEnabled();
+    fireEvent.click(confirmBtn);
+
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    expect(dispatchMock).toHaveBeenCalledWith({
+      type: "ChooseOutsideGameCards",
+      data: {
+        selections: [
+          { type: "Sideboard", data: { sideboard_index: 0 } },
+          { type: "Sideboard", data: { sideboard_index: 1 } },
+        ],
+      },
+    });
+  });
+
+  it("renders revealed-cards title on Stage 2 ChooseRevealedSubset and dispatches the chosen entry", () => {
+    const waitingFor: WaitingFor = {
+      type: "OutsideGameChoice",
+      data: {
+        player: 0,
+        source_id: 1,
+        choices: [
+          {
+            source: {
+              type: "Sideboard",
+              data: { sideboard_index: 0, card: { name: "Pyroclasm" } },
+            },
+            count: 1,
+            name: "Pyroclasm",
+          },
+          {
+            source: {
+              type: "Sideboard",
+              data: { sideboard_index: 1, card: { name: "Dark Ritual" } },
+            },
+            count: 1,
+            name: "Dark Ritual",
+          },
+        ],
+        count: 1,
+        reveal: false,
+        up_to: false,
+        destination: "Hand",
+        stage: { type: "ChooseRevealedSubset", data: { owner: 1 } },
+      },
+    };
+    setWaitingFor(waitingFor);
+    render(<CardChoiceModal />);
+
+    expect(screen.getByText("Choose From Revealed Cards")).toBeInTheDocument();
+    expect(screen.getByText("Choose 1")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Dark Ritual/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    expect(dispatchMock).toHaveBeenCalledWith({
+      type: "ChooseOutsideGameCards",
+      data: {
+        selections: [{ type: "Sideboard", data: { sideboard_index: 1 } }],
+      },
+    });
+  });
 });

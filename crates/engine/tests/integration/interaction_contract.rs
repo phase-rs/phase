@@ -2169,6 +2169,7 @@ fn zone_opponent_chooser_exact_choices_surface_distinct_opponents_and_action_cod
             P0,
         )),
         purpose: ZoneOpponentChooserPurpose::Ordinary,
+        outside_game_subset: None,
     };
     bind(runner.state_mut(), "zone-opponent-chooser");
 
@@ -11872,4 +11873,155 @@ fn pre_preference_four_player_capture_does_not_invent_standing_consent() {
             "a captured loop choice is not priority"
         );
     }
+}
+
+#[test]
+fn outside_game_choice_emits_engine_validated_count_when_constrained_and_count_when_unconstrained()
+{
+    use engine::types::ability::{SearchSelectionConstraint, SharedQuality, SharedQualityRelation};
+    use engine::types::card::CardFace;
+    use engine::types::game_state::{
+        OutsideGameChoiceEntry, OutsideGameChoiceSource, OutsideGameChoiceStage,
+    };
+    use engine::types::interaction::SelectionConstraint;
+
+    let mut scenario = GameScenario::new();
+    let source = scenario.add_creature(P0, "Extrapolate Source", 1, 1).id();
+    let mut runner = scenario.build();
+
+    let make_choices = || {
+        vec![
+            OutsideGameChoiceEntry {
+                source: OutsideGameChoiceSource::Sideboard {
+                    sideboard_index: 0,
+                    card: CardFace {
+                        name: "Doom Blade".to_string(),
+                        ..Default::default()
+                    },
+                },
+                count: 2,
+                name: "Doom Blade".to_string(),
+            },
+            OutsideGameChoiceEntry {
+                source: OutsideGameChoiceSource::Sideboard {
+                    sideboard_index: 1,
+                    card: CardFace {
+                        name: "Dark Ritual".to_string(),
+                        ..Default::default()
+                    },
+                },
+                count: 1,
+                name: "Dark Ritual".to_string(),
+            },
+        ]
+    };
+
+    // Positive: constrained outside-game prompt emits EngineValidatedCount on
+    // BOTH `opportunity.response` (`Select`) AND `opportunity.surfaces` (`Selection`).
+    runner.state_mut().waiting_for = WaitingFor::OutsideGameChoice {
+        player: P0,
+        source_id: source,
+        choices: make_choices(),
+        count: 2,
+        reveal: true,
+        up_to: false,
+        destination: Zone::Hand,
+        constraint: SearchSelectionConstraint::SharesQualities {
+            qualities: vec![SharedQuality::Name],
+            relation: SharedQualityRelation::DoesNotShare,
+        },
+        stage: OutsideGameChoiceStage::RevealForSubsetChoice {
+            chooser: Chooser::Opponent,
+            choose_count: 1,
+        },
+    };
+    bind(runner.state_mut(), "outside-game-constrained");
+    let constrained_view = viewer_interaction(runner.state(), P0);
+    let constrained_opp = constrained_view
+        .opportunities
+        .iter()
+        .find(|opp| {
+            matches!(
+                opp.response,
+                InteractionOpportunityResponse::Schema {
+                    spec: InteractionResponseSpec::Select { .. },
+                    ..
+                }
+            )
+        })
+        .expect("constrained OutsideGameChoice should emit a Select schema");
+    match &constrained_opp.response {
+        InteractionOpportunityResponse::Schema {
+            spec: InteractionResponseSpec::Select { constraint, .. },
+            ..
+        } => {
+            assert_eq!(
+                *constraint,
+                SelectionConstraint::EngineValidatedCount { min: 2, max: 2 }
+            );
+        }
+        other => panic!("expected Select schema, got {other:?}"),
+    }
+    let constrained_surface = constrained_opp
+        .surfaces
+        .iter()
+        .find_map(|surface| match surface {
+            InteractionPresentationSurface::Selection { constraint, .. } => Some(constraint),
+            _ => None,
+        })
+        .expect("constrained OutsideGameChoice should emit a Selection surface");
+    assert_eq!(
+        *constrained_surface,
+        SelectionConstraint::EngineValidatedCount { min: 2, max: 2 }
+    );
+
+    // Paired negative/contrast: unconstrained outside-game prompt emits plain
+    // `SelectionConstraint::Count` on BOTH `response` and `surfaces`.
+    runner.state_mut().waiting_for = WaitingFor::OutsideGameChoice {
+        player: P0,
+        source_id: source,
+        choices: make_choices(),
+        count: 1,
+        reveal: true,
+        up_to: true,
+        destination: Zone::Hand,
+        constraint: SearchSelectionConstraint::None,
+        stage: OutsideGameChoiceStage::Direct,
+    };
+    bind(runner.state_mut(), "outside-game-unconstrained");
+    let unconstrained_view = viewer_interaction(runner.state(), P0);
+    let unconstrained_opp = unconstrained_view
+        .opportunities
+        .iter()
+        .find(|opp| {
+            matches!(
+                opp.response,
+                InteractionOpportunityResponse::Schema {
+                    spec: InteractionResponseSpec::Select { .. },
+                    ..
+                }
+            )
+        })
+        .expect("unconstrained OutsideGameChoice should emit a Select schema");
+    match &unconstrained_opp.response {
+        InteractionOpportunityResponse::Schema {
+            spec: InteractionResponseSpec::Select { constraint, .. },
+            ..
+        } => {
+            assert_eq!(*constraint, SelectionConstraint::Count { min: 0, max: 1 });
+        }
+        other => panic!("expected Select schema, got {other:?}"),
+    }
+    let unconstrained_surface = unconstrained_opp
+        .surfaces
+        .iter()
+        .find_map(|surface| match surface {
+            InteractionPresentationSurface::Selection { constraint, .. } => Some(constraint),
+            _ => None,
+        })
+        .expect("unconstrained OutsideGameChoice should emit a Selection surface");
+    assert_eq!(
+        *unconstrained_surface,
+        SelectionConstraint::Count { min: 0, max: 1 }
+    );
 }

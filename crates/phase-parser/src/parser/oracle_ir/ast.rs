@@ -579,6 +579,15 @@ pub(crate) enum ContinuationAst {
         count: u32,
         chooser: crate::types::ability::Chooser,
     },
+    /// CR 400.11b + CR 608.2d: "An opponent chooses one/N of them" / "You choose
+    /// one/N of those cards" immediately after `Effect::SearchOutsideGame`.
+    /// Patches `opponent_choice` on the preceding `SearchOutsideGame` so the
+    /// initial pick only reveals the cards outside the game and the named
+    /// chooser selects the subset that enters the game.
+    OutsideGameSubsetChoice {
+        count: u32,
+        chooser: crate::types::ability::Chooser,
+    },
     /// Clauses like "reveal that card" / "put it into your hand" immediately after a
     /// library-to-hand search continuation are already represented by the intrinsic
     /// SearchDestination + reveal flag and should be absorbed.
@@ -1887,6 +1896,8 @@ pub(crate) enum SearchCreationImperativeAst {
         up_to: bool,
         /// CR 400.11 + CR 406.3: Which source pool the outside-game search uses.
         source_pool: OutsideGameSourcePool,
+        /// CR 608.2c + CR 201.2b: Set-level selection restriction (e.g., "with different names").
+        selection_constraint: SearchSelectionConstraint,
     },
     Dig {
         count: QuantityExpr,

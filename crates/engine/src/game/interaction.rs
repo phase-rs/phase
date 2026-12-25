@@ -1686,6 +1686,7 @@ struct OutsideSelectionProjection {
     min: usize,
     max: usize,
     source_id: ObjectId,
+    constraint: SearchSelectionConstraint,
 }
 
 #[derive(Debug, Clone)]
@@ -2424,6 +2425,7 @@ fn outside_selection_projection(
         count,
         up_to,
         source_id,
+        constraint,
         ..
     } = waiting_for
     else {
@@ -2485,6 +2487,7 @@ fn outside_selection_projection(
         min: if *up_to { 0 } else { *count },
         max: *count,
         source_id: *source_id,
+        constraint: constraint.clone(),
     }))
 }
 
@@ -9598,12 +9601,23 @@ fn opportunity_for_slot(
             };
             let min = projection.min.min(u32::MAX as usize) as u32;
             let max = projection.max.min(u32::MAX as usize) as u32;
+            // CR 608.2c: Constrained outside-game prompts require engine-side
+            // set validation (e.g., "with different names"), so emit
+            // `EngineValidatedCount` consistently on BOTH `response` and `surfaces`.
+            let selection_constraint = match projection.constraint {
+                SearchSelectionConstraint::None => SelectionConstraint::Count { min, max },
+                SearchSelectionConstraint::SharesQualities { .. }
+                | SearchSelectionConstraint::TotalManaValue { .. }
+                | SearchSelectionConstraint::MatchEachFilter { .. } => {
+                    SelectionConstraint::EngineValidatedCount { min, max }
+                }
+            };
             (
                 InteractionOpportunity {
                     interaction_id: slot.interaction_id.clone(),
                     response: InteractionOpportunityResponse::Schema {
                         spec: InteractionResponseSpec::Select {
-                            constraint: SelectionConstraint::Count { min, max },
+                            constraint: selection_constraint.clone(),
                             confirm: ConfirmSemantics::Explicit,
                         },
                         candidates: outside_selection_choices(
@@ -9614,7 +9628,7 @@ fn opportunity_for_slot(
                     },
                     surfaces: std::iter::once(InteractionPresentationSurface::Selection {
                         intent: InteractionIntentCode::Choose,
-                        constraint: SelectionConstraint::Count { min, max },
+                        constraint: selection_constraint,
                         confirm: ConfirmSemantics::Explicit,
                     })
                     .chain(object_surface(

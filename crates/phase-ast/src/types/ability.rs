@@ -1298,6 +1298,16 @@ impl OutsideGameSourcePool {
     }
 }
 
+/// CR 400.11 + CR 608.2d: After revealing outside-the-game cards without
+/// bringing them into the game, another player (or the controller) chooses
+/// `count` of the revealed cards to enter the game; unchosen cards stay
+/// outside the game (CR 400.11b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct OutsideGameOpponentChoice {
+    pub chooser: Chooser,
+    pub count: u32,
+}
+
 /// CR 701.23a + CR 608.2c: A search whose found set is partitioned between two
 /// destinations — e.g. Cultivate ("put one onto the battlefield tapped and the
 /// other into your hand"). `primary_count` cards go to `primary_destination`
@@ -27610,6 +27620,19 @@ pub enum Effect {
         destination: Zone,
         #[serde(default, skip_serializing_if = "is_default_outside_game_source_pool")]
         source_pool: OutsideGameSourcePool,
+        /// CR 608.2c + CR 201.2b: Set-level selection restriction across
+        /// multi-card outside-game reveals (e.g., "with different names").
+        #[serde(
+            default,
+            skip_serializing_if = "is_default_search_selection_constraint"
+        )]
+        selection_constraint: SearchSelectionConstraint,
+        /// CR 400.11b + CR 608.2d: When `Some`, the initial selection only
+        /// reveals the cards outside the game; `chooser` then picks `count` of
+        /// those revealed cards to enter `destination` while the rest stay
+        /// outside the game.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opponent_choice: Option<OutsideGameOpponentChoice>,
     },
     /// CR 400.11 + CR 400.11b + CR 701.20: Open a sealed Magic booster pack —
     /// a set of cards from OUTSIDE the game — reveal them, and bring `count` of

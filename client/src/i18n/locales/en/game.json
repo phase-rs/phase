@@ -1755,8 +1755,10 @@
     },
     "outsideGame": {
       "title": "Choose From Sideboard",
+      "titleRevealed": "Choose From Revealed Cards",
       "subtitleExact": "Choose {{count}}",
-      "subtitleUpTo": "Choose up to {{count}}"
+      "subtitleUpTo": "Choose up to {{count}}",
+      "subtitleDifferentNames": "Choose {{count}} with different names"
     },
     "chooseFromZone": {
       "title": "Choose Cards",

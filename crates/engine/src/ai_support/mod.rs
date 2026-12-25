@@ -681,6 +681,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 choices,
                 count,
                 up_to,
+                constraint,
                 ..
             },
             GameAction::ChooseOutsideGameCards { selections },
@@ -753,6 +754,9 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 || bad_exile
                 || bad_pack_slot
                 || bad_companion
+                || !crate::game::effects::search_outside_game::selection_satisfies_constraint(
+                    state, choices, selections, constraint,
+                )
         }
         (WaitingFor::PairChoice { choices, .. }, GameAction::ChoosePair { partner }) => {
             partner.is_some_and(|partner| !choices.contains(&partner))
@@ -9700,6 +9704,83 @@ mod tests {
         assert!(
             !super::auto_pass_recommended(&state, &actions),
             "G2 on_own_turn: a meaningful action on the OPPONENT's upkeep now HOLDS"
+        );
+    }
+
+    /// VM-9: `cheap_reject_candidate` must reject a duplicate-name outside-game
+    /// selection under `SharesQualities { [Name], DoesNotShare }` and admit a
+    /// distinct-name selection.
+    #[test]
+    fn cheap_reject_candidate_enforces_outside_game_selection_constraint() {
+        use crate::types::ability::{
+            Chooser, SearchSelectionConstraint, SharedQuality, SharedQualityRelation,
+        };
+        use crate::types::actions::OutsideGameSelection;
+        use crate::types::card::CardFace;
+        use crate::types::game_state::{
+            OutsideGameChoiceEntry, OutsideGameChoiceSource, OutsideGameChoiceStage,
+        };
+
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::OutsideGameChoice {
+            player: PlayerId(0),
+            source_id: ObjectId(1),
+            choices: vec![
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 0,
+                        card: CardFace {
+                            name: "Doom Blade".to_string(),
+                            ..Default::default()
+                        },
+                    },
+                    count: 4,
+                    name: "Doom Blade".to_string(),
+                },
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 1,
+                        card: CardFace {
+                            name: "Dark Ritual".to_string(),
+                            ..Default::default()
+                        },
+                    },
+                    count: 1,
+                    name: "Dark Ritual".to_string(),
+                },
+            ],
+            count: 2,
+            reveal: true,
+            up_to: false,
+            destination: Zone::Hand,
+            constraint: SearchSelectionConstraint::SharesQualities {
+                qualities: vec![SharedQuality::Name],
+                relation: SharedQualityRelation::DoesNotShare,
+            },
+            stage: OutsideGameChoiceStage::RevealForSubsetChoice {
+                chooser: Chooser::Opponent,
+                choose_count: 1,
+            },
+        };
+        let dup = GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                OutsideGameSelection::Sideboard { sideboard_index: 0 },
+            ],
+        };
+        let distinct = GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                OutsideGameSelection::Sideboard { sideboard_index: 1 },
+            ],
+        };
+        assert!(
+            super::cheap_reject_candidate(&state, &dup),
+            "duplicate-name selection must be rejected by cheap_reject_candidate"
+        );
+        assert!(
+            !super::cheap_reject_candidate(&state, &distinct),
+            "distinct-name selection must be admitted by cheap_reject_candidate"
         );
     }
 }

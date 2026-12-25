@@ -74209,6 +74209,8 @@ mod legacy_object_tap_tally_restore_tests {
             reveal: true,
             up_to: false,
             destination: Zone::Hand,
+            constraint: Default::default(),
+            stage: Default::default(),
         };
         type Plant = fn(&mut GameState, CardFace);
         let surfaces: [(&str, Plant); 5] = [
@@ -74250,6 +74252,8 @@ mod legacy_object_tap_tally_restore_tests {
                     reveal: true,
                     up_to: false,
                     destination: Zone::Hand,
+                    constraint: Default::default(),
+                    stage: Default::default(),
                 };
             }),
             ("revealed companion choice", |state, card| {
@@ -74267,6 +74271,8 @@ mod legacy_object_tap_tally_restore_tests {
                     reveal: true,
                     up_to: false,
                     destination: Zone::Hand,
+                    constraint: Default::default(),
+                    stage: Default::default(),
                 };
             }),
         ];

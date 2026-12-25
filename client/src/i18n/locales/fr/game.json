@@ -1706,8 +1706,10 @@
     },
     "outsideGame": {
       "title": "Choisir depuis la réserve",
+      "titleRevealed": "Choisir parmi les cartes révélées",
       "subtitleExact": "Choisissez {{count}}",
-      "subtitleUpTo": "Choisissez jusqu'à {{count}}"
+      "subtitleUpTo": "Choisissez jusqu'à {{count}}",
+      "subtitleDifferentNames": "Choisissez {{count}} avec des noms différents"
     },
     "chooseFromZone": {
       "title": "Choisir des cartes",

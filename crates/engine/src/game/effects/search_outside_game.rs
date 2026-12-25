@@ -1,38 +1,40 @@
+use std::collections::HashSet;
+
 use crate::game::deck_loading;
 use crate::game::effects::change_zone::{self, ZoneMoveResult};
+use crate::game::filter::{
+    face_effective_mana_value, face_shared_quality_values, matches_target_filter,
+    matches_target_filter_against_face, object_shared_quality_values_public,
+    quality_sets_have_common_value, FilterContext,
+};
 use crate::game::printed_cards::apply_card_face_to_object;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::zones;
-use crate::types::ability::TargetFilter;
-use crate::types::ability::{Effect, EffectError, EffectKind, LibraryShuffleMode, ResolvedAbility};
+use crate::types::ability::{
+    Effect, EffectError, EffectKind, LibraryShuffleMode, OutsideGameSourcePool, ResolvedAbility,
+    SearchSelectionConstraint, SharedQuality, SharedQualityRelation, TargetFilter,
+};
+use crate::types::actions::OutsideGameSelection;
 use crate::types::card_printing::DeckSection;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    GameState, OutsideGameCardUse, OutsideGameChoiceEntry, OutsideGameChoiceSource, WaitingFor,
+    GameState, OutsideGameCardUse, OutsideGameChoiceEntry, OutsideGameChoiceSource,
+    OutsideGameChoiceStage, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId};
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
-pub fn resolve(
-    state: &mut GameState,
+/// CR 400.11a + CR 406.3 + CR 702.139a: Single authority assembling the
+/// eligible outside-game candidate pool (sideboard, revealed unused companion,
+/// and format/pool-gated owned face-up exile). Shared by `resolve` and
+/// `optional_search_is_infeasible` so feasibility and prompting never drift.
+fn collect_outside_game_candidates(
+    state: &GameState,
     ability: &ResolvedAbility,
-    events: &mut Vec<GameEvent>,
-) -> Result<(), EffectError> {
-    let Effect::SearchOutsideGame {
-        filter,
-        count,
-        reveal,
-        destination,
-        source_pool,
-    } = &ability.effect
-    else {
-        return Ok(());
-    };
-
-    let (inner_count, up_to) = count.peel_up_to();
-    let count = resolve_quantity_with_targets(state, inner_count, ability).max(0) as usize;
-
+    filter: &TargetFilter,
+    source_pool: OutsideGameSourcePool,
+) -> Vec<OutsideGameChoiceEntry> {
     // CR 400.11a: Sideboard half of the candidate pool. Absent when no deck
     // pool is registered for the controller (casual play / no sideboard).
     let mut choices: Vec<OutsideGameChoiceEntry> = state
@@ -52,16 +54,9 @@ pub fn resolve(
                     );
                     // CR 407.3: an ante card may not be in a sideboard in the
                     // first place, and may not be brought in from outside the
-                    // game — so it is not offered. Deck validation already
-                    // rejects such a sideboard; this is the same rule applied
-                    // where the pool is actually consumed, for a pool that was
-                    // assembled without validation (casual play, or a deck
-                    // loaded by a path that skipped it).
+                    // game — so it is not offered.
                     (available_count > 0
-                        && crate::game::filter::matches_target_filter_against_face(
-                            &entry.card,
-                            filter,
-                        )
+                        && matches_target_filter_against_face(&entry.card, filter)
                         && crate::game::ante::admits_face_from_outside_game(state, &entry.card))
                     .then(|| OutsideGameChoiceEntry {
                         source: OutsideGameChoiceSource::Sideboard {
@@ -84,7 +79,7 @@ pub fn resolve(
         crate::game::companion::outside_game_companion(state, ability.controller)
     {
         let face = &companion.card.card;
-        if crate::game::filter::matches_target_filter_against_face(face, filter)
+        if matches_target_filter_against_face(face, filter)
             && crate::game::ante::admits_face_from_outside_game(state, face)
         {
             choices.push(OutsideGameChoiceEntry {
@@ -97,37 +92,385 @@ pub fn resolve(
         }
     }
 
-    // CR 406.3 + CR 400.11: Karn/Coax-class — also append face-up exile cards
-    // the controller owns and that match the filter. The exile zone is a normal
-    // in-game zone, so we route through the standard filter pipeline.
-    //
-    // The pool is resolved through `game::wish_scope`, never read raw: a format
-    // declaring the pre-M10 Wish reach widens a plain `Sideboard` search to this
-    // same pool, and that decision belongs to the axis authority rather than to
-    // every site that consumes a pool.
-    if crate::game::wish_scope::effective_pool(state, *source_pool).includes_face_up_exile() {
+    // CR 406.3 + CR 400.11: Karn/Coax-class (and pre-M10 Wish scope) — also
+    // append face-up exile cards the controller owns and that match the filter.
+    if crate::game::wish_scope::effective_pool(state, source_pool).includes_face_up_exile() {
         let exile_candidates = collect_face_up_exile_candidates(state, ability, filter);
         choices.extend(exile_candidates);
     }
 
-    if choices.is_empty() || count == 0 {
-        events.push(GameEvent::EffectResolved {
-            kind: EffectKind::SearchOutsideGame,
-            source_id: ability.source_id,
-            subject: None,
-        });
-        return Ok(());
+    choices
+}
+
+fn find_choice_entry<'a>(
+    choices: &'a [OutsideGameChoiceEntry],
+    selection: &OutsideGameSelection,
+) -> Option<&'a OutsideGameChoiceEntry> {
+    choices
+        .iter()
+        .find(|entry| match (&entry.source, selection) {
+            (
+                OutsideGameChoiceSource::Sideboard {
+                    sideboard_index: a, ..
+                },
+                OutsideGameSelection::Sideboard { sideboard_index: b },
+            ) => a == b,
+            (
+                OutsideGameChoiceSource::FaceUpExile { object_id: a },
+                OutsideGameSelection::FaceUpExile { object_id: b },
+            ) => a == b,
+            (
+                OutsideGameChoiceSource::BoosterPack { pack_slot: a, .. },
+                OutsideGameSelection::BoosterPack { pack_slot: b },
+            ) => a == b,
+            (OutsideGameChoiceSource::Companion { .. }, OutsideGameSelection::Companion) => true,
+            _ => false,
+        })
+}
+
+fn entry_shared_quality_values(
+    state: &GameState,
+    entry: &OutsideGameChoiceEntry,
+    quality: &SharedQuality,
+) -> Option<HashSet<String>> {
+    match &entry.source {
+        OutsideGameChoiceSource::Sideboard { card, .. } => Some(face_shared_quality_values(
+            card,
+            quality,
+            &state.all_creature_types,
+        )),
+        OutsideGameChoiceSource::Companion { card }
+        | OutsideGameChoiceSource::BoosterPack { card, .. } => Some(face_shared_quality_values(
+            card,
+            quality,
+            &state.all_creature_types,
+        )),
+        OutsideGameChoiceSource::FaceUpExile { object_id } => {
+            let obj = state.objects.get(object_id)?;
+            Some(object_shared_quality_values_public(
+                obj,
+                quality,
+                &state.all_creature_types,
+            ))
+        }
+    }
+}
+
+fn entry_effective_mana_value(state: &GameState, entry: &OutsideGameChoiceEntry) -> Option<u32> {
+    match &entry.source {
+        OutsideGameChoiceSource::Sideboard { card, .. } => Some(face_effective_mana_value(card)),
+        OutsideGameChoiceSource::Companion { card }
+        | OutsideGameChoiceSource::BoosterPack { card, .. } => {
+            Some(face_effective_mana_value(card))
+        }
+        OutsideGameChoiceSource::FaceUpExile { object_id } => {
+            Some(state.objects.get(object_id)?.effective_mana_value())
+        }
+    }
+}
+
+fn entry_matches_filter(
+    state: &GameState,
+    entry: &OutsideGameChoiceEntry,
+    filter: &TargetFilter,
+) -> bool {
+    match &entry.source {
+        OutsideGameChoiceSource::Sideboard { card, .. } => {
+            matches_target_filter_against_face(card, filter)
+        }
+        OutsideGameChoiceSource::Companion { card }
+        | OutsideGameChoiceSource::BoosterPack { card, .. } => {
+            matches_target_filter_against_face(card, filter)
+        }
+        OutsideGameChoiceSource::FaceUpExile { object_id } => {
+            matches_target_filter(state, *object_id, filter, &FilterContext::neutral())
+        }
+    }
+}
+
+fn assign_each_entry_to_distinct_slot(
+    state: &GameState,
+    entries: &[&OutsideGameChoiceEntry],
+    filters: &[TargetFilter],
+    used: &mut [bool],
+    idx: usize,
+) -> bool {
+    if idx == entries.len() {
+        return true;
+    }
+    (0..filters.len()).any(|slot_idx| {
+        if used[slot_idx] || !entry_matches_filter(state, entries[idx], &filters[slot_idx]) {
+            return false;
+        }
+        used[slot_idx] = true;
+        let matched = assign_each_entry_to_distinct_slot(state, entries, filters, used, idx + 1);
+        used[slot_idx] = false;
+        matched
+    })
+}
+
+/// CR 608.2c + CR 201.2b + CR 202.3d: Single authority validating an
+/// outside-game selection against `SearchSelectionConstraint`. Shared by
+/// `resolve`, `optional_search_is_infeasible`, `engine_resolution_choices`,
+/// `ai_support`, and `phase-ai`.
+pub fn selection_satisfies_constraint(
+    state: &GameState,
+    choices: &[OutsideGameChoiceEntry],
+    selections: &[OutsideGameSelection],
+    constraint: &SearchSelectionConstraint,
+) -> bool {
+    let mut resolved: Vec<&OutsideGameChoiceEntry> = Vec::with_capacity(selections.len());
+    for sel in selections {
+        let Some(entry) = find_choice_entry(choices, sel) else {
+            return false;
+        };
+        if let OutsideGameChoiceSource::FaceUpExile { object_id } = entry.source {
+            if !state.objects.contains_key(&object_id) {
+                return false;
+            }
+        }
+        resolved.push(entry);
     }
 
-    let available_total = choices.iter().map(|choice| choice.count as usize).sum();
+    match constraint {
+        SearchSelectionConstraint::None => true,
+        SearchSelectionConstraint::SharesQualities {
+            qualities,
+            relation,
+        } => qualities.iter().all(|quality| {
+            let mut sets: Vec<HashSet<String>> = Vec::with_capacity(resolved.len());
+            for entry in &resolved {
+                let Some(values) = entry_shared_quality_values(state, entry, quality) else {
+                    return false;
+                };
+                sets.push(values);
+            }
+            match relation {
+                // CR 201.2b: Cards have different names only if each has a name
+                // and no two objects in the group share a name.
+                SharedQualityRelation::DoesNotShare => {
+                    let mut seen: HashSet<&str> = HashSet::new();
+                    sets.iter().all(|set| {
+                        (*quality != SharedQuality::Name || !set.is_empty())
+                            && set.iter().all(|val| seen.insert(val.as_str()))
+                    })
+                }
+                SharedQualityRelation::Shares => quality_sets_have_common_value(&sets),
+            }
+        }),
+        // CR 202.3d + CR 709.4b: Combined off-stack mana value across selected cards.
+        SearchSelectionConstraint::TotalManaValue { comparator, value } => {
+            let mut total: i32 = 0;
+            for entry in &resolved {
+                let Some(mv) = entry_effective_mana_value(state, entry) else {
+                    return false;
+                };
+                total += mv as i32;
+            }
+            comparator.evaluate(total, *value)
+        }
+        SearchSelectionConstraint::MatchEachFilter { filters } => {
+            if resolved.len() > filters.len() {
+                return false;
+            }
+            let mut used = vec![false; filters.len()];
+            assign_each_entry_to_distinct_slot(state, &resolved, filters, &mut used, 0)
+        }
+    }
+}
+
+/// CR 101.3 + CR 608.2d: Returns true iff there exists at least one legal
+/// selection of exactly `count` cards from `choices` satisfying `constraint`.
+pub fn has_legal_selection(
+    state: &GameState,
+    choices: &[OutsideGameChoiceEntry],
+    count: usize,
+    constraint: &SearchSelectionConstraint,
+) -> bool {
+    if count == 0 {
+        return selection_satisfies_constraint(state, choices, &[], constraint);
+    }
+    // Fast path for the common "with different names" constraint (CR 201.2b).
+    if let SearchSelectionConstraint::SharesQualities {
+        qualities,
+        relation: SharedQualityRelation::DoesNotShare,
+    } = constraint
+    {
+        if qualities.as_slice() == [SharedQuality::Name] {
+            let distinct_names: HashSet<String> = choices
+                .iter()
+                .filter(|c| c.count > 0)
+                .filter_map(|c| entry_shared_quality_values(state, c, &SharedQuality::Name))
+                .flatten()
+                .collect();
+            return distinct_names.len() >= count;
+        }
+    }
+    if matches!(constraint, SearchSelectionConstraint::None) {
+        let total: usize = choices.iter().map(|c| c.count as usize).sum();
+        return total >= count;
+    }
+
+    // General bounded backtracking over the expanded pool.
+    let mut pool: Vec<OutsideGameSelection> = Vec::new();
+    for choice in choices {
+        let sel = match &choice.source {
+            OutsideGameChoiceSource::Sideboard {
+                sideboard_index, ..
+            } => OutsideGameSelection::Sideboard {
+                sideboard_index: *sideboard_index,
+            },
+            OutsideGameChoiceSource::FaceUpExile { object_id } => {
+                OutsideGameSelection::FaceUpExile {
+                    object_id: *object_id,
+                }
+            }
+            OutsideGameChoiceSource::BoosterPack { pack_slot, .. } => {
+                OutsideGameSelection::BoosterPack {
+                    pack_slot: *pack_slot,
+                }
+            }
+            OutsideGameChoiceSource::Companion { .. } => OutsideGameSelection::Companion,
+        };
+        let copies = match &choice.source {
+            OutsideGameChoiceSource::Sideboard { .. } => (choice.count as usize).min(count),
+            OutsideGameChoiceSource::FaceUpExile { .. }
+            | OutsideGameChoiceSource::BoosterPack { .. }
+            | OutsideGameChoiceSource::Companion { .. } => 1,
+        };
+        for _ in 0..copies {
+            pool.push(sel.clone());
+        }
+    }
+    if pool.len() < count {
+        return false;
+    }
+
+    fn search(
+        state: &GameState,
+        choices: &[OutsideGameChoiceEntry],
+        pool: &[OutsideGameSelection],
+        count: usize,
+        constraint: &SearchSelectionConstraint,
+        start: usize,
+        picked: &mut Vec<OutsideGameSelection>,
+    ) -> bool {
+        if picked.len() == count {
+            return selection_satisfies_constraint(state, choices, picked, constraint);
+        }
+        let needed = count - picked.len();
+        if pool.len() - start < needed {
+            return false;
+        }
+        for i in start..=(pool.len() - needed) {
+            picked.push(pool[i].clone());
+            if search(state, choices, pool, count, constraint, i + 1, picked) {
+                return true;
+            }
+            picked.pop();
+        }
+        false
+    }
+
+    let mut picked = Vec::with_capacity(count);
+    search(state, choices, &pool, count, constraint, 0, &mut picked)
+}
+
+/// CR 101.3 + CR 608.2d: Feasibility probe for optional `Effect::SearchOutsideGame`
+/// instructions ("You may reveal exactly two cards you own with different names...").
+/// Returns `true` when no legal non-empty selection exists so the optional effect
+/// declines automatically without opening a prompt or emitting `EffectResolved`.
+pub(crate) fn optional_search_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
+    let Effect::SearchOutsideGame {
+        filter,
+        count,
+        source_pool,
+        selection_constraint,
+        ..
+    } = &ability.effect
+    else {
+        return false;
+    };
+    let (inner_count, up_to) = count.peel_up_to();
+    let resolved_count = resolve_quantity_with_targets(state, inner_count, ability).max(0) as usize;
+    if resolved_count == 0 {
+        return true;
+    }
+    let choices = collect_outside_game_candidates(state, ability, filter, *source_pool);
+    if up_to {
+        choices.is_empty()
+    } else {
+        !has_legal_selection(state, &choices, resolved_count, selection_constraint)
+    }
+}
+
+pub fn resolve(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let Effect::SearchOutsideGame {
+        filter,
+        count,
+        reveal,
+        destination,
+        source_pool,
+        selection_constraint,
+        opponent_choice,
+    } = &ability.effect
+    else {
+        return Ok(());
+    };
+
+    let (inner_count, up_to) = count.peel_up_to();
+    let count = resolve_quantity_with_targets(state, inner_count, ability).max(0) as usize;
+    let choices = collect_outside_game_candidates(state, ability, filter, *source_pool);
+
+    // CR 101.3 + CR 608.2d: An exact-count outside-game instruction that has no
+    // legal selection (e.g., fewer than 2 distinct-named cards outside the game)
+    // is impossible and does nothing — never clamp exact `count` down or open
+    // an unsatisfiable prompt.
+    let effective_count = if up_to {
+        if choices.is_empty() || count == 0 {
+            events.push(GameEvent::EffectResolved {
+                kind: EffectKind::SearchOutsideGame,
+                source_id: ability.source_id,
+                subject: None,
+            });
+            return Ok(());
+        }
+        let available_total: usize = choices.iter().map(|choice| choice.count as usize).sum();
+        count.min(available_total)
+    } else {
+        if count == 0 || !has_legal_selection(state, &choices, count, selection_constraint) {
+            events.push(GameEvent::EffectResolved {
+                kind: EffectKind::SearchOutsideGame,
+                source_id: ability.source_id,
+                subject: None,
+            });
+            return Ok(());
+        }
+        count
+    };
+
+    let stage = match opponent_choice {
+        Some(oc) => OutsideGameChoiceStage::RevealForSubsetChoice {
+            chooser: oc.chooser,
+            choose_count: oc.count as usize,
+        },
+        None => OutsideGameChoiceStage::Direct,
+    };
+
     state.set_waiting_for(WaitingFor::OutsideGameChoice {
         player: ability.controller,
         source_id: ability.source_id,
-        count: count.min(available_total),
+        count: effective_count,
         choices,
         reveal: *reveal,
         up_to,
         destination: *destination,
+        constraint: selection_constraint.clone(),
+        stage,
     });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::SearchOutsideGame,
@@ -427,6 +770,8 @@ mod tests {
                 reveal: true,
                 destination: Zone::Hand,
                 source_pool: OutsideGameSourcePool::Sideboard,
+                selection_constraint: SearchSelectionConstraint::None,
+                opponent_choice: None,
             },
             vec![],
             source_id,
@@ -622,6 +967,8 @@ mod tests {
             reveal: true,
             up_to: false,
             destination: Zone::Hand,
+            constraint: SearchSelectionConstraint::None,
+            stage: OutsideGameChoiceStage::Direct,
         };
 
         let result = crate::game::apply_as_current(
@@ -648,6 +995,8 @@ mod tests {
             reveal: true,
             up_to: false,
             destination: Zone::Hand,
+            constraint: SearchSelectionConstraint::None,
+            stage: OutsideGameChoiceStage::Direct,
         };
 
         crate::game::apply_as_current(
@@ -685,6 +1034,8 @@ mod tests {
             reveal: true,
             up_to: false,
             destination: Zone::Hand,
+            constraint: SearchSelectionConstraint::None,
+            stage: OutsideGameChoiceStage::Direct,
         };
 
         let result = crate::game::apply_as_current(
@@ -717,6 +1068,8 @@ mod tests {
             reveal: true,
             up_to: false,
             destination: Zone::Hand,
+            constraint: SearchSelectionConstraint::None,
+            stage: OutsideGameChoiceStage::Direct,
         };
 
         let actions = crate::ai_support::legal_actions(&state);
@@ -743,6 +1096,8 @@ mod tests {
             reveal: true,
             up_to: false,
             destination: Zone::Hand,
+            constraint: SearchSelectionConstraint::None,
+            stage: OutsideGameChoiceStage::Direct,
         };
 
         let actions = crate::ai_support::legal_actions(&state);
@@ -798,6 +1153,8 @@ mod tests {
                 reveal: true,
                 destination: Zone::Hand,
                 source_pool: OutsideGameSourcePool::SideboardAndFaceUpExile,
+                selection_constraint: SearchSelectionConstraint::None,
+                opponent_choice: None,
             },
             vec![],
             source,
@@ -869,6 +1226,8 @@ mod tests {
                 reveal: true,
                 destination: Zone::Hand,
                 source_pool: OutsideGameSourcePool::SideboardAndFaceUpExile,
+                selection_constraint: SearchSelectionConstraint::None,
+                opponent_choice: None,
             },
             vec![],
             source,
@@ -911,6 +1270,8 @@ mod tests {
             reveal: true,
             up_to: false,
             destination: Zone::Hand,
+            constraint: SearchSelectionConstraint::None,
+            stage: OutsideGameChoiceStage::Direct,
         };
         state
             .outside_game_cards_brought_in
@@ -977,6 +1338,8 @@ mod tests {
                 reveal: true,
                 destination: Zone::Hand,
                 source_pool: OutsideGameSourcePool::Sideboard,
+                selection_constraint: SearchSelectionConstraint::None,
+                opponent_choice: None,
             },
             vec![],
             source,
@@ -1159,5 +1522,506 @@ mod tests {
                 "{label}: must not be offered even under the legacy scope"
             );
         }
+    }
+
+    /// CR 201.2b + CR 202.3d + CR 709.4b/c + CR 110.4 + CR 702.73a + CR 208.1:
+    /// Verify `selection_satisfies_constraint` across ALL 10 `SharedQuality`
+    /// variants under BOTH `DoesNotShare` and `Shares`, plus `TotalManaValue`
+    /// and backtracking `MatchEachFilter`.
+    #[test]
+    fn selection_satisfies_constraint_covers_all_variants() {
+        use crate::types::ability::{Comparator, PtValue};
+        use crate::types::card::CardMetadata;
+        use crate::types::card_type::Supertype;
+        use crate::types::keywords::Keyword;
+        use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
+
+        let mut state = GameState::new_two_player(99);
+        state.all_creature_types = vec![
+            "Elf".to_string(),
+            "Goblin".to_string(),
+            "Shrine".to_string(),
+        ];
+
+        let mut elf = CardFace {
+            name: "Llanowar Elves".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Green],
+                generic: 0,
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["Elf".to_string()],
+                ..Default::default()
+            },
+            power: Some(PtValue::Fixed(1)),
+            toughness: Some(PtValue::Fixed(1)),
+            ..Default::default()
+        };
+        let mut goblin = CardFace {
+            name: "Goblin Guide".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["Goblin".to_string()],
+                ..Default::default()
+            },
+            power: Some(PtValue::Fixed(2)),
+            toughness: Some(PtValue::Fixed(2)),
+            ..Default::default()
+        };
+        let mut changeling = CardFace {
+            name: "Universal Automaton".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![],
+                generic: 1,
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Artifact, CoreType::Creature],
+                ..Default::default()
+            },
+            power: Some(PtValue::Fixed(1)),
+            toughness: Some(PtValue::Fixed(1)),
+            keywords: vec![Keyword::Changeling],
+            ..Default::default()
+        };
+        let mut kindred_instant = CardFace {
+            name: "Tarfire".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Tribal, CoreType::Instant],
+                subtypes: vec!["Goblin".to_string()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut kindred_sorcery = CardFace {
+            name: "Fodder Launch".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Black],
+                generic: 3,
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Tribal, CoreType::Sorcery],
+                subtypes: vec!["Goblin".to_string()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut forest_a = CardFace {
+            name: "Forest".to_string(),
+            card_type: CardType {
+                supertypes: vec![Supertype::Basic],
+                core_types: vec![CoreType::Land],
+                subtypes: vec!["Forest".to_string()],
+            },
+            ..Default::default()
+        };
+        let mut breeding_pool = CardFace {
+            name: "Breeding Pool".to_string(),
+            card_type: CardType {
+                core_types: vec![CoreType::Land],
+                subtypes: vec!["Forest".to_string(), "Island".to_string()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut mountain = CardFace {
+            name: "Mountain".to_string(),
+            card_type: CardType {
+                supertypes: vec![Supertype::Basic],
+                core_types: vec![CoreType::Land],
+                subtypes: vec!["Mountain".to_string()],
+            },
+            ..Default::default()
+        };
+        // Split card Assault // Battery: combined MV 5, colors R + G, types Sorcery.
+        let mut split_card = CardFace {
+            name: "Assault // Battery".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Sorcery],
+                ..Default::default()
+            },
+            metadata: CardMetadata {
+                off_stack_mana_value_override: Some(5),
+                off_stack_mana_costs: vec![
+                    ManaCost::Cost {
+                        shards: vec![ManaCostShard::Red],
+                        generic: 0,
+                    },
+                    ManaCost::Cost {
+                        shards: vec![ManaCostShard::Green],
+                        generic: 3,
+                    },
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut shrine_land = CardFace {
+            name: "Basic Shrine".to_string(),
+            card_type: CardType {
+                supertypes: vec![Supertype::Basic],
+                core_types: vec![CoreType::Enchantment],
+                subtypes: vec!["Shrine".to_string()],
+            },
+            ..Default::default()
+        };
+        let mut nonbasic_shrine = CardFace {
+            name: "Honden of Seeing Winds".to_string(),
+            card_type: CardType {
+                core_types: vec![CoreType::Enchantment],
+                subtypes: vec!["Shrine".to_string()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // Keep `color_override` exercised as well.
+        let mut override_black = CardFace {
+            name: "Slaughter Pact".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![],
+                generic: 0,
+            },
+            color_override: Some(vec![ManaColor::Black]),
+            card_type: CardType {
+                core_types: vec![CoreType::Instant],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // Prevent unused-mut lints by moving into entries.
+        let faces = [
+            &mut elf,
+            &mut goblin,
+            &mut changeling,
+            &mut kindred_instant,
+            &mut kindred_sorcery,
+            &mut forest_a,
+            &mut breeding_pool,
+            &mut mountain,
+            &mut split_card,
+            &mut shrine_land,
+            &mut nonbasic_shrine,
+            &mut override_black,
+        ];
+        let choices: Vec<OutsideGameChoiceEntry> = faces
+            .into_iter()
+            .enumerate()
+            .map(|(idx, f)| OutsideGameChoiceEntry {
+                source: OutsideGameChoiceSource::Sideboard {
+                    sideboard_index: idx,
+                    card: f.clone(),
+                },
+                count: 2,
+                name: f.name.clone(),
+            })
+            .collect();
+        let sb = |idx: usize| OutsideGameSelection::Sideboard {
+            sideboard_index: idx,
+        };
+        let check = |sels: &[OutsideGameSelection], c: &SearchSelectionConstraint| {
+            selection_satisfies_constraint(&state, &choices, sels, c)
+        };
+        let sq = |q: SharedQuality, r: SharedQualityRelation| {
+            SearchSelectionConstraint::SharesQualities {
+                qualities: vec![q],
+                relation: r,
+            }
+        };
+
+        // 1. Name (CR 201.2b)
+        assert!(!check(
+            &[sb(0), sb(0)],
+            &sq(SharedQuality::Name, SharedQualityRelation::DoesNotShare)
+        ));
+        assert!(check(
+            &[sb(0), sb(1)],
+            &sq(SharedQuality::Name, SharedQualityRelation::DoesNotShare)
+        ));
+        assert!(check(
+            &[sb(0), sb(0)],
+            &sq(SharedQuality::Name, SharedQualityRelation::Shares)
+        ));
+        assert!(!check(
+            &[sb(0), sb(1)],
+            &sq(SharedQuality::Name, SharedQualityRelation::Shares)
+        ));
+
+        // 2. ManaValue (including CR 202.3d + CR 709.4b split combined MV 5 vs MV 1)
+        assert!(!check(
+            &[sb(0), sb(1)],
+            &sq(
+                SharedQuality::ManaValue,
+                SharedQualityRelation::DoesNotShare
+            )
+        ));
+        assert!(check(
+            &[sb(0), sb(8)],
+            &sq(
+                SharedQuality::ManaValue,
+                SharedQualityRelation::DoesNotShare
+            )
+        ));
+        assert!(check(
+            &[sb(0), sb(1)],
+            &sq(SharedQuality::ManaValue, SharedQualityRelation::Shares)
+        ));
+        assert!(!check(
+            &[sb(0), sb(8)],
+            &sq(SharedQuality::ManaValue, SharedQualityRelation::Shares)
+        ));
+
+        // 3. Power (1 vs 1 vs 2)
+        assert!(!check(
+            &[sb(0), sb(2)],
+            &sq(SharedQuality::Power, SharedQualityRelation::DoesNotShare)
+        ));
+        assert!(check(
+            &[sb(0), sb(1)],
+            &sq(SharedQuality::Power, SharedQualityRelation::DoesNotShare)
+        ));
+        assert!(check(
+            &[sb(0), sb(2)],
+            &sq(SharedQuality::Power, SharedQualityRelation::Shares)
+        ));
+        assert!(!check(
+            &[sb(0), sb(1)],
+            &sq(SharedQuality::Power, SharedQualityRelation::Shares)
+        ));
+
+        // 4. Toughness (1 vs 1 vs 2)
+        assert!(!check(
+            &[sb(0), sb(2)],
+            &sq(
+                SharedQuality::Toughness,
+                SharedQualityRelation::DoesNotShare
+            )
+        ));
+        assert!(check(
+            &[sb(0), sb(1)],
+            &sq(
+                SharedQuality::Toughness,
+                SharedQualityRelation::DoesNotShare
+            )
+        ));
+        assert!(check(
+            &[sb(0), sb(2)],
+            &sq(SharedQuality::Toughness, SharedQualityRelation::Shares)
+        ));
+        assert!(!check(
+            &[sb(0), sb(1)],
+            &sq(SharedQuality::Toughness, SharedQualityRelation::Shares)
+        ));
+
+        // 5. TotalPowerToughness (2 vs 2 vs 4)
+        assert!(!check(
+            &[sb(0), sb(2)],
+            &sq(
+                SharedQuality::TotalPowerToughness,
+                SharedQualityRelation::DoesNotShare
+            )
+        ));
+        assert!(check(
+            &[sb(0), sb(1)],
+            &sq(
+                SharedQuality::TotalPowerToughness,
+                SharedQualityRelation::DoesNotShare
+            )
+        ));
+        assert!(check(
+            &[sb(0), sb(2)],
+            &sq(
+                SharedQuality::TotalPowerToughness,
+                SharedQualityRelation::Shares
+            )
+        ));
+        assert!(!check(
+            &[sb(0), sb(1)],
+            &sq(
+                SharedQuality::TotalPowerToughness,
+                SharedQualityRelation::Shares
+            )
+        ));
+
+        // 6. CreatureType (including CR 702.73a Changeling colliding with Elf)
+        assert!(!check(
+            &[sb(0), sb(2)],
+            &sq(
+                SharedQuality::CreatureType,
+                SharedQualityRelation::DoesNotShare
+            )
+        ));
+        assert!(check(
+            &[sb(0), sb(1)],
+            &sq(
+                SharedQuality::CreatureType,
+                SharedQualityRelation::DoesNotShare
+            )
+        ));
+        assert!(check(
+            &[sb(0), sb(2)],
+            &sq(SharedQuality::CreatureType, SharedQualityRelation::Shares)
+        ));
+        assert!(!check(
+            &[sb(0), sb(1)],
+            &sq(SharedQuality::CreatureType, SharedQualityRelation::Shares)
+        ));
+
+        // 7. Color (CR 709.4b split R+G collides with Green Elf; color_override Black collides with Fodder Launch)
+        assert!(!check(
+            &[sb(0), sb(8)],
+            &sq(SharedQuality::Color, SharedQualityRelation::DoesNotShare)
+        ));
+        assert!(check(
+            &[sb(0), sb(1)],
+            &sq(SharedQuality::Color, SharedQualityRelation::DoesNotShare)
+        ));
+        assert!(check(
+            &[sb(4), sb(11)],
+            &sq(SharedQuality::Color, SharedQualityRelation::Shares)
+        ));
+        assert!(!check(
+            &[sb(0), sb(11)],
+            &sq(SharedQuality::Color, SharedQualityRelation::Shares)
+        ));
+
+        // 8. CardType (Elf + Goblin share Creature; Elf + Forest don't)
+        assert!(!check(
+            &[sb(0), sb(1)],
+            &sq(SharedQuality::CardType, SharedQualityRelation::DoesNotShare)
+        ));
+        assert!(check(
+            &[sb(0), sb(5)],
+            &sq(SharedQuality::CardType, SharedQualityRelation::DoesNotShare)
+        ));
+        assert!(check(
+            &[sb(0), sb(1)],
+            &sq(SharedQuality::CardType, SharedQualityRelation::Shares)
+        ));
+        assert!(!check(
+            &[sb(0), sb(5)],
+            &sq(SharedQuality::CardType, SharedQualityRelation::Shares)
+        ));
+
+        // 9. LandType (Forest + Breeding Pool share Forest; Forest + Mountain don't)
+        assert!(!check(
+            &[sb(5), sb(6)],
+            &sq(SharedQuality::LandType, SharedQualityRelation::DoesNotShare)
+        ));
+        assert!(check(
+            &[sb(5), sb(7)],
+            &sq(SharedQuality::LandType, SharedQualityRelation::DoesNotShare)
+        ));
+        assert!(check(
+            &[sb(5), sb(6)],
+            &sq(SharedQuality::LandType, SharedQualityRelation::Shares)
+        ));
+        assert!(!check(
+            &[sb(5), sb(7)],
+            &sq(SharedQuality::LandType, SharedQualityRelation::Shares)
+        ));
+
+        // 10. PermanentType (CR 110.4: Tribal/Kindred is NOT a permanent type!)
+        assert!(check(
+            &[sb(3), sb(4)],
+            &sq(
+                SharedQuality::PermanentType,
+                SharedQualityRelation::DoesNotShare
+            )
+        ));
+        assert!(!check(
+            &[sb(3), sb(4)],
+            &sq(SharedQuality::PermanentType, SharedQualityRelation::Shares)
+        ));
+        assert!(!check(
+            &[sb(0), sb(1)],
+            &sq(
+                SharedQuality::PermanentType,
+                SharedQualityRelation::DoesNotShare
+            )
+        ));
+        assert!(check(
+            &[sb(0), sb(1)],
+            &sq(SharedQuality::PermanentType, SharedQualityRelation::Shares)
+        ));
+
+        // TotalManaValue (Assault // Battery MV 5 + Elf MV 1 = 6)
+        let tmv = SearchSelectionConstraint::TotalManaValue {
+            comparator: Comparator::LE,
+            value: 5,
+        };
+        assert!(!check(&[sb(8), sb(0)], &tmv));
+        assert!(check(&[sb(0), sb(1)], &tmv));
+
+        // MatchEachFilter backtracking: [basic-or-Shrine, Shrine] with [Basic Shrine, nonbasic Shrine]
+        // and reversed order [nonbasic Shrine, Basic Shrine] vs impossible [Forest, Mountain].
+        let basic_or_shrine = TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Land)),
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Subtype("Shrine".to_string()))),
+            ],
+        };
+        let shrine_only =
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Subtype("Shrine".to_string())));
+        let mef = SearchSelectionConstraint::MatchEachFilter {
+            filters: vec![basic_or_shrine, shrine_only],
+        };
+        assert!(check(&[sb(9), sb(10)], &mef));
+        assert!(check(&[sb(10), sb(9)], &mef));
+        assert!(check(&[sb(9), sb(5)], &mef));
+        assert!(!check(&[sb(5), sb(7)], &mef));
+    }
+
+    /// CR 101.3 + CR 608.2d defense-in-depth: Direct `resolve` of an exact-2
+    /// distinct-names `SearchOutsideGame` on an infeasible pool (`[Lightning Bolt x4]`)
+    /// must NOT clamp `count` down to 1 or open an unsatisfiable prompt.
+    #[test]
+    fn exact_count_infeasible_pool_never_clamps_or_opens_prompt() {
+        let mut state = state_with_sideboard(vec![entry("Lightning Bolt", CoreType::Instant, 4)]);
+        let source = create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(0),
+            "Extrapolate the Impossible".to_string(),
+            Zone::Stack,
+        );
+        let ability = ResolvedAbility::new(
+            Effect::SearchOutsideGame {
+                filter: TargetFilter::Any,
+                count: QuantityExpr::Fixed { value: 2 },
+                reveal: true,
+                destination: Zone::Hand,
+                source_pool: OutsideGameSourcePool::Sideboard,
+                selection_constraint: SearchSelectionConstraint::SharesQualities {
+                    qualities: vec![SharedQuality::Name],
+                    relation: SharedQualityRelation::DoesNotShare,
+                },
+                opponent_choice: Some(crate::types::ability::OutsideGameOpponentChoice {
+                    chooser: crate::types::ability::Chooser::Opponent,
+                    count: 1,
+                }),
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        let mut events = Vec::new();
+        effects::resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::OutsideGameChoice { .. }),
+            "infeasible exact-2 pool must not open OutsideGameChoice, got {:?}",
+            state.waiting_for
+        );
     }
 }

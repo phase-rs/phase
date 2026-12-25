@@ -2311,20 +2311,42 @@ pub fn fallback_action(
                 .copied()
                 .collect(),
         }),
-        WaitingFor::OutsideGameChoice { choices, count, .. } => {
-            // CR 400.11 + CR 406.3: Take the first `count` available picks
-            // across the unified sideboard + face-up-exile pool. Sideboard
-            // entries can be picked up to their remaining `count`; face-up
-            // exile entries are unique objects (count fixed at 1) per the
-            // resolver. The selection wire format is one discriminated
-            // `OutsideGameSelection` per pick.
+        WaitingFor::OutsideGameChoice {
+            choices,
+            count,
+            constraint,
+            ..
+        } => {
+            // CR 400.11 + CR 406.3 + CR 201.2b: Take the first `count` legal
+            // picks across the unified outside-game pool. When the constraint
+            // forbids sharing a name, take at most one copy per distinct name
+            // so a 4-of first sideboard slot never yields illegal duplicates,
+            // and fall back to `ai_support::legal_actions` for general constraints.
+            use engine::types::ability::{
+                SearchSelectionConstraint, SharedQuality, SharedQualityRelation,
+            };
             use engine::types::actions::OutsideGameSelection;
             use engine::types::game_state::OutsideGameChoiceSource;
-            let selections: Vec<OutsideGameSelection> = choices
-                .iter()
-                .flat_map(|choice| {
-                    let count = choice.count as usize;
-                    (0..count).map(move |_| match &choice.source {
+            let distinct_names = matches!(
+                constraint,
+                SearchSelectionConstraint::SharesQualities {
+                    qualities,
+                    relation: SharedQualityRelation::DoesNotShare,
+                } if qualities.contains(&SharedQuality::Name)
+            );
+            let mut seen_names = std::collections::HashSet::new();
+            let mut selections: Vec<OutsideGameSelection> = Vec::with_capacity(*count);
+            'outer: for choice in choices {
+                if distinct_names && !seen_names.insert(choice.name.to_ascii_lowercase()) {
+                    continue;
+                }
+                let copies = if distinct_names {
+                    (choice.count as usize).min(1)
+                } else {
+                    choice.count as usize
+                };
+                for _ in 0..copies {
+                    selections.push(match &choice.source {
                         OutsideGameChoiceSource::Sideboard {
                             sideboard_index, ..
                         } => OutsideGameSelection::Sideboard {
@@ -2345,11 +2367,24 @@ pub fn fallback_action(
                         OutsideGameChoiceSource::Companion { .. } => {
                             OutsideGameSelection::Companion
                         }
-                    })
-                })
-                .take(*count)
-                .collect();
-            Some(GameAction::ChooseOutsideGameCards { selections })
+                    });
+                    if selections.len() == *count {
+                        break 'outer;
+                    }
+                }
+            }
+            if engine::game::effects::search_outside_game::selection_satisfies_constraint(
+                state,
+                choices,
+                &selections,
+                constraint,
+            ) {
+                Some(GameAction::ChooseOutsideGameCards { selections })
+            } else {
+                engine::ai_support::legal_actions(state)
+                    .into_iter()
+                    .find(|a| matches!(a, GameAction::ChooseOutsideGameCards { .. }))
+            }
         }
 
         // Sylvan Library-style choices: topdeck the required cards rather than
@@ -8401,6 +8436,105 @@ mod tests {
         assert!(matches!(
             applied.waiting_for,
             WaitingFor::Priority { player: P0 }
+        ));
+    }
+
+    /// VM-9: `fallback_action` on a constrained distinct-names `OutsideGameChoice`
+    /// with 4 copies of the first sideboard entry must NOT pick two copies of the
+    /// same card; it selects `[Doom Blade, Dark Ritual]` and passes `apply_as_current`.
+    #[test]
+    fn fallback_outside_game_distinct_names_skips_duplicate_copies() {
+        use engine::game::deck_loading::DeckEntry;
+        use engine::types::ability::{
+            Chooser, SearchSelectionConstraint, SharedQuality, SharedQualityRelation,
+        };
+        use engine::types::actions::OutsideGameSelection;
+        use engine::types::card::CardFace;
+        use engine::types::game_state::{
+            OutsideGameChoiceEntry, OutsideGameChoiceSource, OutsideGameChoiceStage, PlayerDeckPool,
+        };
+        use std::sync::Arc;
+
+        let doom = CardFace {
+            name: "Doom Blade".to_string(),
+            ..Default::default()
+        };
+        let ritual = CardFace {
+            name: "Dark Ritual".to_string(),
+            ..Default::default()
+        };
+        let mut state = GameState::new_two_player(42);
+        state.deck_pools = vec![PlayerDeckPool {
+            player: P0,
+            current_sideboard: Arc::new(vec![
+                DeckEntry {
+                    card: doom.clone(),
+                    count: 4,
+                },
+                DeckEntry {
+                    card: ritual.clone(),
+                    count: 1,
+                },
+            ]),
+            ..Default::default()
+        }];
+        state.waiting_for = WaitingFor::OutsideGameChoice {
+            player: P0,
+            source_id: ObjectId(1),
+            choices: vec![
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 0,
+                        card: doom,
+                    },
+                    count: 4,
+                    name: "Doom Blade".to_string(),
+                },
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 1,
+                        card: ritual,
+                    },
+                    count: 1,
+                    name: "Dark Ritual".to_string(),
+                },
+            ],
+            count: 2,
+            reveal: true,
+            up_to: false,
+            destination: Zone::Hand,
+            constraint: SearchSelectionConstraint::SharesQualities {
+                qualities: vec![SharedQuality::Name],
+                relation: SharedQualityRelation::DoesNotShare,
+            },
+            stage: OutsideGameChoiceStage::RevealForSubsetChoice {
+                chooser: Chooser::Opponent,
+                choose_count: 1,
+            },
+        };
+
+        let action =
+            fallback_action_default(&state).expect("distinct-names fallback must be issued");
+        assert_eq!(
+            action,
+            GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                    OutsideGameSelection::Sideboard { sideboard_index: 1 },
+                ],
+            }
+        );
+        let mut applied = state;
+        engine::game::engine::apply_as_current(&mut applied, action)
+            .expect("distinct-names fallback must be accepted by the engine");
+        assert!(matches!(
+            applied.waiting_for,
+            WaitingFor::OutsideGameChoice {
+                player: P1,
+                count: 1,
+                stage: OutsideGameChoiceStage::ChooseRevealedSubset { owner: P0 },
+                ..
+            }
         ));
     }
 

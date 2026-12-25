@@ -1706,8 +1706,10 @@
     },
     "outsideGame": {
       "title": "Scegli dalla sideboard",
+      "titleRevealed": "Scegli tra le carte rivelate",
       "subtitleExact": "Scegli {{count}}",
-      "subtitleUpTo": "Scegli fino a {{count}}"
+      "subtitleUpTo": "Scegli fino a {{count}}",
+      "subtitleDifferentNames": "Scegli {{count}} con nomi diversi"
     },
     "chooseFromZone": {
       "title": "Scegli carte",

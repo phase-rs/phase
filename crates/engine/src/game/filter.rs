@@ -15486,6 +15486,82 @@ fn shared_quality_values(
     }
 }
 
+/// CR 202.3d + CR 709.4b + CR 712.8a: Off-stack mana value of a bare `CardFace`,
+/// honoring the combined split-card / front-face override when present.
+pub(crate) fn face_effective_mana_value(face: &CardFace) -> u32 {
+    face.metadata
+        .off_stack_mana_value_override
+        .unwrap_or_else(|| face.mana_cost.mana_value())
+}
+
+/// CR 201.2 + CR 202.3d + CR 709.4b + CR 709.4c + CR 712.8a + CR 208.1 + CR 702.73a:
+/// Shared-quality extractor for a bare `CardFace` (sideboard, revealed companion,
+/// or opened booster pack card outside the game). Delegates directly to the
+/// single `shared_quality_values` authority so all 10 `SharedQuality` variants
+/// stay in lockstep with live `GameObject`s.
+pub(crate) fn face_shared_quality_values(
+    face: &CardFace,
+    quality: &SharedQuality,
+    all_creature_types: &[String],
+) -> HashSet<String> {
+    let eff = face.metadata.off_stack_face.as_deref().unwrap_or(face);
+    let card_type = face
+        .metadata
+        .off_stack_card_type
+        .as_ref()
+        .unwrap_or(&eff.card_type);
+    // CR 105.2 + CR 202.2 + CR 604.3 + CR 709.4b: Explicit color override wins;
+    // otherwise split cards union colors across all off-stack halves, and single
+    // faces read `face_colors`.
+    let colors: Vec<ManaColor> = if let Some(override_colors) = &eff.color_override {
+        override_colors.clone()
+    } else if !face.metadata.off_stack_mana_costs.is_empty() {
+        [
+            ManaColor::White,
+            ManaColor::Blue,
+            ManaColor::Black,
+            ManaColor::Red,
+            ManaColor::Green,
+        ]
+        .into_iter()
+        .filter(|color| {
+            face.metadata.off_stack_mana_costs.iter().any(|cost| {
+                matches!(
+                    cost,
+                    ManaCost::Cost { shards, .. }
+                        if shards.iter().any(|shard| shard.contributes_to(*color))
+                )
+            })
+        })
+        .collect()
+    } else {
+        face_colors(eff)
+    };
+    // CR 208.1 + CR 208.2a: Variable (`*`) power/toughness outside the game
+    // evaluates to 0 without live board state.
+    let resolve_pt = |pt: &Option<crate::types::ability::PtValue>| -> Option<i32> {
+        pt.as_ref().map(|val| match val {
+            crate::types::ability::PtValue::Fixed(n) => *n,
+            crate::types::ability::PtValue::Variable(_)
+            | crate::types::ability::PtValue::Quantity(_) => 0,
+        })
+    };
+    shared_quality_values(
+        SharedQualitySource {
+            name: &face.name,
+            power: resolve_pt(&eff.power),
+            toughness: resolve_pt(&eff.toughness),
+            mana_value: face_effective_mana_value(face),
+            core_types: &card_type.core_types,
+            subtypes: &card_type.subtypes,
+            colors: &colors,
+            keywords: &eff.keywords,
+        },
+        quality,
+        all_creature_types,
+    )
+}
+
 /// CR 201.2 + CR 603.4: Public re-export of the per-object quality extractor.
 /// Used by the `QuantityRef::ObjectCountDistinct` resolver so the
 /// count-expression side and the constraint side share one vocabulary for
@@ -16161,7 +16237,7 @@ pub(super) fn chosen_quality_sets_satisfy_relation(
     }
 }
 
-pub(super) fn quality_sets_have_common_value(sets: &[HashSet<String>]) -> bool {
+pub(crate) fn quality_sets_have_common_value(sets: &[HashSet<String>]) -> bool {
     if sets.len() < 2 {
         return true;
     }

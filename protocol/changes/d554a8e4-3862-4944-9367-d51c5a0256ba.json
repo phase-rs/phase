@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Add selection_constraint, opponent_choice, OutsideGameChoiceStage, and ZoneOpponentChooserPurpose::OutsideGameSubset for constrained/opponent-chosen outside-game searches"
+}

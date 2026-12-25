@@ -5754,6 +5754,7 @@ pub(super) fn handle_resolution_choice(
                 candidates,
                 ability,
                 purpose,
+                outside_game_subset,
                 ..
             },
             GameAction::ChooseZoneOpponentChooser { opponent },
@@ -5846,6 +5847,31 @@ pub(super) fn handle_resolution_choice(
                         super::engine::resume_pending_continuation_if_priority(state, events)
                             .expect("a settled opponent-chooser pick must resume its continuation");
                     }
+                    ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
+                }
+                ZoneOpponentChooserPurpose::OutsideGameSubset => {
+                    // CR 400.11b + CR 608.2d: Present the Stage 1 revealed
+                    // outside-game cards to the elected opponent to pick the
+                    // subset that enters `subset.owner`'s destination zone.
+                    let subset = outside_game_subset.ok_or_else(|| {
+                        EngineError::InvalidAction(
+                            "missing pending outside-game subset for opponent chooser".to_string(),
+                        )
+                    })?;
+                    state.set_waiting_for(WaitingFor::OutsideGameChoice {
+                        player: opponent,
+                        source_id: subset.source_id,
+                        choices: subset.choices,
+                        count: subset.count,
+                        reveal: false,
+                        up_to: false,
+                        destination: subset.destination,
+                        constraint: crate::types::ability::SearchSelectionConstraint::None,
+                        stage:
+                            crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset {
+                                owner: subset.owner,
+                            },
+                    });
                     ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
                 }
             }
@@ -7253,6 +7279,8 @@ pub(super) fn handle_resolution_choice(
                 reveal,
                 up_to,
                 destination,
+                constraint,
+                stage,
             },
             GameAction::ChooseOutsideGameCards { selections },
         ) => {
@@ -7360,6 +7388,199 @@ pub(super) fn handle_resolution_choice(
                     ));
                 }
             }
+            if !effects::search_outside_game::selection_satisfies_constraint(
+                state,
+                &choices,
+                &selections,
+                &constraint,
+            ) {
+                return Err(EngineError::InvalidAction(
+                    "Selected outside-game cards do not satisfy the selection constraint"
+                        .to_string(),
+                ));
+            }
+
+            // CR 400.11b + CR 701.20b + CR 608.2d: Stage 1 reveals the selected
+            // outside-game cards without bringing them into the game, then
+            // hands the revealed subset to `chooser` (directly when 1 opponent
+            // or controller, or via `ChooseFromZoneOpponentChooser` when 2+
+            // opponents exist in multiplayer).
+            if let crate::types::game_state::OutsideGameChoiceStage::RevealForSubsetChoice {
+                chooser,
+                choose_count,
+            } = stage
+            {
+                let mut revealed_entries: Vec<crate::types::game_state::OutsideGameChoiceEntry> =
+                    Vec::with_capacity(selections.len());
+                for selection in &selections {
+                    let Some(entry) =
+                        choices
+                            .iter()
+                            .find(|entry| match (&entry.source, selection) {
+                                (
+                                    OutsideGameChoiceSource::Sideboard {
+                                        sideboard_index: a, ..
+                                    },
+                                    OutsideGameSelection::Sideboard { sideboard_index: b },
+                                ) => a == b,
+                                (
+                                    OutsideGameChoiceSource::FaceUpExile { object_id: a },
+                                    OutsideGameSelection::FaceUpExile { object_id: b },
+                                ) => a == b,
+                                (
+                                    OutsideGameChoiceSource::BoosterPack { pack_slot: a, .. },
+                                    OutsideGameSelection::BoosterPack { pack_slot: b },
+                                ) => a == b,
+                                (
+                                    OutsideGameChoiceSource::Companion { .. },
+                                    OutsideGameSelection::Companion,
+                                ) => true,
+                                _ => false,
+                            })
+                    else {
+                        return Err(EngineError::InvalidAction(
+                            "Selected outside-game card missing from offered choices".to_string(),
+                        ));
+                    };
+                    revealed_entries.push(crate::types::game_state::OutsideGameChoiceEntry {
+                        source: entry.source.clone(),
+                        count: 1,
+                        name: entry.name.clone(),
+                    });
+                }
+
+                // CR 701.20a + CR 400.11: Reveal outside-game cards by name
+                // (empty `card_ids` for sideboard/companion, matching
+                // `open_booster_pack`, plus object IDs for any pre-M10 face-up
+                // exile cards). Cards remain outside the game (CR 701.20b).
+                if reveal {
+                    let revealed_ids: Vec<ObjectId> = revealed_entries
+                        .iter()
+                        .filter_map(|entry| match entry.source {
+                            OutsideGameChoiceSource::FaceUpExile { object_id } => Some(object_id),
+                            OutsideGameChoiceSource::Sideboard { .. }
+                            | OutsideGameChoiceSource::Companion { .. }
+                            | OutsideGameChoiceSource::BoosterPack { .. } => None,
+                        })
+                        .collect();
+                    state.last_revealed_ids = revealed_ids.clone();
+                    for &card_id in &revealed_ids {
+                        state.revealed_cards.insert(card_id);
+                    }
+                    let occurrences = state.disclosed_occurrences(&revealed_ids);
+                    let card_names: Vec<String> = revealed_entries
+                        .iter()
+                        .map(|entry| entry.name.clone())
+                        .collect();
+                    events.push(GameEvent::CardsRevealed {
+                        player,
+                        occurrences,
+                        card_ids: revealed_ids,
+                        card_names,
+                    });
+                } else {
+                    state.last_revealed_ids.clear();
+                }
+
+                let effective_choose = choose_count.min(revealed_entries.len());
+                if effective_choose == 0 {
+                    let wf = finish_with_continuation(state, player, events);
+                    return Ok(action_result_outcome(events, wf));
+                }
+
+                match chooser {
+                    crate::types::ability::Chooser::Controller
+                    | crate::types::ability::Chooser::OwningPlayer => {
+                        state.set_waiting_for(WaitingFor::OutsideGameChoice {
+                            player,
+                            source_id,
+                            choices: revealed_entries,
+                            count: effective_choose,
+                            reveal: false,
+                            up_to: false,
+                            destination,
+                            constraint: crate::types::ability::SearchSelectionConstraint::None,
+                            stage: crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset {
+                                owner: player,
+                            },
+                        });
+                    }
+                    crate::types::ability::Chooser::Opponent => {
+                        let candidates: Vec<crate::types::player::PlayerId> =
+                            super::players::choosable_opponents(state, player)
+                                .into_iter()
+                                .filter(|&p| {
+                                    state
+                                        .players
+                                        .iter()
+                                        .any(|pl| pl.id == p && !pl.is_eliminated)
+                                })
+                                .collect();
+                        match candidates.as_slice() {
+                            [] => {
+                                let wf = finish_with_continuation(state, player, events);
+                                return Ok(action_result_outcome(events, wf));
+                            }
+                            [opponent] => {
+                                state.set_waiting_for(WaitingFor::OutsideGameChoice {
+                                    player: *opponent,
+                                    source_id,
+                                    choices: revealed_entries,
+                                    count: effective_choose,
+                                    reveal: false,
+                                    up_to: false,
+                                    destination,
+                                    constraint:
+                                        crate::types::ability::SearchSelectionConstraint::None,
+                                    stage: crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset {
+                                        owner: player,
+                                    },
+                                });
+                            }
+                            _ => {
+                                state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+                                    prior_choices: Default::default(),
+                                    player,
+                                    candidates,
+                                    ability: Box::new(ResolvedAbility::new(
+                                        Effect::SearchOutsideGame {
+                                            filter: crate::types::ability::TargetFilter::Any,
+                                            count: crate::types::ability::QuantityExpr::Fixed {
+                                                value: effective_choose as i32,
+                                            },
+                                            reveal: false,
+                                            destination,
+                                            source_pool: crate::types::ability::OutsideGameSourcePool::Sideboard,
+                                            selection_constraint:
+                                                crate::types::ability::SearchSelectionConstraint::None,
+                                            opponent_choice: None,
+                                        },
+                                        vec![],
+                                        source_id,
+                                        player,
+                                    )),
+                                    purpose: ZoneOpponentChooserPurpose::OutsideGameSubset,
+                                    outside_game_subset: Some(Box::new(
+                                        crate::types::game_state::PendingOutsideGameSubset {
+                                            owner: player,
+                                            source_id,
+                                            choices: revealed_entries,
+                                            count: effective_choose,
+                                            destination,
+                                        },
+                                    )),
+                                });
+                            }
+                        }
+                    }
+                }
+                return Ok(action_result_outcome(events, state.waiting_for.clone()));
+            }
+
+            // CR 400.11b + CR 108.3b: Materialize chosen cards into the pool
+            // owner's destination zone (`delivery_owner` differs from `player`
+            // during Stage 2 `ChooseRevealedSubset`).
+            let delivery_owner = stage.delivery_owner(player);
 
             let mut chosen_ids = Vec::new();
             for selection in selections {
@@ -7368,7 +7589,7 @@ pub(super) fn handle_resolution_choice(
                         let object_id =
                             effects::search_outside_game::put_sideboard_entry_into_game(
                                 state,
-                                player,
+                                delivery_owner,
                                 sideboard_index,
                                 destination,
                             )
@@ -7402,7 +7623,7 @@ pub(super) fn handle_resolution_choice(
                         // silently dropped card.
                         let object_id = effects::search_outside_game::put_outside_game_face_into(
                             state,
-                            player,
+                            delivery_owner,
                             &card,
                             destination,
                         )
@@ -7420,7 +7641,7 @@ pub(super) fn handle_resolution_choice(
                     OutsideGameSelection::Companion => {
                         let object_id = super::companion::bring_revealed_companion_into_game(
                             state,
-                            player,
+                            delivery_owner,
                             destination,
                         )?;
                         chosen_ids.push(object_id);
@@ -7431,7 +7652,7 @@ pub(super) fn handle_resolution_choice(
                             object_id,
                             destination,
                             source_id,
-                            player,
+                            delivery_owner,
                             events,
                         )
                         .map_err(|error| EngineError::InvalidAction(format!("{error:?}")))?
@@ -7472,7 +7693,7 @@ pub(super) fn handle_resolution_choice(
                     .filter_map(|id| state.objects.get(id).map(|obj| obj.name.clone()))
                     .collect();
                 events.push(GameEvent::CardsRevealed {
-                    player,
+                    player: delivery_owner,
                     occurrences: state.disclosed_occurrences(&chosen_ids),
                     card_ids: chosen_ids.clone(),
                     card_names,
@@ -7486,7 +7707,11 @@ pub(super) fn handle_resolution_choice(
                     chosen_ids.iter().map(|&id| TargetRef::Object(id)).collect(),
                 );
             }
-            ResolutionChoiceOutcome::WaitingFor(finish_with_continuation(state, player, events))
+            ResolutionChoiceOutcome::WaitingFor(finish_with_continuation(
+                state,
+                delivery_owner,
+                events,
+            ))
         }
         (
             WaitingFor::ChooseFromZoneChoice {

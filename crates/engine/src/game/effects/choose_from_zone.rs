@@ -305,6 +305,7 @@ pub fn resolve(
                 candidates,
                 ability: Box::new(ability.clone()),
                 purpose: crate::types::game_state::ZoneOpponentChooserPurpose::Ordinary,
+                outside_game_subset: None,
             });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::ChooseFromZone,
@@ -1577,6 +1578,7 @@ fn advance_per_player_iteration(
                         candidates,
                         ability: Box::new(ability.clone()),
                         purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
+                        outside_game_subset: None,
                     });
                     state.push_per_player_zone_choice(
                         PerPlayerCursor {
@@ -1681,6 +1683,7 @@ fn advance_per_player_iteration(
                 candidates: election.candidates,
                 ability: Box::new(ability.clone()),
                 purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+                outside_game_subset: None,
             });
         }
     }
@@ -1763,7 +1766,8 @@ fn take_frame_for_prompt(
         }
         ZoneOpponentChooserPurpose::Ordinary
         | ZoneOpponentChooserPurpose::BindReciprocalConsume
-        | ZoneOpponentChooserPurpose::SubstituteArranger => false,
+        | ZoneOpponentChooserPurpose::SubstituteArranger
+        | ZoneOpponentChooserPurpose::OutsideGameSubset => false,
     };
     if !frame_awaits_prompt || frame.ability.source_id != prompt_ability.source_id {
         return Err(EffectError::InvalidParam(

@@ -7410,6 +7410,8 @@ mod tests {
             reveal: false,
             up_to: true,
             destination: Zone::Hand,
+            constraint: Default::default(),
+            stage: Default::default(),
         };
         bind_interaction_authority(&mut state, InteractionSessionId("outside-game".to_string()))
             .expect("valid interaction authority binding");

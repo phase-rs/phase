@@ -134,6 +134,8 @@ pub fn resolve(
         reveal: false,
         up_to,
         destination,
+        constraint: crate::types::ability::SearchSelectionConstraint::None,
+        stage: crate::types::game_state::OutsideGameChoiceStage::Direct,
     });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::OpenBoosterPack,

@@ -5140,10 +5140,50 @@ fn parse_search_outside_game_ast(
     // game collection and (b) face-up exile cards they own matching the
     // filter. The destination clause may be inline (" and put it into your
     // hand") or a sibling sentence handled by the chain splitter.
-    // (filter_text, destination, source_pool, reveal) — extracted into a
-    // type alias so the parser's return type stays under the
+    // (filter_text, count, up_to, destination, source_pool, reveal, selection_constraint)
+    // — extracted into a type alias so the parser's return type stays under the
     // clippy::type_complexity threshold.
-    type OutsideGameParseFields<'a> = (&'a str, Zone, OutsideGameSourcePool, bool);
+    type OutsideGameParseFields<'a> = (
+        &'a str,
+        QuantityExpr,
+        bool,
+        Zone,
+        OutsideGameSourcePool,
+        bool,
+        SearchSelectionConstraint,
+    );
+
+    // CR 608.2d + CR 107.1c: Parse the count & up-to quantifier before the
+    // outside-game card description ("up to N ", "exactly N ", "a "/"an ", "N ").
+    // "a "/"an " precedes generic `parse_number` so singular Wish wording
+    // ("reveal a sorcery card ...") preserves its `up_to: true` contract.
+    fn parse_outside_game_count(input: &str) -> OracleResult<'_, (QuantityExpr, bool)> {
+        alt((
+            map(
+                preceded(
+                    tag("up to "),
+                    terminated(nom_primitives::parse_number, tag(" ")),
+                ),
+                |n| (QuantityExpr::Fixed { value: n as i32 }, true),
+            ),
+            map(
+                preceded(
+                    tag("exactly "),
+                    terminated(nom_primitives::parse_number, tag(" ")),
+                ),
+                |n| (QuantityExpr::Fixed { value: n as i32 }, false),
+            ),
+            value(
+                (QuantityExpr::Fixed { value: 1 }, true),
+                alt((tag("an "), tag("a "))),
+            ),
+            map(terminated(nom_primitives::parse_number, tag(" ")), |n| {
+                (QuantityExpr::Fixed { value: n as i32 }, false)
+            }),
+        ))
+        .parse(input)
+    }
+
     fn parse_clause<'a>(
         input: &'a str,
     ) -> Result<(&'a str, OutsideGameParseFields<'a>), nom::Err<OracleError<'a>>> {
@@ -5156,15 +5196,33 @@ fn parse_search_outside_game_ast(
             value(false, tag("cast ")),
         ))
         .parse(input)?;
-        // Article: "a "/"an " — varies by filter head noun (artifact → an).
-        let (rest, _) = alt((tag("a "), tag("an "))).parse(rest)?;
-        // Outside-the-game branch is mandatory and yields filter_text. Use a
-        // leading-space-free anchor so the bare "a card …" form (Wish, no type
-        // adjective) captures an empty filter region that lowers to
-        // `TargetFilter::Any`; typed forms ("sorcery card …") capture the
-        // adjective with a trailing space that the filter parser trims.
-        let (rest, filter_text) = take_until("card you own from outside the game").parse(rest)?;
-        let (rest, _) = tag("card you own from outside the game").parse(rest)?;
+        let (rest, (count, up_to)) = parse_outside_game_count(rest)?;
+        // Locate "<filter_text>card(s) you own " at a word boundary so bare
+        // "a card you own" / "exactly two cards you own" yields empty filter_text
+        // (`TargetFilter::Any`) while typed forms ("sorcery card you own") yield
+        // the filter prefix.
+        let (owner_offset, _, after_owner) =
+            nom_primitives::scan_at_word_boundaries_with_offset(rest, |i| {
+                terminated(alt((tag("cards you own"), tag("card you own"))), tag(" ")).parse(i)
+            })
+            .ok_or_else(|| oracle_err(rest))?;
+        let filter_text = &rest[..owner_offset];
+        // CR 608.2c + CR 201.2b: Any qualifier between "card(s) you own" and
+        // "from outside the game" must parse exhaustively as a known selection
+        // constraint (e.g., "with different names"); unrecognized qualifiers
+        // (e.g., Spike, Tournament Grinder's banned/restricted clause) fail
+        // closed rather than being silently dropped.
+        let (rest, post_owner_tail) = take_until("from outside the game").parse(after_owner)?;
+        let (rest, _) = tag("from outside the game").parse(rest)?;
+        let post_owner_trimmed = post_owner_tail.trim();
+        let selection_constraint = if post_owner_trimmed.is_empty() {
+            SearchSelectionConstraint::None
+        } else {
+            let (_, constraint) =
+                all_consuming(super::search::parse_distinct_qualities_constraint_all_consuming)
+                    .parse(post_owner_trimmed)?;
+            constraint
+        };
         // Optional face-up exile disjunction. Re-uses the same filter phrase
         // (Karn and Coax both repeat the filter literally in both branches);
         // we discard the second filter_text since the outside-game one is
@@ -5181,6 +5239,7 @@ fn parse_search_outside_game_ast(
         let (rest, destination) = opt(alt((
             value(Zone::Hand, tag(" and put it into your hand")),
             value(Zone::Hand, tag(" and put that card into your hand")),
+            value(Zone::Hand, tag(" and put them into your hand")),
         )))
         .parse(rest)?;
         // CR 611.2a: The play/cast forms carry a trailing "this turn" window.
@@ -5194,9 +5253,12 @@ fn parse_search_outside_game_ast(
             rest,
             (
                 filter_text,
+                count,
+                up_to,
                 destination.unwrap_or(Zone::Hand),
                 source_pool,
                 reveal,
+                selection_constraint,
             ),
         ))
     }
@@ -5214,15 +5276,17 @@ fn parse_search_outside_game_ast(
         Ok((rest, ()))
     }
 
-    let (_, (filter_text, destination, source_pool, reveal)) = parse_clause(lower).ok()?;
+    let (_, (filter_text, count, up_to, destination, source_pool, reveal, selection_constraint)) =
+        parse_clause(lower).ok()?;
     let filter = super::search::parse_search_filter(filter_text, ctx);
     Some(SearchCreationImperativeAst::SearchOutsideGame {
         filter,
-        count: QuantityExpr::Fixed { value: 1 },
+        count,
         reveal,
         destination,
-        up_to: true,
+        up_to,
         source_pool,
+        selection_constraint,
     })
 }
 
@@ -5287,6 +5351,7 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             destination,
             up_to,
             source_pool,
+            selection_constraint,
         } => Effect::SearchOutsideGame {
             filter,
             count: if up_to {
@@ -5297,6 +5362,8 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             reveal,
             destination,
             source_pool,
+            selection_constraint,
+            opponent_choice: None,
         },
         SearchCreationImperativeAst::Dig {
             count,
@@ -24513,6 +24580,8 @@ mod tests {
                 reveal,
                 destination,
                 source_pool,
+                selection_constraint,
+                opponent_choice,
             } => {
                 assert_eq!(count, QuantityExpr::up_to(QuantityExpr::Fixed { value: 1 }));
                 assert!(reveal);
@@ -24521,6 +24590,8 @@ mod tests {
                     !source_pool.includes_face_up_exile(),
                     "legacy single-branch wording must default to sideboard-only"
                 );
+                assert_eq!(selection_constraint, SearchSelectionConstraint::None);
+                assert_eq!(opponent_choice, None);
                 match filter {
                     TargetFilter::Typed(typed) => {
                         assert!(typed.type_filters.contains(&TypeFilter::Sorcery));
@@ -24673,6 +24744,8 @@ mod tests {
                 reveal,
                 destination,
                 source_pool,
+                selection_constraint,
+                opponent_choice,
             } => {
                 assert_eq!(
                     *filter,
@@ -24686,6 +24759,8 @@ mod tests {
                     !source_pool.includes_face_up_exile(),
                     "Wish is sideboard-only, not a Karn-class disjunction"
                 );
+                assert_eq!(*selection_constraint, SearchSelectionConstraint::None);
+                assert_eq!(*opponent_choice, None);
             }
             other => panic!(
                 "Wish must parse to SearchOutsideGame, not a permanent-targeting cast; got {other:?}"
@@ -24719,6 +24794,88 @@ mod tests {
                 .iter()
                 .any(|ability| matches!(&*ability.effect, Effect::CastFromZone { .. })),
             "Wish must not parse to a permanent-targeting CastFromZone"
+        );
+    }
+
+    /// CR 400.11b + CR 201.2b + CR 608.2d: Extrapolate the Impossible's verbatim
+    /// Oracle text parses as an optional exact-2 distinct-names outside-game
+    /// reveal with an opponent 1-of-2 subset choice to hand, with zero
+    /// `Unimplemented` effects and zero swallowed clauses.
+    #[test]
+    fn parse_outside_game_extrapolate_the_impossible() {
+        let oracle = "You may reveal exactly two cards you own with different names from outside the game. An opponent chooses one of them. You put that card into your hand.";
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            oracle,
+            "Extrapolate the Impossible",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        assert_eq!(
+            parsed.abilities.len(),
+            1,
+            "expected single spell ability, got {:?}",
+            parsed.abilities
+        );
+        let ability = &parsed.abilities[0];
+        assert!(
+            ability.optional,
+            "exact-count 'You may reveal exactly two...' must keep ability.optional = true"
+        );
+        assert!(
+            ability.sub_ability.is_none(),
+            "subset choice and hand restatement should fold into SearchOutsideGame, got {:?}",
+            ability.sub_ability
+        );
+        match &*ability.effect {
+            Effect::SearchOutsideGame {
+                filter,
+                count,
+                reveal,
+                destination,
+                source_pool,
+                selection_constraint,
+                opponent_choice,
+            } => {
+                assert_eq!(*filter, TargetFilter::Any);
+                assert_eq!(*count, QuantityExpr::Fixed { value: 2 });
+                assert!(*reveal);
+                assert_eq!(*destination, Zone::Hand);
+                assert_eq!(*source_pool, OutsideGameSourcePool::Sideboard);
+                assert_eq!(
+                    *selection_constraint,
+                    SearchSelectionConstraint::SharesQualities {
+                        qualities: vec![crate::types::ability::SharedQuality::Name],
+                        relation: crate::types::ability::SharedQualityRelation::DoesNotShare,
+                    }
+                );
+                assert_eq!(
+                    *opponent_choice,
+                    Some(crate::types::ability::OutsideGameOpponentChoice {
+                        chooser: Chooser::Opponent,
+                        count: 1,
+                    })
+                );
+            }
+            other => panic!("expected SearchOutsideGame, got {other:?}"),
+        }
+
+        // Negative fail-closed guard: an unrecognized post-owner qualifier
+        // (Spike, Tournament Grinder's banned/restricted wording) must NOT be
+        // silently swallowed into `SearchOutsideGame`.
+        let spike = super::super::parse_effect(
+            "choose a card you own from outside the game that has been banned or restricted in a constructed format, reveal that card, and put it into your hand",
+        );
+        assert!(
+            !matches!(spike, Effect::SearchOutsideGame { .. }),
+            "unrecognized post-owner qualifier must fail closed, got {spike:?}"
+        );
+        let spike_inline = super::super::parse_effect(
+            "reveal a card you own that was banned in constructed from outside the game",
+        );
+        assert!(
+            !matches!(spike_inline, Effect::SearchOutsideGame { .. }),
+            "inline unrecognized post-owner qualifier must fail closed, got {spike_inline:?}"
         );
     }
 

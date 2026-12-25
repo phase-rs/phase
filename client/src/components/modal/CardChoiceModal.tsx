@@ -998,6 +998,12 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
     new Map(),
   );
 
+  const requiresDistinctNames =
+    data.constraint?.type === "SharesQualities" &&
+    data.constraint.relation === "DoesNotShare" &&
+    data.constraint.qualities.includes("Name");
+  const isRevealedSubset = data.stage?.type === "ChooseRevealedSubset";
+
   const entriesByKey = useMemo(() => {
     const map = new Map<string, OutsideGameChoiceEntry>();
     for (const entry of data.choices) {
@@ -1011,10 +1017,11 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
       Array.from(selectedCounts.entries()).flatMap(([key, count]) => {
         const entry = entriesByKey.get(key);
         if (!entry) return [];
-        const clamped = Math.min(count, entry.count);
+        const maxCopies = requiresDistinctNames ? 1 : entry.count;
+        const clamped = Math.min(count, maxCopies);
         return Array.from({ length: clamped }, () => entryToSelection(entry));
       }),
-    [entriesByKey, selectedCounts],
+    [entriesByKey, requiresDistinctNames, selectedCounts],
   );
 
   const minCount = data.up_to ? 0 : data.count;
@@ -1055,20 +1062,29 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
 
   return (
     <ChoiceOverlay
-      title={t("cardChoice.outsideGame.title")}
+      title={
+        isRevealedSubset
+          ? t("cardChoice.outsideGame.titleRevealed")
+          : t("cardChoice.outsideGame.title")
+      }
       subtitle={
-        data.up_to
-          ? t("cardChoice.outsideGame.subtitleUpTo", { count: data.count })
-          : t("cardChoice.outsideGame.subtitleExact", { count: data.count })
+        requiresDistinctNames
+          ? t("cardChoice.outsideGame.subtitleDifferentNames", {
+              count: data.count,
+            })
+          : data.up_to
+            ? t("cardChoice.outsideGame.subtitleUpTo", { count: data.count })
+            : t("cardChoice.outsideGame.subtitleExact", { count: data.count })
       }
       footer={<ConfirmButton onClick={handleConfirm} disabled={!countValid} />}
     >
       <div className="flex max-h-[60vh] min-w-[280px] flex-col gap-2 overflow-y-auto p-1">
         {data.choices.map((entry) => {
           const key = entryKey(entry);
+          const maxCopies = requiresDistinctNames ? 1 : entry.count;
           const selectedCount = Math.min(
             selectedCounts.get(key) ?? 0,
-            entry.count,
+            maxCopies,
           );
           const isSelected = selectedCount > 0;
           const sourceLabel =
@@ -1092,7 +1108,7 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
                   ? "border-emerald-400 bg-emerald-500/20 text-white"
                   : "border-white/15 bg-black/30 text-zinc-100 hover:bg-white/10"
               }`}
-              onClick={() => toggleSelect(key, entry.count)}
+              onClick={() => toggleSelect(key, maxCopies)}
             >
               <span className="flex flex-col">
                 <span>{entry.name}</span>
@@ -1115,7 +1131,7 @@ function outsideGameChoiceKey(data: OutsideGameChoice["data"]) {
   const choicesKey = data.choices
     .map((entry) => `${entryKey(entry)}:${entry.count}`)
     .join(",");
-  return `${data.player}:${data.source_id}:${data.count}:${data.up_to ?? false}:${data.destination}:${choicesKey}`;
+  return `${data.player}:${data.source_id}:${data.count}:${data.up_to ?? false}:${data.destination}:${data.stage?.type ?? "Direct"}:${JSON.stringify(data.constraint ?? null)}:${choicesKey}`;
 }
 
 // ── Choose From Zone Modal ───────────────────────────────────────────────────

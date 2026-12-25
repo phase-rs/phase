@@ -19491,6 +19491,70 @@ fn default_one_u32() -> u32 {
     1
 }
 
+fn is_default_outside_game_constraint(c: &SearchSelectionConstraint) -> bool {
+    matches!(c, SearchSelectionConstraint::None)
+}
+
+/// CR 400.11 + CR 400.11b + CR 608.2d: Lifecycle stage of an outside-game
+/// selection prompt (`WaitingFor::OutsideGameChoice`).
+///
+/// - `Direct`: Legacy single-step Wish / Learn / Booster Pack prompt; chosen
+///   cards immediately enter the game into `acting_player`'s destination zone.
+/// - `RevealForSubsetChoice`: Stage 1 of a reveal-then-choose outside-game
+///   search (e.g. Extrapolate the Impossible). The controller's selections are
+///   revealed outside the game without bringing them in (CR 701.20b +
+///   CR 400.11b), then `chooser` picks `choose_count` of them in Stage 2.
+/// - `ChooseRevealedSubset`: Stage 2. The revealed cards are public (CR 701.20a)
+///   and the chosen subset enters `owner`'s destination zone while unchosen
+///   cards stay outside the game (CR 400.11b).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum OutsideGameChoiceStage {
+    #[default]
+    Direct,
+    RevealForSubsetChoice {
+        chooser: crate::types::ability::Chooser,
+        choose_count: usize,
+    },
+    ChooseRevealedSubset {
+        owner: PlayerId,
+    },
+}
+
+impl OutsideGameChoiceStage {
+    pub fn is_direct(&self) -> bool {
+        matches!(self, Self::Direct)
+    }
+
+    /// CR 701.20a: Stage 2 choices were already revealed to all players at
+    /// Stage 1, so visibility filtering must NOT redact them. Stage 1 and
+    /// `Direct` show the controller's private sideboard/outside-game pool.
+    pub fn choices_are_public(&self) -> bool {
+        matches!(self, Self::ChooseRevealedSubset { .. })
+    }
+
+    /// CR 400.11b + CR 108.3b: The player who owns the outside-game pool and
+    /// receives the brought-in cards in their destination zone.
+    pub fn delivery_owner(&self, acting_player: PlayerId) -> PlayerId {
+        match *self {
+            Self::ChooseRevealedSubset { owner } => owner,
+            Self::Direct | Self::RevealForSubsetChoice { .. } => acting_player,
+        }
+    }
+}
+
+/// CR 400.11 + CR 608.2d: Revealed outside-game entries carried across a
+/// multiplayer `WaitingFor::ChooseFromZoneOpponentChooser` pause while the
+/// spell's controller elects which opponent will choose the Stage 2 subset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingOutsideGameSubset {
+    pub owner: PlayerId,
+    pub source_id: ObjectId,
+    pub choices: Vec<OutsideGameChoiceEntry>,
+    pub count: usize,
+    pub destination: Zone,
+}
+
 /// CR 400.11: the sealed booster products a game can open packs from.
 ///
 /// A "shelf" rather than the whole printed corpus: hydrating every set's faces
@@ -29716,6 +29780,10 @@ pub enum ZoneOpponentChooserPurpose {
     /// next player in turn order after them, elects the player who arranges
     /// that batch.
     SubstituteArranger,
+    /// CR 400.11b + CR 608.2d: After Stage 1 reveals outside-the-game cards in
+    /// a 3+ player game, the controller elects which opponent will choose the
+    /// Stage 2 subset (`PendingOutsideGameSubset`).
+    OutsideGameSubset,
 }
 
 impl ZoneOpponentChooserPurpose {
@@ -31020,6 +31088,13 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         up_to: bool,
         destination: Zone,
+        /// CR 608.2c + CR 201.2b: Set-level selection restriction propagated
+        /// from `Effect::SearchOutsideGame.selection_constraint`.
+        #[serde(default, skip_serializing_if = "is_default_outside_game_constraint")]
+        constraint: SearchSelectionConstraint,
+        /// CR 400.11b + CR 608.2d: Stage of the outside-game choice pipeline.
+        #[serde(default, skip_serializing_if = "OutsideGameChoiceStage::is_direct")]
+        stage: OutsideGameChoiceStage,
     },
     /// CR 608.2d: Player selects card(s) from a tracked set (e.g., exiled cards).
     /// Chosen/unchosen cards flow into sub-abilities via pending_continuation,
@@ -32440,6 +32515,10 @@ pub enum WaitingFor {
             skip_serializing_if = "ZoneOpponentChooserPurpose::is_ordinary"
         )]
         purpose: ZoneOpponentChooserPurpose,
+        /// CR 400.11b + CR 608.2d: Revealed outside-game cards awaiting Stage 2
+        /// when `purpose == ZoneOpponentChooserPurpose::OutsideGameSubset`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outside_game_subset: Option<Box<PendingOutsideGameSubset>>,
     },
     /// CR 601.2c + CR 115.1: A spell with an "of an opponent's choice" target slot
     /// is being cast in a multiplayer game; the controller (`player`) chooses

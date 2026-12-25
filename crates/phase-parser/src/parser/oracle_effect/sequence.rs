@@ -53,6 +53,46 @@ use crate::types::mana::ManaCost;
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 
+/// CR 400.11b + CR 608.2d: Parse "an opponent chooses <N> of them/those [cards]"
+/// or "[you] choose <N> of them/those [cards]" following an outside-game reveal.
+fn parse_outside_game_subset_choice_clause(input: &str) -> OracleResult<'_, (u32, Chooser)> {
+    let (rest, chooser) = alt((
+        value(Chooser::Opponent, tag("an opponent chooses ")),
+        value(
+            Chooser::Controller,
+            alt((tag("you choose "), tag("choose "))),
+        ),
+    ))
+    .parse(input)?;
+    let (rest, count) = nom_primitives::parse_number(rest)?;
+    let (rest, _) = alt((tag(" of those cards"), tag(" of those"), tag(" of them"))).parse(rest)?;
+    let (rest, _) = opt(tag(".")).parse(rest)?;
+    let (rest, _) = eof.parse(rest)?;
+    Ok((rest, (count, chooser)))
+}
+
+/// CR 400.11b + CR 608.2c: Parse the hand-destination restatement following an
+/// outside-game subset choice ("You put that card into your hand." / "Put the
+/// chosen cards into your hand."). Only invoked when `opponent_choice: Some(_)`,
+/// preserving the singular legacy contract when `opponent_choice: None`.
+fn parse_outside_game_chosen_to_hand(input: &str) -> OracleResult<'_, ()> {
+    let (rest, _) = opt(tag("you ")).parse(input)?;
+    let (rest, _) = tag("put ").parse(rest)?;
+    let (rest, _) = alt((
+        tag("the chosen cards"),
+        tag("the chosen card"),
+        tag("those cards"),
+        tag("that card"),
+        tag("them"),
+        tag("it"),
+    ))
+    .parse(rest)?;
+    let (rest, _) = tag(" into your hand").parse(rest)?;
+    let (rest, _) = opt(tag(".")).parse(rest)?;
+    let (rest, _) = eof.parse(rest)?;
+    Ok((rest, ()))
+}
+
 /// CR 303.4f: Parse the host of "put it onto the battlefield attached to X"
 /// inside a library-search compound.
 fn parse_search_attach_host_ref(input: &str) -> OracleResult<'_, TargetFilter> {
@@ -7627,6 +7667,18 @@ pub(super) fn apply_clause_continuation(
                 },
             ));
         }
+        ContinuationAst::OutsideGameSubsetChoice { count, chooser } => {
+            let Some(previous) = defs.last_mut() else {
+                return;
+            };
+            if let Effect::SearchOutsideGame {
+                opponent_choice, ..
+            } = &mut *previous.effect
+            {
+                *opponent_choice =
+                    Some(crate::types::ability::OutsideGameOpponentChoice { chooser, count });
+            }
+        }
         ContinuationAst::SearchRevealResult => {
             let Some(previous) = defs.last_mut() else {
                 return;
@@ -8983,6 +9035,7 @@ pub(super) fn continuation_absorbs_current(
         // complement move as its own instruction.
         ContinuationAst::RevealedRemainder { .. } => true,
         ContinuationAst::ChooseFromExile { .. } => true,
+        ContinuationAst::OutsideGameSubsetChoice { .. } => true,
         ContinuationAst::SearchRevealResult => true,
         ContinuationAst::SearchResultClauseHandled => true,
         ContinuationAst::ExileSearchResultFaceDown => true,
@@ -11693,7 +11746,23 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             Some(ContinuationAst::SearchResultClauseHandled)
         }
         Effect::SearchOutsideGame {
+            opponent_choice: None,
+            ..
+        } if parse_outside_game_subset_choice_clause(lower.trim()).is_ok() => {
+            let (_, (count, chooser)) = parse_outside_game_subset_choice_clause(lower.trim())
+                .expect("checked is_ok");
+            Some(ContinuationAst::OutsideGameSubsetChoice { count, chooser })
+        }
+        Effect::SearchOutsideGame {
             destination: Zone::Hand,
+            opponent_choice: Some(_),
+            ..
+        } if parse_outside_game_chosen_to_hand(lower.trim()).is_ok() => {
+            Some(ContinuationAst::SearchResultClauseHandled)
+        }
+        Effect::SearchOutsideGame {
+            destination: Zone::Hand,
+            opponent_choice: None,
             ..
         } if matches!(
             lower.trim(),

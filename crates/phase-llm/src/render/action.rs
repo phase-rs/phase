@@ -2821,6 +2821,8 @@ mod tests {
                 reveal: true,
                 up_to: true,
                 destination: Zone::Hand,
+                constraint: Default::default(),
+                stage: Default::default(),
             };
         }
 
@@ -2854,6 +2856,8 @@ mod tests {
             reveal: true,
             up_to: true,
             destination: Zone::Hand,
+            constraint: Default::default(),
+            stage: Default::default(),
         };
         assert_eq!(
             chosen(
