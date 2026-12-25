@@ -760,7 +760,7 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
     let accepted = attacking_ids.len();
 
     // Crackback analysis: if tapping our attackers leaves us dead on the swing-back,
-    // hold back non-vigilance creatures (highest-value first) until we survive.
+    // hold back non-vigilance creatures (the added ones first, then by value) until we survive.
     if !attacking_ids.is_empty() && !matches!(objective, CombatObjective::PushLethal) {
         let my_life = state.players[player.0 as usize].life;
         // Project opponent's upcoming begin-combat + attacker declaration so
@@ -813,7 +813,8 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
             projection.as_deref(),
         );
         if cb_damage >= my_life {
-            // Sort non-vigilance attackers by value descending — hold back most valuable first
+            // Hold back the attackers the group step added before the others, most valuable
+            // first within each part
             let mut non_vigilance: Vec<(usize, f64)> = attacking_ids
                 .iter()
                 .enumerate()
@@ -829,8 +830,12 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
                 })
                 .map(|(i, &id)| (i, evaluate_creature(state, id)))
                 .collect();
-            non_vigilance
-                .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            non_vigilance.sort_by(|a, b| {
+                let added = |&(index, _): &(usize, f64)| joining.contains(&attacking_ids[index]);
+                added(b)
+                    .cmp(&added(a))
+                    .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
+            });
 
             // Remove attackers one at a time until crackback is survivable
             let mut to_remove = Vec::new();
@@ -867,6 +872,7 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
             &slices,
             &attacking_ids,
             &mandatory,
+            &joining,
             targeting.search_deadline,
         );
         attacking_ids.retain(|id| !held.contains(id));
@@ -13870,6 +13876,74 @@ Whenever this creature attacks while you have the most life or are tied for most
                 )),
                 &[],
             ),
+            (
+                "M9: a Bears guards as well as the Drake, which attacks without them",
+                crowned(group_board(
+                    &[(1, "Wind Drake"), (6, "Grizzly Bears")],
+                    &[(1, "Wall of Putrid Flesh"), (1, RAIDERS)],
+                    &[RAIDERS],
+                )),
+                &[(1, "Wind Drake"), (5, "Grizzly Bears")],
+            ),
+            (
+                "M10: the same with Giants, which hit harder than the Drake",
+                crowned(group_board(
+                    &[(1, "Wind Drake"), (5, "Hill Giant")],
+                    &[(1, "Golden Guardian"), (1, RAIDERS)],
+                    &[RAIDERS],
+                )),
+                &[(1, "Wind Drake"), (4, "Hill Giant")],
+            ),
         ]);
+    }
+
+    /// CR 508.1f: attackers tap, so a wide attack can expose us to a team that grows
+    /// before it swings back. The creatures the group step added go home before the
+    /// Craw Wurm, which attacks here with or without them. Only cEDH projects the
+    /// opponent's combat, and only through `deterministic_choice`.
+    #[test]
+    fn a_swing_back_sends_the_added_attackers_home_first() {
+        for (their_life, raiders) in [(14, 7), (40, 0)] {
+            let mut state = at_life(
+                group_board(
+                    &[(1, "Craw Wurm"), (8, RAIDERS)],
+                    &[(1, "Ouroboroid"), (3, RAIDERS)],
+                    &[RAIDERS],
+                ),
+                8,
+            );
+            state.players[1].life = their_life;
+            // The projection plays P1's draw step.
+            for player in [PlayerId(0), PlayerId(1)] {
+                for _ in 0..5 {
+                    create_object(
+                        &mut state,
+                        CardId(9000),
+                        player,
+                        "Library card".to_string(),
+                        Zone::Library,
+                    );
+                }
+            }
+            state.phase = engine::types::phase::Phase::DeclareAttackers;
+            state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+            let config = create_config(AiDifficulty::CEDH, Platform::Native).into_measurement(1);
+            let action =
+                crate::search::deterministic_choice(&state, PlayerId(0), &config, &[], None);
+            let Some(GameAction::DeclareAttackers { attacks, .. }) = action else {
+                panic!("expected an attack declaration, got {action:?}");
+            };
+            let named = |name| {
+                attacks
+                    .iter()
+                    .filter(|(id, _)| state.objects[id].name == name)
+                    .count()
+            };
+            assert_eq!(
+                (named("Craw Wurm"), named(RAIDERS)),
+                (1, raiders),
+                "P1 at {their_life}"
+            );
+        }
     }
 }

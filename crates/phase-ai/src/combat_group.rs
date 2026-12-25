@@ -421,7 +421,8 @@ fn one_must_connect<'a>(
 
 /// CR 725.2: attackers to keep home so that no opposing creature connects next turn
 /// and takes the crown from `player`. Empty when home is guarded anyway, can't be, or
-/// when the attack may win or is worth more than the card. Also empty above the work
+/// when the attack may win or is worth more than the card. The attackers in `added`, which
+/// the group step sent, are held before the others. Also empty above the work
 /// limit or past `deadline`.
 #[allow(clippy::too_many_arguments)] // one combat's facts; the inputs are independent
 pub(crate) fn held_to_guard_crown(
@@ -432,9 +433,12 @@ pub(crate) fn held_to_guard_crown(
     slices: &BlockLegalitySlices<'_>,
     attacking: &[ObjectId],
     mandatory: &[ObjectId],
+    added: &[ObjectId],
     deadline: Deadline,
 ) -> Vec<ObjectId> {
-    if sum_power(state, attacking) >= state.players[defender.0 as usize].life {
+    if attacking.is_empty()
+        || sum_power(state, attacking) >= state.players[defender.0 as usize].life
+    {
         return Vec::new();
     }
     // CR 502.3: their tapped creatures untap before they attack.
@@ -511,12 +515,17 @@ pub(crate) fn held_to_guard_crown(
                 .is_some_and(|object| !object.has_keyword(&Keyword::Vigilance))
         })
         .collect();
+    // One that is worth the card on its own is never held.
     let mut holdable: Vec<ObjectId> = away
         .iter()
         .copied()
-        .filter(|id| !mandatory.contains(id) && guards.iter().any(|guards| guards.contains(id)))
+        .filter(|id| {
+            !mandatory.contains(id)
+                && f64::from(sum_power(state, &[*id])) < MONARCH_CARD_VALUE
+                && guards.iter().any(|guards| guards.contains(id))
+        })
         .collect();
-    holdable.sort_by_key(|id| (sum_power(state, &[*id]), *id));
+    holdable.sort_by_key(|id| (!added.contains(id), sum_power(state, &[*id]), *id));
     let mut held = Vec::new();
     for id in holdable {
         if guarded(&away) {
@@ -528,7 +537,7 @@ pub(crate) fn held_to_guard_crown(
     if !guarded(&away) {
         return Vec::new();
     }
-    // Release the ones that turned out not to be needed, most damage first.
+    // Release the ones that turned out not to be needed, last held first.
     for id in held.clone().into_iter().rev() {
         away.push(id);
         if guarded(&away) {
@@ -721,13 +730,39 @@ mod tests {
             let (mut state, mine, _) = board(&mine, &["Grizzly Bears"]);
             state.players[1].life = 1000;
             let slices = BlockLegalitySlices::collect(&state);
-            let held = held_to_guard_crown(&state, P0, &[P1], P1, &slices, &mine, &[], deadline);
+            let held =
+                held_to_guard_crown(&state, P0, &[P1], P1, &slices, &mine, &[], &[], deadline);
             (held, mine[raiders])
         };
         let (small, giant) = held(200, Deadline::none());
         assert_eq!(small, [giant]);
         assert_eq!(held(200, Deadline::after(0)).0, []);
         assert_eq!(held(300, Deadline::none()).0, []);
+    }
+
+    /// Either creature could guard against the Raiders: the added one is
+    /// held, unless its own attack is worth the card.
+    #[test]
+    fn an_added_guard_is_held_before_a_chosen_attacker() {
+        for (added, held) in [("Hill Giant", 1), ("Craw Wurm", 0)] {
+            let (state, mine, _) = board(&["Wind Drake", added], &["Mons's Goblin Raiders"]);
+            let slices = BlockLegalitySlices::collect(&state);
+            let guard = |added: &[ObjectId]| {
+                held_to_guard_crown(
+                    &state,
+                    P0,
+                    &[P1],
+                    P1,
+                    &slices,
+                    &mine,
+                    &[],
+                    added,
+                    Deadline::none(),
+                )
+            };
+            assert_eq!(guard(&mine[1..]), [mine[held]], "{added} added");
+            assert_eq!(guard(&[]), [mine[0]], "nothing added");
+        }
     }
 
     #[test]
