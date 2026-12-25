@@ -120880,12 +120880,13 @@ fn player_or_planeswalker_controller_subject_is_the_parent_targets_controller() 
         );
         let discard = nodes
             .iter()
-            .find_map(|d| match &*d.effect {
-                Effect::Discard { target, .. } => Some(target),
-                _ => None,
-            })
+            .find(|d| matches!(&*d.effect, Effect::Discard { .. }))
             .expect("a Discard node");
-        assert_eq!(*discard, TargetFilter::ParentTargetController, "{name}");
+        assert_eq!(
+            discard.effect.target_filter(),
+            Some(&TargetFilter::ParentTargetController),
+            "{name}"
+        );
         if core_type == "Planeswalker" {
             let legs = typed_legs(first_sacrifice(&nodes));
             assert_eq!(legs.len(), 1);

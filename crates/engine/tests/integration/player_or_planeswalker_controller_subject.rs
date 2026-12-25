@@ -69,11 +69,36 @@ fn ready_bolas(r: &mut GameRunner, bolas: ObjectId) {
         .insert(CounterType::Loyalty, 9);
 }
 
-/// CR 110.2: a permanent whose controller is not its owner.
-fn give_control(state: &mut GameState, id: ObjectId, player: PlayerId) {
-    let obj = state.objects.get_mut(&id).unwrap();
-    obj.base_controller = Some(player);
-    obj.controller = player;
+/// Word of Seizing in P2's hand, with the mana to cast it.
+fn word_of_seizing(s: &mut GameScenario) -> ObjectId {
+    pool(
+        s,
+        P2,
+        &[
+            ManaType::Red,
+            ManaType::Red,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ],
+    );
+    card(s, P2, "Word of Seizing", Zone::Hand)
+}
+
+/// With P0's spell or ability on the stack, P2 responds with Word of Seizing ("gain
+/// control of it until end of turn") on P1's Gideon Jura. The stack then resolves up to
+/// the first prompt. CR 613.1b: control changes in Layer 2, so Gideon's base controller
+/// is still P1.
+fn seize(r: &mut GameRunner, word: ObjectId, gideon: ObjectId) -> Outcome {
+    for _ in [P0, P1] {
+        r.act(GameAction::PassPriority)
+            .expect("P0 and P1 pass so P2 can respond");
+    }
+    let out = r.cast(word).target_object(gideon).resolve();
+    out.assert_zone(&[word], Zone::Graveyard);
+    out.assert_controls(P2, gideon);
+    assert_eq!(out.state().objects[&gideon].base_controller, Some(P1));
+    out
 }
 
 fn loyalty(state: &GameState, id: ObjectId) -> Option<u32> {
@@ -137,11 +162,12 @@ fn choose_target(r: &mut GameRunner, target: TargetRef) {
 }
 
 /// Three seats, each with eight Mind Stones and eight or nine Swamps in hand.
-/// P1 owns Gideon Jura and P2 controls it, so owner and controller differ.
+/// P1 owns and controls Gideon Jura, and P2 also holds Word of Seizing to take it.
 struct Board {
     r: GameRunner,
     bolas: ObjectId,
     gideon: ObjectId,
+    word: ObjectId,
     stones: [Vec<ObjectId>; 3],
     hands: [Vec<ObjectId>; 3],
 }
@@ -152,13 +178,14 @@ fn board() -> Board {
     let gideon = card(&mut s, P1, GIDEON, Zone::Battlefield);
     let stones = [P0, P1, P2].map(|p| cards(&mut s, p, STONE, Zone::Battlefield, 8));
     let hands = [(P0, 8), (P1, 8), (P2, 9)].map(|(p, n)| cards(&mut s, p, SWAMP, Zone::Hand, n));
+    let word = word_of_seizing(&mut s);
     let mut r = s.build();
     ready_bolas(&mut r, bolas);
-    give_control(r.state_mut(), gideon, P2);
     Board {
         r,
         bolas,
         gideon,
+        word,
         stones,
         hands,
     }
@@ -216,10 +243,9 @@ impl Board {
 #[test]
 fn minus_nine_at_a_planeswalker_makes_its_current_controller_discard_and_sacrifice() {
     let mut b = board();
-    let halted =
-        b.r.activate(b.bolas, MINUS_NINE)
-            .target_object(b.gideon)
-            .resolve();
+    begin_activation(&mut b.r, b.bolas, MINUS_NINE);
+    choose_target(&mut b.r, TargetRef::Object(b.gideon));
+    let halted = seize(&mut b.r, b.word, b.gideon);
     // CR 120.3c: the damage removes loyalty, and no player loses life.
     for player in [P0, P1, P2] {
         halted.assert_life_delta(player, 0);
@@ -234,10 +260,9 @@ fn minus_nine_at_a_planeswalker_makes_its_current_controller_discard_and_sacrifi
 #[test]
 fn minus_nine_at_a_player_makes_that_player_discard_and_sacrifice() {
     let mut b = board();
-    let halted =
-        b.r.activate(b.bolas, MINUS_NINE)
-            .target_player(P2)
-            .resolve();
+    begin_activation(&mut b.r, b.bolas, MINUS_NINE);
+    choose_target(&mut b.r, TargetRef::Player(P2));
+    let halted = seize(&mut b.r, b.word, b.gideon);
     // CR 120.3a: only the targeted player loses life.
     halted.assert_life_delta(P2, -7);
     halted.assert_life_delta(P0, 0);
@@ -348,11 +373,11 @@ fn blightning_reads_the_planeswalkers_controller_at_resolution() {
     );
     let gideon = card(&mut s, P1, GIDEON, Zone::Battlefield);
     let mut hands = [P0, P1, P2].map(|p| cards(&mut s, p, SWAMP, Zone::Hand, 3));
+    let word = word_of_seizing(&mut s);
     let mut r = s.build();
 
-    let mut commit = r.cast(blightning).target_object(gideon).commit();
-    give_control(commit.state_mut(), gideon, P2);
-    let halted = commit.resolve();
+    r.cast(blightning).target_object(gideon).commit();
+    let halted = seize(&mut r, word, gideon);
 
     assert_discard_prompt(halted.state(), P2, 2, &hands[2]);
     // CR 120.3c: 3 damage takes Gideon Jura from 6 loyalty to 3.
@@ -408,12 +433,13 @@ fn rakdoss_return_x_applies_to_both_kinds_of_target() {
                 WaitingFor::Priority { .. } => break,
                 WaitingFor::ChooseXValue { .. } => GameAction::ChooseX { value: 2 },
                 WaitingFor::ManaPayment { .. } => GameAction::PassPriority,
-                _ => {
+                WaitingFor::TargetSelection { .. } => {
                     offered = Some(offered_targets(&r));
                     GameAction::ChooseTarget {
                         target: Some(target.clone()),
                     }
                 }
+                other => panic!("unexpected casting prompt: {other:?}"),
             };
             r.act(action).expect("the casting step is legal");
         }
