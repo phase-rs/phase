@@ -725,13 +725,8 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
     // CR 509.1a: a blocker stops only as many attackers as it may block, so the
     // refused attackers may be worth sending together. Before the crackback block,
     // which may still hold some of them.
-    if judges_the_set {
-        let refused = candidates
-            .iter()
-            .copied()
-            .filter(|id| !attacking_ids.contains(id))
-            .collect();
-        let joining = plan_group_attack(
+    let plan_group = |attacking: &[ObjectId], refused: Vec<ObjectId>| {
+        plan_group_attack(
             state,
             player,
             GroupAttackInput {
@@ -740,7 +735,7 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
                 profile,
                 slices: &slices,
                 blockers: &opponent_blockers,
-                attacking: &attacking_ids,
+                attacking,
                 refused,
                 floor: if off_clock {
                     profile.offclock_attack_ev_floor
@@ -749,9 +744,20 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
                 },
                 deadline: targeting.search_deadline,
             },
-        );
-        attacking_ids.extend(joining.into_iter().flatten());
+        )
+        .unwrap_or_default()
+    };
+    let mut joining = Vec::new();
+    if judges_the_set {
+        let refused = candidates
+            .iter()
+            .copied()
+            .filter(|id| !attacking_ids.contains(id))
+            .collect();
+        joining = plan_group(&attacking_ids, refused);
+        attacking_ids.extend(&joining);
     }
+    let accepted = attacking_ids.len();
 
     // Crackback analysis: if tapping our attackers leaves us dead on the swing-back,
     // hold back non-vigilance creatures (highest-value first) until we survive.
@@ -861,8 +867,18 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
             &slices,
             &attacking_ids,
             &mandatory,
+            targeting.search_deadline,
         );
         attacking_ids.retain(|id| !held.contains(id));
+    }
+
+    // The group was priced whole. Once either step above holds part of it, the
+    // attackers it added must be worth sending without that part.
+    if !joining.is_empty() && attacking_ids.len() < accepted {
+        joining.retain(|id| attacking_ids.contains(id));
+        attacking_ids.retain(|id| !joining.contains(id));
+        let rejoining = plan_group(&attacking_ids, joining);
+        attacking_ids.extend(rejoining);
     }
 
     // Single opponent: attackers go to the player, except a "kill it or ignore
@@ -3834,6 +3850,34 @@ pub(crate) struct DefenderBlock {
     pub(crate) defender_gain: f64,
 }
 
+impl DefenderBlock {
+    /// `outcome` is [`block_exchange`]'s: whether the blocker kills the attacker,
+    /// and whether it survives.
+    fn new(
+        blocker_id: Option<ObjectId>,
+        attacker_value: f64,
+        blocker_value: f64,
+        (blocker_kills_attacker, blocker_survives): (bool, bool),
+    ) -> Self {
+        // Defender utility: the attacker value it removes (only if the block
+        // is lethal) minus the value of its own blocker (only if that blocker
+        // dies). A free kill scores `attacker_value`; a trade nets the
+        // difference; a chump that dies for nothing scores negative.
+        let defender_gain = (if blocker_kills_attacker {
+            attacker_value
+        } else {
+            0.0
+        }) - (if blocker_survives { 0.0 } else { blocker_value });
+        Self {
+            blocker_id,
+            blocker_value,
+            kills_blocker: !blocker_survives,
+            attacker_survives: !blocker_kills_attacker,
+            defender_gain,
+        }
+    }
+}
+
 /// CR 509.1a: Choose the block the defending player would actually make against
 /// a single attacker. A rational defender maximizes its own value — it kills the
 /// attacker when that is value-positive, preferring a blocker that survives the
@@ -3912,24 +3956,13 @@ pub(crate) fn real_block(
 ) -> Result<DefenderBlock, ()> {
     // CR 702.7b + CR 702.4b + CR 702.2c: keyword-aware outcome (first
     // strike, double strike, deathtouch), not a raw P/T comparison.
-    let (blocker_kills_attacker, blocker_survives) =
-        evaluate_block_outcome(damage, blocker, attacker).ok_or(())?;
-    // Defender utility: the attacker value it removes (only if the block
-    // is lethal) minus the value of its own blocker (only if that blocker
-    // dies). A free kill scores `attacker_value`; a trade nets the
-    // difference; a chump that dies for nothing scores negative.
-    let defender_gain = (if blocker_kills_attacker {
-        attacker_value
-    } else {
-        0.0
-    }) - (if blocker_survives { 0.0 } else { blocker_value });
-    Ok(DefenderBlock {
-        blocker_id: Some(blocker.id),
+    let outcome = evaluate_block_outcome(damage, blocker, attacker).ok_or(())?;
+    Ok(DefenderBlock::new(
+        Some(blocker.id),
+        attacker_value,
         blocker_value,
-        kills_blocker: !blocker_survives,
-        attacker_survives: !blocker_kills_attacker,
-        defender_gain,
-    })
+        outcome,
+    ))
 }
 
 fn preferred_defender_block(
@@ -4226,7 +4259,7 @@ pub(crate) fn latent_block(
         BlockStats::for_exchange(damage, attacker, body.id, Some(body)).ok_or(())?;
     // The placement filter needs the animated recipient's characteristics.
     // Charge the decision before cloning and keep projected results local.
-    let (blocker_kills_attacker, blocker_survives) = if attacker_stats.damage_as_counters {
+    let outcome = if attacker_stats.damage_as_counters {
         damage.reserve_projection().ok_or(())?;
         let mut projected = state.clone();
         projected.objects.insert(body.id, body.clone());
@@ -4239,18 +4272,12 @@ pub(crate) fn latent_block(
         block_exchange(damage, &blocker_stats, &attacker_stats)
     }
     .ok_or(())?;
-    let defender_gain = (if blocker_kills_attacker {
-        attacker_value
-    } else {
-        0.0
-    }) - (if blocker_survives { 0.0 } else { blocker_value });
-    Ok(DefenderBlock {
-        blocker_id: None,
+    Ok(DefenderBlock::new(
+        None,
+        attacker_value,
         blocker_value,
-        kills_blocker: !blocker_survives,
-        attacker_survives: !blocker_kills_attacker,
-        defender_gain,
-    })
+        outcome,
+    ))
 }
 
 /// CR 509.1a: the block a rational defender would make with one of its latent
@@ -13715,7 +13742,7 @@ Whenever this creature attacks while you have the most life or are tied for most
             ),
             (
                 "J2",
-                group_board(&[(7, RAIDERS), (1, "Blood Artist")], bears, &[]),
+                group_board(&[(7, RAIDERS), (1, "Zulaport Cutthroat")], bears, &[]),
                 raiders,
             ),
             (
@@ -13834,6 +13861,15 @@ Whenever this creature attacks while you have the most life or are tied for most
                 &[(7, RAIDERS)],
             ),
             ("M6 no monarch", group_board(wide, bears, &[]), wide),
+            (
+                "M8: the Bears stay home, and the Raiders alone would only die",
+                crowned(group_board(
+                    &[(5, RAIDERS), (2, "Grizzly Bears")],
+                    &[(2, "Grizzly Bears")],
+                    &[],
+                )),
+                &[],
+            ),
         ]);
     }
 }

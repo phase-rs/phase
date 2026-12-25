@@ -33,8 +33,9 @@ use crate::combat_ai::{
 use crate::config::AiProfile;
 use crate::eval::{evaluate_creature, evaluate_creature_intrinsic};
 
-/// Most `sizes x attackers x blockers` one group judgement may walk. It covers 40
-/// tokens into 40 blockers.
+/// Most `sizes x attackers x blockers` one group judgement may walk, and most
+/// `threats x guards x attackers` one guard judgement may. It covers 40 tokens into 40
+/// blockers.
 const GROUP_WORK_LIMIT: usize = 65_536;
 
 /// CR 725.2: the monarch draws a card at their end step. In `evaluate_creature`
@@ -420,7 +421,9 @@ fn one_must_connect<'a>(
 
 /// CR 725.2: attackers to keep home so that no opposing creature connects next turn
 /// and takes the crown from `player`. Empty when home is guarded anyway, can't be, or
-/// when the attack may win or is worth more than the card.
+/// when the attack may win or is worth more than the card. Also empty above the work
+/// limit or past `deadline`.
+#[allow(clippy::too_many_arguments)] // one combat's facts; the inputs are independent
 pub(crate) fn held_to_guard_crown(
     state: &GameState,
     player: PlayerId,
@@ -429,6 +432,7 @@ pub(crate) fn held_to_guard_crown(
     slices: &BlockLegalitySlices<'_>,
     attacking: &[ObjectId],
     mandatory: &[ObjectId],
+    deadline: Deadline,
 ) -> Vec<ObjectId> {
     if sum_power(state, attacking) >= state.players[defender.0 as usize].life {
         return Vec::new();
@@ -441,6 +445,13 @@ pub(crate) fn held_to_guard_crown(
         .filter(|object| assigned_damage(object) > 0)
         .collect();
     let team = untapped_creature_blockers(state, player);
+    let work = threats
+        .len()
+        .saturating_mul(team.len())
+        .saturating_mul(attacking.len());
+    if work > GROUP_WORK_LIMIT || deadline.expired() {
+        return Vec::new();
+    }
 
     // A chump is no guard: the AI wouldn't make that block, so holding the creature
     // would lose both its damage and the crown.
@@ -468,17 +479,6 @@ pub(crate) fn held_to_guard_crown(
         })
         .collect();
 
-    // CR 702.20b: a vigilant attacker is still home.
-    let mut away: Vec<ObjectId> = attacking
-        .iter()
-        .copied()
-        .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|object| !object.has_keyword(&Keyword::Vigilance))
-        })
-        .collect();
     let guarded = |away: &[ObjectId]| {
         let home: Vec<Vec<ObjectId>> = guards
             .iter()
@@ -495,11 +495,26 @@ pub(crate) fn held_to_guard_crown(
                 .map_or(Some(0), |guard| block_capacity(state, guard))
         })
     };
+    // Not even with everybody at home.
+    if !guarded(&[]) {
+        return Vec::new();
+    }
 
+    // CR 702.20b: a vigilant attacker is still home.
+    let mut away: Vec<ObjectId> = attacking
+        .iter()
+        .copied()
+        .filter(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|object| !object.has_keyword(&Keyword::Vigilance))
+        })
+        .collect();
     let mut holdable: Vec<ObjectId> = away
         .iter()
         .copied()
-        .filter(|id| !mandatory.contains(id))
+        .filter(|id| !mandatory.contains(id) && guards.iter().any(|guards| guards.contains(id)))
         .collect();
     holdable.sort_by_key(|id| (sum_power(state, &[*id]), *id));
     let mut held = Vec::new();
@@ -695,6 +710,24 @@ mod tests {
             plan(&board(&raiders, &["Grizzly Bears"]), Deadline::none()),
             None
         );
+    }
+
+    /// CR 725.2: the Hill Giant is the one guard against the Bears.
+    #[test]
+    fn the_work_limit_and_the_deadline_hold_no_guard() {
+        let held = |raiders: usize, deadline: Deadline| {
+            let mut mine = vec!["Mons's Goblin Raiders"; raiders];
+            mine.push("Hill Giant");
+            let (mut state, mine, _) = board(&mine, &["Grizzly Bears"]);
+            state.players[1].life = 1000;
+            let slices = BlockLegalitySlices::collect(&state);
+            let held = held_to_guard_crown(&state, P0, &[P1], P1, &slices, &mine, &[], deadline);
+            (held, mine[raiders])
+        };
+        let (small, giant) = held(200, Deadline::none());
+        assert_eq!(small, [giant]);
+        assert_eq!(held(200, Deadline::after(0)).0, []);
+        assert_eq!(held(300, Deadline::none()).0, []);
     }
 
     #[test]
