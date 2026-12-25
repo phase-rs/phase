@@ -273,8 +273,12 @@ describe("the handover to the stack row", () => {
     unloaded.set("/art/Clone.png", []);
     const copy = cloneActivates();
     Object.defineProperty(copy.element.querySelector("img")!, "currentSrc", { value: "/art/Clone-small.png" });
-    const { shown, doneAt } = await fly(copy);
+    const seen: string[] = [];
+    const { shown, doneAt } = await fly(copy, () => {
+      if (document.querySelector("[data-board-card-flight]")) seen.push(onScreenPicture());
+    });
     expect(doneAt).toBeDefined();
+    expect(seen).toContain("/art/Bomat%20Courier.png");
     expect(shown).toBe("/art/Clone-small.png");
   });
 
