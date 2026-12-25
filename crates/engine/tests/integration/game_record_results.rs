@@ -1686,6 +1686,10 @@ fn damage_is_published_when_the_game_ends() {
     let sent = [None, Some(P0), Some(P1)].map(|viewer| record_wire(&runner, viewer));
     assert!(sent[0].contains("top_cards"), "{}", sent[0]);
     assert!(sent.iter().all(|wire| *wire == sent[0]));
+    for viewer in [None, Some(P0), Some(P1)] {
+        let wire = serde_json::to_string(&ClientGameStateRef::wrap(runner.state(), viewer));
+        assert!(!wire.expect("wire").contains("damage_tally"), "{viewer:?}");
+    }
 }
 
 /// CR 702.4b: Fencing Ace deals damage in both combat damage steps, with a save between them.

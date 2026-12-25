@@ -260,7 +260,7 @@ fn public_source<'a>(state: &'a GameState, record: &DamageRecord) -> Option<Publ
 }
 
 /// CR 608.2h: this turn's zone change in which `source` stopped being that object (CR 400.7), with
-/// what it was then.
+/// what it was then. For a merged permanent (CR 730.3) that can be another card of the pile.
 pub(super) fn departure_of(
     state: &GameState,
     source: ObjectIncarnationRef,

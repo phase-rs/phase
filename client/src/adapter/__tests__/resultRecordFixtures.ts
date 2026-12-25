@@ -13,14 +13,13 @@ const commanderDeparture: DepartedPlayer = {
   reasons: ["CommanderDamage"],
   with_teammate: false,
   place: 2,
-  life: 0,
+  life: 16,
   commander: { name: "Ghalta, Primal Hunger", controller: 0 },
 };
 
 const ghalta: NonNullable<FinishedGame["headline_card"]> = {
   player: 0,
   name: "Ghalta, Primal Hunger",
-  display_source: "Card",
   printed_ref: {
     oracle_id: "2c9b5f1a-0000-4000-8000-000000000001",
     face_name: "Ghalta, Primal Hunger",
@@ -31,7 +30,7 @@ const ghalta: NonNullable<FinishedGame["headline_card"]> = {
     resolved_finish: "nonfoil",
     automatic_art_catalog_version: 1,
   },
-  damage: 18,
+  damage: 24,
 };
 
 const sparseDeparture: DepartedPlayer = {
@@ -51,7 +50,7 @@ const populated: DerivedViews = {
         departures: [{ turn: 7, players: [commanderDeparture] }],
         standings: [
           { players: [0], place: 1, won: true, life: 14 },
-          { players: [1], place: 2, won: false, life: 0 },
+          { players: [1], place: 2, won: false, life: 16 },
         ],
         top_cards: [
           ghalta,
@@ -123,7 +122,9 @@ export function resultDerivedCases(): ResultDerivedCase[] {
   ];
 }
 
-/** Strict: a field an adapter drops, renames or sets to `undefined` fails. */
+/** Strict: a field an adapter drops, renames or sets to `undefined` fails. The running count stays
+ *  in the engine. */
 export function expectFinishedResult(state: GameState, expected: DerivedViews): void {
   expect(state.derived).toStrictEqual(expected);
+  expect(state).not.toHaveProperty("damage_tally");
 }

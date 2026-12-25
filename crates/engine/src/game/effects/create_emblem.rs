@@ -97,9 +97,9 @@ fn emblem_link_binding(
     })
 }
 
-/// CR 113.7a + CR 400.7 + CR 608.2h: `maker` as it last was. Once its loyalty cost has put it into
-/// the graveyard, that is its last known information: a copy has its printed name
-/// back there, and a token is gone. `None` when nothing is known of it any more.
+/// CR 113.7a + CR 400.7 + CR 608.2h: `maker` as it last was. Once it has left the battlefield,
+/// that is its last known information: in the graveyard a copy has its printed name back, and a
+/// token is gone. `None` when nothing is known of it any more.
 fn emblem_maker(state: &GameState, maker: ObjectIncarnationRef) -> Option<EmblemSource> {
     let object = state.objects.get(&maker.object_id);
     let (name, printed_ref, printing) =
