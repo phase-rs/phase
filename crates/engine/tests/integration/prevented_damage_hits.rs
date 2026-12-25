@@ -130,9 +130,10 @@ fn fight(
 }
 
 /// Attack with `attackers` into P1, block as given, and play out combat,
-/// returning every response from the attack declaration on. A trampler assigns
-/// lethal damage to its blockers and the rest to P1; an attacker that can't do that
-/// divides its damage evenly, the odd point going to the last blocker (CR 510.1c).
+/// returning every response from the attack declaration on. Where CR 510.1c lets
+/// the attacker's controller choose the division, this driver assigns lethal
+/// damage to each blocker when it can and the rest to P1; otherwise it chooses an
+/// even split, with the remainder on the last blocker.
 /// `answer` answers each replacement choice.
 fn fight_answering(
     runner: &mut GameRunner,
