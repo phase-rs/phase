@@ -30256,6 +30256,12 @@ pub enum WaitingFor {
         /// only old test fixtures read it as empty.
         #[serde(default)]
         declarer_valid_attacker_ids: Vec<ObjectId>,
+        /// CR 805.10b: set only when a failing multi-share completion
+        /// cleared every share and re-parked: the merged-declaration
+        /// failure the team must rebuild around. `None` for an ordinary
+        /// incomplete declaration.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reopened_reason: Option<String>,
         #[serde(default)]
         valid_attack_targets: Vec<crate::game::combat::AttackTarget>,
         /// CR 508.1a–d: engine-authoritative per-attacker selectable
@@ -82393,6 +82399,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             player: PlayerId(0),
             valid_attacker_ids: vec![],
             declarer_valid_attacker_ids: vec![],
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

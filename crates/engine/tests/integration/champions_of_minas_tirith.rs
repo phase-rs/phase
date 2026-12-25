@@ -206,6 +206,7 @@ fn park_declare_p1(runner: &mut GameRunner, attackers: &[ObjectId]) {
         player: P1,
         valid_attacker_ids: attackers.to_vec(),
         declarer_valid_attacker_ids: vec![],
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(P0), AttackTarget::Player(P2)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),

@@ -4623,6 +4623,131 @@ mod tests {
         );
     }
 
+    /// CR 805.10b + CR 508.1c: the combat fast-path gates its emission
+    /// through the staged gate instead of stalling. Crawlspace caps the
+    /// combat at two attackers, the teammate stages two Bears into the cap,
+    /// and the AI holds only Juggernaut (must attack): declaring it would
+    /// break the merged cap, so the AI falls back to the empty share. The
+    /// empty share stages (no ApplyFailed stall); completion then fails the
+    /// requirement and reopens the whole declaration so the teammate can
+    /// rebuild with room for Juggernaut.
+    #[test]
+    fn ai_teammate_falls_back_to_empty_over_a_filled_cap() {
+        let mut state = GameState::new(
+            engine::types::format::FormatConfig::two_headed_giant(),
+            4,
+            42,
+        );
+        state.turn_number = 2;
+        state.phase = engine::types::phase::Phase::DeclareAttackers;
+        state.active_player = PlayerId(0);
+        let bear_one = add_creature(&mut state, PlayerId(0), "Bear One", 2, 2, vec![]);
+        let bear_two = add_creature(&mut state, PlayerId(0), "Bear Two", 2, 2, vec![]);
+        let juggernaut = add_creature(&mut state, PlayerId(1), "Juggernaut", 5, 3, vec![]);
+        state
+            .objects
+            .get_mut(&juggernaut)
+            .unwrap()
+            .static_definitions
+            .push(
+                engine::types::ability::StaticDefinition::new(
+                    engine::types::statics::StaticMode::MustAttack,
+                )
+                .affected(engine::types::ability::TargetFilter::SelfRef),
+            );
+        let warden = add_creature(&mut state, PlayerId(2), "Warden", 1, 4, vec![]);
+        state
+            .objects
+            .get_mut(&warden)
+            .unwrap()
+            .static_definitions
+            .push(
+                engine::types::ability::StaticDefinition::new(
+                    engine::types::statics::StaticMode::MaxAttackersEachCombat {
+                        max: 2,
+                        defender: None,
+                    },
+                )
+                .affected(engine::types::ability::TargetFilter::SelfRef),
+            );
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        // The teammate fills the cap; the declaration stays open for the AI.
+        engine::game::engine::apply_as_current(
+            &mut state,
+            engine::types::actions::GameAction::DeclareAttackers {
+                attacks: vec![
+                    (bear_one, AttackTarget::Player(PlayerId(2))),
+                    (bear_two, AttackTarget::Player(PlayerId(2))),
+                ],
+                bands: vec![],
+            },
+        )
+        .expect("the teammate stages into the cap");
+        // The AI's only creature would break the merged cap, so it falls
+        // back to the empty share — which stages instead of stalling.
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        let mut rng = SmallRng::seed_from_u64(42);
+        let action = crate::search::choose_action(&state, PlayerId(1), &config, &mut rng)
+            .expect("the AI teammate must have a legal share");
+        match &action {
+            engine::types::actions::GameAction::DeclareAttackers { attacks, .. } => {
+                assert!(
+                    attacks.is_empty(),
+                    "the AI must fall back to the empty share, got {attacks:?}"
+                );
+            }
+            other => panic!("the AI must answer with a DeclareAttackers share, got {other:?}"),
+        }
+        engine::game::engine::apply_as_current(&mut state, action)
+            .expect("the fallback share must stage, not stall");
+        // Completion fails the must-attack requirement with other shares
+        // staged, so the whole declaration reopens for a rebuild.
+        assert!(
+            matches!(
+                state.waiting_for,
+                engine::types::game_state::WaitingFor::DeclareAttackers { player, .. }
+                    if player == PlayerId(0)
+            ),
+            "the failed completion must re-park on the first declarer, got {:?}",
+            state.waiting_for
+        );
+        assert!(
+            state.staged_attack_declarations.is_empty(),
+            "the failed completion must clear every staged share"
+        );
+        // Rebuild with room: one Bear plus Juggernaut commits.
+        engine::game::engine::apply_as_current(
+            &mut state,
+            engine::types::actions::GameAction::DeclareAttackers {
+                attacks: vec![(bear_one, AttackTarget::Player(PlayerId(2)))],
+                bands: vec![],
+            },
+        )
+        .expect("the rebuilt share must stage");
+        engine::game::engine::apply_as_current(
+            &mut state,
+            engine::types::actions::GameAction::DeclareAttackers {
+                attacks: vec![(juggernaut, AttackTarget::Player(PlayerId(2)))],
+                bands: vec![],
+            },
+        )
+        .expect("Juggernaut must complete the rebuilt declaration");
+        let attackers: Vec<(ObjectId, AttackTarget)> = state
+            .combat
+            .as_ref()
+            .expect("combat state present after the declaration")
+            .attackers
+            .iter()
+            .map(|info| (info.object_id, info.attack_target))
+            .collect();
+        assert_eq!(
+            attackers.len(),
+            2,
+            "exactly the rebuilt pair attacks: {attackers:?}"
+        );
+    }
+
     fn add_creature(
         state: &mut GameState,
         owner: PlayerId,
@@ -7151,6 +7276,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: above_attackers,
             declarer_valid_attacker_ids: vec![],
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
                 AttackTarget::Player(PlayerId(2)),

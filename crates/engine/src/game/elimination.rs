@@ -1853,16 +1853,28 @@ pub(crate) fn eliminate_players(
                 // re-prompting a seat that may not submit.
                 match super::engine_combat::commit_staged_attack_declaration(state, events) {
                     Ok(waiting) => state.set_waiting_for(waiting),
-                    Err(_) => {
+                    Err(error) => {
                         // Unsalvageable as merged (a requirement died with the
                         // departed): reopen so the survivors rebuild, exactly
-                        // as a failed multi-share completion does.
+                        // as a failed multi-share completion does, with the
+                        // failure reason attached so the recovery is explained.
+                        let reason = match error {
+                            EngineError::InvalidAction(message) => message,
+                            other => format!("{other:?}"),
+                        };
                         state.staged_attack_declarations.clear();
                         let next = super::combat::next_attacking_player_to_declare_attackers(state)
                             .expect("a living member remains after clearing");
-                        state.set_waiting_for(super::combat::build_declare_attackers_waiting_for(
-                            state, next,
-                        ));
+                        let mut waiting =
+                            super::combat::build_declare_attackers_waiting_for(state, next);
+                        if let WaitingFor::DeclareAttackers {
+                            reopened_reason: slot,
+                            ..
+                        } = &mut waiting
+                        {
+                            *slot = Some(reason);
+                        }
+                        state.set_waiting_for(waiting);
                     }
                 }
             } else if !departed.is_empty()

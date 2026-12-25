@@ -10936,7 +10936,14 @@ pub enum StagedAttackProgress {
         bands: Vec<Vec<ObjectId>>,
     },
     /// More teammates still owe a share; the next declarer in team order.
-    Incomplete { next: PlayerId },
+    /// `reopened_reason` is `Some` only when a failing multi-share
+    /// completion cleared every share and re-parked: the merged-declaration
+    /// failure the team must rebuild around, surfaced on the prompt so the
+    /// recovery is explained, not silent.
+    Incomplete {
+        next: PlayerId,
+        reopened_reason: Option<String>,
+    },
 }
 
 /// Whether `submitter` may stage `attacks`/`bands` as their share: the
@@ -10947,6 +10954,20 @@ pub enum StagedAttackProgress {
 /// requirement bar are completion-only judgments and are NOT checked here —
 /// an undeclared teammate may still satisfy them.
 ///
+/// Whether `submitter` may stage `attacks`/`bands` as their share, for
+/// consumers outside the engine (the AI crates): the verdict of
+/// [`staged_share_stageable`] without the reusable model. The combat
+/// fast-path, which bypasses the candidate pipeline, gates its emission
+/// through this and falls back to the empty share instead of stalling.
+pub fn staged_share_is_acceptable(
+    state: &GameState,
+    submitter: PlayerId,
+    attacks: &[(ObjectId, AttackTarget)],
+    bands: &[Vec<ObjectId>],
+) -> bool {
+    staged_share_stageable(state, submitter, attacks, bands).is_ok()
+}
+
 /// Returns the constraints model the gate built, so the completion judgment
 /// reuses it instead of re-sweeping the defender universe: the insert only
 /// touches `staged_attack_declarations`, which the model never reads, so the
@@ -11117,11 +11138,15 @@ pub fn stage_team_attack_declaration(
             // failing seat cannot fix it alone. Reopen as a success (an Err
             // restores the pre-action snapshot and keeps the wedge): drop
             // every share and re-park on the first declarer so the team can
-            // rebuild a legal combined attack.
+            // rebuild a legal combined attack. The merged failure reason
+            // travels with the prompt so the recovery is explained.
             state.staged_attack_declarations.clear();
             let next = next_attacking_player_to_declare_attackers(state)
                 .expect("the submitter is living, so a declarer remains after clearing");
-            return Ok(StagedAttackProgress::Incomplete { next });
+            return Ok(StagedAttackProgress::Incomplete {
+                next,
+                reopened_reason: Some(error),
+            });
         }
         return Ok(StagedAttackProgress::Complete {
             attacks: merged_attacks,
@@ -11131,7 +11156,10 @@ pub fn stage_team_attack_declaration(
 
     let next = next_attacking_player_to_declare_attackers(state)
         .expect("an unstaged living teammate remains while the declaration is incomplete");
-    Ok(StagedAttackProgress::Incomplete { next })
+    Ok(StagedAttackProgress::Incomplete {
+        next,
+        reopened_reason: None,
+    })
 }
 
 /// Merge the staged shares into one combined declaration in team order
@@ -12589,6 +12617,9 @@ pub fn build_declare_attackers_waiting_for(
         player: declarer,
         valid_attacker_ids,
         declarer_valid_attacker_ids,
+        // A fresh park is never a reopen; the reopening paths patch the
+        // reason onto the prompt they build.
+        reopened_reason: None,
         valid_attack_targets,
         valid_attack_targets_by_attacker: Some(valid_attack_targets_by_attacker),
         attacker_constraints,
@@ -16246,6 +16277,7 @@ mod tests {
         state.waiting_for = crate::types::game_state::WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             declarer_valid_attacker_ids: valid_attacker_ids.clone(),
+            reopened_reason: None,
             valid_attacker_ids,
             valid_attack_targets,
             valid_attack_targets_by_attacker: None,
@@ -21911,6 +21943,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: get_valid_attacker_ids(&state),
             declarer_valid_attacker_ids: vec![],
+            reopened_reason: None,
             valid_attack_targets: get_valid_attack_targets(&state),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -21990,6 +22023,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: get_valid_attacker_ids(&state),
             declarer_valid_attacker_ids: vec![],
+            reopened_reason: None,
             valid_attack_targets: get_valid_attack_targets(&state),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

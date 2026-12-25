@@ -1780,6 +1780,7 @@ fn build_populated_state(reverse: bool) -> GameState {
         player: PlayerId(0),
         valid_attacker_ids: vec![ObjectId(2), ObjectId(1)],
         declarer_valid_attacker_ids: vec![],
+        reopened_reason: None,
         valid_attack_targets: Vec::new(),
         valid_attack_targets_by_attacker: None,
         attacker_constraints: if reverse {
@@ -2773,6 +2774,7 @@ fn declare_attackers_numeric_maps_round_trip_through_value_bare_raw_and_trusted(
         player: PlayerId(0),
         valid_attacker_ids: vec![ObjectId(3), ObjectId(2), ObjectId(1)],
         declarer_valid_attacker_ids: vec![],
+        reopened_reason: None,
         valid_attack_targets: vec![
             AttackTarget::Player(PlayerId(1)),
             AttackTarget::Planeswalker(ObjectId(9)),
@@ -2828,6 +2830,7 @@ fn declare_attackers_numeric_maps_round_trip_through_value_bare_raw_and_trusted(
             player: PlayerId(0),
             valid_attacker_ids: vec![ObjectId(2), ObjectId(1)],
             declarer_valid_attacker_ids: vec![],
+            reopened_reason: None,
             valid_attack_targets: Vec::new(),
             valid_attack_targets_by_attacker: optional,
             attacker_constraints: HashMap::new(),

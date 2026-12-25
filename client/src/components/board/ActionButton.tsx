@@ -364,6 +364,14 @@ export function ActionButton() {
     return waitingFor.data.declarer_valid_attacker_ids ?? waitingFor.data.valid_attacker_ids ?? [];
   }, [waitingFor]);
 
+  // A failed multi-share completion clears every share and re-parks on the
+  // first declarer; the engine attaches why so the recovery is explained.
+  // Engine-authored content: rendered verbatim, never through t().
+  const reopenedReason =
+    waitingFor?.type === "DeclareAttackers"
+      ? (waitingFor.data.reopened_reason ?? null)
+      : null;
+
   // -- Handlers --
 
   function handleSkipConfirm(skipType: "attackers" | "blockers") {
@@ -614,6 +622,14 @@ export function ActionButton() {
     <>
         {mode === "combat-attackers" && (
           <>
+            {reopenedReason != null && (
+              <div
+                role="status"
+                className="corner-action-note flex min-w-0 items-center justify-center gap-[3.5px] rounded-lg border border-amber-300/25 bg-amber-950/40 px-1.5 py-1 text-center text-xs font-semibold leading-tight text-amber-200"
+              >
+                {reopenedReason}
+              </div>
+            )}
             {selectedAttackers.length > 0 ? (
               <button {...corner("main", "confirmAttackers", String(selectedAttackers.length), "resolve")}
                 ref={confirmAttackersRef}

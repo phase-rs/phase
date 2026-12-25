@@ -113,6 +113,7 @@ fn main() {
         player: active,
         valid_attacker_ids: valid_attacker_ids.clone(),
         declarer_valid_attacker_ids: vec![],
+        reopened_reason: None,
         valid_attack_targets: valid_attack_targets.clone(),
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),

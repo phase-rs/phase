@@ -157,6 +157,7 @@ fn runed_halo_prevents_combat_damage_from_named_card() {
         player: P1,
         valid_attacker_ids: vec![bear, giant],
         declarer_valid_attacker_ids: vec![],
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(P0)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),

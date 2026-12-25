@@ -741,6 +741,37 @@ describe("ActionButton", () => {
     });
   });
 
+  // A failed multi-share completion re-parks with the merged failure reason
+  // attached; the attackers panel surfaces it verbatim so the team knows
+  // what to rebuild differently.
+  it("shows the reopen reason on a re-parked declaration", () => {
+    const reason = "Declaration obeys 0 attack requirement(s) but 1 are obtainable";
+    const wf: WaitingFor = {
+      type: "DeclareAttackers",
+      data: {
+        player: 0,
+        valid_attacker_ids: [100],
+        declarer_valid_attacker_ids: [100],
+        reopened_reason: reason,
+        valid_attack_targets: [{ type: "Player", data: 1 }],
+      },
+    };
+    useGameStore.setState({
+      gameState: {
+        ...createGameState(wf),
+        phase: "DeclareAttackers",
+        objects: buildObjectMap(buildGameObject({ id: 100, controller: 0 })),
+      },
+      waitingFor: wf,
+      legalActions: [],
+    });
+    useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+
+    render(<ActionButton />);
+    expect(screen.getByRole("status")).toHaveTextContent(reason);
+  });
+
   it("keeps Confirm Attackers away from the spot Attack with All was in, so a double click cannot submit", () => {
     const wf = attackerPrompt();
     useGameStore.setState({

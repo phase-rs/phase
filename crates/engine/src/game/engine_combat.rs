@@ -63,9 +63,23 @@ pub(super) fn stage_attack_share(
             // may have moved since staging (auto-pass commit of older shares).
             commit_validated_staged_attack_declaration(state, &attacks, &bands, events)
         }
-        super::combat::StagedAttackProgress::Incomplete { next } => Ok(
-            super::combat::build_declare_attackers_waiting_for(state, next),
-        ),
+        super::combat::StagedAttackProgress::Incomplete {
+            next,
+            reopened_reason,
+        } => {
+            let mut waiting = super::combat::build_declare_attackers_waiting_for(state, next);
+            if let (
+                crate::types::game_state::WaitingFor::DeclareAttackers {
+                    reopened_reason: slot,
+                    ..
+                },
+                Some(reason),
+            ) = (&mut waiting, reopened_reason)
+            {
+                *slot = Some(reason);
+            }
+            Ok(waiting)
+        }
     }
 }
 

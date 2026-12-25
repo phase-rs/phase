@@ -1797,6 +1797,7 @@ fn waterbend_x_excludes_a_permanent_that_cannot_tap() {
                         player: _,
                         valid_attacker_ids: _,
                         declarer_valid_attacker_ids: _,
+                        reopened_reason: _,
                         valid_attack_targets: _,
                         valid_attack_targets_by_attacker: _,
                         attacker_constraints: _,

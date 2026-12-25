@@ -6033,7 +6033,27 @@ fn validated_declare_attackers(
         .unwrap_or(&default_features);
     let (planned, posture) =
         crate::combat_tax::plan_attack_tax(state, ai_player, features, &attacks);
-    engine::game::combat::complete_attacker_proposal(state, &planned, &[], posture)
+    let action = engine::game::combat::complete_attacker_proposal(state, &planned, &[], posture);
+    // CR 805.10b: the combat fast-path bypasses the candidate pipeline, so
+    // the staged gate runs on its emission here. A share that would break
+    // the merged declaration (over a cap the first share filled) falls back
+    // to the empty share, which stages while this seat still owes one.
+    // Without this the contract refuses the AI's only action and the driver
+    // stalls with ApplyFailed on a prompt it can never answer.
+    if !state.staged_attack_declarations.is_empty() {
+        if let GameAction::DeclareAttackers { attacks, bands } = &action {
+            let acceptable = engine::game::combat::staged_share_is_acceptable;
+            if !acceptable(state, ai_player, attacks, bands)
+                && acceptable(state, ai_player, &[], &[])
+            {
+                return GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                };
+            }
+        }
+    }
+    action
 }
 
 /// Strict-improvement margin for summed division scores: equal kill sets summed
@@ -7422,6 +7442,7 @@ mod tests {
             player: P0,
             valid_attacker_ids: vec![attacker],
             declarer_valid_attacker_ids: vec![],
+            reopened_reason: None,
             valid_attack_targets: vec![engine::game::combat::AttackTarget::Player(P1)],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -10964,6 +10985,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: vec![attacker],
             declarer_valid_attacker_ids: vec![],
+            reopened_reason: None,
             valid_attack_targets: vec![
                 engine::game::combat::AttackTarget::Player(PlayerId(1)),
                 engine::game::combat::AttackTarget::Player(PlayerId(2)),
@@ -11434,6 +11456,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: vec![attacker],
             declarer_valid_attacker_ids: vec![],
+            reopened_reason: None,
             valid_attack_targets: vec![
                 engine::game::combat::AttackTarget::Player(PlayerId(1)),
                 engine::game::combat::AttackTarget::Player(PlayerId(2)),
@@ -16030,6 +16053,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: vec![creature],
             declarer_valid_attacker_ids: vec![],
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -16063,6 +16087,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: vec![attacker],
             declarer_valid_attacker_ids: vec![],
+            reopened_reason: None,
             valid_attack_targets: vec![player_one, player_two],
             valid_attack_targets_by_attacker: Some(targets_by_attacker),
             attacker_constraints: Default::default(),
@@ -16100,6 +16125,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: vec![creature],
             declarer_valid_attacker_ids: vec![],
+            reopened_reason: None,
             valid_attack_targets: vec![target],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

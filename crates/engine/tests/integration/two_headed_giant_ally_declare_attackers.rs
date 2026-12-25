@@ -1010,6 +1010,17 @@ fn capped_completion_failure_reopens_the_whole_declaration() {
         runner.state().staged_attack_declarations.is_empty(),
         "the failed completion must clear every staged share"
     );
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareAttackers {
+            reopened_reason, ..
+        } => assert!(
+            reopened_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("attack requirement(s)")),
+            "the reopened prompt must carry the merged failure reason, got {reopened_reason:?}"
+        ),
+        other => panic!("expected the reopened prompt, got {other:?}"),
+    }
     // Rebuild with one fewer Bear: the host's share stages, the ally's
     // Juggernaut completes, and the capped pair commits.
     declare_as(&mut runner, P0, &[(bear_one, AttackTarget::Player(P2))])
@@ -1075,6 +1086,17 @@ fn illegal_band_reopens_the_whole_declaration() {
         runner.state().staged_attack_declarations.is_empty(),
         "the illegal band must clear every staged share"
     );
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareAttackers {
+            reopened_reason, ..
+        } => assert!(
+            reopened_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("mixes attack targets")),
+            "the reopened prompt must carry the band failure reason, got {reopened_reason:?}"
+        ),
+        other => panic!("expected the reopened prompt, got {other:?}"),
+    }
     // Rebuild without the band: both shares stage and the pair commits.
     declare_as(&mut runner, P0, &[(hero, AttackTarget::Player(P2))])
         .expect("the rebuilt share must stage");

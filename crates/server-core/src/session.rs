@@ -10602,6 +10602,7 @@ mod tests {
                 player: PlayerId(0),
                 valid_attacker_ids: vec![first, second],
                 declarer_valid_attacker_ids: vec![],
+                reopened_reason: None,
                 valid_attack_targets: vec![
                     AttackTarget::Player(PlayerId(1)),
                     AttackTarget::Player(PlayerId(2)),

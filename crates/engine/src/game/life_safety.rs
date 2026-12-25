@@ -647,6 +647,7 @@ mod tests {
             player,
             valid_attacker_ids: Vec::new(),
             declarer_valid_attacker_ids: vec![],
+            reopened_reason: None,
             valid_attack_targets: Vec::new(),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
