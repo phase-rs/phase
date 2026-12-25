@@ -100,6 +100,9 @@ export function ControlCrossLayer() {
 
       let held: HTMLElement | null = null;
       let repictured = joinsPile;
+      /** How strongly the new tile painted last frame, and for how many frames in a row. */
+      let seen: number | undefined;
+      let still = 0;
       let frame: number | undefined;
       const began = performance.now();
       const duration = CROSS_MS * pace;
@@ -135,7 +138,12 @@ export function ControlCrossLayer() {
         if (!repictured && pictured(current)) {
           current.removeAttribute(CROSSING_ATTRIBUTE);
           // A tile just mounted on its new side is still fading in: its picture would fly unseen.
-          if (paintedOpacity(current) >= Number(picture.element.style.opacity)) {
+          // Wait until it paints as strongly as the card seen, or has done fading: a seat that is
+          // not on turn stays dimmer for good.
+          const paint = paintedOpacity(current);
+          still = paint === seen ? still + 1 : 0;
+          seen = paint;
+          if (paint >= Number(picture.element.style.opacity) || (paint > 0 && still >= 2)) {
             const next = pictureOf(current);
             picture.element.replaceWith(next.element);
             picture = next;

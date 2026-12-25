@@ -56,9 +56,11 @@ interface TileProps {
   attached?: ObjectId;
   /** The seat on which the tile has only just mounted and still paints nothing. */
   fadingAt?: PlayerId;
+  /** A seat the board dims for good, as it does one that is not on turn. */
+  dimmedAt?: PlayerId;
 }
 
-function Tile({ id, top = (seat) => 500 - seat * 200, grouped, held, tapAngle, attached, fadingAt }: TileProps) {
+function Tile({ id, top = (seat) => 500 - seat * 200, grouped, held, tapAngle, attached, fadingAt, dimmedAt }: TileProps) {
   const object = useGameStore((s) => s.gameState?.objects[id]);
   if (!object || object.zone !== "Battlefield") return null;
   const box = `box:${id * 200},${top(object.controller)},120,90`;
@@ -82,7 +84,8 @@ function Tile({ id, top = (seat) => 500 - seat * 200, grouped, held, tapAngle, a
       {attached !== undefined && <Tile id={attached} top={() => top(object.controller) + 20} />}
     </div>
   );
-  return held ? <div data-seat-held="" style={{ opacity: 0 }}>{content}</div> : content;
+  if (held) return <div data-seat-held="" style={{ opacity: 0 }}>{content}</div>;
+  return object.controller === dimmedAt ? <div style={{ opacity: 0.82 }}>{content}</div> : content;
 }
 
 const tile = (id: ObjectId = 1) => document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!;
@@ -295,6 +298,15 @@ describe("ControlCrossLayer", () => {
     expect(flights()).toHaveLength(1);
     const picture = (flights()[0].firstElementChild as HTMLElement).firstElementChild as HTMLElement;
     expect(picture.style.opacity).toBe("1");
+  });
+
+  it("lands on a dimmed seat as soon as the flight is over", async () => {
+    show(board(card(1, 0)), [{ id: 1, dimmedAt: 1 }]);
+    commit(board(card(1, 1)), [changed(1)]);
+
+    await pass(490);
+    expect(flights()).toHaveLength(0);
+    expect(glows()).toHaveLength(1);
   });
 
   it("crosses at most six cards at once and only glows the rest", () => {
