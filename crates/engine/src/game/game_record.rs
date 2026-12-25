@@ -624,15 +624,17 @@ mod tests {
     use super::*;
     use crate::game::elimination::end_game;
     use crate::game::ledger::apply_resolved_ledger_edit;
+    use crate::game::object_reads::Reader;
     use crate::game::scenario::{GameRunner, GameScenario};
     use crate::game::scenario_db::GameScenarioDbExt;
     use crate::game::zones::move_to_zone;
     use crate::test_support::shared_card_db;
+    use crate::types::ability::{Effect, ManaProduction};
     use crate::types::actions::GameAction;
     use crate::types::format::FormatConfig;
-    use crate::types::game_state::CastingVariant;
+    use crate::types::game_state::{CastPaymentMode, CastingVariant, WaitingFor};
     use crate::types::identifiers::ObjectId;
-    use crate::types::mana::{ManaType, ManaUnit};
+    use crate::types::mana::{ManaColor, ManaType, ManaUnit};
     use crate::types::phase::Phase;
     use crate::types::resolved_commands::{ResolvedLedgerEdit, ResolvedLedgerEditCommand};
 
@@ -730,6 +732,71 @@ mod tests {
             let unit = ManaUnit::new(kind, ObjectId(0), false, vec![]);
             runner.state_mut().add_mana_to_pool(P0, unit);
         }
+    }
+
+    fn ready_priority(runner: &mut GameRunner, player: PlayerId) {
+        for _ in 0..4 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::Priority { player: holder } if holder == player => return,
+                WaitingFor::Priority { .. } => {
+                    runner.pass_holding_team().expect("pass priority");
+                }
+                other => panic!("unexpected prompt: {other:?}"),
+            }
+        }
+        panic!("never reached {player:?}'s priority");
+    }
+
+    fn next_turn(runner: &mut GameRunner, player: PlayerId) {
+        let turn = runner.state().turn_number;
+        for _ in 0..80 {
+            let state = runner.state();
+            let at_priority = WaitingFor::Priority { player };
+            if state.turn_number > turn
+                && state.active_player == player
+                && state.phase == Phase::PreCombatMain
+                && state.waiting_for == at_priority
+            {
+                return;
+            }
+            match runner.state().waiting_for.clone() {
+                WaitingFor::DeclareAttackers { .. } => {
+                    runner.declare_attackers(&[]).expect("no attack");
+                }
+                WaitingFor::DeclareBlockers { .. } => {
+                    runner.declare_blockers(&[]).expect("no block");
+                }
+                WaitingFor::Priority { .. } => {
+                    runner.pass_holding_team().expect("pass priority");
+                }
+                other => panic!("unexpected prompt: {other:?}"),
+            }
+        }
+        panic!("never reached the next turn of {player:?}");
+    }
+
+    fn two_red_mana_ability(runner: &GameRunner, source: ObjectId) -> usize {
+        runner.state().objects[&source]
+            .abilities
+            .iter()
+            .position(|ability| {
+                matches!(
+                    &*ability.effect,
+                    Effect::Mana {
+                        produced: ManaProduction::Fixed { colors, .. },
+                        ..
+                    } if colors.len() == 2 && colors.iter().all(|color| *color == ManaColor::Red)
+                )
+            })
+            .expect("an ability adding two red mana")
+    }
+
+    fn emblem_ability(runner: &GameRunner, source: ObjectId) -> usize {
+        runner.state().objects[&source]
+            .abilities
+            .iter()
+            .position(|ability| matches!(*ability.effect, Effect::CreateEmblem { .. }))
+            .expect("an emblem ability")
     }
 
     /// A loop shortcut may apply a hit before it derives the layers, while a copy still shows its
@@ -839,25 +906,160 @@ mod tests {
         }
     }
 
+    /// CR 608.2h + CR 114.3: Chandra's emblem still deals its 5 and credits
+    /// Chandra after her card has been exiled with the -7 ability on the stack.
     #[test]
-    fn a_source_nobody_can_name_for_certain_is_left_out() {
+    fn a_real_chandra_emblem_credits_chandra_after_her_card_has_left_the_graveyard() {
+        let db = shared_card_db();
+        let mut scenario = main_phase();
+        for player in [P0, P1] {
+            for _ in 0..5 {
+                scenario.add_real_card(player, "Mountain", Zone::Library, db);
+            }
+        }
+        let chandra =
+            scenario.add_real_card(P0, "Chandra, Torch of Defiance", Zone::Battlefield, db);
+        let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+        let cremate = scenario.add_real_card(P1, "Cremate", Zone::Hand, db);
+        let mut runner = scenario.build();
+        let chandra_ref = runner.state().objects[&chandra].printed_ref.clone();
+        assert!(chandra_ref.is_some(), "reach guard: a real card");
+        let plus_two_red = two_red_mana_ability(&runner, chandra);
+        let ultimate = emblem_ability(&runner, chandra);
+        for _ in 0..3 {
+            runner.activate(chandra, plus_two_red).resolve();
+            next_turn(&mut runner, P1);
+            next_turn(&mut runner, P0);
+        }
+        assert_eq!(
+            runner.state().objects[&chandra].loyalty(Reader::Outside),
+            Some(7)
+        );
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: chandra,
+                ability_index: ultimate,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("activate the -7");
+        let state = runner.state();
+        assert_eq!(state.stack.len(), 1, "reach guard: the -7 waits");
+        assert_eq!(state.objects[&chandra].zone, Zone::Graveyard);
+
+        let mana = ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]);
+        runner.state_mut().add_mana_to_pool(P1, mana);
+        ready_priority(&mut runner, P1);
+        runner.cast(cremate).target_object(chandra).resolve();
+        let state = runner.state();
+        assert_eq!(state.objects[&chandra].zone, Zone::Exile);
+        assert!(state.stack.is_empty(), "reach guard: both resolved");
+        let emblem = *state.command_zone.last().expect("reach guard: an emblem");
+        let source = state.objects[&emblem]
+            .emblem_source
+            .as_ref()
+            .expect("reach guard: the emblem names its maker");
+        assert_eq!(source.name, "Chandra, Torch of Defiance");
+        assert_eq!(source.printed_ref, chandra_ref);
+
+        let mana = ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]);
+        runner.state_mut().add_mana_to_pool(P0, mana);
+        ready_priority(&mut runner, P0);
+        runner.cast(shock).target_player(P1).resolve();
+        assert_eq!(runner.life(P1), 13);
+        assert_eq!(
+            rows(runner.state()),
+            [(P0, "Chandra, Torch of Defiance", 5), (P0, "Shock", 2)]
+        );
+        let tally = runner
+            .state()
+            .damage_tally
+            .get()
+            .as_ref()
+            .expect("a running count");
+        assert_eq!(tally.cards[0].card.printed_ref, chandra_ref);
+    }
+
+    /// CR 400.7: no printed card deals damage without an incarnation; the nearest is a Grizzly Bears
+    /// hit. Without one, the id may belong to a later object.
+    #[test]
+    fn a_damage_record_without_a_source_incarnation_is_left_out() {
         let db = shared_card_db();
         let mut scenario = main_phase();
         let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
-        let mut state = scenario.build().state().clone();
-        // CR 400.7: without an incarnation the id may belong to a later object.
-        hit(&mut state, bears, None, "Grizzly Bears");
-        // CR 114.3: most emblems have no name, and this one doesn't say which card made it.
-        let emblem = crate::game::effects::create_emblem::grant_emblem(
-            &mut state,
-            P0,
-            vec![],
-            vec![],
-            vec![],
-        );
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        hit(state, bears, None, "Grizzly Bears");
+        assert!(rows(state).is_empty(), "{:?}", rows(state));
+    }
+
+    /// The emblem of Chandra, Torch of Defiance in a game saved before emblems kept their maker:
+    /// there is no card to credit.
+    #[test]
+    fn an_emblem_without_its_maker_is_left_out() {
+        let scenario = main_phase();
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        let emblem =
+            crate::game::effects::create_emblem::grant_emblem(state, P0, vec![], vec![], vec![]);
         assert!(state.objects[&emblem].emblem_source.is_none());
         let incarnation = Some(state.objects[&emblem].incarnation);
-        hit(&mut state, emblem, incarnation, "Emblem");
-        assert!(rows(&state).is_empty(), "{:?}", rows(&state));
+        hit(state, emblem, incarnation, "Emblem");
+        assert!(rows(state).is_empty(), "{:?}", rows(state));
+    }
+
+    /// A fresh tally writes no partial key; a partial one writes `"partial": true`.
+    /// A tally without the key reads as complete.
+    #[test]
+    fn a_fresh_damage_tally_writes_no_partial_and_reads_as_complete() {
+        let fresh = serde_json::to_value(DamageTally::default()).expect("wire");
+        assert!(fresh.get("partial").is_none(), "{fresh}");
+        let partial = DamageTally {
+            count: DamageCount::Partial,
+            ..DamageTally::default()
+        };
+        let wire = serde_json::to_value(partial).expect("wire");
+        assert_eq!(
+            wire.get("partial"),
+            Some(&serde_json::Value::Bool(true)),
+            "{wire}"
+        );
+        let read: DamageTally =
+            serde_json::from_value(serde_json::json!({ "cards": [] })).expect("read");
+        assert_eq!(read.count, DamageCount::Complete);
+    }
+
+    /// A result always writes `damage_partial` as a JSON boolean, and a result
+    /// without that key reads as partial.
+    #[test]
+    fn a_finished_game_writes_damage_partial_always_and_reads_it_as_partial() {
+        let result = |count: DamageCount| FinishedGame {
+            game_number: 1,
+            winners: vec![],
+            turn: None,
+            departures: vec![],
+            standings: vec![],
+            partial: false,
+            top_cards: vec![],
+            headline_card: None,
+            damage_count: count,
+        };
+        for (count, partial) in [(DamageCount::Complete, false), (DamageCount::Partial, true)] {
+            let wire = serde_json::to_value(result(count)).expect("wire");
+            assert_eq!(
+                wire.get("damage_partial")
+                    .and_then(serde_json::Value::as_bool),
+                Some(partial),
+                "{wire}"
+            );
+        }
+        let older = serde_json::json!({
+            "game_number": 1,
+            "winners": [],
+            "turn": null,
+            "departures": [],
+            "standings": []
+        });
+        let read: FinishedGame = serde_json::from_value(older).expect("read");
+        assert_eq!(read.damage_count, DamageCount::Partial);
     }
 }
