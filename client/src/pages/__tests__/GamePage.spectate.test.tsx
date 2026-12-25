@@ -212,16 +212,25 @@ describe("GamePage watching a game", () => {
     showGame("join", waitingFor);
 
     expect((await screen.findAllByText(shows)).length).toBeGreaterThan(0);
-    expect(screen.getByTestId("menu")).toHaveAttribute("data-watching", "false");
   });
 
   it.each(PROMPTS)("does not show a watcher $name", async ({ waitingFor, shows }) => {
     act(() => useMultiplayerStore.setState({ activePlayerId: SPECTATOR_PLAYER_ID, isSpectator: true }));
     showGame("spectate", waitingFor);
 
-    // The page is up, as a watched game.
-    expect(await screen.findByTestId("menu")).toHaveAttribute("data-watching", "true");
+    // The page is up.
+    await screen.findByTestId("menu");
     expect(screen.queryAllByText(shows)).toHaveLength(0);
+  });
+
+  it.each([
+    { who: "a watcher", route: "spectate", seat: SPECTATOR_PLAYER_ID, watching: "true" },
+    { who: "a player", route: "join", seat: 0, watching: "false" },
+  ] as const)("tells the menu whether $who is watching", async ({ route, seat, watching }) => {
+    act(() => useMultiplayerStore.setState({ activePlayerId: seat, isSpectator: seat === SPECTATOR_PLAYER_ID }));
+    showGame(route, SIDEBOARDING);
+
+    expect(await screen.findByTestId("menu")).toHaveAttribute("data-watching", watching);
   });
 
   // The life line compares "You" with "Opponent"; a watcher is neither.
