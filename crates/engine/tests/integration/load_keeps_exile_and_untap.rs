@@ -886,7 +886,7 @@ fn known_fault_second_fable_returns_with_the_lock_of_the_first() {
 
 /// CR 611.2b + CR 709.5: a Room that Opalescence makes a creature and Spider-Woman locks stays
 /// tapped through its controller's next untap step after loads, and both halves remain: Unholy
-/// Annex's end step trigger resolves, and Ritual Chamber still unlocks into a 6/6 Demon.
+/// Annex's end step trigger resolves, and Ritual Chamber still unlocks and creates its Demon.
 #[test]
 fn room_creature_locked_by_spider_woman_keeps_its_lock_and_halves() {
     let (mut runner, ids) = board(&[
@@ -930,18 +930,17 @@ fn room_creature_locked_by_spider_woman_keeps_its_lock_and_halves() {
 
     for (loads, mut game) in with_loads(&runner) {
         assert_eq!(count(&game, room, is_lock), (1, 1), "{loads} loads");
-        play_to_next_upkeep(&mut game);
-        play_to_next_upkeep(&mut game);
-        assert_eq!(game.state().active_player, P0, "{loads} loads");
+        // Turns go on by passing priority. `advance_to_upkeep`, called inside an end step, would
+        // run that step's triggers a second time.
+        play_to_next_main_of_p0(&mut game);
         assert!(tapped(&game, room), "{loads} loads");
 
-        // Unholy Annex's half still triggers: P0 drew a card and lost 2 life.
-        assert_eq!(game.state().players[0].hand.len(), 1, "{loads} loads");
+        // Unholy Annex's half still triggers, once, in P0's end step (CR 603.2c): P0 drew a card
+        // and lost 2 life. The second card is the draw of this turn (CR 504.1).
+        assert_eq!(game.state().players[0].hand.len(), 2, "{loads} loads");
         assert_eq!(game.state().players[0].life, 18, "{loads} loads");
 
         // Ritual Chamber's half still unlocks and creates its Demon.
-        game.advance_to_phase(Phase::PreCombatMain);
-        assert_eq!(game.state().phase, Phase::PreCombatMain, "{loads} loads");
         assert_eq!(demons(&game), 0, "{loads} loads");
         fund(&mut game);
         game.act(GameAction::UnlockRoomDoor {
