@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GamePage } from "../GamePage.tsx";
 import { PROTOCOL_VERSION } from "../../adapter/ws-adapter.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { playerToastKey, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
+import { getPlayerDisplayName, playerToastKey, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { gameStateFactory } from "../../test/factories/gameStateFactory.ts";
 
@@ -49,6 +49,8 @@ interface Frame { type: string; data?: { game_code?: string } }
 class ServerSocket extends EventTarget {
   static OPEN = 1;
   static joined = new Map<string, ServerSocket>();
+  /** Sockets on which the page came back to a game it was in. */
+  static returned: ServerSocket[] = [];
   readyState = 1;
   binaryType: BinaryType = "blob";
   onopen: (() => void) | null = null;
@@ -68,6 +70,9 @@ class ServerSocket extends EventTarget {
     if (typeof raw !== "string") return;
     const { type, data } = JSON.parse(raw) as Frame;
     if (type === "JoinGameWithPassword") ServerSocket.joined.set(data!.game_code!, this);
+    if (type === "Reconnect") ServerSocket.returned.push(this);
+    // No finished result is waiting for this player.
+    if (type === "BootstrapTerminalDelivery") queueMicrotask(() => this.receive("TerminalBootstrapResult", {}));
   }
   close() {
     if (this.readyState === 3) return;
@@ -97,6 +102,16 @@ async function room(code: string): Promise<ServerSocket> {
   return ServerSocket.joined.get(code)!;
 }
 
+const open = (path: string) => render(
+  <MemoryRouter initialEntries={[path]}>
+    <CaptureNavigate />
+    <Routes>
+      <Route path="/game/:id" element={<GamePage />} />
+      <Route path="*" element={null} />
+    </Routes>
+  </MemoryRouter>,
+);
+
 const label = () => useMultiplayerStore.getState().toasts.get(playerToastKey(2))?.message;
 const game = useGameStore.getState();
 const multiplayer = useMultiplayerStore.getState();
@@ -106,13 +121,14 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   ServerSocket.joined.clear();
+  ServerSocket.returned = [];
   vi.stubGlobal("WebSocket", ServerSocket);
   usePreferencesStore.setState({ animationSpeedMultiplier: 0, multiplayerSplitLayoutNudgeDismissed: true });
 });
 
 afterEach(async () => {
   cleanup();
-  await act(async () => { for (const socket of ServerSocket.joined.values()) socket.close(); });
+  await act(async () => { for (const socket of [...ServerSocket.joined.values(), ...ServerSocket.returned]) socket.close(); });
   vi.unstubAllGlobals();
   act(() => {
     useGameStore.setState(game, true);
@@ -122,15 +138,7 @@ afterEach(async () => {
 });
 
 it("never names a player of the last room in the next one's waiting room, and names Ana once the roster arrives", async () => {
-  render(
-    <MemoryRouter initialEntries={[route("first", "ROOM01")]}>
-      <CaptureNavigate />
-      <Routes>
-        <Route path="/game/:id" element={<GamePage />} />
-        <Route path="*" element={null} />
-      </Routes>
-    </MemoryRouter>,
-  );
+  open(route("first", "ROOM01"));
   const first = await room("ROOM01");
   await act(async () => {
     first.receive("GameStarted", started("ROOM01", ["Me", "Abe", "Ben"]));
@@ -165,3 +173,37 @@ it("never names a player of the last room in the next one's waiting room, and na
     stop();
   }
 });
+
+it("keeps the players' names on a board through a dropped connection and a reload", async () => {
+  const names = ["Me", "Abe", "Ben"];
+  const page = open(route("first", "ROOM01"));
+  const first = await room("ROOM01");
+
+  // The name seat 2 has at every step while a board is up, for whatever draws it.
+  const shown = new Set<string>();
+  const look = () => { if (useGameStore.getState().gameState) shown.add(getPlayerDisplayName(2)); };
+  const stops = [useGameStore.subscribe(look), useMultiplayerStore.subscribe(look)];
+  try {
+    await act(async () => first.receive("GameStarted", started("ROOM01", names)));
+    await waitFor(() => expect(useGameStore.getState().gameState).not.toBeNull());
+
+    await act(async () => first.close());
+    await waitFor(() => expect(ServerSocket.returned).toHaveLength(1), { timeout: 10_000 });
+    expect(useGameStore.getState().gameState).not.toBeNull();
+    await act(async () => ServerSocket.returned[0].receive("GameStarted", { ...started("ROOM01", names), state_revision: 2 }));
+
+    page.unmount();
+    // A reload forgets the store and comes back from the saved session.
+    act(() => {
+      useGameStore.setState(game, true);
+      useMultiplayerStore.setState(multiplayer, true);
+    });
+    open("/game/first?mode=host");
+    await waitFor(() => expect(ServerSocket.returned).toHaveLength(2), { timeout: 10_000 });
+    await act(async () => ServerSocket.returned[1].receive("GameStarted", { ...started("ROOM01", names), state_revision: 3 }));
+    await waitFor(() => expect(useGameStore.getState().gameState).not.toBeNull());
+    expect([...shown]).toEqual(["Ben"]);
+  } finally {
+    stops.forEach((stop) => stop());
+  }
+}, 30_000);
