@@ -355,13 +355,14 @@ fn second_seat_controls_the_creature_revealed_from_hand() {
     t.check(t.hand[1], BEARS, Zone::Hand, Zone::Battlefield);
 }
 
-// Synthetic variants of Eladamri's ability exercise the choice resolver.
 fn reveal_ability(source: ObjectId) -> ResolvedAbility {
     let face = shared_card_db().unwrap().get_face_by_name(SOURCE).unwrap();
     build_resolved_from_def(&face.abilities[0], source, P0)
 }
 
 // CR 608.2d: the hand-or-top restriction is specific to ordinary choices.
+// Synthetic: no printed card makes this choice villainous; the nearest is
+// Eladamri, Korvecdal.
 #[test]
 fn villainous_choice_keeps_both_branches_with_empty_zones() {
     let mut t = table(&[], &[]);
@@ -379,6 +380,8 @@ fn villainous_choice_keeps_both_branches_with_empty_zones() {
 }
 
 // CR 608.2c: an empty reveal cannot supply the earlier target to the move.
+// Synthetic: no printed card gives this choice an earlier target; the nearest
+// is Eladamri, Korvecdal.
 #[test]
 fn an_impossible_reveal_does_not_move_an_earlier_target() {
     let db = shared_card_db().unwrap();

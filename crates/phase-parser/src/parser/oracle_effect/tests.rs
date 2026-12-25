@@ -66851,13 +66851,16 @@ fn hand_or_top_reveal_binds_one_present_object_gate() {
     assert!(!next.optional && next.multi_target.is_none() && next.sub_ability.is_none());
 }
 
+// The owner's-control form is synthetic: no printed card has it, and the nearest
+// is Eladamri, Korvecdal. The plain top reveal is Galadriel of Lothlórien's.
 #[test]
 fn reveal_choice_preserves_explicit_owner_control_and_plain_top_reveals() {
+    let owner = format!("{REVEAL_CHOICE} If you reveal a creature card this way, put it onto the battlefield under its owner's control.");
     for text in [
-        format!("{REVEAL_CHOICE} If you reveal a creature card this way, put it onto the battlefield under its owner's control."),
-        format!("Reveal the top card of your library. {REVEAL_MOVE}"),
+        owner.as_str(),
+        "you may reveal the top card of your library. If a land card is revealed this way, put it onto the battlefield tapped.",
     ] {
-        let root = parse_effect_chain(&text, AbilityKind::Activated);
+        let root = parse_effect_chain(text, AbilityKind::Activated);
         assert!(matches!(
             *root.sub_ability.unwrap().effect,
             Effect::ChangeZone {
