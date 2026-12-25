@@ -265,9 +265,11 @@ export interface PileSlidePlan extends PileSlideRequest {
   stillSpot: { x: number; y: number } | null;
 }
 
-/** Measures the cue, or answers `null` when the board cannot be measured: the
- *  caller then keeps main's own look. */
+/** Measures the cue, or answers `null` when the board cannot be measured or a
+ *  drawer already lies over it: the caller then keeps main's own look. */
 export function planPileSlide(request: PileSlideRequest): PileSlidePlan | null {
+  // The card would slide under an open drawer, which shows the count itself.
+  if (document.querySelector(DRAWERS)) return null;
   try {
     return measurePlan(request);
   } catch {

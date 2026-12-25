@@ -26,9 +26,12 @@ vi.mock("idb-keyval", () => ({
 
 const BEARS: ObjectId[] = [100, 101, 102, 103, 104];
 const PASS: GameAction = { type: "PassPriority" };
+const moved = (id: ObjectId, to: Zone): GameEvent =>
+  ({ type: "ZoneChanged", data: { object_id: id, from: "Battlefield", to } });
 /** One step, which ends while the card it shows is still leaving. */
 // Each run hands over its own copy: a batch already animated once is not animated again.
-const LOSS: GameEvent[] = [{ type: "CreatureDestroyed", data: { object_id: 100, source_id: 50 } }];
+// The engine's move comes before the report of the death it caused.
+const LOSS: GameEvent[] = [moved(100, "Graveyard"), { type: "CreatureDestroyed", data: { object_id: 100, source_id: 50 } }];
 const { commitEngineSnapshot } = useGameStore.getState();
 const board = (lost?: ObjectId) => gameStateFactory.withPlayers(0, 1)
   .withObjects(...BEARS.map((id) => ({ ...runeclawBear(id), zone: (id === lost ? "Graveyard" : "Battlefield") as Zone })))

@@ -330,6 +330,18 @@ describe("a card sliding out of its pile", () => {
     expect(layers()).toHaveLength(0);
   });
 
+  it("answers no plan while a drawer already lies over the board", () => {
+    const { pile, count } = pileOnBoard(BEARS);
+    const drawer = document.createElement("div");
+    drawer.setAttribute("aria-modal", "true");
+    document.body.append(drawer);
+    const { context } = choreographyContext();
+    expect(planPileSlide({
+      pile, count, lost: 1, remaining: 5, departure: { look: "exile" }, face: null, inCombat: new Set(), still: false, pace: 1, context,
+    })).toBeNull();
+    expect(layers()).toHaveLength(0);
+  });
+
   it("bursts no particles over a name plate", () => {
     plate(new DOMRect(300, 300, 200, 40));
     const { explosion } = play();

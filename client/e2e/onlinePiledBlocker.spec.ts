@@ -191,8 +191,8 @@ test("online combat behind a burst of passes shows its hit and one card sliding 
   deliver(boardState("damage"), [
     { type: "DamageDealt", data: { source_id: BLOCKER, target: { Object: GIANT }, amount: 2, is_combat: true } },
     { type: "DamageDealt", data: { source_id: GIANT, target: { Object: BLOCKER }, amount: 3, is_combat: true } },
-    { type: "CreatureDestroyed", data: { object_id: BLOCKER, source_id: null } },
     { type: "ZoneChanged", data: { object_id: BLOCKER, from: "Battlefield", to: "Graveyard" } },
+    { type: "CreatureDestroyed", data: { object_id: BLOCKER, source_id: null } },
   ]);
 
   // The combat update is committed only once its presentation is over.

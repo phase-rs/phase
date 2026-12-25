@@ -13,6 +13,7 @@ import { hexToRgb } from "../../components/animation/particleEffects.ts";
 import { boardFlightEndpoint, handLandingLayer, permanentSurface } from "../../components/animation/cardVfx/cardAnchors.ts";
 import type { FlightDestination } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { type PileCardDeparture, pilePicture, planPileSlide, playPileSlide } from "../../components/animation/pileSlide.ts";
+import { getPerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -22,12 +23,16 @@ import {
 import { type PresentingBounds, visibleRect } from "../../utils/visibleRect.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
 import type { ChoreographyContext } from "../presenters/types.ts";
+import { holdFlightVeil } from "../presenters/flightVeilHold.ts";
 import { quietRemovalFor } from "../quietRemoval.ts";
 import type { AnimationEvent, StepEffect } from "../types.ts";
 import { getCardColors } from "../wubrgColors.ts";
 import { visiblePreEventSnapshot } from "./snapshots.ts";
 
 type Move = Extract<AnimationEvent, { type: "ZoneChanged" }>;
+
+/** A rounded or turned tile may reach this far past its scroll box. */
+const CLIP_SLACK_PX = 2;
 
 /** A pair, stacked or not, keeps the look of single cards. */
 const PILE_MIN = 3;
@@ -123,8 +128,14 @@ function sharedLook(lost: readonly Departure[], pre: GameState | null): PileCard
   return lead && others.every((other) => other?.fate === lead.fate) ? lead.departure : null;
 }
 
+/** Whether `pile` shows whole: the card that slides out is drawn unclipped, so from a
+ *  pile half scrolled out of its row it would start over the row's edge. */
 function onScreen(pile: HTMLElement, { left, top, right, bottom }: PresentingBounds): boolean {
-  const box = visibleRect(pile);
+  const whole = pile.getBoundingClientRect();
+  const box = visibleRect(pile, whole);
+  const row = pile.closest("[data-card-swing-clip]")?.getBoundingClientRect();
+  if (row && (whole.left < row.left - CLIP_SLACK_PX || whole.right > row.right + CLIP_SLACK_PX)) return false;
+  if (box.width < whole.width - CLIP_SLACK_PX || box.height < whole.height - CLIP_SLACK_PX) return false;
   return Math.min(box.right, right) > Math.max(box.left, left) && Math.min(box.bottom, bottom) > Math.max(box.top, top);
 }
 
@@ -187,10 +198,18 @@ function presentPile(
       else callbacks.push(run);
     },
   };
+  // The step commits before a copy flying to the viewer's hand has landed: the card must not show in
+  // both places. Only where a copy flies; another player's hand shows nothing about the card.
+  const viewer = getPerspectivePlayerId();
+  const landing = !still && slide.rest
+    ? lostIds.filter((id) => plan.departures.get(id)?.to === "Hand" && pre?.objects[id]?.owner === viewer)
+      .map((id) => holdFlightVeil(id, "Hand"))
+    : [];
   playPileSlide(slide, {
     onDepart: () => countPileLoss(snapshotSeq, gone),
     onFinish: () => {
       ended = true;
+      for (const release of landing) release();
       for (const run of callbacks) run();
     },
   });

@@ -2,23 +2,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent, GameObject, ObjectId, Zone } from "../../../adapter/types.ts";
 import type { PileSlideEvents, PileSlidePlan, PileSlideRequest } from "../../../components/animation/pileSlide.ts";
-import { useAnimationStore } from "../../../stores/animationStore.ts";
+import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { heldPictureFor, usePileLossStore } from "../../../stores/pileLossStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
-import { boxed, choreographyContext, pileOnBoard, runeclawBear } from "../../../test/helpers/pileOnBoard.ts";
+import { boxed, choreographyContext, PILE_H, PILE_W, pileOnBoard, runeclawBear } from "../../../test/helpers/pileOnBoard.ts";
 import { normalizeEvents } from "../../eventNormalizer.ts";
 import type { ChoreographyContext } from "../../presenters/types.ts";
 import type { StepEffect } from "../../types.ts";
 import { presentEffect } from "../index.ts";
 
 const slides: (PileSlideRequest & PileSlideEvents)[] = [];
-const board = vi.hoisted(() => ({ measurable: true, picture: null as HTMLCanvasElement | null }));
+const board = vi.hoisted(() => ({ measurable: true, picture: null as HTMLCanvasElement | null, spot: true }));
 vi.mock("../../../components/animation/pileSlide.ts", () => ({
   pilePicture: () => board.picture,
-  planPileSlide: (request: PileSlideRequest) => (board.measurable ? request : null),
+  planPileSlide: (request: PileSlideRequest) =>
+    (board.measurable ? { ...request, rest: board.spot ? { x: 0, y: 0, w: 1, h: 1, angleDeg: 0 } : null } : null),
   playPileSlide: (plan: PileSlidePlan, events: PileSlideEvents) => void slides.push({ ...plan, ...events }),
 }));
 
@@ -44,6 +45,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   slides.length = 0;
   board.measurable = true;
+  board.spot = true;
   board.picture ??= document.createElement("canvas");
   useAnimationStore.setState({ presentationSnapshotSeq: 0, abandonedSnapshotSeq: 0 });
   usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
@@ -64,7 +66,7 @@ describe("part of a pile leaves", () => {
     const ids = range(100, 12);
     seed(ids.map(runeclawBear));
     const { pile, count } = pileOnBoard(ids);
-    const { shown, explosion, queuePendingDeath } = present(effects(...range(103, 6).flatMap((id) => [destroyed(id), moved(id, "Graveyard")])));
+    const { shown, explosion, queuePendingDeath } = present(effects(...range(103, 6).flatMap((id) => [moved(id, "Graveyard"), destroyed(id)])));
     expect(slides).toHaveLength(1);
     expect(slides[0]).toMatchObject({ lost: 6, remaining: 6, departure: { look: "shatter" }, still: false });
     expect(slides[0].pile).toBe(pile);
@@ -107,8 +109,8 @@ describe("part of a pile leaves", () => {
   it.each([
     ["Exile", [moved(100, "Exile")], "exile"],
     ["Hand", [moved(100, "Hand")], "flight"],
-    ["a destruction replaced by exile", [destroyed(100), moved(100, "Exile")], "exile"],
-    ["a sacrifice", [{ type: "PermanentSacrificed", data: { object_id: 100, player_id: 1 } } as GameEvent, moved(100, "Graveyard")], "sacrifice"],
+    ["a destruction replaced by exile", [moved(100, "Exile"), destroyed(100)], "exile"],
+    ["a sacrifice", [moved(100, "Graveyard"), { type: "PermanentSacrificed", data: { object_id: 100, player_id: 1 } } as GameEvent], "sacrifice"],
     ["an unreported move to the graveyard", [moved(100, "Graveyard")], "flight"],
   ] as const)("leaves as its own move looks: %s", (_name, events, look) => {
     const ids = range(100, 5);
@@ -166,13 +168,31 @@ describe("part of a pile leaves", () => {
     expect(explosion).not.toHaveBeenCalled();
   });
 
-  it("never hides a returned card in the hand it lands in", () => {
+  it("veils a returned card in the hand it lands in while it slides, and unveils it when the cue ends", () => {
     const ids = range(100, 5);
     seed(ids.map(runeclawBear));
     pileOnBoard(ids);
     present(effects(moved(100, "Hand")));
+    expect(flightVeilCovers(useAnimationStore.getState(), 100, "Hand")).toBe(true);
     slides[0].onDepart();
-    expect(useAnimationStore.getState().flightVeiledObjectIds.has(100)).toBe(false);
+    expect(flightVeilCovers(useAnimationStore.getState(), 100, "Hand")).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), 100, "Graveyard"), "only the hand is held").toBe(false);
+    slides[0].onFinish();
+    expect(flightVeilCovers(useAnimationStore.getState(), 100, "Hand")).toBe(false);
+  });
+
+  it.each([
+    ["another player's card", () => useGameStore.setState(({ gameState }) => ({ gameState: { ...gameState!,
+      objects: { ...gameState!.objects, 100: { ...gameState!.objects[100], owner: 1 } } } }))],
+    ["a slide with nowhere to go, so no copy flies", () => { board.spot = false; }],
+    ["reduced motion, so no copy flies", () => usePreferencesStore.setState({ animationSpeedMultiplier: 1 })],
+  ])("veils nothing in a hand for %s", (name, arrange) => {
+    const ids = range(100, 5);
+    seed(ids.map(runeclawBear));
+    pileOnBoard(ids);
+    arrange();
+    present(effects(moved(100, "Hand")), { reduceMotion: name.startsWith("reduced motion") });
+    expect(flightVeilCovers(useAnimationStore.getState(), 100, "Hand")).toBe(false);
   });
 
   it("keeps off the creatures attacking and blocking", () => {
@@ -246,6 +266,50 @@ describe("what keeps today's look", () => {
     const { queuePendingDeath } = present(effects(destroyed(100)));
     expect(slides).toHaveLength(0);
     expect(queuePendingDeath).toHaveBeenCalledTimes(1);
+  });
+
+  it("a pile partly scrolled out of its row", () => {
+    const ids = range(100, 5);
+    seed(ids.map(runeclawBear));
+    const { pile } = pileOnBoard(ids);
+    const scroller = boxed(document.createElement("div"), new DOMRect(400, 100, PILE_W, 40));
+    scroller.setAttribute("data-seat-rows-scroller", "");
+    scroller.append(pile.parentElement!);
+    document.body.append(scroller);
+    const { queuePendingDeath } = present(effects(destroyed(100)));
+    expect(slides).toHaveLength(0);
+    expect(queuePendingDeath).toHaveBeenCalledTimes(1);
+  });
+
+  it("a pile cut off by its swing row", () => {
+    const ids = range(100, 5);
+    seed(ids.map(runeclawBear));
+    const { pile, count } = pileOnBoard(ids);
+    const before = count.textContent;
+    const row = boxed(document.createElement("div"), new DOMRect(400, 100, PILE_W / 2, PILE_H));
+    row.setAttribute("data-card-swing-clip", "");
+    row.append(pile.parentElement!);
+    document.body.append(row);
+    const { queuePendingDeath } = present(effects(destroyed(100)));
+    expect(slides).toHaveLength(0);
+    expect(queuePendingDeath).toHaveBeenCalledTimes(1);
+    // Main's number stands until the commit: nothing counts it down early or late.
+    expect(count.textContent).toBe(before);
+    expect(usePileLossStore.getState().departedIds.has(100)).toBe(true);
+    vi.runAllTimers();
+    expect(count.textContent).toBe(before);
+  });
+
+  it("a pile reaching 2px past its row still slides", () => {
+    const ids = range(100, 5);
+    seed(ids.map(runeclawBear));
+    const { pile } = pileOnBoard(ids);
+    const row = boxed(document.createElement("div"), new DOMRect(398, 100, PILE_W + 4, PILE_H));
+    row.setAttribute("data-card-swing-clip", "");
+    row.append(pile.parentElement!);
+    document.body.append(row);
+    present(effects(destroyed(100)));
+    expect(slides).toHaveLength(1);
   });
 
   it("speed zero shows no slide", () => {
