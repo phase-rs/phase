@@ -26832,7 +26832,13 @@ fn evaluate_trigger_condition_with_source(
         // (e.g. the discarded card). The object may already have left the hand,
         // so fall back to LKI when the live object no longer matches.
         TriggerCondition::EventObjectMatchesFilter { filter } => trigger_event
-            .and_then(crate::game::targeting::extract_source_from_event)
+            // CR 305.1 + CR 603.4: a land play names the land played. The shared
+            // extractor is not widened: it also resolves `TriggeringSource`,
+            // which would change what other land-play effects refer to.
+            .and_then(|event| match event {
+                GameEvent::LandPlayed { object_id, .. } => Some(*object_id),
+                other => crate::game::targeting::extract_source_from_event(other),
+            })
             .is_some_and(|object_id| {
                 let ctx = source_context.map_or_else(FilterContext::neutral, |source| {
                     FilterContext::from_trigger_source_with_controller(source, controller)

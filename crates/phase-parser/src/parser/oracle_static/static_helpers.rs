@@ -343,7 +343,7 @@ fn remap_cost_mod_imprint_exile_reference(filter: TargetFilter) -> TargetFilter 
     match filter {
         TargetFilter::Typed(mut tf) => {
             for prop in &mut tf.properties {
-                remap_shares_quality_imprint_reference(prop);
+                bind_shares_quality_to_linked_exile(prop);
             }
             TargetFilter::Typed(tf)
         }
@@ -357,7 +357,11 @@ fn remap_cost_mod_imprint_exile_reference(filter: TargetFilter) -> TargetFilter 
     }
 }
 
-fn remap_shares_quality_imprint_reference(prop: &mut FilterProp) {
+/// CR 607.2a: rebind a shared-quality "the exiled card" reference from the
+/// same-resolution `TrackedSet` to the source's linked exile pile. Only for
+/// positions where nothing earlier in the same resolution can have exiled a
+/// card; every other reference is left unchanged.
+pub(crate) fn bind_shares_quality_to_linked_exile(prop: &mut FilterProp) {
     if let FilterProp::SharesQuality { reference, .. } = prop {
         if matches!(reference.as_deref(), Some(TargetFilter::TrackedSet { .. })) {
             *reference = Some(Box::new(TargetFilter::ExiledBySource));

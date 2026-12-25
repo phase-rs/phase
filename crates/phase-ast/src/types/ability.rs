@@ -45439,7 +45439,9 @@ pub enum TriggerCondition {
     /// not the permanent that owns the ability. Distinct from
     /// `ZoneChangeObjectMatchesFilter` (zone-change subjects) and
     /// `SourceMatchesFilter` (the ability's own permanent). Used by discard
-    /// riders such as "if it has madness" (Anje Falkenrath).
+    /// riders such as "if it has madness" (Anje Falkenrath). The subject may
+    /// also be the land played, the spell cast or the entering creature ("if it
+    /// shares a card type with the exiled card", Cemetery Protector).
     EventObjectMatchesFilter { filter: TargetFilter },
 
     /// CR 120.1 + CR 108.3 + CR 603.4: Intervening-if predicate that holds when
