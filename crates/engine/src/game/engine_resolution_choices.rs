@@ -1742,12 +1742,7 @@ fn moved_by_departure(events: &[GameEvent]) -> HashSet<ObjectId> {
         .collect()
 }
 
-/// CR 800.4a + CR 400.7 + CR 609.3: after a player leaves, an open `ChangeZone`
-/// `EffectZoneChoice` whose chooser is still in the game (Gyruda, Doom of Depths' pick from among
-/// the milled cards; Lord of the Void's pick from among the exiled cards) keeps only the
-/// candidates the departure's sweep did not move, asking for no more than remain; an exact pick
-/// with a survivor stays exact. With none left the pick is impossible, so it is answered with
-/// nothing through its own handler and the resolution goes on.
+/// CR 800.4a + CR 400.7 + CR 609.3: drop the candidates a departure moved from an open `ChangeZone` `EffectZoneChoice`, capping its count at what remains and answering it with nothing when none remain.
 fn settle_zone_pick_candidates_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,

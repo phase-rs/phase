@@ -10078,8 +10078,7 @@ fn specified_aura_host_outcome(
     }
 }
 
-/// CR 608.2d + CR 614.17d + CR 303.4g: whether a card may be chosen to be put onto the battlefield,
-/// judged by delivery's two refusals: the "can't enter" guard and the Aura-host consult.
+/// CR 608.2d + CR 614.17d + CR 303.4g: whether a card may be chosen to be put onto the battlefield; an Aura with a named host is left to delivery (CR 303.4i).
 pub(crate) fn can_put_onto_battlefield(
     state: &GameState,
     id: ObjectId,
