@@ -26,6 +26,7 @@ use crate::game::conditions::{
     eval_source_is_tapped,
 };
 use crate::game::filter;
+use crate::game::scoped_unless_poll::ScopedUnlessOpening;
 use crate::game::speed::has_max_speed;
 use crate::types::ability::{
     condition_depends_on_effect_performed, condition_has_reveal_until_matched_guard,
@@ -33543,12 +33544,22 @@ fn resolve_chain_body(
         // one token creation batch per iteration. Its dedicated APNAP payment
         // coordinator owns the existing UnlessPayment and WardSacrificeChoice
         // round trips before the generic fan-out clones it.
-        if crate::game::engine_payment_choices::begin_player_scope_token_unless_sacrifice(
+        match crate::game::engine_payment_choices::begin_player_scope_token_unless_sacrifice(
             state,
             ability,
             matching_players.clone(),
         ) {
-            return Ok(ResolutionProgress::Waiting);
+            ScopedUnlessOpening::NotAdmitted => {}
+            ScopedUnlessOpening::Asked => return Ok(ResolutionProgress::Waiting),
+            ScopedUnlessOpening::NoneMayPay(instruction) => {
+                return resolve_ability_chain_with_payment_choice(
+                    state,
+                    &instruction,
+                    events,
+                    depth,
+                    payment_choice,
+                );
+            }
         }
         // CR 101.4 + CR 118.12a: "[instruction] unless [that player]
         // sacrifices / discards ..." — every affected player answers in APNAP
@@ -33556,8 +33567,18 @@ fn resolve_chain_body(
         // anyone. The poll owns the whole chain: at settlement it re-enters
         // this driver for the declining players, which splits and runs the
         // instructions printed after the clause exactly once.
-        if crate::game::scoped_unless_poll::begin(state, ability, &matching_players) {
-            return Ok(ResolutionProgress::Waiting);
+        match crate::game::scoped_unless_poll::begin(state, ability, &matching_players) {
+            ScopedUnlessOpening::NotAdmitted => {}
+            ScopedUnlessOpening::Asked => return Ok(ResolutionProgress::Waiting),
+            ScopedUnlessOpening::NoneMayPay(instruction) => {
+                return resolve_ability_chain_with_payment_choice(
+                    state,
+                    &instruction,
+                    events,
+                    depth,
+                    payment_choice,
+                );
+            }
         }
         // Inspect the original child chain before splitting it. The splitter
         // intentionally detaches a final searched-this-way shuffle, but it can
@@ -34992,15 +35013,11 @@ fn resolve_chain_body(
             } else if let Some((&payer, remaining_payers)) = unless_payers
                 .iter()
                 .position(|p| {
-                    !crate::game::costs::resolution_cost_includes_impossible_event(
+                    crate::game::costs::unless_payment_is_choosable(
                         state,
                         *p,
                         &checked_cost,
                         ability,
-                    ) && !crate::game::un_actions::cost_requires_unavailable_speech(
-                        state,
-                        *p,
-                        &checked_cost,
                     )
                 })
                 .and_then(|head| unless_payers[head..].split_first())
@@ -39777,6 +39794,20 @@ pub(crate) fn unless_payment_prompt(
     resolved_cost: AbilityCost,
     repeat: Option<u32>,
 ) -> WaitingFor {
+    // CR 118.12a + CR 608.2d: only the branches the payer may choose are
+    // offered; one that is left alone is offered as an ordinary single cost.
+    let resolved_cost = match resolved_cost {
+        AbilityCost::OneOf { costs } => {
+            let mut available =
+                crate::game::costs::choosable_unless_branches(state, payer, costs, ability);
+            if available.len() == 1 {
+                available.remove(0)
+            } else {
+                AbilityCost::OneOf { costs: available }
+            }
+        }
+        cost => cost,
+    };
     // Un-card (no CR entry): a TIMED spoken payment gets its engine-authored
     // instance when the prompt surfaces; any other prompt clears it.
     crate::game::un_actions::arm_say_payment(state, &resolved_cost);
@@ -39819,37 +39850,16 @@ pub(crate) fn unless_payment_prompt(
     // `handle_unless_payment_choose_cost`. This keeps the
     // single-cost branch in `handle_unless_payment` unchanged.
     match resolved_cost {
-        AbilityCost::OneOf { costs } => {
-            let available_costs: Vec<_> = costs
-                .into_iter()
-                .filter(|c| {
-                    !crate::game::un_actions::cost_requires_unavailable_speech(state, payer, c)
-                })
-                .collect();
-            if available_costs.len() == 1 {
-                WaitingFor::UnlessPayment {
-                    player: payer,
-                    cost: available_costs.into_iter().next().unwrap(),
-                    pending_effect: Box::new(pending),
-                    trigger_event: state.current_trigger_event.clone(),
-                    effect_description: ability.description.clone(),
-                    remaining: remaining_payers.to_vec(),
-                    affected_object,
-                    repeat,
-                }
-            } else {
-                WaitingFor::UnlessPaymentChooseCost {
-                    player: payer,
-                    costs: available_costs,
-                    pending_effect: Box::new(pending),
-                    trigger_event: state.current_trigger_event.clone(),
-                    effect_description: ability.description.clone(),
-                    remaining_choices: vec![],
-                    chosen: vec![],
-                    affected_object,
-                }
-            }
-        }
+        AbilityCost::OneOf { costs } => WaitingFor::UnlessPaymentChooseCost {
+            player: payer,
+            costs,
+            pending_effect: Box::new(pending),
+            trigger_event: state.current_trigger_event.clone(),
+            effect_description: ability.description.clone(),
+            remaining_choices: vec![],
+            chosen: vec![],
+            affected_object,
+        },
         // CR 702.24a + CR 118.12: A `Composite` of `OneOf`s is
         // what `expand_per_counter` produces from a `OneOf` base
         // cost at N ≥ 2 (e.g., Jötun Owl Keeper's "{W} or {U}"
@@ -39868,14 +39878,9 @@ pub(crate) fn unless_payment_prompt(
             let mut queue: Vec<Vec<AbilityCost>> = costs
                 .into_iter()
                 .map(|c| match c {
-                    AbilityCost::OneOf { costs } => costs
-                        .into_iter()
-                        .filter(|sub| {
-                            !crate::game::un_actions::cost_requires_unavailable_speech(
-                                state, payer, sub,
-                            )
-                        })
-                        .collect(),
+                    AbilityCost::OneOf { costs } => {
+                        crate::game::costs::choosable_unless_branches(state, payer, costs, ability)
+                    }
                     _ => unreachable!("matched all-OneOf guard above"),
                 })
                 .collect();
