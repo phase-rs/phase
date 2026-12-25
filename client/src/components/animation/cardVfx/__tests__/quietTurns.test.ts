@@ -33,6 +33,8 @@ afterEach(() => {
   useAnimationStore.setState({ isPlaying: false });
   useUiStore.setState({ isDragging: false, diceRoll: null });
   Reflect.deleteProperty(document, "getAnimations");
+  Reflect.deleteProperty(document, "hidden");
+  Reflect.deleteProperty(document, "visibilityState");
   vi.useRealTimers();
 });
 
@@ -47,8 +49,22 @@ describe("quiet turns", () => {
   });
 
   it.each([
-    ["a press", () => window.dispatchEvent(new PointerEvent("pointerdown")), QUIET_MS],
-    ["a key", () => window.dispatchEvent(new KeyboardEvent("keydown")), QUIET_MS],
+    [
+      "a press",
+      () => {
+        window.dispatchEvent(new PointerEvent("pointerdown"));
+        window.dispatchEvent(new PointerEvent("pointerup"));
+      },
+      QUIET_MS,
+    ],
+    [
+      "a key",
+      () => {
+        window.dispatchEvent(new KeyboardEvent("keydown"));
+        window.dispatchEvent(new KeyboardEvent("keyup"));
+      },
+      QUIET_MS,
+    ],
     // An inner container's scroll does not bubble to the window.
     ["a scroll", () => document.body.dispatchEvent(new Event("scroll")), QUIET_MS],
     ["a wheel", () => document.body.dispatchEvent(new Event("wheel")), QUIET_MS],
@@ -155,7 +171,14 @@ describe("quiet turns", () => {
     expect(settled).toHaveBeenCalledTimes(1);
   });
 
-  it.each([["a press", () => { window.dispatchEvent(new PointerEvent("pointerdown")); }, () => {}], ...HOLDS])(
+  it.each([
+    [
+      "a press",
+      () => { window.dispatchEvent(new PointerEvent("pointerdown")); },
+      () => { window.dispatchEvent(new PointerEvent("pointerup")); },
+    ],
+    ...HOLDS,
+  ])(
     "go back to waiting when %s between the check and the work",
     async (_what, start, stop) => {
       const settled = await queued();
@@ -167,6 +190,144 @@ describe("quiet turns", () => {
       expect(settled).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("wait while a stationary pointer is held, and QUIET_MS after release", async () => {
+    const settled = await queued();
+    window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "touch", isPrimary: true }));
+    await pass(600);
+    expect(settled).not.toHaveBeenCalled();
+    window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, pointerType: "touch", isPrimary: true }));
+    await pass(QUIET_MS - FRAMES_MS);
+    expect(settled).not.toHaveBeenCalled();
+    await pass(2 * FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it("wait while a stationary pointer is held, and QUIET_MS after pointercancel", async () => {
+    const settled = await queued();
+    window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "touch", isPrimary: true }));
+    await pass(600);
+    expect(settled).not.toHaveBeenCalled();
+    window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1, pointerType: "touch", isPrimary: true }));
+    await pass(QUIET_MS - FRAMES_MS);
+    expect(settled).not.toHaveBeenCalled();
+    await pass(2 * FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it("stay held while a second finger lifts and the first stays down", async () => {
+    window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "touch", isPrimary: true }));
+    window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, pointerType: "touch" }));
+    const settled = asked();
+    await pass(600);
+    expect(settled).not.toHaveBeenCalled();
+    window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2, pointerType: "touch" }));
+    await pass(QUIET_MS + FRAMES_MS);
+    expect(settled).not.toHaveBeenCalled();
+    window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, pointerType: "touch", isPrimary: true }));
+    await pass(QUIET_MS - FRAMES_MS);
+    expect(settled).not.toHaveBeenCalled();
+    await pass(2 * FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it("release held pointers and keys on window blur", async () => {
+    window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "touch", isPrimary: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    const settled = asked();
+    await pass(600);
+    expect(settled).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event("blur"));
+    await pass(QUIET_MS - FRAMES_MS);
+    expect(settled).not.toHaveBeenCalled();
+    await pass(2 * FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it("keep a press held when focus moves from one element to another", async () => {
+    const field = document.body.appendChild(document.createElement("input"));
+    field.focus();
+    window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", isPrimary: true, buttons: 1 }));
+    const settled = asked();
+    field.blur();
+    await pass(600);
+    expect(settled).not.toHaveBeenCalled();
+  });
+
+  it("let a key go under another character, as with Shift lifted first", async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "A", code: "KeyA" }));
+    const settled = asked();
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "a", code: "KeyA" }));
+    await pass(QUIET_MS + FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it("release held pointers and keys when the page becomes hidden", async () => {
+    window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "touch", isPrimary: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    const settled = asked();
+    await pass(600);
+    expect(settled).not.toHaveBeenCalled();
+    Object.defineProperties(document, {
+      hidden: { value: true, configurable: true },
+      visibilityState: { value: "hidden", configurable: true },
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await pass(QUIET_MS - FRAMES_MS);
+    expect(settled).not.toHaveBeenCalled();
+    await pass(2 * FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it("forget a lost touch release at the next primary pointerdown", async () => {
+    window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "touch", isPrimary: true }));
+    const settled = asked();
+    await pass(600);
+    expect(settled).not.toHaveBeenCalled();
+    window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, pointerType: "touch", isPrimary: true }));
+    window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2, pointerType: "touch", isPrimary: true }));
+    await pass(QUIET_MS - FRAMES_MS);
+    expect(settled).not.toHaveBeenCalled();
+    await pass(2 * FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it("release a mouse whose button was lifted outside the window on its next move", async () => {
+    window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", isPrimary: true, buttons: 1 }));
+    const settled = asked();
+    await pass(600);
+    expect(settled).not.toHaveBeenCalled();
+    window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, pointerType: "mouse", buttons: 0 }));
+    await pass(QUIET_MS - FRAMES_MS);
+    expect(settled).not.toHaveBeenCalled();
+    await pass(2 * FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it("wait while a key is held, and until QUIET_MS after keyup", async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    const settled = asked();
+    await pass(600);
+    expect(settled).not.toHaveBeenCalled();
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "a" }));
+    await pass(QUIET_MS - FRAMES_MS);
+    expect(settled).not.toHaveBeenCalled();
+    await pass(2 * FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it("release every held key when Meta lifts", async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Meta" }));
+    const settled = asked();
+    await pass(600);
+    expect(settled).not.toHaveBeenCalled();
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "Meta" }));
+    await pass(QUIET_MS - FRAMES_MS);
+    expect(settled).not.toHaveBeenCalled();
+    await pass(2 * FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
 
   it("wait for two still frames where one frame outlasts the shorter rest", async () => {
     missed = true;
@@ -193,6 +354,7 @@ describe("quiet turns", () => {
     expect(settled).toHaveBeenCalledTimes(1);
 
     window.dispatchEvent(new PointerEvent("pointerdown"));
+    window.dispatchEvent(new PointerEvent("pointerup"));
     const pressed = asked();
     await pass(QUIET_MS - FRAMES_MS);
     expect(pressed).not.toHaveBeenCalled();

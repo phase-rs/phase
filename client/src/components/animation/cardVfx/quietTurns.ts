@@ -38,7 +38,7 @@ function moves(record: MutationRecord): boolean {
     || placeIn(record.oldValue) !== placeIn((record.target as Element).getAttribute("style"));
 }
 
-const PRESS_EVENTS = ["pointerdown", "pointerup", "pointercancel", "keydown", "wheel", "scroll"] as const;
+const REST_EVENTS = ["wheel", "scroll"] as const;
 
 /** `effectMissed` tells whether an effect already ran without the layer. */
 export function createQuietTurns(effectMissed: () => boolean): QuietTurns {
@@ -52,17 +52,61 @@ export function createQuietTurns(effectMissed: () => boolean): QuietTurns {
   let ended = false;
   let raf = 0;
   let task: ReturnType<typeof setTimeout> | undefined;
+  const heldPointers = new Map<number, string>();
+  const heldKeys = new Set<string>();
 
   const onPress = () => {
     pressedAt = performance.now();
   };
+  const onPointerDown = (event: PointerEvent) => {
+    if (event.isPrimary) {
+      for (const [id, type] of heldPointers) {
+        if (type === event.pointerType) heldPointers.delete(id);
+      }
+    }
+    heldPointers.set(event.pointerId, event.pointerType);
+  };
+  const onPointerRelease = (event: PointerEvent) => {
+    heldPointers.delete(event.pointerId);
+    onPress();
+  };
+  // By the physical key: with Shift lifted first, the same key lets go under another character.
+  const keyOf = (event: KeyboardEvent) => event.code || event.key;
+  const onKeyDown = (event: KeyboardEvent) => {
+    heldKeys.add(keyOf(event));
+  };
+  const onKeyUp = (event: KeyboardEvent) => {
+    if (event.key === "Meta") heldKeys.clear();
+    else heldKeys.delete(keyOf(event));
+    onPress();
+  };
+  const releaseAll = () => {
+    if (heldPointers.size === 0 && heldKeys.size === 0) return;
+    heldPointers.clear();
+    heldKeys.clear();
+    onPress();
+  };
+  const onVisibilityChange = () => {
+    if (document.visibilityState === "hidden" || document.hidden) releaseAll();
+  };
   const onPointerMove = (event: PointerEvent) => {
     if (event.buttons !== 0) onPress();
-    else hoveredAt = performance.now();
+    else {
+      if (heldPointers.delete(event.pointerId)) onPress();
+      hoveredAt = performance.now();
+    }
   };
   // Capture phase: inner containers scroll and stop events on their own.
-  for (const type of PRESS_EVENTS) window.addEventListener(type, onPress, { capture: true, passive: true });
+  for (const type of REST_EVENTS) window.addEventListener(type, onPress, { capture: true, passive: true });
+  window.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
+  window.addEventListener("pointerup", onPointerRelease, { capture: true, passive: true });
+  window.addEventListener("pointercancel", onPointerRelease, { capture: true, passive: true });
+  window.addEventListener("keydown", onKeyDown, { capture: true, passive: true });
+  window.addEventListener("keyup", onKeyUp, { capture: true, passive: true });
   window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
+  // Not in the capture phase: there, every element that loses focus would count, as a press moves focus.
+  window.addEventListener("blur", releaseAll);
+  document.addEventListener("visibilitychange", onVisibilityChange, { capture: true, passive: true });
   // JavaScript springs move a card by writing its style every frame, which no
   // animation API reports.
   const moved = () => {
@@ -84,7 +128,13 @@ export function createQuietTurns(effectMissed: () => boolean): QuietTurns {
   function held(): boolean {
     const now = performance.now();
     const { isDragging, diceRoll } = useUiStore.getState();
-    if (useAnimationStore.getState().isPlaying || isDragging || diceRoll) {
+    if (
+      useAnimationStore.getState().isPlaying
+      || isDragging
+      || diceRoll
+      || heldPointers.size > 0
+      || heldKeys.size > 0
+    ) {
       heldAt = now;
       moved();
       return true;
@@ -131,8 +181,15 @@ export function createQuietTurns(effectMissed: () => boolean): QuietTurns {
       cancelAnimationFrame(raf);
       clearTimeout(task);
       mutations.disconnect();
-      for (const type of PRESS_EVENTS) window.removeEventListener(type, onPress, { capture: true });
+      for (const type of REST_EVENTS) window.removeEventListener(type, onPress, { capture: true });
+      window.removeEventListener("pointerdown", onPointerDown, { capture: true });
+      window.removeEventListener("pointerup", onPointerRelease, { capture: true });
+      window.removeEventListener("pointercancel", onPointerRelease, { capture: true });
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+      window.removeEventListener("keyup", onKeyUp, { capture: true });
       window.removeEventListener("pointermove", onPointerMove, { capture: true });
+      window.removeEventListener("blur", releaseAll);
+      document.removeEventListener("visibilitychange", onVisibilityChange, { capture: true });
     },
   };
 }
