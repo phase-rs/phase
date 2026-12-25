@@ -107,6 +107,7 @@ function FormatPicker({
   const runFormat = useDraftStore((s) => s.runFormat);
   const setRunFormat = useDraftStore((s) => s.setRunFormat);
   const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const draftLogOpenerRef = useRef<HTMLButtonElement | null>(null);
   const hasDraftLog = (draftView?.draft_log?.seats.length ?? 0) > 0;
 
   return (
@@ -163,7 +164,10 @@ function FormatPicker({
         {hasDraftLog && (
           <button
             type="button"
-            onClick={() => setDraftLogOpen(true)}
+            onClick={(event) => {
+              draftLogOpenerRef.current = event.currentTarget;
+              setDraftLogOpen(true);
+            }}
             className={menuButtonClass({ tone: "neutral", size: "md" })}
           >
             {t("draftLog.openButton")}
@@ -181,7 +185,11 @@ function FormatPicker({
       </div>
       {error && <p role="alert" className="text-sm text-red-200">{error}</p>}
       {draftLogOpen && draftView && hasDraftLog && (
-        <DraftLogModal view={draftView} onClose={() => setDraftLogOpen(false)} />
+        <DraftLogModal
+          view={draftView}
+          onClose={() => setDraftLogOpen(false)}
+          returnFocusRef={draftLogOpenerRef}
+        />
       )}
     </div>
   );
@@ -197,6 +205,7 @@ function BetweenMatches({
   const runState = useDraftStore((s) => s.runState);
   const runFormat = useDraftStore((s) => s.runFormat);
   const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const draftLogOpenerRef = useRef<HTMLButtonElement | null>(null);
   const hasDraftLog = (draftView?.draft_log?.seats.length ?? 0) > 0;
 
   if (!runState) return null;
@@ -228,7 +237,10 @@ function BetweenMatches({
         {hasDraftLog && (
           <button
             type="button"
-            onClick={() => setDraftLogOpen(true)}
+            onClick={(event) => {
+              draftLogOpenerRef.current = event.currentTarget;
+              setDraftLogOpen(true);
+            }}
             className={menuButtonClass({ tone: "neutral", size: "md" })}
           >
             {t("draftLog.openButton")}
@@ -245,7 +257,11 @@ function BetweenMatches({
       </div>
       {error && <p role="alert" className="text-sm text-red-200">{error}</p>}
       {draftLogOpen && draftView && hasDraftLog && (
-        <DraftLogModal view={draftView} onClose={() => setDraftLogOpen(false)} />
+        <DraftLogModal
+          view={draftView}
+          onClose={() => setDraftLogOpen(false)}
+          returnFocusRef={draftLogOpenerRef}
+        />
       )}
     </div>
   );
@@ -259,6 +275,7 @@ function RunComplete({ onDone, pending, error }: { onDone: () => void; pending: 
   const runState = useDraftStore((s) => s.runState);
   const runFormat = useDraftStore((s) => s.runFormat);
   const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const draftLogOpenerRef = useRef<HTMLButtonElement | null>(null);
   const hasDraftLog = (draftView?.draft_log?.seats.length ?? 0) > 0;
 
   if (!runState) return null;
@@ -305,7 +322,10 @@ function RunComplete({ onDone, pending, error }: { onDone: () => void; pending: 
         {hasDraftLog && (
           <button
             type="button"
-            onClick={() => setDraftLogOpen(true)}
+            onClick={(event) => {
+              draftLogOpenerRef.current = event.currentTarget;
+              setDraftLogOpen(true);
+            }}
             className={menuButtonClass({ tone: "emerald", size: "lg" })}
           >
             {t("draftLog.openButton")}
@@ -323,7 +343,11 @@ function RunComplete({ onDone, pending, error }: { onDone: () => void; pending: 
       </div>
       {error && <p role="alert" className="text-sm text-red-200">{error}</p>}
       {draftLogOpen && draftView && hasDraftLog && (
-        <DraftLogModal view={draftView} onClose={() => setDraftLogOpen(false)} />
+        <DraftLogModal
+          view={draftView}
+          onClose={() => setDraftLogOpen(false)}
+          returnFocusRef={draftLogOpenerRef}
+        />
       )}
     </motion.div>
   );

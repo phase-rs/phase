@@ -1,10 +1,20 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import {
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 
 import type { DraftCardInstance, DraftPlayerView } from "../../adapter/draft-adapter";
 import { menuButtonClass } from "../menu/buttonStyles";
 import type { CardHoverInfo } from "../card/CardPreview";
 import { HoverCardPreview } from "../card/HoverCardPreview";
+import { mouseHoverPreview } from "../deck-builder/hoverPreview";
+import { FocusScope } from "../ui/FocusScope";
+import type { FocusTarget } from "../ui/focusTarget";
 import { useDraftCardFace } from "./DraftCardFace";
 
 interface DraftLogCardTileProps {
@@ -22,21 +32,19 @@ function DraftLogCardTile({ card, instanceId, picked, onHover }: DraftLogCardTil
     : undefined;
   const { src, displayName } = useDraftCardFace(cardName, sourcePrinting, card?.printing);
 
-  const handleEnter = () => {
-    if (!card) return;
-    onHover({
-      name: card.name,
-      sourcePrinting,
-    });
-  };
+  const hoverInfo: CardHoverInfo | null = card
+    ? { name: card.name, sourcePrinting }
+    : null;
+  const hoverProps = hoverInfo ? mouseHoverPreview(onHover, hoverInfo) : {};
 
   return (
     <div
       data-draft-log-card={instanceId}
       data-draft-log-picked={picked ? "true" : "false"}
-      onMouseEnter={handleEnter}
-      onMouseLeave={() => onHover(null)}
-      onFocus={handleEnter}
+      {...hoverProps}
+      onFocus={() => {
+        if (hoverInfo) onHover(hoverInfo);
+      }}
       onBlur={() => onHover(null)}
       tabIndex={0}
       className={`group relative overflow-hidden rounded-lg border transition-all ${
@@ -77,68 +85,84 @@ function DraftLogCardTile({ card, instanceId, picked, onHover }: DraftLogCardTil
 export interface DraftLogModalProps {
   view: DraftPlayerView;
   onClose: () => void;
+  /** Opening control to restore keyboard focus to when the modal closes. */
+  returnFocusRef?: RefObject<FocusTarget | null>;
 }
 
-export function DraftLogModal({ view, onClose }: DraftLogModalProps) {
+export function DraftLogModal({ view, onClose, returnFocusRef }: DraftLogModalProps) {
   const { t } = useTranslation("draft");
   const titleId = useId();
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+
   const draftLog = view.draft_log ?? null;
   const seatLogs = useMemo(() => draftLog?.seats ?? [], [draftLog]);
   const [selectedSeatIndex, setSelectedSeatIndex] = useState<number>(
     () => seatLogs[0]?.seat_index ?? 0,
   );
-  const [stepIndex, setStepIndex] = useState(0);
+  const [selectedPackIdx, setSelectedPackIdx] = useState(0);
+  const [selectedPickIdx, setSelectedPickIdx] = useState(0);
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
 
   const activeSeatLog = useMemo(
     () => seatLogs.find((s) => s.seat_index === selectedSeatIndex) ?? seatLogs[0] ?? null,
     [seatLogs, selectedSeatIndex],
   );
-  const picks = useMemo(() => activeSeatLog?.picks ?? [], [activeSeatLog]);
-  const clampedStep = picks.length > 0 ? Math.min(stepIndex, picks.length - 1) : 0;
-  const activePick = picks[clampedStep] ?? null;
+  const packs = useMemo(() => activeSeatLog?.packs ?? [], [activeSeatLog]);
+  const clampedPackIdx = packs.length > 0 ? Math.min(selectedPackIdx, packs.length - 1) : 0;
+  const activePack = packs[clampedPackIdx] ?? null;
+  const picksInActivePack = activePack?.picks ?? [];
+  const clampedPickIdx = picksInActivePack.length > 0
+    ? Math.min(selectedPickIdx, picksInActivePack.length - 1)
+    : 0;
+  const activePick = picksInActivePack[clampedPickIdx] ?? null;
 
-  const packNumbers = useMemo(() => {
-    const seen = new Set<number>();
-    const list: number[] = [];
-    for (const entry of picks) {
-      if (!seen.has(entry.pack_number)) {
-        seen.add(entry.pack_number);
-        list.push(entry.pack_number);
+  const totalPicks = useMemo(
+    () => packs.reduce((sum, group) => sum + group.picks.length, 0),
+    [packs],
+  );
+  const currentStepNumber = useMemo(() => {
+    let offset = 0;
+    for (let i = 0; i < clampedPackIdx; i++) {
+      offset += packs[i]?.picks.length ?? 0;
+    }
+    return offset + clampedPickIdx + 1;
+  }, [packs, clampedPackIdx, clampedPickIdx]);
+
+  const canStepPrev = clampedPackIdx > 0 || clampedPickIdx > 0;
+  const canStepNext =
+    (activePack !== null && clampedPickIdx + 1 < activePack.picks.length)
+    || clampedPackIdx + 1 < packs.length;
+
+  const stepPrev = () => {
+    if (clampedPickIdx > 0) {
+      setSelectedPickIdx(clampedPickIdx - 1);
+      return;
+    }
+    for (let p = clampedPackIdx - 1; p >= 0; p--) {
+      const len = packs[p]?.picks.length ?? 0;
+      if (len > 0) {
+        setSelectedPackIdx(p);
+        setSelectedPickIdx(len - 1);
+        return;
       }
     }
-    return list;
-  }, [picks]);
+  };
 
-  const picksInActivePack = useMemo(() => {
-    if (!activePick) return [];
-    return picks
-      .map((entry, idx) => ({ entry, idx }))
-      .filter(({ entry }) => entry.pack_number === activePick.pack_number);
-  }, [picks, activePick]);
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
+  const stepNext = () => {
+    if (activePack && clampedPickIdx + 1 < activePack.picks.length) {
+      setSelectedPickIdx(clampedPickIdx + 1);
+      return;
+    }
+    for (let p = clampedPackIdx + 1; p < packs.length; p++) {
+      if ((packs[p]?.picks.length ?? 0) > 0) {
+        setSelectedPackIdx(p);
+        setSelectedPickIdx(0);
         return;
       }
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
-        return;
-      }
-      if (event.key === "ArrowLeft") {
-        event.preventDefault();
-        setStepIndex((cur) => (picks.length > 0 ? Math.max(0, Math.min(cur, picks.length - 1) - 1) : 0));
-      } else if (event.key === "ArrowRight") {
-        event.preventDefault();
-        setStepIndex((cur) => (picks.length > 0 ? Math.min(picks.length - 1, cur + 1) : 0));
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose, picks.length]);
+    }
+  };
 
   const seatDisplayName = (seatIdx: number): { name: string; isBot: boolean } => {
     const seat = view.seats.find((s) => s.seat_index === seatIdx);
@@ -148,11 +172,6 @@ export function DraftLogModal({ view, onClose }: DraftLogModalProps) {
     };
   };
 
-  const pickedSet = useMemo(
-    () => new Set(activePick?.picked_instance_ids ?? []),
-    [activePick],
-  );
-
   const pickedCardNames = useMemo(() => {
     if (!activePick || !draftLog) return "";
     return activePick.picked_instance_ids
@@ -160,207 +179,249 @@ export function DraftLogModal({ view, onClose }: DraftLogModalProps) {
       .join(", ");
   }, [activePick, draftLog, t]);
 
-  const otherSeatsHidden = seatLogs.length === 1 && view.seats.length > 1;
+  const visibilityNotice = draftLog?.visibility === "OwnSeatUntilComplete"
+    ? t("draftLog.otherSeatsHidden")
+    : draftLog?.visibility === "OwnSeatOnly"
+      ? t("draftLog.otherSeatsHiddenOutsideDraft")
+      : null;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={titleId}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-6"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
+    <FocusScope
+      active
+      containerRef={dialogRef}
+      ownerRef={overlayRef}
+      initialFocusRef={closeButtonRef}
+      returnFocusRef={returnFocusRef}
+      onEscape={onClose}
     >
-      <HoverCardPreview
-        card={hoveredCard}
-        hoverDelayMs={0}
-        mobileLayout="compact"
-        onDismiss={() => setHoveredCard(null)}
-      />
-      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-white/15 bg-gray-950 shadow-2xl">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-6">
-          <div className="flex flex-wrap items-center gap-3">
-            <h2 id={titleId} className="menu-display text-xl text-white">
-              {t("draftLog.title")}
-            </h2>
-            {otherSeatsHidden && (
-              <span className="rounded-full border border-white/15 bg-white/5 px-2.5 py-0.5 text-xs text-white/65">
-                {t("draftLog.otherSeatsHidden")}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className={menuButtonClass({ tone: "neutral", size: "sm" })}
-          >
-            {t("draftLog.close")}
-          </button>
-        </div>
+      {({ onKeyDown: scopeOnKeyDown }) => {
+        const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+          scopeOnKeyDown(event);
+          if (event.defaultPrevented) return;
+          const target = event.target as HTMLElement | null;
+          if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
+            return;
+          }
+          if (event.key === "ArrowLeft") {
+            event.preventDefault();
+            stepPrev();
+          } else if (event.key === "ArrowRight") {
+            event.preventDefault();
+            stepNext();
+          }
+        };
 
-        {/* Seat switcher (when multiple seats are visible) */}
-        {seatLogs.length > 1 && (
+        return (
           <div
-            role="tablist"
-            aria-label={t("draftLog.seatLabel")}
-            className="flex flex-wrap items-center gap-1.5 border-b border-white/10 bg-white/[0.02] px-4 py-2.5 sm:px-6"
+            ref={overlayRef}
+            onKeyDown={handleKeyDown}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-6"
+            onClick={(event) => {
+              if (event.target === event.currentTarget) onClose();
+            }}
           >
-            {seatLogs.map((seatLog) => {
-              const info = seatDisplayName(seatLog.seat_index);
-              const selected = activeSeatLog?.seat_index === seatLog.seat_index;
-              return (
-                <button
-                  key={seatLog.seat_index}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  onClick={() => {
-                    setSelectedSeatIndex(seatLog.seat_index);
-                    setStepIndex(0);
-                  }}
-                  className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                    selected
-                      ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-100"
-                      : "border-white/10 bg-white/5 text-white/70 hover:border-white/25 hover:text-white"
-                  }`}
-                >
-                  <span>{info.name}</span>
-                  {info.isBot && (
-                    <span className="rounded bg-white/10 px-1 py-0.5 text-[10px] text-white/60">
-                      {t("draftLog.botBadge")}
+            <HoverCardPreview
+              card={hoveredCard}
+              hoverDelayMs={0}
+              mobileLayout="compact"
+              onDismiss={() => setHoveredCard(null)}
+            />
+            <div
+              ref={dialogRef}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby={titleId}
+              tabIndex={-1}
+              className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-white/15 bg-gray-950 shadow-2xl focus:outline-none"
+            >
+              {/* Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-6">
+                <div className="flex flex-wrap items-center gap-3">
+                  <h2 id={titleId} className="menu-display text-xl text-white">
+                    {t("draftLog.title")}
+                  </h2>
+                  {visibilityNotice && (
+                    <span className="rounded-full border border-white/15 bg-white/5 px-2.5 py-0.5 text-xs text-white/65">
+                      {visibilityNotice}
                     </span>
                   )}
+                </div>
+                <button
+                  ref={closeButtonRef}
+                  type="button"
+                  onClick={onClose}
+                  className={menuButtonClass({ tone: "neutral", size: "sm" })}
+                >
+                  {t("draftLog.close")}
                 </button>
-              );
-            })}
-          </div>
-        )}
-
-        {activePick && draftLog ? (
-          <>
-            {/* Pack & pick navigation */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-6">
-              <div className="flex flex-wrap items-center gap-2">
-                {packNumbers.map((packNum) => {
-                  const active = activePick.pack_number === packNum;
-                  return (
-                    <button
-                      key={packNum}
-                      type="button"
-                      onClick={() => {
-                        const firstInPack = picks.findIndex((p) => p.pack_number === packNum);
-                        if (firstInPack >= 0) setStepIndex(firstInPack);
-                      }}
-                      className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                        active
-                          ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-100"
-                          : "border-white/10 bg-white/5 text-white/65 hover:border-white/25 hover:text-white"
-                      }`}
-                    >
-                      {t("draftLog.packTab", { pack: packNum + 1 })}
-                    </button>
-                  );
-                })}
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setStepIndex((cur) => Math.max(0, cur - 1))}
-                  disabled={clampedStep <= 0}
-                  className={menuButtonClass({
-                    tone: "neutral",
-                    size: "xs",
-                    disabled: clampedStep <= 0,
-                  })}
+              {/* Seat switcher (when multiple seats are visible) */}
+              {seatLogs.length > 1 && (
+                <div
+                  role="tablist"
+                  aria-label={t("draftLog.seatLabel")}
+                  className="flex flex-wrap items-center gap-1.5 border-b border-white/10 bg-white/[0.02] px-4 py-2.5 sm:px-6"
                 >
-                  {t("draftLog.previousPick")}
-                </button>
-                <span className="min-w-[8.5rem] text-center text-xs font-medium text-white/85">
-                  {t("draftLog.packPickHeading", {
-                    pack: activePick.pack_number + 1,
-                    pick: activePick.pick_number + 1,
+                  {seatLogs.map((seatLog) => {
+                    const { name, isBot } = seatDisplayName(seatLog.seat_index);
+                    const active = activeSeatLog?.seat_index === seatLog.seat_index;
+                    return (
+                      <button
+                        key={seatLog.seat_index}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => {
+                          setSelectedSeatIndex(seatLog.seat_index);
+                          setSelectedPackIdx(0);
+                          setSelectedPickIdx(0);
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                          active
+                            ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-100"
+                            : "border-white/10 bg-white/[0.03] text-white/70 hover:border-white/25 hover:text-white"
+                        }`}
+                      >
+                        <span>{name}</span>
+                        {isBot && (
+                          <span className="rounded bg-white/10 px-1 py-0.2 text-[10px] text-white/60">
+                            {t("draftLog.botBadge")}
+                          </span>
+                        )}
+                      </button>
+                    );
                   })}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setStepIndex((cur) => Math.min(picks.length - 1, cur + 1))}
-                  disabled={clampedStep >= picks.length - 1}
-                  className={menuButtonClass({
-                    tone: "neutral",
-                    size: "xs",
-                    disabled: clampedStep >= picks.length - 1,
-                  })}
-                >
-                  {t("draftLog.nextPick")}
-                </button>
-              </div>
-            </div>
+                </div>
+              )}
 
-            {/* Pick timeline pills for active pack */}
-            <div className="flex flex-wrap items-center gap-1 border-b border-white/10 bg-white/[0.015] px-4 py-2 sm:px-6">
-              {picksInActivePack.map(({ entry, idx }) => {
-                const active = idx === clampedStep;
-                return (
-                  <button
-                    key={`${entry.pack_number}-${entry.pick_number}-${idx}`}
-                    type="button"
-                    onClick={() => setStepIndex(idx)}
-                    aria-current={active ? "step" : undefined}
-                    className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                      active
-                        ? "bg-emerald-500/90 text-gray-950"
-                        : "bg-white/5 text-white/65 hover:bg-white/15 hover:text-white"
-                    }`}
-                  >
-                    {t("draftLog.pickPill", {
-                      pack: entry.pack_number + 1,
-                      pick: entry.pick_number + 1,
+              {draftLog && activePick && activePack ? (
+                <>
+                  {/* Pack selector + step navigation */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-2.5 sm:px-6">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {packs.map((packGroup, packIdx) => {
+                        const active = packIdx === clampedPackIdx;
+                        return (
+                          <button
+                            key={packGroup.pack_number}
+                            type="button"
+                            onClick={() => {
+                              setSelectedPackIdx(packIdx);
+                              setSelectedPickIdx(0);
+                            }}
+                            aria-pressed={active}
+                            className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                              active
+                                ? "border-sky-400/70 bg-sky-500/20 text-sky-100"
+                                : "border-white/10 bg-white/[0.03] text-white/70 hover:border-white/25 hover:text-white"
+                            }`}
+                          >
+                            {t("draftLog.packTab", { pack: packGroup.pack_number + 1 })}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={stepPrev}
+                        disabled={!canStepPrev}
+                        className={menuButtonClass({
+                          tone: "neutral",
+                          size: "xs",
+                          disabled: !canStepPrev,
+                        })}
+                      >
+                        {t("draftLog.previousPick")}
+                      </button>
+                      <span className="min-w-[8.5rem] text-center text-xs font-medium text-white/85">
+                        {t("draftLog.packPickHeading", {
+                          pack: activePick.pack_number + 1,
+                          pick: activePick.pick_number + 1,
+                        })}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={stepNext}
+                        disabled={!canStepNext}
+                        className={menuButtonClass({
+                          tone: "neutral",
+                          size: "xs",
+                          disabled: !canStepNext,
+                        })}
+                      >
+                        {t("draftLog.nextPick")}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Pick timeline pills for active pack */}
+                  <div className="flex flex-wrap items-center gap-1 border-b border-white/10 bg-white/[0.015] px-4 py-2 sm:px-6">
+                    {picksInActivePack.map((entry, idx) => {
+                      const active = idx === clampedPickIdx;
+                      return (
+                        <button
+                          key={`${entry.pack_number}-${entry.pick_number}-${idx}`}
+                          type="button"
+                          onClick={() => setSelectedPickIdx(idx)}
+                          aria-current={active ? "step" : undefined}
+                          className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                            active
+                              ? "bg-emerald-500/90 text-gray-950"
+                              : "bg-white/5 text-white/65 hover:bg-white/15 hover:text-white"
+                          }`}
+                        >
+                          {t("draftLog.pickPill", {
+                            pack: entry.pack_number + 1,
+                            pick: entry.pick_number + 1,
+                          })}
+                        </button>
+                      );
                     })}
-                  </button>
-                );
-              })}
-              <span className="ml-auto text-[11px] text-white/45">
-                {t("draftLog.stepProgress", { current: clampedStep + 1, total: picks.length })}
-              </span>
-            </div>
+                    <span className="ml-auto text-[11px] text-white/45">
+                      {t("draftLog.stepProgress", { current: currentStepNumber, total: totalPicks })}
+                    </span>
+                  </div>
 
-            {/* Pick summary + card grid */}
-            <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm">
-                <p className="font-medium text-emerald-300">
-                  {t("draftLog.pickedSummary", { cards: pickedCardNames })}
-                </p>
-                <span className="text-xs text-white/50">
-                  {t("draftLog.packCardsCount", { count: activePick.pack_instance_ids.length })}
-                </span>
-              </div>
+                  {/* Pick summary + card grid */}
+                  <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+                      <p className="font-medium text-emerald-300">
+                        {t("draftLog.pickedSummary", { cards: pickedCardNames })}
+                      </p>
+                      <span className="text-xs text-white/50">
+                        {t("draftLog.packCardsCount", { count: activePick.pack_cards.length })}
+                      </span>
+                    </div>
 
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-                {activePick.pack_instance_ids.map((instanceId) => (
-                  <DraftLogCardTile
-                    key={instanceId}
-                    card={draftLog.cards[instanceId] ?? null}
-                    instanceId={instanceId}
-                    picked={pickedSet.has(instanceId)}
-                    onHover={setHoveredCard}
-                  />
-                ))}
-              </div>
-            </div>
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                      {activePick.pack_cards.map(({ instance_id, picked }) => (
+                        <DraftLogCardTile
+                          key={instance_id}
+                          card={draftLog.cards[instance_id] ?? null}
+                          instanceId={instance_id}
+                          picked={picked}
+                          onHover={setHoveredCard}
+                        />
+                      ))}
+                    </div>
+                  </div>
 
-            <div className="border-t border-white/10 px-4 py-2 text-center text-[11px] text-white/40 sm:px-6">
-              {t("draftLog.keyboardHint")}
+                  <div className="border-t border-white/10 px-4 py-2 text-center text-[11px] text-white/40 sm:px-6">
+                    {t("draftLog.keyboardHint")}
+                  </div>
+                </>
+              ) : (
+                <div className="px-6 py-12 text-center text-sm text-white/60">
+                  {t("draftLog.empty")}
+                </div>
+              )}
             </div>
-          </>
-        ) : (
-          <div className="px-6 py-12 text-center text-sm text-white/60">
-            {t("draftLog.empty")}
           </div>
-        )}
-      </div>
-    </div>
+        );
+      }}
+    </FocusScope>
   );
 }

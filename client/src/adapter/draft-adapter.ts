@@ -46,28 +46,50 @@ export type DraftSeatDeckSubmission = DraftPlayerView & {
   } | null;
 };
 
-/** One recorded pick step for a seat (`draft_core::types::DraftPickLogEntry`). */
-export interface DraftPickLogEntry {
+/** Engine-authoritative visibility state for `DraftLogView` (`draft_core::view::DraftLogVisibility`). */
+export type DraftLogVisibility =
+  | "OwnSeatUntilComplete"
+  | "OwnSeatOnly"
+  | "AllSeats";
+
+/** One card inside a recorded pack snapshot (`draft_core::view::DraftLogPackCardView`). */
+export interface DraftLogPackCardView {
+  instance_id: string;
+  picked: boolean;
+}
+
+/** One display-ready pick step (`draft_core::view::DraftLogPickView`). */
+export interface DraftLogPickView {
   pack_number: number;
   pick_number: number;
-  pack_instance_ids: string[];
+  pack_cards: DraftLogPackCardView[];
   picked_instance_ids: string[];
+}
+
+/** One pack's picks for a seat (`draft_core::view::DraftLogPackGroupView`). */
+export interface DraftLogPackGroupView {
+  pack_number: number;
+  picks: DraftLogPickView[];
 }
 
 /** One seat's visible pick history (`draft_core::view::SeatDraftLogView`). */
 export interface SeatDraftLogView {
   seat_index: number;
-  picks: DraftPickLogEntry[];
+  packs: DraftLogPackGroupView[];
 }
 
 /**
  * Engine-projected pick history for a player view (`draft_core::view::DraftLogView`).
  *
- * Before `DraftStatus::Complete`, `seats` contains only the viewer's own seat.
- * At `DraftStatus::Complete`, `seats` contains every seat in the pod.
+ * `visibility` is published by `draft_log_for_player` as the single authority:
+ * - `OwnSeatUntilComplete`: only the viewer's seat is exposed until completion.
+ * - `OwnSeatOnly`: only the viewer's seat is exposed because post-draft
+ *   multiplayer play occurs outside the draft session (e.g. Commander Draft).
+ * - `AllSeats`: every seat with recorded picks is exposed.
  * `cards` holds metadata only for instance IDs referenced by visible entries.
  */
 export interface DraftLogView {
+  visibility: DraftLogVisibility;
   seats: SeatDraftLogView[];
   cards: Record<string, DraftCardInstance>;
 }

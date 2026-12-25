@@ -961,6 +961,7 @@ function RoundCompleteView({ responsiveLayout }: { responsiveLayout: ResponsiveD
   const deckSubmissionOpen = view?.deck_submission_open === true;
   const [editing, setEditing] = useState(false);
   const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const draftLogOpenerRef = useRef<HTMLButtonElement | null>(null);
   const hasDraftLog = (view?.draft_log?.seats.length ?? 0) > 0;
 
   // On desktop a native host's controls sit in a strip at the top of this
@@ -1014,7 +1015,10 @@ function RoundCompleteView({ responsiveLayout }: { responsiveLayout: ResponsiveD
         {hasDraftLog && (
           <button
             type="button"
-            onClick={() => setDraftLogOpen(true)}
+            onClick={(event) => {
+              draftLogOpenerRef.current = event.currentTarget;
+              setDraftLogOpen(true);
+            }}
             className={menuButtonClass({ tone: "neutral", size: "md" })}
           >
             {t("draftLog.openButton")}
@@ -1022,7 +1026,11 @@ function RoundCompleteView({ responsiveLayout }: { responsiveLayout: ResponsiveD
         )}
       </div>
       {draftLogOpen && view && hasDraftLog && (
-        <DraftLogModal view={view} onClose={() => setDraftLogOpen(false)} />
+        <DraftLogModal
+          view={view}
+          onClose={() => setDraftLogOpen(false)}
+          returnFocusRef={draftLogOpenerRef}
+        />
       )}
     </div>
   );
@@ -1714,6 +1722,7 @@ function CompleteView({ onLeave }: { onLeave: () => void }) {
   // attribute the browser enforces and the class that shows it.
   const launchDisabled = launchInFlight;
   const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const draftLogOpenerRef = useRef<HTMLButtonElement | null>(null);
   const hasDraftLog = (view?.draft_log?.seats.length ?? 0) > 0;
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col items-center gap-6 py-8">
@@ -1797,7 +1806,10 @@ function CompleteView({ onLeave }: { onLeave: () => void }) {
         {hasDraftLog && (
           <button
             type="button"
-            onClick={() => setDraftLogOpen(true)}
+            onClick={(event) => {
+              draftLogOpenerRef.current = event.currentTarget;
+              setDraftLogOpen(true);
+            }}
             className={menuButtonClass({ tone: "neutral", size: "md" })}
           >
             {t("draftLog.openButton")}
@@ -1811,7 +1823,11 @@ function CompleteView({ onLeave }: { onLeave: () => void }) {
         </button>
       </div>
       {draftLogOpen && view && hasDraftLog && (
-        <DraftLogModal view={view} onClose={() => setDraftLogOpen(false)} />
+        <DraftLogModal
+          view={view}
+          onClose={() => setDraftLogOpen(false)}
+          returnFocusRef={draftLogOpenerRef}
+        />
       )}
     </div>
   );

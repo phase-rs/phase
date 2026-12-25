@@ -805,6 +805,7 @@ function WorkspaceDeckBuilder({
   // The Settings popup, opened at its Deck builder section from a layout control.
   const [layoutSettingsOpen, setLayoutSettingsOpen] = useState(false);
   const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const draftLogOpenerRef = useRef<HTMLButtonElement | null>(null);
   // Whichever Settings button the builder shows: focus returns there when the
   // popup closes, even after a layout chosen in it moved the button.
   const layoutSettingsButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -1508,7 +1509,10 @@ function WorkspaceDeckBuilder({
   const draftLogControl = hasDraftLog ? (
     <button
       type="button"
-      onClick={() => setDraftLogOpen(true)}
+      onClick={(event) => {
+        draftLogOpenerRef.current = event.currentTarget;
+        setDraftLogOpen(true);
+      }}
       className={menuButtonClass({
         tone: "neutral",
         size: "xs",
@@ -1877,7 +1881,11 @@ function WorkspaceDeckBuilder({
         />
       )}
       {draftLogOpen && hasDraftLog && (
-        <DraftLogModal view={view} onClose={() => setDraftLogOpen(false)} />
+        <DraftLogModal
+          view={view}
+          onClose={() => setDraftLogOpen(false)}
+          returnFocusRef={draftLogOpenerRef}
+        />
       )}
       <HoverCardPreview
         // The Inspector shows the card in its panel instead of a floating preview.

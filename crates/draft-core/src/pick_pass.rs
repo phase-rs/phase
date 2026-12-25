@@ -1899,7 +1899,9 @@ mod tests {
         config.flow = DraftFlow::FifoAsync;
         config.pod_size = 2;
         config.pack_count = 1;
-        config.cards_per_pack = 4;
+        // 5 cards -> pick 1 + burn 1 leaves 3 (passed) -> pick 1 + burn 1 leaves 1
+        // (<= discard_threshold 1), which MUST be discarded specifically by threshold.
+        config.cards_per_pack = 5;
         config.selection_policy = DraftSelectionPolicy {
             burns_per_pick: 1,
             discard_threshold: 1,
@@ -1914,21 +1916,19 @@ mod tests {
         .unwrap();
         let source = FixturePackSource {
             set_code: "TST".to_string(),
-            cards_per_pack: 4,
+            cards_per_pack: 5,
         };
         session::apply_at(&mut session, DraftAction::StartDraft, Some(&source), 1_000).unwrap();
 
-        // Seat 0 picks 1 and burns 1 from its 4-card pack; remaining 2 pass to seat 1.
+        // Seat 0 picks 1 and burns 1 from its 5-card pack; remaining 3 pass to seat 1.
         let seat0_prompt = session.fifo.as_ref().unwrap().seats[0]
             .prompt
             .as_ref()
             .unwrap()
             .id
             .clone();
-        let seat0_pack_ids: Vec<String> = session
-            .head_pack(0)
-            .unwrap()
-            .0
+        let seat0_pack_cards = session.head_pack(0).unwrap().0.clone();
+        let seat0_pack_ids: Vec<String> = seat0_pack_cards
             .iter()
             .map(|c| c.instance_id.clone())
             .collect();
@@ -1946,13 +1946,24 @@ mod tests {
         )
         .unwrap();
 
-        // Finish remaining steps until Deckbuilding so threshold discards occur too.
+        // Finish remaining steps via DraftAction::Select and capture every
+        // threshold-discarded card ID reported by SelectionAccepted.
+        let mut threshold_discarded_ids: Vec<String> = Vec::new();
         let mut now_ms = 1_200u64;
         while session.status == DraftStatus::Drafting {
             let mut progressed = false;
             for seat in 0..2u8 {
                 if let Some(action) = legal_auto_selection(&session, seat) {
-                    session::apply_at(&mut session, action, None, now_ms).unwrap();
+                    let deltas = session::apply_at(&mut session, action, None, now_ms).unwrap();
+                    for delta in deltas {
+                        if let DraftDelta::SelectionAccepted {
+                            discarded_card_instance_ids,
+                            ..
+                        } = delta
+                        {
+                            threshold_discarded_ids.extend(discarded_card_instance_ids);
+                        }
+                    }
                     now_ms += 100;
                     progressed = true;
                 }
@@ -1961,6 +1972,11 @@ mod tests {
         }
 
         assert_eq!(session.status, DraftStatus::Deckbuilding);
+        assert_eq!(
+            threshold_discarded_ids.len(),
+            2,
+            "each 5-card pack must discard exactly 1 card by threshold after 2 pick+burn steps"
+        );
         assert_eq!(session.pick_log[0][0].pack_number, 0);
         assert_eq!(session.pick_log[0][0].pick_number, 0);
         assert_eq!(session.pick_log[0][0].pack_instance_ids, seat0_pack_ids);
@@ -1968,8 +1984,44 @@ mod tests {
             session.pick_log[0][0].picked_instance_ids,
             vec![seat0_pack_ids[0].clone()]
         );
-        // Burned and threshold-discarded cards are retained for DraftLogView resolution.
-        assert!(!session.removed_pick_log_cards.is_empty());
+
+        // Verify the exact threshold-discarded card from seat 0's opened pack
+        // (seat0_pack_cards[4], after seat 0 took [0]/burned [1] and seat 1
+        // took [2]/burned [3]) was removed with DraftRemovalReason::Threshold
+        // AND recorded in `removed_pick_log_cards` AND projected into `DraftLogView.cards`.
+        let expected_threshold_card = &seat0_pack_cards[4];
+        assert!(
+            threshold_discarded_ids.contains(&expected_threshold_card.instance_id),
+            "remaining card {} must be discarded by threshold",
+            expected_threshold_card.instance_id
+        );
+        assert!(
+            session
+                .fifo
+                .as_ref()
+                .unwrap()
+                .removed
+                .iter()
+                .any(|removed| {
+                    removed.card_instance_id == expected_threshold_card.instance_id
+                        && removed.reason == DraftRemovalReason::Threshold
+                }),
+            "threshold removal must be recorded in fifo.removed with DraftRemovalReason::Threshold"
+        );
+        let retained_threshold_card = session
+            .removed_pick_log_cards
+            .iter()
+            .find(|card| card.instance_id == expected_threshold_card.instance_id)
+            .expect("threshold-discarded card must be retained in removed_pick_log_cards");
+        assert_eq!(retained_threshold_card.name, expected_threshold_card.name);
+        assert_eq!(
+            retained_threshold_card.set_code,
+            expected_threshold_card.set_code
+        );
+        assert_eq!(
+            retained_threshold_card.collector_number,
+            expected_threshold_card.collector_number
+        );
 
         session.status = DraftStatus::Complete;
         let view = crate::view::filter_for_player(&session, 0);
@@ -1977,66 +2029,316 @@ mod tests {
             .draft_log
             .expect("complete FIFO draft exposes draft_log");
         assert_eq!(log.seats.len(), 2);
+        let projected_threshold_card = log
+            .cards
+            .get(&expected_threshold_card.instance_id)
+            .expect("threshold-discarded card must project into DraftLogView.cards");
+        assert_eq!(projected_threshold_card.name, expected_threshold_card.name);
+        assert_eq!(
+            projected_threshold_card.set_code,
+            expected_threshold_card.set_code
+        );
+        assert_eq!(
+            projected_threshold_card.collector_number,
+            expected_threshold_card.collector_number
+        );
         for seat_log in &log.seats {
-            for entry in &seat_log.picks {
-                for id in entry
-                    .pack_instance_ids
-                    .iter()
-                    .chain(&entry.picked_instance_ids)
-                {
-                    assert!(
-                        log.cards.contains_key(id),
-                        "card {id} (including burned/threshold cards) must resolve in DraftLogView.cards"
-                    );
+            for pack_group in &seat_log.packs {
+                for pick in &pack_group.picks {
+                    for id in pick
+                        .pack_cards
+                        .iter()
+                        .map(|c| &c.instance_id)
+                        .chain(&pick.picked_instance_ids)
+                    {
+                        assert!(
+                            log.cards.contains_key(id),
+                            "card {id} (including burned/threshold cards) must resolve in DraftLogView.cards"
+                        );
+                    }
                 }
             }
         }
     }
 
+    const COGWORK_LIBRARIAN_ID: &str = "cns-58-cogwork-librarian";
+
+    /// Deals the printed Cogwork Librarian (CNS #58, CR 905.2 / CR 905.2c)
+    /// into seat 0's pack 0 so tests draft it legally before spending it.
+    struct LibrarianPackSource {
+        cards_per_pack: u8,
+    }
+
+    impl crate::pack_source::PackSource for LibrarianPackSource {
+        fn generate_pack(
+            &self,
+            rng: &mut dyn rand::RngCore,
+            seat: u8,
+            pack_number: u8,
+        ) -> DraftPack {
+            let mut pack = FixturePackSource {
+                set_code: "TST".to_string(),
+                cards_per_pack: self.cards_per_pack,
+            }
+            .generate_pack(rng, seat, pack_number);
+            if seat == 0 && pack_number == 0 {
+                pack.0[0] = DraftCardInstance {
+                    instance_id: COGWORK_LIBRARIAN_ID.to_string(),
+                    name: "Cogwork Librarian".to_string(),
+                    set_code: "CNS".to_string(),
+                    collector_number: "58".to_string(),
+                    printing: None,
+                    rarity: "common".to_string(),
+                    colors: Vec::new(),
+                    cmc: 4,
+                    type_line: "Artifact Creature — Construct".to_string(),
+                    draft_effect: Some(engine::types::card::DraftEffect::AdditionalPick),
+                };
+            }
+            pack
+        }
+    }
+
+    /// CR 905.2 / CR 905.2c: Cogwork Librarian ("Draft this card face up. As you
+    /// draft a card, you may draft an additional card from that booster pack. If
+    /// you do, put this card into that booster pack.") drafted on pick 0 and
+    /// spent on pick 1 via the legacy `DraftAction::PickWithDraftEffect` path.
     #[test]
-    fn pick_with_draft_effect_records_pre_pick_pack_and_both_picked_ids() {
-        let (mut session, source) = test_session(2);
-        start_draft(&mut session, &source);
+    fn pick_with_draft_effect_after_drafting_librarian_logs_second_pick_and_both_ids() {
+        let (base, _) = test_session(2);
+        let mut config = base.config;
+        config.pod_size = 2;
+        config.pack_count = 1;
+        config.cards_per_pack = 4;
+        let mut session = DraftSession::new(config, base.seats, "LIBLEG".to_string());
+        let source = LibrarianPackSource { cards_per_pack: 4 };
+        session::apply(&mut session, DraftAction::StartDraft, Some(&source)).unwrap();
 
-        // Give seat 0 an AdditionalPick card in its pool (e.g. Cogwork Librarian).
-        let effect_card = DraftCardInstance {
-            instance_id: "effect-librarian".to_string(),
-            name: "Cogwork Librarian".to_string(),
-            set_code: "CNS".to_string(),
-            collector_number: "58".to_string(),
-            rarity: "common".to_string(),
-            printing: None,
-            colors: Vec::new(),
-            cmc: 4,
-            type_line: "Artifact Creature — Construct".to_string(),
-            draft_effect: Some(engine::types::card::DraftEffect::AdditionalPick),
-        };
-        session.pools[0].push(effect_card);
-
-        let pack_ids_before: Vec<String> = session.current_pack[0]
+        // Pick 0: seat 0 legally drafts Cogwork Librarian; seat 1 drafts its first card.
+        let seat0_pack0_ids: Vec<String> = session.current_pack[0]
             .as_ref()
             .unwrap()
             .0
             .iter()
             .map(|c| c.instance_id.clone())
             .collect();
-        let chosen = vec![pack_ids_before[0].clone(), pack_ids_before[1].clone()];
+        assert_eq!(seat0_pack0_ids[0], COGWORK_LIBRARIAN_ID);
+        let seat1_first_pick = session.current_pack[1].as_ref().unwrap().0[0]
+            .instance_id
+            .clone();
+        session::apply(
+            &mut session,
+            DraftAction::Pick {
+                seat: 0,
+                card_instance_ids: vec![COGWORK_LIBRARIAN_ID.to_string()],
+            },
+            None,
+        )
+        .unwrap();
+        session::apply(
+            &mut session,
+            DraftAction::Pick {
+                seat: 1,
+                card_instance_ids: vec![seat1_first_pick],
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(session.pick_number, 1);
+
+        // Pick 1: seat 0 receives seat 1's 3-card pack and spends Cogwork Librarian
+        // to take 2 cards and put Cogwork Librarian into that booster pack.
+        let second_pack_ids: Vec<String> = session.current_pack[0]
+            .as_ref()
+            .unwrap()
+            .0
+            .iter()
+            .map(|c| c.instance_id.clone())
+            .collect();
+        assert_eq!(second_pack_ids.len(), 3);
+        let chosen = vec![second_pack_ids[0].clone(), second_pack_ids[1].clone()];
 
         session::apply(
             &mut session,
             DraftAction::PickWithDraftEffect {
                 seat: 0,
-                effect_card_instance_id: "effect-librarian".to_string(),
+                effect_card_instance_id: COGWORK_LIBRARIAN_ID.to_string(),
                 card_instance_ids: chosen.clone(),
             },
             None,
         )
         .unwrap();
 
-        assert_eq!(session.pick_log[0].len(), 1);
+        assert_eq!(session.pick_log[0].len(), 2);
         assert_eq!(session.pick_log[0][0].pack_number, 0);
         assert_eq!(session.pick_log[0][0].pick_number, 0);
-        assert_eq!(session.pick_log[0][0].pack_instance_ids, pack_ids_before);
-        assert_eq!(session.pick_log[0][0].picked_instance_ids, chosen);
+        assert_eq!(session.pick_log[0][0].pack_instance_ids, seat0_pack0_ids);
+        assert_eq!(
+            session.pick_log[0][0].picked_instance_ids,
+            vec![COGWORK_LIBRARIAN_ID.to_string()]
+        );
+        assert_eq!(session.pick_log[0][1].pack_number, 0);
+        assert_eq!(session.pick_log[0][1].pick_number, 1);
+        assert_eq!(session.pick_log[0][1].pack_instance_ids, second_pack_ids);
+        assert_eq!(session.pick_log[0][1].picked_instance_ids, chosen);
+        assert!(
+            !session.pools[0]
+                .iter()
+                .any(|c| c.instance_id == COGWORK_LIBRARIAN_ID),
+            "Cogwork Librarian must leave seat 0's pool when spent"
+        );
+        assert!(
+            session.current_pack[0]
+                .as_ref()
+                .unwrap()
+                .0
+                .iter()
+                .any(|c| c.instance_id == COGWORK_LIBRARIAN_ID),
+            "Cogwork Librarian must be placed into the booster pack"
+        );
+    }
+
+    /// CR 905.2 / CR 905.2c: Cogwork Librarian drafted on step 0 and spent on
+    /// step 1 via the composed FIFO `DraftAction::Select` path.
+    #[test]
+    fn fifo_composed_effect_selection_after_drafting_librarian_logs_second_pick_and_both_ids() {
+        let (base, _) = test_session(2);
+        let mut config = base.config;
+        config.flow = DraftFlow::FifoAsync;
+        config.pod_size = 2;
+        config.pack_count = 1;
+        config.cards_per_pack = 4;
+        config.selection_policy = DraftSelectionPolicy {
+            burns_per_pick: 0,
+            discard_threshold: 0,
+        };
+        let mut session = DraftSession::new_fifo(
+            config,
+            base.seats,
+            "LIBFIFO".to_string(),
+            DraftSessionId("lib-fifo".to_string()),
+        )
+        .unwrap();
+        let source = LibrarianPackSource { cards_per_pack: 4 };
+        session::apply_at(&mut session, DraftAction::StartDraft, Some(&source), 1_000).unwrap();
+
+        // Step 0: seat 0 legally drafts Cogwork Librarian; seat 1 drafts 1 card
+        // from its pack so its remaining 3-card pack queues at seat 0's head.
+        let seat0_prompt0 = session.fifo.as_ref().unwrap().seats[0]
+            .prompt
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        let seat0_pack0_ids: Vec<String> = session
+            .head_pack(0)
+            .unwrap()
+            .0
+            .iter()
+            .map(|c| c.instance_id.clone())
+            .collect();
+        assert_eq!(seat0_pack0_ids[0], COGWORK_LIBRARIAN_ID);
+        session::apply_at(
+            &mut session,
+            DraftAction::Select {
+                seat: 0,
+                prompt_id: seat0_prompt0,
+                picked_card_instance_ids: vec![COGWORK_LIBRARIAN_ID.to_string()],
+                burned_card_instance_ids: Vec::new(),
+                effect_card_instance_ids: Vec::new(),
+            },
+            None,
+            1_100,
+        )
+        .unwrap();
+
+        let seat1_prompt0 = session.fifo.as_ref().unwrap().seats[1]
+            .prompt
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        let seat1_pick0 = session.head_pack(1).unwrap().0[0].instance_id.clone();
+        session::apply_at(
+            &mut session,
+            DraftAction::Select {
+                seat: 1,
+                prompt_id: seat1_prompt0,
+                picked_card_instance_ids: vec![seat1_pick0],
+                burned_card_instance_ids: Vec::new(),
+                effect_card_instance_ids: Vec::new(),
+            },
+            None,
+            1_200,
+        )
+        .unwrap();
+
+        // Step 1: seat 0 spends Cogwork Librarian on the passed 3-card pack.
+        let seat0_prompt1 = session.fifo.as_ref().unwrap().seats[0]
+            .prompt
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        let second_pack_ids: Vec<String> = session
+            .head_pack(0)
+            .unwrap()
+            .0
+            .iter()
+            .map(|c| c.instance_id.clone())
+            .collect();
+        assert_eq!(second_pack_ids.len(), 3);
+        let chosen = vec![second_pack_ids[0].clone(), second_pack_ids[1].clone()];
+
+        session::apply_at(
+            &mut session,
+            DraftAction::Select {
+                seat: 0,
+                prompt_id: seat0_prompt1,
+                picked_card_instance_ids: chosen.clone(),
+                burned_card_instance_ids: Vec::new(),
+                effect_card_instance_ids: vec![COGWORK_LIBRARIAN_ID.to_string()],
+            },
+            None,
+            1_300,
+        )
+        .unwrap();
+
+        assert_eq!(session.pick_log[0].len(), 2);
+        assert_eq!(session.pick_log[0][0].pack_number, 0);
+        assert_eq!(session.pick_log[0][0].pick_number, 0);
+        assert_eq!(session.pick_log[0][0].pack_instance_ids, seat0_pack0_ids);
+        assert_eq!(
+            session.pick_log[0][0].picked_instance_ids,
+            vec![COGWORK_LIBRARIAN_ID.to_string()]
+        );
+        assert_eq!(session.pick_log[0][1].pack_number, 0);
+        assert_eq!(session.pick_log[0][1].pick_number, 1);
+        assert_eq!(session.pick_log[0][1].pack_instance_ids, second_pack_ids);
+        assert_eq!(session.pick_log[0][1].picked_instance_ids, chosen);
+
+        // Projected view marks both selected cards as picked and the 3rd as unpicked.
+        let view = crate::view::filter_for_player(&session, 0);
+        let log = view.draft_log.expect("FIFO seat 0 has projected draft_log");
+        let second_pick_view = &log.seats[0].packs[0].picks[1];
+        assert_eq!(second_pick_view.pick_number, 1);
+        assert_eq!(second_pick_view.picked_instance_ids, chosen);
+        assert_eq!(
+            second_pick_view.pack_cards,
+            vec![
+                crate::view::DraftLogPackCardView {
+                    instance_id: second_pack_ids[0].clone(),
+                    picked: true,
+                },
+                crate::view::DraftLogPackCardView {
+                    instance_id: second_pack_ids[1].clone(),
+                    picked: true,
+                },
+                crate::view::DraftLogPackCardView {
+                    instance_id: second_pack_ids[2].clone(),
+                    picked: false,
+                },
+            ]
+        );
     }
 }

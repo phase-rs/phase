@@ -2056,7 +2056,7 @@ it("bounds exact intent and admits only a well-formed owner projection", () => {
   })).toThrow("Missing accepted draft deck sideboard");
 });
 
-it("validates draft_log shape, seat bounds, and capacity on DraftPlayerView", () => {
+it("validates draft_log visibility, pack groups, seat bounds, and capacity on DraftPlayerView", () => {
   const seatView = {
     ...validDraftView,
     seats: [
@@ -2073,15 +2073,24 @@ it("validates draft_log shape, seat bounds, and capacity on DraftPlayerView", ()
       },
     ],
     draft_log: {
+      visibility: "OwnSeatUntilComplete" as const,
       seats: [
         {
           seat_index: 0,
-          picks: [
+          packs: [
             {
               pack_number: 0,
-              pick_number: 0,
-              pack_instance_ids: ["c1", "c2"],
-              picked_instance_ids: ["c1"],
+              picks: [
+                {
+                  pack_number: 0,
+                  pick_number: 0,
+                  pack_cards: [
+                    { instance_id: "c1", picked: true },
+                    { instance_id: "c2", picked: false },
+                  ],
+                  picked_instance_ids: ["c1"],
+                },
+              ],
             },
           ],
         },
@@ -2112,8 +2121,51 @@ it("validates draft_log shape, seat bounds, and capacity on DraftPlayerView", ()
   };
   const decoded = validateDraftMessage({ type: "draft_state_update", view: seatView });
   if (decoded.type !== "draft_state_update") throw new Error("expected draft_state_update");
+  expect(decoded.view.draft_log?.visibility).toBe("OwnSeatUntilComplete");
   expect(decoded.view.draft_log?.seats).toHaveLength(1);
+  expect(decoded.view.draft_log?.seats[0]?.packs[0]?.picks[0]?.pack_cards[0]?.picked).toBe(true);
   expect(decoded.view.draft_log?.cards.c1?.name).toBe("Lightning Bolt");
+
+  // Unknown visibility is rejected.
+  expect(() => validateDraftMessage({
+    type: "draft_state_update",
+    view: {
+      ...seatView,
+      draft_log: {
+        ...seatView.draft_log,
+        visibility: "Everyone",
+      },
+    },
+  })).toThrow("draft_log.visibility");
+
+  // Non-boolean picked annotation is rejected.
+  expect(() => validateDraftMessage({
+    type: "draft_state_update",
+    view: {
+      ...seatView,
+      draft_log: {
+        ...seatView.draft_log,
+        seats: [
+          {
+            seat_index: 0,
+            packs: [
+              {
+                pack_number: 0,
+                picks: [
+                  {
+                    pack_number: 0,
+                    pick_number: 0,
+                    pack_cards: [{ instance_id: "c1", picked: "yes" }],
+                    picked_instance_ids: ["c1"],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+  })).toThrow("picked must be a boolean");
 
   // Out-of-range seat index is rejected.
   expect(() => validateDraftMessage({
@@ -2122,7 +2174,7 @@ it("validates draft_log shape, seat bounds, and capacity on DraftPlayerView", ()
       ...seatView,
       draft_log: {
         ...seatView.draft_log,
-        seats: [{ seat_index: 3, picks: [] }],
+        seats: [{ seat_index: 3, packs: [] }],
       },
     },
   })).toThrow("draft_log.seats[0]");
@@ -2136,8 +2188,8 @@ it("validates draft_log shape, seat bounds, and capacity on DraftPlayerView", ()
       draft_log: {
         ...seatView.draft_log,
         seats: [
-          { seat_index: 0, picks: [] },
-          { seat_index: 0, picks: [] },
+          { seat_index: 0, packs: [] },
+          { seat_index: 0, packs: [] },
         ],
       },
     },
@@ -2157,7 +2209,7 @@ it("validates draft_log shape, seat bounds, and capacity on DraftPlayerView", ()
     },
   })).toThrow("must match its map key");
 
-  // Over-capacity per-seat picks are rejected.
+  // Over-capacity per-seat picks across pack groups are rejected.
   expect(() => validateDraftMessage({
     type: "draft_state_update",
     view: {
@@ -2167,15 +2219,29 @@ it("validates draft_log shape, seat bounds, and capacity on DraftPlayerView", ()
         seats: [
           {
             seat_index: 0,
-            picks: Array.from({ length: 257 }, (_, i) => ({
-              pack_number: 0,
-              pick_number: i % 15,
-              pack_instance_ids: ["c1"],
-              picked_instance_ids: ["c1"],
-            })),
+            packs: [
+              {
+                pack_number: 0,
+                picks: Array.from({ length: 130 }, (_, i) => ({
+                  pack_number: 0,
+                  pick_number: i % 15,
+                  pack_cards: [{ instance_id: "c1", picked: true }],
+                  picked_instance_ids: ["c1"],
+                })),
+              },
+              {
+                pack_number: 1,
+                picks: Array.from({ length: 127 }, (_, i) => ({
+                  pack_number: 1,
+                  pick_number: i % 15,
+                  pack_cards: [{ instance_id: "c1", picked: true }],
+                  picked_instance_ids: ["c1"],
+                })),
+              },
+            ],
           },
         ],
       },
     },
-  })).toThrow("draft_log.seats[0].picks");
+  })).toThrow("draft_log.seats[0].packs");
 });

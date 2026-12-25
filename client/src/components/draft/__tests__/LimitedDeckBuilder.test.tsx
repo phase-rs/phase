@@ -6172,19 +6172,28 @@ describe("review: the builder's layouts read the engine's Deck listing", () => {
     expect(screen.getAllByText(/returned 2 cards to pool/i)).toHaveLength(1);
   });
 
-  it("opens the Draft Log modal from the deck builder when view.draft_log is present", async () => {
+  it("opens the Draft Log modal from the deck builder and restores focus on close", async () => {
     const viewWithLog: DraftPlayerView = {
       ...view,
       draft_log: {
+        visibility: "OwnSeatUntilComplete",
         seats: [
           {
             seat_index: 0,
-            picks: [
+            packs: [
               {
                 pack_number: 0,
-                pick_number: 0,
-                pack_instance_ids: ["card-1", "bears"],
-                picked_instance_ids: ["card-1"],
+                picks: [
+                  {
+                    pack_number: 0,
+                    pick_number: 0,
+                    pack_cards: [
+                      { instance_id: "card-1", picked: true },
+                      { instance_id: "bears", picked: false },
+                    ],
+                    picked_instance_ids: ["card-1"],
+                  },
+                ],
               },
             ],
           },
@@ -6198,11 +6207,15 @@ describe("review: the builder's layouts read the engine's Deck listing", () => {
     render(<Builder viewOverride={viewWithLog} placements={placed(["card-1"])} preferences={createDefaultDraftWorkspacePreferences()} />);
     await settleWorkspaceAnalysis();
     const button = screen.getByRole("button", { name: "Draft Log" });
+    button.focus();
     fireEvent.click(button);
+    await act(() => new Promise<number>(requestAnimationFrame));
     const dialog = screen.getByRole("dialog", { name: "Draft Log" });
     expect(within(dialog).getByText("Pack 1, Pick 1")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Close" })).toHaveFocus();
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog", { name: "Draft Log" })).toBeNull();
+    expect(button).toHaveFocus();
   });
 
   it("omits the Draft Log button when view.draft_log is absent", async () => {

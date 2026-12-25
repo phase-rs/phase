@@ -20,8 +20,11 @@ import { DRAFT_PROTOCOL_VERSION } from "../generated/protocol-versions";
 import { classifyDraft27Compatibility } from "../adapter/draft-compatibility";
 import type {
   DraftCardInstance,
+  DraftLogPackCardView,
+  DraftLogPackGroupView,
+  DraftLogPickView,
   DraftLogView,
-  DraftPickLogEntry,
+  DraftLogVisibility,
   DraftPlayerView,
   DraftRarityGroupKind,
   DraftSourceView,
@@ -1866,13 +1869,37 @@ function normalizeGrantableCommanderFillers(value: unknown): GrantableCommanderF
     });
 }
 
-function normalizeDraftPickLogEntry(raw: unknown, context: string): DraftPickLogEntry {
+const VALID_DRAFT_LOG_VISIBILITIES: ReadonlySet<DraftLogVisibility> = new Set([
+  "OwnSeatUntilComplete",
+  "OwnSeatOnly",
+  "AllSeats",
+]);
+
+function normalizeDraftLogVisibility(raw: unknown): DraftLogVisibility {
+  if (typeof raw !== "string" || !VALID_DRAFT_LOG_VISIBILITIES.has(raw as DraftLogVisibility)) {
+    throw new Error("Invalid draft message: draft_log.visibility must be a known visibility");
+  }
+  return raw as DraftLogVisibility;
+}
+
+function normalizeDraftLogPackCard(raw: unknown, context: string): DraftLogPackCardView {
+  const card = requireObject(raw, context);
+  if (typeof card.picked !== "boolean") {
+    throw new Error(`Invalid draft message: ${context}.picked must be a boolean`);
+  }
+  return {
+    instance_id: requireDraftCardInstanceId(card.instance_id, "instance_id", context),
+    picked: card.picked,
+  };
+}
+
+function normalizeDraftLogPick(raw: unknown, context: string): DraftLogPickView {
   const entry = requireObject(raw, context);
-  const packIds = requireBoundedArray(
-    entry.pack_instance_ids,
-    `${context}.pack_instance_ids`,
+  const packCards = requireBoundedArray(
+    entry.pack_cards,
+    `${context}.pack_cards`,
     MAX_DRAFT_PICK_LOG_PACK_CARDS,
-  ).map((id, i) => requireDraftCardInstanceId(id, `pack_instance_ids[${i}]`, context));
+  ).map((card, i) => normalizeDraftLogPackCard(card, `${context}.pack_cards[${i}]`));
   const pickedIds = requireBoundedArray(
     entry.picked_instance_ids,
     `${context}.picked_instance_ids`,
@@ -1881,14 +1908,30 @@ function normalizeDraftPickLogEntry(raw: unknown, context: string): DraftPickLog
   return {
     pack_number: requireBoundedInt(entry, "pack_number", context, 0, U8_MAX),
     pick_number: requireBoundedInt(entry, "pick_number", context, 0, U8_MAX),
-    pack_instance_ids: packIds,
+    pack_cards: packCards,
     picked_instance_ids: pickedIds,
+  };
+}
+
+function normalizeDraftLogPackGroup(raw: unknown, context: string): DraftLogPackGroupView {
+  const group = requireObject(raw, context);
+  const rawPicks = requireBoundedArray(
+    group.picks,
+    `${context}.picks`,
+    DRAFT_PICK_LOG_CAPACITY_PER_SEAT,
+  );
+  return {
+    pack_number: requireBoundedInt(group, "pack_number", context, 0, U8_MAX),
+    picks: rawPicks.map((pick, pickIdx) =>
+      normalizeDraftLogPick(pick, `${context}.picks[${pickIdx}]`),
+    ),
   };
 }
 
 function normalizeDraftLogView(raw: unknown, seatBound: number): DraftLogView | null {
   if (raw === null) return null;
   const log = requireObject(raw, "draft_log");
+  const visibility = normalizeDraftLogVisibility(log.visibility);
   const rawSeats = requireBoundedArray(log.seats, "draft_log.seats", seatBound);
   const seenSeats = new Set<number>();
   const seats: SeatDraftLogView[] = rawSeats.map((entry, idx) => {
@@ -1902,16 +1945,23 @@ function normalizeDraftLogView(raw: unknown, seatBound: number): DraftLogView | 
       throw new Error(`Invalid draft message: duplicate ${context}.seat_index`);
     }
     seenSeats.add(seat_index);
-    const rawPicks = requireBoundedArray(
-      seatObj.picks,
-      `${context}.picks`,
+    const rawPacks = requireBoundedArray(
+      seatObj.packs,
+      `${context}.packs`,
       DRAFT_PICK_LOG_CAPACITY_PER_SEAT,
     );
+    const packs = rawPacks.map((group, groupIdx) =>
+      normalizeDraftLogPackGroup(group, `${context}.packs[${groupIdx}]`),
+    );
+    const totalPicks = packs.reduce((sum, group) => sum + group.picks.length, 0);
+    if (totalPicks > DRAFT_PICK_LOG_CAPACITY_PER_SEAT) {
+      throw new Error(
+        `Invalid draft message: ${context}.packs exceeds maximum of ${DRAFT_PICK_LOG_CAPACITY_PER_SEAT} picks`,
+      );
+    }
     return {
       seat_index,
-      picks: rawPicks.map((pick, pickIdx) =>
-        normalizeDraftPickLogEntry(pick, `${context}.picks[${pickIdx}]`),
-      ),
+      packs,
     };
   });
   const rawCards = requireObject(log.cards, "draft_log.cards");
@@ -1930,7 +1980,7 @@ function normalizeDraftLogView(raw: unknown, seatBound: number): DraftLogView | 
     }
     cards[key] = card;
   }
-  return { seats, cards };
+  return { visibility, seats, cards };
 }
 
 function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
