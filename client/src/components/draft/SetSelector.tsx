@@ -16,6 +16,8 @@ import type { FilterableSet, SetCategory } from "./setFilters";
 interface SetPoolEntry {
   name?: string;
   code?: string;
+  /** MTGJSON release date; `null` for a set MTGJSON leaves undated. */
+  release_date?: string | null;
   standard_legality?: FilterableSet["standardLegality"];
   [key: string]: unknown;
 }
@@ -23,14 +25,13 @@ interface SetPoolEntry {
 interface ScryfallSetEntry {
   name: string;
   icon_svg_uri: string;
-  released_at: string;
 }
 
 interface AvailableSet {
   code: string;
   name: string;
   icon?: string;
-  releasedAt: string;
+  releasedAt?: string;
   standardLegality?: FilterableSet["standardLegality"];
 }
 
@@ -90,6 +91,10 @@ interface SetSelectorProps {
  * (displaced from `anchorRef`, which marks its place in the flow) or above the
  * fold. A list the player can see growing downward in place is expected, and
  * scrolling then would drag them off the top.
+ *
+ * Only a pack edit is compensated. The bar also changes height when the layout
+ * around it does (a rotated phone, a resized window), so an observer keeps the
+ * height the next edit is compared against current.
  */
 function useStableScrollBelow(
   ref: RefObject<HTMLElement | null>,
@@ -97,6 +102,16 @@ function useStableScrollBelow(
   changeKey: number,
 ): void {
   const measuredHeight = useRef<number | null>(null);
+
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => {
+      measuredHeight.current = element.getBoundingClientRect().height;
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ref]);
 
   useLayoutEffect(() => {
     const element = ref.current;
@@ -162,11 +177,12 @@ export function SetSelector({
           code: code.toUpperCase(),
           name: (entry.name as string) ?? code.toUpperCase(),
           icon: scryfallSets[code]?.icon_svg_uri,
-          releasedAt: scryfallSets[code]?.released_at ?? "",
+          releasedAt: entry.release_date ?? undefined,
           standardLegality: entry.standard_legality,
         }));
 
-        entries.sort((a, b) => b.releasedAt.localeCompare(a.releasedAt));
+        // Newest first; sets without a date go last.
+        entries.sort((a, b) => (b.releasedAt ?? "").localeCompare(a.releasedAt ?? ""));
         setSets(entries);
       } catch (err) {
         if (!cancelled) {
@@ -387,8 +403,7 @@ export function SetSelector({
                         ? onStartDraft([{ code: set.code, name: set.name }])
                         : appendPack(set)
                     }
-                    // One open pack is what a plain click already fills.
-                    fill={!singleSet && !candidatePool && openPacks > 1
+                    fill={!singleSet && !candidatePool
                       ? {
                           count: openPacks,
                           label: t("setSelector.fillOpenPacks", { count: openPacks, name: set.name }),
@@ -650,10 +665,14 @@ function SetTile({
   disabled: boolean;
   label: string;
   onAdd: () => void;
-  /** The fill-every-open-pack shortcut; absent when there is nothing to fill. */
+  /** The fill-every-open-pack shortcut; absent where packs are not filled. */
   fill?: { count: number; label: string; onFill: () => void };
 }) {
   const { t } = useTranslation("draft");
+  // One open pack is what a plain click already fills. The unavailable shortcut
+  // keeps its space: dropping it would shorten every row of the grid at once and
+  // slide the tile the player just clicked out of view.
+  const fillHidden = fill !== undefined && fill.count <= 1;
 
   return (
     <div className="relative flex flex-col gap-1">
@@ -688,9 +707,16 @@ function SetTile({
         <button
           type="button"
           onClick={fill.onFill}
+          disabled={fillHidden}
+          aria-hidden={fillHidden}
           aria-label={fill.label}
           title={fill.label}
-          className={menuButtonClass({ tone: "neutral", size: "xs", ghost: true })}
+          className={menuButtonClass({
+            tone: "neutral",
+            size: "xs",
+            ghost: true,
+            className: fillHidden ? "invisible" : undefined,
+          })}
         >
           {t("setSelector.fillTile", { count: fill.count })}
         </button>

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { SetSelector } from "../SetSelector";
@@ -18,27 +18,32 @@ afterEach(() => {
  * stand-in and assert on the pack list the component builds from it.
  */
 const POOLS = {
-  isd: { name: "Innistrad" },
-  dka: { name: "Dark Ascension" },
+  isd: { name: "Innistrad", release_date: "2011-09-30" },
+  dka: { name: "Dark Ascension", release_date: "2012-02-03" },
 };
 
 // `useSetList` caches its first answer for the whole file, so every test serves
 // the same one.
-const SET_LIST = { ISD: { type: "expansion" }, DKA: { type: "expansion" } };
-
-const SCRYFALL_SETS = {
-  isd: { name: "Innistrad", icon_svg_uri: "", released_at: "2011-09-30" },
-  dka: { name: "Dark Ascension", icon_svg_uri: "", released_at: "2012-02-03" },
+const SET_LIST = {
+  ISD: { type: "expansion" },
+  DKA: { type: "expansion" },
+  "2X2": { type: "masters" },
+  INR: { type: "masters" },
 };
 
-function mockDataFetch() {
+const SCRYFALL_SETS = {
+  isd: { name: "Innistrad", icon_svg_uri: "" },
+  dka: { name: "Dark Ascension", icon_svg_uri: "" },
+};
+
+function mockDataFetch(pools: Record<string, unknown> = POOLS) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) =>
       ({
         ok: true,
         json: async () =>
-          url.includes("scryfall") ? SCRYFALL_SETS : url.includes("set-list") ? SET_LIST : POOLS,
+          url.includes("scryfall") ? SCRYFALL_SETS : url.includes("set-list") ? SET_LIST : pools,
       }) as unknown as Response,
     ),
   );
@@ -56,6 +61,14 @@ async function addPack(setName: string) {
   await userEvent.click(
     await screen.findByRole("button", { name: `Add a pack of ${setName}` }),
   );
+}
+
+/** The sets the grid offers, in order. */
+function offeredSets(): string[] {
+  const prefix = "Add a pack of ";
+  return screen
+    .getAllByRole("button", { name: new RegExp(`^${prefix}`) })
+    .map((tile) => tile.getAttribute("aria-label")!.slice(prefix.length));
 }
 
 describe("SetSelector", () => {
@@ -377,20 +390,7 @@ describe("SetSelector", () => {
   });
 
   it("offers only the category filters the loaded data can answer", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) =>
-        ({
-          ok: true,
-          json: async () =>
-            url.includes("scryfall")
-              ? SCRYFALL_SETS
-              : url.includes("set-list")
-                ? SET_LIST
-                : { ...POOLS, dka: { name: "Dark Ascension", standard_legality: "legal" } },
-        }) as unknown as Response,
-      ),
-    );
+    mockDataFetch({ ...POOLS, dka: { ...POOLS.dka, standard_legality: "legal" } });
     render(<SetSelector onStartDraft={vi.fn()} defaultPackCount={3} />);
     await screen.findByRole("button", { name: "Add a pack of Innistrad" });
 
@@ -401,6 +401,42 @@ describe("SetSelector", () => {
     await userEvent.click(filters.getByRole("button", { name: "Standard" }));
     expect(screen.getByRole("button", { name: "Add a pack of Dark Ascension" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add a pack of Innistrad" })).not.toBeInTheDocument();
+  });
+
+  it("files masters sets and remasters by their set-list type", async () => {
+    // Pools are keyed in lower case, the set list in upper case.
+    mockDataFetch({
+      ...POOLS,
+      "2x2": { name: "Double Masters 2022" },
+      inr: { name: "Innistrad Remastered" },
+    });
+    render(<SetSelector onStartDraft={vi.fn()} defaultPackCount={3} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Masters" }));
+    expect(offeredSets()).toEqual(["Double Masters 2022"]);
+    await userEvent.click(screen.getByRole("button", { name: "Remastered" }));
+    expect(offeredSets()).toEqual(["Innistrad Remastered"]);
+  });
+
+  it("orders sets by the pool's release date when the Scryfall feed has none", async () => {
+    // Oldest first in the file; the feed knows only the two oldest sets.
+    mockDataFetch({
+      und: { name: "Undated", release_date: null },
+      ...POOLS,
+      ...Object.fromEntries(
+        Array.from({ length: 12 }, (_, i) => [
+          `n${i}`,
+          { name: `New Set ${i}`, release_date: `${2013 + i}-01-01` },
+        ]),
+      ),
+    });
+    render(<SetSelector onStartDraft={vi.fn()} defaultPackCount={3} />);
+
+    const newest = Array.from({ length: 12 }, (_, i) => `New Set ${11 - i}`);
+    await screen.findByRole("button", { name: "Add a pack of Innistrad" });
+    expect(offeredSets()).toEqual([...newest, "Dark Ascension", "Innistrad", "Undated"]);
+    await userEvent.click(screen.getByRole("button", { name: "Recent" }));
+    expect(offeredSets()).toEqual(newest);
   });
 
   it("fills every open pack from a set tile", async () => {
@@ -442,5 +478,46 @@ describe("SetSelector", () => {
     barHeight = 96;
     await addPack("Dark Ascension");
     expect(scrollBy).toHaveBeenCalledWith({ top: 56, behavior: "instant" });
+  });
+
+  it("compares a pack edit against the bar's height after a window resize", async () => {
+    const scrollBy = vi.fn();
+    vi.stubGlobal("scrollBy", scrollBy);
+    const notify: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: () => void) {}
+        observe() {
+          notify.push(this.callback);
+        }
+        disconnect() {}
+      },
+    );
+    let barHeight = 186;
+    vi.spyOn(HTMLDivElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        return (this.getAttribute("aria-hidden") === "true"
+          ? { height: 0, top: -500 }
+          : { height: barHeight, top: 56 }) as DOMRect;
+      },
+    );
+    render(<SetSelector onStartDraft={vi.fn()} defaultPackCount={6} fixedPackCount />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Fill 6 open packs with Innistrad" }),
+    );
+
+    // A shorter window caps the list lower; the grid is not to follow that.
+    barHeight = 143;
+    act(() => notify.forEach((callback) => callback()));
+    expect(scrollBy).not.toHaveBeenCalled();
+
+    // Five packs still reach the cap, so this edit leaves the height alone.
+    await userEvent.click(screen.getByRole("button", { name: "Remove pack 6" }));
+    expect(scrollBy).not.toHaveBeenCalled();
+
+    barHeight = 120;
+    await userEvent.click(screen.getByRole("button", { name: "Remove pack 5" }));
+    expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: -23, behavior: "instant" });
   });
 });

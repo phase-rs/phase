@@ -3,6 +3,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use engine::database::legality::LegalityStatus;
 use engine::parser::oracle::draft_effect_from_oracle_text;
 use engine::types::card_printing::FinishResolutionInput;
 
@@ -178,8 +179,11 @@ fn standard_legality(cards: &[MtgjsonCard]) -> StandardLegality {
     let in_standard = nonbasic.peek().is_some()
         && nonbasic.all(|c| {
             matches!(
-                c.legalities.standard.as_deref(),
-                Some("Legal") | Some("Banned")
+                c.legalities
+                    .standard
+                    .as_deref()
+                    .and_then(LegalityStatus::from_raw),
+                Some(LegalityStatus::Legal | LegalityStatus::Banned)
             )
         });
     if in_standard {
@@ -1164,10 +1168,11 @@ mod tests {
         };
         let dir = scratch_dir("standard");
         // A banned card and a non-legal basic do not take a set out of Standard.
+        // The statuses are read as the engine reads them, whatever their case.
         write_file(
             &dir,
             "cur.json",
-            &set("CUR", &[("Banned", &[]), ("", &["Basic"]), ("Legal", &[])]),
+            &set("CUR", &[("Banned", &[]), ("", &["Basic"]), ("legal", &[])]),
         );
         // An older set with some reprints in Standard is not a Standard set.
         write_file(&dir, "old.json", &set("OLD", &[("Legal", &[]), ("", &[])]));

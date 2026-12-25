@@ -14,6 +14,8 @@ export const RECENT_SET_COUNT = 12;
 export interface FilterableSet {
   code: string;
   name: string;
+  /** Release date from `draft-pools.json`; absent when the set has none. */
+  releasedAt?: string;
   /** `standard_legality` from `draft-pools.json`; absent in older data files. */
   standardLegality?: "legal" | "not_legal";
   /** MTGJSON set type from `set-list.json`, e.g. `"masters"`. */
@@ -28,7 +30,8 @@ function inCategory<T extends FilterableSet>(sets: readonly T[], category: SetCa
     case "all":
       return [...sets];
     case "recent":
-      return sets.slice(0, RECENT_SET_COUNT);
+      // A set without a date cannot be placed among the newest.
+      return sets.filter((set) => set.releasedAt).slice(0, RECENT_SET_COUNT);
     case "standard":
       return sets.filter((set) => set.standardLegality === "legal");
     case "masters":
