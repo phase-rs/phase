@@ -1,6 +1,8 @@
 /** What a board tile paints, as shapes on screen that a moving card passes behind. */
 import { tileAngle, type TileBox } from "./tilePose.ts";
 
+/** Set on what holds an attached tile while its copy is on its way; see `index.css`. */
+export const ARRIVING_ATTRIBUTE = "data-attach-arriving";
 /** The tile's corner, before the board's scale. */
 const TILE_RADIUS = 6;
 
@@ -99,6 +101,8 @@ function sticksOut(shape: Shape, box: TileBox): boolean {
 export function partsBeyond(tile: HTMLElement, box: TileBox): TilePart[] {
   const parts: TilePart[] = [];
   const walk = (element: Element) => {
+    // Only its live marks are there, and the card on its way belongs in front of them.
+    if (element.hasAttribute(ARRIVING_ATTRIBUTE)) return;
     const style = window.getComputedStyle(element);
     if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return;
     const clips = style.overflowX !== "" && style.overflowX !== "visible";

@@ -810,9 +810,11 @@ html.game-viewport-lock #root {
   pointer-events: none;
 }
 
-/* The attachment whose copy is on its way: unseen, yet it keeps focus and hits
-   (AttachLayer). */
-[data-attach-arriving] {
+/* The attachment whose copy is on its way (AttachLayer): only its live marks are
+   seen, such as its legal-choice outline, yet it keeps focus and hits. */
+[data-attach-arriving] > [data-attachment-type-badge],
+[data-permanent-card][data-attach-arriving] > :not([data-live-mark]),
+[data-attach-arriving] [data-permanent-card] > :not([data-live-mark]) {
   opacity: 0 !important;
 }
 

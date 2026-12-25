@@ -235,8 +235,9 @@ const box = (id: ObjectId) => [...tile(id).querySelectorAll<HTMLElement>("[data-
 const numbers = () => [...document.querySelectorAll("[data-pt-float]")].map(({ textContent }) => textContent);
 const halos = () => played.filter(({ keyframes }) => keyframes.some((frame) => "boxShadow" in frame)).map(({ element }) => element);
 const glows = () => document.querySelectorAll<HTMLElement>(".card-attach-glow");
-const seen = (id: ObjectId = CARD) => {
-  for (let element: HTMLElement | null = tile(id); element; element = element.parentElement) {
+/** Whether a part of the attached tile shows; its card's face, unless another is named. */
+const seen = (id: ObjectId = CARD, part = ":scope > .z-10") => {
+  for (let element = tile(id).querySelector<HTMLElement>(part); element; element = element.parentElement) {
     if (getComputedStyle(element).opacity === "0") return false;
   }
   return true;
@@ -339,8 +340,9 @@ beforeEach(() => {
   reducedMotion = false;
   motionListeners.clear();
   // As `index.css` hides the arriving tile.
+  const css = readFileSync(`${process.cwd()}/src/index.css`, "utf8");
   hidingRule = document.createElement("style");
-  hidingRule.textContent = "[data-attach-arriving] { opacity: 0 }";
+  hidingRule.textContent = /^\[data-attach-arriving\][^{}]*\{\s*opacity: 0 !important;\s*\}/m.exec(css)![0];
   document.head.append(hidingRule);
   vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
     media: query,
@@ -777,7 +779,47 @@ describe("AttachLayer", () => {
     expect(copy().querySelector("[inert]")).not.toBeNull();
   });
 
-  it("keeps the arriving tile out of sight and the layers out of pointers' way", () => {
+  /** A part `PermanentCard` puts on the attached tile. */
+  function addPart(attribute: string, value = "") {
+    const part = document.createElement("div");
+    part.setAttribute(attribute, value);
+    tile().append(part);
+    return part;
+  }
+
+  it("shows the legal-choice outline of a card on its way, and nothing else of its tile", async () => {
+    await board(loose());
+    commit(equipped(), [attached(BEARS)]);
+    const outline = addPart("data-live-mark");
+    outline.title = "box:122,300,120,90";
+    outline.style.outline = "2px solid rgb(0, 0, 0)";
+    await loadImages();
+
+    for (let passed = 0; passed < 780; passed += 60) {
+      await pass(60);
+      expect(seen(CARD, "[data-live-mark]")).toBe(true);
+      expect(seen()).toBe(false);
+    }
+    // The card sinks in front of the outline: the outline cuts nothing out of it.
+    expect(drawn()).toHaveLength(2);
+    for (const layer of drawn()) expect(clips(layer)).not.toContain("M 122 298");
+  });
+
+  it("gives the copy the look of the tile's markers, not that they are hidden", async () => {
+    await board(casting());
+    stackEntry();
+    commit(enchanted(), RESOLVES);
+    addPart("class", "permanent-status-lane").textContent = "marker";
+    await loadImages();
+    await pass(200);
+
+    const marker = copy().querySelector<HTMLElement>(".card-turn-markers > *")!;
+    expect(marker.textContent).toBe("marker");
+    expect(marker.style.opacity).not.toBe("0");
+    expect(seen(CARD, ".permanent-status-lane")).toBe(false);
+  });
+
+  it("keeps the layers out of pointers' way", () => {
     const css = readFileSync(`${process.cwd()}/src/index.css`, "utf8");
     const rule = (selector: string) => {
       const start = css.indexOf(selector);
@@ -785,7 +827,6 @@ describe("AttachLayer", () => {
       return css.slice(start, css.indexOf("}", start));
     };
 
-    expect(rule("[data-attach-arriving] {")).toMatch(/opacity:\s*0\s*!important/);
     const layersRule = rule(".card-attach-layer {");
     expect(layersRule).toMatch(/position:\s*fixed/);
     expect(layersRule).toMatch(/visibility:\s*hidden/);

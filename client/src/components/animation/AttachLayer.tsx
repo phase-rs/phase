@@ -45,6 +45,7 @@ import {
 } from "../../animation/tileOwner.ts";
 import { outermostTile, tileBox, tileZoom, type TileBox } from "../../animation/tilePose.ts";
 import {
+  ARRIVING_ATTRIBUTE,
   paintReach,
   partsBeyond,
   partShape,
@@ -67,8 +68,6 @@ import {
   type AnimationImageSnapshot,
 } from "./ResolvedAnimationImage.tsx";
 
-/** Set on what holds the attached tile while its copy is on its way; see `index.css`. */
-const ARRIVING_ATTRIBUTE = "data-attach-arriving";
 /** Cards the copy passes behind, whatever they do to each other. */
 const OTHER_CARDS = "[data-permanent-card], [data-hand-card], [data-library-pile], [data-stack-entry]";
 /** How far a card's badges may reach past it. */
@@ -395,7 +394,10 @@ export function AttachLayer() {
       // A new tile is only a name until its picture has decoded.
       // The tile it left can be much smaller, and would look coarse at the new size.
       if (!move.full && !move.settled && (painted || (expired && !move.art))) {
+        // The copy takes some of its look from the tile's styles, so not while they hide it.
+        move.peek?.removeAttribute(ARRIVING_ATTRIBUTE);
         showArt(move, [detachedTileCopy(tile), detachedTileCopy(tile)]);
+        move.peek?.setAttribute(ARRIVING_ATTRIBUTE, "");
         move.settled = true;
       }
       if (move.last === undefined) {
