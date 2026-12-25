@@ -340,6 +340,15 @@ fn authority_matrix() -> Value {
             "classification": "out_of_reachable_closure",
             "reason": "Written only by a teammate's own attack-declaration submit, the declare-attackers step entry, the empty-declaration advance, the attack-tax decline and the departure scrub; no ability-cost, mana-ability or replacement-resolution writer."
         }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "cached_attack_target_support",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::combat::build_declare_attackers_waiting_for_cached",
+            "derivability": "Pure derived cache of the unstaged attacker-target support for the live DeclareAttackers prompt. Never serialized, cleared by any non-DeclareAttackers/SetAutoPass action, departure, refresh, tax decline, empty attackers, or combat commit, and recomputed on demand."
+        }));
     // The resolution_stack row owns the rules operands of frame transitions.
     // The nested pending_look, predecessor_look and completed_look are derived
     // DisplayOnly values. record_frame_transition omits them from the journal
