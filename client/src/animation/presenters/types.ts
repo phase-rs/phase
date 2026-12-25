@@ -148,6 +148,8 @@ export interface BoardArcRequest {
   endBack?: BackPresentation;
   /** The picture a DOM flight shows; the full card by default. */
   imageSize?: "normal" | "art_crop";
+  /** The picture the arriving face shows; defaults to `imageSize`. */
+  arrivalImageSize?: "normal" | "art_crop";
   /** Rules-event travel can use WebGL; a cancelled payment's return is DOM. */
   flight?: CardFlightSpec;
   /** Called once, when this request's flight settles or is never started. */

@@ -86,7 +86,7 @@ afterEach(() => {
 });
 
 describe("activation copy", () => {
-  it("sends the permanent's own picture to the ability's entry in 264 ms", () => {
+  it("leaves as the board shows the permanent and lands as the entry's printed card in 264 ms", () => {
     const post = state([dragon()], [entry()]);
     const event = activated();
     present(event, state([dragon()]), post);
@@ -96,7 +96,7 @@ describe("activation copy", () => {
     expect(face).toBe("Shivan Dragon");
     expect(boardFlightMs(mode as "activation-copy")).toBe(ACTIVATION_COPY_MS);
     expect(ACTIVATION_COPY_MS).toBe(264);
-    expect(board).toMatchObject({ objectId: ENTRY, from: { x: 345, y: 532, w: 90, h: 64 }, imageSize: "art_crop" });
+    expect(board).toMatchObject({ objectId: ENTRY, from: { x: 345, y: 532, w: 90, h: 64 }, imageSize: "art_crop", arrivalImageSize: "normal" });
     expect(board.accepts(post, new Set([event]))).toBe(true);
     expect(board.accepts({ ...post }, new Set([event]))).toBe(false);
     expect(board.accepts(post, new Set())).toBe(false);
@@ -212,19 +212,21 @@ describe("activation copy", () => {
     const marker = faceDownMarkerRef(true, "Manifest")?.face_name;
     expect(marker).toBeTruthy();
     expect(copies[0].board.endFace?.faceDownMarker).toBe(true);
-    expect(copies[0]).toMatchObject({ face: "", marker, board: { imageSize: "normal" } });
+    expect(copies[0]).toMatchObject({ face: "", marker, board: { imageSize: "normal", arrivalImageSize: "normal" } });
   });
 
   it("shows a token's full picture, as the board does", () => {
     const token = dragon("Battlefield", { display_source: "Token" });
     present(activated(), state([token]), state([token], [entry()]));
     expect(copies[0].board.imageSize).toBe("normal");
+    expect(copies[0].board.arrivalImageSize).toBe("normal");
   });
 
   it("uses the full card where the board shows full cards", () => {
     usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
     present(activated(), state([dragon()]), state([dragon()], [entry()]));
     expect(copies[0].board.imageSize).toBe("normal");
+    expect(copies[0].board.arrivalImageSize).toBe("normal");
   });
 
   it.each<[string, GameEvent, GameState, GameState]>([

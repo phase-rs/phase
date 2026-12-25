@@ -167,7 +167,7 @@ export function CastArcAnimation({
       <div style={fill}>
       {/* The stack face leaves upright; only the face that arrives turns as the resting cards do. */}
       <div ref={arrivalRef} style={{ position: "absolute", inset: 0, visibility: "hidden", transform: turn }}>
-        <CastCardImage snapshot={board.endFace} sleeve={board.endBack} size={board.imageSize} />
+        <CastCardImage snapshot={board.endFace} sleeve={board.endBack} size={board.arrivalImageSize ?? board.imageSize} />
       </div>
       <div ref={departureRef} style={{ position: "absolute", inset: 0 }}>
         <CastCardImage snapshot={snapshot} sleeve={board.startBack} size={board.imageSize} />

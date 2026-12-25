@@ -86,16 +86,24 @@ it("leaves a bottom-hand return unturned and unclipped", () => {
   expect((shell.firstElementChild as HTMLElement).style.transform).toBe("");
 });
 
-it.each(["art_crop", undefined] as const)("shows both faces in the picture its request asks for (%s)", (imageSize) => {
+it.each([
+  ["art_crop", undefined],
+  [undefined, undefined],
+  ["art_crop", "normal"],
+] as const)("shows both faces in the picture its request asks for (%s, arrival %s)", (imageSize, arrivalImageSize) => {
   const { advance } = frames();
   const from = { x: 40, y: 270, w: 90, h: 64, angleDeg: 0 };
   const face = {} as NonNullable<BoardArcRequest["endFace"]>;
   render(<CastArcAnimation snapshot={face} mode="activation-copy" onComplete={vi.fn()} board={{
-    objectId: 7, snapshotSeq: 1, from, aim: () => ({ ...from, x: 250 }), accepts: () => true, stillThere: () => true, endFace: face, imageSize,
+    objectId: 7, snapshotSeq: 1, from, aim: () => ({ ...from, x: 250 }), accepts: () => true, stillThere: () => true, endFace: face,
+    imageSize, arrivalImageSize,
   }} />);
   advance(0);
-  const sizes = Array.from(document.querySelectorAll<HTMLElement>("[data-size]"), (el) => el.dataset.size);
-  expect(new Set(sizes)).toEqual(new Set([imageSize ?? "normal"]));
+  const [arrival, departure] = Array.from(
+    document.querySelector<HTMLElement>("[data-board-card-flight]")!.firstElementChild!.children,
+  ) as HTMLElement[];
+  expect(arrival.querySelector<HTMLElement>("[data-size]")!.dataset.size).toBe(arrivalImageSize ?? imageSize ?? "normal");
+  expect(departure.querySelector<HTMLElement>("[data-size]")!.dataset.size).toBe(imageSize ?? "normal");
 });
 
 it.each([
