@@ -71,6 +71,12 @@ const CRATERS_CLAWS: &str = "Crater's Claws deals X damage to any target.\nFeroc
 const FIREBALL: &str = "This spell costs {1} more to cast for each target beyond the first.\nFireball deals X damage divided evenly, rounded down, among any number of targets.";
 const THE_CROWD_GOES_WILD: &str = "Assist (Another player can pay up to {X} of this spell's cost. You choose the value of X.)\nSupport X. (Put a +1/+1 counter on each of up to X target creatures.)\nEach creature with a +1/+1 counter on it gains trample until end of turn.";
 const CONFLAGRATE: &str = "Conflagrate deals X damage divided as you choose among any number of targets.\nFlashback—{R}{R}, Discard X cards. (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
+const BANQUET_GUESTS: &str = "Affinity for Foods (This spell costs {1} less to cast for each Food you control.)\nTrample\nThis creature enters with twice X +1/+1 counters on it.\n{2}, Sacrifice a Food: This creature gains indestructible until end of turn.";
+const FOOD: &str = "{2}, {T}, Sacrifice this token: You gain 3 life.";
+const ETHERIUM_SCULPTOR: &str = "Artifact spells you cast cost {1} less to cast.";
+const GOBLIN_ELECTROMANCER: &str = "Instant and sorcery spells you cast cost {1} less to cast.";
+const STROKE_OF_GENIUS: &str = "Target player draws X cards.";
+const GLIMPSE_OF_NATURE: &str = "Whenever you cast a creature spell this turn, draw a card.";
 
 /// Every search tier with a distinct selection rule.
 const LEVELS: [AiDifficulty; 3] = [
@@ -106,6 +112,9 @@ fn board(lands: &[ManaColor]) -> GameScenario {
     }
     scenario
 }
+
+/// Finishes a board.
+type Extra = fn(&mut GameScenario);
 
 fn walking_ballista(scenario: &mut GameScenario) -> ObjectId {
     scenario
@@ -329,7 +338,7 @@ fn walking_ballista_with_two_lands_is_cast_for_one() {
 /// make the cast worth it.
 #[test]
 fn ballista_is_not_penalised_when_the_board_may_want_it() {
-    let boards: [(&str, fn(&mut GameScenario)); 4] = [
+    let boards: [(&str, Extra); 4] = [
         ("Glorious Anthem", |scenario| {
             scenario.add_enchantment_from_oracle(P0, "Glorious Anthem", GLORIOUS_ANTHEM);
         }),
@@ -352,6 +361,36 @@ fn ballista_is_not_penalised_when_the_board_may_want_it() {
         );
         assert_gate(&state, &action, Opinion::Silent);
     }
+}
+
+/// CR 603.7a: once Glimpse of Nature has resolved, its delayed trigger draws a card
+/// for Ballista. The same board before that is the control.
+#[test]
+fn ballista_is_not_penalised_after_glimpse_of_nature() {
+    let mut scenario = board(&[ManaColor::Green]);
+    let ballista = walking_ballista(&mut scenario);
+    let glimpse = scenario
+        .add_spell_to_hand_from_oracle(P0, "Glimpse of Nature", false, GLIMPSE_OF_NATURE)
+        .with_mana_cost(cost(0, &[ManaCostShard::Green]))
+        .id();
+    let mut runner = scenario.build();
+    let action = cast_action(runner.state(), ballista);
+    assert_gate(runner.state(), &action, Opinion::Penalised);
+
+    runner.cast(glimpse).resolve();
+    assert_gate(runner.state(), &action, Opinion::Silent);
+
+    let hand = runner.state().players[0].hand.len();
+    runner.act(action).expect("the cast is legal");
+    if matches!(runner.state().waiting_for, WaitingFor::ChooseXValue { .. }) {
+        runner.act(GameAction::ChooseX { value: 0 }).expect("X=0");
+    }
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand,
+        "reach guard: Ballista left the hand and a card was drawn"
+    );
 }
 
 /// CR 603.2b: an upkeep trigger doesn't care about the cast. CR 702.108a: prowess
@@ -392,7 +431,7 @@ fn hangarback_walker_is_not_penalised() {
 #[test]
 fn a_penalised_ballista_is_still_offered() {
     use ManaCostShard::{Black, Green, Red};
-    let hands: [fn(&mut GameScenario); 4] = [
+    let hands: [Extra; 4] = [
         |scenario| {
             scenario.with_graveyard(P0, &["Forest"; 6]);
             scenario
@@ -462,6 +501,130 @@ fn ballista_for_revolt_is_still_offered() {
         Zone::Graveyard,
         "reach guard: the line the candidate is kept for works"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Cost reductions
+// ---------------------------------------------------------------------------
+
+/// A board where a cost reduction pays for X=1, then the same board without it.
+fn assert_reduction_lifts(
+    make: impl Fn(bool) -> (GameScenario, ObjectId),
+    without_reduction: Opinion,
+) {
+    let (scenario, spell) = make(true);
+    let (state, action) = casting(scenario, spell);
+    assert_gate(&state, &action, Opinion::Silent);
+    let (scenario, spell) = make(true);
+    at_x_prompt(scenario, spell);
+
+    let (scenario, spell) = make(false);
+    let (state, action) = casting(scenario, spell);
+    assert_gate(&state, &action, without_reduction);
+}
+
+/// CR 702.41a: three Foods pay for X=3.
+#[test]
+fn banquet_guests_is_not_penalised_when_foods_pay_for_x() {
+    use ManaCostShard::{Green, White, X};
+    assert_reduction_lifts(
+        |foods| {
+            let mut scenario = board(&[ManaColor::Green, ManaColor::White]);
+            if foods {
+                for _ in 0..3 {
+                    scenario
+                        .add_artifact_from_oracle(P0, "Food", FOOD)
+                        .with_subtypes(vec!["Food"]);
+                }
+            }
+            let guests = scenario
+                .add_creature_to_hand(P0, "Banquet Guests", 0, 0)
+                .with_subtypes(vec!["Halfling", "Citizen"])
+                .with_mana_cost(cost(0, &[X, Green, White]))
+                .from_oracle_text_with_keywords(&["Affinity", "Trample"], BANQUET_GUESTS)
+                .id();
+            (scenario, guests)
+        },
+        Opinion::Penalised,
+    );
+}
+
+/// CR 601.2f: Etherium Sculptor pays for half of {X}{X}.
+#[test]
+fn ballista_is_not_penalised_when_a_cost_reducer_pays_for_x() {
+    assert_reduction_lifts(
+        |sculptor| {
+            let mut scenario = board(&[ManaColor::Red]);
+            if sculptor {
+                scenario.add_creature_from_oracle(P0, "Etherium Sculptor", 1, 2, ETHERIUM_SCULPTOR);
+            }
+            let ballista = walking_ballista(&mut scenario);
+            (scenario, ballista)
+        },
+        Opinion::Penalised,
+    );
+}
+
+/// An opponent's Goblin Electromancer is the control: it reduces only their spells.
+fn assert_own_electromancer_lifts(
+    spell: impl Fn() -> (GameScenario, ObjectId),
+    without_reduction: Opinion,
+) {
+    assert_reduction_lifts(
+        |own| {
+            let (mut scenario, spell) = spell();
+            let controller = if own { P0 } else { P1 };
+            scenario.add_creature_from_oracle(
+                controller,
+                "Goblin Electromancer",
+                2,
+                2,
+                GOBLIN_ELECTROMANCER,
+            );
+            (scenario, spell)
+        },
+        without_reduction,
+    );
+}
+
+#[test]
+fn pull_from_tomorrow_is_not_penalised_when_a_cost_reducer_pays_for_x() {
+    assert_own_electromancer_lifts(
+        || pull_from_tomorrow(&[ManaColor::Blue; 2]),
+        Opinion::Penalised,
+    );
+}
+
+#[test]
+fn exsanguinate_is_not_rejected_when_a_cost_reducer_pays_for_x() {
+    use ManaCostShard::{Black, X};
+    assert_own_electromancer_lifts(
+        || {
+            let (lands, mana_cost) = (&[ManaColor::Black; 2], cost(0, &[X, Black, Black]));
+            spell_with(lands, "Exsanguinate", false, mana_cost, EXSANGUINATE)
+        },
+        Opinion::Rejected,
+    );
+}
+
+/// A reduction that only pays for the {2} in {X}{2}{U} leaves nothing for X.
+#[test]
+fn a_reduction_that_leaves_nothing_for_x_keeps_the_veto() {
+    use ManaCostShard::{Blue, X};
+    for (islands, expected) in [(2, Opinion::Rejected), (3, Opinion::Silent)] {
+        let lands = vec![ManaColor::Blue; islands];
+        let mana_cost = cost(2, &[X, Blue]);
+        let (mut scenario, spell) = spell_with(
+            &lands,
+            "Stroke of Genius",
+            true,
+            mana_cost,
+            STROKE_OF_GENIUS,
+        );
+        scenario.add_creature_from_oracle(P0, "Goblin Electromancer", 2, 2, GOBLIN_ELECTROMANCER);
+        let (state, action) = casting(scenario, spell);
+        assert_gate(&state, &action, expected);
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -12,7 +12,8 @@
 //! This gate judges the pre-cast commitment when three things hold:
 //! 1. the cost carries an `{X}` mana shard,
 //! 2. `casting_costs::max_x_value` (the engine's single X-affordability
-//!    authority, CR 601.2b/f) reports the only legal X is 0, and
+//!    authority, CR 601.2b/f) reports the only legal X is 0, and no cost
+//!    reduction may pay for more (`spell_x_can_only_be_zero`), and
 //! 3. the payoff genuinely scales with X (via `x_reference`, the shared
 //!    detector the ramp policy also consumes), with any *fixed* non-X residual
 //!    still being trivial (classified by
@@ -37,24 +38,27 @@
 //! structurally spared.
 
 use super::stack_awareness::StackForecast;
+use engine::game::casting::effective_spell_cost;
 use engine::game::effects::prepare::linked_prepared_copy_id;
+use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::functioning_abilities::{active_replacements, game_functioning_statics};
 use engine::game::game_object::GameObject;
-use engine::game::keywords::object_has_effective_keyword_kind;
+use engine::game::keywords::{effective_keyword_instances, object_has_effective_keyword_kind};
 use engine::game::max_x_value;
 use engine::game::object_reads::Reader;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, Effect, QuantityExpr, QuantityRef,
-    ReplacementDefinition, ReplacementMode, TargetFilter,
+    AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, Effect, QuantityExpr,
+    QuantityRef, ReplacementDefinition, ReplacementMode, TargetFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::GameState;
+use engine::types::game_state::{GameState, NextSpellModifier};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::KeywordKind;
+use engine::types::keywords::{Keyword, KeywordKind};
 use engine::types::mana::{ManaCost, ManaCostShard};
 use engine::types::player::PlayerId;
 use engine::types::replacements::ReplacementEvent;
+use engine::types::statics::{CostModifyMode, StaticMode};
 use engine::types::zones::Zone;
 
 use crate::ability_chain::AbilityWalk;
@@ -594,6 +598,91 @@ fn entry_may_be_changed(state: &GameState, object: &GameObject) -> bool {
         })
 }
 
+/// Whether no X above 0 can be paid for `spell`.
+///
+/// CR 601.2f: before the announcement the engine's cap reads a cost with {X} still
+/// in it, so a reduction beyond that cost's generic mana, which would pay for X, is
+/// lost. A board that may have one is unknown. The veto still holds while generic
+/// mana is left over, because the reductions are then used up.
+fn spell_x_can_only_be_zero(
+    state: &GameState,
+    caster: PlayerId,
+    spell: &GameObject,
+    printed: &ManaCost,
+    verdict: ZeroCastVerdict,
+) -> bool {
+    let effective = effective_spell_cost(state, caster, spell.id).filter(mana_cost_has_x);
+    let cost = effective.as_ref().unwrap_or(printed);
+    let reductions_are_used_up =
+        verdict == ZeroCastVerdict::Reject && matches!(cost, ManaCost::Cost { generic: 1.., .. });
+    max_x_value(state, caster, cost, Some(spell.id)) == 0
+        && (reductions_are_used_up || !cost_may_be_reduced(state, caster, spell))
+}
+
+/// Whether any effect may make `spell` cheaper for `caster`. Affinity counts its
+/// permanents; other amounts and conditions are not read.
+fn cost_may_be_reduced(state: &GameState, caster: PlayerId, spell: &GameObject) -> bool {
+    let reduces = |keyword: &Keyword| match keyword {
+        // CR 702.41a: {1} less for each matching permanent the caster controls.
+        Keyword::Affinity(counted) => {
+            let filter = TargetFilter::Typed(counted.clone());
+            let filter_ctx = FilterContext::from_source(state, spell.id);
+            state.battlefield.iter().any(|&id| {
+                state.objects[&id].controller == caster
+                    && matches_target_filter(state, id, &filter, &filter_ctx)
+            })
+        }
+        // CR 702.125a: {1} less for each opponent.
+        Keyword::Undaunted => true,
+        _ => false,
+    };
+    // `Affinity` has no `KeywordKind` of its own.
+    [KeywordKind::Unknown, KeywordKind::Undaunted]
+        .into_iter()
+        .any(|kind| {
+            effective_keyword_instances(state, spell.id, kind)
+                .iter()
+                .any(&reduces)
+        })
+        || spell.static_definitions.iter_all().any(|definition| {
+            matches!(
+                definition.mode,
+                StaticMode::ModifyCost {
+                    mode: CostModifyMode::Reduce,
+                    ..
+                }
+            )
+        })
+        || spell
+            .casting_permissions
+            .iter()
+            .any(|permission| permission.cast_cost_modifier().is_some())
+        || state
+            .pending_spell_cost_reductions
+            .iter()
+            .any(|reduction| reduction.player == caster)
+        || state.pending_next_spell_modifiers.iter().any(|next| {
+            next.player == caster
+                && matches!(&next.modifier, NextSpellModifier::HasKeyword { keyword } if reduces(keyword))
+        })
+        || state.transient_continuous_effects.iter().any(|effect| {
+            effect.modifications.iter().any(|modification| {
+                matches!(modification, ContinuousModification::GrantStaticAbility { .. })
+            })
+        })
+        || game_functioning_statics(state).any(|(source, definition)| match &definition.mode {
+            StaticMode::CastWithKeyword { keyword } => reduces(keyword),
+            StaticMode::DefilerCostReduction { .. } => source.controller == caster,
+            _ => definition.board_wide_cost_modifier().is_some_and(|modifier| {
+                modifier.mode == CostModifyMode::Reduce
+                    && modifier.caster_scope.admits(caster, source.controller)
+                    && !modifier.spell_filter.is_some_and(|filter| {
+                        target_filter_is_proven_disjoint_from_spell(filter, spell)
+                    })
+            }),
+        })
+}
+
 fn gate_verdict(ctx: &PolicyContext<'_>, stack: &mut StackForecast<'_>) -> Option<PolicyVerdict> {
     // Perf: the board-wide `max_x_value` affordability sweep below only needs to
     // be correct at the committed decision. In beam/rollout lookahead an X=0 cast
@@ -670,7 +759,19 @@ fn gate_verdict(ctx: &PolicyContext<'_>, stack: &mut StackForecast<'_>) -> Optio
     // at the root. `max_x_value` already caps X to what the caster can legally
     // pay (CR 601.2b/f), so max ≥ 1 means the ramp path (`XValuePolicy`) handles
     // it — don't gate.
-    if max_x_value(state, ctx.ai_player, x_manacost, Some(object_id)) != 0 {
+    let x_can_only_be_zero = match &ctx.candidate.action {
+        GameAction::ActivateAbility { .. } => {
+            max_x_value(state, ctx.ai_player, x_manacost, Some(object_id)) == 0
+        }
+        _ => spell_x_can_only_be_zero(
+            state,
+            ctx.ai_player,
+            state.objects.get(&object_id)?,
+            x_manacost,
+            verdict,
+        ),
+    };
+    if !x_can_only_be_zero {
         return None;
     }
 

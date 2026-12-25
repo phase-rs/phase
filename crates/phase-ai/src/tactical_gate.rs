@@ -1102,11 +1102,15 @@ fn has_relevant_functioning_trigger(state: &GameState, spell_id: ObjectId) -> bo
 /// CR 603.2b: an "at the beginning of" ability triggers because its phase or step
 /// begins, so no commitment causes it. What it reads when it triggers is not asked
 /// here, so a caller may weigh a candidate by this but not forbid it.
+///
+/// CR 603.7a: a delayed trigger (Glimpse of Nature) belongs to no object, and what it
+/// waits for is not read, so any one counts.
 pub(crate) fn cast_may_fire_trigger(state: &GameState, spell_id: ObjectId) -> bool {
-    has_functioning_trigger(state, spell_id, |spell, definition| {
-        !matches!(definition.mode, TriggerMode::Phase)
-            && !trigger_is_proven_irrelevant(spell, definition)
-    })
+    !state.delayed_triggers.is_empty()
+        || has_functioning_trigger(state, spell_id, |spell, definition| {
+            !matches!(definition.mode, TriggerMode::Phase)
+                && !trigger_is_proven_irrelevant(spell, definition)
+        })
 }
 
 fn has_functioning_trigger(
