@@ -58,7 +58,7 @@ fn wire_row(row: &Row) -> Value {
 }
 
 fn fund(runner: &mut GameRunner) {
-    // Pays Bolt {R}, Reverberate {R}{R} and Isochron Scepter {2} in any order.
+    // Pays Bolt {R} and Reverberate {R}{R}, Isochron Scepter's {2} or Mizzix's Mastery {3}{R}.
     for mana_type in [
         ManaType::Red,
         ManaType::Red,
@@ -151,35 +151,63 @@ fn link_imprinted_instant(runner: &mut GameRunner, scepter: ObjectId, imprint: O
         .insert(TrackedSetId(0), vec![imprint]);
 }
 
-/// Passes priority and answers Scepter's prompts until its cast copy is on the stack.
-fn drive_scepter_to_cast_copy(runner: &mut GameRunner) -> ObjectId {
-    for _ in 0..80 {
-        let cast = runner.state().stack.iter().find_map(|entry| {
-            matches!(entry.kind, StackEntryKind::Spell { .. }).then_some(entry.id)
+/// Plays on, saying yes to every offer and aiming at P1, until a spell other than
+/// `cards` has been cast and a player has priority with it on the stack.
+fn drive_to_cast_copy(runner: &mut GameRunner, cards: &[ObjectId]) -> ObjectId {
+    for _ in 0..40 {
+        let state = runner.state();
+        let cast = state.stack.iter().map(|entry| entry.id).find(|id| {
+            !cards.contains(id)
+                && state
+                    .objects
+                    .get(id)
+                    .is_some_and(|object| object.cast_occurrence.is_some())
         });
-        if let Some(id) = cast {
-            return id;
-        }
-        match runner.state().waiting_for.clone() {
-            WaitingFor::OptionalEffectChoice { .. } => {
-                runner
-                    .act(GameAction::DecideOptionalEffect { accept: true })
-                    .expect("accept the copy and cast");
+        let action = match (state.waiting_for.clone(), cast) {
+            (WaitingFor::Priority { .. }, Some(id)) => {
+                let row = state.stack.iter().find(|entry| entry.id == id);
+                let ability = row.and_then(StackEntry::ability);
+                assert_eq!(
+                    ability.map(|ability| ability.targets.clone()),
+                    Some(vec![TargetRef::Player(P1)]),
+                    "the cast copy has its target"
+                );
+                return id;
             }
-            WaitingFor::CopyRetarget { .. } => {
-                runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Player(P1)),
-                    })
-                    .expect("choose the cast copy's target");
+            (WaitingFor::Priority { .. }, None) => GameAction::PassPriority,
+            (WaitingFor::OptionalEffectChoice { .. }, _) => {
+                GameAction::DecideOptionalEffect { accept: true }
             }
-            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
-                runner.act(GameAction::PassPriority).expect("pass priority");
+            (WaitingFor::ChooseFromZoneChoice { cards, .. }, _) => {
+                GameAction::SelectCards { cards }
             }
-            other => panic!("unexpected Isochron Scepter cast state: {other:?}"),
-        }
+            (WaitingFor::CopyRetarget { .. } | WaitingFor::TargetSelection { .. }, _) => {
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P1)),
+                }
+            }
+            (other, _) => panic!("unexpected prompt before the copy was cast: {other:?}"),
+        };
+        runner.act(action).expect("the answer is legal");
     }
-    panic!("Isochron Scepter's cast copy never reached the stack");
+    panic!("no copy was cast");
+}
+
+/// (d) Lightning Bolt cast as a copy through Mizzix's Mastery: a copy that is no token.
+fn mastery_row(db: &CardDatabase) -> Row {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Graveyard, db);
+    let mastery = scenario.add_real_card(P0, "Mizzix's Mastery", Zone::Hand, db);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+    fund(&mut runner);
+
+    runner.cast(mastery).target_objects(&[bolt]).commit();
+    let copy_id = drive_to_cast_copy(&mut runner, &[bolt, mastery]);
+    let copy = &runner.state().objects[&copy_id];
+    assert!(copy.is_copy && !copy.is_token, "a card copy, not a token");
+    row_of(runner.state(), P1, copy_id)
 }
 
 struct ScepterRows {
@@ -217,7 +245,7 @@ fn scepter_rows(db: &CardDatabase) -> ScepterRows {
         .id;
     let ability = row_of(runner.state(), P1, ability_id);
 
-    let copy_id = drive_scepter_to_cast_copy(&mut runner);
+    let copy_id = drive_to_cast_copy(&mut runner, &[bolt]);
     let cast_copy = row_of(runner.state(), P1, copy_id);
     ScepterRows { ability, cast_copy }
 }
@@ -275,6 +303,10 @@ fn a_cast_card_copy_is_a_copy_and_scepters_ability_is_not() {
         rows.cast_copy.details.is_copy,
         "the Bolt cast from the copy is a spell no card represents"
     );
+    assert!(
+        mastery_row(db).details.is_copy,
+        "so is a copy that is no token"
+    );
 }
 
 /// Shared with the client via `fixtures/adapter-contract`. Set
@@ -292,6 +324,7 @@ fn stack_copy_identity_matches_adapter_fixture() {
         "cast_card": wire_row(&cast_card),
         "copied_spell": wire_row(&copied_spell),
         "cast_card_copy": wire_row(&cast_card_copy),
+        "cast_card_copy_no_token": wire_row(&mastery_row(db)),
     });
 
     const PATH: &str = concat!(

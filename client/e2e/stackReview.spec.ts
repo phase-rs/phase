@@ -237,11 +237,17 @@ function modalBoardState(targetCount: 1 | 2, paid: boolean) {
 }
 
 // A top copy of Mystic Confluence whose three chosen modes overflow the compact
-// spell-details viewport, over the cast Shock (a non-copy) below it.
-function mysticCopyBoardState() {
+// spell-details viewport, over the cast Shock (a non-copy) below it. All three
+// modes target that Shock.
+function mysticCopyBoardState({ copy = true }: { copy?: boolean } = {}) {
   const base = shockBoardState();
   const copyId = 21;
   const card = database["mystic confluence"];
+  const mode = (sub_ability?: Record<string, unknown>): Record<string, unknown> => ({
+    source_id: copyId, controller: 0, effect: { type: "Counter" }, targets: [{ Object: 2 }],
+    description: mysticCounterMode,
+    ...(sub_ability ? { sub_ability } : {}),
+  });
   return {
     ...base,
     objects: {
@@ -249,15 +255,14 @@ function mysticCopyBoardState() {
       [copyId]: {
         ...base.objects[2], id: copyId, card_id: 10, owner: 0, controller: 0, timestamp: copyId,
         name: "Mystic Confluence", mana_cost: card.mana_cost, color: ["Blue"], base_color: ["Blue"],
-        abilities: card.abilities, is_token: true,
+        abilities: card.abilities, ...(copy ? { is_token: true } : {}),
       },
     },
     stack: [...base.stack, {
       id: copyId, source_id: copyId, controller: 0, kind: { type: "Spell", data: {
         card_id: 10, actual_mana_spent: 5,
         ability: {
-          source_id: copyId, controller: 0, effect: { type: "Counter" },
-          description: mysticCounterMode,
+          ...mode(mode(mode())),
           selected_mode_labels: [mysticCounterMode, mysticCounterMode, mysticCounterMode],
         },
       } },
@@ -1078,7 +1083,14 @@ test("a top copy's spell details scroll clear of the Copy badge", async ({ page 
   const modes = entry.getByRole("region", { name: "Selected modes", exact: true });
   const items = modes.locator("li");
   await expect(items).toHaveText([mysticCounterMode, mysticCounterMode, mysticCounterMode]);
-  // Premise: the chosen modes overflow the scroll viewport.
+  // All three modes target the Shock, in a fixed 44px row above the scroll box.
+  const targets = entry.getByRole("button", { name: "+1 more", exact: true });
+  await expect(targets).toBeVisible();
+  await waitForStill(targets);
+  const targetsBox = await rectangle(targets);
+  expect(targetsBox.height).toBeGreaterThanOrEqual(43.99);
+  expect(targetsBox.y + targetsBox.height).toBeLessThanOrEqual((await rectangle(details)).y + 0.5);
+  // Premise: the chosen modes overflow the scroll viewport, so a mode can be taller than it.
   expect(await details.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
 
   type Box = { x: number; y: number; width: number; height: number };
@@ -1090,26 +1102,31 @@ test("a top copy's spell details scroll clear of the Copy badge", async ({ page 
     && inner.x + inner.width <= outer.x + outer.width + 0.5
     && inner.y + inner.height <= outer.y + outer.height + 0.5;
 
-  // At the very end of the modes, the last one is wholly readable and the scroll
-  // box still ends above the badge.
-  await details.evaluate((element) => { element.scrollTop = element.scrollHeight; });
-  await waitForStill(details);
-  const endBox = await rectangle(details);
-  expect(inside(await rectangle(items.last()), endBox)).toBe(true);
-  expect(overlaps(endBox, await rectangle(badge))).toBe(false);
+  // A mode can be taller than the scroll box: its first and last lines of text each scroll clear.
+  const lineBox = (item: Locator, end: "first" | "last", scroll: boolean) => item.evaluate((element, options) => {
+    const viewport = element.closest<HTMLElement>('[data-testid="stack-spell-details"]')!;
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const line = () => {
+      const lines = [...range.getClientRects()].filter(({ width, height }) => width > 0 && height > 0);
+      return options.end === "first" ? lines[0] : lines[lines.length - 1];
+    };
+    if (options.scroll) {
+      const box = viewport.getBoundingClientRect();
+      viewport.scrollTop += line().top - box.top - (box.height - line().height) / 2;
+    }
+    const { x, y, width, height } = line();
+    return { x, y, width, height };
+  }, { end, scroll });
 
   for (let index = 0; index < 3; index++) {
-    const item = items.nth(index);
-    await item.evaluate((element) => {
-      const viewport = element.closest<HTMLElement>('[data-testid="stack-spell-details"]')!;
-      const box = viewport.getBoundingClientRect();
-      const rect = element.getBoundingClientRect();
-      viewport.scrollTop += rect.top - box.top - (box.height - rect.height) / 2;
-    });
-    await waitForStill(item);
-    const box = await rectangle(details);
-    expect(inside(await rectangle(item), box)).toBe(true);
-    expect(overlaps(box, await rectangle(badge))).toBe(false);
+    for (const end of ["first", "last"] as const) {
+      await lineBox(items.nth(index), end, true);
+      await waitForStill(items.nth(index));
+      const box = await rectangle(details);
+      expect(inside(await lineBox(items.nth(index), end, false), box), `mode ${index + 1}, ${end} line`).toBe(true);
+      expect(overlaps(box, await rectangle(badge))).toBe(false);
+    }
   }
 
   // A non-copy spell below keeps its column reaching the card's bottom.
@@ -1117,6 +1134,21 @@ test("a top copy's spell details scroll clear of the Copy badge", async ({ page 
   const shockCard = await rectangle(shock);
   const shockColumn = await rectangle(shock.getByTestId("stack-spell-column"));
   expect(Math.abs(shockColumn.y + shockColumn.height - (shockCard.y + shockCard.height))).toBeLessThanOrEqual(0.5);
+});
+
+test("a non-copy top spell keeps its column at the card's bottom edge and has no Copy badge", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  // The same board, with is_token absent on the Confluence: represented by its card.
+  const state = mysticCopyBoardState({ copy: false });
+  await loadBoard(page, { custom: { state, count: state.stack.length } });
+  const entry = page.locator('[data-stack-entry="21"]');
+  await expectCompactEntry(entry);
+  await waitForStill(entry);
+  await expect(entry).toContainText("Mystic Confluence");
+  await expect(entry.getByTestId("stack-copy-badge")).toHaveCount(0);
+  const card = await rectangle(entry);
+  const column = await rectangle(entry.getByTestId("stack-spell-column"));
+  expect(Math.abs(column.y + column.height - (card.y + card.height))).toBeLessThanOrEqual(0.5);
 });
 
 // Second and third review boards, before any spell is cast: player 0's main phase, empty stack,

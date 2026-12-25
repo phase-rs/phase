@@ -1,5 +1,7 @@
 import { useRef } from "react";
 import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 
@@ -605,14 +607,15 @@ describe("the Copy tag", () => {
 
 describe("the engine's projected copy identity", () => {
   const rows = JSON.parse(readFileSync(
-    new URL("../../../../../fixtures/adapter-contract/stack_copy_identity.json", import.meta.url),
+    resolve(dirname(fileURLToPath(import.meta.url)), "../../../../../fixtures/adapter-contract/stack_copy_identity.json"),
     "utf8",
-  )) as Record<"cast_card" | "copied_spell" | "cast_card_copy", { entry: StackEntryType; details: StackEntryDisplay }>;
+  )) as Record<"cast_card" | "copied_spell" | "cast_card_copy" | "cast_card_copy_no_token", { entry: StackEntryType; details: StackEntryDisplay }>;
 
   it.each([
     ["cast_card", false],
     ["copied_spell", true],
     ["cast_card_copy", true],
+    ["cast_card_copy_no_token", true],
   ] as const)("puts the Copy tag on %s = %s", (key, copy) => {
     const { entry, details } = rows[key];
     render(

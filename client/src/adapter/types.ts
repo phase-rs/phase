@@ -2212,7 +2212,7 @@ export interface GameObject {
   /**
    * CR 707.10 / CR 707.12: Whether this object is a copy of a card/spell and so
    * is not "represented by a card" (mirrors the engine's `is_copy`). Present
-   * only when true; the stack reads it for its "Copy" tag (display only).
+   * only when true; the frontend does not read it (display only).
    */
   is_copy?: boolean;
   /**
