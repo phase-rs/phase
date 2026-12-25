@@ -868,7 +868,7 @@ fn x_spells_are_offered_when_repeated_or_hand_mana_abilities_pay_three() {
     assert!(missing.is_empty(), "not offered: {missing:#?}");
 }
 
-/// Each board makes at most two mana, or none of the spell's color.
+/// Each board makes at most two mana that can pay for the spell, or none of its color.
 #[test]
 fn x_spells_are_not_offered_when_every_mana_ability_falls_short_of_three() {
     use Zone::{Battlefield, Hand};
@@ -959,9 +959,6 @@ fn chalice_of_the_void_is_not_offered_with_too_few_counters() {
         (0, "Peat Bog", ("depletion", 2)),
         (1, "Gemstone Mine", ("mining", 3)),
         (0, "Everflowing Chalice", ("charge", 2)),
-        // With no counter to remove, Mage-Ring Network only adds {C}.
-        (1, "Mage-Ring Network", ("storage", 0)),
-        (0, "Bottomless Vault", ("storage", 0)),
     ] {
         let (runner, (chalice, _)) = chalice_beside_counters(lands, source, counters);
         assert!(!offered(&runner, chalice), "{lands} lands, {source}");

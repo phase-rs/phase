@@ -15,10 +15,7 @@
 
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::object_reads::Reader;
-use crate::types::ability::{
-    cost_has_component, is_chosen_remove_counter_cost_count, is_variable_remove_counter_cost_count,
-    ManaSpendRestriction,
-};
+use crate::types::ability::{cost_has_component, ManaSpendRestriction};
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, ControllerRef,
     CostPaidObjectSnapshot, Effect, ManaProduction, PlayerFilter, QuantityExpr, ResolvedAbility,
@@ -3263,16 +3260,12 @@ pub(super) fn reserved_offer_coverage(
 }
 
 /// CR 601.2g + CR 605.3a: whether the payment planner counts all the mana `player` could
-/// make for `spell` with the abilities they can activate now. It doesn't once one of them
-/// is an ability the Auto payer leaves to the player: they can repeat it (Ashnod's Altar),
-/// pay for another ability with it, or use it beside improvise or life paid for {G/P}. Nor
-/// does it for triggered mana (Badgermole Cub's {G} for a creature whose own mana can't pay
-/// for `spell`), a source outside the battlefield (Simian Spirit Guide), an ability that
-/// costs mana, a permanent that convoke or improvise can tap instead or whose sacrifice
-/// gives delve a card, or an ability it can plan for less than it adds (Mage-Ring Network's
-/// "Remove any number of storage counters from this land"), or one that another ability may
-/// make usable (Lotus Petal's sacrifice, for a graveyard to exile from). A cost that isn't sized
-/// ([`auto_cost_is_sized`]), such as Millikin's "Mill a card", counts as one of these.
+/// make for `spell`. It may not beside an ability the Auto payer leaves to the player
+/// (Ashnod's Altar) or may not use in full ([`auto_tap_may_underuse_mana_ability`]),
+/// triggered mana (Badgermole Cub's {G} for a creature whose own mana can't pay for
+/// `spell`), a source outside the battlefield (Simian Spirit Guide), a permanent that
+/// convoke or improvise can tap instead or whose sacrifice gives delve a card, or abilities
+/// that change what another adds or make it usable (Lotus Petal's sacrifice).
 pub(super) fn usable_mana_coverage(
     state: &GameState,
     player: PlayerId,
@@ -3292,6 +3285,18 @@ pub(super) fn usable_mana_coverage(
         return ManaCoverage::MayFallShort;
     }
     let mut abilities = super::casting::witness_mana_ability_candidates(state, player);
+    // A tapped permanent's {T} ability adds nothing more.
+    abilities.retain(|(id, _, ability)| {
+        *id != spell && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
+    });
+    // For Chalice of the Void the Auto payer plans two Islands and Celestial Prism ("{2},
+    // {T}: Add one mana of any color."), without the {2}.
+    if abilities
+        .iter()
+        .any(|(_, _, ability)| mana_abilities::mana_sub_cost_of(&ability.cost).is_some())
+    {
+        return ManaCoverage::MayFallShort;
+    }
     // CR 702.66a: a sacrificed Jeweled Lotus is a card for delve to exile, though its mana
     // can't pay for `spell`.
     if super::casting::spell_has_delve_payment_for(state, player, spell, false)
@@ -3301,10 +3306,6 @@ pub(super) fn usable_mana_coverage(
     {
         return ManaCoverage::MayFallShort;
     }
-    // A tapped permanent's {T} ability adds nothing more.
-    abilities.retain(|(id, _, ability)| {
-        *id != spell && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
-    });
     let only_taps = |ability: &AbilityDefinition| {
         matches!(ability.cost, Some(AbilityCost::Tap)) && ability.sub_ability.is_none()
     };
@@ -3319,7 +3320,7 @@ pub(super) fn usable_mana_coverage(
                 *index,
                 ability,
                 payment_context.as_ref(),
-            ) || lacks_only_mana_to_activate(state, player, *id, *index, ability)
+            )
         });
     // A sacrificed Lotus Petal is a card for Molt Tender ("{T}, Exile a card from your
     // graveyard: Add one mana of any color.") to exile.
@@ -3331,23 +3332,9 @@ pub(super) fn usable_mana_coverage(
     }) {
         return ManaCoverage::MayFallShort;
     }
-    let adds = |id: ObjectId, ability: &AbilityDefinition| {
-        usable_mana_ability_net(
-            state,
-            id,
-            player,
-            ability,
-            CapacityUse::Castability,
-            Some(spell),
-        )
-        .unwrap_or(0)
-    };
     let tap_payment = super::casting::spell_tap_payment_mode(state, player, spell);
     let planned_for_less = |(id, index, ability): &(ObjectId, usize, AbilityDefinition)| {
         let object = &state.objects[id];
-        let mana = adds(*id, ability);
-        let is_sized = ability.cost.as_ref().is_some_and(auto_cost_is_sized)
-            || (mana == 0 && has_no_counter_to_choose(object, &ability.cost));
         // The Auto payer can sacrifice Blood Pet before Gaea's Cradle or Leafkin Druid ("If
         // you control four or more creatures, add {G}{G} instead.") counts creatures, or tap
         // Peat Bog for its last counter before Reflecting Pool reads it.
@@ -3371,126 +3358,29 @@ pub(super) fn usable_mana_coverage(
             Effect::Mana { produced, .. }
                 if super::effects::mana::any_one_color_count_reads_choice(produced)
         );
-        // Of two abilities of one permanent it plans one, and not always the larger one
-        // (Crystal Vein). Blood Pet under Cryptolith Rite can use both.
-        let is_second_ability = abilities.iter().any(|(other, other_index, second)| {
-            other == id
-                && other_index != index
-                && mana > 0
-                && (!has_tap_component(&second.cost) || adds(*id, second) > mana)
-        });
+        // Crystal Vein's second ability, or Mage-Ring Network's "Remove any number of storage
+        // counters from this land".
+        let is_underused = auto_tap_may_underuse_mana_ability(
+            state,
+            player,
+            *id,
+            *index,
+            ability,
+            payment_context.as_ref(),
+        );
         // Boreal Druid can add {C} or pay {G} by convoke (CR 702.51a).
         let is_tap_payment = tap_payment
             .is_some_and(|mode| super::casting::tap_payment_eligible(state, object, player, mode));
         object.zone != Zone::Battlefield
             || is_tap_payment
-            || !is_sized
+            || is_underused
             || is_misplanned_beside_another
             || amount_reads_color
-            || is_second_ability
     };
     if abilities.iter().any(planned_for_less) {
         ManaCoverage::MayFallShort
     } else {
         ManaCoverage::Complete
-    }
-}
-
-/// Whether `ability` has a mana cost and could be activated now if that mana were there.
-fn lacks_only_mana_to_activate(
-    state: &GameState,
-    player: PlayerId,
-    object_id: ObjectId,
-    index: usize,
-    ability: &AbilityDefinition,
-) -> bool {
-    mana_abilities::mana_sub_cost_of(&ability.cost).is_some_and(|cost| cost.mana_value() > 0)
-        && mana_abilities::mana_ability_ready_without_simulation_gated(
-            state,
-            player,
-            object_id,
-            index,
-            ability,
-            ManaPayabilityMode::Planning,
-            &mana_abilities::ManaActivationGates::compute(state),
-        )
-}
-
-/// Whether a cost removes a chosen number of counters from its source, which has none.
-fn has_no_counter_to_choose(
-    object: &crate::game::game_object::GameObject,
-    cost: &Option<AbilityCost>,
-) -> bool {
-    cost_has_component(cost, |component| match component {
-        AbilityCost::RemoveCounter {
-            count,
-            counter_type,
-            target: None,
-            ..
-        } => {
-            is_chosen_remove_counter_cost_count(*count)
-                && counter_type.count_in(object.counters(Reader::Ability)) == 0
-        }
-        _ => false,
-    })
-}
-
-/// CR 118.3 + CR 605.3a: whether the payment planner sizes all the mana one activation for
-/// `cost` can add: {T}, {Q}, exert, life, energy, a sacrifice, other permanents to tap and
-/// counters of its source, each in a fixed amount. An amount chosen on payment is sized as
-/// 0, and any other component isn't sized.
-fn auto_cost_is_sized(cost: &AbilityCost) -> bool {
-    match cost {
-        AbilityCost::Tap | AbilityCost::Untap | AbilityCost::Exert => true,
-        AbilityCost::PayLife { amount } | AbilityCost::PayEnergy { amount } => {
-            matches!(amount, QuantityExpr::Fixed { .. })
-        }
-        AbilityCost::Sacrifice(sacrifice) => sacrifice.requirement.fixed_count().is_some(),
-        AbilityCost::TapCreatures {
-            requirement,
-            direction: TapStateChange::Tap,
-            ..
-        } => requirement.fixed_count().is_some(),
-        AbilityCost::RemoveCounter {
-            count,
-            target: None,
-            ..
-        } => !is_variable_remove_counter_cost_count(*count),
-        AbilityCost::Composite { costs } => costs.iter().all(auto_cost_is_sized),
-        // For Chalice of the Void it plans two Islands and Celestial Prism ("{2}, {T}: Add
-        // one mana of any color."), without the {2}.
-        AbilityCost::Mana { .. }
-        | AbilityCost::RemoveCounter {
-            target: Some(_), ..
-        }
-        | AbilityCost::ManaDynamic { .. }
-        | AbilityCost::Loyalty { .. }
-        | AbilityCost::SayPhrase { .. }
-        | AbilityCost::Discard { .. }
-        | AbilityCost::Exile { .. }
-        | AbilityCost::ExileMaterials { .. }
-        | AbilityCost::CollectEvidence { .. }
-        | AbilityCost::ExileWithAggregate { .. }
-        | AbilityCost::TapCreatures {
-            direction: TapStateChange::Untap,
-            ..
-        }
-        | AbilityCost::PaySpeed { .. }
-        | AbilityCost::ReturnToHand { .. }
-        | AbilityCost::Unattach
-        | AbilityCost::UnattachFrom { .. }
-        | AbilityCost::Mill { .. }
-        | AbilityCost::Blight { .. }
-        | AbilityCost::Reveal { .. }
-        | AbilityCost::Behold { .. }
-        | AbilityCost::OneOf { .. }
-        | AbilityCost::Waterbend { .. }
-        | AbilityCost::NinjutsuFamily { .. }
-        | AbilityCost::EffectCost { .. }
-        | AbilityCost::PerCounter { .. }
-        | AbilityCost::KeywordCostOfCastSpell { .. }
-        | AbilityCost::GetPlayerCounters { .. }
-        | AbilityCost::Unimplemented { .. } => false,
     }
 }
 

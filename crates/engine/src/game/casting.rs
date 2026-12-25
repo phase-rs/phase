@@ -35090,7 +35090,7 @@ struct BlitzOffer {
 /// `GraveyardCastPermission` that admits it ("You may cast this card from your
 /// graveyard using its blitz ability." — Sabin, Master Monk). The single
 /// authority for the Blitz offer, read by the cast handler and by legal-action
-/// castability so the two can't disagree.
+/// castability, which also applies a cost floor to {X} at its lowest value.
 fn blitz_offer(
     state: &GameState,
     player: PlayerId,
