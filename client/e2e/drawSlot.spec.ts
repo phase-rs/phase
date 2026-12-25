@@ -18,6 +18,13 @@ const forest = {
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 };
 
+const battle = {
+  name: "Invasion of Zendikar", mana_cost: { type: "Cost", generic: 3, shards: ["Green"] },
+  card_type: { supertypes: [], core_types: ["Battle"], subtypes: ["Siege"] },
+  power: null, toughness: null, loyalty: null, defense: null, oracle_text: "",
+  abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+};
+
 const LIBRARY = 10;
 
 function drawState(handSize: number, active: number, seats: number, inGraveyard = 0, phase = "Upkeep") {
@@ -52,6 +59,35 @@ function drawState(handSize: number, active: number, seats: number, inGraveyard 
     }),
     next_object_id: next, priority_player: 0, waiting_for: { type: "Priority", data: { player: 0 } },
   };
+}
+
+/** A split board whose viewer seat is crowded enough for useFitSeatZoom to zoom it: each seat holds
+ *  three lands and `battles` Sieges in its "other" row, which wraps past the seat. */
+function crowdedSplitState(seats: number, battles: number) {
+  const state = drawState(7, 0, seats);
+  const objects = state.objects as Record<number, Record<string, unknown>>;
+  const battlefield: number[] = [];
+  let next = state.next_object_id;
+  const add = (owner: number, card: typeof forest | typeof battle, overrides: Record<string, unknown> = {}) => {
+    const id = next++;
+    objects[id] = {
+      id, card_id: id, owner, controller: owner, zone: "Battlefield", tapped: false, face_down: false, flipped: false,
+      transformed: false, damage_marked: 0, dealt_deathtouch_damage: false, attached_to: null, attachments: [],
+      counters: {}, name: card.name, base_name: card.name, power: null, toughness: null, loyalty: null,
+      card_types: card.card_type, base_card_types: card.card_type, mana_cost: card.mana_cost,
+      base_mana_cost: card.mana_cost, keywords: [], abilities: [], trigger_definitions: [],
+      replacement_definitions: [], static_definitions: [], color: [], base_power: null, base_toughness: null,
+      base_keywords: [], base_color: [], timestamp: id, entered_battlefield_turn: null,
+      ...overrides,
+    };
+    battlefield.push(id);
+    return id;
+  };
+  for (let seat = 0; seat < seats; seat++) {
+    for (let i = 0; i < 3; i++) add(seat, forest, { counters: { charge: i + 1 } });
+    for (let i = 0; i < battles; i++) add(seat, battle, { defense: i + 1, counters: { defense: i + 1 } });
+  }
+  return { ...state, objects, battlefield, next_object_id: next };
 }
 
 interface Box { left: number; top: number; width: number; height: number }
@@ -109,9 +145,9 @@ function flightSteps(trail: readonly TrailPoint[], toggleAt: number) {
 
 async function load(
   page: Page, handSize: number, active: number, preferences: Record<string, unknown> = {}, seats = 2, inGraveyard = 0,
-  phase = "Upkeep",
+  phase = "Upkeep", state?: unknown,
 ) {
-  await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest, "invasion of zendikar": battle } }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.addInitScript((preferences) => {
@@ -130,7 +166,7 @@ async function load(
   }, preferences);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(drawState(handSize, active, seats, inGraveyard, phase)));
+  await page.getByRole("textbox").fill(JSON.stringify(state ?? drawState(handSize, active, seats, inGraveyard, phase)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await page.mouse.move(10, 10);
 }
@@ -515,6 +551,30 @@ function offsetOf(page: Page, zone: string) {
   });
 }
 
+/** The widget's controls drawn outside the board column, by name. */
+function controlsOutside(page: Page, zone: string) {
+  return page.locator(`[data-flex-zone='${zone}']`).evaluate((widget) => {
+    const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+    return Array.from(widget.querySelectorAll<HTMLElement>("button, a[href], input, select, [tabindex]:not([tabindex='-1']), [data-hud-plate]"))
+      .filter((control) => {
+        const box = control.getBoundingClientRect();
+        if (!box.width || !box.height || getComputedStyle(control).visibility === "hidden") return false;
+        return box.left < column.left - 0.5 || box.right > column.right + 0.5
+          || box.top < column.top - 0.5 || box.bottom > column.bottom + 0.5;
+      })
+      .map((control) => control.getAttribute("aria-label") ?? control.textContent?.trim().slice(0, 30) ?? control.tagName);
+  });
+}
+
+/** The zoom an element is drawn at: the product of CSS `zoom` over it and its ancestors. */
+function drawnZoom(page: Page, selector: string) {
+  return page.locator(selector).evaluate((node) => {
+    let zoom = 1;
+    for (let at: Element | null = node; at; at = at.parentElement) zoom *= Number(getComputedStyle(at).zoom) || 1;
+    return zoom;
+  });
+}
+
 /** The rail's phone controls by accessible name: each inside the board column, taking the pointer at its centre, and reached by Tab. */
 async function expectRailControlsUsable(page: Page, covered?: string) {
   for (const [name, label] of [
@@ -686,6 +746,22 @@ test.describe("an enlarged rail on a phone", () => {
     await expectRailButtonsOnBoard(page, ["[data-mobile-action-right]"]);
     expect(await scrolledBoxes(page)).toEqual([]);
   });
+
+  test("scale 2 at 390x844 keeps its enlarged rail when the phone turns to a wider portrait", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await load(page, 7, 0, { flexLayout: { scales: { actionRail: 2 } } }, 2);
+    await expect(page.getByRole("button", { name: /^End turn/ })).toBeEnabled();
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await expect.poll(() => page.locator("[data-flex-zone='actionRail']").evaluate((rail) => {
+      const { transform } = getComputedStyle(rail);
+      return new DOMMatrixReadOnly(transform === "none" ? undefined : transform).a;
+    })).toBeGreaterThan(1.05);
+    await expectRailButtonsOnBoard(page);
+    expect(await scrolledBoxes(page)).toEqual([]);
+    const saved = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.scales.actionRail);
+    expect(saved).toBe(2);
+  });
 });
 
 test("a player's piles dragged past the bottom-left corner saves where it stands", async ({ page }) => {
@@ -725,6 +801,41 @@ test("a player's piles dragged past the bottom-left corner saves where it stands
         && box.top >= column.top - 0.5 && box.bottom <= column.bottom + 0.5;
     });
   })).toBe(true);
+});
+
+test("a HUD in a zoomed split seat keeps its controls on the board and saves where it draws", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await load(page, 7, 0, { multiplayerBoardLayout: "split", flexLayout: { widgets: { playerHud: { dx: 2500, dy: 0 } } } }, 4, 0, "Upkeep", crowdedSplitState(4, 24));
+  const hud = page.locator("[data-flex-zone='playerHud']");
+  await expect(hud.locator("[data-hud-plate]")).toBeVisible();
+  // The viewer's own seat is drawn below 1x, so the test cannot pass vacuously.
+  await expect.poll(() => drawnZoom(page, "[data-flex-zone='playerHud']"), { timeout: 10_000 }).toBeLessThan(0.95);
+  // (a) A saved offset far out of bounds is shown inside the board.
+  await expect.poll(() => controlsOutside(page, "playerHud")).toEqual([]);
+  // (b) Dragged past the right edge in Customize layout, it lands inside and saves where it draws.
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Visual", exact: true }).click();
+  await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+  await expect(settings).toHaveCount(0);
+  const plate = (await hud.locator("[data-hud-plate]").boundingBox())!;
+  const start = { x: plate.x + 10, y: plate.y + plate.height / 2 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move((start.x + 767) / 2, start.y, { steps: 6 });
+  await page.mouse.move(767, start.y, { steps: 6 });
+  await page.mouse.up();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toHaveCount(0);
+  await expect.poll(() => controlsOutside(page, "playerHud")).toEqual([]);
+  await expect.poll(async () => {
+    const stored = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.widgets.playerHud as { dx: number; dy: number } | undefined);
+    if (!stored) return false;
+    const drawn = await offsetOf(page, "playerHud");
+    return stored.dx === drawn.dx && stored.dy === drawn.dy;
+  }).toBe(true);
 });
 
 // The other widgets that can be moved and hold buttons. (The stack panel has limits of its own.)
