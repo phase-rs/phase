@@ -4,8 +4,8 @@
 //! player on any player's turn (Flash, Rotting Giant, Faerie Impostor).
 //! CR 603.2b + CR 102.1: "at the beginning of each player's upkeep, that player
 //! ... unless they ..." asks the player whose upkeep began (Blood Clock, Mogis).
-//! CR 805.4d: on a shared team turn it triggers once for each player of the active
-//! team, and each of the two is asked for their own trigger.
+//! CR 805.4d: on a shared team upkeep, Blood Clock triggers for each active player
+//! and Mogis for each active opponent. Each trigger asks that player.
 //! CR 707.10: a copy of an ability asks the player who put the copy on the stack
 //! (Rotting Giant's trigger copied by Return the Favor), and every other "you" of
 //! the copy is that player too (Springjack Shepherd's trigger).
