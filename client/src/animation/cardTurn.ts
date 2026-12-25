@@ -336,11 +336,14 @@ export function measureOverhang(tile: HTMLElement): Overhang | null {
     mark.closest("[data-permanent-card]") === tile
     && mark.closest(`[data-attach-peek], [data-exile-ghost], .${TURN_COPY_CLASS}`) === null);
   if (marks.length === 0) return null;
-  const zoom = tileZoom(tile);
   // Their resting layout, without the tile's own tap rotation and under the board's zoom.
   const transform = tile.style.transform;
   tile.style.transform = "none";
   const tileBox = tile.getBoundingClientRect();
+  // The zoom is read off the tile's own fractional layout: a wrapper's `offsetWidth` is in whole
+  // pixels, and in a pile or a creature lane it is as narrow as the tile.
+  const [layoutWidth, layoutHeight] = layoutSize(tile);
+  const zoom = tileBox.width && layoutWidth ? tileBox.width / layoutWidth : tileZoom(tile);
   const width = tileBox.width / zoom;
   const height = tileBox.height / zoom;
   const boxes = marks.map((mark) => {
@@ -359,7 +362,6 @@ export function measureOverhang(tile: HTMLElement): Overhang | null {
     Math.max(-box.left, -box.top, box.left + box.width - width, box.top + box.height - height);
   const over = boxes.filter((box) => box.width > 0 && box.height > 0 && past(box) > 0);
   if (over.length === 0) return null;
-  const [layoutWidth, layoutHeight] = layoutSize(tile);
   return {
     layoutWidth,
     layoutHeight,
