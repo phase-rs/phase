@@ -113,43 +113,6 @@ describe("free attack room: an attacker in a scrolling grid is not cut off", () 
     expect(freeAttackRoom(card, -1)).toBe(10);
   });
 
-  it("measures in an open pile's drawer too, which lies outside every seat", () => {
-    area(0, { left: 0, top: 300, right: 800, bottom: 600 });
-    const card = permanent(0, 350, 112);
-    const next = permanent(0, 350, 204);
-    scroller(document.body, 100, 700, [card, next]);
-    expect(freeAttackRoom(card, -1)).toBe(12);
-    // Outside the seats only the grid's own edge counts: a card further down takes its usual step.
-    expect(freeAttackRoom(next, -1)).toBe(104);
-  });
-
-  it("takes a counted pile in a drawer where its layout puts it, however far it has stepped", async () => {
-    area(0, { left: 0, top: 300, right: 800, bottom: 600 });
-    // 45 px below the drawer's edge, painted 13 px higher by the step its wrapper is taking.
-    const card = permanent(0, 350, 132);
-    const box = scroller(document.body, 100, 700, [card]);
-    const visual = document.createElement("div");
-    visual.dataset.groupVisual = "";
-    visual.style.transform = "translateY(-13px)";
-    box.append(visual);
-    visual.append(card);
-    const real = window.getComputedStyle;
-    const spy = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
-      const style = real(el, pseudo);
-      return el === visual ? new Proxy(style, { get: (target, key) => (key === "transform" ? "matrix(1, 0, 0, 1, 0, -13)" : Reflect.get(target, key)) }) : style;
-    });
-    try {
-      expect(freeAttackRoom(card, -1)).toBe(45);
-      // The step the pile takes, after the watcher's own reading too, is the usual one.
-      const ref = { current: card };
-      const { result } = renderHook(() => useAttackRoom(ref, true, -1, 0));
-      await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
-      expect(attackStepPx(result.current.room, 30)).toBe(30);
-    } finally {
-      spy.mockRestore();
-    }
-  });
-
   it("stops at the edge of an opened pile's row that scrolls in place", () => {
     const seat = area(0, { left: 0, top: 300, right: 800, bottom: 600 });
     const card = permanent(0, 350, 364);
@@ -161,17 +124,16 @@ describe("free attack room: an attacker in a scrolling grid is not cut off", () 
     expect(freeAttackRoom(card, -1)).toBe(4);
   });
 
-  it.each([["in a seat", true], ["in a drawer", false]])("is measured again when the grid %s scrolls", async (_, inSeat) => {
+  it("is measured again when the grid scrolls in a seat", async () => {
     const seat = area(0, { left: 0, top: 300, right: 800, bottom: 900 });
     const card = permanent(0, 350, 400);
-    const box = scroller(inSeat ? seat : document.body, 360, 700, [card]);
+    const box = scroller(seat, 360, 700, [card]);
     const ref = { current: card };
     const { result } = renderHook(() => useAttackRoom(ref, true, -1, 0));
     const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     // The watcher reads once as it starts; the reading after that is the scroll's.
     await act(async () => { await frames(); });
-    // 40 px of room takes the whole step: a drawer does not keep the figure.
-    expect(result.current.room).toBe(inSeat ? 40 : Infinity);
+    expect(result.current.room).toBe(40);
     await act(async () => {
       card.getBoundingClientRect = () => new DOMRect(350, 375, 100, 80);
       box.dispatchEvent(new Event("scroll"));
@@ -180,30 +142,11 @@ describe("free attack room: an attacker in a scrolling grid is not cut off", () 
     expect(result.current.room).toBe(15);
   });
 
-  it("is not drawn again while its drawer scrolls and its step stays the same", async () => {
-    area(0, { left: 0, top: 300, right: 800, bottom: 900 });
-    const card = permanent(0, 350, 420);
-    const box = scroller(document.body, 360, 700, [card]);
-    const ref = { current: card };
-    let renders = 0;
-    const { result } = renderHook(() => {
-      renders++;
-      return useAttackRoom(ref, true, -1, 0);
-    });
-    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
-    await act(async () => { await frame(); await frame(); });
-    expect(result.current.room).toBe(Infinity);
-    const drawn = renders;
-    // Ten scrolled frames, a pixel each: the room shrinks, the step stays the whole 30 px.
-    for (let step = 1; step <= 10; step++) {
-      await act(async () => {
-        card.getBoundingClientRect = () => new DOMRect(350, 420 - step, 100, 80);
-        box.dispatchEvent(new Event("scroll"));
-        await frame();
-      });
-      expect(attackStepPx(result.current.room, 30)).toBe(30);
-    }
-    expect(renders).toBe(drawn);
+  it("lets a card in a scrolling box outside every player area take its usual step", () => {
+    area(0, { left: 0, top: 300, right: 800, bottom: 600 });
+    const card = permanent(0, 350, 364);
+    scroller(document.body, 360, 500, [card]);
+    expect(freeAttackRoom(card, -1)).toBe(Infinity);
   });
 });
 

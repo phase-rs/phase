@@ -14,8 +14,6 @@ export function attackSlidePx(isCompactHeight: boolean): number {
 }
 
 const AREA = '[data-testid^="player-area-"]';
-/** What a card's room is watched in: its seat's area, or the scrolling grid of an open pile, which lies outside every seat. */
-const watchedArea = (card: Element | null | undefined) => card?.closest(AREA) ?? card?.closest(SCROLLPORT) ?? null;
 
 /** The first swing of the card's y spring past its target: a step of `room` must be aimed this much shorter to stop at it. */
 export const ATTACK_SPRING_OVERSHOOT = springPeakMultiplier(PERMANENT_SPRING);
@@ -98,19 +96,17 @@ export interface SeatCard {
   height: number;
 }
 
-function readCard(element: HTMLElement): SeatCard {
-  const box = element.getBoundingClientRect();
-  // A counted pile steps and turns on its own wrapper; the card inside it stands still.
-  const mover = element.closest<HTMLElement>("[data-group-visual]") ?? element;
-  const moved = mover.style.transform || getComputedStyle(mover).transform;
-  const matrix = moved && moved !== "none" ? new DOMMatrixReadOnly(getComputedStyle(mover).transform) : null;
-  const scale = (matrix && Math.hypot(matrix.a, matrix.b)) || 1;
-  return { element, box, matrix, width: box.width / scale, height: box.height / scale };
-}
-
 /** Every card of an area, read once however many of them attack. */
 export function readSeat(area: Element): SeatCard[] {
-  return Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]"), readCard);
+  return Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]"), (element) => {
+    const box = element.getBoundingClientRect();
+    // A counted pile steps and turns on its own wrapper; the card inside it stands still.
+    const mover = element.closest<HTMLElement>("[data-group-visual]") ?? element;
+    const moved = mover.style.transform || getComputedStyle(mover).transform;
+    const matrix = moved && moved !== "none" ? new DOMMatrixReadOnly(getComputedStyle(mover).transform) : null;
+    const scale = (matrix && Math.hypot(matrix.a, matrix.b)) || 1;
+    return { element, box, matrix, width: box.width / scale, height: box.height / scale };
+  });
 }
 
 const readings = new Map<Element, SeatCard[]>();
@@ -137,8 +133,7 @@ export function attackRoomPx(card: HTMLElement | null, direction: 1 | -1, turned
 /**
  * How far, in the card's own CSS pixels, it can step up (-1) or down (1) before
  * it leaves its own area, whose edge on that side is the line between the seats,
- * or the row it is in where that scrolls and cuts it off sooner. An open pile's
- * drawer lies outside every area: only its scrolling edge counts there.
+ * or the row it is in where that scrolls and cuts it off sooner.
  * No room is reserved for the step, so rows keep their card size and the step
  * shortens instead. `turnedDeg` is the angle the card rests at while attacking: the card's
  * layout box is measured and turned here, so a tap still in flight changes
@@ -146,30 +141,36 @@ export function attackRoomPx(card: HTMLElement | null, direction: 1 | -1, turned
  */
 export function freeAttackRoom(card: HTMLElement | null, direction: 1 | -1, turnedDeg = 0, seat?: SeatCard[]): number {
   const own = card?.closest(AREA);
-  const scroller = card?.closest(SCROLLPORT);
-  if (!card || !(own || scroller) || !card.offsetWidth) return Infinity;
+  if (!card || !own || !card.offsetWidth) return Infinity;
   let zoom = 1;
   for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
-  const cards = seat ?? (own ? readSeat(own) : []);
-  const { box: painted, matrix: moved, width: ownWidth } = cards.find((entry) => entry.element === card) ?? readCard(card);
-  const across = painted.left + painted.width / 2;
+  const cards = seat ?? readSeat(own);
+  const self = cards.find((entry) => entry.element === card);
+  const painted = self?.box ?? card.getBoundingClientRect();
+  const transform = self ? null : getComputedStyle(card).transform;
+  const shifted = self ? self.matrix?.m42 ?? 0 : transform && transform !== "none" ? new DOMMatrixReadOnly(transform).m42 : 0;
   // Its own lunge scale is taken off its width too: the answer must not depend on the frame it was asked in.
-  const reachX = ownWidth / 2;
+  const across = painted.left + painted.width / 2;
+  const own2d = !self && transform && transform !== "none" ? new DOMMatrixReadOnly(transform) : null;
+  const reachX = (self?.width ?? painted.width / ((own2d && Math.hypot(own2d.a, own2d.b)) || 1)) / 2;
   const halfHeight = turnedHalfHeight(card, turnedDeg) * zoom;
-  const centre = painted.top + painted.height / 2 - (moved?.m42 ?? 0) * zoom;
+  const centre = painted.top + painted.height / 2 - shifted * zoom;
   const front = centre + direction * halfHeight;
   // The attacker stays on its own side of the table: its area's edge in the direction of the step is the line between the seats.
-  let room = Infinity;
-  for (const edge of [own?.getBoundingClientRect(), scroller && scrollportRect(scroller)]) {
-    if (edge) room = Math.min(room, direction > 0 ? edge.bottom - front : front - edge.top);
+  const edge = own.getBoundingClientRect();
+  let room = direction > 0 ? edge.bottom - front : front - edge.top;
+  // A scrolling row or pile grid cuts the card off sooner than its seat's edge.
+  const scroller = card.closest(SCROLLPORT);
+  if (scroller) {
+    const scrollBox = scrollportRect(scroller);
+    room = Math.min(room, direction > 0 ? scrollBox.bottom - front : front - scrollBox.top);
   }
   // No other card of the seat is stepped over either: a card in a line in front of this one (the next line of a wrapped row or an open
   // pile; its centre more than half this card's height ahead) with any horizontal overlap ends the room where its painted box begins,
   // and leaves none if the two already meet. It is taken where its own layout puts it, so a neighbour that steps forward itself does
   // not shorten the room by the step it takes.
   // Its own step and lunge scale are undone: a neighbour that is attacking shortens nothing by moving.
-  // An open pile's drawer has no such limit: its cards may step over each other.
-  for (const { element: other, box, matrix, width, height } of own ? cards : []) {
+  for (const { element: other, box, matrix, width, height } of cards) {
     if (other === card || other.contains(card) || card.contains(other)) continue;
     if (!box.width) continue;
     const middle = box.left + box.width / 2;
@@ -272,11 +273,7 @@ function watchSeat(area: Element, card: Element, listener: (cards: SeatCard[]) =
 export function useAttackRoom(card: RefObject<HTMLElement | null>, active: boolean, direction: 1 | -1, turnedDeg: number): { room: number; half: number } {
   const [measured, setMeasured] = useState({ room: Infinity, half: 0 });
   const measure = useCallback((cards?: SeatCard[]) => {
-    const measuredRoom = attackRoomPx(card.current, direction, turnedDeg, cards);
-    // In an open pile's drawer only the step depends on the room. Where the whole step fits, more or less room is not told apart:
-    // otherwise every attacker in a long pile is drawn again on each frame of a scroll.
-    const whole = measuredRoom >= attackSlidePx(false) * ATTACK_SPRING_OVERSHOOT;
-    const room = whole && !card.current?.closest(AREA) ? Infinity : measuredRoom;
+    const room = attackRoomPx(card.current, direction, turnedDeg, cards);
     const half = turnedHalfHeight(card.current, turnedDeg);
     setMeasured((was) => (was.room === room && was.half === half ? was : { room, half }));
   }, [card, direction, turnedDeg]);
@@ -285,7 +282,7 @@ export function useAttackRoom(card: RefObject<HTMLElement | null>, active: boole
   }, [card, active, measure]);
   useEffect(() => {
     const el = card.current;
-    const area = watchedArea(el);
+    const area = el?.closest(AREA);
     if (!active || !el || !area) return;
     return watchSeat(area, el, measure);
   }, [card, active, measure]);
