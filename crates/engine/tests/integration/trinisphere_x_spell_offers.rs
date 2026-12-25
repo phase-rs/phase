@@ -3,8 +3,9 @@
 //!
 //! CR 601.2b announces X before CR 601.2f determines the total cost, so whatever X is announced,
 //! Chalice of the Void ({X}{X}) and Prismatic Ending ({X}{W}) cost at least three mana under an
-//! untapped Trinisphere, and with two mana neither can be cast (CR 601.2h). A spell is on offer
-//! exactly when some X can be paid.
+//! untapped Trinisphere, and with two mana neither can be cast (CR 601.2h). The offer is withheld
+//! when the payment planner's refusal of the lowest X is final. Where a player may pay by hand
+//! with mana the planner doesn't count, the offer stays as it is without the cost floor.
 
 use engine::ai_support::legal_actions;
 use engine::game::casting::can_cast_object_now;
@@ -638,6 +639,35 @@ fn x_spells_are_offered_when_repeated_or_hand_mana_abilities_pay_three() {
             1,
             &[relic, ("Phyrexian Tower", Battlefield)],
         ),
+        // Sacrificed, Crystal Vein adds {C}{C}.
+        (chalice, (1, RED), 0, &[("Crystal Vein", Battlefield)]),
+        // Selvala, Heart of the Wilds adds two mana for {G}.
+        (
+            chalice,
+            (2, ManaColor::Green),
+            0,
+            &[("Selvala, Heart of the Wilds", Battlefield)],
+        ),
+        // Ashnod's Altar's {C} pays for Dimir Signet's {U}{B}.
+        (
+            chalice,
+            (0, RED),
+            1,
+            &[
+                ("Ashnod's Altar", Battlefield),
+                ("Dimir Signet", Battlefield),
+            ],
+        ),
+        // The creature sacrificed for {B}{B} is exiled for Molt Tender's mana.
+        (
+            chalice,
+            (0, RED),
+            1,
+            &[
+                ("Phyrexian Tower", Battlefield),
+                ("Molt Tender", Battlefield),
+            ],
+        ),
         // Mana Flare doubles the Forest's {G} and Skirk Prospector adds {R}.
         (
             chalice,
@@ -672,6 +702,10 @@ fn x_spells_are_not_offered_when_every_mana_ability_falls_short_of_three() {
         (chalice, (0, RED), 1, &[("Ashnod's Altar", Battlefield)]),
         (chalice, (0, RED), 0, &[("Ancient Tomb", Battlefield)]),
         (chalice, (1, BLUE), 0, &[("Shivan Reef", Battlefield)]),
+        (chalice, (1, BLUE), 0, &[("Dimir Signet", Battlefield)]),
+        (chalice, (1, BLUE), 0, &[("Lotus Petal", Battlefield)]),
+        (chalice, (0, RED), 0, &[("City of Traitors", Battlefield)]),
+        (chalice, (0, RED), 1, &[("Phyrexian Tower", Battlefield)]),
         // It isn't an artifact, and P0 has none.
         (
             chalice,
@@ -699,6 +733,112 @@ fn x_spells_are_not_offered_when_every_mana_ability_falls_short_of_three() {
             "{spell}: {lands:?}, {creatures} creatures, {others:?}"
         );
     }
+}
+
+/// [`board`] under an untapped Trinisphere with Chalice of the Void in P0's hand, `lands` Plains
+/// and `source`, untapped with `count` counters of `kind`.
+fn chalice_beside_counters(
+    lands: usize,
+    source: &str,
+    (kind, count): (&str, u32),
+) -> (GameRunner, (ObjectId, ObjectId)) {
+    let (mut runner, placed) = board(Untapped, lands, ManaColor::White, |scenario| {
+        let chalice = real_card(scenario, P0, "Chalice of the Void", Zone::Hand);
+        let source = real_card(scenario, P0, source, Zone::Battlefield);
+        scenario.with_counter(source, CounterType::Generic(kind.to_string()), count);
+        (chalice, source)
+    });
+    // Bottomless Vault enters tapped.
+    let source = runner.state_mut().objects.get_mut(&placed.1).unwrap();
+    source.tapped = false;
+    (runner, placed)
+}
+
+/// How many counters are removed is chosen as the ability is activated. Mage-Ring Network adds {C}
+/// for each, Black Mana Battery one {B} more.
+#[test]
+fn chalice_of_the_void_is_offered_with_enough_counters_to_remove() {
+    for (lands, source, counters) in [
+        (0, "Mage-Ring Network", ("storage", 3)),
+        (1, "Mage-Ring Network", ("storage", 2)),
+        (0, "Bottomless Vault", ("storage", 3)),
+        (0, "Black Mana Battery", ("charge", 2)),
+        (2, "Black Mana Battery", ("charge", 0)),
+        // {T}: Add {C}, which pays for "{1}, Remove X storage counters from this land".
+        (0, "Calciform Pools", ("storage", 3)),
+    ] {
+        let (runner, (chalice, _)) = chalice_beside_counters(lands, source, counters);
+        assert!(offered(&runner, chalice), "{lands} lands, {source}");
+    }
+}
+
+/// Each source adds at most two mana with the counters it has.
+#[test]
+fn chalice_of_the_void_is_not_offered_with_too_few_counters() {
+    for (lands, source, counters) in [
+        (0, "Peat Bog", ("depletion", 2)),
+        (1, "Gemstone Mine", ("mining", 3)),
+        (0, "Everflowing Chalice", ("charge", 2)),
+        // With no counter to remove, Mage-Ring Network only adds {C}.
+        (1, "Mage-Ring Network", ("storage", 0)),
+        (0, "Bottomless Vault", ("storage", 0)),
+    ] {
+        let (runner, (chalice, _)) = chalice_beside_counters(lands, source, counters);
+        assert!(!offered(&runner, chalice), "{lands} lands, {source}");
+    }
+}
+
+/// Hazel of the Rootbloom ("{T}, Pay 2 life, Tap X untapped tokens you control: Add X mana in any
+/// combination of colors.") adds three mana with three tokens.
+#[test]
+fn chalice_of_the_void_is_offered_with_three_tokens_for_hazel_of_the_rootbloom() {
+    let (mut runner, (chalice, tokens)) = board(Untapped, 0, ManaColor::White, |scenario| {
+        real_card(scenario, P0, "Hazel of the Rootbloom", Zone::Battlefield);
+        let tokens = [(); 3].map(|()| scenario.add_vanilla(P0, 1, 1));
+        let chalice = real_card(scenario, P0, "Chalice of the Void", Zone::Hand);
+        (chalice, tokens)
+    });
+    for id in tokens {
+        runner.state_mut().objects.get_mut(&id).unwrap().is_token = true;
+    }
+    assert!(offered(&runner, chalice));
+}
+
+/// Mage-Ring Network's third ability pays {3} with three storage counters.
+#[test]
+fn chalice_of_the_void_is_cast_with_three_storage_counters() {
+    let (mut runner, (chalice, network)) =
+        chalice_beside_counters(0, "Mage-Ring Network", ("storage", 3));
+    assert!(offered(&runner, chalice));
+    cast(&mut runner, chalice);
+    announce_x(&mut runner, 0, 0);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: network,
+            ability_index: 2,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("a mana ability can be activated during payment");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayAmountChoice { .. }
+        ),
+        "got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::SubmitPayAmount { amount: 3 })
+        .expect("three storage counters can be removed");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the cost is payable");
+    assert_eq!(runner.state().objects[&chalice].zone, Zone::Stack);
+    assert!(runner.state().objects[&network].tapped);
 }
 
 /// Activates `source`'s mana ability in the payment step, sacrificing `sacrificed` if it asks.
