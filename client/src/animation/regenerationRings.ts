@@ -66,9 +66,8 @@ export function startRegenerationRings(objectIds: readonly ObjectId[], snapshotS
     const prior = records.get(objectId);
     if (prior) remove(prior);
     const key = `regeneration-${++cueSeed}`;
-    let record!: RingRecord;
     const finish = trackFlight(snapshotSeq, () => remove(record));
-    record = {
+    const record: RingRecord = {
       cue: { key, objectId, startedAt: performance.now(), durationMs },
       timer: undefined,
       ended: false,
