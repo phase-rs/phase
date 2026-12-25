@@ -1026,11 +1026,30 @@ fn omniscience_menu_lists_evoke_only_with_a_card_to_exile() {
                 .any(|variant| matches!(variant, CastingVariant::HandPermission { .. })),
             "{hand}: {variants:?}"
         );
-        assert_eq!(
-            variants.contains(&CastingVariant::Evoke),
-            evoke,
-            "{hand}: {variants:?}"
-        );
+        let elected = variants
+            .iter()
+            .position(|variant| *variant == CastingVariant::Evoke);
+        assert_eq!(elected.is_some(), evoke, "{hand}: {variants:?}");
+
+        // Evoke, chosen from the menu, is paid by exiling the card.
+        if let Some(index) = elected {
+            let mut runner = runner;
+            let offered = offered_cast(&runner, fury).expect("Fury is offered");
+            runner.act(offered).expect("the cast is accepted");
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::CastingVariantChoice { .. }
+            ));
+            let cast = completed_cast(
+                &runner,
+                fury,
+                GameAction::ChooseCastingVariant { index },
+                &mut 200,
+            )
+            .expect("Fury can be evoked");
+            assert_eq!(stacked_variant(&cast, fury), Some(CastingVariant::Evoke));
+            assert_eq!(zone_of(&cast, hand), Zone::Exile);
+        }
     }
 }
 

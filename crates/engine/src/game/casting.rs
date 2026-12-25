@@ -27926,7 +27926,8 @@ fn can_cast_prepared_now_with_probe(
     // CR 118.3 + CR 118.9 + CR 601.2h: The non-mana part of the card's own
     // alternative cost must be payable in full. Payment applies the same check
     // before mana abilities, so legal actions must not offer a cast it rejects.
-    // The cost is the announced instance's (CR 113.2c + CR 601.2b).
+    // For Flashback and Escape the cost is the announced instance's (CR 113.2c +
+    // CR 601.2b).
     match casting_costs::alternative_cost_residual(
         state,
         player,
