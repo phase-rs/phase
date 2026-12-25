@@ -553,7 +553,8 @@ mod tests {
             ids: &[ObjectId],
             keys: &[LandKey],
             name: &str,
-        ) {
+        ) -> Vec<Vec<(&'static str, i64)>> {
+            let mut ranked_facts = Vec::new();
             let best = keys.iter().max();
             let decision = self.decision;
             let state = self.state;
@@ -599,6 +600,7 @@ mod tests {
                         expected.insert(0, ("enabled_now", enabled as i64));
                     }
                     assert_eq!(reason.facts, expected);
+                    ranked_facts.push(reason.facts);
                     let penalties = &config.policy_penalties;
                     assert_eq!(
                         delta,
@@ -628,6 +630,7 @@ mod tests {
                     }
                 }
             }
+            ranked_facts
         }
     }
 

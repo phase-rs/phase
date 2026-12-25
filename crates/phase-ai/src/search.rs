@@ -31701,7 +31701,8 @@ mod land_root_tests {
         ));
     }
 
-    /// Pins the worker score vector and selector. WASM receipt assembly is separate.
+    /// Pins the worker scores, selection and receipt. WASM enriches the receipt
+    /// and binds the proposal token.
     #[test]
     fn parallel_worker_scores_rank_lands_but_sample_ordinary_softmax() {
         let (s, ids, _) = setup(
@@ -31835,7 +31836,7 @@ mod land_root_tests {
         keys: &[LandKey],
         calls: usize,
         name: &str,
-    ) {
+    ) -> Vec<Vec<(&'static str, i64)>> {
         let ctx = build_decision_context_for_semantic_owner(s, P0);
         let services = PlannerServices::with_deadline(
             P0,
@@ -31859,7 +31860,7 @@ mod land_root_tests {
         let mut expected = ids.to_vec();
         expected.sort();
         assert_eq!(land_ids(&gated), expected, "{name}");
-        sweep.assert_land_verdicts(&services.context, config, ids, keys, name);
+        sweep.assert_land_verdicts(&services.context, config, ids, keys, name)
     }
 
     const T: LandKey = LandKey {
@@ -31883,6 +31884,109 @@ mod land_root_tests {
         tapped_left_behind: std::cmp::Reverse(1),
         ..ENABLE
     };
+
+    const UNKNOWN_T: LandKey = LandKey {
+        enabled_now: None,
+        ..T
+    };
+    const UNKNOWN_LEFT: LandKey = LandKey {
+        enabled_now: None,
+        ..LEFT
+    };
+
+    #[test]
+    fn hidden_mill_target_does_not_change_ranked_land_verdicts() {
+        use engine::game::scenario::P1;
+
+        let config =
+            create_config_for_players(AiDifficulty::Hard, Platform::Native, 2).into_measurement(42);
+        let sweep = |top: &str| {
+            let mut s = GameScenario::new_n_player(2, 42);
+            s.at_phase(Phase::PreCombatMain);
+            s.add_real_card(P0, "Island", Zone::Battlefield, db());
+            s.add_real_card(P0, "Altar of the Brood", Zone::Battlefield, db());
+            let swamp = s.add_real_card(P0, "Swamp", Zone::Hand, db());
+            let gate = s.add_real_card(P0, "Dimir Guildgate", Zone::Hand, db());
+            s.add_real_card(P0, "Reanimate", Zone::Hand, db());
+            s.add_real_card(P1, top, Zone::Library, db());
+            check_sweep(
+                s.build().state(),
+                &config,
+                &[swamp, gate],
+                &[UNKNOWN_LEFT, UNKNOWN_T],
+                1,
+                top,
+            )
+        };
+        let bears = sweep("Grizzly Bears");
+        assert_eq!(bears.len(), 2);
+        assert_eq!(bears, sweep("Forest"));
+    }
+
+    #[test]
+    fn mixed_land_cast_forecasts_suppress_both_counts() {
+        use engine::ai_support::{analyze_land_plays, LandAnalysisLimits};
+
+        let mut s = GameScenario::new_n_player(2, 42);
+        s.at_phase(Phase::PreCombatMain);
+        let golbez = s.add_real_card(P0, "Golbez, Crystal Collector", Zone::Battlefield, db());
+        let bridge = s.add_real_card(P0, "Mistvault Bridge", Zone::Hand, db());
+        let island = s.add_real_card(P0, "Island", Zone::Hand, db());
+        let ponder = s.add_real_card(P0, "Ponder", Zone::Hand, db());
+        let top = s.add_real_card(P0, "Forest", Zone::Library, db());
+        let mut runner = s.build();
+        let state = runner.state();
+        let ctx = build_decision_context_for_semantic_owner(state, P0);
+        let analysis = analyze_land_plays(
+            state,
+            P0,
+            &ctx.candidates,
+            LandAnalysisLimits {
+                max_lands: 2,
+                max_spell_sources: 3,
+            },
+            Deadline::none(),
+        )
+        .unwrap();
+        let enabled = |id| {
+            analysis
+                .lands
+                .iter()
+                .flatten()
+                .find(|f| f.land == id)
+                .unwrap()
+                .enabled_now
+                .as_deref()
+        };
+        assert_eq!(enabled(bridge), None);
+        assert_eq!(enabled(island), Some([ponder].as_slice()));
+
+        let config =
+            create_config_for_players(AiDifficulty::Hard, Platform::Native, 2).into_measurement(42);
+        let facts = check_sweep(
+            state,
+            &config,
+            &[bridge, island],
+            &[UNKNOWN_T, UNKNOWN_LEFT],
+            1,
+            "Golbez",
+        );
+        assert_eq!(facts.len(), 2);
+
+        let play = ctx.candidates.iter().find(|c| {
+            matches!(c.action, GameAction::PlayLand { object_id, .. } if object_id == bridge)
+        }).unwrap();
+        runner.act(play.action.clone()).unwrap();
+        assert_eq!(runner.state().stack.len(), 1);
+        assert_eq!(runner.state().stack[0].source_id, golbez);
+        // CR 701.25a: Golbez lets the actor decide where the top card goes.
+        for _ in 0..2 {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        assert!(matches!(&runner.state().waiting_for,
+            WaitingFor::SurveilChoice { player: P0, cards } if cards.as_slice() == [top]
+        ));
+    }
 
     #[test]
     fn ranked_keys_and_local_fallbacks() {

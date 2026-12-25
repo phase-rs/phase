@@ -10,7 +10,7 @@ use crate::game::{
     game_object::GameObject,
     replacement,
     static_abilities::land_allowance_reached,
-    turn_control,
+    turn_control, visibility,
 };
 use crate::types::{
     actions::GameAction,
@@ -43,7 +43,7 @@ pub struct LandPlayFacts {
     pub land: ObjectId,
     pub entry: EtbTapState,
     /// Hand and command-zone sources castable at empty-stack priority.
-    /// None when other permanents’ triggers could not settle by passing alone.
+    /// None when settling other permanents’ triggers needs input or reveals hidden cards.
     pub enabled_now: Option<Vec<ObjectId>>,
     /// How many other forecastable hand lands would then enter tapped. None
     /// when the outlook after another forecast play can't tell how this land
@@ -298,6 +298,9 @@ impl Forecast<'_> {
             .len()
             .saturating_mul(state.stack.len())
             .min(32);
+        // CR 401.2: a simulated mill must not let us look at hidden library cards.
+        // Use the actor's view so the same guard covers hands and face-down objects.
+        let hidden = (!state.stack.is_empty()).then(|| visibility::hidden_from(state, self.actor));
         for _ in 0..pass_limit {
             if state.stack.is_empty()
                 || state.turn_number != turn
@@ -317,7 +320,10 @@ impl Forecast<'_> {
                 && state.phase == phase
                 && state.active_player == self.actor
                 && state.priority_player == self.actor
-                && matches!(state.waiting_for, WaitingFor::Priority { player } if player == self.actor),
+                && matches!(state.waiting_for, WaitingFor::Priority { player } if player == self.actor)
+                && hidden
+                    .as_ref()
+                    .is_none_or(|ids| visibility::shown(state, self.actor, ids).is_empty()),
         )
     }
 

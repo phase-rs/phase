@@ -611,6 +611,48 @@ fn cobra_color_choice_leaves_castability_unknown() {
 }
 
 #[test]
+fn hidden_mill_target_does_not_change_land_facts() {
+    let db = shared_card_db().unwrap();
+    let forecast = |top: &str, has_target: bool| {
+        let mut s = GameScenario::new_n_player(2, 42);
+        s.at_phase(Phase::PreCombatMain);
+        s.add_real_card(P0, "Island", Zone::Battlefield, db);
+        let altar = s.add_real_card(P0, "Altar of the Brood", Zone::Battlefield, db);
+        let swamp = s.add_real_card(P0, "Swamp", Zone::Hand, db);
+        let gate = s.add_real_card(P0, "Dimir Guildgate", Zone::Hand, db);
+        let spell = s.add_real_card(P0, "Reanimate", Zone::Hand, db);
+        let milled = s.add_real_card(P1, top, Zone::Library, db);
+        let mut r = s.build();
+        assert!(r.state().players.iter().all(|p| p.graveyard.is_empty()));
+        let a = analyze(r.state());
+
+        play(&mut r, swamp);
+        assert_eq!(r.state().stack.len(), 1);
+        assert_eq!(r.state().stack[0].source_id, altar);
+        // CR 117.4 + CR 701.17a: both players pass and Altar mills the top card.
+        for _ in 0..2 {
+            r.act(GameAction::PassPriority).unwrap();
+        }
+        assert!(r.state().stack.is_empty());
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert!(r.state().players[1].graveyard.contains(&milled));
+        assert_eq!(candidate_actions(r.state()).iter().any(
+            |c| matches!(c.action, GameAction::CastSpell { object_id, .. } if object_id == spell)
+        ), has_target);
+
+        for land in [swamp, gate] {
+            assert_eq!(fact(&a, land).enabled_now, None);
+        }
+        assert_eq!(a.work.cast_probes, 0);
+        a.lands
+    };
+    assert_eq!(forecast("Grizzly Bears", true), forecast("Forest", false));
+}
+
+#[test]
 fn automatic_landfall_settles_before_cast_probe() {
     let (r, ids) = position(
         &["Forest", "Forest", "Kazandu Nectarpot"],
