@@ -5,8 +5,9 @@ import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { holdPilePicture, recordPileLoss } from "../../../stores/pileLossStore.ts";
-import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { runeclawBear } from "../../../test/helpers/pileOnBoard.ts";
 import { ArtCropCard } from "../ArtCropCard.tsx";
 import { CardImage } from "../CardImage.tsx";
 
@@ -38,8 +39,7 @@ function holdPicture() {
 }
 
 beforeEach(() => {
-  const bear = gameObjectFactory.withId(BEAR).named("Runeclaw Bear").creature(2, 2).onBattlefield().build();
-  useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(bear) }), lastCommittedSeq: 0 });
+  useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(runeclawBear(BEAR)) }), lastCommittedSeq: 0 });
   useAnimationStore.setState({ abandonedSnapshotSeq: 0 });
 });
 

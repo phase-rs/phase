@@ -3,7 +3,7 @@
 // Dispatch, normalizer, Director, stores and slide are real.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { EngineSnapshot, GameAction, GameEvent, ObjectId, Zone } from "../../adapter/types.ts";
+import type { EngineSnapshot, GameAction, GameEvent, ObjectId } from "../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../adapter/types.ts";
 import { presentEffect } from "../../animation/choreography/index.ts";
 import { director } from "../../animation/director.ts";
@@ -13,9 +13,8 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { heldPictureFor, usePileLossStore } from "../../stores/pileLossStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory.ts";
-import { gameObjectFactory } from "../../test/factories/gameObjectFactory.ts";
 import { buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory.ts";
-import { choreographyContext, pileOnBoard, recordAnimations } from "../../test/helpers/pileOnBoard.ts";
+import { choreographyContext, pileOnBoard, recordAnimations, runeclawBear } from "../../test/helpers/pileOnBoard.ts";
 import { abandonPendingDispatches, dispatchActionWithOutcome, processRemoteUpdate } from "../dispatch.ts";
 
 vi.mock("idb-keyval", () => ({
@@ -26,15 +25,14 @@ vi.mock("idb-keyval", () => ({
 }));
 
 const BEARS: ObjectId[] = [100, 101, 102, 103, 104];
-const bear = (id: ObjectId, zone: Zone = "Battlefield") => gameObjectFactory.withId(id).named("Runeclaw Bear").creature(2, 2)
-  .params({ zone, display_visible_to_viewer: true, color: ["Green"], owner: 1, controller: 1 }).build();
 const PASS: GameAction = { type: "PassPriority" };
 /** One step, which ends while the card it shows is still leaving. */
 // Each run hands over its own copy: a batch already animated once is not animated again.
 const LOSS: GameEvent[] = [{ type: "CreatureDestroyed", data: { object_id: 100, source_id: 50 } }];
 const { commitEngineSnapshot } = useGameStore.getState();
 const board = (lost?: ObjectId) => gameStateFactory.withPlayers(0, 1)
-  .withObjects(...BEARS.map((id) => bear(id, id === lost ? "Graveyard" : "Battlefield"))).priority(0).onTurn(3).build();
+  .withObjects(...BEARS.map((id) => ({ ...runeclawBear(id), zone: id === lost ? "Graveyard" : "Battlefield" })))
+  .priority(0).onTurn(3).build();
 
 let snapshot: EngineSnapshot;
 let detach: () => void;

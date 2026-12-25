@@ -8,9 +8,9 @@ import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePileLossStore } from "../../../stores/pileLossStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
-import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
-import { type AnimateCall, choreographyContext, pileOnBoard, recordAnimations } from "../../../test/helpers/pileOnBoard.ts";
+import { type AnimateCall, choreographyContext, pileOnBoard, recordAnimations, runeclawBear } from "../../../test/helpers/pileOnBoard.ts";
 import { director } from "../../director.ts";
 import { normalizeEvents } from "../../eventNormalizer.ts";
 import { cancelPresentationTails } from "../../presentationTail.ts";
@@ -18,8 +18,6 @@ import { presentEffect } from "../index.ts";
 
 const SEQ = 1;
 const range = (from: number, count: number) => Array.from({ length: count }, (_, index) => from + index);
-const bear = (id: ObjectId) => gameObjectFactory.withId(id).named("Runeclaw Bear").creature(2, 2).onBattlefield()
-  .params({ display_visible_to_viewer: true, color: ["Green"], owner: 1, controller: 1 }).build();
 const moved = (id: ObjectId, to: Zone, from: Zone = "Battlefield"): GameEvent =>
   ({ type: "ZoneChanged", data: { object_id: id, from, to } });
 const destroyed = (id: ObjectId): GameEvent => ({ type: "CreatureDestroyed", data: { object_id: id, source_id: 50 } });
@@ -84,7 +82,7 @@ afterEach(() => {
 });
 
 function board(ids: ObjectId[]) {
-  useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(...ids.map(bear)) }), lastCommittedSeq: 0 });
+  useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(...ids.map(runeclawBear)) }), lastCommittedSeq: 0 });
   pileOnBoard(ids);
 }
 

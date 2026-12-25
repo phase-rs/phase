@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
-import { type AnimateCall, boxed, choreographyContext, pileOnBoard, recordAnimations } from "../../../test/helpers/pileOnBoard.ts";
+import { type AnimateCall, boxed, cardOnBoard, choreographyContext, pileOnBoard, recordAnimations } from "../../../test/helpers/pileOnBoard.ts";
 import type { PileCardSpec, StartPileCard } from "../cardVfx/cardVfxSpecs.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { swingHome } from "../CardSlamAnimation.tsx";
@@ -184,6 +184,35 @@ describe("a card sliding out of its pile", () => {
       vi.advanceTimersByTime(REST_MS);
       for (const at of movesOf(card).flatMap(turnOf)) expect(at).toBeCloseTo(angle);
     });
+  });
+
+  it("rests toward the middle of the table from the lower half too", () => {
+    play(pileOnBoard(BEARS, { top: 600 }));
+    vi.advanceTimersByTime(REST_MS);
+    // The pile's centre is at 431.5, 644, in the lower half of the board.
+    const [, x, y] = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(slidingCard()!.style.transform)!.map(Number);
+    expect(x + 63 / 2).toBeCloseTo(431.5);
+    expect(y + 88 / 2).toBeLessThan(644);
+  });
+
+  it("never covers an attacker or blocker, though it may cover another creature", () => {
+    const board = pileOnBoard(BEARS);
+    // Plates above and on both sides of the pile, and a creature over the whole table below it.
+    plate(new DOMRect(0, 0, 1000, 95));
+    plate(new DOMRect(0, 0, 395, 800));
+    plate(new DOMRect(468, 0, 532, 800));
+    const creature = cardOnBoard(20);
+    boxed(creature, new DOMRect(0, 200, 1000, 600));
+
+    play({ ...board, inCombat: new Set([20]) });
+    expect(slidingCard()).toBeNull();
+
+    play(board);
+    const card = slidingCard();
+    expect(card).not.toBeNull();
+    vi.advanceTimersByTime(REST_MS);
+    const [, , y] = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(card!.style.transform)!.map(Number);
+    expect(y + 88 / 2).toBeGreaterThan(200);
   });
 
   it.each([

@@ -2,6 +2,7 @@ import { onTestFinished, vi } from "vitest";
 
 import type { ChoreographyContext, ClassicPresenter } from "../../animation/presenters/types.ts";
 import type { ObjectId } from "../../adapter/types.ts";
+import { gameObjectFactory } from "../factories/gameObjectFactory.ts";
 
 export const PILE_W = 63;
 export const PILE_H = 88;
@@ -12,6 +13,18 @@ export function boxed(el: HTMLElement, box: DOMRect): HTMLElement {
   Object.defineProperty(el, "offsetWidth", { configurable: true, value: box.width });
   Object.defineProperty(el, "offsetHeight", { configurable: true, value: box.height });
   return el;
+}
+
+/** Runeclaw Bear, as printed: {1}{G} for a 2/2 green Bear creature. */
+export function runeclawBear(id: ObjectId) {
+  return gameObjectFactory.withId(id).named("Runeclaw Bear").creature(2, 2).withCost(["Green"], 1).colored("Green")
+    .onBattlefield()
+    .params({
+      card_types: { subtypes: ["Bear"] },
+      display_visible_to_viewer: true,
+      owner: 1,
+      controller: 1,
+    }).build();
 }
 
 /** One card on the board. */
