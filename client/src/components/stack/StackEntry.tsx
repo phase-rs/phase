@@ -38,7 +38,7 @@ import { tabbableElements, tabStopAfter } from "../ui/focusTarget.ts";
 import {
   stackCalloutFontPx, stackCalloutWidthPx, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
   stackNameTagMaxWidthInRowPx, stackNameTagMaxWidthStyle, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
-  stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx, stackCopyTagTopPx, stackCornerBadgeStyle,
+  stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx, stackCopyTagTopPx, stackCornerBadgeStyle, stackCopyBadgeColumnBottomPx,
   stackCalloutToggleBox, stackCalloutToggleHitBox, stackNameTagLeftPx, stackSpellTargetsLeftPx, stackSpellTargetsRightInsetPx, stackToggleClearRightPx, STACK_NAME_TAG_LEFT_PX,
 } from "./stackLayout.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -439,14 +439,11 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const animationSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
   const reduced = useReducedMotion();
   const instantArrival = isSpell && (animationSpeed <= 0 || reduced);
-  // CR 707.10: a copy of a spell is a spell that no card represents. The engine
-  // marks it as a token or, for a copy of a card made to be cast (CR 707.12), as a copy.
-  const spellObj = isSpell ? objects?.[entry.id] : undefined;
-  const markedAsCopy = spellObj?.is_token === true || spellObj?.is_copy === true;
-  // The copy's game object can be gone before its card has faded; the tag stays on that card.
+  const markedAsCopy = details?.is_copy === true;
+  // The row can be gone before its card has faded; the tag stays on that card.
   const [wasSpellCopy, setWasSpellCopy] = useState(markedAsCopy);
-  if (spellObj && markedAsCopy !== wasSpellCopy) setWasSpellCopy(markedAsCopy);
-  const isSpellCopy = spellObj ? markedAsCopy : wasSpellCopy;
+  if (details && markedAsCopy !== wasSpellCopy) setWasSpellCopy(markedAsCopy);
+  const isSpellCopy = details ? markedAsCopy : wasSpellCopy;
   // A deep stack plays no entrances.
   const peelsIn = useCopyPeel(entry.id, cardRef, instantArrival || pacingMultiplier === 0 ? 0 : animationSpeed);
   const targetsIllegal = reduced === true ? null : targetsIllegalCue;
@@ -1191,9 +1188,14 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         // Scrolling the modes never slides the button under the name row.
         <div
           data-testid="stack-spell-column"
-          className="absolute bottom-0 right-1 isolate flex flex-col"
+          className="absolute right-1 isolate flex flex-col"
           // In line with the name tag's usual place; the stand-ins inside it are placed from here.
-          style={{ left: STACK_NAME_TAG_LEFT_PX, top: stackFanStepPx(cardSize.height) }}
+          // On a top copy the column ends above the Copy badge so the details never scroll under it.
+          style={{
+            left: STACK_NAME_TAG_LEFT_PX,
+            top: stackFanStepPx(cardSize.height),
+            bottom: isTop && isSpellCopy ? stackCopyBadgeColumnBottomPx(cardSize.height) : 0,
+          }}
         >
           {targetsPopover && (
             // On touch screens, clear of the next row's bolt: moved in when that is on the left,

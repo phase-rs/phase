@@ -134,8 +134,23 @@ const spellEntry = (id: number, cardId: number, target: TargetRef, manaSpent: nu
     kind: { type: "Spell", data: { card_id: cardId, ability: { targets: [target] }, actual_mana_spent: manaSpent } },
   });
 
-const gameState = (stack: StackEntryType[], objects: GameObject[], extra: Partial<GameState> = {}): GameState =>
-  buildGameState({ stack, objects: buildObjectMap(...objects), ...extra });
+const gameState = (stack: StackEntryType[], objects: GameObject[], extra: Partial<GameState> = {}): GameState => {
+  const objectMap = buildObjectMap(...objects);
+  const details = Object.fromEntries(stack.map((entry) => {
+    const object = objectMap[String(entry.id)] ?? objectMap[String(entry.source_id)];
+    return [String(entry.id), {
+      source_name: object?.name ?? "",
+      kind_label: "Spell",
+      ...(object?.is_token || object?.is_copy ? { is_copy: true } : {}),
+    }];
+  }));
+  return buildGameState({
+    stack,
+    objects: objectMap,
+    derived: { stack_entry_details: details },
+    ...extra,
+  });
+};
 
 const snapshot = (state: GameState) => ({
   state,

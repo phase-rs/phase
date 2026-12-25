@@ -10,7 +10,7 @@ import { COPY_PEEL_MS, useCopyPeel } from "../useCopyPeel.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
-import type { GameEvent } from "../../../adapter/types.ts";
+import type { GameEvent, StackEntry as StackEntryType, StackEntryDisplay } from "../../../adapter/types.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
 
@@ -464,8 +464,13 @@ const bolt = (flags: { is_copy?: boolean; is_token?: boolean }) => buildGameStat
   stack: [spellEntry(12), spellEntry(20)],
 });
 const boltEntry = spellEntry(20);
+const copyDetails = (isCopy: boolean): StackEntryDisplay => ({
+  source_name: "Lightning Bolt",
+  kind_label: "Spell",
+  is_copy: isCopy,
+});
 const card = (props: Partial<Parameters<typeof StackEntry>[0]> = {}) => (
-  <StackEntry entry={boltEntry} index={0} isTop calloutOpen={false} calloutSide="left" cardSize={{ width: 120, height: 168 }} {...props} />
+  <StackEntry entry={boltEntry} index={0} isTop calloutOpen={false} calloutSide="left" cardSize={{ width: 120, height: 168 }} details={copyDetails(false)} {...props} />
 );
 
 describe("a copy's card on the stack", () => {
@@ -522,21 +527,18 @@ describe("a copy's card on the stack", () => {
 });
 
 describe("the Copy tag", () => {
-  const show = (flags: { is_copy?: boolean; is_token?: boolean }) => {
-    useGameStore.setState({ gameState: bolt(flags) });
-    render(card());
-  };
+  const copyRow = copyDetails(true);
 
   it("stays on a card held after the copy ceased to exist", () => {
-    const heldState = bolt({ is_token: true });
-    useGameStore.setState({ gameState: buildGameState({ objects: {} }) });
-    render(card({ heldState }));
+    const heldState = buildGameState({ objects: {} });
+    render(card({ heldState, details: copyRow }));
     expect(screen.getByTestId("stack-copy-badge")).toBeInTheDocument();
   });
 
-  it("stays while the card fades, its object gone", () => {
-    show({ is_token: true });
+  it("stays while the card fades, its row's details gone", () => {
+    const view = render(card({ details: copyRow }));
     act(() => useGameStore.setState({ gameState: buildGameState({ objects: {} }) }));
+    view.rerender(card({ details: undefined }));
     expect(screen.getByTestId("stack-copy-badge")).toBeInTheDocument();
   });
 
@@ -551,15 +553,22 @@ describe("the Copy tag", () => {
     });
 
   it.each([["a token on the stack", { is_token: true }], ["a copy made to be cast", { is_copy: true }]])("is on %s", (_, flags) => {
-    show(flags);
+    useGameStore.setState({ gameState: bolt(flags) });
+    render(card({ details: copyRow }));
     expect(screen.getByTestId("stack-copy-badge")).toHaveTextContent("Copy");
+  });
+
+  it.each([["a token", { is_token: true }], ["a copy", { is_copy: true }]])("is not on an object marked %s when the row's details do not say copy", (_, flags) => {
+    useGameStore.setState({ gameState: bolt(flags) });
+    render(card({ details: copyDetails(false) }));
+    expect(screen.queryByTestId("stack-copy-badge")).not.toBeInTheDocument();
   });
 
   it.each([1, 1.33, 2].flatMap((scale) => [3, 5, 9].map((count) => [count, scale])))(
     "sits under the cost at the right edge of a covered card, %i on the stack at scale %f", (count, scale) => {
       const { width, height } = getStackCardSize(count, scale);
       useGameStore.setState({ gameState: bolt({ is_token: true }) });
-      render(card({ isTop: false, cardSize: { width, height } }));
+      render(card({ isTop: false, cardSize: { width, height }, details: copyRow }));
       const badge = screen.getByTestId("stack-copy-badge");
       const row = badge.parentElement!;
       expect(parseFloat(row.style.top) + parseFloat(badge.style.marginTop)).toBeCloseTo(stackCopyTagTopPx(width, height));
@@ -572,7 +581,7 @@ describe("the Copy tag", () => {
 
   it("sits at the bottom of the top card", () => {
     useGameStore.setState({ gameState: bolt({ is_token: true }) });
-    render(card({ isTop: true }));
+    render(card({ isTop: true, details: copyRow }));
     const badge = screen.getByTestId("stack-copy-badge");
     expect(badge.style.marginTop).toBe("");
     expect(badge).toHaveClass("absolute", "bottom-1");
@@ -580,16 +589,36 @@ describe("the Copy tag", () => {
 
   it("leaves the focus on the name when the cards over the copy leave", () => {
     useGameStore.setState({ gameState: bolt({ is_token: true }) });
-    const { rerender } = render(card({ isTop: false }));
+    const { rerender } = render(card({ isTop: false, details: copyRow }));
     const name = screen.getByTestId("stack-controller-name");
     act(() => name.focus());
-    rerender(card({ isTop: true }));
+    rerender(card({ isTop: true, details: copyRow }));
     expect(screen.getByTestId("stack-controller-name")).toBe(name);
     expect(name).toHaveFocus();
   });
 
   it("is not on a cast spell", () => {
-    show({});
+    render(card());
     expect(screen.queryByTestId("stack-copy-badge")).not.toBeInTheDocument();
+  });
+});
+
+describe("the engine's projected copy identity", () => {
+  const rows = JSON.parse(readFileSync(
+    new URL("../../../../../fixtures/adapter-contract/stack_copy_identity.json", import.meta.url),
+    "utf8",
+  )) as Record<"cast_card" | "copied_spell" | "cast_card_copy", { entry: StackEntryType; details: StackEntryDisplay }>;
+
+  it.each([
+    ["cast_card", false],
+    ["copied_spell", true],
+    ["cast_card_copy", true],
+  ] as const)("puts the Copy tag on %s = %s", (key, copy) => {
+    const { entry, details } = rows[key];
+    render(
+      <StackEntry entry={entry} index={0} isTop calloutOpen={false} calloutSide="left" cardSize={{ width: 120, height: 168 }} details={details} />,
+    );
+    if (copy) expect(screen.getByTestId("stack-copy-badge")).toHaveTextContent("Copy");
+    else expect(screen.queryByTestId("stack-copy-badge")).not.toBeInTheDocument();
   });
 });

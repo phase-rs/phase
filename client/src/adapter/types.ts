@@ -2210,7 +2210,7 @@ export interface GameObject {
    */
   is_token?: boolean;
   /**
-   * CR 707.10 / CR 707.12a: Whether this object is a copy of a card/spell and so
+   * CR 707.10 / CR 707.12: Whether this object is a copy of a card/spell and so
    * is not "represented by a card" (mirrors the engine's `is_copy`). Present
    * only when true; the stack reads it for its "Copy" tag (display only).
    */
@@ -2828,6 +2828,8 @@ export interface StackEntryDisplay {
   ability_description?: string;
   selected_mode_labels?: string[];
   is_pending?: boolean;
+  /** CR 707.10 + CR 707.12: this row is a spell no card represents. */
+  is_copy?: boolean;
   targets?: StackTargetDisplay[];
   paid?: StackPaidFactView[];
   trigger_context?: TriggerContextDisplay[];

@@ -91,6 +91,13 @@ export function stackChipFontPx(cardHeight: number): number {
   return Math.max(10, stackNameTagFontPx(cardHeight) - 1);
 }
 
+/** How far above its card's bottom edge a top copy's spell column must end: the Copy badge's
+ *  4px offset (`bottom-1`), its 4px vertical padding (`py-0.5`), its text line
+ *  (`stackChipFontPx`), and a 2px gap. */
+export function stackCopyBadgeColumnBottomPx(cardHeight: number): number {
+  return 4 + stackChipFontPx(cardHeight) + 4 + 2;
+}
+
 /** Where the printed cost's box starts on the card: 5% of its height down, less the 0.5% of
  *  its width backdrop (`ManaCostPips` FLUID_ANCHOR). */
 function printedCostTopPx(cardWidth: number, cardHeight: number): number {
