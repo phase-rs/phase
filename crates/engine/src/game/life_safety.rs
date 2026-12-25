@@ -4,7 +4,14 @@
 //! serialized, displayed, or used to resolve a real game action.
 
 use crate::ai_support::CandidateAction;
+use crate::game::casting::activation_ability_definition;
+use crate::game::effects::prepare::linked_prepared_copy_if_idle_id;
 use crate::game::engine;
+use crate::game::mana_abilities::is_mana_ability;
+use crate::game::mana_sources::object_mana_ability_penalty;
+use crate::game::players::{opponents, team_life_total};
+use crate::game::quantity::resolve_quantity;
+use crate::game::sba::player_has_cant_lose;
 use crate::game::turn_control::authorized_submitter_for_player;
 use crate::types::ability::{
     AbilityCost, AdditionalCost, AdditionalCostInstanceKey, AdditionalCostOrigin,
@@ -12,6 +19,7 @@ use crate::types::ability::{
 };
 use crate::types::actions::GameAction;
 use crate::types::game_state::{GameState, PendingCast, WaitingFor};
+use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaCost;
 use crate::types::player::PlayerId;
 
@@ -308,6 +316,134 @@ pub fn preview_candidate_life_safety(
 
     observe_boundary_carrier(&mut preview);
     preview.life_safety_probe.take_lethal_receipt()
+}
+
+/// CR 118.3b + CR 704.5a: whether announcing a spell or ability at priority is
+/// itself the payment that loses the game: the life in its costs, and the life
+/// its mana sources take (Elven Passage or a pain land at 1 life).
+///
+/// The answer is what the reducer does with that one action, so it includes
+/// replacement effects and state-based actions. When the action stops at a
+/// target, X or payment prompt before the life is paid, the result is
+/// `NotUnsafe`.
+pub fn preview_commit_life_safety(
+    state: &GameState,
+    candidate: &CandidateAction,
+) -> CandidateLifeSafety {
+    // Passing is always available at priority. A payment prompt has no such
+    // answer, so it is left alone.
+    let (WaitingFor::Priority { .. }, Some(actor), Some(payer)) = (
+        &state.waiting_for,
+        candidate.metadata.actor,
+        candidate.metadata.semantic_owner,
+    ) else {
+        return CandidateLifeSafety::NotUnsafe;
+    };
+    // CR 810.9a: a shared life total pays as one.
+    let before = team_life_total(state, payer);
+    let Some(announced) = announced_life_cost(state, payer, &candidate.action) else {
+        return CandidateLifeSafety::NotUnsafe;
+    };
+    // The clone is only worth taking when the known life costs could be fatal.
+    if before <= 0 || announced.saturating_add(mana_source_life_cost(state, payer)) < before {
+        return CandidateLifeSafety::NotUnsafe;
+    }
+
+    let mut preview = state.clone();
+    if engine::apply_interaction_for_simulation(
+        &mut preview,
+        actor,
+        payer,
+        candidate.action.clone(),
+    )
+    .is_err()
+    {
+        return CandidateLifeSafety::NotUnsafe;
+    }
+    let after = team_life_total(&preview, payer);
+    // CR 104.4a: an opponent who loses at the same time makes the game a draw,
+    // which can be worth taking.
+    if after > 0
+        || player_has_cant_lose(&preview, payer)
+        || opponents(state, payer).into_iter().any(|opponent| {
+            team_life_total(&preview, opponent) <= 0 && !player_has_cant_lose(&preview, opponent)
+        })
+    {
+        return CandidateLifeSafety::NotUnsafe;
+    }
+    CandidateLifeSafety::Unsafe {
+        before,
+        after,
+        committed: before.abs_diff(after),
+    }
+}
+
+/// The life the announced spell or ability itself asks for, or `None` for an
+/// action that announces neither.
+fn announced_life_cost(state: &GameState, payer: PlayerId, action: &GameAction) -> Option<i32> {
+    let spell_cost = |id: ObjectId| match &state.objects.get(&id)?.additional_cost {
+        Some(AdditionalCost::Required(cost)) => Some(life_in_cost(state, payer, id, cost)),
+        Some(
+            AdditionalCost::Optional { .. }
+            | AdditionalCost::Kicker { .. }
+            | AdditionalCost::Choice(_),
+        )
+        | None => Some(0),
+    };
+    match action {
+        GameAction::CastSpell { object_id, .. } => spell_cost(*object_id),
+        // CR 722.3c: the prepared permanent's linked copy is the spell being cast.
+        GameAction::CastPreparedCopy { source } => {
+            spell_cost(linked_prepared_copy_if_idle_id(state, *source)?)
+        }
+        GameAction::ActivateAbility {
+            source_id,
+            ability_index,
+            ..
+        } => {
+            let ability = activation_ability_definition(state, *source_id, *ability_index)?;
+            Some(
+                ability
+                    .cost
+                    .as_ref()
+                    .map_or(0, |cost| life_in_cost(state, payer, *source_id, cost)),
+            )
+        }
+        _ => None,
+    }
+}
+
+fn life_in_cost(state: &GameState, payer: PlayerId, source: ObjectId, cost: &AbilityCost) -> i32 {
+    match cost {
+        AbilityCost::PayLife { amount } => resolve_quantity(state, amount, payer, source).max(0),
+        AbilityCost::Composite { costs } => costs
+            .iter()
+            .map(|cost| life_in_cost(state, payer, source, cost))
+            .fold(0, i32::saturating_add),
+        _ => 0,
+    }
+}
+
+/// The most life `payer`'s untapped mana sources take if each is used once.
+fn mana_source_life_cost(state: &GameState, payer: PlayerId) -> i32 {
+    state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .filter(|object| object.controller == payer && !object.tapped)
+        .map(|object| {
+            object
+                .abilities
+                .iter()
+                .filter(|ability| is_mana_ability(ability))
+                .map(|ability| {
+                    object_mana_ability_penalty(state, object.id, ability).expected_life_cost()
+                })
+                .max()
+                .and_then(|life| i32::try_from(life).ok())
+                .unwrap_or(0)
+        })
+        .fold(0, i32::saturating_add)
 }
 
 /// Marks work that can carry a raw reducer action beyond its direct payment
@@ -608,7 +744,7 @@ mod tests {
     use crate::types::actions::GameAction;
     use crate::types::card_type::CoreType;
     use crate::types::game_state::CastPaymentMode;
-    use crate::types::identifiers::{CardId, ObjectId};
+    use crate::types::identifiers::CardId;
     use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
     use crate::types::phase::Phase;
     use crate::types::replacements::ReplacementEvent;
