@@ -800,6 +800,13 @@
   "lobby": {
     "title": "Poczekalnia grupy draftu",
     "draftKind": "Draft {{kind}}",
+    "chaosSets": "Chaos ({{sets}})",
+    "packCount_one": "{{count, number}} booster",
+    "packCount_few": "{{count, number}} boostery",
+    "packCount_many": "{{count, number}} boosterów",
+    "packCount_other": "{{count, number}} boostera",
+    "policyCompetitiveTimed": "Wyczynowe · Wybory na czas",
+    "policyCasualUntimed": "Swobodne · Wybory bez limitu czasu",
     "botSeat": "Bot",
     "waitingSeat": "Oczekiwanie...",
     "seatNumber": "Miejsce {{number}}",

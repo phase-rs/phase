@@ -800,6 +800,13 @@
   "lobby": {
     "title": "Lobby do Pod de Draft",
     "draftKind": "Draft {{kind}}",
+    "chaosSets": "Caótico ({{sets}})",
+    "packCount_one": "{{count, number}} booster",
+    "packCount_few": "{{count, number}} boosters",
+    "packCount_many": "{{count, number}} boosters",
+    "packCount_other": "{{count, number}} boosters",
+    "policyCompetitiveTimed": "Competitivo · Escolhas cronometradas",
+    "policyCasualUntimed": "Casual · Escolhas sem cronômetro",
     "botSeat": "Bot",
     "waitingSeat": "Aguardando...",
     "seatNumber": "Assento {{number}}",

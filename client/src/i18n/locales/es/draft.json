@@ -800,6 +800,13 @@
   "lobby": {
     "title": "Sala de espera del pod de draft",
     "draftKind": "Draft {{kind}}",
+    "chaosSets": "Caótico ({{sets}})",
+    "packCount_one": "{{count, number}} sobre",
+    "packCount_few": "{{count, number}} sobres",
+    "packCount_many": "{{count, number}} sobres",
+    "packCount_other": "{{count, number}} sobres",
+    "policyCompetitiveTimed": "Competitiva · Elecciones cronometradas",
+    "policyCasualUntimed": "Casual · Elecciones sin tiempo",
     "botSeat": "Bot",
     "waitingSeat": "Esperando...",
     "seatNumber": "Asiento {{number}}",

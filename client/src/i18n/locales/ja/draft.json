@@ -900,6 +900,13 @@
   "lobby": {
     "title": "ドラフト卓のロビー",
     "draftKind": "{{kind}}ドラフト",
+    "chaosSets": "カオス（{{sets}}）",
+    "packCount_one": "{{count, number}}パック",
+    "packCount_few": "{{count, number}}パック",
+    "packCount_many": "{{count, number}}パック",
+    "packCount_other": "{{count, number}}パック",
+    "policyCompetitiveTimed": "競技向け · 制限時間あり",
+    "policyCasualUntimed": "カジュアル · 制限時間なし",
     "botSeat": "ボット",
     "waitingSeat": "待機中…",
     "seatNumber": "席{{number}}",

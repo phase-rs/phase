@@ -825,6 +825,13 @@
   "lobby": {
     "title": "Draft Pod Lobby",
     "draftKind": "{{kind}} Draft",
+    "chaosSets": "Chaos ({{sets}})",
+    "packCount_one": "{{count, number}} pack",
+    "packCount_few": "{{count, number}} packs",
+    "packCount_many": "{{count, number}} packs",
+    "packCount_other": "{{count, number}} packs",
+    "policyCompetitiveTimed": "Competitive · Timed picks",
+    "policyCasualUntimed": "Casual · Untimed picks",
     "botSeat": "Bot",
     "waitingSeat": "Waiting...",
     "seatNumber": "Seat {{number}}",

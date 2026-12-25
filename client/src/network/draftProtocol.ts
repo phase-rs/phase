@@ -18,12 +18,16 @@
 import type { AcceptedLimitedRegistration } from "../adapter/engine-worker-client";
 import { DRAFT_PROTOCOL_VERSION } from "../generated/protocol-versions";
 import { classifyDraft27Compatibility } from "../adapter/draft-compatibility";
+import { DRAFT_KINDS } from "../adapter/draft-adapter";
 import type {
+  DraftKind,
   DraftPlayerView,
   DraftRarityGroupKind,
   DraftSourceView,
   GrantableCommanderFiller,
   PackDistribution,
+  PodPolicy,
+  PostDraftPlay,
   SeatPublicView,
   SharedStackDecisionRecord,
   SharedStackDecisionView,
@@ -31,6 +35,7 @@ import type {
   SharedStackPileView,
   SharedStackRefusal,
   SharedStackView,
+  TournamentFormat,
 } from "../adapter/draft-adapter";
 import type { CardPrinting, DeckCardCount, DeckPrinting, DeckSection, MatchConfig, MatchScore } from "../adapter/types";
 import {
@@ -1909,6 +1914,53 @@ function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
       "Invalid draft message: shared_stack requires a SharedStackPiles distribution",
     );
   }
+  let kind: DraftKind | undefined;
+  if (view.kind !== undefined) {
+    if (typeof view.kind !== "string" || !(DRAFT_KINDS as readonly string[]).includes(view.kind)) {
+      throw new Error("Invalid draft message: kind must be a known draft kind");
+    }
+    kind = view.kind as DraftKind;
+  }
+  let pod_policy: PodPolicy | undefined;
+  if (view.pod_policy !== undefined) {
+    if (view.pod_policy !== "Competitive" && view.pod_policy !== "Casual") {
+      throw new Error("Invalid draft message: pod_policy must be Competitive or Casual");
+    }
+    pod_policy = view.pod_policy;
+  }
+  let tournament_format: TournamentFormat | undefined;
+  if (view.tournament_format !== undefined) {
+    if (view.tournament_format !== "Swiss" && view.tournament_format !== "SingleElimination") {
+      throw new Error("Invalid draft message: tournament_format must be Swiss or SingleElimination");
+    }
+    tournament_format = view.tournament_format;
+  }
+  let post_draft_play: PostDraftPlay | undefined;
+  if (view.post_draft_play !== undefined) {
+    if (view.post_draft_play !== "CompleteImmediately" && view.post_draft_play !== "TournamentPairings") {
+      throw new Error("Invalid draft message: post_draft_play must be a known post-draft play mode");
+    }
+    post_draft_play = view.post_draft_play;
+  }
+  let pack_count: number | undefined;
+  if (view.pack_count !== undefined) {
+    if (
+      typeof view.pack_count !== "number"
+      || !Number.isInteger(view.pack_count)
+      || view.pack_count < 0
+      || view.pack_count > U8_MAX
+    ) {
+      throw new Error("Invalid draft message: pack_count must be a u8 count");
+    }
+    pack_count = view.pack_count;
+  }
+  let pack_set_codes: string[] | undefined;
+  if (view.pack_set_codes !== undefined) {
+    if (!isStringArray(view.pack_set_codes)) {
+      throw new Error("Invalid draft message: pack_set_codes must be a string array");
+    }
+    pack_set_codes = [...view.pack_set_codes];
+  }
   const pool_groups = normalizePoolGroups(view.pool_groups);
   const source = normalizeDraftSourceView(view.source);
   // A v28 peer may still send this former public-view field. Do not preserve
@@ -1917,6 +1969,12 @@ function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
   const { booster_pack_pool: _boosterPackPool, ...publicView } = view;
   return {
     ...publicView,
+    ...(kind !== undefined ? { kind } : {}),
+    ...(pod_policy !== undefined ? { pod_policy } : {}),
+    ...(tournament_format !== undefined ? { tournament_format } : {}),
+    ...(post_draft_play !== undefined ? { post_draft_play } : {}),
+    ...(pack_count !== undefined ? { pack_count } : {}),
+    ...(pack_set_codes !== undefined ? { pack_set_codes } : {}),
     ...(pool_groups !== undefined ? { pool_groups } : {}),
     ...(source !== undefined ? { source } : {}),
     draft_effects: normalizeArrayField(view, "draft_effects"),
