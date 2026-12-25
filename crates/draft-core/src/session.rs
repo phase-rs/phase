@@ -42,24 +42,53 @@ impl DraftSession {
         self.current_round + 1
     }
 
+    /// The seat of this session's only human, or `None` when the pod seats
+    /// none or more than one.
+    pub(crate) fn solo_seat(&self) -> Option<u8> {
+        let mut humans = self
+            .seats
+            .iter()
+            .enumerate()
+            .filter(|(_, seat)| matches!(seat, DraftSeat::Human { .. }));
+        let (seat, _) = humans.next()?;
+        if humans.next().is_some() {
+            return None;
+        }
+        u8::try_from(seat).ok()
+    }
+
     /// Whether this session accepts a `SubmitDeck` now: always while
     /// deckbuilding; between rounds only where the pod policy permits deck
-    /// changes between matches (MTR 7.3). Single authority for the reducer and
-    /// for `DraftPlayerView::deck_submission_open`.
+    /// changes between matches (MTR 7.3); and in a solo event for as long as
+    /// its matches are played outside the session. Single authority for the
+    /// reducer and for `DraftPlayerView::deck_submission_open`.
+    ///
+    /// MTR 7.3 is tournament policy between players, and a solo event's every
+    /// opponent is a bot. Its session moves on when the deck is in and takes no
+    /// part in the matches, so it rests there for the whole run: a Quick draft
+    /// at `Complete`, a Sealed event at a `Pairing` that never pairs. A pod that
+    /// does pair its rounds follows its pod policy from its first pairing on,
+    /// and a completed Commander draft (CR 903.13a) has gone on to its
+    /// multiplayer game.
     pub(crate) fn deck_submission_open(&self) -> bool {
+        let procedure = self.kind.procedure();
         match self.status {
             DraftStatus::Deckbuilding => true,
             DraftStatus::RoundComplete => self
                 .config
                 .pod_policy
                 .permits_deck_changes_between_matches(),
+            DraftStatus::Pairing => self.solo_seat().is_some() && self.pairings.is_empty(),
+            DraftStatus::Complete => {
+                self.solo_seat().is_some()
+                    && procedure.post_draft_play == PostDraftPlay::CompleteImmediately
+                    && procedure.launch_capability() == DraftLaunchCapability::None
+            }
             DraftStatus::Lobby
             | DraftStatus::Drafting
             | DraftStatus::Review
             | DraftStatus::Paused
-            | DraftStatus::Pairing
             | DraftStatus::MatchInProgress
-            | DraftStatus::Complete
             | DraftStatus::Abandoned => false,
         }
     }
@@ -225,6 +254,7 @@ impl DraftSession {
             current_pack: vec![None; pod_size],
             current_pack_origins: vec![None; pod_size],
             pools: vec![vec![]; pod_size],
+            pick_log: Vec::new(),
             submitted_decks: HashMap::new(),
             match_records: HashMap::new(),
             pairings: Vec::new(),
@@ -3058,9 +3088,9 @@ fn apply_submit_deck(
 
     let mut deltas = vec![DraftDelta::DeckSubmitted { seat }];
 
-    // `deck_submission_open` admits exactly two statuses, and only deckbuilding
-    // completes on the last submission. A between-rounds revision (MTR 7.3)
-    // never moves the pod; the host still advances the round.
+    // Only deckbuilding completes on the last submission. A revision, between
+    // rounds (MTR 7.3) or between a solo event's matches, never moves the
+    // session; a pod's host still advances the round.
     if session.status != DraftStatus::Deckbuilding {
         return Ok(deltas);
     }
@@ -4705,6 +4735,80 @@ mod tests {
             );
             assert_eq!(session.submitted_decks, before);
         }
+    }
+
+    /// Seat 0 is the only human of `kind`, drafted, with 40 Plains submitted.
+    fn solo_session_with_a_submitted_deck(kind: DraftKind) -> DraftSession {
+        let (mut session, _) = test_session(2);
+        session.kind = kind;
+        session.config.kind = kind;
+        session.seats[1] = DraftSeat::Bot {
+            name: "Bot 1".to_string(),
+        };
+        session.status = DraftStatus::Deckbuilding;
+        apply(&mut session, basics_submission("Plains"), None).unwrap();
+        session
+    }
+
+    /// A solo event's matches are played outside its session, so its deck stays
+    /// open between them on the default (Competitive) policy.
+    #[test]
+    fn a_solo_event_accepts_a_deck_revision_between_its_matches() {
+        for (kind, resting) in [
+            (DraftKind::Quick, DraftStatus::Complete),
+            (DraftKind::Sealed, DraftStatus::Pairing),
+        ] {
+            let mut session = solo_session_with_a_submitted_deck(kind);
+            assert_eq!(session.status, resting);
+            assert!(crate::view::filter_for_player(&session, 0).deck_submission_open);
+
+            for name in ["Island", "Swamp"] {
+                let deltas = apply(&mut session, basics_submission(name), None).unwrap();
+                assert_eq!(deltas, vec![DraftDelta::DeckSubmitted { seat: 0 }]);
+                assert_eq!(
+                    session.submitted_decks[&PlayerId(0)].main_deck,
+                    vec![name.to_string(); 40]
+                );
+                assert_eq!(session.status, resting, "a revision never moves the event");
+            }
+            assert!(matches!(
+                apply(&mut session, basics_submission("Not in pool"), None),
+                Err(DraftError::ValidationFailed { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn a_submitted_deck_stays_final_where_the_session_plays_on() {
+        // Reach guard: the same sessions are open before the change under test.
+        let solo = solo_session_with_a_submitted_deck(DraftKind::Sealed);
+        assert!(solo.deck_submission_open());
+
+        let mut second_human = solo.clone();
+        second_human.seats[1] = DraftSeat::Human {
+            player_id: PlayerId(1),
+            display_name: "Player 1".to_string(),
+        };
+        assert!(!second_human.deck_submission_open());
+
+        // A pod that pairs its rounds follows its pod policy from then on.
+        let mut paired = solo;
+        apply(&mut paired, DraftAction::GeneratePairings, None).unwrap();
+        for status in [
+            DraftStatus::MatchInProgress,
+            DraftStatus::RoundComplete,
+            DraftStatus::Pairing,
+            DraftStatus::Complete,
+        ] {
+            paired.status = status;
+            assert!(!paired.deck_submission_open(), "{status:?}");
+        }
+
+        // CR 903.13a: a completed Commander draft goes on to its game.
+        let mut commander = solo_session_with_a_submitted_deck(DraftKind::Quick);
+        assert!(commander.deck_submission_open());
+        commander.kind = DraftKind::CommanderDraft;
+        assert!(!commander.deck_submission_open());
     }
 
     #[test]

@@ -15,6 +15,7 @@ import {
   sameDraftPrompt,
   withDraftEngineOperation,
   type CubeDraftSettings,
+  type DraftPickLogEntry,
   type DraftEngineOperationLease,
   type DraftPlayerView,
   type FifoPromptId,
@@ -82,6 +83,7 @@ import {
   inspectActiveQuickDraftLifecycle,
   loadDraftRun,
   loadQuickDraftSession,
+  persistDraftDeckRevision,
   persistQuickDraftSnapshot,
   publishInitialDraftMatch,
   publishStagedDraftMatch,
@@ -177,6 +179,18 @@ export type PendingDraftPickIntent =
     }
   | { kind: "auto-pick"; destination: typeof DEFAULT_PHYSICAL_DRAFT_ZONE };
 
+/**
+ * A submitted deck reopened between matches. The session, the saved record and
+ * the run all keep the submitted deck until a revision is accepted, so leaving
+ * the edit, or the page, plays on with it.
+ */
+export interface SubmittedDeckEdit {
+  /** The workspace the submitted deck was built in. */
+  readonly submittedWorkspace: DraftWorkspaceState;
+  /** The run phase the edit was opened from, and returns to. */
+  readonly returnPhase: "launching" | "playing";
+}
+
 interface DraftStoreState {
   draftId: string | null;
   adapter: DraftAdapter | null;
@@ -204,6 +218,7 @@ interface DraftStoreState {
   poolPanelOpen: boolean;
   runFormat: DraftRunFormat;
   runState: DraftRunState | null;
+  submittedDeckEdit: SubmittedDeckEdit | null;
   /**
    * Each LLM drafter's progress on the pack in front of the pod. Empty when no
    * LLM is drafting this step (not opted in, or every pick is forced).
@@ -245,6 +260,12 @@ interface DraftStoreActions {
   autoSuggestDeck(): Promise<void>;
   autoSuggestLands(): Promise<void>;
   submitDeck(commanders?: string[], companion?: string | null): Promise<void>;
+  /** Reopen the submitted deck between matches (`submittedDeckEditable`). */
+  editSubmittedDeck(): void;
+  /** Leave the edit and play on with the deck as submitted. */
+  discardDeckEdit(): void;
+  /** The human's pick log; refused by the engine until the draft is over. */
+  loadPickLog(): Promise<DraftPickLogEntry[]>;
   setPoolSortMode(mode: PoolSortMode): void;
   togglePoolPanel(): void;
   setDifficulty(difficulty: number): void;
@@ -278,6 +299,7 @@ const initialState: DraftStoreState = {
   poolPanelOpen: true,
   runFormat: "run",
   runState: null,
+  submittedDeckEdit: null,
   llmDrafters: [],
   awaitingDrafters: false,
 };
@@ -416,7 +438,10 @@ async function persistDraft(
   options: { propagateFailure?: boolean; canPersist?: () => boolean } = {},
 ): Promise<void> {
   const state = useDraftStore.getState();
-  const { adapter, runtime, draftId, view, workspaceState, selectedSet, phase } = state;
+  const { adapter, runtime, draftId, view, selectedSet, submittedDeckEdit } = state;
+  // An unsubmitted edit is never saved: the record keeps the submitted deck.
+  const workspaceState = submittedDeckEdit?.submittedWorkspace ?? state.workspaceState;
+  const phase = submittedDeckEdit?.returnPhase ?? state.phase;
   if (!adapter || !runtime || !draftId || !view || !workspaceState || !selectedSet
     || phase === "setup" || phase === "playing" || phase === "complete"
     || endRunOwnsExclusive()
@@ -1554,6 +1579,41 @@ function withBoosterPackPool(
   };
 }
 
+/**
+ * Whether the submitted deck may be reopened now: the engine still takes a
+ * submission, and no launched match is waiting for its result, since a relaunch
+ * must replay that match's exact deck.
+ */
+export function submittedDeckEditable(
+  state: Pick<DraftStoreState, "phase" | "runtime" | "view" | "workspaceState" | "runState">,
+): boolean {
+  return (state.phase === "launching" || state.phase === "playing")
+    && state.runtime !== null && state.workspaceState !== null
+    && state.view?.deck_submission_open === true
+    && state.runState?.activeMatch === undefined;
+}
+
+/**
+ * The run with the deck the session accepted last. The session is the authority
+ * for the submitted deck and the run holds the copy its next match is launched
+ * with; a run whose match is already staged keeps that match's deck.
+ */
+function withAcceptedDeck(run: DraftRunState, view: DraftPlayerView | null): DraftRunState {
+  const accepted = view?.submitted_main_deck;
+  if (accepted === undefined || run.activeMatch !== undefined) return run;
+  const printings = view?.submitted_main_printings;
+  const companion = view?.submitted_companion ?? null;
+  if (arraysEqual(run.playerDeck, accepted) && sameAcceptedPrintings(run.playerMainPrintings, printings)
+    && (run.companion ?? null) === companion) return run;
+  const { playerMainPrintings: _replaced, ...rest } = run;
+  return {
+    ...rest,
+    playerDeck: accepted,
+    ...(printings === undefined ? {} : { playerMainPrintings: printings }),
+    companion,
+  };
+}
+
 /** The name-only payload a Quick Draft launch publishes; the solo launch consumer validates it exactly. */
 export function matchPayload(run: DraftRunState): DraftMatchPayload {
   return {
@@ -2149,6 +2209,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
     const lifecycle = lifecycleGeneration;
     const revision = workspaceRevision;
     const partition = projectWorkspaceSubmission(state.workspaceState, state.view.pool);
+    const edit = state.submittedDeckEdit;
     const fresh = () => isExclusive(token, "submit")
       && lifecycle === lifecycleGeneration && revision === workspaceRevision
       && get().adapter === state.adapter && get().draftId === state.draftId
@@ -2174,14 +2235,48 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
           partition.mainDeck, commanders, Date.now(), companion, partition.mainCopySelection,
         );
       });
-      if (!isExclusive(token, "submit") || lifecycle !== lifecycleGeneration) return;
+      const owned = () => isExclusive(token, "submit") && lifecycle === lifecycleGeneration;
+      if (!owned()) return;
+      const runState = state.runState && withAcceptedDeck(state.runState, view);
+      if (edit !== null) {
+        // Saved before the submission lets go, so no launch can start on the
+        // old run. The session has accepted the deck, so a failed save must not
+        // refuse it: `launchNextMatch` reads the session's deck.
+        try {
+          const sessionJson = await withDraftEngineOperation((lease) => {
+            if (!owned()) throw new Error("Stale draft deck submission");
+            return lease.quickSession(runtime).exportSession();
+          });
+          if (!owned()) return;
+          cancelScheduledPersistence();
+          const { workspaceState, draftId, poolSortMode, poolPanelOpen } = state;
+          await persistDraftDeckRevision({
+            draftId: draftId!,
+            sessionJson,
+            snapshot: {
+              phase: edit.returnPhase,
+              ...workspaceFacades(workspaceState, view),
+              poolSortMode,
+              poolPanelOpen,
+              workspace: workspaceState,
+            },
+            run: runState,
+            meta: makeMeta({ ...state, view, runState }, edit.returnPhase),
+          });
+        } catch (error) {
+          console.warn("[persistDraftDeckRevision] failed:", error);
+        }
+        if (!owned()) return;
+      }
       retireExclusive(token);
       installWorkspace({
         kind: "state",
         authoritativeView: view,
         baseWorkspace: state.workspaceState,
         patch: {
-          phase: view.status === "Deckbuilding" ? "deckbuilding" : "launching",
+          phase: edit?.returnPhase ?? (view.status === "Deckbuilding" ? "deckbuilding" : "launching"),
+          submittedDeckEdit: null,
+          runState,
         },
         persistence: "schedule",
       });
@@ -2197,6 +2292,36 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       retireExclusive(token);
       throw error;
     }
+  },
+
+  editSubmittedDeck: () => {
+    const state = get();
+    if (exclusiveToken || !submittedDeckEditable(state)) return;
+    set({
+      phase: "deckbuilding",
+      submittedDeckEdit: {
+        submittedWorkspace: state.workspaceState!,
+        returnPhase: state.phase === "playing" ? "playing" : "launching",
+      },
+    });
+  },
+
+  discardDeckEdit: () => {
+    const { submittedDeckEdit: edit, view } = get();
+    if (exclusiveToken || !edit || !view) return;
+    installWorkspace({
+      kind: "state",
+      authoritativeView: view,
+      baseWorkspace: edit.submittedWorkspace,
+      patch: { phase: edit.returnPhase, submittedDeckEdit: null },
+      persistence: "schedule",
+    });
+  },
+
+  loadPickLog: () => {
+    const { runtime } = get();
+    if (!runtime) return Promise.reject(new Error("No draft session"));
+    return withDraftEngineOperation((lease) => lease.quickSession(runtime).pickLog());
   },
 
   setPoolSortMode: (poolSortMode) => { set({ poolSortMode }); schedulePersistence(); },
@@ -2440,7 +2565,10 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       const boosterPackPool = runOnly ? undefined
         : await withDraftEngineOperation((lease) => lease.quickSession(state.runtime!).boosterPackPoolForGame());
       if (!fresh()) return;
-      const durableRun = withBoosterPackPool(savedRun, boosterPackPool, state.view, state.draftId);
+      const durableRun = withAcceptedDeck(
+        withBoosterPackPool(savedRun, boosterPackPool, state.view, state.draftId),
+        runOnly ? null : state.view,
+      );
       if (!validRun(durableRun, state.draftId, state.selectedSet)
         || (runOnly && !validDifficulty(state.difficulty))) {
         throw new Error(i18n.t("draft:run.resumeUnavailable"));

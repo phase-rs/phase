@@ -5,6 +5,7 @@ import { motion } from "framer-motion";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 
 import {
+  submittedDeckEditable,
   useDraftStore,
   type DraftPackChoice,
   type DraftPickDestination,
@@ -98,6 +99,23 @@ function subscribePickInteraction(listener: () => void): () => void {
   });
 }
 
+/** Reopens the submitted deck, whenever the engine still takes a revision. */
+function EditDeckButton({ pending }: { pending: boolean }) {
+  const { t } = useTranslation("draft");
+  const editable = useDraftStore(submittedDeckEditable);
+  if (!editable) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => useDraftStore.getState().editSubmittedDeck()}
+      disabled={pending}
+      className={menuButtonClass({ tone: "neutral", size: "md", disabled: pending })}
+    >
+      {t("podPhaseView.editDeck")}
+    </button>
+  );
+}
+
 function FormatPicker({
   onLaunch, onEnd, supportsBo3, pending, error, endError,
 }: { onLaunch: () => void; onEnd: () => void; supportsBo3: boolean; pending: boolean; error: string | null; endError: boolean }) {
@@ -146,7 +164,7 @@ function FormatPicker({
         ))}
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-center gap-3">
         <button
           type="button"
           onClick={onLaunch}
@@ -156,6 +174,7 @@ function FormatPicker({
         >
           {t("formatPicker.startMatch")}{pending ? "…" : ""}
         </button>
+        <EditDeckButton pending={pending} />
         <button
           type="button"
           onClick={onEnd}
@@ -196,7 +215,7 @@ function BetweenMatches({
 
       <p className="text-sm text-white/45">{t("run.upNext", { number: matchNumber })}</p>
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-center gap-3">
         <button
           type="button"
           onClick={onNext}
@@ -206,6 +225,7 @@ function BetweenMatches({
         >
           {t("run.nextMatch")}{pending ? "…" : ""}
         </button>
+        <EditDeckButton pending={pending} />
         <button
           type="button"
           onClick={onEnd}
@@ -399,6 +419,7 @@ export function DraftPage() {
   const pendingPickIntent = useDraftStore((s) => s.pendingPickIntent);
   const interactionGeneration = useDraftStore((s) => s.interactionGeneration);
   const pickInteractionLocked = useDraftStore((s) => s.pickInteractionLocked);
+  const editingSubmittedDeck = useDraftStore((s) => s.submittedDeckEdit !== null);
   const draftCardPreviewMode = usePreferencesStore((s) => s.draftCardPreviewMode);
   const draftDoubleClickConfirmPick = usePreferencesStore((s) => s.draftDoubleClickConfirmPick);
   const reset = useDraftStore((s) => s.reset);
@@ -915,6 +936,18 @@ export function DraftPage() {
               onAutoSuggestDeck: () => useDraftStore.getState().autoSuggestDeck(),
               onAutoSuggestLands: () => useDraftStore.getState().autoSuggestLands(),
               onSubmitDeck: (commanders, companion) => useDraftStore.getState().submitDeck(commanders, companion),
+              // CR 702.139a: a reopened deck keeps the companion it was submitted with.
+              initialCompanion: draftView.submitted_companion,
+              // A Sealed event opens its boosters and drafts nothing.
+              loadPickLog: draftView.distribution === "AllAtOnce"
+                ? undefined
+                : () => useDraftStore.getState().loadPickLog(),
+              onKeepSubmittedDeck: editingSubmittedDeck
+                ? () => {
+                    setLaunchError(null);
+                    useDraftStore.getState().discardDeckEdit();
+                  }
+                : undefined,
               onCardHover: setHoveredCard,
             }}
           />

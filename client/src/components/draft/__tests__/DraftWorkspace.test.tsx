@@ -1960,7 +1960,7 @@ describe("draft workspace shell", () => {
     const poolBoard = composition.querySelector<HTMLElement>(':scope > [data-zone="sideboard"]')!;
     fireEvent.click(within(poolBoard).getByRole("button", { name: "Filters" }));
     expect(within(poolBoard).getByRole("button", { name: "Filters" })).toHaveAttribute("aria-expanded", "true");
-    const search = screen.getByRole("searchbox", { name: "Search card names" });
+    const search = screen.getByRole("searchbox", { name: "Search names, types and rules text" });
     expect(composition).not.toContainElement(search);
     expect(search.compareDocumentPosition(composition) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
@@ -3705,7 +3705,7 @@ describe("explicit workspace ordering and filters", () => {
     ));
     const { deck } = setup();
     fireEvent.click(deck.getByRole("button", { name: "Filters" }));
-    const search = screen.getByRole("searchbox", { name: "Search card names" });
+    const search = screen.getByRole("searchbox", { name: "Search names, types and rules text" });
     fireEvent.change(search, { target: { value: "Alpha" } });
     expect(await screen.findByText("Showing 1 of 3")).toBeInTheDocument();
     expect(deck.queryByRole("button", { name: "Inspect Beta" })).not.toBeInTheDocument();
@@ -3741,7 +3741,7 @@ describe("explicit workspace ordering and filters", () => {
     expect(lastWorkspaceChange(workspaceChanges).placements.b.column).toBe(1);
     const writes = workspaceChanges.mock.calls.length;
     fireEvent.click(deck.getByRole("button", { name: "Filters" }));
-    const search = screen.getByRole("searchbox", { name: "Search card names" });
+    const search = screen.getByRole("searchbox", { name: "Search names, types and rules text" });
     fireEvent.change(search, { target: { value: "Alpha" } });
     fireEvent.change(search, { target: { value: "Beta" } });
     await act(async () => current.resolve(["b"]));
@@ -4309,13 +4309,13 @@ describe("ordering requests belong to the controls that launched them", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Filters" }));
     const panel = within(screen.getByRole("group", { name: "Filters" }));
-    fireEvent.change(panel.getByRole("searchbox", { name: "Search card names" }), { target: { value: "Deck" } });
+    fireEvent.change(panel.getByRole("searchbox", { name: "Search names, types and rules text" }), { target: { value: "Deck" } });
     expect(filter).toHaveBeenLastCalledWith(cards, filtered({ query: "Deck" }));
     await waitFor(() => expect(listed()).toEqual(["Deck One"]));
 
     fireEvent.click(panel.getByRole("button", { name: "Reset" }));
     await waitFor(() => expect(listed()).toHaveLength(3));
-    expect(panel.getByRole("searchbox", { name: "Search card names" })).toHaveValue("");
+    expect(panel.getByRole("searchbox", { name: "Search names, types and rules text" })).toHaveValue("");
     await act(async () => {});
     // Only filter requests: Reset re-sorts neither zone.
     expect(filter.mock.calls.every(([, request]) => request.order === null)).toBe(true);
@@ -5086,7 +5086,7 @@ describe("builder Inspector layout", () => {
       expect(inspector.querySelector('[data-zone="deck"]')).toBeNull();
       // The Pool's filters stand in their rail, stacked, instead of behind a button.
       expect(filters.querySelector('[data-pool-filters="column"]')).toBeInTheDocument();
-      expect(within(filters).getByRole("searchbox", { name: "Search card names" })).toBeInTheDocument();
+      expect(within(filters).getByRole("searchbox", { name: "Search names, types and rules text" })).toBeInTheDocument();
       expect(within(filters).getByRole("group", { name: "Colors" })).toBeInTheDocument();
       expect(within(filters).getByRole("button", { name: "Reset" })).toBeInTheDocument();
       expect(within(pool).queryByRole("button", { name: "Filters" })).toBeNull();
@@ -5147,7 +5147,7 @@ describe("phone builder Drawer layout", () => {
       expect(screen.queryByRole("tab")).toBeNull();
       const drawerLayout = container.querySelector<HTMLElement>('[data-phone-builder-layout="drawer"]')!;
       // Search and color chips above the Pool, which is a three-card grid of whole cards.
-      expect(within(drawerLayout).getByRole("searchbox", { name: "Search card names" })).toBeInTheDocument();
+      expect(within(drawerLayout).getByRole("searchbox", { name: "Search names, types and rules text" })).toBeInTheDocument();
       expect(within(drawerLayout).getByRole("group", { name: "Colors" })).toBeInTheDocument();
       const pool = within(drawerLayout).getByRole("region", { name: "Pool" });
       const grid = pool.querySelector<HTMLElement>("[data-board-grid]")!;
@@ -5347,7 +5347,7 @@ describe("the engine arranges, orders and counts the workspace", () => {
       .mockResolvedValue({ groups: [{ kind: "blue", instance_ids: ["b"] }], matching: 7, total: 9 });
     const { deck } = setup();
     fireEvent.click(deck.getByRole("button", { name: "Filters" }));
-    fireEvent.change(screen.getByRole("searchbox", { name: "Search card names" }), { target: { value: "Beta" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search names, types and rules text" }), { target: { value: "Beta" } });
     expect(await screen.findByText("Showing 7 of 9")).toBeInTheDocument();
   });
 
@@ -5411,7 +5411,7 @@ describe("the engine arranges, orders and counts the workspace", () => {
     const pool = container.querySelector<HTMLElement>('section[data-zone="sideboard"]')!;
     const inPool = (id: string) => pool.querySelector<HTMLButtonElement>(`[data-instance-id="${id}"] > button`);
     fireEvent.click(within(pool).getByRole("button", { name: /^Filters/ }));
-    fireEvent.change(within(pool).getByRole("searchbox", { name: "Search card names" }), { target: { value: "Alpha" } });
+    fireEvent.change(within(pool).getByRole("searchbox", { name: "Search names, types and rules text" }), { target: { value: "Alpha" } });
     await waitFor(() => expect(inPool("b")).toBeNull());
 
     const delta = container.querySelector<HTMLButtonElement>('[data-zone="deck"] [data-instance-id="d"] > button')!;

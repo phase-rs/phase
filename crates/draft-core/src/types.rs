@@ -2201,6 +2201,20 @@ impl DraftPairing {
     }
 }
 
+/// One pick step as the seat took it. It names cards by instance id: the
+/// session already holds every one of those cards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftPickRecord {
+    /// Zero-based draft round, as `DraftSession::current_pack_number`.
+    pub pack_number: u8,
+    /// Zero-based pick step of this seat within the round.
+    pub pick_number: u64,
+    /// The booster as the seat saw it, in pack order.
+    pub offered_card_instance_ids: Vec<String>,
+    /// The cards the seat drafted from it, in the order chosen.
+    pub picked_card_instance_ids: Vec<String>,
+}
+
 /// The full state of a draft session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftSession {
@@ -2262,6 +2276,11 @@ pub struct DraftSession {
     #[serde(default)]
     pub current_pack_origins: Vec<Option<u8>>,
     pub pools: Vec<Vec<DraftCardInstance>>,
+    /// The pick steps of a solo draft's human, in order. Empty for every pod
+    /// with more than one human and for snapshots written before it existed.
+    /// Read through [`crate::pick_log::pick_log`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pick_log: Vec<DraftPickRecord>,
     pub submitted_decks: HashMap<PlayerId, DraftDeckSubmission>,
     pub match_records: HashMap<PlayerId, DraftMatchRecord>,
     pub pairings: Vec<DraftPairing>,

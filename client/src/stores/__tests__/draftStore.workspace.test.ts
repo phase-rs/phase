@@ -84,6 +84,7 @@ const wasm = vi.hoisted(() => ({
   local_fifo_build_llm_requests: vi.fn(),
   local_fifo_resolve_llm_pick: vi.fn(),
   local_fifo_view: vi.fn(),
+  local_fifo_pick_log: vi.fn(),
   // draft-core's workspace operations, served by contract-faithful fakes
   // (installed in beforeEach) through the real adapter's JSON boundary.
   resolve_workspace_policy: vi.fn((_json: string): unknown => null),
@@ -106,6 +107,13 @@ const persistence = vi.hoisted(() => ({
       meta: { runFormat?: string; phase?: string },
     ) => Promise<void>
   >(async () => undefined),
+  persistDraftDeckRevision: vi.fn<(input: {
+    draftId: string;
+    sessionJson: string;
+    snapshot: { phase: string; mainDeck: string[]; landCounts: Record<string, number> };
+    run: DraftRunState | null;
+    meta: ActiveQuickDraftMeta;
+  }) => Promise<void>>(async () => undefined),
   publishInitialDraftMatch: vi.fn<(input: { run: unknown }) => Promise<void>>(
     async () => undefined,
   ),
@@ -4633,6 +4641,177 @@ describe("draft store workspace authority", () => {
       expect(wasm.local_fifo_submit_deck).toHaveBeenCalledExactlyOnceWith(7, JSON.stringify(main), "[]", 1_700_000_000_000n, null, '["human"]');
       expect(wasm.submit_deck).not.toHaveBeenCalled();
       expect(useDraftStore.getState()).toMatchObject({ view: submitted, phase: "launching" });
+    });
+
+    describe("editing a submitted deck between matches", () => {
+      const SUBMITTED = ["Forest", "Swamp"];
+
+      function submittedView(overrides: Partial<DraftPlayerView> = {}): DraftPlayerView {
+        return {
+          ...fifoView({ pool: [card("human", "Forest"), card("spare", "Elf")], promptGeneration: null, currentPack: [] }),
+          status: "Complete",
+          deck_submission_open: true,
+          submitted_main_deck: SUBMITTED,
+          ...overrides,
+        } as DraftPlayerView;
+      }
+
+      const finishedMatch = { gameId: "finished", result: "win" } as const;
+
+      function runBetweenMatches(): DraftRunState {
+        return {
+          format: "run", results: [finishedMatch], playerDeck: SUBMITTED, opponentDeck: ["Opponent"],
+          usedBotSeats: [1], lastOpponentSeat: 1, booster_pack_pool: null, draft_set_codes: [], companion: null,
+        };
+      }
+
+      /** Resumes at `phase`, with the submitted deck's Forest and an added Swamp in the Deck. */
+      async function resumeSubmitted(run: DraftRunState | null, submitted = submittedView()): Promise<void> {
+        await resumeFifo({
+          view: submitted, run, meta: { phase: run === null ? "launching" : "playing", runFormat: "run" },
+        });
+        const store = useDraftStore.getState();
+        store.setWorkspacePlacement("human", { zone: "deck", row: 0, column: 0, order: 0 });
+        store.setWorkspacePlacement("spare", { zone: "sideboard", row: 0, column: 0, order: 0 });
+        store.addBasicLand("Swamp");
+        await settleTimers();
+        vi.clearAllMocks();
+      }
+
+      /** Moves Elf into the Deck and submits; the engine accepts it. */
+      async function submitRevision(): Promise<string[]> {
+        useDraftStore.getState().setWorkspacePlacement("spare", { zone: "deck", row: 0, column: 0, order: 1 });
+        const revised = ["Forest", "Elf", "Swamp"];
+        wasm.local_fifo_submit_deck.mockReturnValue(submittedView({ submitted_main_deck: revised }));
+        await useDraftStore.getState().submitDeck();
+        return revised;
+      }
+
+      it("revises the deck before the first match and returns to the format picker", async () => {
+        await resumeSubmitted(null);
+        expect(useDraftStore.getState().phase).toBe("launching");
+        useDraftStore.getState().editSubmittedDeck();
+        expect(useDraftStore.getState().phase).toBe("deckbuilding");
+
+        const revised = await submitRevision();
+
+        expect(useDraftStore.getState()).toMatchObject({
+          phase: "launching", submittedDeckEdit: null, runState: null,
+          view: { submitted_main_deck: revised },
+        });
+        // `null` drops a stored launch that never started with the old deck.
+        expect(persistence.persistDraftDeckRevision).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          draftId: "fifo-draft", sessionJson: "fifo-export", run: null,
+          snapshot: expect.objectContaining({ phase: "launching", mainDeck: ["Forest", "Elf"], landCounts: { Swamp: 1 } }),
+          meta: expect.objectContaining({ phase: "launching", localFifoSessionId: LOCAL_FIFO_SESSION_ID }),
+        }));
+
+        persistence.loadDraftRun.mockResolvedValue(null);
+        wasm.local_fifo_bot_deck.mockReturnValue({ main_deck: ["Opponent"], lands: {} });
+        await useDraftStore.getState().launchMatch(vi.fn());
+        expect(persistence.publishInitialDraftMatch).toHaveBeenCalledWith(expect.objectContaining({
+          run: expect.objectContaining({ playerDeck: revised }),
+        }));
+      });
+
+      it("revises the deck mid-run, keeping the record, and plays it in the next match", async () => {
+        await resumeSubmitted(runBetweenMatches());
+        expect(useDraftStore.getState().phase).toBe("playing");
+        useDraftStore.getState().editSubmittedDeck();
+
+        const revised = await submitRevision();
+
+        const state = useDraftStore.getState();
+        expect(state).toMatchObject({ phase: "playing", submittedDeckEdit: null });
+        expect(state.runState).toMatchObject({ playerDeck: revised, results: [finishedMatch], usedBotSeats: [1] });
+        const [{ run, meta }] = persistence.persistDraftDeckRevision.mock.calls[0]!;
+        expect(run).toEqual(state.runState);
+        expect(meta).toMatchObject({ phase: "playing", runWins: 1 });
+
+        persistence.loadDraftRun.mockResolvedValue(run);
+        wasm.local_fifo_bot_deck.mockReturnValue({ main_deck: ["Opponent"], lands: {} });
+        const navigate = vi.fn();
+        await useDraftStore.getState().launchNextMatch(navigate);
+        expect(navigate).toHaveBeenCalledOnce();
+        expect(persistence.publishStagedDraftMatch).toHaveBeenCalledWith(expect.objectContaining({
+          payload: expect.objectContaining({ player: expect.objectContaining({ main_deck: revised }) }),
+        }));
+      });
+
+      it("plays the accepted revision when saving it failed", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        const stored = runBetweenMatches();
+        await resumeSubmitted(stored);
+        useDraftStore.getState().editSubmittedDeck();
+        persistence.persistDraftDeckRevision.mockRejectedValueOnce(new Error("quota"));
+
+        const revised = await submitRevision();
+
+        expect(warn).toHaveBeenCalledWith("[persistDraftDeckRevision] failed:", expect.any(Error));
+        warn.mockRestore();
+        expect(useDraftStore.getState().phase).toBe("playing");
+        persistence.loadDraftRun.mockResolvedValue(stored);
+        wasm.local_fifo_bot_deck.mockReturnValue({ main_deck: ["Opponent"], lands: {} });
+        await useDraftStore.getState().launchNextMatch(vi.fn());
+        expect(persistence.publishStagedDraftMatch).toHaveBeenCalledWith(expect.objectContaining({
+          run: expect.objectContaining({ playerDeck: revised, results: [finishedMatch] }),
+        }));
+      });
+
+      it("discards an edit back to the submitted deck, and never saves one unsubmitted", async () => {
+        await resumeSubmitted(null);
+        const submitted = useDraftStore.getState().workspaceState!;
+        useDraftStore.getState().editSubmittedDeck();
+        useDraftStore.getState().setWorkspacePlacement("human", { zone: "sideboard", row: 0, column: 0, order: 0 });
+        await settleTimers();
+
+        const [, , snapshot, meta] = persistence.persistQuickDraftSnapshot.mock.calls.at(-1)!;
+        expect(snapshot).toMatchObject({ phase: "launching", workspace: submitted });
+        expect(meta.phase).toBe("launching");
+
+        useDraftStore.getState().discardDeckEdit();
+        expect(useDraftStore.getState()).toMatchObject({
+          phase: "launching", submittedDeckEdit: null, workspaceState: { placements: submitted.placements },
+        });
+        expect(wasm.local_fifo_submit_deck).not.toHaveBeenCalled();
+      });
+
+      it("keeps the edit open when the engine refuses the revision", async () => {
+        await resumeSubmitted(runBetweenMatches());
+        useDraftStore.getState().editSubmittedDeck();
+        wasm.local_fifo_submit_deck.mockImplementation(() => { throw new Error("minimum is 40"); });
+        await expect(useDraftStore.getState().submitDeck()).rejects.toThrow("minimum is 40");
+        expect(useDraftStore.getState()).toMatchObject({
+          phase: "deckbuilding", submittedDeckEdit: { returnPhase: "playing" }, runState: { playerDeck: SUBMITTED },
+        });
+        expect(persistence.persistDraftDeckRevision).not.toHaveBeenCalled();
+        wasm.local_fifo_submit_deck.mockReset();
+      });
+
+      it("reopens nothing while a launched match awaits its result, or once the engine is closed", async () => {
+        const staged: DraftRunState = {
+          ...runBetweenMatches(),
+          activeMatch: {
+            draftId: "fifo-draft", gameId: "staged", format: "run", resultCountAtLaunch: 1,
+            botSeat: 1, opponentDeck: ["Opponent"],
+          },
+        };
+        await resumeSubmitted(staged);
+        useDraftStore.getState().editSubmittedDeck();
+        expect(useDraftStore.getState().phase).toBe("playing");
+
+        await resumeSubmitted(null, submittedView({ deck_submission_open: false }));
+        useDraftStore.getState().editSubmittedDeck();
+        expect(useDraftStore.getState().phase).toBe("launching");
+      });
+    });
+
+    it("reads_the_pick_log_through_its_owner", async () => {
+      await resumeFifo();
+      const log = [{ pack_number: 0, pick_number: 0, offered: [card("a")], picked_card_instance_ids: ["a"] }];
+      wasm.local_fifo_pick_log.mockReturnValue(log);
+      await expect(useDraftStore.getState().loadPickLog()).resolves.toEqual(log);
+      expect(wasm.local_fifo_pick_log).toHaveBeenCalledExactlyOnceWith(7);
     });
 
     it.each([false, true])("freezes the accepted deck through a stale workspace and checks retry rows (next=%s)", async (next) => {

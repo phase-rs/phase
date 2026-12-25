@@ -584,6 +584,7 @@ mod tests {
                         ..Default::default()
                     },
                 },
+                None,
             );
             assert_eq!(listing.groups.len(), 1);
             assert_eq!(listing.groups[0].kind, group);
@@ -601,7 +602,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            crate::view::filter_pool_listing(&cards, &filter),
+            crate::view::filter_pool_listing(&cards, &filter, None),
             ["cube-source-0-0", "cube-source-1-0"]
         );
     }
@@ -627,6 +628,7 @@ mod tests {
                         ..Default::default()
                     },
                 },
+                None,
             )
         };
         let colorless = listing(DraftPoolGroupKind::Colorless);

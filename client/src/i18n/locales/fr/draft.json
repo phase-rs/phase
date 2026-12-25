@@ -305,7 +305,7 @@
     "stacks": { "rail": "Résumé du deck", "otherLands": "Autres terrains" },
     "filters": {
       "label": "Filtres",
-      "search": "Rechercher des noms de cartes",
+      "search": "Rechercher noms, types et texte de règles",
       "colors": "Couleurs",
       "types": "Types",
       "rarities": "Raretés",
@@ -404,6 +404,7 @@
     "basicLand": "Terrain de base",
     "total": "Total",
     "suggestDeck": "Suggérer un deck",
+    "keepSubmittedDeck": "Garder le deck soumis",
     "submitDeck": "Soumettre le deck",
     "validationTitle": "Le deck nécessite votre attention",
     "submitFailed": "Impossible de soumettre le deck",
@@ -667,6 +668,36 @@
     "optional": "(facultatif)",
     "roomNameHelp": "Affiché aux joueurs qui parcourent le salon.",
     "roomNamePlaceholder": "ex. Cube du vendredi soir"
+  },
+  "sampleHand": {
+    "open": "Main d'essai",
+    "title": "Main de départ d'essai",
+    "hand": "Main d'essai",
+    "newHand": "Nouvelle main",
+    "mulligan": "Mulligan",
+    "draw": "Piocher une carte",
+    "chooseBottom_one": "Choisissez {{count}} carte à mettre au-dessous de votre bibliothèque.",
+    "chooseBottom_few": "Choisissez {{count}} cartes à mettre au-dessous de votre bibliothèque.",
+    "chooseBottom_many": "Choisissez {{count}} cartes à mettre au-dessous de votre bibliothèque.",
+    "chooseBottom_other": "Choisissez {{count}} cartes à mettre au-dessous de votre bibliothèque.",
+    "bottomCard": "Mettre {{name}} au-dessous de la bibliothèque",
+    "summary": "{{hand}} en main, {{library}} dans la bibliothèque",
+    "unavailable": "Les mains d'essai sont indisponibles pour le moment."
+  },
+  "pickLog": {
+    "open": "Journal des choix",
+    "title": "Journal des choix du draft",
+    "pick": "Booster {{pack}}, choix {{pick}}",
+    "choose": "Choix à revoir",
+    "previous": "Choix précédent",
+    "next": "Choix suivant",
+    "picked": "Choisie",
+    "pending": "Lecture de vos choix…",
+    "empty": "Aucun choix n'a été enregistré pour ce draft.",
+    "unavailable": "Le journal des choix est indisponible pour le moment.",
+    "copy": "Copier le journal",
+    "copied": "Copié",
+    "save": "Enregistrer le journal"
   },
   "podPhaseView": {
     "tournamentPairings": "Appariements du tournoi",

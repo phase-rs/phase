@@ -296,6 +296,12 @@ export function local_fifo_bot_deck(owner: number, bot_seat: number): any;
 export function local_fifo_build_llm_requests(owner: number, endpoint_json: string, set_names_json: string): any;
 
 /**
+ * The local human's pick log, as [`pick_log`] publishes it for the legacy
+ * runtime.
+ */
+export function local_fifo_pick_log(owner: number): any;
+
+/**
  * Resolve one LLM seat's head with its reply at `now_ms`, then run the bots
  * that resolution releases.
  *
@@ -369,6 +375,12 @@ export function local_fifo_suggest_lands(owner: number, spells_json: string): an
 export function local_fifo_view(owner: number): any;
 
 /**
+ * The local human's pick log (`draft_core::pick_log::pick_log`), refused until
+ * the draft is over (CR 905.1c).
+ */
+export function pick_log(): any;
+
+/**
  * The exact virtual-addition edit that applies a suggestion through the
  * workspace policy (`draft_core::workspace::plan_workspace_suggestion`).
  * Stateless and database-free.
@@ -396,7 +408,8 @@ export function prepare_bot_deck(bot_seat: number, main_deck_json: string, copy_
  * typed filter); it renders exactly the returned groups, order and counts.
  * Each instance is classified inside draft-core, so wire-delivered groups (of
  * any protocol vintage) are not an input. Stateless — usable by P2P guests
- * without a draft session.
+ * without a draft session. The filter's query searches rules text too once a
+ * card database is loaded.
  */
 export function project_pool_listing(listing_json: string, request_json: string): any;
 
@@ -435,6 +448,12 @@ export function resolve_workspace_policy(request_json: string): any;
  * quiescence. Returns every delta committed, the bots' included.
  */
 export function resume_draft_clock(owner: number, now_ms: bigint): any;
+
+/**
+ * A sample opening hand for a deck under construction
+ * (`draft_core::sample_hand::sample_hand`). Stateless and database-free.
+ */
+export function sample_hand(request_json: string): any;
 
 /**
  * Opt bots and auto-pick in or out of the built-in draft-guide pick
@@ -645,6 +664,7 @@ export interface InitOutput {
     readonly local_fifo_booster_pack_pool_for_game: (a: number) => [number, number, number];
     readonly local_fifo_bot_deck: (a: number, b: number) => [number, number, number];
     readonly local_fifo_build_llm_requests: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+    readonly local_fifo_pick_log: (a: number) => [number, number, number];
     readonly local_fifo_resolve_llm_pick: (a: number, b: number, c: number, d: bigint) => [number, number, number];
     readonly local_fifo_select: (a: number, b: number, c: number, d: bigint) => [number, number, number];
     readonly local_fifo_set_llm_drafting: (a: number, b: number, c: number, d: bigint) => [number, number, number];
@@ -652,6 +672,7 @@ export interface InitOutput {
     readonly local_fifo_suggest_deck: (a: number) => [number, number, number];
     readonly local_fifo_suggest_lands: (a: number, b: number, c: number) => [number, number, number];
     readonly local_fifo_view: (a: number) => [number, number, number];
+    readonly pick_log: () => [number, number, number];
     readonly plan_workspace_suggestion: (a: number, b: number) => [number, number, number];
     readonly pool_filter_options: (a: number, b: number) => [number, number, number];
     readonly prepare_bot_deck: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
@@ -660,6 +681,7 @@ export interface InitOutput {
     readonly resolve_shared_stack_bot_turns: () => [number, number, number];
     readonly resolve_workspace_policy: (a: number, b: number) => [number, number, number];
     readonly resume_draft_clock: (a: number, b: bigint) => [number, number, number];
+    readonly sample_hand: (a: number, b: number) => [number, number, number];
     readonly set_draft_pick_enhancements: (a: number) => void;
     readonly set_seat_connected: (a: number, b: number) => [number, number, number];
     readonly shared_stack_forced_decision: (a: number) => [number, number, number];

@@ -25,6 +25,7 @@ import { companionHasDraftedCopyOutsideDeck } from "../../viewmodel/limitedCompa
 import {
   type DeckRegistrationRoute,
   type DraftCardInstance,
+  type DraftPickLogEntry,
   type DraftPlayerView,
   type DraftWorkspaceDeckRow,
   type DraftWorkspaceDeckSectionKind,
@@ -33,6 +34,8 @@ import type { CardHoverInfo } from "../card/CardPreview";
 import { HoverCardPreview } from "../card/HoverCardPreview";
 import { ManaCurve } from "./ManaCurve";
 import { AverageManaCost, DeckStatistics } from "./DeckStatistics";
+import { PickLogControl } from "./PickLogControl";
+import { SampleHandControl, type SampleDeckCopy } from "./SampleHandControl";
 import { DraftWorkspace } from "./workspace/DraftWorkspace";
 import { DeckTextList, type DeckTextListRow, type DeckTextListSection } from "./workspace/DeckTextList";
 import { CardInspector, type InspectedCardInfo } from "./workspace/CardInspector";
@@ -731,6 +734,10 @@ export type LocalDeckBuilderController = WorkspaceDeckBuilderControllerBase & {
   onRemoveBasicLand: (name: string) => void;
   onAutoSuggestDeck?: () => void | Promise<void>;
   onAutoSuggestLands?: () => void | Promise<void>;
+  /** The draft's recorded picks, where this route keeps them. */
+  loadPickLog?: () => Promise<DraftPickLogEntry[]>;
+  /** Set while a submitted deck is reopened: leave it as it was submitted. */
+  onKeepSubmittedDeck?: () => void;
 };
 
 export type WorkspaceDeckBuilderController = LocalDeckBuilderController
@@ -868,6 +875,10 @@ function WorkspaceDeckBuilder({
       (card) => workspace.placements[card.instanceId]?.zone === "deck",
     ),
     [workspace],
+  );
+  const sampleDeck = useMemo<SampleDeckCopy[]>(
+    () => [...deckCards, ...deckVirtualBasics.map(({ instanceId, name }) => ({ instance_id: instanceId, name }))],
+    [deckCards, deckVirtualBasics],
   );
   const deckNames = useMemo(() => projectDeckNames(workspace, pool), [workspace, pool]);
   const commanderDeckEntries = useMemo(() => countProjectedNames(deckNames), [deckNames]);
@@ -1502,27 +1513,43 @@ function WorkspaceDeckBuilder({
       )}
     </PopoverMenu>
   ) : null;
-  const exportControl = (
-    <ExportDeckControl
-      deck={exportableDeck}
-      triggerClassName={(disabled) => menuButtonClass({
-        tone: "neutral",
-        size: "xs",
-        disabled,
-        className: responsiveLayout === "desktop" ? undefined : "min-h-11",
-      })}
-    />
+  const deckToolClass = (disabled = false) => menuButtonClass({
+    tone: "neutral",
+    size: "xs",
+    disabled,
+    className: responsiveLayout === "desktop" ? undefined : "min-h-11",
+  });
+  // The tools that read the Deck without changing it, and the way out of a
+  // reopened deck: every layout shows them together.
+  const deckTools = (
+    <>
+      <ExportDeckControl deck={exportableDeck} triggerClassName={deckToolClass} />
+      <SampleHandControl
+        kind={view.kind}
+        deck={sampleDeck}
+        commanders={designationRequired ? commanders : []}
+        triggerClassName={deckToolClass}
+      />
+      {editableController?.loadPickLog && (
+        <PickLogControl loadPickLog={editableController.loadPickLog} triggerClassName={deckToolClass()} />
+      )}
+      {editableController?.onKeepSubmittedDeck && (
+        <button type="button" onClick={editableController.onKeepSubmittedDeck} disabled={isSubmitting}
+          className={deckToolClass(isSubmitting)}
+        >{t("limitedDeck.keepSubmittedDeck")}</button>
+      )}
+    </>
   );
   const desktopDeckControls = responsiveLayout === "desktop" ? (
     <div data-desktop-deck-controls className="flex flex-wrap items-center gap-1">
       {landControls}
       {deckStatsControl}
-      {exportControl}
+      {deckTools}
       {suggestDeckControl}
       {clearControl}
       {cardDataNotice}
     </div>
-  ) : <>{landControls}{exportControl}{clearControl}{cardDataNotice}</>;
+  ) : <>{landControls}{deckTools}{clearControl}{cardDataNotice}</>;
 
   const compactLandControls = landPicker(
     (phoneLayout || tabletLayout) ? pickerLabel : offersNonlands ? t("limitedDeck.cards") : t("limitedDeck.lands"),
@@ -1666,12 +1693,12 @@ function WorkspaceDeckBuilder({
       deckControls={desktopDeckRail
         ? <>{desktopDeckControls}{clearFeedback}{emptyDeckHint}</>
         : desktopDeckControls}
-      compactDeckControls={<>{compactLandControls}{exportControl}</>}
+      compactDeckControls={<>{compactLandControls}{deckTools}</>}
       responsiveLayout={responsiveLayout}
       responsiveContext="builder"
       fixedPool={!poolChangesEnabled}
       deckOnlyIds={deckOnlyIds}
-      phoneActions={<div className="flex flex-wrap gap-1 p-2">{suggestDeckControl}{compactLandControls}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}</div>}
+      phoneActions={<div className="flex flex-wrap gap-1 p-2">{suggestDeckControl}{compactLandControls}{clearControl}{deckTools}{clearFeedback}{cardDataNotice}</div>}
       phoneDeckBasicIds={basicLandIds}
       phoneDeckSection={phoneDeckSection}
       phoneAnalysis={(
@@ -2084,7 +2111,7 @@ function WorkspaceDeckBuilder({
                   </section>
                 )}
                 <div className="flex flex-wrap gap-1">
-                  {suggestDeckControl}{compactLandControls}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}
+                  {suggestDeckControl}{compactLandControls}{clearControl}{deckTools}{clearFeedback}{cardDataNotice}
                 </div>
               </div>
             </section>

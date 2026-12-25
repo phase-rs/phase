@@ -1,4 +1,4 @@
-import { del, get, set } from "idb-keyval";
+import { del, get, set, setMany } from "idb-keyval";
 import type { DeckPrinting } from "../adapter/types";
 
 import { ACTIVE_QUICK_DRAFT_KEY, DRAFT_RUN_KEY_PREFIX, QUICK_DRAFT_KEY_PREFIX } from "../constants/storage";
@@ -200,12 +200,11 @@ function rawDeleteMetaIfMatching(raw: string | null, draftId?: string): void {
   }
 }
 
-async function rawSaveQuickDraftSession(
-  id: string,
+async function quickDraftSessionRecord(
   sessionJson: string,
   uiState: QuickDraftSnapshotInput,
-): Promise<void> {
-  const data: PersistedQuickDraftSession = {
+): Promise<PersistedQuickDraftSession> {
+  return {
     compressedSessionJson: await compressString(sessionJson),
     compressed: HAS_COMPRESSION,
     mainDeck: uiState.mainDeck,
@@ -214,6 +213,14 @@ async function rawSaveQuickDraftSession(
     poolPanelOpen: uiState.poolPanelOpen,
     workspace: uiState.workspace,
   };
+}
+
+async function rawSaveQuickDraftSession(
+  id: string,
+  sessionJson: string,
+  uiState: QuickDraftSnapshotInput,
+): Promise<void> {
+  const data = await quickDraftSessionRecord(sessionJson, uiState);
   await set(QUICK_DRAFT_KEY_PREFIX + id, data, getDraftStore());
 }
 
@@ -359,6 +366,31 @@ export function publishInitialDraftMatch(input: {
     rawPublishPayloadIfMissing(input.gameId, input.payload);
     const current = rawReadMeta().meta;
     if (JSON.stringify(current) !== JSON.stringify(input.meta)) rawWriteMeta(input.meta);
+  });
+}
+
+/**
+ * Save a deck revised between matches. `run` is the run that plays it next, or
+ * `null` before the first match, when any stored run is a launch that never
+ * started and holds the replaced deck. A run and its session are written in one
+ * transaction, so neither is ever stored with the other's old deck.
+ */
+export function persistDraftDeckRevision(input: {
+  draftId: string;
+  sessionJson: string;
+  snapshot: QuickDraftSnapshotInput;
+  run: DraftRunState | null;
+  meta: ActiveQuickDraftMeta;
+}): Promise<void> {
+  return enqueuePersistence(async () => {
+    const { draftId, run } = input;
+    const session = await quickDraftSessionRecord(input.sessionJson, input.snapshot);
+    if (run === null) await rawDeleteDraftRun(draftId);
+    await setMany([
+      [QUICK_DRAFT_KEY_PREFIX + draftId, session],
+      ...(run === null ? [] : [[DRAFT_RUN_KEY_PREFIX + draftId, run] as [string, DraftRunState]]),
+    ], getDraftStore());
+    rawWriteMeta(input.meta);
   });
 }
 

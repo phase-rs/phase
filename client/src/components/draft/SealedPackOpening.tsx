@@ -3,10 +3,8 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import type { DraftCardInstance, DraftPoolGroup, DraftPlayerView } from "../../adapter/draft-adapter";
-import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay";
-import { useDraftCardFace } from "./DraftCardFace";
+import { DraftCardTile } from "./DraftCardTile";
 import { menuButtonClass } from "../menu/buttonStyles";
-import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { POOL_GROUP_LABEL_KEYS } from "./poolGroupLabels";
 
 interface SealedPackOpeningProps {
@@ -15,11 +13,6 @@ interface SealedPackOpeningProps {
 }
 
 function PullCard({ card, index, delay }: { card: DraftCardInstance; index: number; delay?: number }) {
-  const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useDraftCardFace(
-    card.name,
-    { setCode: card.set_code, collectorNumber: card.collector_number },
-    card.printing,
-  );
   const reduceMotion = useReducedMotion();
   const resolvedDelay = delay ?? index * 0.045;
 
@@ -30,22 +23,11 @@ function PullCard({ card, index, delay }: { card: DraftCardInstance; index: numb
       transition={{ delay: reduceMotion ? 0 : resolvedDelay, type: "spring", stiffness: 230, damping: 22 }}
       className="relative overflow-hidden rounded-[14px] ring-1 ring-white/10"
     >
-      {isLoading || !src ? (
-        <div className="flex aspect-[488/680] animate-pulse items-center justify-center bg-white/5 px-2 text-center text-xs text-white/40">
-          {card.name}
-        </div>
-      ) : (
-        <CardFoilImage
-          key={src}
-          ownerFace={ownerFace}
-          src={src}
-          {...getCardImageSrcSetProps(src, rungs)}
-          alt={card.name}
-          draggable={false}
-          onError={() => advanceFailedSource?.(src)}
-          className="aspect-[488/680] w-full object-cover"
-        />
-      )}
+      <DraftCardTile
+        name={card.name}
+        sourcePrinting={{ setCode: card.set_code, collectorNumber: card.collector_number }}
+        printing={card.printing}
+      />
       <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-2 pb-1.5 pt-5">
         <span className="line-clamp-1 text-[10px] leading-tight text-white/85">{card.name}</span>
       </div>

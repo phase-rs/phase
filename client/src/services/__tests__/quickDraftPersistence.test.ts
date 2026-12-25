@@ -7,10 +7,13 @@ const idb = vi.hoisted(() => {
     del: vi.fn(async (key: string) => { records.delete(key); }),
     get: vi.fn(async (key: string) => records.get(key)),
     set: vi.fn(async (key: string, value: unknown) => { records.set(key, value); }),
+    setMany: vi.fn(async (entries: [string, unknown][]) => {
+      for (const [key, value] of entries) records.set(key, value);
+    }),
   };
 });
 
-vi.mock("idb-keyval", () => ({ del: idb.del, get: idb.get, set: idb.set }));
+vi.mock("idb-keyval", () => ({ del: idb.del, get: idb.get, set: idb.set, setMany: idb.setMany }));
 vi.mock("../draftPersistence", () => ({ getDraftStore: () => ({}) }));
 
 import {
@@ -20,6 +23,7 @@ import {
   loadDraftRun,
   type DraftRunState,
   loadQuickDraftSession,
+  persistDraftDeckRevision,
   recordDraftMatchResult,
   saveDraftRun,
   saveQuickDraftSession,
@@ -96,6 +100,32 @@ describe("quick draft persistence coordinator", () => {
       expect(saved?.playerMainPrintings).toEqual(playerMainPrintings);
     },
   );
+
+  describe("persistDraftDeckRevision", () => {
+    const run: DraftRunState = {
+      format: "run", results: [{ gameId: "g1", result: "win" }], playerDeck: ["Revised"],
+      opponentDeck: ["Opponent"], usedBotSeats: [1],
+    };
+    const revision = {
+      draftId: "revised", sessionJson: "revised-session", snapshot: uiState,
+      meta: { id: "revised", setCode: "TST", difficulty: 2, phase: "playing" as const, pickCount: 1, updatedAt: Date.now() },
+    };
+
+    it("writes the session and its run in one transaction", async () => {
+      await persistDraftDeckRevision({ ...revision, run });
+      expect(idb.setMany).toHaveBeenCalledOnce();
+      expect(await loadDraftRun("revised")).toEqual(run);
+      expect((await loadQuickDraftSession("revised"))?.sessionJson).toBe("revised-session");
+      expect(loadActiveQuickDraft()?.phase).toBe("playing");
+    });
+
+    it("drops a launch that never started, whose deck was replaced", async () => {
+      await saveDraftRun("revised", { ...run, results: [], playerDeck: ["Old"] });
+      await persistDraftDeckRevision({ ...revision, run: null });
+      expect(await loadDraftRun("revised")).toBeNull();
+      expect((await loadQuickDraftSession("revised"))?.sessionJson).toBe("revised-session");
+    });
+  });
 
   it("keeps expired records during the synchronous compatibility read", async () => {
     const meta = {

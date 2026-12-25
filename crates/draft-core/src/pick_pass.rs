@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 
+use crate::pick_log::record_pick;
 use crate::types::*;
 
 /// Apply a pick action: remove this seat's drafted cards from its current pack
@@ -130,6 +131,7 @@ fn apply_pick_inner(
         indices.push(index);
     }
 
+    record_pick(session, seat, &card_instance_ids);
     let picked = {
         let pack = session.current_pack[seat as usize]
             .as_mut()
@@ -205,6 +207,7 @@ fn apply_pick_with_effect_inner(
         });
     }
 
+    record_pick(session, seat, &card_instance_ids);
     let picked_cards = {
         let pack = session.current_pack[seat as usize]
             .as_mut()
@@ -570,6 +573,7 @@ pub(crate) fn select_fifo(
         }
     }
     let pack_id = head.pack_id;
+    record_pick(session, seat, &picked);
     let mut head = session.fifo_mut()?.seats[usize::from(seat)]
         .queue
         .pop_front()
