@@ -402,7 +402,7 @@
     "manaColor": "Cor de mana",
     "countInCost": "Quantidade no custo",
     "manaSources": "Fontes",
-    "manaSourcesNote": "Fontes conta os terrenos pelas cores que a própria carta fornece, incluindo qualquer cor que você possa escolher. Cores que dependem de outras cartas, de um comandante ou da partida não são contadas (Reflecting Pool, Command Tower).",
+    "manaSourcesNote": "Fontes conta os terrenos pelas cores que a própria carta cita, incluindo qualquer cor que você possa escolher e cores sujeitas a uma condição (River of Tears). Cores que a carta deixa a cargo de outras cartas, de um comandante ou da partida não são contadas (Reflecting Pool, Command Tower).",
     "type": "Tipo",
     "count": "Quantidade",
     "percent": "%",

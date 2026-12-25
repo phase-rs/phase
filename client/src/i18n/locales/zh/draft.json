@@ -250,7 +250,7 @@
     "count": "数量",
     "countInCost": "费用中的数量",
     "manaSources": "法术力源",
-    "manaSourcesNote": "“法术力源”按地牌自身能提供的颜色计数，包括你可以选择的任何颜色。取决于其他牌、指挥官或对局状况的颜色不计入（例如 Reflecting Pool、Command Tower）。",
+    "manaSourcesNote": "“法术力源”按地牌自身写明的颜色计数，包括你可以选择的任何颜色，以及需要满足条件的颜色（例如 River of Tears）。由其他牌、指挥官或对局状况决定的颜色不计入（例如 Reflecting Pool、Command Tower）。",
     "deckStats": "套牌统计",
     "emptyDeckHint": "点击牌池中的牌，将其加入你的套牌。",
     "filterUnavailable": "筛选功能当前不可用 — 显示全部牌。",

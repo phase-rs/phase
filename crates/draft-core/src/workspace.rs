@@ -640,12 +640,13 @@ pub struct DraftWorkspaceDeckStatistics {
     /// Lands able to produce each color of mana as far as each card alone
     /// tells, WUBRG (CR 105.1 + CR 305.6 + CR 605.1a). A land able to produce
     /// several colors counts once in each of those colors, and one that makes a
-    /// chosen color (CR 105.4) in all five.
+    /// chosen color (CR 105.4) in all five. A color the card names under a
+    /// condition counts too (River of Tears).
     ///
-    /// Not every source the deck has: a land whose colors depend on other cards
+    /// Not every source the deck has: a color the card leaves to other cards
     /// (CR 106.7: Reflecting Pool, Exotic Orchard), a commander's color identity
-    /// (Command Tower) or other game state adds nothing for those colors. A
-    /// display must say so beside the counts.
+    /// (Command Tower) or other game state is not counted. A display must say so
+    /// beside the counts.
     pub color_sources: [usize; 5],
 }
 
@@ -794,9 +795,9 @@ impl ResolvedCard {
 ///
 /// Each ability is read through its whole effect sequence: River of Tears'
 /// "add {B} instead" is a continuation of its "Add {U}". CR 105.4: a chosen
-/// color may be any of the five, so it counts for each of them. A color that
-/// depends on game state (Reflecting Pool, Exotic Orchard, Command Tower) is
-/// not counted, and the statistic says so where it is shown.
+/// color may be any of the five, so it counts for each of them. A color the card
+/// does not name, leaving it to game state (Reflecting Pool, Exotic Orchard,
+/// Command Tower), is not counted, and the statistic says so where it is shown.
 fn land_mana_colors(card_type: &CardType, face: &CardFace) -> [bool; 5] {
     if !card_type.core_types.contains(&CoreType::Land) {
         return [false; 5];

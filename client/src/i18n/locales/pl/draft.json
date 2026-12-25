@@ -402,7 +402,7 @@
     "manaColor": "Kolor many",
     "countInCost": "Liczba w koszcie",
     "manaSources": "Źródła",
-    "manaSourcesNote": "Źródła liczą ziemie według kolorów, które daje sama ich karta, w tym każdy kolor, który możesz wybrać. Kolory zależne od innych kart, dowódcy lub przebiegu gry nie są liczone (Reflecting Pool, Command Tower).",
+    "manaSourcesNote": "Źródła liczą ziemie według kolorów wymienionych na ich własnej karcie, w tym każdy kolor, który możesz wybrać, oraz kolory zależne od warunku (River of Tears). Kolory, które karta uzależnia od innych kart, dowódcy lub przebiegu gry, nie są liczone (Reflecting Pool, Command Tower).",
     "type": "Typ",
     "count": "Liczba",
     "percent": "%",
