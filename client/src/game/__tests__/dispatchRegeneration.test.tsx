@@ -372,16 +372,27 @@ describe("regeneration ring after a committed batch", () => {
     expect(rings()).toHaveLength(1);
   });
 
-  it.each([
-    ["leaves the word off a card it does not fit", 63, "none"],
-    ["shows the word on a card with room on both sides of it", 107, ""],
-  ])("%s", async (_name, width, display) => {
+  // [case, card layout width, height, how the card stands, the word's display]
+  it.each<[string, number, number, (card: HTMLElement) => void, string]>([
+    ["leaves the word off a card it does not fit", 63, 150, () => {}, "none"],
+    ["shows the word on a card with room on both sides of it", 107, 150, () => {}, ""],
+    ["judges a quarter-turned card by its height", 107, 80, (card) => card.setAttribute("data-tap-angle", "90"), "none"],
+    ["judges a card still growing by the size it will rest at", 107, 150,
+      (card) => { card.style.transform = "scale(0.7)"; }, ""],
+    ["judges a card in a zoomed seat by its zoomed size", 110, 150, (card) => {
+      const seat = document.createElement("div");
+      seat.style.zoom = "0.8";
+      document.body.appendChild(seat);
+      seat.appendChild(card);
+      card.style.transform = "scale(1.25)";
+    }, "none"],
+  ])("%s", async (_name, width, height, stand, display) => {
     // The word as laid out is 90 px wide; happy-dom measures nothing itself.
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
       return this.hasAttribute("data-regeneration-chip") ? 90 : 0;
     });
     useGameStore.setState({ gameState: board(true, BOA), waitingFor: buildGameState().waiting_for, lastCommittedSeq: 0 });
-    mountCard(BOA, 400, 200, width, 150);
+    stand(mountCard(BOA, 400, 200, width, height).card);
     render(<AnimationOverlay containerRef={containerRef} />);
 
     await deliver(board(true, BOA), [REGENERATED(BOA)]);

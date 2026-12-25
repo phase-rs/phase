@@ -356,8 +356,8 @@ for (const device of VIEWPORTS) {
       expect(tail, "the ring is gone before the trace ends").toBeGreaterThan(250);
       expect(trace.frames.at(-1)?.ring ?? null, "the ring is removed, not left hidden").toBeNull();
 
-      const cardWidth = await page.locator(`[data-permanent-card="${BOA}"]`)
-        .evaluate((card) => (card as HTMLElement).offsetWidth);
+      // The card as it rests on screen, not the layout number the product reads.
+      const cardWidth = trace.frames.at(-1)!.card.width;
       for (const frame of shown) {
         const ring = frame.ring!;
         expect(frame.tapped, "the board is tapped under the ring").toBe(true);
