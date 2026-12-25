@@ -642,6 +642,7 @@ mod perpetual_trigger_subject_binding;
 mod peter_parker_modal_back_face_cast;
 mod phantom_general_token_anthem;
 mod phase_out_declined_targets;
+mod phased_out_activated_abilities;
 mod phased_out_attachment_predicates;
 mod phased_out_permanent_gains_no_control;
 mod phyrexian_fleshgorger_ward;
