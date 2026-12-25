@@ -232,7 +232,7 @@
     "title": "正在打开 phase.rs 桌面应用…"
   },
   "page": {
-    "roomUniversesBeyondMismatch": "This room allows Universes Beyond cards. Turn them off in your preferences to join, or pick another room.",
+    "roomUniversesBeyondMismatch": "此房间允许使用 Universes Beyond 卡牌。请在游戏设置中开启 Universes Beyond 后加入，或选择禁止这些卡牌的房间。",
     "activeDeck": "当前套牌",
     "alreadyInDraftPod": "你已在一个轮抽组中。加入其他轮抽组前请先离开。",
     "anonymous": "匿名",

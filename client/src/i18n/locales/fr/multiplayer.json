@@ -301,7 +301,7 @@
     "poolBracketConflict": "Aucun des {{selected}} decks sélectionnés n'est légal avec les filtres actuels, les adversaires aléatoires utiliseront les {{total}} decks."
   },
   "page": {
-    "roomUniversesBeyondMismatch": "This room allows Universes Beyond cards. Turn them off in your preferences to join, or pick another room.",
+    "roomUniversesBeyondMismatch": "Ce salon autorise les cartes Universes Beyond. Activez Universes Beyond dans la configuration de la partie pour le rejoindre, ou choisissez un salon qui les interdit.",
     "deckRejected": "Le deck a été refusé par l'hôte.",
     "selectDeckFirst": "Sélectionnez un deck avant de continuer.",
     "couldNotLoadDeck": "Impossible de charger le deck. Essayez de le réimporter.",

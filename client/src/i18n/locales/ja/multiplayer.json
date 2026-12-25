@@ -301,7 +301,7 @@
     "poolBracketConflict": "選択中の{{selected}}デッキは現在のフィルターで1つも使用できないため、ランダムな対戦相手は全{{total}}デッキから選択します。"
   },
   "page": {
-    "roomUniversesBeyondMismatch": "This room allows Universes Beyond cards. Turn them off in your preferences to join, or pick another room.",
+    "roomUniversesBeyondMismatch": "このルームではUniverses Beyondのカードを使用できます。参加するにはゲーム設定でUniverses Beyondをオンにするか、禁止しているルームを選んでください。",
     "deckRejected": "ホストにデッキを拒否されました。",
     "selectDeckFirst": "続行する前にデッキを選択してください。",
     "couldNotLoadDeck": "デッキを読み込めませんでした。再インポートしてください。",

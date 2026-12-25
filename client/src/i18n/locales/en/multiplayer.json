@@ -301,7 +301,7 @@
     "poolBracketConflict": "None of the {{selected}} selected decks are legal under the current filters, so Random seats draw from all {{total}} decks."
   },
   "page": {
-    "roomUniversesBeyondMismatch": "This room allows Universes Beyond cards. Turn them off in your preferences to join, or pick another room.",
+    "roomUniversesBeyondMismatch": "This room allows Universes Beyond cards. Turn Universes Beyond on in Game Setup to join, or choose a room that bans them.",
     "deckRejected": "Deck was rejected by the host.",
     "selectDeckFirst": "Select a deck before continuing.",
     "couldNotLoadDeck": "Could not load deck. Try re-importing it.",
