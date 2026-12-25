@@ -1811,22 +1811,33 @@ fn announcing_x_again_after_a_cancel_does_not_search_again() {
 }
 
 /// Tapping a land again after untapping it adds the same mana, so a cancel in between doesn't start
-/// a new search either.
+/// a new search either. Hushwood Verge's "{T}: Add {W}. Activate only if you control a Forest or a
+/// Plains." is restricted, but not in how often it can be activated.
 #[test]
 fn retapping_a_land_between_announcements_does_not_search_again() {
-    let mut names = vec!["Forest", "Krark-Clan Ironworks"];
+    retap_loop("Forest", ManaType::Green);
+    retap_loop("Hushwood Verge", ManaType::White);
+}
+
+fn retap_loop(land: &str, color: ManaType) {
+    let mut names = vec![land, "Forest", "Krark-Clan Ironworks"];
     names.extend(["Sol Ring"; 12]);
     let (mut b, extra) = board_with(FIEND, &["Mind Stone"; 5], &[], |s| permanents(s, &names));
-    let forest = extra[0];
+    let land = extra[0];
     let tap = |b: &mut Board| {
         let (_, _, grouped) = legal_actions_full(b.runner.state());
-        let action = grouped[&forest]
+        let action = grouped[&land]
             .iter()
-            .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
-            .expect("the land can be tapped")
+            .find(|action| {
+                matches!(action, GameAction::TapLandForMana { .. })
+                    && format!("{action:?}").contains(&format!("{color:?}"))
+            })
+            .unwrap_or_else(|| panic!("the land taps for {color:?}: {:?}", grouped[&land]))
             .clone();
         b.runner.act(action).expect("the land taps for mana");
         assert_eq!(b.mana_left(), 1);
+        let pool = &b.runner.state().players[usize::from(P0.0)].mana_pool;
+        assert_eq!(pool.count_color(color), 1);
     };
     tap(&mut b);
     let first = copies(|| b.activate());
@@ -1836,7 +1847,7 @@ fn retapping_a_land_between_announcements_does_not_search_again() {
     for _ in 0..10 {
         cancel(&mut b);
         b.runner
-            .act(GameAction::UntapLandForMana { object_id: forest })
+            .act(GameAction::UntapLandForMana { object_id: land })
             .expect("the unspent mana can be taken back");
         assert_eq!(b.mana_left(), 0);
         tap(&mut b);

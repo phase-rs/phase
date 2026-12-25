@@ -5,7 +5,8 @@ use serde::ser::{Impossible, SerializeMap, SerializeStruct};
 use serde::{Serialize, Serializer};
 
 use crate::types::ability::{
-    AbilityCost, AdditionalCost, BeholdCostAction, TapCreaturesSelectionMode, TargetFilter,
+    AbilityCost, AbilityUseTally, ActivationRestriction, AdditionalCost, BeholdCostAction,
+    TapCreaturesSelectionMode, TargetFilter,
 };
 use crate::types::actions::GameAction;
 use crate::types::events::GameEvent;
@@ -1688,8 +1689,8 @@ fn activation_counts_read_alike(before: &GameState, after: &GameState) -> bool {
     })
 }
 
-/// CR 602.5b: whether `key` counts a mana ability with no restriction and no further
-/// instruction, so that neither its legality nor its effect can read the count.
+/// CR 602.5b: whether `key` counts a mana ability that neither limits how often it can be
+/// activated nor reads how often it was.
 fn activation_count_is_unread(
     state: &GameState,
     key: &crate::types::game_state::AbilityUsageKey,
@@ -1702,11 +1703,35 @@ fn activation_count_is_unread(
         .find(|ability| restrictions::ability_usage_key_for_definition(key.source, ability) == *key)
         .is_some_and(|ability| {
             mana_abilities::is_mana_ability(&ability)
-                && ability.activation_restrictions.is_empty()
-                && ability.condition.is_none()
-                && ability.sub_ability.is_none()
-                && ability.else_ability.is_none()
+                && !ability.reads_ability_use_count(AbilityUseTally::Activated)
+                && !ability
+                    .activation_restrictions
+                    .iter()
+                    .any(limits_activation_count)
         })
+}
+
+/// CR 602.5b: whether `restriction` compares a number of activations.
+fn limits_activation_count(restriction: &ActivationRestriction) -> bool {
+    match restriction {
+        ActivationRestriction::OnlyOnceEachTurn
+        | ActivationRestriction::OnlyOnce
+        | ActivationRestriction::MaxTimesEachTurn { .. } => true,
+        ActivationRestriction::AsSorcery
+        | ActivationRestriction::AsInstant
+        | ActivationRestriction::DuringYourTurn
+        | ActivationRestriction::DuringYourUpkeep
+        | ActivationRestriction::DuringCombat
+        | ActivationRestriction::BeforeAttackersDeclared
+        | ActivationRestriction::BeforeCombatDamage
+        | ActivationRestriction::RequiresCondition { .. }
+        | ActivationRestriction::IsSolved
+        | ActivationRestriction::SourceIsHarnessed
+        | ActivationRestriction::ClassLevelIs { .. }
+        | ActivationRestriction::LevelCounterRange { .. }
+        | ActivationRestriction::CounterThreshold { .. }
+        | ActivationRestriction::MatchesCardCastTiming => false,
+    }
 }
 
 fn is_record_edit(edit: &SpellCastUndo) -> bool {
@@ -3201,8 +3226,7 @@ mod tests {
     #[test]
     fn boards_differ_by_an_activation_count_only_where_it_limits() {
         use crate::types::ability::{
-            AbilityDefinition, AbilityKind, ActivationRestriction, Effect, ManaContribution,
-            ManaProduction,
+            AbilityDefinition, AbilityKind, Effect, ManaContribution, ManaProduction,
         };
         use crate::types::mana::ManaColor;
         let limited = |limits| {
