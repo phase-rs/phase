@@ -628,7 +628,7 @@ fn weighted_select_n_excluding(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, HashSet};
+    use std::collections::{BTreeMap, HashMap, HashSet};
 
     use rand::SeedableRng;
     use rand_chacha::ChaCha8Rng;
@@ -1509,5 +1509,84 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn pack_generation_land_kind_derives_from_basic_lands_only() {
+        // CR 205.4c: pack generation marks `land_kind: Basic` only for names in
+        // the authoritative `basic_lands` list. A nonbasic land sitting in a
+        // land sheet (e.g. a Dragon's Maze Guildgate) is not marked basic merely
+        // for appearing there; a genuine basic land in `basic_lands` is.
+        let mut sheets = BTreeMap::new();
+        sheets.insert(
+            "common".to_string(),
+            SheetDefinition {
+                total_weight: 2,
+                foil: false,
+                balance_colors: false,
+                cards: vec![
+                    SheetCard {
+                        name: "Dimir Guildgate".into(),
+                        set_code: "DGM".into(),
+                        collector_number: "1".into(),
+                        rarity: Rarity::Common,
+                        weight: 1,
+                        foil_finish: None,
+                        colors: Vec::new(),
+                        cmc: 0,
+                        type_line: String::new(),
+                        draft_effect: None,
+                    },
+                    SheetCard {
+                        name: "Plains".into(),
+                        set_code: "DGM".into(),
+                        collector_number: "2".into(),
+                        rarity: Rarity::Common,
+                        weight: 1,
+                        foil_finish: None,
+                        colors: Vec::new(),
+                        cmc: 0,
+                        type_line: String::new(),
+                        draft_effect: None,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        let pool = LimitedSetPool {
+            code: "DGM".into(),
+            name: "Dragon's Maze".into(),
+            release_date: None,
+            pack_variants: vec![PackVariant {
+                contents: vec![PackSlot {
+                    slot: "common".into(),
+                    count: 2,
+                    choices: single_choice("common"),
+                }],
+                weight: 1,
+            }],
+            pack_variants_total_weight: 1,
+            sheets,
+            prints: vec![],
+            basic_lands: vec!["Plains".into()],
+        };
+        let generator = PackGenerator::new(pool);
+        let mut rng = ChaCha8Rng::seed_from_u64(1);
+        let pack = generator.generate_pack(&mut rng, 0, 0);
+        let by_name: HashMap<&str, Option<crate::types::DraftWorkspaceLandKind>> = pack
+            .0
+            .iter()
+            .map(|c| (c.name.as_str(), c.land_kind))
+            .collect();
+        assert_eq!(
+            by_name.get("Dimir Guildgate"),
+            Some(&None),
+            "Guildgate is nonbasic even though it sits in a land sheet"
+        );
+        assert_eq!(
+            by_name.get("Plains"),
+            Some(&Some(crate::types::DraftWorkspaceLandKind::Basic)),
+            "Plains is basic because it is in basic_lands"
+        );
     }
 }

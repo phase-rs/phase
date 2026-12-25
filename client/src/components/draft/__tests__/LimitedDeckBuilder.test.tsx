@@ -6287,11 +6287,17 @@ describe("issue #12343: live Lands dialog, top-level Auto Lands, Deck Stats Sour
         type_line: "Land — Forest Plains",
         land_kind: "nonbasic" as const,
       };
-      const view: BuilderView = {
-        ...TEST_VIEW,
-        pool: [barry, wastes, savannah],
-        addable_cards: ["Island"],
-      };
+      // Drive the guest from a production-encoded and decoded host view: the
+      // host serializes the pool (with its carried `land_kind`) and the guest
+      // decodes it with no local card database. The classification must survive
+      // the round-trip, otherwise the guest cannot tell basics from nonbasics
+      // and this test must fail.
+      const view: BuilderView = JSON.parse(
+        JSON.stringify({ ...TEST_VIEW, pool: [barry, wastes, savannah], addable_cards: ["Island"] }),
+      ) as BuilderView;
+      expect(view.pool.find((card) => card.name === "Barry's Land")?.land_kind).toBe("basic");
+      expect(view.pool.find((card) => card.name === "Snow-Covered Wastes")?.land_kind).toBe("basic");
+      expect(view.pool.find((card) => card.name === "Savannah")?.land_kind).toBe("nonbasic");
       render(<ReviewBuilder view={view} initial={{
         ...createDraftWorkspaceState(),
         placements: {

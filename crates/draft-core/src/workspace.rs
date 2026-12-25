@@ -281,10 +281,17 @@ pub fn resolve_workspace_policy_with_db(
             .map(|(name, count)| DraftWorkspaceDeckCount {
                 name: name.to_string(),
                 count,
-                land_kind: (carried_basic_lands.contains(name)
-                    || db.is_some_and(|db| is_basic_land_name(db, name))
-                    || BASIC_LAND_NAMES.contains(&name))
-                .then_some(DraftWorkspaceLandKind::Basic),
+                land_kind: if let Some(db) = db {
+                    // CR 205.4c: the installed card database is authoritative,
+                    // so it wins over a carried `deck_basic_lands` classification
+                    // that pack generation may have derived from an unreliable
+                    // basic-lands list (e.g. Dragon's Maze Guildgates).
+                    is_basic_land_name(db, name).then_some(DraftWorkspaceLandKind::Basic)
+                } else if carried_basic_lands.contains(name) || BASIC_LAND_NAMES.contains(&name) {
+                    Some(DraftWorkspaceLandKind::Basic)
+                } else {
+                    None
+                },
             })
             .collect(),
         virtual_deck_only_ids: retained
@@ -2936,5 +2943,74 @@ mod tests {
             Some(DraftWorkspaceLandKind::Basic)
         );
         assert_eq!(guest_kind("Savannah"), None);
+    }
+
+    #[test]
+    fn workspace_policy_uses_card_database_over_carried_basic_lands() {
+        // CR 205.4c: the installed card database is authoritative, so a carried
+        // `deck_basic_lands` that wrongly lists a nonbasic land (e.g. a Dragon's
+        // Maze Guildgate carried as basic by pack generation) is overridden, and
+        // a genuine basic land is still recognized.
+        use serde_json::json;
+
+        let card_json =
+            |name: &str, supertypes: &[&str], core_types: &[&str], subtypes: &[&str]| {
+                json!({
+                    "name": name,
+                    "mana_cost": { "type": "NoCost" },
+                    "card_type": {
+                        "supertypes": supertypes,
+                        "core_types": core_types,
+                        "subtypes": subtypes,
+                    },
+                    "power": null,
+                    "toughness": null,
+                    "loyalty": null,
+                    "defense": null,
+                    "oracle_text": null,
+                    "non_ability_text": null,
+                    "flavor_name": null,
+                    "keywords": [],
+                    "abilities": [],
+                    "triggers": [],
+                    "static_abilities": [],
+                    "replacements": [],
+                    "color_override": null,
+                    "legalities": {}
+                })
+            };
+        let cards = json!({
+            "dimir guildgate": card_json("Dimir Guildgate", &[], &["Land"], &["Gate"]),
+            "plains": card_json("Plains", &["Basic"], &["Land"], &[]),
+        });
+        let db = CardDatabase::from_json_str(&cards.to_string()).expect("fixture db loads");
+
+        let policy = resolve_workspace_policy_with_db(
+            &DraftWorkspacePolicyRequest {
+                addable_cards: vec!["Island".into()],
+                drafted_deck: vec!["Dimir Guildgate".into(), "Plains".into()],
+                deck_basic_lands: vec!["Dimir Guildgate".into(), "Plains".into()],
+                ..Default::default()
+            },
+            Some(&db),
+        );
+        let kind = |name: &str| {
+            policy
+                .deck_counts
+                .iter()
+                .find(|entry| entry.name == name)
+                .expect(name)
+                .land_kind
+        };
+        assert_eq!(
+            kind("Dimir Guildgate"),
+            None,
+            "Guildgate is nonbasic per the card database even though carried as basic"
+        );
+        assert_eq!(
+            kind("Plains"),
+            Some(DraftWorkspaceLandKind::Basic),
+            "Plains is basic per the card database"
+        );
     }
 }
