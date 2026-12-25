@@ -1039,10 +1039,12 @@ fn deathless_knight_returns_only_on_next_turns_first_life_gain() {
     assert_eq!(zone_of(&r, knight), Zone::Hand);
 }
 
-// v0.149.0 wrote the same triggering-spent limit for both event heads.
+/// P0 gains life, copies P1's `add_original` card and saves. The copy's life trigger
+/// is stored the way older releases wrote it, with `old_constraint` and no occurrence.
 fn legacy_life_token_save(
+    old_constraint: Value,
     add_original: impl FnOnce(&mut GameScenario) -> ObjectId,
-) -> (GameRunner, [ObjectId; 2]) {
+) -> (GameRunner, [ObjectId; 3]) {
     let db = shared_card_db().unwrap();
     let mut s = window_scenario(Phase::PreCombatMain);
     for _ in 0..10 {
@@ -1052,7 +1054,7 @@ fn legacy_life_token_save(
         s.add_basic_land(P0, ManaColor::Blue);
     }
     let original = add_original(&mut s);
-    let [first, later, next] = [(); 3].map(|_| s.add_real_card(P0, "Revitalize", Zone::Hand, db));
+    let [first, spells @ ..] = [(); 4].map(|_| s.add_real_card(P0, "Revitalize", Zone::Hand, db));
     let rite = s.add_real_card(P0, "Rite of Replication", Zone::Hand, db);
     let mut r = s.build();
     r.cast(first).commit();
@@ -1078,26 +1080,35 @@ fn legacy_life_token_save(
     };
     let mut save = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
     let copy = &mut save["state"]["objects"][token.0.to_string()];
-    let old_limit = |def: &mut Value| {
-        assert_eq!(def["mode"], "LifeGained");
+    let store_old = |triggers: &mut Value, definition: fn(&mut Value) -> &mut Value| {
+        let mut life = triggers
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .map(definition)
+            .filter(|def| def["mode"] == "LifeGained");
+        let def = life.next().expect("stored life trigger");
+        assert!(life.next().is_none());
         def.as_object_mut()
             .unwrap()
             .remove("zone_change_occurrence");
-        def["constraint"] = json!({"type":"OncePerTurn"});
+        def["constraint"] = old_constraint.clone();
     };
-    old_limit(&mut copy["base_trigger_definitions"][0]);
-    old_limit(&mut copy["trigger_definitions"][0]["definition"]);
+    store_old(&mut copy["base_trigger_definitions"], |def| def);
+    store_old(&mut copy["trigger_definitions"], |entry| {
+        &mut entry["definition"]
+    });
     let restored = serde_json::from_value::<PersistedGameState>(save)
         .unwrap()
         .into_game_state()
         .unwrap();
-    (GameRunner::from_state(restored), [later, next])
+    (GameRunner::from_state(restored), spells)
 }
 
 /// CR 603.2: The copy missed the first gain of the turn.
 #[test]
 fn legacy_first_life_gain_healer_copy_waits_until_next_turn() {
-    let (mut r, [later, next]) = legacy_life_token_save(|s| {
+    let (mut r, [later, next, _]) = legacy_life_token_save(json!({"type":"OncePerTurn"}), |s| {
         s.add_real_card(
             P1,
             "Attended Healer",
@@ -1123,10 +1134,39 @@ fn legacy_first_life_gain_healer_copy_waits_until_next_turn() {
     }
 }
 
+/// CR 603.2 + CR 707.2: before v0.147.1 the copy's trigger was stored with no limit.
+/// It waits for the first gain of its controller's next turn.
+#[test]
+fn legacy_first_life_gain_cat_collector_copy_waits_for_its_controllers_next_turn() {
+    let (mut r, [later, opponents_turn, next]) = legacy_life_token_save(Value::Null, |s| {
+        s.add_real_card(
+            P1,
+            "Cat Collector",
+            Zone::Battlefield,
+            shared_card_db().unwrap(),
+        )
+    });
+    for (spell, turn, life, cats) in [
+        (later, P0, 26, 0),
+        (opponents_turn, P1, 29, 0),
+        (next, P0, 32, 1),
+    ] {
+        advance_empty_to(&mut r, turn, Phase::PreCombatMain);
+        if turn == P1 {
+            r.act(GameAction::PassPriority).unwrap();
+        }
+        r.cast(spell).commit();
+        resolve_window_stack(&mut r);
+        assert_eq!(r.life(P0), life);
+        let names = r.battlefield_names();
+        assert_eq!(names.iter().filter(|name| *name == "Cat").count(), cats);
+    }
+}
+
 /// CR 603.2: The copy can still trigger once after an earlier gain.
 #[test]
 fn legacy_life_gain_bloombrute_copy_keeps_printed_limit() {
-    let (mut r, [later, last]) = legacy_life_token_save(|s| {
+    let (mut r, [later, last, _]) = legacy_life_token_save(json!({"type":"OncePerTurn"}), |s| {
         s.add_creature_from_oracle(P1, "Bloombrute", 4, 4,
             "Whenever you gain life, draw a card. This ability triggers only once each turn.\n{4}{G}{W}: Target creature gains trample and lifelink until end of turn.").id()
     });
