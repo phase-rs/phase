@@ -20506,6 +20506,95 @@ impl StaticCondition {
         self.any_leaf(|leaf| matches!(leaf, StaticCondition::SourceHasDealtDamage { .. }))
     }
 
+    /// CR 608.2c: whether any quantity this condition compares or scales by satisfies
+    /// `pred`, through the `Not` / `And` / `Or` wrappers. The static companion of
+    /// [`AbilityCondition::any_quantity_expr`]; it takes a [`QuantityRef`] because a tax
+    /// (`UnlessPayScaling`) carries one without an expression.
+    ///
+    /// Exhaustive, no wildcard arm: a new variant that carries a quantity must be
+    /// classified here. The leaves compare a printed number or no number at all.
+    pub fn any_quantity_ref(&self, pred: &mut dyn FnMut(&QuantityRef) -> bool) -> bool {
+        match self {
+            StaticCondition::QuantityComparison { lhs, rhs, .. } => {
+                lhs.any_ref(pred) || rhs.any_ref(pred)
+            }
+            StaticCondition::QuantityQuality { quantity, .. } => quantity.any_ref(pred),
+            StaticCondition::UnlessPay { scaling, .. } => match scaling {
+                UnlessPayScaling::Flat | UnlessPayScaling::PerAffectedCreature => false,
+                UnlessPayScaling::PerQuantityRef { quantity }
+                | UnlessPayScaling::PerAffectedAndQuantityRef { quantity }
+                | UnlessPayScaling::PerAffectedWithRef { quantity } => pred(quantity),
+            },
+            StaticCondition::And { conditions } | StaticCondition::Or { conditions } => conditions
+                .iter()
+                .any(|condition| condition.any_quantity_ref(pred)),
+            StaticCondition::Not { condition } => condition.any_quantity_ref(pred),
+            StaticCondition::DevotionGE { .. }
+            | StaticCondition::IsPresent { .. }
+            | StaticCondition::ChosenColorIs { .. }
+            | StaticCondition::ChosenLabelIs { .. }
+            | StaticCondition::HasMaxSpeed
+            | StaticCondition::SpeedGE { .. }
+            | StaticCondition::DayNightIs { .. }
+            | StaticCondition::HasCounters { .. }
+            | StaticCondition::CastVariantPaid { .. }
+            | StaticCondition::RecipientHasCounters { .. }
+            | StaticCondition::ClassLevelGE { .. }
+            | StaticCondition::DefendingPlayerControls { .. }
+            | StaticCondition::SourceAttackingAlone
+            | StaticCondition::SourceIsAttacking
+            | StaticCondition::SourceIsBlocking
+            | StaticCondition::SourceIsBlocked
+            | StaticCondition::IsMonarch { .. }
+            | StaticCondition::IsDefendingPlayer { .. }
+            | StaticCondition::HasBoon { .. }
+            | StaticCondition::IsInitiative
+            | StaticCondition::NoMonarch
+            | StaticCondition::HasCityBlessing
+            | StaticCondition::HasEnduringStory
+            | StaticCondition::CompletedADungeon
+            | StaticCondition::WasStartingPlayer { .. }
+            | StaticCondition::SpellCastWithVariantThisTurn { .. }
+            | StaticCondition::AnyPlayerAttackedYouLastTurn { .. }
+            | StaticCondition::OpponentPoisonAtLeast { .. }
+            | StaticCondition::PlayerIsPoisoned { .. }
+            | StaticCondition::Unrecognized { .. }
+            | StaticCondition::DuringYourTurn
+            | StaticCondition::DuringOpponentsTurn
+            | StaticCondition::SharesColorWithMostCommonColorAmongPermanents
+            | StaticCondition::SourceEnteredThisTurn
+            | StaticCondition::SourceHasDealtDamage { .. }
+            | StaticCondition::SourceExertedThisTurn
+            | StaticCondition::WasCast { .. }
+            | StaticCondition::IsRingBearer
+            | StaticCondition::RingLevelAtLeast { .. }
+            | StaticCondition::ControlsCommander { .. }
+            | StaticCondition::SourceIsTapped
+            | StaticCondition::IsTapped { .. }
+            | StaticCondition::SourceIsFaceUp
+            | StaticCondition::SourceIsSaddled
+            | StaticCondition::SourceControllerEquals { .. }
+            | StaticCondition::SourceIsEquipped
+            | StaticCondition::SourceIsEnchanted
+            | StaticCondition::SourceIsMonstrous
+            | StaticCondition::SourceIsHarnessed
+            | StaticCondition::SourceAttachedToCreature
+            | StaticCondition::SourceMatchesFilter { .. }
+            | StaticCondition::TopOfLibraryMatches { .. }
+            | StaticCondition::RecipientMatchesFilter { .. }
+            | StaticCondition::RecipientAttackingOwnerTarget { .. }
+            | StaticCondition::SourceIsPaired
+            | StaticCondition::SourceInZone { .. }
+            | StaticCondition::EnchantedIsFaceDown
+            | StaticCondition::AdditionalCostPaid
+            | StaticCondition::CastingAsVariant { .. }
+            | StaticCondition::PlayerAttackedPlayer { .. }
+            | StaticCondition::CurrentPhaseIs { .. }
+            | StaticCondition::FirstCombatPhaseOfTurn
+            | StaticCondition::None => false,
+        }
+    }
+
     /// True when any LEAF of this condition tree satisfies `predicate`.
     /// Short-circuiting projection of `walk_leaves`. Combinator nodes
     /// are never passed to `predicate`.

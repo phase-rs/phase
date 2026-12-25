@@ -34,6 +34,7 @@ use crate::types::ability::{
     PossessionAxis, QuantityModification, RepeatContinuation, RuntimeHandler, SeatDirection,
     TurnJournalKind, VoteTally, VoteVisibility, VoterScope,
 };
+use crate::types::ability::{DamageChannel, NumberQuality, Parity, UnlessPayScaling};
 use crate::types::ability_visit::{nodes, DefinitionNode};
 use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::mana::{CouldProduceMeasure, ManaCost, ManaCostShard};
@@ -129152,7 +129153,9 @@ fn that_many_after_a_lone_number_choice_is_the_chosen_number() {
 /// CR 608.2c: the instruction after a run of several flips is the run's branch only if it
 /// does not count the flips. No printed card grants something for a number of won flips
 /// right after the run (Yusri draws first; Two-Headed Giant reads faces), so the chains are
-/// literals.
+/// literals. The nearest printed number quality (`QuantityQuality`) is Zimone, All-Questioning
+/// ("you control a prime number of lands"); no printed card tests a flip count with "instead"
+/// (`ConditionInstead`) or taxes by one.
 #[test]
 fn a_counting_instruction_is_not_absorbed_as_a_branch_of_the_run() {
     let grant = |condition: Option<StaticCondition>| {
@@ -129173,8 +129176,52 @@ fn a_counting_instruction_is_not_absorbed_as_a_branch_of_the_run() {
         comparator: Comparator::EQ,
         rhs: QuantityExpr::Fixed { value: 2 },
     };
+    let odd_wins = StaticCondition::QuantityQuality {
+        quantity: flips_counted(CoinFlipResult::Won),
+        quality: NumberQuality::Parity(Parity::Odd),
+    };
+    let taxed_by_wins = StaticCondition::UnlessPay {
+        cost: ManaCost::generic(1),
+        scaling: UnlessPayScaling::PerQuantityRef {
+            quantity: QuantityRef::CoinFlipCount {
+                filter: CoinFlipFilter::Result(CoinFlipResult::Won),
+            },
+        },
+        defended: None,
+    };
+    let gated = |condition: AbilityCondition| {
+        let mut definition = grant(None);
+        definition.condition = Some(condition);
+        definition
+    };
+    let two_wins_check = AbilityCondition::QuantityCheck {
+        lhs: flips_counted(CoinFlipResult::Won),
+        comparator: Comparator::EQ,
+        rhs: QuantityExpr::Fixed { value: 2 },
+    };
+    let odd_wins_check = AbilityCondition::QuantityQuality {
+        quantity: flips_counted(CoinFlipResult::Won),
+        quality: NumberQuality::Parity(Parity::Odd),
+    };
+    let instead = |inner: &AbilityCondition| AbilityCondition::ConditionInstead {
+        inner: Box::new(inner.clone()),
+    };
     for (next, instructions) in [
         (grant(None), 1),
+        (gated(AbilityCondition::IsYourTurn), 1),
+        (gated(instead(&AbilityCondition::IsYourTurn)), 1),
+        (gated(two_wins_check.clone()), 2),
+        (gated(instead(&two_wins_check)), 2),
+        (gated(odd_wins_check.clone()), 2),
+        (gated(instead(&odd_wins_check)), 2),
+        (
+            gated(AbilityCondition::PreviousEffectAmount {
+                comparator: Comparator::GE,
+                rhs: flips_counted(CoinFlipResult::Won),
+                channel: DamageChannel::Total,
+            }),
+            2,
+        ),
         (grant(Some(two_wins.clone())), 2),
         (
             grant(Some(StaticCondition::Not {
@@ -129182,6 +129229,15 @@ fn a_counting_instruction_is_not_absorbed_as_a_branch_of_the_run() {
             })),
             2,
         ),
+        (grant(Some(odd_wins.clone())), 2),
+        (
+            grant(Some(StaticCondition::And {
+                conditions: vec![StaticCondition::DuringYourTurn, odd_wins],
+            })),
+            2,
+        ),
+        (grant(Some(taxed_by_wins)), 2),
+        (grant(Some(StaticCondition::DuringYourTurn)), 1),
     ] {
         let mut defs = vec![
             AbilityDefinition::new(

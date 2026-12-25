@@ -7248,42 +7248,24 @@ pub(super) fn is_won_flip_count(qty: &QuantityExpr) -> bool {
 /// CR 608.2c: whether `def` counts the flips of a finished coin-flip run. Such an
 /// instruction follows the run; it is not a branch of each flip.
 fn reads_coin_flip_count(def: &AbilityDefinition) -> bool {
-    fn expr_reads(expr: &QuantityExpr) -> bool {
-        expr.any_ref(&mut |qty| matches!(qty, QuantityRef::CoinFlipCount { .. }))
-    }
-    fn ability_condition_reads(condition: &AbilityCondition) -> bool {
-        match condition {
-            AbilityCondition::QuantityCheck { lhs, rhs, .. } => expr_reads(lhs) || expr_reads(rhs),
-            AbilityCondition::And { conditions } | AbilityCondition::Or { conditions } => {
-                conditions.iter().any(ability_condition_reads)
-            }
-            AbilityCondition::Not { condition } => ability_condition_reads(condition),
-            _ => false,
-        }
-    }
-    fn static_condition_reads(condition: &StaticCondition) -> bool {
-        match condition {
-            StaticCondition::QuantityComparison { lhs, rhs, .. } => {
-                expr_reads(lhs) || expr_reads(rhs)
-            }
-            StaticCondition::And { conditions } | StaticCondition::Or { conditions } => {
-                conditions.iter().any(static_condition_reads)
-            }
-            StaticCondition::Not { condition } => static_condition_reads(condition),
-            _ => false,
-        }
-    }
+    let counts_flips = |qty: &QuantityRef| matches!(qty, QuantityRef::CoinFlipCount { .. });
+    let expr_reads = |expr: &QuantityExpr| expr.any_ref(&mut |qty| counts_flips(qty));
     let mut effect_reads = false;
     def.effect
         .for_each_quantity_expr(&mut |expr| effect_reads |= expr_reads(expr));
     effect_reads
         || def.repeat_for.as_ref().is_some_and(expr_reads)
-        || def.condition.as_ref().is_some_and(ability_condition_reads)
+        || def
+            .condition
+            .as_ref()
+            .is_some_and(|condition| condition.any_quantity_expr(&expr_reads))
         // `assemble_effect_chain` moves a continuous grant's condition onto its statics.
         || matches!(&*def.effect, Effect::GenericEffect { static_abilities, .. }
-            if static_abilities
-                .iter()
-                .any(|s| s.condition.as_ref().is_some_and(static_condition_reads)))
+            if static_abilities.iter().any(|s| {
+                s.condition
+                    .as_ref()
+                    .is_some_and(|condition| condition.any_quantity_ref(&mut |qty| counts_flips(qty)))
+            }))
 }
 
 /// CR 107.1: Parse an anchored `for each <clause>` multiplier for an effect's

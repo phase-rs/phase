@@ -434,7 +434,7 @@ impl ReplayPlayer {
                 .flatten();
             let explore_before = ExploreStepContext::capture(self.log.format_version, &state);
             let flips_before = FlipStepContext::capture(&state);
-            let counts_chosen_number_before = next_instruction_counts_chosen_number(&state);
+            let answers_counted_number = answers_a_counted_number(&state, &recorded.action);
             let choice_in_surviving_work_before =
                 concedes_inside_surviving_work(&state, &recorded.action);
             let applied = match recorded.kind {
@@ -504,7 +504,7 @@ impl ReplayPlayer {
             )?;
             reject_pre_chosen_number_count_recording(
                 self.log.format_version,
-                counts_chosen_number_before,
+                answers_counted_number,
                 recorded.seq,
             )?;
             reject_pre_simultaneous_flip_recording(
@@ -845,6 +845,16 @@ fn next_instruction_counts_chosen_number(state: &GameState) -> bool {
         })
 }
 
+/// CR 608.2c + CR 608.2d: whether `action` names the number the next instruction counts by.
+/// Only this answer starts that instruction. A preference change leaves the choice open. So
+/// does a concession, unless it ends the game (CR 104.3a) or the chooser leaves. The number is
+/// then never read: the instruction leaves with its controller (CR 800.4a), or it is Choice of
+/// Damnations's life loss for the opponent who left.
+fn answers_a_counted_number(state: &GameState, action: &GameAction) -> bool {
+    matches!(action, GameAction::ChooseOption { .. })
+        && next_instruction_counts_chosen_number(state)
+}
+
 /// CR 608.2c + CR 608.2d: before `CHOSEN_NUMBER_COUNT_FORMAT_VERSION`, "that many" after a
 /// lone "choose a number" was another amount: for Yusri, Fortune's Flame the number of
 /// attackers. The answer to such a choice is refused whatever number it names. It is the
@@ -852,10 +862,10 @@ fn next_instruction_counts_chosen_number(state: &GameState) -> bool {
 /// come after it. A recorded action answers the choice, and Resolve All stops at it.
 fn reject_pre_chosen_number_count_recording(
     format_version: Option<u32>,
-    counts_chosen_number_before: bool,
+    answers_counted_number: bool,
     index: u32,
 ) -> Result<(), ReplayError> {
-    if counts_chosen_number_before
+    if answers_counted_number
         && format_version.is_some_and(|version| version < CHOSEN_NUMBER_COUNT_FORMAT_VERSION)
     {
         return Err(ReplayError::Desync {
@@ -1771,6 +1781,7 @@ mod tests {
     use super::*;
     use crate::types::resolution::PendingCoinFlip;
 
+    use crate::game::combat::AttackTarget;
     use crate::game::deck_loading::{DeckList, PlayerDeckList};
     use crate::game::scenario::GameScenario;
     use crate::game::scenario_db::GameScenarioDbExt;
@@ -2553,58 +2564,203 @@ mod tests {
         log.push_action(actor, action);
     }
 
+    /// The steps after a number choice, recorded from `asked`: `steps` names each actor and
+    /// action. Returns the last live state and the recording.
+    fn record_steps(asked: &GameState, steps: &[(PlayerId, GameAction)]) -> (GameState, ReplayLog) {
+        let mut live = asked.clone();
+        let mut log = ReplayLog::new(two_player_header(asked.rng_seed));
+        for (actor, action) in steps {
+            record(&mut live, &mut log, *actor, action.clone());
+        }
+        (live, log)
+    }
+
+    fn replay_at(
+        asked: &GameState,
+        log: &ReplayLog,
+        format_version: u32,
+    ) -> Result<GameState, ReplayError> {
+        let mut log = log.clone();
+        log.format_version = Some(format_version);
+        let end = log.actions.len() as u32;
+        player_from(asked, log).seek(end).cloned()
+    }
+
+    /// Three players, stopped at the number choice of P0's `card`.
+    fn asked_for_a_number(card: &str) -> GameState {
+        let db = shared_card_db();
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut scenario = GameScenario::new_n_player(3, 1);
+        scenario.at_phase(Phase::PreCombatMain);
+        for player in [p0, p1, PlayerId(2)] {
+            for _ in 0..8 {
+                scenario.add_real_card(player, "Grizzly Bears", Zone::Library, db);
+            }
+            scenario.add_real_card(player, "Grizzly Bears", Zone::Battlefield, db);
+        }
+        for land in ["Plains", "Swamp", "Mountain"] {
+            for _ in 0..7 {
+                scenario.add_real_card(p0, land, Zone::Battlefield, db);
+            }
+        }
+        let bears = scenario.add_real_card(p1, "Grizzly Bears", Zone::Battlefield, db);
+        let yusri = card == "Yusri, Fortune's Flame";
+        let zone = if yusri { Zone::Battlefield } else { Zone::Hand };
+        let source = scenario.add_real_card(p0, card, zone, db);
+        let mut runner = scenario.build();
+        match card {
+            "Yusri, Fortune's Flame" => {
+                runner.advance_to_combat();
+                runner
+                    .declare_attackers(&[(source, AttackTarget::Player(p1))])
+                    .expect("the attack is legal");
+            }
+            "My Deck is About a Seven" => {
+                drop(runner.cast(source).target_object(bears).commit());
+            }
+            "By Invitation Only" => drop(runner.cast(source).commit()),
+            _ => drop(runner.cast(source).target_player(p1).commit()),
+        }
+        for _ in 0..3 {
+            assert!(!next_instruction_counts_chosen_number(runner.state()));
+            runner.act(GameAction::PassPriority).expect("a legal pass");
+        }
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::NamedChoice {
+                    choice_type: ChoiceType::NumberRange { .. },
+                    ..
+                }
+            ),
+            "{card}: {:?}",
+            runner.state().waiting_for
+        );
+        runner.state().clone()
+    }
+
+    const COUNTED_NUMBER_CARDS: [&str; 4] = [
+        "Yusri, Fortune's Flame",
+        "By Invitation Only",
+        "My Deck is About a Seven",
+        "Choice of Damnations",
+    ];
+
     /// CR 608.2c + CR 608.2d: the answer to a number choice is refused in an older recording
-    /// if the next instruction counts by it (By Invitation Only, My Deck is About a Seven,
-    /// Choice of Damnations). Void ("Choose a number. Destroy all artifacts and creatures with
-    /// mana value equal to that number.") counts nothing by its number.
+    /// if the next instruction counts by it. Void ("Choose a number. Destroy all artifacts and
+    /// creatures with mana value equal to that number.") counts nothing by its number.
     #[test]
     fn a_number_choice_is_refused_only_where_the_number_is_counted() {
-        let db = shared_card_db();
-        for (card, counted) in [
-            ("By Invitation Only", true),
-            ("My Deck is About a Seven", true),
-            ("Choice of Damnations", true),
-            ("Void", false),
-        ] {
-            let mut scenario = GameScenario::new();
-            scenario.at_phase(Phase::PreCombatMain);
-            for land in ["Plains", "Swamp", "Mountain"] {
-                for _ in 0..7 {
-                    scenario.add_real_card(PlayerId(0), land, Zone::Battlefield, db);
-                }
-            }
-            let bears = scenario.add_real_card(PlayerId(1), "Grizzly Bears", Zone::Battlefield, db);
-            let spell = scenario.add_real_card(PlayerId(0), card, Zone::Hand, db);
-            let mut runner = scenario.build();
-            let cast = runner.cast(spell);
-            match card {
-                "My Deck is About a Seven" => drop(cast.target_object(bears).commit()),
-                "By Invitation Only" => drop(cast.commit()),
-                _ => drop(cast.target_player(PlayerId(1)).commit()),
-            }
-            for _ in 0..2 {
-                assert!(
-                    !next_instruction_counts_chosen_number(runner.state()),
-                    "{card}"
-                );
-                runner.act(GameAction::PassPriority).expect("a legal pass");
-            }
-            assert!(
-                matches!(
-                    runner.state().waiting_for,
-                    WaitingFor::NamedChoice {
-                        choice_type: ChoiceType::NumberRange { .. },
-                        ..
-                    }
-                ),
-                "{card}: {:?}",
-                runner.state().waiting_for
+        for (card, counted) in COUNTED_NUMBER_CARDS
+            .map(|card| (card, true))
+            .into_iter()
+            .chain([("Void", false)])
+        {
+            let asked = asked_for_a_number(card);
+            assert_eq!(
+                next_instruction_counts_chosen_number(&asked),
+                counted,
+                "{card}"
             );
-            let before = next_instruction_counts_chosen_number(runner.state());
-            assert_eq!(before, counted, "{card}");
-            let check = reject_pre_chosen_number_count_recording;
-            assert_eq!(check(Some(17), before, 7).is_err(), counted, "{card}");
-            assert!(check(Some(18), before, 7).is_ok(), "{card}");
+            let chooser = asked.waiting_for.acting_player().expect("a chooser");
+            let number = if card == "Yusri, Fortune's Flame" {
+                "2"
+            } else {
+                "6"
+            };
+            let answer = GameAction::ChooseOption {
+                choice: number.to_string(),
+            };
+            let (live, log) = record_steps(&asked, &[(chooser, answer)]);
+            let older = replay_at(&asked, &log, 17);
+            if counted {
+                assert!(
+                    matches!(&older, Err(ReplayError::Desync { index: 0, message })
+                        if message.contains("version 18")),
+                    "{card}: {older:?}"
+                );
+            } else {
+                assert_eq!(older.expect("Void replays"), live);
+            }
+            assert_eq!(
+                replay_at(&asked, &log, 18).expect("replays"),
+                live,
+                "{card}"
+            );
+        }
+    }
+
+    /// CR 104.3a + CR 800.4a: three players, one of whom concedes at a counted number choice.
+    /// The concession replays in an older recording. If the choice is still open, its answer is
+    /// refused. If the chooser left, the counted instruction does nothing: it left with the
+    /// ability of a controller who chose, and for Choice of Damnations it is the life loss of
+    /// the opponent who left. There the ability goes on, so the game is also played on with the
+    /// amount the older engine read ("that much" of the surrounding event), and ends the same.
+    #[test]
+    fn a_concession_at_a_counted_number_replays_in_an_older_recording() {
+        for card in COUNTED_NUMBER_CARDS {
+            let asked = asked_for_a_number(card);
+            let chooser = asked.waiting_for.acting_player().expect("a chooser");
+            for conceder in [0, 1, 2].map(PlayerId) {
+                let label = format!("{card}, {conceder:?} concedes");
+                let mut steps = vec![(
+                    conceder,
+                    GameAction::Concede {
+                        player_id: conceder,
+                    },
+                )];
+                let (live, log) = record_steps(&asked, &steps);
+                assert!(live.game_end.is_none(), "{label}: reach guard");
+                for version in [17, 18] {
+                    let replayed = replay_at(&asked, &log, version);
+                    assert_eq!(replayed.as_ref().ok(), Some(&live), "{label}, {version}");
+                }
+
+                if conceder != chooser {
+                    assert_eq!(live.waiting_for, asked.waiting_for, "{label}");
+                    steps.push((
+                        chooser,
+                        GameAction::ChooseOption {
+                            choice: if card == "Yusri, Fortune's Flame" {
+                                "2".to_string()
+                            } else {
+                                "6".to_string()
+                            },
+                        },
+                    ));
+                    let (live, log) = record_steps(&asked, &steps);
+                    let older = replay_at(&asked, &log, 17);
+                    assert!(
+                        matches!(&older, Err(ReplayError::Desync { index: 1, .. })),
+                        "{label}: {older:?}"
+                    );
+                    assert_eq!(replay_at(&asked, &log, 18).expect("replays"), live);
+                    continue;
+                }
+
+                let mut earlier_reading = live.clone();
+                let owed = earlier_reading
+                    .resolution_stack
+                    .active_ability_continuation_mut()
+                    .and_then(|frame| frame.pending.chain.effect.count_expr_mut());
+                assert_eq!(owed.is_some(), card == "Choice of Damnations", "{label}");
+                if let Some(count) = owed {
+                    *count = QuantityExpr::Ref {
+                        qty: QuantityRef::EventContextAmount,
+                    };
+                }
+                let mut live = live;
+                for state in [&mut live, &mut earlier_reading] {
+                    while state.resolving_stack_entry.is_some() {
+                        let WaitingFor::Priority { player } = state.waiting_for else {
+                            panic!("{label}: {:?}", state.waiting_for);
+                        };
+                        apply(state, player, GameAction::PassPriority).expect("a legal pass");
+                    }
+                }
+                assert_eq!(live, earlier_reading, "{label}");
+                assert!(live.players.iter().all(|player| player.life == 20));
+            }
         }
     }
 

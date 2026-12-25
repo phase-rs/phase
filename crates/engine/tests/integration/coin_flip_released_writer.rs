@@ -19,7 +19,7 @@ use engine::types::ability::CoinFlipResult::{Lost, Won};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    AutoPassRequest, GameState, PersistedGameState, TurnBoundary, WaitingFor,
+    AutoPassRequest, GameState, PersistedGameState, PriorityPassingMode, TurnBoundary, WaitingFor,
 };
 use engine::types::replay::{
     ReplayLog, CHOSEN_NUMBER_COUNT_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
@@ -160,6 +160,85 @@ fn a_recording_is_refused_where_the_chosen_number_did_not_count() {
     play(log)
         .seek(step + 1)
         .expect("the current format replays the answer");
+}
+
+/// CR 104.3a: at the same prompt, only the answer starts the flips. A priority-passing
+/// preference returns the same prompt, and the defending player's concession ends the game, so
+/// both replay in the formats whose number answer is refused. The preference does not hide
+/// that answer: it is refused after it.
+#[test]
+fn an_older_recording_replays_what_does_not_answer_the_number_choice() {
+    let step = 198;
+    for version in [
+        12,
+        SIMULTANEOUS_FLIP_FORMAT_VERSION,
+        CHOSEN_NUMBER_COUNT_FORMAT_VERSION,
+    ] {
+        let mut log: ReplayLog = serde_json::from_str(YUSRI).expect("decode the recording");
+        log.format_version = Some(version);
+        let answer = log.actions.pop().expect("the answer is recorded last");
+
+        let mut asked = log.clone();
+        for player in [P0, P1] {
+            asked.push_action(
+                player,
+                GameAction::SetPriorityPassingMode {
+                    mode: PriorityPassingMode::FullControl,
+                    boundary: None,
+                },
+            );
+        }
+        asked.push_action(answer.actor, answer.action);
+        let mut player = play(asked);
+        let before = player.seek(step).expect("the prefix replays").clone();
+        assert!(matches!(before.waiting_for, WaitingFor::NamedChoice { .. }));
+        let after = player
+            .seek(step + 2)
+            .unwrap_or_else(|error| panic!("format {version}: {error:?}"));
+        assert_eq!(after.waiting_for, before.waiting_for, "format {version}");
+        for player in [P0, P1] {
+            assert_eq!(
+                after.priority_passing_mode(player),
+                PriorityPassingMode::FullControl
+            );
+        }
+        let answered = player.seek(step + 3);
+        if version < CHOSEN_NUMBER_COUNT_FORMAT_VERSION {
+            let error = answered.expect_err("the answer is still refused");
+            assert!(
+                matches!(
+                    &error,
+                    ReplayError::Desync { index, message }
+                        if *index == step + 2 && message.contains(&format!("version {CHOSEN_NUMBER_COUNT_FORMAT_VERSION}"))
+                ),
+                "format {version}: {error:?}"
+            );
+        } else {
+            let after = answered.expect("the current format replays the answer");
+            assert!(!matches!(after.waiting_for, WaitingFor::NamedChoice { .. }));
+        }
+
+        for (conceder, winner) in [(P1, P0), (P0, P1)] {
+            let mut conceded = log.clone();
+            conceded.push_action(
+                conceder,
+                GameAction::Concede {
+                    player_id: conceder,
+                },
+            );
+            let mut player = play(conceded);
+            let after = player
+                .seek(step + 1)
+                .unwrap_or_else(|error| panic!("format {version}: {error:?}"));
+            assert_eq!(
+                after.waiting_for,
+                WaitingFor::GameOver {
+                    winner: Some(winner)
+                },
+                "format {version}"
+            );
+        }
+    }
 }
 
 /// One action can resolve the flips and also pass on into the next turn, whose start empties
