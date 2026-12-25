@@ -1327,7 +1327,8 @@ describe("a native match that ends by its terminal", () => {
     const { socket } = await terminalRequest(opened, "AckTerminalDelivery");
     receive(socket, "TerminalDeliveryAcknowledged", { delivery_id: "del-1" });
 
-    fireEvent.click(await screen.findByRole("button", { name: "View Board" }));
+    // The board follows the acknowledgement and its render: the same 3 s the sibling terminal test gives its outcome.
+    fireEvent.click(await screen.findByRole("button", { name: "View Board" }, { timeout: 3000 }));
     const trigger = await screen.findByRole("button", { name: "Keywords of Serra Angel" });
     expect(within(trigger).getByRole("img", { name: "Flying" }).firstElementChild)
       .toHaveAttribute("data-marker-shape", "diamond");

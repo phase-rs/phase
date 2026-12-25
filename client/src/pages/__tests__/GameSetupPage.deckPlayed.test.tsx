@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 
 import { ACTIVE_DECK_KEY, STORAGE_KEY_PREFIX } from "../../constants/storage";
-import { setSavedDeckTxnLockWaitForTests, withSavedDeckLibrary } from "../../services/savedDeckTransaction";
+import { setSavedDeckTxnLockWaitForTests } from "../../services/savedDeckTransaction";
 import {
   installFifoWebLocks,
   resetSavedDeckLibraryForTests,
@@ -99,7 +99,10 @@ describe("GameSetupPage — deck-played tracking under a busy saved-deck library
     const held = new Promise<void>((resolve) => {
       releaseHolder = resolve;
     });
-    const holder = withSavedDeckLibrary(() => held);
+    // Hold the library lock directly: withSavedDeckLibrary first reads an IndexedDB
+    // generation under a 1 s bound (GENERATION_IO_TIMEOUT_MS), so a slow worker
+    // skips the holder and `await holder` rejects with SavedDeckLibraryBusyError.
+    const holder = navigator.locks.request("phase-saved-deck-library", { mode: "exclusive" }, () => held);
     await vi.waitFor(async () => {
       expect((await navigator.locks.query()).held).toHaveLength(1);
     });
