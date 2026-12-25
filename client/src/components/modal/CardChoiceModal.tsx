@@ -990,6 +990,10 @@ function entryToSelection(entry: OutsideGameChoiceEntry): OutsideGameSelection {
   }
 }
 
+function entryMaxCopies(entry: OutsideGameChoiceEntry): number {
+  return entry.max_selectable ?? entry.count;
+}
+
 function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
@@ -998,10 +1002,7 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
     new Map(),
   );
 
-  const requiresDistinctNames =
-    data.constraint?.type === "SharesQualities" &&
-    data.constraint.relation === "DoesNotShare" &&
-    data.constraint.qualities.includes("Name");
+  const isDifferentNames = data.selection_mode === "DifferentNames";
   const isRevealedSubset = data.stage?.type === "ChooseRevealedSubset";
 
   const entriesByKey = useMemo(() => {
@@ -1017,26 +1018,66 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
       Array.from(selectedCounts.entries()).flatMap(([key, count]) => {
         const entry = entriesByKey.get(key);
         if (!entry) return [];
-        const maxCopies = requiresDistinctNames ? 1 : entry.count;
+        const maxCopies = entryMaxCopies(entry);
         const clamped = Math.min(count, maxCopies);
         return Array.from({ length: clamped }, () => entryToSelection(entry));
       }),
-    [entriesByKey, requiresDistinctNames, selectedCounts],
+    [entriesByKey, selectedCounts],
   );
+
+  const { activeConflictKeys, hasSelectionConflict } = useMemo(() => {
+    const keys = new Set<string>();
+    let conflict = false;
+    for (const [key, count] of selectedCounts.entries()) {
+      if (count <= 0) continue;
+      const entry = entriesByKey.get(key);
+      if (!entry) continue;
+      if (count > entryMaxCopies(entry)) {
+        conflict = true;
+      }
+      for (const conflictKey of entry.conflict_keys ?? []) {
+        if (keys.has(conflictKey)) {
+          conflict = true;
+        }
+        keys.add(conflictKey);
+      }
+    }
+    return { activeConflictKeys: keys, hasSelectionConflict: conflict };
+  }, [entriesByKey, selectedCounts]);
 
   const minCount = data.up_to ? 0 : data.count;
   const countValid =
     selections.length >= minCount && selections.length <= data.count;
+  const canConfirm = countValid && !hasSelectionConflict;
 
   const toggleSelect = useCallback(
-    (key: string, maxCopies: number) => {
+    (key: string) => {
       setSelectedCounts((prev) => {
+        const entry = entriesByKey.get(key);
+        if (!entry) return prev;
+        const maxCopies = entryMaxCopies(entry);
+        if (maxCopies === 0) return prev;
         const next = new Map(prev);
         const current = next.get(key) ?? 0;
         const selectedTotal = Array.from(prev.values()).reduce(
           (sum, count) => sum + count,
           0,
         );
+        if (current === 0) {
+          const selectedConflictKeys = new Set<string>();
+          for (const [selectedKey, count] of prev.entries()) {
+            if (count <= 0) continue;
+            const selectedEntry = entriesByKey.get(selectedKey);
+            for (const conflictKey of selectedEntry?.conflict_keys ?? []) {
+              selectedConflictKeys.add(conflictKey);
+            }
+          }
+          if (
+            (entry.conflict_keys ?? []).some((k) => selectedConflictKeys.has(k))
+          ) {
+            return prev;
+          }
+        }
         if (
           current > 0 &&
           (current >= maxCopies || selectedTotal >= data.count)
@@ -1048,17 +1089,17 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
         return next;
       });
     },
-    [data.count],
+    [data.count, entriesByKey],
   );
 
   const handleConfirm = useCallback(() => {
-    if (countValid) {
+    if (canConfirm) {
       dispatch({
         type: "ChooseOutsideGameCards",
         data: { selections },
       });
     }
-  }, [countValid, dispatch, selections]);
+  }, [canConfirm, dispatch, selections]);
 
   return (
     <ChoiceOverlay
@@ -1068,7 +1109,7 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
           : t("cardChoice.outsideGame.title")
       }
       subtitle={
-        requiresDistinctNames
+        isDifferentNames
           ? data.up_to
             ? t("cardChoice.outsideGame.subtitleUpToDifferentNames", {
                 count: data.count,
@@ -1080,17 +1121,21 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
             ? t("cardChoice.outsideGame.subtitleUpTo", { count: data.count })
             : t("cardChoice.outsideGame.subtitleExact", { count: data.count })
       }
-      footer={<ConfirmButton onClick={handleConfirm} disabled={!countValid} />}
+      footer={<ConfirmButton onClick={handleConfirm} disabled={!canConfirm} />}
     >
       <div className="flex max-h-[60vh] min-w-[280px] flex-col gap-2 overflow-y-auto p-1">
         {data.choices.map((entry) => {
           const key = entryKey(entry);
-          const maxCopies = requiresDistinctNames ? 1 : entry.count;
+          const maxCopies = entryMaxCopies(entry);
           const selectedCount = Math.min(
             selectedCounts.get(key) ?? 0,
             maxCopies,
           );
           const isSelected = selectedCount > 0;
+          const isConflicting =
+            !isSelected &&
+            (entry.conflict_keys ?? []).some((k) => activeConflictKeys.has(k));
+          const isDisabled = maxCopies === 0 || isConflicting;
           const sourceLabel =
             entry.source.type === "FaceUpExile"
               ? t("outsideGame.fromExile")
@@ -1107,12 +1152,13 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
             <button
               key={key}
               type="button"
-              className={`flex items-center justify-between rounded-md border px-3 py-2 text-left text-sm transition ${
+              disabled={isDisabled}
+              className={`flex items-center justify-between rounded-md border px-3 py-2 text-left text-sm transition disabled:cursor-not-allowed disabled:opacity-40 ${
                 isSelected
                   ? "border-emerald-400 bg-emerald-500/20 text-white"
                   : "border-white/15 bg-black/30 text-zinc-100 hover:bg-white/10"
               }`}
-              onClick={() => toggleSelect(key, maxCopies)}
+              onClick={() => toggleSelect(key)}
             >
               <span className="flex flex-col">
                 <span>{entry.name}</span>
@@ -1133,9 +1179,12 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
 
 function outsideGameChoiceKey(data: OutsideGameChoice["data"]) {
   const choicesKey = data.choices
-    .map((entry) => `${entryKey(entry)}:${entry.count}`)
+    .map(
+      (entry) =>
+        `${entryKey(entry)}:${entry.count}:${entry.max_selectable ?? ""}:${(entry.conflict_keys ?? []).join("|")}`,
+    )
     .join(",");
-  return `${data.player}:${data.source_id}:${data.count}:${data.up_to ?? false}:${data.destination}:${data.stage?.type ?? "Direct"}:${JSON.stringify(data.constraint ?? null)}:${choicesKey}`;
+  return `${data.player}:${data.source_id}:${data.count}:${data.up_to ?? false}:${data.destination}:${data.stage?.type ?? "Direct"}:${data.selection_mode ?? "Standard"}:${JSON.stringify(data.constraint ?? null)}:${choicesKey}`;
 }
 
 // ── Choose From Zone Modal ───────────────────────────────────────────────────

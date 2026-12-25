@@ -4282,14 +4282,19 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         destination,
         ref constraint,
         stage,
+        selection_mode,
         ..
     } = state.waiting_for
     {
-        // CR 701.20a + CR 400.11a: Stage 2 (`ChooseRevealedSubset`) shows only
-        // the cards already publicly revealed at Stage 1, so visibility filtering
-        // must NOT redact them. Stage 1 and `Direct` show the controller's
-        // private sideboard/outside-game pool and stay redacted for other viewers.
-        if !stage.choices_are_public() && !can_view_private_for_player(player) {
+        // CR 723.4 + CR 701.20a + CR 400.11a: Information about cards outside
+        // the game is visible only to that player, NOT to a turn controller
+        // (Mindslaver / Emrakul). Stage 2 (`ChooseRevealedSubset`) shows only
+        // the cards already publicly revealed at Stage 1, so visibility
+        // filtering must NOT redact them. Stage 1 and `Direct` show the
+        // player's private outside-game pool and stay redacted for every
+        // viewer other than `player` (matching `deck_pools` and
+        // `outside_game_cards_brought_in` below).
+        if !stage.choices_are_public() && viewer != Some(player) {
             filtered.waiting_for = WaitingFor::OutsideGameChoice {
                 player,
                 source_id,
@@ -4300,6 +4305,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 destination,
                 constraint: constraint.clone(),
                 stage,
+                selection_mode,
             };
         }
     }

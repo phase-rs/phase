@@ -108,6 +108,8 @@ pub fn resolve(
             },
             // Each card in a pack is one physical card.
             count: 1,
+            max_selectable: None,
+            conflict_keys: Vec::new(),
         })
         .collect();
 
@@ -136,6 +138,7 @@ pub fn resolve(
         destination,
         constraint: crate::types::ability::SearchSelectionConstraint::None,
         stage: crate::types::game_state::OutsideGameChoiceStage::Direct,
+        selection_mode: crate::types::game_state::OutsideGameSelectionMode::Standard,
     });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::OpenBoosterPack,

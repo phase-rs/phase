@@ -1724,12 +1724,25 @@ pub fn candidate_actions_broad_with_probe(
                     relation: SharedQualityRelation::DoesNotShare,
                 } if qualities.contains(&SharedQuality::Name)
             );
-            let mut seen_names: std::collections::HashSet<String> =
+            let mut seen_name_sets: std::collections::HashSet<Vec<String>> =
                 std::collections::HashSet::new();
             let mut pool: Vec<OutsideGameSelection> = Vec::new();
             for choice in choices.iter() {
-                if distinct_names && !seen_names.insert(choice.name.to_ascii_lowercase()) {
-                    continue;
+                if distinct_names {
+                    let Some(names) =
+                        crate::game::effects::search_outside_game::entry_name_values(state, choice)
+                    else {
+                        continue;
+                    };
+                    // CR 201.2b: Nameless objects cannot satisfy different names.
+                    if names.is_empty() {
+                        continue;
+                    }
+                    let mut key: Vec<String> = names.into_iter().collect();
+                    key.sort();
+                    if !seen_name_sets.insert(key) {
+                        continue;
+                    }
                 }
                 match &choice.source {
                     OutsideGameChoiceSource::Sideboard {

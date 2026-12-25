@@ -24883,12 +24883,15 @@ mod tests {
             !matches!(spike, Effect::SearchOutsideGame { .. }),
             "Spike's unmodeled banned/restricted qualifier must fail closed, got {spike:?}"
         );
-        let spike_inline = super::super::parse_effect(
-            "reveal a card you own that was banned in constructed from outside the game",
+        // Negative fail-closed guard (real printed card: Legion Angel): inline
+        // post-owner qualifier "named legion angel" before "from outside the
+        // game" must fail closed rather than being silently dropped.
+        let legion_angel = super::super::parse_effect(
+            "reveal a card you own named legion angel from outside the game and put it into your hand",
         );
         assert!(
-            !matches!(spike_inline, Effect::SearchOutsideGame { .. }),
-            "inline unrecognized post-owner qualifier must fail closed, got {spike_inline:?}"
+            !matches!(legion_angel, Effect::SearchOutsideGame { .. }),
+            "Legion Angel's unmodeled inline named qualifier must fail closed, got {legion_angel:?}"
         );
     }
 

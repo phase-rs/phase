@@ -1560,6 +1560,8 @@ pub(crate) fn settle_outside_game_subset_after_departure(
                             crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset {
                                 owner: subset.owner,
                             },
+                        selection_mode:
+                            crate::types::game_state::OutsideGameSelectionMode::Standard,
                     });
                     DepartureSettlement::NotSettled
                 }
@@ -1626,6 +1628,8 @@ pub(crate) fn settle_outside_game_subset_after_departure(
                             crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset {
                                 owner,
                             },
+                        selection_mode:
+                            crate::types::game_state::OutsideGameSelectionMode::Standard,
                     });
                     DepartureSettlement::NotSettled
                 }
@@ -6072,6 +6076,8 @@ pub(super) fn handle_resolution_choice(
                             crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset {
                                 owner: subset.owner,
                             },
+                        selection_mode:
+                            crate::types::game_state::OutsideGameSelectionMode::Standard,
                     });
                     ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
                 }
@@ -7482,6 +7488,7 @@ pub(super) fn handle_resolution_choice(
                 destination,
                 constraint,
                 stage,
+                selection_mode: _,
             },
             GameAction::ChooseOutsideGameCards { selections },
         ) => {
@@ -7611,34 +7618,19 @@ pub(super) fn handle_resolution_choice(
                 choose_count,
             } = stage
             {
+                // CR 701.20a: Defense-in-depth — Stage 1 reveals the chosen
+                // cards before Stage 2 exposes them publicly.
+                if !reveal {
+                    return Err(EngineError::InvalidAction(
+                        "RevealForSubsetChoice requires reveal: true (CR 701.20a)".to_string(),
+                    ));
+                }
                 let mut revealed_entries: Vec<crate::types::game_state::OutsideGameChoiceEntry> =
                     Vec::with_capacity(selections.len());
                 let mut card_names: Vec<String> = Vec::with_capacity(selections.len());
                 for selection in &selections {
                     let Some(entry) =
-                        choices
-                            .iter()
-                            .find(|entry| match (&entry.source, selection) {
-                                (
-                                    OutsideGameChoiceSource::Sideboard {
-                                        sideboard_index: a, ..
-                                    },
-                                    OutsideGameSelection::Sideboard { sideboard_index: b },
-                                ) => a == b,
-                                (
-                                    OutsideGameChoiceSource::FaceUpExile { object_id: a },
-                                    OutsideGameSelection::FaceUpExile { object_id: b },
-                                ) => a == b,
-                                (
-                                    OutsideGameChoiceSource::BoosterPack { pack_slot: a, .. },
-                                    OutsideGameSelection::BoosterPack { pack_slot: b },
-                                ) => a == b,
-                                (
-                                    OutsideGameChoiceSource::Companion { .. },
-                                    OutsideGameSelection::Companion,
-                                ) => true,
-                                _ => false,
-                            })
+                        effects::search_outside_game::find_choice_entry(&choices, selection)
                     else {
                         return Err(EngineError::InvalidAction(
                             "Selected outside-game card missing from offered choices".to_string(),
@@ -7666,6 +7658,8 @@ pub(super) fn handle_resolution_choice(
                         source: entry.source.clone(),
                         count: 1,
                         name: entry.name.clone(),
+                        max_selectable: None,
+                        conflict_keys: Vec::new(),
                     });
                 }
 
@@ -7721,6 +7715,8 @@ pub(super) fn handle_resolution_choice(
                             stage: crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset {
                                 owner: player,
                             },
+                            selection_mode:
+                                crate::types::game_state::OutsideGameSelectionMode::Standard,
                         });
                     }
                     crate::types::ability::Chooser::Opponent => {
@@ -7748,6 +7744,8 @@ pub(super) fn handle_resolution_choice(
                                     stage: crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset {
                                         owner: player,
                                     },
+                                    selection_mode:
+                                        crate::types::game_state::OutsideGameSelectionMode::Standard,
                                 });
                             }
                             _ => {

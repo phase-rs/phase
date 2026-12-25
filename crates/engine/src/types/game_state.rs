@@ -19490,6 +19490,47 @@ pub struct OutsideGameChoiceEntry {
     pub count: u32,
     /// Display name for UI; mirrors the underlying card / object's printed name.
     pub name: String,
+    /// CR 608.2c + CR 201.2b: Engine-computed maximum copies selectable from this
+    /// entry under the prompt's active constraint (`None` defaults to `count`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_selectable: Option<u32>,
+    /// CR 201.2b + CR 709.4a: Engine-computed mutual-exclusion keys (sorted,
+    /// deterministic). Two entries sharing any key cannot both be selected in the
+    /// same submission.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflict_keys: Vec<String>,
+}
+
+/// Engine-authored prompt presentation hint for `WaitingFor::OutsideGameChoice`.
+/// The frontend renders selection copy from this enum rather than interpreting
+/// `SearchSelectionConstraint` rules in React.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutsideGameSelectionMode {
+    #[default]
+    Standard,
+    /// CR 201.2b: Prompt requires chosen cards to have different names.
+    DifferentNames,
+}
+
+impl OutsideGameSelectionMode {
+    pub fn is_standard(&self) -> bool {
+        matches!(self, Self::Standard)
+    }
+
+    pub fn from_constraint(constraint: &SearchSelectionConstraint) -> Self {
+        match constraint {
+            SearchSelectionConstraint::SharesQualities {
+                qualities,
+                relation: crate::types::ability::SharedQualityRelation::DoesNotShare,
+            } if qualities.contains(&crate::types::ability::SharedQuality::Name) => {
+                Self::DifferentNames
+            }
+            SearchSelectionConstraint::None
+            | SearchSelectionConstraint::SharesQualities { .. }
+            | SearchSelectionConstraint::TotalManaValue { .. }
+            | SearchSelectionConstraint::MatchEachFilter { .. } => Self::Standard,
+        }
+    }
 }
 
 fn default_one_u32() -> u32 {
@@ -31100,6 +31141,10 @@ pub enum WaitingFor {
         /// CR 400.11b + CR 608.2d: Stage of the outside-game choice pipeline.
         #[serde(default, skip_serializing_if = "OutsideGameChoiceStage::is_direct")]
         stage: OutsideGameChoiceStage,
+        /// Engine-authored presentation mode so the client renders prompt copy
+        /// without interpreting `constraint`.
+        #[serde(default, skip_serializing_if = "OutsideGameSelectionMode::is_standard")]
+        selection_mode: OutsideGameSelectionMode,
     },
     /// CR 608.2d: Player selects card(s) from a tracked set (e.g., exiled cards).
     /// Chosen/unchosen cards flow into sub-abilities via pending_continuation,

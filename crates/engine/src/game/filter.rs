@@ -15363,7 +15363,7 @@ fn is_land_type(subtype: &str) -> bool {
 }
 
 struct SharedQualitySource<'a> {
-    name: &'a str,
+    names: smallvec::SmallVec<[&'a str; 2]>,
     power: Option<i32>,
     toughness: Option<i32>,
     mana_value: u32,
@@ -15383,16 +15383,24 @@ fn name_value(name: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
-/// CR 201.2a: the name value set of a single name. A nameless object yields the
-/// EMPTY set (via `name_value`, the single nameless test), which
-/// `quality_sets_overlap` can never intersect; a named object yields its
-/// ASCII-folded name. Delegating to `name_value` keeps the value-set answer
-/// identical to `names_shared`.
+/// CR 201.2a + CR 709.4a: the name value set of all names an object carries
+/// (both halves of a split card off the stack or fused on the stack). A
+/// nameless object yields the EMPTY set (via `name_value`, the single nameless
+/// test), which `quality_sets_overlap` can never intersect; each non-empty name
+/// is ASCII-folded.
+fn shared_names_values(names: &[&str]) -> HashSet<String> {
+    names
+        .iter()
+        .filter_map(|name| name_value(name))
+        .map(|name| name.to_ascii_lowercase())
+        .collect()
+}
+
+/// CR 201.2a: single-name wrapper used by unit tests pinning equivalence with
+/// `names_shared`.
+#[cfg(test)]
 fn shared_name_values(name: &str) -> HashSet<String> {
-    match name_value(name) {
-        Some(name) => HashSet::from([name.to_ascii_lowercase()]),
-        None => HashSet::new(),
-    }
+    shared_names_values(&[name])
 }
 
 /// CR 201.2a: the one same-name test for the object-to-object name predicates
@@ -15417,7 +15425,10 @@ fn shared_quality_values(
     all_creature_types: &[String],
 ) -> HashSet<String> {
     match quality {
-        SharedQuality::Name => shared_name_values(source.name),
+        // CR 201.2a + CR 709.4a: Each non-empty name of the object (both halves
+        // of a split card off the stack or fused on the stack) belongs to its
+        // name set.
+        SharedQuality::Name => shared_names_values(&source.names),
         SharedQuality::ManaValue => HashSet::from([source.mana_value.to_string()]),
         SharedQuality::Power => source
             .power
@@ -15546,9 +15557,20 @@ pub(crate) fn face_shared_quality_values(
             | crate::types::ability::PtValue::Quantity(_) => 0,
         })
     };
+    // CR 709.4a + CR 712.8a: A split card off the stack has the names of both
+    // halves (`off_stack_names`); a DFC/flip/adventure reads its front face's name.
+    let names: smallvec::SmallVec<[&str; 2]> = if !face.metadata.off_stack_names.is_empty() {
+        face.metadata
+            .off_stack_names
+            .iter()
+            .map(String::as_str)
+            .collect()
+    } else {
+        smallvec::smallvec![eff.name.as_str()]
+    };
     shared_quality_values(
         SharedQualitySource {
-            name: &eff.name,
+            names,
             power: resolve_pt(&eff.power),
             toughness: resolve_pt(&eff.toughness),
             mana_value: face_effective_mana_value(face),
@@ -15588,9 +15610,15 @@ fn object_shared_quality_values(
     // value and combined colors; both no-op for single-face cards. Bound to a
     // local because `SharedQualitySource.colors` borrows a slice.
     let effective_colors = obj.effective_colors();
+    // CR 709.4a + CR 709.4d: A split card off the stack (or fused on the stack)
+    // carries both halves' names.
+    let mut names: smallvec::SmallVec<[&str; 2]> = smallvec::smallvec![obj.name.as_str()];
+    if let Some(half) = obj.split_half_to_combine(obj.zone) {
+        names.push(half.name.as_str());
+    }
     shared_quality_values(
         SharedQualitySource {
-            name: &obj.name,
+            names,
             power: obj.power(Reader::Ability),
             toughness: obj.toughness(Reader::Ability),
             // CR 202.3d + CR 202.3e: combined MV off the stack, chosen half (with
@@ -15615,7 +15643,7 @@ pub(crate) fn lki_shared_quality_values(
 ) -> HashSet<String> {
     shared_quality_values(
         SharedQualitySource {
-            name: &lki.name,
+            names: smallvec::smallvec![lki.name.as_str()],
             power: lki.power.read(Reader::Ability),
             toughness: lki.toughness.read(Reader::Ability),
             mana_value: lki.mana_value,
@@ -15663,7 +15691,7 @@ fn record_shared_quality_values(
 ) -> HashSet<String> {
     shared_quality_values(
         SharedQualitySource {
-            name: &record.name,
+            names: smallvec::smallvec![record.name.as_str()],
             power: record.power.read(Reader::Ability),
             toughness: record.toughness.read(Reader::Ability),
             mana_value: record.mana_value,

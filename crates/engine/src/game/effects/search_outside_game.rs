@@ -19,7 +19,7 @@ use crate::types::card_printing::DeckSection;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     GameState, OutsideGameCardUse, OutsideGameChoiceEntry, OutsideGameChoiceSource,
-    OutsideGameChoiceStage, WaitingFor,
+    OutsideGameChoiceStage, OutsideGameSelectionMode, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId};
 use crate::types::player::PlayerId;
@@ -65,6 +65,8 @@ fn collect_outside_game_candidates(
                         },
                         count: available_count,
                         name: entry.card.name.clone(),
+                        max_selectable: None,
+                        conflict_keys: Vec::new(),
                     })
                 })
                 .collect()
@@ -88,6 +90,8 @@ fn collect_outside_game_candidates(
                 },
                 count: 1,
                 name: face.name.clone(),
+                max_selectable: None,
+                conflict_keys: Vec::new(),
             });
         }
     }
@@ -102,30 +106,100 @@ fn collect_outside_game_candidates(
     choices
 }
 
-fn find_choice_entry<'a>(
+/// CR 400.11 + CR 406.3 + CR 702.139a: Single authority mapping an
+/// `OutsideGameSelection` back to its offered `OutsideGameChoiceEntry`.
+/// Exhaustive over `OutsideGameChoiceSource` so any new source variant forces
+/// lockstep handling.
+pub(crate) fn find_choice_entry<'a>(
     choices: &'a [OutsideGameChoiceEntry],
     selection: &OutsideGameSelection,
 ) -> Option<&'a OutsideGameChoiceEntry> {
-    choices
-        .iter()
-        .find(|entry| match (&entry.source, selection) {
-            (
-                OutsideGameChoiceSource::Sideboard {
-                    sideboard_index: a, ..
-                },
-                OutsideGameSelection::Sideboard { sideboard_index: b },
-            ) => a == b,
-            (
-                OutsideGameChoiceSource::FaceUpExile { object_id: a },
-                OutsideGameSelection::FaceUpExile { object_id: b },
-            ) => a == b,
-            (
-                OutsideGameChoiceSource::BoosterPack { pack_slot: a, .. },
-                OutsideGameSelection::BoosterPack { pack_slot: b },
-            ) => a == b,
-            (OutsideGameChoiceSource::Companion { .. }, OutsideGameSelection::Companion) => true,
-            _ => false,
-        })
+    choices.iter().find(|entry| match &entry.source {
+        OutsideGameChoiceSource::Sideboard {
+            sideboard_index: a, ..
+        } => matches!(
+            selection,
+            OutsideGameSelection::Sideboard { sideboard_index: b } if a == b
+        ),
+        OutsideGameChoiceSource::FaceUpExile { object_id: a } => matches!(
+            selection,
+            OutsideGameSelection::FaceUpExile { object_id: b } if a == b
+        ),
+        OutsideGameChoiceSource::BoosterPack { pack_slot: a, .. } => matches!(
+            selection,
+            OutsideGameSelection::BoosterPack { pack_slot: b } if a == b
+        ),
+        OutsideGameChoiceSource::Companion { .. } => {
+            matches!(selection, OutsideGameSelection::Companion)
+        }
+    })
+}
+
+/// CR 201.2a + CR 709.4a: Public name-value extractor for an outside-game
+/// choice entry (returns both halves' lowercased names for off-stack split
+/// cards, or an empty set for nameless objects). Shared by AI candidate
+/// generation and fallback selection.
+pub fn entry_name_values(
+    state: &GameState,
+    entry: &OutsideGameChoiceEntry,
+) -> Option<HashSet<String>> {
+    entry_shared_quality_values(state, entry, &SharedQuality::Name)
+}
+
+/// CR 608.2c + CR 201.2b + CR 709.4a: Populate engine-authored `max_selectable`
+/// and sorted deterministic `conflict_keys` on every offered entry so the client
+/// renders selection caps and mutual exclusion without interpreting rules.
+pub(crate) fn annotate_outside_game_choices(
+    state: &GameState,
+    choices: &mut [OutsideGameChoiceEntry],
+    constraint: &SearchSelectionConstraint,
+) {
+    match constraint {
+        SearchSelectionConstraint::SharesQualities {
+            qualities,
+            relation: SharedQualityRelation::DoesNotShare,
+        } => {
+            let requires_name = qualities.contains(&SharedQuality::Name);
+            for entry in choices {
+                if requires_name
+                    && entry_shared_quality_values(state, entry, &SharedQuality::Name)
+                        .is_none_or(|names| names.is_empty())
+                {
+                    entry.max_selectable = Some(0);
+                    entry.conflict_keys = Vec::new();
+                    continue;
+                }
+                let mut conflict_keys: Vec<String> = Vec::new();
+                for quality in qualities {
+                    if let Some(values) = entry_shared_quality_values(state, entry, quality) {
+                        for value in values {
+                            conflict_keys.push(format!("{quality:?}:{value}"));
+                        }
+                    }
+                }
+                conflict_keys.sort();
+                conflict_keys.dedup();
+                entry.max_selectable = if conflict_keys.is_empty() {
+                    None
+                } else {
+                    Some(entry.count.min(1))
+                };
+                entry.conflict_keys = conflict_keys;
+            }
+        }
+        SearchSelectionConstraint::None
+        | SearchSelectionConstraint::SharesQualities {
+            relation: SharedQualityRelation::Shares,
+            ..
+        }
+        | SearchSelectionConstraint::TotalManaValue { .. }
+        | SearchSelectionConstraint::MatchEachFilter { .. } => {
+            for entry in choices {
+                entry.max_selectable = None;
+                entry.conflict_keys.clear();
+            }
+        }
+    }
 }
 
 fn entry_shared_quality_values(
@@ -276,36 +350,54 @@ pub fn has_legal_selection(
     count: usize,
     constraint: &SearchSelectionConstraint,
 ) -> bool {
+    has_legal_selection_with_stats(state, choices, count, constraint).0
+}
+
+#[cfg(test)]
+fn has_legal_selection_counting_visits(
+    state: &GameState,
+    choices: &[OutsideGameChoiceEntry],
+    count: usize,
+    constraint: &SearchSelectionConstraint,
+) -> (bool, usize) {
+    has_legal_selection_with_stats(state, choices, count, constraint)
+}
+
+fn has_legal_selection_with_stats(
+    state: &GameState,
+    choices: &[OutsideGameChoiceEntry],
+    count: usize,
+    constraint: &SearchSelectionConstraint,
+) -> (bool, usize) {
     if count == 0 {
-        return selection_satisfies_constraint(state, choices, &[], constraint);
-    }
-    // Fast path for the common "with different names" constraint (CR 201.2b).
-    if let SearchSelectionConstraint::SharesQualities {
-        qualities,
-        relation: SharedQualityRelation::DoesNotShare,
-    } = constraint
-    {
-        if qualities.as_slice() == [SharedQuality::Name] {
-            let distinct_names: HashSet<String> = choices
-                .iter()
-                .filter(|c| c.count > 0)
-                .filter_map(|c| entry_shared_quality_values(state, c, &SharedQuality::Name))
-                .flatten()
-                .collect();
-            return distinct_names.len() >= count;
-        }
+        return (
+            selection_satisfies_constraint(state, choices, &[], constraint),
+            0,
+        );
     }
     if matches!(constraint, SearchSelectionConstraint::None) {
         let total: usize = choices.iter().map(|c| c.count as usize).sum();
-        return total >= count;
+        return (total >= count, 0);
     }
 
     if matches!(
         constraint,
         SearchSelectionConstraint::MatchEachFilter { filters } if count > filters.len()
     ) {
-        return false;
+        return (false, 0);
     }
+
+    // CR 201.2b + CR 709.4a: Under `DoesNotShare` containing `Name`, a single
+    // physical sideboard slot can never be picked twice (and multi-name split
+    // cards must be validated pairwise via backtracking rather than naive
+    // distinct-name string counting).
+    let distinct_names = matches!(
+        constraint,
+        SearchSelectionConstraint::SharesQualities {
+            qualities,
+            relation: SharedQualityRelation::DoesNotShare,
+        } if qualities.contains(&SharedQuality::Name)
+    );
 
     // General bounded backtracking over the expanded pool.
     let mut pool: Vec<OutsideGameSelection> = Vec::new();
@@ -329,7 +421,10 @@ pub fn has_legal_selection(
             OutsideGameChoiceSource::Companion { .. } => OutsideGameSelection::Companion,
         };
         let copies = match &choice.source {
-            OutsideGameChoiceSource::Sideboard { .. } => (choice.count as usize).min(count),
+            OutsideGameChoiceSource::Sideboard { .. } => {
+                let cap = if distinct_names { 1 } else { count };
+                (choice.count as usize).min(cap)
+            }
             OutsideGameChoiceSource::FaceUpExile { .. }
             | OutsideGameChoiceSource::BoosterPack { .. }
             | OutsideGameChoiceSource::Companion { .. } => 1,
@@ -339,7 +434,7 @@ pub fn has_legal_selection(
         }
     }
     if pool.len() < count {
-        return false;
+        return (false, 0);
     }
 
     fn partial_prefix_can_extend(
@@ -357,7 +452,7 @@ pub fn has_legal_selection(
             // Mana values are non-negative, so any prefix already exceeding an
             // upper bound can never satisfy the constraint after adding cards.
             SearchSelectionConstraint::TotalManaValue {
-                comparator: Comparator::LE | Comparator::LT | Comparator::EQ,
+                comparator: comparator @ (Comparator::LE | Comparator::LT | Comparator::EQ),
                 value,
             } => {
                 let mut total: i32 = 0;
@@ -370,12 +465,10 @@ pub fn has_legal_selection(
                     };
                     total += mv as i32;
                 }
-                match constraint {
-                    SearchSelectionConstraint::TotalManaValue {
-                        comparator: Comparator::LT,
-                        ..
-                    } => total < *value,
-                    _ => total <= *value,
+                if matches!(comparator, Comparator::LT) {
+                    total < *value
+                } else {
+                    total <= *value
                 }
             }
             SearchSelectionConstraint::TotalManaValue { .. } => true,
@@ -385,52 +478,76 @@ pub fn has_legal_selection(
         }
     }
 
-    fn search(
-        state: &GameState,
-        choices: &[OutsideGameChoiceEntry],
-        pool: &[OutsideGameSelection],
+    struct LegalSelectionSearch<'a> {
+        state: &'a GameState,
+        choices: &'a [OutsideGameChoiceEntry],
+        pool: &'a [OutsideGameSelection],
         count: usize,
-        constraint: &SearchSelectionConstraint,
-        start: usize,
-        picked: &mut Vec<OutsideGameSelection>,
-    ) -> bool {
-        if picked.len() == count {
-            return selection_satisfies_constraint(state, choices, picked, constraint);
-        }
-        let needed = count - picked.len();
-        if pool.len() - start < needed {
-            return false;
-        }
-        for i in start..=(pool.len() - needed) {
-            // Identical sideboard copies are contiguous in `pool`; skip duplicate
-            // branches at the same recursion depth.
-            if i > start && pool[i] == pool[i - 1] {
-                continue;
-            }
-            if let SearchSelectionConstraint::MatchEachFilter { filters } = constraint {
-                let Some(entry) = find_choice_entry(choices, &pool[i]) else {
-                    continue;
-                };
-                if !filters
-                    .iter()
-                    .any(|filter| entry_matches_filter(state, entry, filter))
-                {
-                    continue;
-                }
-            }
-            picked.push(pool[i].clone());
-            let pruned = picked.len() < count
-                && !partial_prefix_can_extend(state, choices, picked, constraint);
-            if !pruned && search(state, choices, pool, count, constraint, i + 1, picked) {
-                return true;
-            }
-            picked.pop();
-        }
-        false
+        constraint: &'a SearchSelectionConstraint,
+        picked: Vec<OutsideGameSelection>,
+        visits: usize,
     }
 
-    let mut picked = Vec::with_capacity(count);
-    search(state, choices, &pool, count, constraint, 0, &mut picked)
+    impl LegalSelectionSearch<'_> {
+        fn run(&mut self, start: usize) -> bool {
+            self.visits += 1;
+            if self.picked.len() == self.count {
+                return selection_satisfies_constraint(
+                    self.state,
+                    self.choices,
+                    &self.picked,
+                    self.constraint,
+                );
+            }
+            let needed = self.count - self.picked.len();
+            if self.pool.len() - start < needed {
+                return false;
+            }
+            for i in start..=(self.pool.len() - needed) {
+                // Identical sideboard copies are contiguous in `pool`; skip duplicate
+                // branches at the same recursion depth.
+                if i > start && self.pool[i] == self.pool[i - 1] {
+                    continue;
+                }
+                if let SearchSelectionConstraint::MatchEachFilter { filters } = self.constraint {
+                    let Some(entry) = find_choice_entry(self.choices, &self.pool[i]) else {
+                        continue;
+                    };
+                    if !filters
+                        .iter()
+                        .any(|filter| entry_matches_filter(self.state, entry, filter))
+                    {
+                        continue;
+                    }
+                }
+                self.picked.push(self.pool[i].clone());
+                let pruned = self.picked.len() < self.count
+                    && !partial_prefix_can_extend(
+                        self.state,
+                        self.choices,
+                        &self.picked,
+                        self.constraint,
+                    );
+                if !pruned && self.run(i + 1) {
+                    return true;
+                }
+                self.picked.pop();
+            }
+            false
+        }
+    }
+
+    let mut search = LegalSelectionSearch {
+        state,
+        choices,
+        pool: &pool,
+        count,
+        constraint,
+        picked: Vec::with_capacity(count),
+        visits: 0,
+    };
+    let found = search.run(0);
+    (found, search.visits)
 }
 
 /// CR 101.3 + CR 608.2d: Feasibility probe for optional `Effect::SearchOutsideGame`
@@ -479,9 +596,18 @@ pub fn resolve(
         return Ok(());
     };
 
+    // CR 701.20a: Two-stage `opponent_choice` reveals the Stage 1 cards to all
+    // players so Stage 2 (`ChooseRevealedSubset`) can legally expose them;
+    // reject a misconfigured `opponent_choice` with `reveal: false`.
+    if opponent_choice.is_some() && !*reveal {
+        return Err(EffectError::InvalidParam(
+            "opponent_choice requires reveal: true (CR 701.20a)".to_string(),
+        ));
+    }
+
     let (inner_count, up_to) = count.peel_up_to();
     let count = resolve_quantity_with_targets(state, inner_count, ability).max(0) as usize;
-    let choices = collect_outside_game_candidates(state, ability, filter, *source_pool);
+    let mut choices = collect_outside_game_candidates(state, ability, filter, *source_pool);
 
     // CR 101.3 + CR 608.2d: An exact-count outside-game instruction that has no
     // legal selection (e.g., fewer than 2 distinct-named cards outside the game)
@@ -518,6 +644,8 @@ pub fn resolve(
         None => OutsideGameChoiceStage::Direct,
     };
 
+    annotate_outside_game_choices(state, &mut choices, selection_constraint);
+
     state.set_waiting_for(WaitingFor::OutsideGameChoice {
         player: ability.controller,
         source_id: ability.source_id,
@@ -528,6 +656,7 @@ pub fn resolve(
         destination: *destination,
         constraint: selection_constraint.clone(),
         stage,
+        selection_mode: OutsideGameSelectionMode::from_constraint(selection_constraint),
     });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::SearchOutsideGame,
@@ -572,6 +701,8 @@ fn collect_face_up_exile_candidates(
                 source: OutsideGameChoiceSource::FaceUpExile { object_id },
                 count: 1,
                 name: object.name.clone(),
+                max_selectable: None,
+                conflict_keys: Vec::new(),
             })
         })
         .collect()
@@ -806,6 +937,8 @@ mod tests {
             },
             count: entry.count,
             name: entry.card.name.clone(),
+            max_selectable: None,
+            conflict_keys: Vec::new(),
         }
     }
 
@@ -1026,6 +1159,7 @@ mod tests {
             destination: Zone::Hand,
             constraint: SearchSelectionConstraint::None,
             stage: OutsideGameChoiceStage::Direct,
+            selection_mode: OutsideGameSelectionMode::Standard,
         };
 
         let result = crate::game::apply_as_current(
@@ -1054,6 +1188,7 @@ mod tests {
             destination: Zone::Hand,
             constraint: SearchSelectionConstraint::None,
             stage: OutsideGameChoiceStage::Direct,
+            selection_mode: OutsideGameSelectionMode::Standard,
         };
 
         crate::game::apply_as_current(
@@ -1093,6 +1228,7 @@ mod tests {
             destination: Zone::Hand,
             constraint: SearchSelectionConstraint::None,
             stage: OutsideGameChoiceStage::Direct,
+            selection_mode: OutsideGameSelectionMode::Standard,
         };
 
         let result = crate::game::apply_as_current(
@@ -1127,6 +1263,7 @@ mod tests {
             destination: Zone::Hand,
             constraint: SearchSelectionConstraint::None,
             stage: OutsideGameChoiceStage::Direct,
+            selection_mode: OutsideGameSelectionMode::Standard,
         };
 
         let actions = crate::ai_support::legal_actions(&state);
@@ -1155,6 +1292,7 @@ mod tests {
             destination: Zone::Hand,
             constraint: SearchSelectionConstraint::None,
             stage: OutsideGameChoiceStage::Direct,
+            selection_mode: OutsideGameSelectionMode::Standard,
         };
 
         let actions = crate::ai_support::legal_actions(&state);
@@ -1329,6 +1467,7 @@ mod tests {
             destination: Zone::Hand,
             constraint: SearchSelectionConstraint::None,
             stage: OutsideGameChoiceStage::Direct,
+            selection_mode: OutsideGameSelectionMode::Standard,
         };
         state
             .outside_game_cards_brought_in
@@ -1721,25 +1860,34 @@ mod tests {
                         generic: 3,
                     },
                 ],
+                off_stack_names: vec!["Assault".to_string(), "Battery".to_string()],
                 ..Default::default()
             },
             ..Default::default()
         };
-        let mut shrine_land = CardFace {
-            name: "Basic Shrine".to_string(),
+        let mut honden_cleansing_fire = CardFace {
+            name: "Honden of Cleansing Fire".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::White],
+                generic: 3,
+            },
             card_type: CardType {
-                supertypes: vec![Supertype::Basic],
+                supertypes: vec![Supertype::Legendary],
                 core_types: vec![CoreType::Enchantment],
                 subtypes: vec!["Shrine".to_string()],
             },
             ..Default::default()
         };
-        let mut nonbasic_shrine = CardFace {
+        let mut honden_seeing_winds = CardFace {
             name: "Honden of Seeing Winds".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 4,
+            },
             card_type: CardType {
+                supertypes: vec![Supertype::Legendary],
                 core_types: vec![CoreType::Enchantment],
                 subtypes: vec!["Shrine".to_string()],
-                ..Default::default()
             },
             ..Default::default()
         };
@@ -1768,8 +1916,8 @@ mod tests {
             &mut breeding_pool,
             &mut mountain,
             &mut split_card,
-            &mut shrine_land,
-            &mut nonbasic_shrine,
+            &mut honden_cleansing_fire,
+            &mut honden_seeing_winds,
             &mut override_black,
         ];
         let choices: Vec<OutsideGameChoiceEntry> = faces
@@ -1782,6 +1930,8 @@ mod tests {
                 },
                 count: 2,
                 name: f.name.clone(),
+                max_selectable: None,
+                conflict_keys: Vec::new(),
             })
             .collect();
         let sb = |idx: usize| OutsideGameSelection::Sideboard {
@@ -2021,9 +2171,11 @@ mod tests {
         assert!(!check(&[sb(8), sb(0)], &tmv));
         assert!(check(&[sb(0), sb(1)], &tmv));
 
-        // MatchEachFilter backtracking: [basic-or-Shrine, Shrine] with [Basic Shrine, nonbasic Shrine]
-        // and reversed order [nonbasic Shrine, Basic Shrine] vs impossible [Forest, Mountain].
-        let basic_or_shrine = TargetFilter::Or {
+        // MatchEachFilter backtracking: [Land-or-Shrine, Shrine] with real printed
+        // Honden of Cleansing Fire + Honden of Seeing Winds + Forest + Mountain.
+        // Putting Honden of Seeing Winds first forces backtracking from slot 0 -> slot 1
+        // so Forest can take slot 0.
+        let land_or_shrine = TargetFilter::Or {
             filters: vec![
                 TargetFilter::Typed(TypedFilter::new(TypeFilter::Land)),
                 TargetFilter::Typed(TypedFilter::new(TypeFilter::Subtype("Shrine".to_string()))),
@@ -2032,11 +2184,11 @@ mod tests {
         let shrine_only =
             TargetFilter::Typed(TypedFilter::new(TypeFilter::Subtype("Shrine".to_string())));
         let mef = SearchSelectionConstraint::MatchEachFilter {
-            filters: vec![basic_or_shrine, shrine_only],
+            filters: vec![land_or_shrine, shrine_only],
         };
+        assert!(check(&[sb(5), sb(10)], &mef));
+        assert!(check(&[sb(10), sb(5)], &mef));
         assert!(check(&[sb(9), sb(10)], &mef));
-        assert!(check(&[sb(10), sb(9)], &mef));
-        assert!(check(&[sb(9), sb(5)], &mef));
         assert!(!check(&[sb(5), sb(7)], &mef));
     }
 
@@ -2202,17 +2354,38 @@ mod tests {
         assert_eq!(state.outside_game_cards_brought_in[0].count, 2);
     }
 
-    /// Backtracking pruning check: 15-slot x 4-copy (60-card) infeasible pool
-    /// for a non-`Name` constraint (`DoesNotShare([CardType])`, `count = 4`)
-    /// must return `false` immediately via duplicate-copy skipping and
-    /// partial-prefix pruning, while adding 3 distinct card types flips it to `true`.
+    /// Backtracking pruning check: 15 real printed mono-type `Creature` cards
+    /// x 4 copies (60-card infeasible pool) for a non-`Name` constraint
+    /// (`DoesNotShare([CardType])`, `count = 4`) must return `false` in <= 20
+    /// recursive visits (16 visits with both duplicate-copy skip and prefix
+    /// pruning; removing either optimization exceeds 20 visits immediately),
+    /// while swapping 3 slots to real printed non-creatures flips it to `true`.
     #[test]
     fn has_legal_selection_prunes_60_card_infeasible_pool_for_non_name_constraint() {
         let state = GameState::new_two_player(42);
-        let mut choices: Vec<OutsideGameChoiceEntry> = (0..15)
-            .map(|idx| {
+        const REAL_CREATURES: [&str; 15] = [
+            "Grizzly Bears",
+            "Runeclaw Bear",
+            "Llanowar Elves",
+            "Savannah Lions",
+            "Hill Giant",
+            "Gray Ogre",
+            "Pearled Unicorn",
+            "Coral Merfolk",
+            "Scathe Zombies",
+            "Craw Wurm",
+            "Mons's Goblin Raiders",
+            "Merfolk of the Pearl Trident",
+            "Fugitive Wizard",
+            "Goblin Piker",
+            "Elvish Warrior",
+        ];
+        let mut choices: Vec<OutsideGameChoiceEntry> = REAL_CREATURES
+            .into_iter()
+            .enumerate()
+            .map(|(idx, name)| {
                 let face = CardFace {
-                    name: format!("Bear {idx}"),
+                    name: name.to_string(),
                     card_type: CardType {
                         core_types: vec![CoreType::Creature],
                         ..Default::default()
@@ -2225,7 +2398,9 @@ mod tests {
                         card: face,
                     },
                     count: 4,
-                    name: format!("Bear {idx}"),
+                    name: name.to_string(),
+                    max_selectable: None,
+                    conflict_keys: Vec::new(),
                 }
             })
             .collect();
@@ -2233,19 +2408,172 @@ mod tests {
             qualities: vec![SharedQuality::CardType],
             relation: SharedQualityRelation::DoesNotShare,
         };
-        assert!(!has_legal_selection(&state, &choices, 4, &constraint));
+        let (feasible, visits) =
+            has_legal_selection_counting_visits(&state, &choices, 4, &constraint);
+        assert!(!feasible);
+        assert!(
+            visits <= 20,
+            "duplicate-copy skip + partial-prefix pruning must bound 60-card infeasible pool to <= 20 visits, got {visits}"
+        );
 
-        // Paired positive reach-guard: swap 3 slots to distinct card types -> feasible.
-        for (slot, core_type) in [
-            (12, CoreType::Instant),
-            (13, CoreType::Sorcery),
-            (14, CoreType::Land),
+        // Paired positive reach-guard: swap 3 slots to real printed non-creatures -> feasible.
+        for (slot, name, core_type) in [
+            (12, "Lightning Bolt", CoreType::Instant),
+            (13, "Divination", CoreType::Sorcery),
+            (14, "Forest", CoreType::Land),
         ] {
+            choices[slot].name = name.to_string();
             if let OutsideGameChoiceSource::Sideboard { card, .. } = &mut choices[slot].source {
+                card.name = name.to_string();
                 card.card_type.core_types = vec![core_type];
             }
         }
-        assert!(has_legal_selection(&state, &choices, 4, &constraint));
+        let (pos_feasible, pos_visits) =
+            has_legal_selection_counting_visits(&state, &choices, 4, &constraint);
+        assert!(pos_feasible);
+        assert!(pos_visits > 0);
+    }
+
+    /// CR 701.20a: Two-stage `opponent_choice` requires `reveal: true` both at
+    /// `resolve` time and as defense-in-depth at Stage 1 `RevealForSubsetChoice`
+    /// submission so unrevealed cards can never enter public Stage 2.
+    #[test]
+    fn opponent_choice_requires_reveal_true_at_resolve_and_stage1() {
+        let make_ability = |source, reveal| {
+            ResolvedAbility::new(
+                Effect::SearchOutsideGame {
+                    filter: TargetFilter::Any,
+                    count: QuantityExpr::Fixed { value: 2 },
+                    reveal,
+                    destination: Zone::Hand,
+                    source_pool: OutsideGameSourcePool::Sideboard,
+                    selection_constraint: SearchSelectionConstraint::SharesQualities {
+                        qualities: vec![SharedQuality::Name],
+                        relation: SharedQualityRelation::DoesNotShare,
+                    },
+                    opponent_choice: Some(crate::types::ability::OutsideGameOpponentChoice {
+                        chooser: crate::types::ability::Chooser::Opponent,
+                        count: 1,
+                    }),
+                },
+                vec![],
+                source,
+                PlayerId(0),
+            )
+        };
+
+        // 1. `resolve` rejects `reveal: false` with `opponent_choice: Some(_)`.
+        let mut state_bad = state_with_sideboard(vec![
+            entry("Doom Blade", CoreType::Instant, 1),
+            entry("Dark Ritual", CoreType::Instant, 1),
+        ]);
+        let src_bad = create_object(
+            &mut state_bad,
+            CardId(110),
+            PlayerId(0),
+            "Extrapolate the Impossible".to_string(),
+            Zone::Stack,
+        );
+        let mut events_bad = Vec::new();
+        let err = resolve(
+            &mut state_bad,
+            &make_ability(src_bad, false),
+            &mut events_bad,
+        );
+        assert!(
+            matches!(err, Err(EffectError::InvalidParam(_))),
+            "CR 701.20a: resolve must reject opponent_choice with reveal: false, got {err:?}"
+        );
+
+        // 2. Stage 1 submission rejects `reveal: false` defense-in-depth without advancing to Stage 2.
+        let mut state_stage1_bad = state_with_sideboard(vec![
+            entry("Doom Blade", CoreType::Instant, 1),
+            entry("Dark Ritual", CoreType::Instant, 1),
+        ]);
+        let choices = vec![
+            sideboard_choice(
+                0,
+                &state_stage1_bad.deck_pools[0].current_sideboard[0].clone(),
+            ),
+            sideboard_choice(
+                1,
+                &state_stage1_bad.deck_pools[0].current_sideboard[1].clone(),
+            ),
+        ];
+        state_stage1_bad.waiting_for = WaitingFor::OutsideGameChoice {
+            player: PlayerId(0),
+            source_id: ObjectId(111),
+            choices,
+            count: 2,
+            reveal: false,
+            up_to: false,
+            destination: Zone::Hand,
+            constraint: SearchSelectionConstraint::SharesQualities {
+                qualities: vec![SharedQuality::Name],
+                relation: SharedQualityRelation::DoesNotShare,
+            },
+            stage: OutsideGameChoiceStage::RevealForSubsetChoice {
+                chooser: crate::types::ability::Chooser::Opponent,
+                choose_count: 1,
+            },
+            selection_mode: OutsideGameSelectionMode::DifferentNames,
+        };
+        let stage1_err = crate::game::apply_as_current(
+            &mut state_stage1_bad,
+            crate::types::actions::GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                    OutsideGameSelection::Sideboard { sideboard_index: 1 },
+                ],
+            },
+        );
+        assert!(
+            stage1_err.is_err(),
+            "CR 701.20a: Stage 1 RevealForSubsetChoice must reject reveal: false"
+        );
+        assert!(
+            !matches!(
+                state_stage1_bad.waiting_for,
+                WaitingFor::OutsideGameChoice {
+                    stage: OutsideGameChoiceStage::ChooseRevealedSubset { .. },
+                    ..
+                }
+            ),
+            "rejected Stage 1 must not advance to public ChooseRevealedSubset"
+        );
+
+        // 3. Paired positive reach-guard: identical setup with `reveal: true` opens Stage 1 and advances to Stage 2.
+        let mut state_ok = state_with_sideboard(vec![
+            entry("Doom Blade", CoreType::Instant, 1),
+            entry("Dark Ritual", CoreType::Instant, 1),
+        ]);
+        let src_ok = create_object(
+            &mut state_ok,
+            CardId(112),
+            PlayerId(0),
+            "Extrapolate the Impossible".to_string(),
+            Zone::Stack,
+        );
+        let mut events_ok = Vec::new();
+        resolve(&mut state_ok, &make_ability(src_ok, true), &mut events_ok)
+            .expect("reveal: true with opponent_choice must open Stage 1");
+        crate::game::apply_as_current(
+            &mut state_ok,
+            crate::types::actions::GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                    OutsideGameSelection::Sideboard { sideboard_index: 1 },
+                ],
+            },
+        )
+        .expect("reveal: true Stage 1 must advance to Stage 2");
+        assert!(matches!(
+            state_ok.waiting_for,
+            WaitingFor::OutsideGameChoice {
+                stage: OutsideGameChoiceStage::ChooseRevealedSubset { owner: PlayerId(0) },
+                ..
+            }
+        ));
     }
 
     /// Check 7a disclosure: No printed card currently has an `up_to` two-stage

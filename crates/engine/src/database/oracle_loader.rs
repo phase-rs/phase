@@ -42,8 +42,8 @@ pub(crate) fn load_from_atomic_cards(atomic: AtomicCardsFile) -> CardDatabase {
         if faces.len() >= 2 {
             // B8: Multi-face cards use parser-extracted keywords only to prevent
             // MTGJSON cross-face keyword leakage (e.g., Saga back-face Flying on front).
-            let face_a = build_oracle_face_multi(&faces[0], oracle_id.clone());
-            let face_b = build_oracle_face_multi(&faces[1], oracle_id.clone());
+            let mut face_a = build_oracle_face_multi(&faces[0], oracle_id.clone());
+            let mut face_b = build_oracle_face_multi(&faces[1], oracle_id.clone());
             let mut legalities_by_name = HashMap::new();
             let legalities_a = normalize_legalities(&faces[0].legalities);
             if !legalities_a.is_empty() {
@@ -54,7 +54,16 @@ pub(crate) fn load_from_atomic_cards(atomic: AtomicCardsFile) -> CardDatabase {
                 legalities_by_name.insert(face_b.name.to_lowercase(), legalities_b);
             }
             let layout = match layout_kind {
-                LayoutKind::Split => CardLayout::Split(face_a, face_b),
+                LayoutKind::Split => {
+                    // CR 709.4a: A split card has two names off the stack; stamp
+                    // both half names onto each face so bare faces expose them.
+                    if !face_a.name.eq_ignore_ascii_case(&face_b.name) {
+                        let names = vec![face_a.name.clone(), face_b.name.clone()];
+                        face_a.metadata.off_stack_names = names.clone();
+                        face_b.metadata.off_stack_names = names;
+                    }
+                    CardLayout::Split(face_a, face_b)
+                }
                 LayoutKind::Flip => CardLayout::Flip(face_a, face_b),
                 LayoutKind::Transform => CardLayout::Transform(face_a, face_b),
                 LayoutKind::Meld => CardLayout::Meld(face_a, face_b),

@@ -7405,6 +7405,8 @@ mod tests {
                 source: OutsideGameChoiceSource::FaceUpExile { object_id: exiled },
                 count: 1,
                 name: "Lesson Card".to_string(),
+                max_selectable: None,
+                conflict_keys: Vec::new(),
             }],
             count: 1,
             reveal: false,
@@ -7412,6 +7414,7 @@ mod tests {
             destination: Zone::Hand,
             constraint: Default::default(),
             stage: Default::default(),
+            selection_mode: Default::default(),
         };
         bind_interaction_authority(&mut state, InteractionSessionId("outside-game".to_string()))
             .expect("valid interaction authority binding");

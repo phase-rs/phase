@@ -11901,6 +11901,8 @@ fn outside_game_choice_emits_engine_validated_count_when_constrained_and_count_w
                 },
                 count: 2,
                 name: "Doom Blade".to_string(),
+                max_selectable: None,
+                conflict_keys: Vec::new(),
             },
             OutsideGameChoiceEntry {
                 source: OutsideGameChoiceSource::Sideboard {
@@ -11912,6 +11914,8 @@ fn outside_game_choice_emits_engine_validated_count_when_constrained_and_count_w
                 },
                 count: 1,
                 name: "Dark Ritual".to_string(),
+                max_selectable: None,
+                conflict_keys: Vec::new(),
             },
         ]
     };
@@ -11934,6 +11938,7 @@ fn outside_game_choice_emits_engine_validated_count_when_constrained_and_count_w
             chooser: Chooser::Opponent,
             choose_count: 1,
         },
+        selection_mode: engine::types::game_state::OutsideGameSelectionMode::DifferentNames,
     };
     bind(runner.state_mut(), "outside-game-constrained");
     let constrained_view = viewer_interaction(runner.state(), P0);
@@ -11987,6 +11992,7 @@ fn outside_game_choice_emits_engine_validated_count_when_constrained_and_count_w
         destination: Zone::Hand,
         constraint: SearchSelectionConstraint::None,
         stage: OutsideGameChoiceStage::Direct,
+        selection_mode: engine::types::game_state::OutsideGameSelectionMode::Standard,
     };
     bind(runner.state_mut(), "outside-game-unconstrained");
     let unconstrained_view = viewer_interaction(runner.state(), P0);

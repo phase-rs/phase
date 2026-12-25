@@ -2041,8 +2041,14 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                     }
                 }
                 SearchSelectionConstraint::None
-                | SearchSelectionConstraint::SharesQualities { .. }
-                | SearchSelectionConstraint::TotalManaValue { .. } => {}
+                | SearchSelectionConstraint::SharesQualities {
+                    qualities: _,
+                    relation: _,
+                }
+                | SearchSelectionConstraint::TotalManaValue {
+                    comparator: _,
+                    value: _,
+                } => {}
             }
             acc
         }

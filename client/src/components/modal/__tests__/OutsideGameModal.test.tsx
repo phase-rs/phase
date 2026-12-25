@@ -170,7 +170,7 @@ describe("OutsideGameModal", () => {
     });
   });
 
-  it("caps per-entry selection at 1 while preserving sideboard copy count for distinct-name prompts", () => {
+  it("caps per-entry selection at engine max_selectable while preserving sideboard copy count for DifferentNames prompts", () => {
     const waitingFor: WaitingFor = {
       type: "OutsideGameChoice",
       data: {
@@ -184,6 +184,8 @@ describe("OutsideGameModal", () => {
             },
             count: 2,
             name: "Pyroclasm",
+            max_selectable: 1,
+            conflict_keys: ["Name:pyroclasm"],
           },
           {
             source: {
@@ -192,17 +194,15 @@ describe("OutsideGameModal", () => {
             },
             count: 1,
             name: "Dark Ritual",
+            max_selectable: 1,
+            conflict_keys: ["Name:dark ritual"],
           },
         ],
         count: 2,
         reveal: true,
         up_to: false,
         destination: "Hand",
-        constraint: {
-          type: "SharesQualities",
-          qualities: ["Name"],
-          relation: "DoesNotShare",
-        },
+        selection_mode: "DifferentNames",
         stage: {
           type: "RevealForSubsetChoice",
           data: { chooser: "Opponent", choose_count: 1 },
@@ -297,7 +297,7 @@ describe("OutsideGameModal", () => {
     });
   });
 
-  it("renders subtitleUpToDifferentNames when up_to is true with a distinct-names constraint", () => {
+  it("renders subtitleUpToDifferentNames from engine selection_mode without reading constraint", () => {
     const waitingFor: WaitingFor = {
       type: "OutsideGameChoice",
       data: {
@@ -311,6 +311,8 @@ describe("OutsideGameModal", () => {
             },
             count: 2,
             name: "Pyroclasm",
+            max_selectable: 1,
+            conflict_keys: ["Name:pyroclasm"],
           },
           {
             source: {
@@ -319,17 +321,15 @@ describe("OutsideGameModal", () => {
             },
             count: 1,
             name: "Dark Ritual",
+            max_selectable: 1,
+            conflict_keys: ["Name:dark ritual"],
           },
         ],
         count: 2,
         reveal: true,
         up_to: true,
         destination: "Hand",
-        constraint: {
-          type: "SharesQualities",
-          qualities: ["Name"],
-          relation: "DoesNotShare",
-        },
+        selection_mode: "DifferentNames",
       },
     };
     setWaitingFor(waitingFor);
@@ -352,6 +352,189 @@ describe("OutsideGameModal", () => {
       type: "ChooseOutsideGameCards",
       data: {
         selections: [{ type: "Sideboard", data: { sideboard_index: 0 } }],
+      },
+    });
+  });
+
+  it("prevents confirming same-name Sideboard + Companion Lurrus pair while allowing either distinct pair", () => {
+    // F3 (CR 201.2b + CR 702.139a): Vintage sideboard Lurrus + Companion Lurrus
+    // share engine-published conflict_keys; selecting one disables the other
+    // without React interpreting `constraint`.
+    const waitingFor: WaitingFor = {
+      type: "OutsideGameChoice",
+      data: {
+        player: 0,
+        source_id: 1,
+        choices: [
+          {
+            source: {
+              type: "Sideboard",
+              data: {
+                sideboard_index: 0,
+                card: { name: "Lurrus of the Dream-Den" },
+              },
+            },
+            count: 2,
+            name: "Lurrus of the Dream-Den",
+            max_selectable: 1,
+            conflict_keys: ["Name:lurrus of the dream-den"],
+          },
+          {
+            source: {
+              type: "Sideboard",
+              data: { sideboard_index: 1, card: { name: "Dark Ritual" } },
+            },
+            count: 1,
+            name: "Dark Ritual",
+            max_selectable: 1,
+            conflict_keys: ["Name:dark ritual"],
+          },
+          {
+            source: {
+              type: "Companion",
+              data: { card: { name: "Lurrus of the Dream-Den" } },
+            },
+            count: 1,
+            name: "Lurrus of the Dream-Den",
+            max_selectable: 1,
+            conflict_keys: ["Name:lurrus of the dream-den"],
+          },
+        ],
+        count: 2,
+        reveal: true,
+        up_to: false,
+        destination: "Hand",
+        selection_mode: "DifferentNames",
+        stage: {
+          type: "RevealForSubsetChoice",
+          data: { chooser: "Opponent", choose_count: 1 },
+        },
+      },
+    };
+    setWaitingFor(waitingFor);
+    render(<CardChoiceModal />);
+
+    const sideboardLurrus = screen.getByRole("button", {
+      name: /Lurrus of the Dream-Den.*From sideboard/i,
+    });
+    const companionLurrus = screen.getByRole("button", {
+      name: /Lurrus of the Dream-Den.*From companion/i,
+    });
+    const darkRitual = screen.getByRole("button", { name: /Dark Ritual/i });
+    const confirmBtn = screen.getByRole("button", { name: "Confirm" });
+
+    // Selecting Sideboard Lurrus disables Companion Lurrus; Confirm stays disabled.
+    fireEvent.click(sideboardLurrus);
+    expect(companionLurrus).toBeDisabled();
+    fireEvent.click(companionLurrus);
+    expect(confirmBtn).toBeDisabled();
+
+    // Selecting Dark Ritual enables Confirm and dispatches [Sideboard(0), Sideboard(1)].
+    fireEvent.click(darkRitual);
+    expect(confirmBtn).toBeEnabled();
+    fireEvent.click(confirmBtn);
+    expect(dispatchMock).toHaveBeenLastCalledWith({
+      type: "ChooseOutsideGameCards",
+      data: {
+        selections: [
+          { type: "Sideboard", data: { sideboard_index: 0 } },
+          { type: "Sideboard", data: { sideboard_index: 1 } },
+        ],
+      },
+    });
+
+    // Deselecting Sideboard Lurrus re-enables Companion Lurrus; selecting
+    // Companion Lurrus + Dark Ritual dispatches [Sideboard(1), Companion].
+    dispatchMock.mockClear();
+    fireEvent.click(sideboardLurrus);
+    expect(companionLurrus).toBeEnabled();
+    fireEvent.click(companionLurrus);
+    expect(sideboardLurrus).toBeDisabled();
+    expect(confirmBtn).toBeEnabled();
+    fireEvent.click(confirmBtn);
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    expect(dispatchMock).toHaveBeenCalledWith({
+      type: "ChooseOutsideGameCards",
+      data: {
+        selections: [
+          { type: "Sideboard", data: { sideboard_index: 1 } },
+          { type: "Companion" },
+        ],
+      },
+    });
+  });
+
+  it("prevents confirming split-card Fire + Ice pair using engine conflict_keys without constraint", () => {
+    // F2 + F3 (CR 709.4a + CR 201.2b): Fire and Ice have different display names
+    // but share conflict_keys `["Name:fire", "Name:ice"]`.
+    const waitingFor: WaitingFor = {
+      type: "OutsideGameChoice",
+      data: {
+        player: 0,
+        source_id: 1,
+        choices: [
+          {
+            source: {
+              type: "Sideboard",
+              data: { sideboard_index: 0, card: { name: "Fire" } },
+            },
+            count: 1,
+            name: "Fire",
+            max_selectable: 1,
+            conflict_keys: ["Name:fire", "Name:ice"],
+          },
+          {
+            source: {
+              type: "Sideboard",
+              data: { sideboard_index: 1, card: { name: "Ice" } },
+            },
+            count: 1,
+            name: "Ice",
+            max_selectable: 1,
+            conflict_keys: ["Name:fire", "Name:ice"],
+          },
+          {
+            source: {
+              type: "Sideboard",
+              data: { sideboard_index: 2, card: { name: "Dark Ritual" } },
+            },
+            count: 1,
+            name: "Dark Ritual",
+            max_selectable: 1,
+            conflict_keys: ["Name:dark ritual"],
+          },
+        ],
+        count: 2,
+        reveal: true,
+        up_to: false,
+        destination: "Hand",
+        selection_mode: "DifferentNames",
+      },
+    };
+    setWaitingFor(waitingFor);
+    render(<CardChoiceModal />);
+
+    const fireBtn = screen.getByRole("button", { name: /^Fire/i });
+    const iceBtn = screen.getByRole("button", { name: /^Ice/i });
+    const ritualBtn = screen.getByRole("button", { name: /Dark Ritual/i });
+    const confirmBtn = screen.getByRole("button", { name: "Confirm" });
+
+    fireEvent.click(fireBtn);
+    expect(iceBtn).toBeDisabled();
+    fireEvent.click(iceBtn);
+    expect(confirmBtn).toBeDisabled();
+
+    fireEvent.click(ritualBtn);
+    expect(confirmBtn).toBeEnabled();
+    fireEvent.click(confirmBtn);
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    expect(dispatchMock).toHaveBeenCalledWith({
+      type: "ChooseOutsideGameCards",
+      data: {
+        selections: [
+          { type: "Sideboard", data: { sideboard_index: 0 } },
+          { type: "Sideboard", data: { sideboard_index: 2 } },
+        ],
       },
     });
   });

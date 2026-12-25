@@ -9719,6 +9719,7 @@ mod tests {
         use crate::types::card::CardFace;
         use crate::types::game_state::{
             OutsideGameChoiceEntry, OutsideGameChoiceSource, OutsideGameChoiceStage,
+            OutsideGameSelectionMode,
         };
 
         let mut state = GameState::new_two_player(42);
@@ -9736,6 +9737,8 @@ mod tests {
                     },
                     count: 4,
                     name: "Doom Blade".to_string(),
+                    max_selectable: None,
+                    conflict_keys: Vec::new(),
                 },
                 OutsideGameChoiceEntry {
                     source: OutsideGameChoiceSource::Sideboard {
@@ -9747,6 +9750,8 @@ mod tests {
                     },
                     count: 1,
                     name: "Dark Ritual".to_string(),
+                    max_selectable: None,
+                    conflict_keys: Vec::new(),
                 },
             ],
             count: 2,
@@ -9761,6 +9766,7 @@ mod tests {
                 chooser: Chooser::Opponent,
                 choose_count: 1,
             },
+            selection_mode: OutsideGameSelectionMode::DifferentNames,
         };
         let dup = GameAction::ChooseOutsideGameCards {
             selections: vec![

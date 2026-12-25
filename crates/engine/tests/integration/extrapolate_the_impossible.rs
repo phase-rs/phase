@@ -9,12 +9,15 @@
 use std::sync::Arc;
 
 use engine::ai_support;
-use engine::game::deck_loading::DeckEntry;
+use engine::database::ComboTable;
+use engine::game::deck_loading::{resolve_player_deck_list, DeckEntry, PlayerDeckList};
+use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{
     filter_state_for_unseated_viewer, filter_state_for_viewer, HIDDEN_CARD_NAME,
 };
-use engine::types::ability::{Chooser, EffectKind};
+use engine::types::ability::{Chooser, EffectKind, TargetRef};
 use engine::types::actions::{GameAction, OutsideGameSelection};
 use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType};
@@ -23,11 +26,14 @@ use engine::types::display_only::DisplayOnly;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    OutsideGameChoiceSource, OutsideGameChoiceStage, PlayerDeckPool, WaitingFor,
-    ZoneOpponentChooserPurpose,
+    CastPaymentMode, OutsideGameChoiceSource, OutsideGameChoiceStage, OutsideGameSelectionMode,
+    PlayerDeckPool, WaitingFor, ZoneOpponentChooserPurpose,
 };
 use engine::types::identifiers::{CardId, ObjectId};
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::interaction::{
+    InteractionAvailability, InteractionOpportunityResponse, InteractionSessionId,
+};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::{CompanionInfo, PlayerId};
 use engine::types::zones::Zone;
@@ -380,6 +386,21 @@ fn vm2_distinct_names_and_exact_two_enforcement_including_cross_source() {
     };
 
     cast_and_accept_extrapolate(&mut legacy, spell2);
+    // Reach-guard: FaceUpExile(exiled_doom) must actually be offered in Stage 1
+    // choices so the rejection below proves a CR 201.2b same-name collision
+    // rather than an absent-source rejection.
+    match &legacy.state().waiting_for {
+        WaitingFor::OutsideGameChoice { choices, .. } => {
+            assert!(
+                choices.iter().any(|c| matches!(
+                    c.source,
+                    OutsideGameChoiceSource::FaceUpExile { object_id } if object_id == exiled_doom
+                )),
+                "pre-M10 Stage 1 must offer FaceUpExile(exiled_doom), got {choices:?}"
+            );
+        }
+        other => panic!("expected pre-M10 Stage 1 OutsideGameChoice, got {other:?}"),
+    }
     assert!(
         legacy
             .act(GameAction::ChooseOutsideGameCards {
@@ -393,14 +414,30 @@ fn vm2_distinct_names_and_exact_two_enforcement_including_cross_source() {
             .is_err(),
         "CR 201.2b: same name across Sideboard and FaceUpExile must be rejected"
     );
+    // Paired cross-source positive reach-guard: FaceUpExile(Doom Blade) + Sideboard(Dark Ritual)
+    // succeeds and advances to Stage 2 with both revealed names.
     legacy
         .act(GameAction::ChooseOutsideGameCards {
             selections: vec![
-                OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                OutsideGameSelection::FaceUpExile {
+                    object_id: exiled_doom,
+                },
                 OutsideGameSelection::Sideboard { sideboard_index: 1 },
             ],
         })
-        .expect("distinct names across sideboard must succeed");
+        .expect("distinct names across FaceUpExile and Sideboard must succeed");
+    match &legacy.state().waiting_for {
+        WaitingFor::OutsideGameChoice {
+            player,
+            choices,
+            stage: OutsideGameChoiceStage::ChooseRevealedSubset { owner },
+            ..
+        } if *player == P1 && *owner == P0 => {
+            let names: Vec<&str> = choices.iter().map(|c| c.name.as_str()).collect();
+            assert_eq!(names, vec!["Doom Blade", "Dark Ritual"]);
+        }
+        other => panic!("expected Stage 2 with Doom Blade + Dark Ritual, got {other:?}"),
+    }
 }
 
 /// VM-3: Optional `"You may"` decline path + paired accept reach-guard (CR 608.2d).
@@ -1349,4 +1386,538 @@ fn multiplayer_stage2_owner_departure_tears_down_without_creating_card() {
     runner
         .act(GameAction::PassPriority)
         .expect("living priority holder must be able to act cleanly after owner departure");
+}
+
+fn advance_to_main_phase_of(runner: &mut GameRunner, player: PlayerId) {
+    for _ in 0..80 {
+        let state = runner.state();
+        if state.active_player == player
+            && state.phase == Phase::PreCombatMain
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+            && state.stack.is_empty()
+        {
+            return;
+        }
+        let action = match state.waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            ref other => panic!("unexpected prompt while advancing turns: {other:?}"),
+        };
+        runner.act(action).expect("turn must advance cleanly");
+    }
+    panic!("never reached {player:?}'s precombat main phase");
+}
+
+/// F1 (CR 723.4 + CR 701.20a): While P1 controls P0's turn via Mindslaver,
+/// P0's unrevealed Stage 1 outside-game pool is visible ONLY to P0, NOT to P1
+/// — across both `filter_state_for_viewer` AND `derive_viewer_interaction`
+/// (with `InputRequired` reach-guard proving `outside_selection_projection` ran
+/// on the redacted state). Once Stage 1 completes, Stage 2's revealed pair
+/// becomes public to both P0 and P1 while the unrevealed 3rd card stays hidden.
+#[test]
+fn f1_mindslaver_turn_controller_cannot_see_unrevealed_stage1_sideboard() {
+    let db = crate::support::shared_card_db().expect("integration fixture card DB must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mindslaver = scenario.add_real_card(P1, "Mindslaver", Zone::Battlefield, db);
+    for _ in 0..4 {
+        scenario.add_basic_land(P1, ManaColor::Blue);
+    }
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Extrapolate the Impossible", false, EXTRAPOLATE_ORACLE)
+        .with_mana_cost(extrapolate_mana_cost())
+        .id();
+    for seat in [P0, P1] {
+        for _ in 0..4 {
+            scenario.add_real_card(seat, "Grizzly Bears", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    engine::game::printed_cards::rehydrate_game_from_card_db(runner.state_mut(), db);
+    runner.state_mut().deck_pools = vec![PlayerDeckPool {
+        player: P0,
+        current_sideboard: Arc::new(vec![
+            sb_entry("Doom Blade", CoreType::Instant, 1),
+            sb_entry("Dark Ritual", CoreType::Instant, 1),
+            sb_entry("Swamp", CoreType::Land, 1),
+        ]),
+        ..Default::default()
+    }];
+
+    // Advance to P1's main phase; P1 activates real printed Mindslaver targeting P0.
+    advance_to_main_phase_of(&mut runner, P1);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: mindslaver,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 activates Mindslaver");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P0)),
+            })
+            .expect("P0 is a legal Mindslaver target");
+    }
+
+    // Advance to P0's controlled turn; verify Mindslaver turn control is active.
+    advance_to_main_phase_of(&mut runner, P0);
+    assert_eq!(
+        runner.state().turn_decision_controller,
+        Some(P1),
+        "reach guard: Mindslaver must make P1 control P0's turn"
+    );
+
+    // Cast P0's Extrapolate the Impossible during P0's controlled turn and accept optional.
+    add_mana_for_extrapolate(&mut runner, P0);
+    let spell_card_id = runner.state().objects[&spell].card_id;
+    engine::game::engine::apply(
+        runner.state_mut(),
+        P1,
+        GameAction::CastSpell {
+            object_id: spell,
+            card_id: spell_card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("P1 casts Extrapolate the Impossible for controlled P0");
+    // Pass priority for both seats until OptionalEffectChoice opens.
+    for _ in 0..8 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { .. }
+        ) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+    ));
+    engine::game::engine::apply(
+        runner.state_mut(),
+        P1,
+        GameAction::DecideOptionalEffect { accept: true },
+    )
+    .expect("accepting optional opens Stage 1");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OutsideGameChoice {
+            player,
+            stage: OutsideGameChoiceStage::RevealForSubsetChoice { .. },
+            ..
+        } if player == P0
+    ));
+
+    // Bind interaction authority and inspect Stage 1 visibility for P0 vs turn-controller P1.
+    bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("f1-stage1".to_string()),
+    )
+    .expect("bind Stage 1 interaction authority");
+
+    // Paired positive reach-guard: P0 (pool owner) sees all 3 unrevealed sideboard cards.
+    let p0_s1 = filter_state_for_viewer(runner.state(), P0);
+    match &p0_s1.waiting_for {
+        WaitingFor::OutsideGameChoice { choices, count, .. } => {
+            assert_eq!(*count, 2);
+            assert_eq!(choices.len(), 3);
+        }
+        other => panic!("expected unredacted Stage 1 for owner P0, got {other:?}"),
+    }
+
+    // CR 723.4: Turn-controller P1 must see ZERO unrevealed sideboard identities
+    // in BOTH `filter_state_for_viewer` AND `derive_viewer_interaction`.
+    let p1_s1 = filter_state_for_viewer(runner.state(), P1);
+    match &p1_s1.waiting_for {
+        WaitingFor::OutsideGameChoice { choices, count, .. } => {
+            assert!(
+                choices.is_empty(),
+                "CR 723.4: Stage 1 must redact unrevealed choices from Mindslaver controller P1"
+            );
+            assert_eq!(
+                *count, 0,
+                "CR 723.4: Stage 1 must redact count from Mindslaver controller P1"
+            );
+        }
+        other => panic!("expected redacted Stage 1 OutsideGameChoice for P1, got {other:?}"),
+    }
+    let p1_s1_json = serde_json::to_string(&p1_s1).expect("serialize p1_s1");
+    for secret in ["Doom Blade", "Dark Ritual", "Swamp"] {
+        assert!(
+            !p1_s1_json.contains(secret),
+            "CR 723.4: filtered Stage 1 state for turn-controller P1 leaked `{secret}`"
+        );
+    }
+
+    let p1_s1_interaction = derive_viewer_interaction(runner.state(), &p1_s1, P1);
+    assert!(
+        p1_s1_interaction.can_submit,
+        "reach-guard: P1 is the authorized turn-control submitter at Stage 1"
+    );
+    assert_eq!(
+        p1_s1_interaction.availability,
+        InteractionAvailability::InputRequired,
+        "reach-guard: derive_viewer_interaction must run outside_selection_projection rather than returning AuthorityUnbound"
+    );
+    assert_eq!(
+        p1_s1_interaction.opportunities.len(),
+        1,
+        "reach-guard: exactly one OutsideSelection opportunity expected"
+    );
+    match &p1_s1_interaction.opportunities[0].response {
+        InteractionOpportunityResponse::Schema { candidates, .. } => {
+            assert!(
+                candidates.is_empty(),
+                "CR 723.4: Stage 1 interaction projection for P1 must contain zero candidate identities, got {candidates:?}"
+            );
+        }
+        other => panic!("expected Select schema opportunity, got {other:?}"),
+    }
+    let p1_s1_interaction_json =
+        serde_json::to_string(&p1_s1_interaction).expect("serialize p1_s1_interaction");
+    for secret in ["Doom Blade", "Dark Ritual", "Swamp"] {
+        assert!(
+            !p1_s1_interaction_json.contains(secret),
+            "CR 723.4: Stage 1 viewer interaction for P1 leaked `{secret}`"
+        );
+    }
+
+    // Paired positive reach-guard: once Stage 1 completes, Stage 2's revealed pair
+    // IS public to both P0 and P1 (CR 701.20a), while unrevealed Swamp stays hidden.
+    runner
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                OutsideGameSelection::Sideboard { sideboard_index: 1 },
+            ],
+        })
+        .expect("Stage 1 advances to Stage 2");
+    bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("f1-stage2".to_string()),
+    )
+    .expect("bind Stage 2 interaction authority");
+
+    for viewer in [P0, P1] {
+        let s2 = filter_state_for_viewer(runner.state(), viewer);
+        match &s2.waiting_for {
+            WaitingFor::OutsideGameChoice { choices, count, .. } => {
+                assert_eq!(*count, 1);
+                let names: Vec<&str> = choices.iter().map(|c| c.name.as_str()).collect();
+                assert_eq!(
+                    names,
+                    vec!["Doom Blade", "Dark Ritual"],
+                    "CR 701.20a: Stage 2 revealed pair must be public to {viewer:?} without Swamp"
+                );
+            }
+            other => panic!("expected public Stage 2 for {viewer:?}, got {other:?}"),
+        }
+    }
+    let p1_s2 = filter_state_for_viewer(runner.state(), P1);
+    let p1_s2_interaction = derive_viewer_interaction(runner.state(), &p1_s2, P1);
+    assert!(p1_s2_interaction.can_submit);
+    assert_eq!(
+        p1_s2_interaction.availability,
+        InteractionAvailability::InputRequired
+    );
+    let p1_s2_interaction_json =
+        serde_json::to_string(&p1_s2_interaction).expect("serialize p1_s2_interaction");
+    assert!(p1_s2_interaction_json.contains("Doom Blade"));
+    assert!(p1_s2_interaction_json.contains("Dark Ritual"));
+    assert!(!p1_s2_interaction_json.contains("Swamp"));
+}
+
+/// F2 (CR 709.4a + CR 201.2b): A split card (`Fire // Ice`) has BOTH names off
+/// the stack. Resolving `["Fire", "Ice"]` via `resolve_player_deck_list` yields
+/// two entries whose `off_stack_names == ["Fire", "Ice"]`, so `[Fire, Ice]` is
+/// infeasible and auto-declines directly to `Priority`. Adding `Dark Ritual`
+/// opens Stage 1, rejects `[Fire, Ice]`, and accepts `[Fire, Dark Ritual]` and
+/// `[Ice, Dark Ritual]`. Also verifies cross-source `FaceUpExile(Fire // Ice)`
+/// + `Sideboard(Ice)` rejection under pre-M10 legacy scope.
+#[test]
+fn f2_split_card_fire_and_ice_cannot_satisfy_different_names() {
+    let db = crate::support::shared_card_db().expect("integration fixture card DB must load");
+
+    // 1. Production deck-loading pipeline with `["Fire", "Ice"]` -> 2 entries, infeasible.
+    let resolved_pair = resolve_player_deck_list(
+        db,
+        &ComboTable::default(),
+        &PlayerDeckList {
+            sideboard: vec!["Fire".to_string(), "Ice".to_string()],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        resolved_pair.sideboard.len(),
+        2,
+        "reach-guard: resolve_player_deck_list must keep separate Fire and Ice entries"
+    );
+    let pair_names: Vec<&str> = resolved_pair
+        .sideboard
+        .iter()
+        .map(|e| e.card.name.as_str())
+        .collect();
+    assert_eq!(pair_names, vec!["Fire", "Ice"]);
+
+    let (mut infeasible_runner, spell_infeasible) = setup_extrapolate_2p(resolved_pair.sideboard);
+    let outcome = infeasible_runner
+        .cast(spell_infeasible)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    assert!(
+        matches!(
+            infeasible_runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P0
+        ),
+        "CR 709.4a + CR 201.2b: [Fire, Ice] cannot satisfy different names and must auto-decline, got {:?}",
+        infeasible_runner.state().waiting_for
+    );
+    assert!(
+        !outcome.events().iter().any(|ev| matches!(
+            ev,
+            GameEvent::EffectResolved {
+                kind: EffectKind::SearchOutsideGame,
+                ..
+            }
+        )),
+        "infeasible [Fire, Ice] auto-decline must emit zero EffectResolved(SearchOutsideGame)"
+    );
+
+    // 2. Production deck-loading pipeline with `["Fire", "Ice", "Dark Ritual"]` -> 3 entries, feasible.
+    let resolved_triple = resolve_player_deck_list(
+        db,
+        &ComboTable::default(),
+        &PlayerDeckList {
+            sideboard: vec![
+                "Fire".to_string(),
+                "Ice".to_string(),
+                "Dark Ritual".to_string(),
+            ],
+            ..Default::default()
+        },
+    );
+    assert_eq!(resolved_triple.sideboard.len(), 3);
+    let triple_names: Vec<&str> = resolved_triple
+        .sideboard
+        .iter()
+        .map(|e| e.card.name.as_str())
+        .collect();
+    assert_eq!(triple_names, vec!["Fire", "Ice", "Dark Ritual"]);
+
+    let (mut runner, spell) = setup_extrapolate_2p(resolved_triple.sideboard.clone());
+    cast_and_accept_extrapolate(&mut runner, spell);
+    match &runner.state().waiting_for {
+        WaitingFor::OutsideGameChoice {
+            choices,
+            selection_mode,
+            ..
+        } => {
+            assert_eq!(*selection_mode, OutsideGameSelectionMode::DifferentNames);
+            assert_eq!(
+                choices[0].conflict_keys,
+                vec!["Name:fire".to_string(), "Name:ice".to_string()]
+            );
+            assert_eq!(
+                choices[1].conflict_keys,
+                vec!["Name:fire".to_string(), "Name:ice".to_string()]
+            );
+            assert_eq!(
+                choices[2].conflict_keys,
+                vec!["Name:dark ritual".to_string()]
+            );
+        }
+        other => panic!("expected Stage 1 OutsideGameChoice, got {other:?}"),
+    }
+
+    // Hostile: [Fire, Ice] rejected.
+    assert!(
+        runner
+            .act(GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                    OutsideGameSelection::Sideboard { sideboard_index: 1 },
+                ],
+            })
+            .is_err(),
+        "CR 709.4a + CR 201.2b: [Fire, Ice] must be rejected"
+    );
+
+    // Paired positive 1: [Fire, Dark Ritual] succeeds.
+    let mut clone_ice_branch = runner.state().clone();
+    runner
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                OutsideGameSelection::Sideboard { sideboard_index: 2 },
+            ],
+        })
+        .expect("[Fire, Dark Ritual] must succeed");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OutsideGameChoice {
+            stage: OutsideGameChoiceStage::ChooseRevealedSubset { owner },
+            ..
+        } if owner == P0
+    ));
+
+    // Paired positive 2: [Ice, Dark Ritual] also succeeds.
+    engine::game::apply_as_current(
+        &mut clone_ice_branch,
+        GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::Sideboard { sideboard_index: 1 },
+                OutsideGameSelection::Sideboard { sideboard_index: 2 },
+            ],
+        },
+    )
+    .expect("[Ice, Dark Ritual] must succeed");
+    assert!(matches!(
+        clone_ice_branch.waiting_for,
+        WaitingFor::OutsideGameChoice {
+            stage: OutsideGameChoiceStage::ChooseRevealedSubset { owner },
+            ..
+        } if owner == P0
+    ));
+
+    // 3. Cross-source pre-M10: FaceUpExile(Fire // Ice) + Sideboard(Ice) rejected;
+    //    FaceUpExile(Fire // Ice) + Sideboard(Dark Ritual) accepted.
+    let mut legacy_scenario = GameScenario::new();
+    legacy_scenario.at_phase(Phase::PreCombatMain);
+    let spell_legacy = legacy_scenario
+        .add_spell_to_hand_from_oracle(P0, "Extrapolate the Impossible", false, EXTRAPOLATE_ORACLE)
+        .with_mana_cost(extrapolate_mana_cost())
+        .id();
+    let exiled_fire_ice = legacy_scenario.add_real_card(P0, "Fire", Zone::Exile, db);
+    let mut legacy = legacy_scenario.build();
+    legacy.state_mut().deck_pools = vec![PlayerDeckPool {
+        player: P0,
+        current_sideboard: Arc::new(vec![
+            resolved_triple.sideboard[1].clone(), // Ice (with off_stack_names ["Fire", "Ice"])
+            resolved_triple.sideboard[2].clone(), // Dark Ritual
+        ]),
+        ..Default::default()
+    }];
+    add_mana_for_extrapolate(&mut legacy, P0);
+    let rules = test_rules_with_legacy(LegacyRuleSet {
+        wish_scope: WishOutsideGameScope::PreM10ReachesExile,
+        ..LegacyRuleSet::default()
+    });
+    legacy.state_mut().format_config = FormatConfig::for_custom_rules(&rules);
+    cast_and_accept_extrapolate(&mut legacy, spell_legacy);
+    assert!(
+        legacy
+            .act(GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::FaceUpExile {
+                        object_id: exiled_fire_ice,
+                    },
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                ],
+            })
+            .is_err(),
+        "CR 709.4a + CR 201.2b: FaceUpExile(Fire // Ice) + Sideboard(Ice) must be rejected"
+    );
+    legacy
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::FaceUpExile {
+                    object_id: exiled_fire_ice,
+                },
+                OutsideGameSelection::Sideboard { sideboard_index: 1 },
+            ],
+        })
+        .expect("FaceUpExile(Fire // Ice) + Sideboard(Dark Ritual) must succeed");
+}
+
+/// F3 (CR 201.2b + CR 702.139a): Engine publishes `OutsideGameSelectionMode::DifferentNames`,
+/// `max_selectable: Some(1)`, and shared `conflict_keys` across Sideboard(Lurrus)
+/// and Companion(Lurrus) in Vintage so the React modal renders mutual exclusion
+/// without interpreting `SearchSelectionConstraint`.
+#[test]
+fn f3_engine_publishes_selection_mode_and_conflict_keys_for_lurrus_and_split_cards() {
+    let (mut runner, spell) = setup_extrapolate_2p(vec![
+        sb_entry("Lurrus of the Dream-Den", CoreType::Creature, 2),
+        sb_entry("Dark Ritual", CoreType::Instant, 1),
+    ]);
+    runner.state_mut().players[0].companion = Some(CompanionInfo {
+        card: sb_entry("Lurrus of the Dream-Den", CoreType::Creature, 1),
+        used: false,
+        printing: DisplayOnly::new(None),
+    });
+
+    cast_and_accept_extrapolate(&mut runner, spell);
+    match &runner.state().waiting_for {
+        WaitingFor::OutsideGameChoice {
+            choices,
+            selection_mode,
+            ..
+        } => {
+            assert_eq!(*selection_mode, OutsideGameSelectionMode::DifferentNames);
+            assert_eq!(choices.len(), 3);
+            for choice in choices {
+                assert_eq!(choice.max_selectable, Some(1));
+            }
+            assert_eq!(
+                choices[0].conflict_keys,
+                vec!["Name:lurrus of the dream-den".to_string()]
+            );
+            assert_eq!(
+                choices[1].conflict_keys,
+                vec!["Name:dark ritual".to_string()]
+            );
+            assert_eq!(
+                choices[2].conflict_keys,
+                vec!["Name:lurrus of the dream-den".to_string()]
+            );
+        }
+        other => panic!("expected Stage 1 OutsideGameChoice, got {other:?}"),
+    }
+
+    // Hostile: Sideboard(Lurrus) + Companion(Lurrus) rejected.
+    assert!(
+        runner
+            .act(GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                    OutsideGameSelection::Companion,
+                ],
+            })
+            .is_err(),
+        "CR 201.2b: Sideboard(Lurrus) + Companion(Lurrus) must be rejected"
+    );
+
+    // Paired positives: BOTH [Companion, Dark Ritual] and [Sideboard(Lurrus), Dark Ritual] succeed.
+    let mut clone_sb = runner.state().clone();
+    runner
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::Companion,
+                OutsideGameSelection::Sideboard { sideboard_index: 1 },
+            ],
+        })
+        .expect("[Companion(Lurrus), Sideboard(Dark Ritual)] must succeed");
+    engine::game::apply_as_current(
+        &mut clone_sb,
+        GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                OutsideGameSelection::Sideboard { sideboard_index: 1 },
+            ],
+        },
+    )
+    .expect("[Sideboard(Lurrus), Sideboard(Dark Ritual)] must succeed");
 }
