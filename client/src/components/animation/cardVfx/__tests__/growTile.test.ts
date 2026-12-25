@@ -27,7 +27,8 @@ vi.mock("../../../../services/scryfall.ts", async (importOriginal) => {
 });
 
 const X = 7;
-const ORACLE = "eef9b8a1-9b3e-4f8e-a0e6-5d1b6c4e8f21";
+const ORACLE = "68954295-54e3-4303-a6bc-fc4547a4e3a3";
+const ORNITHOPTER_ORACLE = "a3a98bc9-caa0-49b7-951c-fe4e4f54e4ba";
 const PRINT_ID = "8f7a1b2c-3d4e-4f50-9a6b-7c8d9e0f1a2b";
 const NORMAL_URL = `https://cards.scryfall.io/normal/front/8/f/${PRINT_ID}.jpg?1783905591`;
 const ART_CROP_URL = `https://cards.scryfall.io/art_crop/front/8/f/${PRINT_ID}.jpg?1783905591`;
@@ -443,7 +444,7 @@ describe("createGrowTile", () => {
     expect(full.querySelector("img.object-cover")).not.toBeNull();
   });
 
-  it("keeps the overlay solid until 0.88 in a dimmed area and takes its opacity at t = 1", async () => {
+  it("keeps the overlay solid until 0.88 in a dimmed area and follows its opacity from then on", async () => {
     const { grow } = await readyGrowTile({ parentOpacity: 0.82 });
     expect(grow.paint(growPose())).toBe(true);
     let root = overlay();
@@ -453,18 +454,26 @@ describe("createGrowTile", () => {
     root = overlay();
     if (!root) throw new Error("expected the grow overlay");
     expect(Number(root.style.opacity)).toBe(1);
+    expect(grow.paint(growPose({ t: 0.94, progress: 0.94 ** 1.6 }))).toBe(true);
+    root = overlay();
+    if (!root) throw new Error("expected the grow overlay");
+    expect(Number(root.style.opacity)).toBeCloseTo(1 + (0.82 - 1) * 0.5, 6);
     expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe(true);
     root = overlay();
     if (!root) throw new Error("expected the grow overlay");
     expect(Number(root.style.opacity)).toBeCloseTo(0.82, 6);
   });
 
-  it("takes a tapped tile's own opacity at landing, not the area above it", async () => {
+  it("takes a tapped tile's own opacity from 0.88 on, not the area above it", async () => {
     const { grow, tile } = await readyGrowTile();
     expect(grow.paint(growPose({ t: 0.5 }))).toBe(true);
     expect(Number(overlay()?.style.opacity)).toBe(1);
     // The tapped permanent settles to 0.85 after the copy was built.
     tile.style.opacity = "0.85";
+    expect(grow.paint(growPose({ t: 0.87, progress: 0.87 ** 1.6 }))).toBe(true);
+    expect(Number(overlay()?.style.opacity)).toBe(1);
+    expect(grow.paint(growPose({ t: 0.99, progress: 0.99 ** 1.6 }))).toBe(true);
+    expect(Number(overlay()?.style.opacity)).toBeCloseTo(1 + (0.85 - 1) * ((0.99 - 0.88) / (1 - 0.88)), 6);
     expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe(true);
     expect(Number(overlay()?.style.opacity)).toBeCloseTo(0.85, 6);
   });
@@ -494,7 +503,11 @@ describe("createGrowTile", () => {
       base_toughness: 2,
       mana_cost: { type: "Cost", shards: [], generic: 0 },
       card_types: { supertypes: [], core_types: ["Artifact", "Creature"], subtypes: ["Thopter"] },
+      color: [],
+      base_color: [],
+      printed_ref: { oracle_id: ORNITHOPTER_ORACLE, face_name: "Ornithopter" },
     });
+    scryfallMock.layouts.set(ORNITHOPTER_ORACLE, "normal");
     placeCard(ornithopter);
     const { tile } = makeTile({ nameText: "Ornithopter" });
     const grow = createGrowTile(X, makeFace());

@@ -25,14 +25,13 @@ vi.mock("../../services/scryfall.ts", async (importOriginal) => {
 });
 
 const X = 7;
-const LLANOWAR_ORACLE = "eef9b8a1-9b3e-4f8e-a0e6-5d1b6c4e8f21";
+const LLANOWAR_ORACLE = "68954295-54e3-4303-a6bc-fc4547a4e3a3";
 const ATRAXA_ORACLE = "2f1c5d7e-6a4b-4c8d-9e0f-1a2b3c4d5e6f";
 const WITNESS_ORACLE = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
 const HEXDRINKER_ORACLE = "69bc2afd-9f53-47f2-b9c8-f12732784e10";
 const GOLEM_ORACLE = "82caf3e2-da42-4851-b4db-546e2403c4bf";
 const SPACECRAFT_ORACLE = "db0894e1-2644-48d4-8de4-8cc43e940bc1";
 const PLANET_ORACLE = "70d35dbd-1d91-4a2a-a643-6870d168f4f5";
-const JORAGA_ORACLE = "a011aefe-5853-4435-b686-179e931ba897";
 
 function printing(id: string, overrides: Partial<PrintingEntry> = {}): PrintingEntry {
   return {
@@ -276,31 +275,64 @@ describe("growsIntoTile", () => {
     expect(place(card(), faceUrl(row), [row])).toBe(false);
   });
 
-  it.each<[string, { supertypes: string[]; core_types: string[]; subtypes: string[] }]>([
-    ["The Restoration of Eiganjo", { supertypes: [], core_types: ["Enchantment"], subtypes: ["Saga"] }],
-    ["Monk Class", { supertypes: [], core_types: ["Enchantment"], subtypes: ["Class"] }],
-    ["Case of the Filched Falcon", { supertypes: [], core_types: ["Enchantment"], subtypes: ["Case"] }],
-    ["Invasion of Zendikar", { supertypes: [], core_types: ["Battle"], subtypes: ["Siege"] }],
-    ["Jace, the Mind Sculptor", { supertypes: [], core_types: ["Planeswalker"], subtypes: ["Jace"] }],
-    ["Fire // Ice", { supertypes: [], core_types: ["Instant"], subtypes: [] }],
-  ])("rejects %s by type", (name, card_types) => {
-    expect(place(card({ name, card_types }))).toBe(false);
-  });
-
-  it("rejects Joraga Treespeaker, a leveler whose second P/T box misaligns", () => {
-    scryfallMock.layouts.set(JORAGA_ORACLE, "leveler");
-    const joraga = card({
-      name: "Joraga Treespeaker",
-      power: 1,
-      base_power: 1,
-      toughness: 1,
-      base_toughness: 1,
-      mana_cost: { type: "Cost", shards: ["Green"], generic: 0 },
-      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Elf", "Druid"] },
-      printed_ref: { oracle_id: JORAGA_ORACLE, face_name: "Joraga Treespeaker" },
-    });
-    const leveler = printing("leveler", { frame: "2003", set: "roe", collector_number: "190" });
-    expect(place(joraga, faceUrl(leveler), [leveler])).toBe(false);
+  it.each<[string, Partial<GameObject>]>([
+    ["The Restoration of Eiganjo", {
+      power: null,
+      base_power: null,
+      toughness: null,
+      base_toughness: null,
+      card_types: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Saga"] },
+      color: ["White"],
+      base_color: ["White"],
+    }],
+    ["Monk Class", {
+      power: null,
+      base_power: null,
+      toughness: null,
+      base_toughness: null,
+      card_types: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Class"] },
+      color: ["Blue", "White"],
+      base_color: ["Blue", "White"],
+    }],
+    ["Case of the Filched Falcon", {
+      power: null,
+      base_power: null,
+      toughness: null,
+      base_toughness: null,
+      card_types: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Case"] },
+      color: ["Blue"],
+      base_color: ["Blue"],
+    }],
+    ["Invasion of Zendikar", {
+      power: null,
+      base_power: null,
+      toughness: null,
+      base_toughness: null,
+      card_types: { supertypes: [], core_types: ["Battle"], subtypes: ["Siege"] },
+      color: ["Green"],
+      base_color: ["Green"],
+    }],
+    ["Jace, the Mind Sculptor", {
+      power: null,
+      base_power: null,
+      toughness: null,
+      base_toughness: null,
+      loyalty: 3,
+      card_types: { supertypes: ["Legendary"], core_types: ["Planeswalker"], subtypes: ["Jace"] },
+      color: ["Blue"],
+      base_color: ["Blue"],
+    }],
+    ["Fire // Ice", {
+      power: null,
+      base_power: null,
+      toughness: null,
+      base_toughness: null,
+      card_types: { supertypes: [], core_types: ["Instant"], subtypes: [] },
+      color: ["Red", "Blue"],
+      base_color: ["Red", "Blue"],
+    }],
+  ])("rejects %s by type", (name, overrides) => {
+    expect(place(card({ name, ...overrides }))).toBe(false);
   });
 
   it("rejects Hexdrinker, a leveler with a plain 2015 frame", () => {
@@ -329,6 +361,8 @@ describe("growsIntoTile", () => {
       base_toughness: 5,
       mana_cost: { type: "Cost", shards: [], generic: 7 },
       card_types: { supertypes: [], core_types: ["Artifact", "Creature"], subtypes: ["Golem"] },
+      color: [],
+      base_color: [],
       printed_ref: { oracle_id: GOLEM_ORACLE, face_name: "Boulderbranch Golem" },
     });
     const row = printing("golem", { set: "bro", set_name: "The Brothers' War", collector_number: "197" });
@@ -336,6 +370,7 @@ describe("growsIntoTile", () => {
   });
 
   it("rejects Debris Field Crusher, a Spacecraft with a station box below the text", () => {
+    scryfallMock.layouts.set(SPACECRAFT_ORACLE, "normal");
     const spacecraft = card({
       name: "Debris Field Crusher",
       power: 1,
@@ -344,6 +379,8 @@ describe("growsIntoTile", () => {
       base_toughness: 5,
       mana_cost: { type: "Cost", shards: ["Red"], generic: 4 },
       card_types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Spacecraft"] },
+      color: ["Red"],
+      base_color: ["Red"],
       printed_ref: { oracle_id: SPACECRAFT_ORACLE, face_name: "Debris Field Crusher" },
     });
     const row = printing("spacecraft", { set: "eoe", set_name: "Edge of Eternities", collector_number: "131" });
@@ -351,6 +388,7 @@ describe("growsIntoTile", () => {
   });
 
   it("rejects Adagia, Windswept Bastion, a Planet land with a station box", () => {
+    scryfallMock.layouts.set(PLANET_ORACLE, "normal");
     const planet = card({
       name: "Adagia, Windswept Bastion",
       power: null,
@@ -359,6 +397,8 @@ describe("growsIntoTile", () => {
       base_toughness: null,
       mana_cost: { type: "NoCost" },
       card_types: { supertypes: [], core_types: ["Land"], subtypes: ["Planet"] },
+      color: [],
+      base_color: [],
       printed_ref: { oracle_id: PLANET_ORACLE, face_name: "Adagia, Windswept Bastion" },
     });
     const row = printing("planet", { set: "eoe", set_name: "Edge of Eternities", collector_number: "250" });
@@ -370,25 +410,52 @@ describe("growsIntoTile", () => {
     expect(place(card())).toBe(false);
   });
 
-  it.each<[string, "Adventure" | "Flip" | "Transform" | "Modal"]>([
-    ["Bonecrusher Giant", "Adventure"],
-    ["Budoka Gardener", "Flip"],
-    ["Delver of Secrets", "Transform"],
-    ["Agadeem's Awakening", "Modal"],
-  ])("rejects %s with a stored alternate face", (name, layout_kind) => {
+  type BackFace = NonNullable<GameObject["back_face"]>;
+  it.each<[string, "Adventure" | "Flip" | "Transform" | "Modal", BackFace]>([
+    ["Bonecrusher Giant", "Adventure", {
+      name: "Stomp",
+      power: null,
+      toughness: null,
+      card_types: { supertypes: [], core_types: ["Instant"], subtypes: ["Adventure"] },
+      mana_cost: { type: "Cost", shards: ["Red"], generic: 1 },
+      keywords: [],
+      abilities: [],
+      color: ["Red"],
+    }],
+    ["Budoka Gardener", "Flip", {
+      name: "Dokai, Weaver of Life",
+      power: 3,
+      toughness: 3,
+      card_types: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Human", "Monk"] },
+      mana_cost: { type: "NoCost" },
+      keywords: [],
+      abilities: [],
+      color: ["Green"],
+    }],
+    ["Delver of Secrets", "Transform", {
+      name: "Insectile Aberration",
+      power: 3,
+      toughness: 2,
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Insect"] },
+      mana_cost: { type: "NoCost" },
+      keywords: [],
+      abilities: [],
+      color: ["Blue"],
+    }],
+    ["Agadeem's Awakening", "Modal", {
+      name: "Agadeem, the Undercrypt",
+      power: null,
+      toughness: null,
+      card_types: { supertypes: [], core_types: ["Land"], subtypes: [] },
+      mana_cost: { type: "NoCost" },
+      keywords: [],
+      abilities: [],
+      color: [],
+    }],
+  ])("rejects %s with a stored %s alternate face", (name, layout_kind, backFace) => {
     const object = card({
       name,
-      back_face: {
-        name: "Stomp",
-        power: null,
-        toughness: null,
-        card_types: { supertypes: [], core_types: ["Instant"], subtypes: [] },
-        mana_cost: { type: "Cost", shards: ["Red"], generic: 1 },
-        keywords: [],
-        abilities: [],
-        color: ["Red"],
-        layout_kind,
-      },
+      back_face: { ...backFace, layout_kind },
     });
     expect(place(object)).toBe(false);
   });

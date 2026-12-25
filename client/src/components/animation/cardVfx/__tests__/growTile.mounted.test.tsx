@@ -10,7 +10,7 @@ import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
 import { createGrowTile, type GrowPaint } from "../growTile.ts";
 
 const X = 7;
-const ORACLE = "eef9b8a1-9b3e-4f8e-a0e6-5d1b6c4e8f21";
+const ORACLE = "68954295-54e3-4303-a6bc-fc4547a4e3a3";
 const PRINT_ID = "8f7a1b2c-3d4e-4f50-9a6b-7c8d9e0f1a2b";
 const NORMAL_URL = `https://cards.scryfall.io/normal/front/8/f/${PRINT_ID}.jpg?1783905591`;
 const ART_CROP_URL = `https://cards.scryfall.io/art_crop/front/8/f/${PRINT_ID}.jpg?1783905591`;

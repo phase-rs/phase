@@ -78,6 +78,13 @@ vi.mock("../QuietRemovalAnimation.tsx", async (importOriginal) => {
   return { QuietRemovalAnimation: vi.fn(actual.QuietRemovalAnimation) };
 });
 
+const warmers = vi.hoisted(() => ({
+  useWarmGrowPrintings: vi.fn(),
+  GrowArtWarmers: vi.fn(() => null),
+}));
+vi.mock("../../../hooks/useWarmGrowPrintings.ts", () => ({ useWarmGrowPrintings: warmers.useWarmGrowPrintings }));
+vi.mock("../GrowArtWarmers.tsx", () => ({ GrowArtWarmers: warmers.GrowArtWarmers }));
+
 const motion = vi.hoisted(() => ({ reduced: false }));
 
 vi.mock("framer-motion", async (importOriginal) => ({
@@ -225,6 +232,12 @@ afterEach(() => {
 });
 
 describe("commit-owned cast and arrival", () => {
+  it("mounts both grow warmers", () => {
+    renderOverlay();
+    expect(warmers.useWarmGrowPrintings).toHaveBeenCalled();
+    expect(warmers.GrowArtWarmers).toHaveBeenCalled();
+  });
+
   // Llanowar Elves — “{T}: Add {G}.”
   it.each(["classic", "webgl"] as const)("uses the applied stack commit, not the offered effect (%s)", (style) => {
     usePreferencesStore.setState({ cardAnimationStyle: style, animationSpeedMultiplier: 1.5 });

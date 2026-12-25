@@ -257,8 +257,8 @@ function buildPicture(
 
   // A non-active player's area is drawn dimmed, and a tapped permanent is
   // translucent; the copy takes both on as it arrives, or the real tile would
-  // step paler at the handover. Read the tile at landing, since it may still
-  // be fading to its resting opacity while the copy is built.
+  // step paler at the handover. Re-read from DIM_FROM on, since the tile may
+  // still be fading to its resting opacity while the copy is built.
   const areaOpacity = () => {
     let dim = 1;
     for (let node: HTMLElement | null = el; node; node = node.parentElement) {
@@ -316,16 +316,18 @@ function buildPicture(
         ? `translate(${x}px, ${y}px)`
         : `translate(${x}px, ${y}px) rotate(${angleDeg}deg) scale(${scaleX * turned}, ${scaleY})`;
       const done = t >= 1;
-      if (done) dim = areaOpacity();
+      if (t >= DIM_FROM) dim = areaOpacity();
       const arriving = Math.min(1, Math.max(0, (t - DIM_FROM) / (1 - DIM_FROM)));
       root.style.opacity = String(1 + (dim - 1) * arriving);
 
       const k = pose.toWidth / W;
       // The tile may have changed since take-off; hand over what it shows now.
-      const now = signature(el.innerHTML);
-      if (done && now !== shown) {
-        shown = now;
-        full.holder.replaceChildren(copyTile().copy);
+      if (done) {
+        const now = signature(el.innerHTML);
+        if (now !== shown) {
+          shown = now;
+          full.holder.replaceChildren(copyTile().copy);
+        }
       }
       full.holder.style.opacity = done ? "1" : "0";
       full.holder.style.transform = `translate(${(-W * k) / 2}px, ${(-H * k) / 2}px) scale(${k})`;
