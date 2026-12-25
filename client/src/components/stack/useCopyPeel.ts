@@ -48,8 +48,8 @@ function newCopy(entryId: ObjectId): SpellCopied | null {
 }
 
 /**
- * CR 707.10: a copy of a spell lifts out of the original and settles into its own
- * place, so it can be told apart from a spell that was cast. Returns whether this
+ * A copy of a spell lifts out of the original and settles into its own place, so
+ * it can be told apart from a spell that was cast. Returns whether this
  * entry flies in that way, so that it takes no other arrival motion. A `speed` of
  * 0, a cancelled presentation or an undo shows it in its place at once, also
  * while it waits.

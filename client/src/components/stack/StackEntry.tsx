@@ -443,7 +443,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // marks it as a token or, for a copy of a card made to be cast (CR 707.12), as a copy.
   const spellObj = isSpell ? objects?.[entry.id] : undefined;
   const markedAsCopy = spellObj?.is_token === true || spellObj?.is_copy === true;
-  // CR 704.5e: a copy ceases to exist as it leaves the stack, before its card has faded; the tag stays on that card.
+  // The copy's game object can be gone before its card has faded; the tag stays on that card.
   const [wasSpellCopy, setWasSpellCopy] = useState(markedAsCopy);
   if (spellObj && markedAsCopy !== wasSpellCopy) setWasSpellCopy(markedAsCopy);
   const isSpellCopy = spellObj ? markedAsCopy : wasSpellCopy;
