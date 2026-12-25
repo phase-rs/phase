@@ -162,7 +162,7 @@ it("rests a landed copy on its entry until the entry can take over", () => {
   expect(onComplete).toHaveBeenCalledTimes(1);
 });
 
-it("keeps the departure face past the midpoint until the arrival picture decodes, then swaps while holding", async () => {
+it("keeps the departure face past the midpoint until the arrival picture decodes, then crosses over while holding", async () => {
   const { advance } = frames();
   const from = { x: 40, y: 270, w: 90, h: 64, angleDeg: 0 };
   const face = { objectId: 7, cardName: "Shivan Dragon", faceIndex: 0, isToken: false };
@@ -203,12 +203,18 @@ it("keeps the departure face past the midpoint until the arrival picture decodes
   await Promise.resolve();
   await Promise.resolve();
   advance(296);
+  // The arriving picture comes in under the leaving one, which fades.
   expect(arrival.style.visibility).toBe("inherit");
+  expect(departure.style.visibility).toBe("inherit");
+  advance(348);
+  expect(Number(departure.style.opacity)).toBeGreaterThan(0);
+  expect(Number(departure.style.opacity)).toBeLessThan(1);
+  advance(420);
   expect(departure.style.visibility).toBe("hidden");
   expect(onComplete).not.toHaveBeenCalled();
 
   holding = false;
-  advance(320);
+  advance(440);
   expect(onComplete).toHaveBeenCalledTimes(1);
 });
 

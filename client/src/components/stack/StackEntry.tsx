@@ -414,7 +414,6 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const localized = useLocalizedCardContent(sourceName);
   const displaySourceName = localized?.name || sourceName;
   const picture = stackEntryPicture(sourceObj, details, sourceName);
-  const { isToken: sourceIsToken, tokenImageRef: sourceTokenImageRef } = picture;
 
   const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useCardImage(picture.cardName, {
     size: "normal",
@@ -1026,7 +1025,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           />
         ) : !src ? (
           // Issue #6156 on the stack: this path is explicitly token-aware
-          // (`sourceIsToken` / `sourceTokenImageRef` above), so an artless
+          // (`stackEntryPicture`), so an artless
           // token's triggered or activated ability landed here and pulsed
           // forever — worse than a blank square, since it implies the art is
           // still coming. Name the source instead.

@@ -135,7 +135,9 @@ describe("where the activation copy lands", () => {
 
     lookup.loading = true;
     useGameStore.setState({ gameState: post });
-    render(<StackEntry entry={stackEntry} index={0} isTop isPending={false} cardSize={{ width: 112, height: 156 }} />);
+    const { container } = render(<StackEntry entry={stackEntry} index={0} isTop isPending={false} cardSize={{ width: 112, height: 156 }} />);
+    // The row is on screen, whole.
+    container.querySelector<HTMLElement>("[data-stack-entry]")!.getBoundingClientRect = () => new DOMRect(600, 100, 112, 156);
     const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
     expect(board.holdLanding?.()).toBe(true);
     now.mockReturnValue(1_399);
