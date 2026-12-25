@@ -2745,10 +2745,10 @@ impl Keyword {
     }
 
     /// CR 702.1d: "with [keyword ability]" means "with a [keyword ability]
-    /// ability", so a parameterized keyword named without its parameter
-    /// ("creature you control with modular") refers to every instance, whatever
-    /// its number or cost. Returns the kind that tests for exactly that, reading
-    /// `name` through the same parameter table as `FromStr`.
+    /// ability", so "creature you control with modular" names a modular ability of
+    /// any number. Looks up the engine kind for a bare parameterized keyword through
+    /// the same parameter table as `FromStr`. The lookup returns one kind and does
+    /// not combine separate kinds such as `Cycling` and `Typecycling` (CR 702.29e).
     ///
     /// `None` when the parameter table does not read `name` with an empty
     /// parameter (not a parameterized keyword, or one such as awaken or enchant

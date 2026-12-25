@@ -100,7 +100,7 @@ fn offered_trigger_targets(runner: &mut GameRunner, mode: Option<usize>) -> Vec<
 }
 
 // CR 702.1d + CR 702.43a: "with modular" covers modular 6, 2 and 1 alike.
-// CR 503.1a: the ability triggers at the beginning of its controller's upkeep.
+// CR 109.5 + CR 603.2b: the ability triggers when its controller's upkeep begins.
 #[test]
 fn arcbound_overseer_upkeep_counters_each_own_modular_creature() {
     let mut scenario = GameScenario::new();
@@ -152,7 +152,8 @@ fn arcbound_overseer_counts_modular_granted_by_blaster() {
     }
 }
 
-// CR 503.1a: "your upkeep" is the upkeep of the ability's controller.
+// CR 109.5: "your upkeep" means the upkeep of the player who controlled Arcbound
+// Overseer when the ability would trigger.
 #[test]
 fn arcbound_overseer_does_not_trigger_on_opponents_upkeep() {
     let mut scenario = GameScenario::new();

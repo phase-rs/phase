@@ -30210,7 +30210,9 @@ mod tests {
     }
 
     /// CR 702.1d: Riveteers Provocateur's "without blitz" excludes every card
-    /// with a blitz ability, whatever its cost.
+    /// with a blitz ability, whatever its cost. The card is digital only; the
+    /// nearest printed "without [keyword]" choice is Mudslide's "tapped creatures
+    /// without flying they control".
     #[test]
     fn parse_choose_creature_card_without_blitz_uses_keyword_kind_filter() {
         let text = "choose a creature card in your hand without blitz";

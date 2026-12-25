@@ -1584,8 +1584,9 @@ mod tests {
         ));
     }
 
-    /// CR 702.1d: a parameterized keyword named without its parameter means any
-    /// ability with that keyword, so it matches by kind.
+    /// CR 702.1d: the engine kinds emitted for bare keyword names. The cycling row
+    /// keeps the existing single-kind mapping, which leaves out typecycling
+    /// (CR 702.29e).
     #[test]
     fn bare_parameterized_keywords_match_by_kind() {
         for (name, expected) in [
@@ -1645,6 +1646,13 @@ mod tests {
     }
 
     /// CR 702.1d: "crew 3" names one exact ability; "modular" names all of them.
+    ///
+    /// The printed anchors are Imposter Mech ("it's a Vehicle artifact with crew 3"),
+    /// The Girl in the Fireplace ("with vanishing 3"), Arcbound Overseer ("with
+    /// modular.") and Mudslide ("tapped creatures without flying they control"). No
+    /// printed card has "vanishing x", "modular attacks" or "without flying and
+    /// crew 2" after "with" or "without"; they are synthetic checks of where the
+    /// match stops.
     #[test]
     fn parameter_guard_keeps_exact_forms_unmatched() {
         for text in [
