@@ -10009,7 +10009,7 @@ pub struct PendingPerCategoryZoneChoice {
 pub struct PendingVoteBallotIteration {
     /// The ability template to instantiate for each remaining voter.
     pub ability_template: Box<AbilityDefinition>,
-    /// CR 701.38d: the voter whose ballot is being carried out while its choice is
+    /// The voter whose ballot is being carried out while its choice is
     /// open. A departure that reseats that choice (CR 800.4g) rebuilds the ballot
     /// for this voter. `None` only in a journaled frame written before this was
     /// recorded: a save that still has such a ballot open is refused
