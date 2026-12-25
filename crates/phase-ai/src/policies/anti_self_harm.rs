@@ -453,7 +453,7 @@ fn score_pre_cast(ctx: &PolicyContext<'_>) -> f64 {
         return legend_penalty + etb_whiff_penalty + copy_whiff_penalty;
     }
 
-    let has_own_creature = beneficial_spell_reaches_an_own_creature(ctx);
+    let has_own_creature = ai_controls_a_creature(ctx);
     // Targeting legality (CR 702.11/702.16/702.18) is owned by the engine.
     // Ask `find_legal_targets` with the spell's own creature-only harmful
     // filter so Shroud, Hexproof-vs-opponents, "Hexproof from [quality]",
@@ -5717,6 +5717,27 @@ mod tests {
         );
     }
 
+    /// The policy's score for an action `ai_player` may take at priority.
+    fn priority_action_score(state: &GameState, ai_player: PlayerId, action: GameAction) -> f64 {
+        let config = AiConfig::default();
+        AntiSelfHarmPolicy.score(&PolicyContext {
+            state,
+            decision: &AiDecisionContext {
+                waiting_for: WaitingFor::Priority { player: ai_player },
+                candidates: Vec::new(),
+            },
+            candidate: &CandidateAction {
+                action,
+                metadata: ActionMetadata::for_actor(Some(ai_player), TacticalClass::Spell),
+            },
+            ai_player,
+            config: &config,
+            context: &crate::context::AiContext::empty(&config.weights),
+            cast_facts: None,
+            search_depth: crate::policies::context::SearchDepth::Root,
+        })
+    }
+
     /// The cast score of an Aura in P0's hand, with a Forest on P1's board and
     /// whatever `opposing` adds there.
     fn aura_cast_score(
@@ -5737,28 +5758,76 @@ mod tests {
             .id();
         let runner = scenario.build();
         let state = runner.state();
-        let config = AiConfig::default();
-        AntiSelfHarmPolicy.score(&PolicyContext {
+        priority_action_score(
             state,
-            decision: &AiDecisionContext {
-                waiting_for: WaitingFor::Priority { player: P0 },
-                candidates: Vec::new(),
+            P0,
+            GameAction::CastSpell {
+                object_id: aura,
+                card_id: state.objects[&aura].card_id,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
             },
-            candidate: &CandidateAction {
-                action: GameAction::CastSpell {
-                    object_id: aura,
-                    card_id: state.objects[&aura].card_id,
-                    targets: Vec::new(),
-                    payment_mode: CastPaymentMode::Auto,
-                },
-                metadata: ActionMetadata::for_actor(Some(P0), TacticalClass::Spell),
-            },
-            ai_player: P0,
-            config: &config,
-            context: &crate::context::AiContext::empty(&config.weights),
-            cast_facts: None,
-            search_depth: crate::policies::context::SearchDepth::Root,
-        })
+        )
+    }
+
+    /// The untap is aimed at the attacker, so the AI needs no creature it may target.
+    #[test]
+    fn maze_of_ith_is_not_priced_as_wasted_against_an_attacker() {
+        use engine::game::combat::AttackTarget;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let attacker = scenario.add_creature(P0, "Colossal Dreadmaw", 6, 6).id();
+        scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+        let maze = scenario
+            .add_land_from_oracle(P1, "Maze of Ith", "{T}: Untap target attacking creature. Prevent all combat damage that would be dealt to and dealt by that creature this turn.")
+            .id();
+        let mut runner = scenario.build();
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+            .expect("the attack is legal");
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+        assert_eq!(runner.state().phase, Phase::DeclareAttackers);
+        let activate = GameAction::ActivateAbility {
+            source_id: maze,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        };
+        assert!(engine::ai_support::legal_actions(runner.state()).contains(&activate));
+        assert_eq!(priority_action_score(runner.state(), P1, activate), 0.0);
+    }
+
+    /// The destroy mode is worth the card without a suspected creature.
+    #[test]
+    fn deadly_complication_is_not_priced_as_wasted_without_a_suspected_creature() {
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::types::mana::ManaColor;
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for color in [ManaColor::Black, ManaColor::Black, ManaColor::Red] {
+            scenario.add_basic_land(P0, color);
+        }
+        let own = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        scenario.add_creature(P1, "Colossal Dreadmaw", 6, 6);
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Deadly Complication", false, "Choose one or both —\n• Destroy target creature.\n• Put a +1/+1 counter on target suspected creature you control. You may have it become no longer suspected.")
+            .with_mana_cost(ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Black, ManaCostShard::Red],
+            })
+            .id();
+        let runner = scenario.build();
+        let state = runner.state();
+        assert!(!state.objects[&own].is_suspected);
+        let cast = GameAction::CastSpell {
+            object_id: spell,
+            card_id: state.objects[&spell].card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        };
+        assert!(engine::ai_support::legal_actions(state).contains(&cast));
+        assert_eq!(priority_action_score(state, P0, cast), 0.0);
     }
 
     #[test]

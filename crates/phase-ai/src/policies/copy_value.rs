@@ -99,14 +99,19 @@ pub(crate) fn score_legend_rule_keep(state: &GameState, keep: ObjectId) -> f64 {
 }
 
 /// CR 704.5j: the legend the AI keeps. Of equals, CR 302.6: the one that is not
-/// summoning sick.
+/// summoning sick, then the older one, which holds any counters and attachments.
 pub(crate) fn legend_rule_keep(state: &GameState, candidates: &[ObjectId]) -> Option<GameAction> {
+    let entry_turn = |id| {
+        let object = state.objects.get(&id)?;
+        object.entered_battlefield_turn
+    };
     candidates
         .iter()
         .max_by(|&&left, &&right| {
             score_legend_rule_keep(state, left)
                 .total_cmp(&score_legend_rule_keep(state, right))
                 .then_with(|| is_summoning_sick(state, right).cmp(&is_summoning_sick(state, left)))
+                .then_with(|| entry_turn(right).cmp(&entry_turn(left)))
         })
         .map(|&keep| GameAction::ChooseLegend { keep })
 }
@@ -943,6 +948,42 @@ mod tests {
             assert_eq!(
                 legend_rule_keep(&state, &order),
                 Some(GameAction::ChooseLegend { keep: ready })
+            );
+        }
+    }
+
+    /// Counters and attachments are on the one that has been around.
+    #[test]
+    fn legend_rule_keeps_the_older_of_two_equal_equipment() {
+        use engine::game::scenario::{GameScenario, P0};
+        use engine::types::counter::CounterType;
+        let text = "Whenever equipped creature deals combat damage, put two charge counters on Umezawa's Jitte.\nRemove a charge counter from Umezawa's Jitte: Choose one —\n• Equipped creature gets +2/+2 until end of turn.\n• Target creature gets -1/-1 until end of turn.\n• You gain 2 life.\nEquip {2}";
+        let mut scenario = GameScenario::new();
+        let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let [old, fresh] = [(); 2].map(|()| {
+            scenario
+                .add_artifact_from_oracle(P0, "Umezawa's Jitte", text)
+                .as_legendary()
+                .with_subtypes(vec!["Equipment"])
+                .with_mana_cost(ManaCost::generic(2))
+                .id()
+        });
+        scenario.with_counter(old, CounterType::Generic("charge".to_string()), 2);
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.turn_number = 5;
+        engine::game::effects::attach::attach_to(state, old, bears);
+        for (id, turn) in [(old, 3), (fresh, 5)] {
+            state.objects.get_mut(&id).unwrap().entered_battlefield_turn = Some(turn);
+        }
+        assert_eq!(
+            score_legend_rule_keep(state, old),
+            score_legend_rule_keep(state, fresh)
+        );
+        for order in [[old, fresh], [fresh, old]] {
+            assert_eq!(
+                legend_rule_keep(state, &order),
+                Some(GameAction::ChooseLegend { keep: old })
             );
         }
     }
