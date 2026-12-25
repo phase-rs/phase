@@ -12061,10 +12061,19 @@ fn live_land_type_setting_dependencies(
     let mut zone_cache = LayerZoneObjectCache::default();
     let mut dependencies = Vec::new();
     for (provider_position, &provider_node) in pending.iter().enumerate() {
+        // CR 707.6 + CR 613.8a: a permanent that becomes a copy of Phantasmal
+        // Terrain has no chosen type. It sets nothing and ends no effect, so no
+        // effect waits for it.
         let Some(setting) = members[provider_node]
             .iter()
             .map(|&entry| sorted[entry])
-            .find(|entry| removes_abilities_in_type_layer(&entry.modification))
+            .find(|entry| {
+                land_type_set_by(
+                    &entry.modification,
+                    effect_chosen_subtype(state, entry).as_deref(),
+                )
+                .is_some()
+            })
         else {
             continue;
         };

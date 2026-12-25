@@ -16,6 +16,7 @@ use engine::ai_support::legal_actions_full;
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
+use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -655,6 +656,100 @@ fn a_basic_land_type_setter_on_urborg_ends_its_effect() {
     committed.resolve();
 
     assert_subtypes(&runner, urborg, &["Island"], "the jinxed Urborg");
+    assert_subtypes(&runner, forest, FOREST, "the other land");
+}
+
+/// CR 707.6 + CR 613.8a: True Polymorph makes Nylea's Presence on Urborg, Tomb
+/// of Yawgmoth a copy of Phantasmal Terrain. The copy did not enter as Phantasmal
+/// Terrain, so no basic land type was chosen for it and it changes nothing about
+/// Urborg. Urborg's effect therefore depends on nothing and applies before the
+/// newer Spreading Seas (CR 613.7).
+#[test]
+fn an_aura_with_no_chosen_land_type_leaves_urborg_in_timestamp_order() {
+    let mut scenario = board();
+    scenario.with_library_top(P0, &["Card A", "Card B"]);
+    scenario.with_library_top(P1, &["Card C", "Card D"]);
+    let urborg = scenario.add_real_card(P0, "Urborg, Tomb of Yawgmoth", Zone::Battlefield, db());
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let plains = scenario.add_real_card(P0, "Plains", Zone::Battlefield, db());
+    let island = scenario.add_real_card(P1, "Island", Zone::Battlefield, db());
+    scenario.add_real_card(P1, "Mycosynth Lattice", Zone::Battlefield, db());
+    let seas = scenario.add_real_card(P0, "Spreading Seas", Zone::Hand, db());
+    let presence = scenario.add_real_card(P1, "Nylea's Presence", Zone::Hand, db());
+    let terrain = scenario.add_real_card(P1, "Phantasmal Terrain", Zone::Hand, db());
+    let polymorph = scenario.add_real_card(P1, "True Polymorph", Zone::Hand, db());
+    add_mana(&mut scenario, P0, &[ManaType::Blue, ManaType::Colorless]);
+    add_mana(
+        &mut scenario,
+        P1,
+        &[
+            ManaType::Green,
+            ManaType::Colorless,
+            ManaType::Blue,
+            ManaType::Blue,
+            ManaType::Blue,
+            ManaType::Blue,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ],
+    );
+    let mut runner = scenario.build();
+
+    runner.cast(seas).target_object(forest).resolve();
+    pass_until(&mut runner, "Spreading Seas' draw", |runner| {
+        runner.state().stack.is_empty()
+    });
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    runner.cast(presence).target_object(urborg).resolve();
+    pass_until(&mut runner, "Nylea's Presence's draw", |runner| {
+        runner.state().stack.is_empty()
+    });
+    runner
+        .cast(terrain)
+        .target_object(island)
+        .choose_option("Mountain")
+        .resolve();
+    assert_subtypes(&runner, island, &["Mountain"], "the Terrain land");
+
+    runner
+        .cast(polymorph)
+        .target_objects(&[presence, terrain])
+        .resolve();
+
+    let copy = &runner.state().objects[&presence];
+    assert_eq!(copy.name, "Phantasmal Terrain", "the copy");
+    assert_eq!(copy.attached_to, Some(AttachTarget::Object(urborg)));
+    assert_subtypes(&runner, forest, &["Island"], "the Spreading Seas land");
+    assert_subtypes(&runner, plains, &["Plains", "Swamp"], "another land");
+    assert_subtypes(&runner, island, &["Mountain"], "the Terrain land");
+}
+
+/// CR 305.7 + CR 613.8a: Phantasmal Terrain on Urborg, Tomb of Yawgmoth with a
+/// chosen type removes the ability that makes each land a Swamp, so Urborg's
+/// effect waits for it and never applies.
+///
+/// A guard: it fails if a chosen-type Aura is never a reason to wait.
+#[test]
+fn an_aura_with_a_chosen_land_type_ends_urborgs_effect() {
+    let mut scenario = board();
+    let urborg = scenario.add_real_card(P0, "Urborg, Tomb of Yawgmoth", Zone::Battlefield, db());
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let terrain = scenario.add_real_card(P0, "Phantasmal Terrain", Zone::Hand, db());
+    add_mana(&mut scenario, P0, &[ManaType::Blue, ManaType::Blue]);
+    let mut runner = scenario.build();
+
+    runner
+        .cast(terrain)
+        .target_object(urborg)
+        .choose_option("Mountain")
+        .resolve();
+
+    assert_subtypes(&runner, urborg, &["Mountain"], "the enchanted Urborg");
     assert_subtypes(&runner, forest, FOREST, "the other land");
 }
 
