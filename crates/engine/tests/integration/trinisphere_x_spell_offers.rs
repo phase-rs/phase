@@ -858,7 +858,7 @@ fn x_spells_are_offered_when_repeated_or_hand_mana_abilities_pay_three() {
                 ("Krark-Clan Ironworks", Battlefield),
             ],
         ),
-        // Two Islands pay for the {G} of each Prophetic Prism.
+        // Two Islands each pay {1} to activate a Prophetic Prism, and the Prisms add {G}{G}.
         (
             "Primordial Hydra",
             (3, ManaColor::Blue),
