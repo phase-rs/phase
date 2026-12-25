@@ -335,7 +335,7 @@ describe("a copied spell lifts off the original", () => {
     const choosing = buildGameState({
       waiting_for: { type: "CopyRetarget", data: { player: 0, copy_id: 20, target_slots: [] } },
     });
-    useGameStore.setState({ gameState: choosing, ...announce(copied(20, 3)) });
+    useGameStore.setState({ gameState: choosing, waitingFor: choosing.waiting_for, ...announce(copied(20, 3)) });
     useGameStore.setState(change);
     useGameStore.setState(announce(copied(21, 3)));
     const { container } = render(<><Entry id={12} /><Entry id={21} /></>);

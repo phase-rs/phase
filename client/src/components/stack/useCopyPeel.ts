@@ -50,7 +50,7 @@ useGameStore.subscribe((state, previous) => {
     }
   }
   // Players get priority only once the copying effect has finished.
-  if (!state.gameState || state.gameState.waiting_for.type === "Priority") beingCopied.clear();
+  if (!state.gameState || state.waitingFor?.type === "Priority") beingCopied.clear();
 });
 
 /** The announcement that this entry is a new copy, if it is one that flies. Any other arrives as any entry does. */
