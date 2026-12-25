@@ -16,6 +16,16 @@ function slotBox(card: HTMLElement): { left: number; right: number } {
 
 let recentre: (() => void) | null = null;
 
+/** Let `button` travel from where it was painted to where it now is, as the row's own transition would.
+ *  Added to any glide still running, so that a second card does not restart it. */
+function glide(button: HTMLElement, from: DOMRect): void {
+  const to = button.getBoundingClientRect();
+  // Painted pixels for each CSS pixel: the screen may be scaled.
+  const step = (from.left - to.left) / (to.width / button.offsetWidth || 1);
+  if (!step || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  button.animate?.([{ translate: `${step}px 0` }, { translate: "0px 0" }], { duration: 220, easing: "cubic-bezier(0.2, 0, 0, 1)", composite: "add" });
+}
+
 /**
  * Centre the band for a hand that just got wider or narrower, from the layout effect of that render. The
  * hand's row takes its new place at once: the cards then make room and follow the row in one movement,
@@ -159,8 +169,12 @@ export function useBandCentring(active: boolean): void {
     }
     recentre = () => {
       const row = document.querySelector<HTMLElement>('[data-slim-hand-band] [data-flex-zone="playerHandRow"]');
+      // The organizer button rides in the row and no card carries it along: it takes the row's glide itself.
+      const button = row?.querySelector<HTMLElement>("[data-hand-organizer]");
+      const from = button?.getBoundingClientRect();
       if (row) row.style.transition = "none";
       measureAndSettle();
+      if (button && from) glide(button, from);
       if (!row) return;
       // Read the new place while no transition applies, so that none starts.
       void row.offsetLeft;

@@ -244,8 +244,8 @@ export function slimHandCardTransition(
   };
 }
 
-/** A leaving card keeps its place in the fan until this is over, so it does not
- *  wait for the spring's slow end. */
+/** A leaving card is shown until this is over, so it does not wait for the
+ *  spring's slow end. */
 export function slimHandCardExit(moves: boolean, speed: number) {
   return { opacity: 0, scale: 0.8, transition: moves ? { duration: 0.33 * speed, ease: "easeOut" as const } : { duration: 0 } };
 }

@@ -107,6 +107,29 @@ describe("centreBandWithHand", () => {
     expect(row.style.transition).toBe("");
   });
 
+  it("lets the organizer button glide the step the row takes at once", () => {
+    const button = element(row, { "data-hand-organizer": "" }, () => box(950, 24));
+    Object.defineProperty(button, "offsetWidth", { get: () => 24 });
+    const animate = vi.fn();
+    button.animate = animate;
+    Object.defineProperty(row, "offsetLeft", { get: () => 0 });
+    renderHook(() => useBandCentring(true));
+
+    centreBandWithHand();
+    expect(animate).not.toHaveBeenCalled();
+
+    // The row's new place shows in the button's box, as in a browser.
+    pilesWidth = 200;
+    button.getBoundingClientRect = () => box(shift() + 950, 24);
+    const before = shift();
+    centreBandWithHand();
+
+    expect(animate).toHaveBeenCalledExactlyOnceWith(
+      [{ translate: `${before - shift()}px 0` }, { translate: "0px 0" }],
+      { duration: 220, easing: "cubic-bezier(0.2, 0, 0, 1)", composite: "add" },
+    );
+  });
+
   it("does not count a card that is leaving as the hand's width", () => {
     const card = (left: number, layer: HTMLElement) => element(layer, { "data-hand-card": "" }, () => box(left, 100));
     const layer = () => element(hand, {}, () => box(0, 0));
