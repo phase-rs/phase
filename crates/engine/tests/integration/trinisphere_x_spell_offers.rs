@@ -789,7 +789,8 @@ fn x_spells_are_offered_when_repeated_or_hand_mana_abilities_pay_three() {
             0,
             &[("Prophetic Prism", Battlefield)],
         ),
-        // The third land's {C} can also pay for Study Hall's second ability, which adds no mana.
+        // Another land's mana can pay the {1} of Study Hall's second ability, which then adds
+        // no more than it costs.
         (
             "Blaze",
             (0, RED),
