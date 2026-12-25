@@ -31550,6 +31550,58 @@ fn rebound_ability(
     Box::new(owned)
 }
 
+/// CR 608.2c + CR 608.2i: count the cards every seat revealed before a token
+/// copies them. A copy's own entry choice, such as Caprichrome's devour artifact
+/// (CR 702.82c), publishes its result as the latest tracked set, so a later read
+/// would miss them. Only the next instruction, checking that same population, is
+/// frozen.
+fn bind_scoped_reveal_count(
+    state: &GameState,
+    reveal: &ResolvedAbility,
+    copy: &mut ResolvedAbility,
+) {
+    let (
+        Effect::RevealTop { .. },
+        Effect::CopyTokenOf {
+            target:
+                TargetFilter::TrackedSetFiltered {
+                    id: TrackedSetId(0),
+                    filter: copied,
+                    caused_by: None,
+                },
+            ..
+        },
+        Some(guarded),
+    ) = (
+        &reveal.effect,
+        &copy.effect,
+        copy.sub_ability.as_deref_mut(),
+    )
+    else {
+        return;
+    };
+    let value = match &guarded.condition {
+        Some(AbilityCondition::QuantityCheck {
+            lhs:
+                lhs @ QuantityExpr::Ref {
+                    qty:
+                        QuantityRef::FilteredTrackedSetSize {
+                            filter,
+                            caused_by: None,
+                            destination: None,
+                        },
+                },
+            ..
+        }) if filter == copied => {
+            crate::game::quantity::resolve_quantity_with_targets(state, lhs, guarded)
+        }
+        _ => return,
+    };
+    if let Some(AbilityCondition::QuantityCheck { lhs, .. }) = &mut guarded.condition {
+        *lhs = QuantityExpr::Fixed { value };
+    }
+}
+
 /// CR 608.2c + CR 701.20d: reordering ends disclosure and publishes the
 /// remainder. Count matches now, leaving the comparison at its written step.
 ///
@@ -32140,6 +32192,7 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
     // still reads (Clown Car). Its lifetime is the resolving stack entry's:
     // cleared in `stack::resolve_top` before an object begins resolving and in
     // `stack::finish_resolving_stack_entry` (CR 608.2c, CR 706.4).
+    // `state.coin_flips_this_resolution` has the same lifetime.
     // CR 101.4 + CR 608.2d: Per-resolution secret-number ledger. A per-player
     // `Effect::Choose { NumberRange }` fan-out records each answer as
     // `ChosenAttribute::Number` on the chooser (`bind_named_choice`), and
@@ -34192,6 +34245,7 @@ fn resolve_chain_body(
                 }
             }
             if let Some(mut after_scope) = after_scope {
+                bind_scoped_reveal_count(state, ability, &mut after_scope);
                 if is_discard_effect(&scoped_template.effect)
                     && scoped_template.context.discard_cause == DiscardCause::Effect
                 {

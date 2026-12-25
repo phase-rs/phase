@@ -1210,6 +1210,7 @@ fn assert_prevented(events: &[GameEvent], source: ObjectId, target: ObjectId, ex
                 source_id,
                 target: TargetRef::Object(object),
                 amount,
+                ..
             } if *source_id == source && *object == target => Some(*amount),
             _ => None,
         })
