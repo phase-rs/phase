@@ -196,7 +196,8 @@ fn public_source<'a>(state: &'a GameState, record: &DamageRecord) -> Option<Publ
             let source = context.identity.reference;
             source.object_id == record.source_id && source.incarnation == incarnation
         })?;
-    // CR 708.9: a face-down card is revealed as it leaves, but it dealt the damage without a name.
+    // CR 708.9: departure reveals a face-down permanent. That reveal does not make its identity
+    // public at the earlier hit.
     if departure.departed_face_down() || may_have_left_as_a_pile(state, departure, context) {
         return None;
     }
