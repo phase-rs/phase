@@ -434,23 +434,29 @@ const LOAD_BOARDS: { name: string; seats: Seat[]; moves: number }[] = [
     seats: [{ lands: 11, artifacts: 7, creatures: 20, tokens: 4, commander: true }, { lands: 3, creatures: 2, tokens: 0 }] },
 ];
 
-/** Every layout the viewer's rows and first creature show in turn, from the first frame a card exists. */
+/** Every layout the viewer's rows and first creature paint in turn, from the first frame a card exists. */
 function recordLoad(page: Page) {
   return page.addInitScript(() => {
     const seen: string[] = [];
     (window as unknown as { loadStates: string[] }).loadStates = seen;
-    const look = () => {
+    const read = () => {
       const area = document.querySelector('[data-testid="player-area-0"]');
       const card = area?.querySelector<HTMLElement>('[data-debug-label="Creatures"] [data-permanent-card]');
-      if (area && card) {
-        const rows = Array.from(area.querySelectorAll<HTMLElement>("[data-rail-yield]"),
-          (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
-        const now = `${rows} card=${card.offsetWidth}`;
-        if (now !== seen[seen.length - 1]) seen.push(now);
-      }
-      requestAnimationFrame(look);
+      if (!area || !card) return;
+      const rows = Array.from(area.querySelectorAll<HTMLElement>("[data-rail-yield]"),
+        (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
+      const now = `${rows} card=${card.offsetWidth}`;
+      if (now !== seen[seen.length - 1]) seen.push(now);
     };
-    requestAnimationFrame(look);
+    // A message posted from a frame's own callback is handled after that frame is painted, so it reads what was on
+    // screen. The callback itself runs before the seat is sized and would count a layout nobody sees.
+    const channel = new MessageChannel();
+    channel.port1.onmessage = read;
+    const frame = () => {
+      channel.port2.postMessage(0);
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
   });
 }
 
