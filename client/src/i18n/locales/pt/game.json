@@ -2323,6 +2323,18 @@
       "more": "Pagar mais uma vez ({{total}} no total)",
       "stop": "Parar em {{declared}}"
     },
+    "teamwork": {
+      "question": "Usar trabalho em equipe {{power}}?",
+      "pay": "Usar trabalho em equipe {{power}}",
+      "description": "Vire qualquer número de criaturas que você controla com poder total igual ou superior a {{power}}",
+      "without": "Continuar sem trabalho em equipe"
+    },
+    "conspire": {
+      "question": "Conspirar?",
+      "pay": "Conspirar",
+      "description": "Vire duas criaturas desviradas que você controla e que tenham, cada uma, uma cor em comum com esta mágica",
+      "without": "Continuar sem conspirar"
+    },
     "casualty": {
       "question": "Pagar baixa {{power}}?",
       "pay": "Pagar baixa {{power}}",

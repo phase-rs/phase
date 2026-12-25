@@ -4315,39 +4315,23 @@ fn declaration_election(state: &GameState, d: &Declaration<'_>) -> bool {
     }
 }
 
-/// CR 702.166a + CR 702.166c: authenticate the printed instance before
-/// asking the producer about feasibility. The keyed queue comparison has
-/// already pinned the whole offered cost to the synthesized one.
-pub(super) fn bargain_declaration(state: &GameState, visible: &[Keyword]) -> Option<()> {
-    let (d, offered) = keyed_declaration(
-        state,
-        AdditionalCostOrigin::Bargain,
-        AdditionalCostRepeatability::Once,
-    )?;
-    let p = d.pending;
-    let head = p.additional_cost_queue.first()?;
-    let spell = &state.objects[&p.object_id];
+/// CR 601.2b: the proof Bargain, Casualty, Teamwork and Conspire share
+/// (Buyback and Offspring keep their own). `evidence` adds what only its
+/// keyword can show, and feasibility is asked last.
+fn printed_once_declaration<T>(
+    state: &GameState,
+    origin: AdditionalCostOrigin,
+    evidence: impl FnOnce(
+        &Declaration<'_>,
+        &crate::types::card::CardFace,
+        &super::game_object::GameObject,
+    ) -> Option<T>,
+) -> Option<T> {
+    let (d, offered) = keyed_declaration(state, origin, AdditionalCostRepeatability::Once)?;
     let face = printed_declaration_face(state, &d)?;
-    if head.origin_ordinal != 0
-        || head.grant_source.is_some()
-        || !declaration_obligations_clear(state, p)
-        || super::casting::has_granted_spell_keyword(state, d.player, p.object_id, |k| {
-            matches!(k, Keyword::Bargain)
-        })
-        || ![
-            face.keywords.as_slice(),
-            &spell.base_keywords,
-            &spell.keywords,
-            visible,
-            &super::casting::effective_spell_keyword_instances(state, d.player, p.object_id),
-        ]
-        .iter()
-        .all(|tier| {
-            tier.iter()
-                .filter(|kw| matches!(kw, Keyword::Bargain))
-                .count()
-                == 1
-        })
+    let p = d.pending;
+    let result = evidence(&d, face, &state.objects[&p.object_id])?;
+    if !declaration_obligations_clear(state, p)
         || !declaration_route(state, &d)
         || !declaration_election(state, &d)
         || !declaration_base(state, &d, None)
@@ -4355,60 +4339,131 @@ pub(super) fn bargain_declaration(state: &GameState, visible: &[Keyword]) -> Opt
     {
         return None;
     }
-    Some(())
+    Some(result)
 }
 
-fn unique_casualty(keywords: &[Keyword]) -> Option<u32> {
-    let mut powers = keywords.iter().filter_map(|keyword| {
-        if let Keyword::Casualty(power) = keyword {
-            Some(*power)
-        } else {
-            None
+/// CR 702.166a + CR 702.166c: authenticate the printed instance before
+/// asking the producer about feasibility. The keyed queue comparison has
+/// already pinned the whole offered cost to the synthesized one.
+pub(super) fn bargain_declaration(state: &GameState, visible: &[Keyword]) -> Option<()> {
+    printed_once_declaration(state, AdditionalCostOrigin::Bargain, |d, face, spell| {
+        let p = d.pending;
+        let head = p.additional_cost_queue.first()?;
+        if head.origin_ordinal != 0
+            || head.grant_source.is_some()
+            || super::casting::has_granted_spell_keyword(state, d.player, p.object_id, |k| {
+                matches!(k, Keyword::Bargain)
+            })
+            || ![
+                face.keywords.as_slice(),
+                &spell.base_keywords,
+                &spell.keywords,
+                visible,
+                &super::casting::effective_spell_keyword_instances(state, d.player, p.object_id),
+            ]
+            .iter()
+            .all(|tier| {
+                tier.iter()
+                    .filter(|kw| matches!(kw, Keyword::Bargain))
+                    .count()
+                    == 1
+            })
+        {
+            return None;
         }
-    });
-    let power = powers.next()?;
-    powers.next().is_none().then_some(power)
+        Some(())
+    })
+}
+
+/// The threshold of the single printed instance `threshold` recognizes: the
+/// same on the face, base, live and disclosed keywords, positive, and within
+/// the signed range the queue builder compares against.
+fn printed_threshold(
+    face: &crate::types::card::CardFace,
+    spell: &super::game_object::GameObject,
+    visible: &[Keyword],
+    threshold: impl Fn(&Keyword) -> Option<u32>,
+) -> Option<u32> {
+    let unique = |keywords: &[Keyword]| {
+        let mut powers = keywords.iter().filter_map(&threshold);
+        let power = powers.next()?;
+        powers.next().is_none().then_some(power)
+    };
+    let power = unique(&face.keywords)?;
+    (power != 0
+        && i32::try_from(power).is_ok()
+        && [spell.base_keywords.as_slice(), &spell.keywords, visible]
+            .iter()
+            .all(|tier| unique(tier) == Some(power)))
+    .then_some(power)
 }
 
 /// CR 702.153a + CR 702.153b: one printed instance sets the minimum power.
 /// The reconstructed queue authenticates the operand and preserves every grant.
 pub(super) fn casualty_declaration(state: &GameState, visible: &[Keyword]) -> Option<u32> {
-    let (d, offered) = keyed_declaration(
-        state,
-        AdditionalCostOrigin::Casualty,
-        AdditionalCostRepeatability::Once,
-    )?;
-    let p = d.pending;
-    let spell = &state.objects[&p.object_id];
-    let face = printed_declaration_face(state, &d)?;
-    let power = unique_casualty(&face.keywords)?;
-    // The queue enumerates live instances before grants, without merging.
-    // Its sole effective instance must therefore be this live keyword at
-    // ordinal zero with no grant source, including for equal-power grants.
-    if power == 0
-        || i32::try_from(power).is_err()
+    printed_once_declaration(state, AdditionalCostOrigin::Casualty, |_, face, spell| {
+        // The queue enumerates live instances before grants, without merging.
+        // Its sole effective instance must therefore be this live keyword at
+        // ordinal zero with no grant source, including for equal-power grants.
+        let power = printed_threshold(face, spell, visible, |k| match k {
+            Keyword::Casualty(power) => Some(*power),
+            _ => None,
+        })?;
         // CR 107.3a + CR 702.153a: a variable "Casualty X" (printed only on
         // a planeswalker, Ob Nixilis, the Adversary) is exported as a fixed
         // 1. The spell-type restriction keeps it on the legacy prompt.
-        || ![&face.card_type, &spell.base_card_types, &spell.card_types]
+        [&face.card_type, &spell.base_card_types, &spell.card_types]
             .iter()
             .all(|ty| {
                 ty.core_types
                     .iter()
                     .any(|t| matches!(t, CoreType::Instant | CoreType::Sorcery))
             })
-        || ![spell.base_keywords.as_slice(), &spell.keywords, visible]
-            .iter()
-            .all(|tier| unique_casualty(tier) == Some(power))
-        || !declaration_obligations_clear(state, p)
-        || !declaration_route(state, &d)
-        || !declaration_election(state, &d)
-        || !declaration_base(state, &d, None)
-        || !additional_cost_declaration_is_offerable(state, d.player, p, offered.clone()).ok()?
-    {
-        return None;
-    }
-    Some(power)
+            .then_some(power)
+    })
+}
+
+/// CR 702.194a: the printed threshold must survive disclosure and fit the
+/// signed aggregate.
+pub(super) fn teamwork_declaration(state: &GameState, visible: &[Keyword]) -> Option<u32> {
+    printed_once_declaration(state, AdditionalCostOrigin::Teamwork, |d, face, spell| {
+        let power = printed_threshold(face, spell, visible, |k| match k {
+            Keyword::Teamwork(power) => Some(*power),
+            _ => None,
+        })?;
+        // An equal grant can merge into the printed instance.
+        let granted =
+            super::casting::has_granted_spell_keyword(state, d.player, d.pending.object_id, |k| {
+                matches!(k, Keyword::Teamwork(_))
+            });
+        (!granted).then_some(power)
+    })
+}
+
+/// CR 702.78a: only an unambiguous printed instance identifies the
+/// two-creature cost.
+pub(super) fn conspire_declaration(state: &GameState, visible: &[Keyword]) -> Option<()> {
+    printed_once_declaration(state, AdditionalCostOrigin::Conspire, |d, face, spell| {
+        let one_instance = [
+            face.keywords.as_slice(),
+            &spell.base_keywords,
+            &spell.keywords,
+            visible,
+        ]
+        .iter()
+        .all(|tier| {
+            tier.iter()
+                .filter(|k| matches!(k, Keyword::Conspire))
+                .count()
+                == 1
+        });
+        // An equal grant can merge into the printed instance.
+        let granted =
+            super::casting::has_granted_spell_keyword(state, d.player, d.pending.object_id, |k| {
+                matches!(k, Keyword::Conspire)
+            });
+        (one_instance && !granted).then_some(())
+    })
 }
 
 /// CR 702.56b + CR 702.157b: each election belongs to its own instance.

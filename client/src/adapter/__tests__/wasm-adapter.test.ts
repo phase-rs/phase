@@ -1039,7 +1039,8 @@ describe("WasmAdapter", () => {
     });
   });
 
-  it.each(["worker", "main thread"])("retains optional cost answers and viewer filtering on %s", async (path) => {
+  it.each(["worker", "main thread"].flatMap(path => [0, 1, 2].map(index => [path, index] as const)))(
+    "retains optional cost answers and viewer filtering on %s %i", async (path, index) => {
     const { kickerActions } = await import("./kickerFixture");
     const { declarationCases, declarationProjection, capturedDeclaration, actionFrames } = await import("./buybackFixture");
     if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
@@ -1054,7 +1055,8 @@ describe("WasmAdapter", () => {
       const key = actionFrames.find(frame => frame === name);
       const capture = key && capturedDeclaration(key);
       const game = () => capture ? { ...buildGameState(), waiting_for: capture.wait } : buildGameState();
-      for (const action of kickerActions) {
+      {
+        const action = kickerActions[index];
         const envelope = { state: game(), derived: deriveChoice(0) };
         const transition = { state: { state: game(), derived: deriveChoice(1) },
           actions: [], autoPassRecommended: false, events: [], viewerInteraction: chooser === 1 ? capture?.interaction : undefined };

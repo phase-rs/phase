@@ -2323,6 +2323,18 @@
       "more": "Noch einmal bezahlen (insgesamt {{total}})",
       "stop": "Bei {{declared}} aufhören"
     },
+    "teamwork": {
+      "question": "Teamwork {{power}} nutzen?",
+      "pay": "Teamwork {{power}} nutzen",
+      "description": "Tappe beliebig viele Kreaturen, die du kontrollierst und die zusammen Stärke {{power}} oder mehr haben",
+      "without": "Ohne Teamwork fortfahren"
+    },
+    "conspire": {
+      "question": "Verschwören?",
+      "pay": "Verschwören",
+      "description": "Tappe zwei ungetappte Kreaturen, die du kontrollierst und die jeweils eine Farbe mit diesem Zauberspruch gemeinsam haben",
+      "without": "Ohne Verschwören fortfahren"
+    },
     "casualty": {
       "question": "Todesopfer {{power}} bezahlen?",
       "pay": "Todesopfer {{power}} bezahlen",

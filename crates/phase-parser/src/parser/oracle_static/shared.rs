@@ -5525,9 +5525,10 @@ pub(crate) fn owned_off_battlefield_card_properties() -> Vec<FilterProp> {
 /// [`owned_off_battlefield_card_properties`]; `CastWithKeyword` checks it against the zone the
 /// card is cast from.
 ///
-/// Do not wire this into [`parse_continuous_subject_filter`] as a general fallback: lines that
-/// decline today, such as Dune Chanter's off-battlefield land type change, would start to parse
-/// with no runtime test behind them.
+/// Do not wire this into [`parse_continuous_subject_filter`] as a general fallback. Its callers
+/// pair the subject with any continuous modification, and granted abilities are not maintained on
+/// cards outside the battlefield. Dune Chanter's compound land type change goes through
+/// `parse_compound_owned_card_type_static`, which accepts only a subtype addition.
 ///
 /// All-consuming: the ENTIRE (trimmed, period-stripped) subject must be exactly
 /// `<type phrase>` + `"cards you own that aren't on the battlefield"`, with

@@ -1,0 +1,254 @@
+// The page callbacks below run in the browser; the Node project this spec is
+// type-checked in has no DOM types of its own.
+/// <reference lib="dom" />
+// A card that melds or turns over is on the board from its update on, so it can be picked there while its picture still loads
+// and moves. A melded permanent's picture slides in from the forge; the permanent itself stands in its place. A card turned face
+// up shows its old face until its picture is there, with its target outline over it.
+//
+// State: the joined game's own WebSocket adapter, board and animation overlay. Playwright sends the server's frames and never
+// answers the new face's picture, so each wait lasts its whole 1.5 s. Card types and stats are the printed ones.
+import { readFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+import { openOnlineFixture } from "./onlineGameFixture";
+
+function readContract(name: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(readFileSync(new URL(`../../fixtures/adapter-contract/${name}`, import.meta.url), "utf8"));
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${name} is not an object`);
+  return Object.fromEntries(Object.entries(value));
+}
+const nativeDefaults = (readContract("state_update.json").data as { state: Record<string, unknown> }).state;
+const nativeObjectDefaults = readContract("game_object.json");
+const nativePlayerDefaults = (nativeDefaults.players as Record<string, unknown>[])[0];
+
+const CARD = 200;
+const PARTNER = 201;
+const FOREST = 300;
+const TOWNSHIP = "Hanweir, the Writhing Township";
+const TRICKSTER = "Coral Trickster";
+
+function permanent(id: number, name: string, coreType: "Land" | "Creature", subtypes: string[], stats: [number, number] | null, overrides: Record<string, unknown> = {}) {
+  const types = { supertypes: [], core_types: [coreType], subtypes };
+  const [power, toughness] = stats ?? [null, null];
+  return {
+    ...nativeObjectDefaults, id, card_id: id, owner: 0, controller: 0, zone: "Battlefield", name, base_name: name,
+    card_types: types, base_card_types: types, power, base_power: power, toughness, base_toughness: toughness,
+    color: [], base_color: [], keywords: [], base_keywords: [], timestamp: 1, entered_battlefield_turn: 0, incarnation: 1,
+    // The server marks each card the viewer may see; a card without it has no name or face to show.
+    display_visible_to_viewer: true, ...overrides,
+  };
+}
+
+const lands = ["Forest", "Island", "Swamp"].map((name, index) => {
+  const land = permanent(FOREST + index, name, "Land", [name], null);
+  const types = { ...land.card_types, supertypes: ["Basic"] };
+  return { ...land, card_types: types, base_card_types: types };
+});
+
+/** The viewer's board; with `choosing`, they pick a target among the card under test and the Forest. */
+function boardState(cards: ReturnType<typeof permanent>[], choosing: boolean) {
+  const objects = [...cards, ...lands];
+  const legal = [{ Object: CARD }, { Object: FOREST }];
+  return {
+    ...nativeDefaults,
+    rng_seed: 1, turn_number: 3, active_player: 0, phase: "PreCombatMain",
+    players: [0, 1].map((id) => ({ ...nativePlayerDefaults, id, life: 20, library: [], hand: [], graveyard: [] })),
+    seat_order: [0, 1],
+    objects: Object.fromEntries(objects.map((object) => [object.id, object])),
+    battlefield: objects.map((object) => object.id),
+    stack: [], exile: [], command_zone: [], next_object_id: 5000,
+    priority_player: 0, priority_passes: [], priority_passing_modes: { 0: "FullControl" },
+    waiting_for: choosing
+      ? {
+          type: "TriggerTargetSelection",
+          data: {
+            player: 0, target_slots: [{ legal_targets: legal, optional: true }],
+            selection: { current_slot: 0, selected_slots: [], current_legal_targets: legal },
+          },
+        }
+      : { type: "Priority", data: { player: 0 } },
+  };
+}
+
+interface Box { x: number; y: number; width: number; height: number }
+/** One frame of the card's tile, from its update on. */
+interface Frame { stage: "waiting" | "sliding" | "rest"; box: Box; hit: boolean }
+/** What a press of the mouse met. */
+interface Press { waiting: boolean; sliding: boolean; oldFace: boolean; outline: string | null }
+type Seen = Window & { __frames: Frame[]; __presses: Press[] };
+
+/** Records the tile in every frame, and holds the sliding picture shortly after its start until `play` is called on it. */
+async function watchTile(page: Page, incarnation: number) {
+  await page.addInitScript(({ selector }) => {
+    const seen = window as unknown as Seen;
+    seen.__frames = [];
+    seen.__presses = [];
+    const tileOf = () => document.querySelector<HTMLElement>(selector);
+    const frame = () => {
+      const tile = tileOf();
+      if (tile && !tile.classList.contains("invisible")) {
+        const { x, y, width, height } = tile.getBoundingClientRect();
+        const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+        seen.__frames.push({
+          stage: tile.hasAttribute("data-tile-landing") ? "sliding" : tile.hasAttribute("data-tile-unpainted") ? "waiting" : "rest",
+          box: { x, y, width, height }, hit: hit !== null && tile.contains(hit),
+        });
+      }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    document.addEventListener("click", () => {
+      const tile = tileOf();
+      const outline = tile?.querySelector<HTMLElement>(":scope > [data-card-affordance-highlight]");
+      seen.__presses.push({
+        waiting: tile?.hasAttribute("data-tile-unpainted") ?? false,
+        sliding: tile?.hasAttribute("data-tile-landing") ?? false,
+        oldFace: tile?.hasAttribute("data-card-turning") ?? false,
+        outline: outline ? getComputedStyle(outline).opacity : null,
+      });
+    }, true);
+    // Runs once the frame that starts the slide is done, before it is painted.
+    new MutationObserver((changes) => {
+      for (const { target } of changes) {
+        if (!(target instanceof HTMLElement) || !target.hasAttribute("data-tile-landing")) continue;
+        for (const animation of target.querySelector(":scope > .card-turn-copy")?.getAnimations() ?? []) {
+          animation.pause();
+          animation.currentTime = 20;
+        }
+      }
+    }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-tile-landing"] });
+  }, { selector: `[data-permanent-card="${CARD}"][data-object-incarnation="${incarnation}"]` });
+}
+
+const frames = (page: Page) => page.evaluate(() => (window as unknown as Seen).__frames);
+const presses = (page: Page) => page.evaluate(() => (window as unknown as Seen).__presses);
+
+/** Joins the game, with the picture of `slow` never answered. */
+async function join(page: Page, state: Record<string, unknown>, slow: string) {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const names = [slow, "Hanweir Battlements", "Hanweir Garrison", "Forest", "Island", "Swamp"];
+  const images = Object.fromEntries(names.map((name, index) => [name.toLowerCase(), {
+    name, mana_cost: "", cmc: 0, type_line: "", colors: [], color_identity: [], keywords: [],
+    oracle_id: `00000000-0000-4000-8000-00000000000${index}`, face_names: [name.toLowerCase()],
+    faces: [{
+      normal: `https://cards.scryfall.io/normal/front/0/0/${index}.jpg`,
+      art_crop: `https://cards.scryfall.io/art_crop/front/0/0/${index}.jpg`,
+    }],
+  }]));
+  await page.route("https://{cards,backs}.scryfall.io/**", (route) => (
+    /\/0\/0\/0\.jpg/.test(route.request().url())
+      ? undefined
+      : route.fulfill({
+          contentType: "image/svg+xml",
+          body: '<svg xmlns="http://www.w3.org/2000/svg" width="626" height="457"><rect width="626" height="457" fill="#345"/></svg>',
+        })
+  ));
+  const online = await openOnlineFixture(page, state, {
+    database: {}, images, playerCount: 2,
+    preferences: {
+      animationSpeedMultiplier: 1, cardAnimationStyle: "classic", vfxQuality: "reduced", battlefieldCardDisplay: "art_crop",
+      cardPreviewMode: "shift", collapseLands: "off",
+    },
+  });
+  await expect(page.locator(`[data-permanent-card="${CARD}"]`)).toBeVisible();
+  // Let the board's entrance settle.
+  await page.waitForTimeout(1500);
+  const picks = () => online.actions.flatMap(({ action }) => (action.type === "ChooseTarget" && action.data.target ? [action.data.target] : []));
+  return { ...online, picks };
+}
+
+/** Waits for the card's tile to carry `attribute`, and returns its place at once: the wait it opens lasts 1.5 s. */
+async function placeOnce(page: Page, attribute: string): Promise<Box> {
+  const found = await page.waitForFunction((selector) => {
+    const box = document.querySelector(selector)?.getBoundingClientRect();
+    return box ? { x: box.x, y: box.y, width: box.width, height: box.height } : null;
+  }, `[data-permanent-card="${CARD}"][${attribute}]`, { polling: "raf", timeout: 30_000 });
+  return (await found.jsonValue())!;
+}
+
+const middle = ({ x, y, width, height }: Box) => [x + width / 2, y + height / 2] as const;
+
+test("a melded permanent is clicked where it stands while its picture loads and slides in, and not where the picture is", async ({ page }) => {
+  await watchTile(page, 2);
+  const { deliver, picks } = await join(page, boardState([
+    permanent(CARD, "Hanweir Battlements", "Land", [], null),
+    permanent(PARTNER, "Hanweir Garrison", "Creature", ["Human", "Soldier"], [2, 3], { color: ["Red"], base_color: ["Red"] }),
+  ], false), TOWNSHIP);
+
+  const types = { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Eldrazi", "Ooze"] };
+  deliver(boardState([permanent(CARD, TOWNSHIP, "Creature", [], [7, 4], {
+    incarnation: 2, merge_kind: "Meld", merged_components: [CARD, PARTNER], card_types: types, base_card_types: types,
+    keywords: ["Trample", "Haste"], base_keywords: ["Trample", "Haste"],
+  })], true), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
+
+  const tile = page.locator(`[data-permanent-card="${CARD}"][data-object-incarnation="2"]`);
+  const picture = tile.locator(":scope > .card-turn-copy");
+  const place = await placeOnce(page, "data-tile-unpainted");
+  await page.mouse.click(...middle(place));
+  await expect.poll(picks).toEqual([{ Object: CARD }]);
+
+  await expect(tile).toHaveAttribute("data-tile-landing", "");
+  await page.mouse.click(...middle(place));
+  await expect.poll(picks).toEqual([{ Object: CARD }, { Object: CARD }]);
+
+  // The nearest spot beside the tile that the sliding picture covers.
+  const beside = await picture.evaluate((copy) => {
+    const from = copy.getBoundingClientRect();
+    const to = copy.parentElement!.getBoundingClientRect();
+    const spots: { x: number; y: number; gap: number }[] = [];
+    for (let x = from.left + 4; x < from.right - 4; x += 4) {
+      for (let y = from.top + 4; y < from.bottom - 4; y += 4) {
+        const gap = Math.max(to.left - x, x - to.right, to.top - y, y - to.bottom);
+        if (gap >= 8) spots.push({ x, y, gap });
+      }
+    }
+    return spots.sort((a, b) => a.gap - b.gap)[0] ?? null;
+  });
+  expect(beside, "the picture is still away from the tile").not.toBeNull();
+  // The answer to the last pick is in, so another pick would be sent.
+  await page.waitForTimeout(250);
+  await page.mouse.click(beside!.x, beside!.y);
+  await page.waitForTimeout(250);
+  expect(picks().filter((target) => "Object" in target && target.Object === CARD)).toHaveLength(2);
+  await page.mouse.click(...middle(place));
+  await expect.poll(async () => (await presses(page)).length).toBe(4);
+  await expect.poll(() => picks().filter((target) => "Object" in target && target.Object === CARD)).toHaveLength(3);
+  const met = await presses(page);
+  expect(met[0]).toMatchObject({ waiting: true, outline: "1" });
+  for (const press of met.slice(1)) expect(press).toMatchObject({ sliding: true, outline: "1" });
+
+  await picture.evaluate((copy) => { for (const animation of copy.getAnimations()) animation.play(); });
+  await expect(picture).toHaveCount(0);
+  await expect(page.getByTestId("meld-forge-animation")).toHaveCount(0);
+
+  const seen = await frames(page);
+  expect(new Set(seen.map(({ stage }) => stage))).toEqual(new Set(["waiting", "sliding", "rest"]));
+  const rest = (await tile.boundingBox())!;
+  // The first frame can come before the row has measured its new card.
+  for (const { box, hit, stage } of seen.slice(1)) {
+    for (const side of ["x", "y", "width", "height"] as const) {
+      expect(Math.abs(box[side] - rest[side]), `${side} while ${stage}`).toBeLessThan(1);
+    }
+    expect(hit, `a click in its place while ${stage}`).toBe(true);
+  }
+});
+
+test("Coral Trickster shows its own target outline and is picked while its old face still shows", async ({ page }) => {
+  await watchTile(page, 1);
+  const { deliver, picks } = await join(page, boardState([
+    permanent(CARD, "", "Creature", [], [2, 2], { face_down: true }),
+  ], false), TRICKSTER);
+
+  // "When this creature is turned face up, you may tap or untap target permanent."
+  deliver(boardState([
+    permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], { color: ["Blue"], base_color: ["Blue"] }),
+  ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
+
+  const tile = page.locator(`[data-permanent-card="${CARD}"]`);
+  await page.mouse.click(...middle(await placeOnce(page, "data-card-turning")));
+  await expect.poll(picks).toEqual([{ Object: CARD }]);
+  expect(await presses(page)).toEqual([{ waiting: false, sliding: false, oldFace: true, outline: "1" }]);
+
+  await expect(tile.locator(":scope > .card-turn-copy")).toHaveCount(0);
+  await expect(tile).toContainText(TRICKSTER);
+});

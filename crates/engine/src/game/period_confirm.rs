@@ -6136,6 +6136,7 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::ColorsInCommandersColorIdentity
         | Q::CommanderManaValue { .. }
         | Q::DieResultCount { .. }
+        | Q::CoinFlipCount { .. }
         | Q::VoteCount { .. } => false,
         Q::ObjectCountDistinct { .. }
         | Q::ObjectCountBySharedQuality { .. }

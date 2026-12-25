@@ -7,7 +7,7 @@ import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
-import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
+import { buildGameObject, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { ArtCropCard } from "../../card/ArtCropCard.tsx";
 import { CardImage } from "../../card/CardImage.tsx";
@@ -17,22 +17,25 @@ import { CardTurnLayer } from "../CardTurnLayer.tsx";
 const pictures = vi.hoisted(() => ({
   /** Card names whose art cannot be had: the tile shows text instead. */
   artless: new Set<string>(),
-  /** A picture the lookup still hands back whatever it is asked. */
-  stale: null as string | null,
+  /** The one picture every request resolves to, or null for each card its own. */
+  shared: null as string | null,
+  /** Card names whose request has no URL yet. */
+  unresolved: new Set<string>(),
   failed: vi.fn(),
 }));
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardBackImage: () => ({ src: "/back.png", isLoading: false }),
   useCardImage: vi.fn((name: string, options?: { size?: string }) => {
-    const found = name !== "" && !pictures.artless.has(name);
-    const file = pictures.stale ?? name;
+    const isLoading = pictures.unresolved.has(name);
+    const found = name !== "" && !isLoading && !pictures.artless.has(name);
+    const file = pictures.shared ?? name;
     return {
       src: found ? `/${file}.png` : null,
       rungs: found && options?.size === "small"
         ? { small: `/${file}-small.png`, normal: `/${file}.png` }
         : undefined,
-      isLoading: false,
+      isLoading,
       advanceFailedSource: pictures.failed,
     };
   }),
@@ -175,7 +178,8 @@ beforeEach(() => {
   usePreferencesStore.setState({ animationSpeedMultiplier: 1, battlefieldCardDisplay: "art_crop" });
   vi.mocked(useCardImage).mockClear();
   pictures.artless.clear();
-  pictures.stale = null;
+  pictures.shared = null;
+  pictures.unresolved.clear();
   pictures.failed.mockClear();
   played = [];
   decode = () => Promise.resolve();
@@ -287,12 +291,45 @@ describe("CardTurnLayer", () => {
     expect(pictures.failed).toHaveBeenCalledWith(`/${BACK}.png`);
   });
 
-  it("turns at once when both faces share one picture", async () => {
-    pictures.stale = "Nezumi Graverobber";
-    await board(stateOf(card(1, "Nezumi Graverobber")), [{ id: 1 }]);
-    commit(stateOf(card(1, "Nighteyes the Desecrator", { transformed: true })), [transformed(1)]);
+  /** The printed card: a 1/1 Human Wizard that transforms into a 3/2 Human Insect. */
+  const delver = () => gameObjectFactory.creature(1, 1).onBattlefield().withId(1).named(FRONT).colored("Blue")
+    .params({ incarnation: 1, card_types: { subtypes: ["Human", "Wizard"] } }).build();
+  const aberration = () => gameObjectFactory.creature(3, 2).onBattlefield().withId(1).named(BACK).colored("Blue")
+    .params({ incarnation: 1, transformed: true, keywords: ["Flying"], card_types: { subtypes: ["Human", "Insect"] } }).build();
+
+  it("turns at once when the new face's request resolves to the picture already decoded", async () => {
+    pictures.shared = "one-picture";
+    await board(stateOf(delver()), [{ id: 1 }]);
+    const decoded = ownImage(1);
+    commit(stateOf(aberration()), [transformed(1)]);
+    expect(copies()).toHaveLength(1);
     await pass(100);
 
+    expect(requestedNames()).toEqual(expect.arrayContaining([FRONT, BACK]));
+    expect(ownImage(1)).toBe(decoded);
+    expect(rotations("y 0deg").length).toBeGreaterThan(0);
+  });
+
+  it("waits for the new face's picture to load when its request first has no URL, even for the same file", async () => {
+    pictures.shared = "one-picture";
+    await board(stateOf(delver()), [{ id: 1 }]);
+    const decoded = ownImage(1);
+    pictures.unresolved.add(BACK);
+    commit(stateOf(aberration()), [transformed(1)]);
+    await pass(100);
+    expect(tile(1).textContent).toContain(BACK);
+    expect(rotations("y 0deg")).toHaveLength(0);
+
+    // The URL arrives, and with it another image element that has loaded nothing.
+    pictures.unresolved.clear();
+    act(() => { useGameStore.setState({ gameState: stateOf(aberration()) }); });
+    await pass(100);
+    expect(ownImage(1)).not.toBe(decoded);
+    expect(ownImage(1)).toHaveAttribute("src", decoded.getAttribute("src"));
+    expect(rotations("y 0deg")).toHaveLength(0);
+
+    await arrive(1);
+    await pass(50);
     expect(rotations("y 0deg").length).toBeGreaterThan(0);
   });
 

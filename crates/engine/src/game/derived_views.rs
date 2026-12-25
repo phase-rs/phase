@@ -863,6 +863,12 @@ pub enum OnceKeywordCost {
     Casualty {
         power: u32,
     },
+    /// CR 702.194a: minimum total power for the printed tap cost.
+    Teamwork {
+        power: u32,
+    },
+    /// CR 702.78a: the two-creature cost has no variable operand.
+    Conspire,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1360,7 +1366,10 @@ fn optional_cost_presentation(
                     next_total: declared.checked_add(1)?,
                 }
             }
-            AdditionalCostOrigin::Bargain | AdditionalCostOrigin::Casualty
+            AdditionalCostOrigin::Bargain
+            | AdditionalCostOrigin::Casualty
+            | AdditionalCostOrigin::Teamwork
+            | AdditionalCostOrigin::Conspire
                 if visible.additional_cost_prompt != pending_cast.additional_cost_prompt
                     || visible.additional_cost_queue != pending_cast.additional_cost_queue =>
             {
@@ -1377,9 +1386,18 @@ fn optional_cost_presentation(
                     power: casting_costs::casualty_declaration(state, &seen.keywords)?,
                 },
             },
+            AdditionalCostOrigin::Teamwork => KeywordCostFamily::Once {
+                cost: OnceKeywordCost::Teamwork {
+                    power: casting_costs::teamwork_declaration(state, &seen.keywords)?,
+                },
+            },
+            AdditionalCostOrigin::Conspire => {
+                casting_costs::conspire_declaration(state, &seen.keywords)?;
+                KeywordCostFamily::Once {
+                    cost: OnceKeywordCost::Conspire,
+                }
+            }
             AdditionalCostOrigin::Kicker
-            | AdditionalCostOrigin::Conspire
-            | AdditionalCostOrigin::Teamwork
             | AdditionalCostOrigin::Gift
             | AdditionalCostOrigin::Printed => return None,
         };

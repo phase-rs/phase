@@ -2969,6 +2969,12 @@ fn mana_ability_announces_x(cost: &Option<AbilityCost>) -> bool {
     cost.as_ref().is_some_and(any_announced_x_leg)
 }
 
+/// CR 107.1c + CR 107.3a: whether the player chooses an amount for this mana
+/// ability's cost: an announced X, or how many counters to remove from its source.
+pub(super) fn mana_ability_cost_amount_is_chosen(cost: &Option<AbilityCost>) -> bool {
+    mana_ability_announces_x(cost) || !chosen_count_self_remove_counter_leaves(cost).is_empty()
+}
+
 /// CR 107.3a + CR 107.3i: the X-announcement prompt for a mana ability's cost —
 /// the resource to name and the largest X the player can pay. With several
 /// X-announcing legs, CR 107.3i makes them share one X, so the announcement is

@@ -2323,6 +2323,18 @@
       "more": "Zapłać jeszcze raz (łącznie {{total}})",
       "stop": "Zakończ na {{declared}}"
     },
+    "teamwork": {
+      "question": "Użyć teamwork {{power}}?",
+      "pay": "Użyj teamwork {{power}}",
+      "description": "Przekręć dowolną liczbę stworów pod twoją kontrolą o łącznej sile co najmniej {{power}}",
+      "without": "Kontynuuj bez teamwork"
+    },
+    "conspire": {
+      "question": "Użyć conspire?",
+      "pay": "Użyj conspire",
+      "description": "Przekręć dwa odkręcone stwory pod twoją kontrolą, z których każdy ma wspólny kolor z tym czarem",
+      "without": "Kontynuuj bez conspire"
+    },
     "casualty": {
       "question": "Zapłacić za casualty {{power}}?",
       "pay": "Zapłać za casualty {{power}}",

@@ -793,6 +793,39 @@ describe("ArtCropCard on a board tile", () => {
     expect(container.querySelector<HTMLElement>('img[src="new.png"]')!.style.opacity).toBe("");
   });
 
+  it("checks who left once for a board, however many of its tiles paint", async () => {
+    mockUseCardImage.mockReturnValue(ready("old.png"));
+    const before = useGameStore.getState().gameState!.objects[101];
+    const ids = Array.from({ length: 12 }, (_, index) => 102 + index);
+    let checks = 0;
+    const remembered = { ...before };
+    // Tiles read their own card only, so each read of this one after its tile is gone is a check.
+    Object.defineProperty(remembered, "zone", { get: () => { checks += 1; return "Battlefield"; } });
+    const seat = () => useGameStore.setState({
+      gameState: {
+        objects: { 101: remembered, ...Object.fromEntries(ids.map((id) => [id, { ...before, id, name: "Elephant" }])) },
+      } as never,
+    });
+    const paintAll = async () => {
+      const { container, unmount } = render(<>{ids.map((id) => <ArtCropCard key={id} objectId={id} keepsFace />)}</>);
+      for (const image of container.querySelectorAll('img[src="old.png"]')) await arrive(image);
+      expect(container.querySelectorAll("[data-painted-face]")).toHaveLength(ids.length);
+      unmount();
+    };
+    seat();
+    const first = render(<ArtCropCard objectId={101} keepsFace />);
+    await arrive(first.container.querySelector('img[src="old.png"]')!);
+    first.unmount();
+
+    checks = 0;
+    await paintAll();
+    expect(checks).toBe(0);
+    // The next update brings another board.
+    seat();
+    await paintAll();
+    expect(checks).toBe(1);
+  });
+
   it("hides no picture at speed zero", async () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
     const { picture } = await showThenTurn();

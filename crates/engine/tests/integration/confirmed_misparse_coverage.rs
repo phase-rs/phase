@@ -18,6 +18,8 @@ use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use engine::types::format::{GameFormat, SelectedFormat};
+use engine::types::keywords::Keyword;
+use engine::types::statics::StaticMode;
 use engine::types::triggers::TriggerMode;
 use serde_json::{Map, Value};
 use strum::IntoEnumIterator;
@@ -692,6 +694,54 @@ fn chromatic_orrery_stale_census_row_is_retired() {
     assert_eq!(restored, raw);
 }
 
+/// Samut, Tyrant of Naktamun's `missing_effect` census row is retired: the
+/// parser already produces the continuous Instant/Sorcery controller-You
+/// AddKeyword SplitSecond static, and the engine enforces split second while
+/// the granted spell resolves (`stack_object_keyword_grants.rs`). Runtime
+/// witness: `samut_split_second_stops_casting_during_its_own_resolution`,
+/// `electrodominance_without_samut_casts_bolt_during_resolution` (no-grant
+/// positive control), and `samut_split_second_rejects_a_stale_resolution_cast_pick`.
+#[test]
+fn samut_tyrant_of_naktamun_stale_census_row_is_retired() {
+    const KEY: &str = "samut, tyrant of naktamun";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name("Samut, Tyrant of Naktamun")
+        .expect("Samut fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the stale fixture marker is removed"
+    );
+    let [stat] = face.static_abilities.as_slice() else {
+        panic!("expected one static, got {:?}", face.static_abilities);
+    };
+    assert_eq!(stat.mode, StaticMode::Continuous);
+    assert_eq!(
+        stat.modifications,
+        [ContinuousModification::AddKeyword {
+            keyword: Keyword::SplitSecond
+        }]
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::MissingEffect);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:missing_effect"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
 const SAND_SCOUT_KEY: &str = "sand scout";
 const SAND_SCOUT_ORACLE: &str = "When this creature enters, if an opponent controls more lands than you, search your library for a Desert card, put it onto the battlefield tapped, then shuffle.\nWhenever one or more land cards are put into your graveyard from anywhere, create a 1/1 red, green, and white Sand Warrior creature token. This ability triggers only once each turn.";
 
@@ -1029,6 +1079,44 @@ fn krarks_thumb_stale_census_row_is_retired() {
     let before = report(&database(&marked));
     assert!(!before[KEY].supported);
     assert_eq!(handlers(&before[KEY]), ["Misparse:missing_effect"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Yusri, Fortune's Flame: "Whenever Yusri attacks, choose a number between 1 and
+/// 5. Flip that many coins. For each flip you win, draw a card. For each flip you
+/// lose, Yusri deals 2 damage to you. If you won five flips this way, you may cast
+/// spells from your hand this turn without paying their mana costs." The coins
+/// follow the chosen number, the damage and the condition count the flips (CR
+/// 705.2), and the free casting lasts the turn (CR 611.2a). Runtime evidence lives
+/// in `yusri_fortunes_flame.rs`.
+#[test]
+fn yusri_fortunes_flame_census_row_is_retired() {
+    const KEY: &str = "yusri, fortune's flame";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the fixed row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name(KEY)
+        .expect("Yusri, Fortune's Flame fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::ConditionWrong);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:condition_wrong"]);
 
     let restored = stamped_export(&marked, committed);
     assert_eq!(restored, raw);

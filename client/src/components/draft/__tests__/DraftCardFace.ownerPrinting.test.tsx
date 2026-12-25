@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { configure, act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { DraftCardInstance, DraftPlayerView } from "../../../adapter/draft-adapter";
@@ -174,6 +174,11 @@ async function paint(image: HTMLElement, url: string, loaded = true) {
 function foil(image: HTMLElement) {
   return image.nextElementSibling?.getAttribute("data-card-foil") ?? null;
 }
+
+// Images appear only after the pack's real-time exit animation and the catalog and
+// printing lookups, which on a busy machine take longer than waitFor's second.
+configure({ asyncUtilTimeout: 5_000 });
+vi.setConfig({ testTimeout: 15_000 });
 
 async function exactImages(name: string, src: string, count = 1) {
   return waitFor(() => {

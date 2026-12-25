@@ -3,8 +3,11 @@ import { motion, useReducedMotion } from "framer-motion";
 
 import type { ObjectId } from "../../adapter/types.ts";
 import {
+  copyTileFace,
   faceKey,
   findTurnTile,
+  fitMarkers,
+  LANDING_ATTRIBUTE,
   TURN_PICTURE_WAIT_MS,
   tilePaintsFace,
   UNPAINTED_ATTRIBUTE,
@@ -14,7 +17,7 @@ import {
 import type { ForgeCues } from "../../animation/presenters/types.ts";
 import { holdFlightVeil, releaseFlightVeilOnCommit } from "../../animation/presenters/flightVeilHold.ts";
 import { trackFlight } from "../../animation/presentationTail.ts";
-import { tileZoom } from "../../animation/tilePose.ts";
+import { tileAngle, tileZoom } from "../../animation/tilePose.ts";
 import { MELD_FORGE_PHASES } from "../../animation/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
@@ -272,7 +275,7 @@ export function MeldForgeAnimation({
 
   // The forge outlives its step: both board cards stay hidden until the update
   // commits, and the finished card stays until the melded tile says it paints it.
-  // The tile can be clicked from the commit on.
+  // The tile stands in its place and can be clicked there from the commit on.
   useLayoutEffect(() => {
     const veils = [holdFlightVeil(survivorId), holdFlightVeil(partnerId)];
     const unveil = () => {
@@ -286,6 +289,12 @@ export function MeldForgeAnimation({
     };
     let frame: number | undefined;
     let handoff: Animation[] = [];
+    let landing: { tile: HTMLElement; picture: HTMLElement } | null = null;
+    const settle = () => {
+      landing?.picture.remove();
+      landing?.tile.removeAttribute(LANDING_ATTRIBUTE);
+      landing = null;
+    };
     let stopWaiting = () => {};
     let untrack = () => {};
     let stopped = false;
@@ -300,6 +309,7 @@ export function MeldForgeAnimation({
       signal?.removeEventListener("abort", cut);
       unveil();
       paint();
+      settle();
       untrack();
     };
     const end = () => {
@@ -316,7 +326,8 @@ export function MeldForgeAnimation({
       end();
     };
 
-    /** Fades the finished card as the real tile moves from under it to its place. */
+    /** Fades the finished card as a picture of the tile moves from under it to the
+     *  tile. The tile itself never moves, so it is clicked where it stands. */
     const land = (tile: HTMLElement | null) => {
       unveil();
       paint();
@@ -328,16 +339,24 @@ export function MeldForgeAnimation({
       const at = tile.getBoundingClientRect();
       const zoom = tileZoom(tile);
       const width = tile.offsetWidth * zoom;
+      // The picture lies in the tile, so a tapped tile turns the way it comes, too.
+      const turn = (-tileAngle(tile) * Math.PI) / 180;
+      const x = (center.x - at.x - at.width / 2) / zoom;
+      const y = (center.y - at.y - at.height / 2) / zoom;
       const from = {
-        translate: `${(center.x - at.x - at.width / 2) / zoom}px ${(center.y - at.y - at.height / 2) / zoom}px`,
+        translate: `${x * Math.cos(turn) - y * Math.sin(turn)}px ${x * Math.sin(turn) + y * Math.cos(turn)}px`,
         scale: String(width ? resultSize.width / width : 1),
-        zIndex: 60,
       };
+      const picture = copyTileFace(tile);
+      landing = { tile, picture };
+      tile.append(picture);
+      fitMarkers(picture, tile);
+      tile.setAttribute(LANDING_ATTRIBUTE, "");
       const fade = root.current.animate([{ opacity: 1 }, { opacity: 0 }], {
         duration: HANDOFF_FADE_MS, fill: "forwards",
       });
-      const move = tile.animate(
-        [from, { translate: "0px 0px", scale: "1", zIndex: 60 }],
+      const move = picture.animate(
+        [from, { translate: "0px 0px", scale: "1" }],
         { duration: LANDING_MS, easing: "cubic-bezier(0.22,1,0.36,1)" },
       );
       handoff = [fade, move];

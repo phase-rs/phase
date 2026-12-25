@@ -2323,6 +2323,18 @@
       "more": "Pagar una vez más ({{total}} en total)",
       "stop": "Parar en {{declared}}"
     },
+    "teamwork": {
+      "question": "¿Usar colaboración {{power}}?",
+      "pay": "Usar colaboración {{power}}",
+      "description": "Gira cualquier cantidad de criaturas que controlas con una fuerza total de {{power}} o más",
+      "without": "Continuar sin colaboración"
+    },
+    "conspire": {
+      "question": "¿Conspirar?",
+      "pay": "Conspirar",
+      "description": "Gira dos criaturas enderezadas que controlas y que compartan cada una un color con este hechizo",
+      "without": "Continuar sin conspirar"
+    },
     "casualty": {
       "question": "¿Pagar victimizar {{power}}?",
       "pay": "Pagar victimizar {{power}}",

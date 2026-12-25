@@ -5382,29 +5382,9 @@ pub(crate) fn type_filter_is_permanent(type_filter: &TypeFilter) -> bool {
         || type_filter_to_core_type(type_filter).is_some_and(CoreType::is_permanent_type)
 }
 
-/// The card type a type-axis filter names, or `None` for a filter that names no
-/// single card type.
+/// The card type a type-axis filter names (`TypeFilter::named_card_type`).
 pub(crate) fn type_filter_to_core_type(type_filter: &TypeFilter) -> Option<CoreType> {
-    match type_filter {
-        TypeFilter::Creature => Some(CoreType::Creature),
-        TypeFilter::Land => Some(CoreType::Land),
-        TypeFilter::Artifact => Some(CoreType::Artifact),
-        TypeFilter::Enchantment => Some(CoreType::Enchantment),
-        TypeFilter::Instant => Some(CoreType::Instant),
-        TypeFilter::Sorcery => Some(CoreType::Sorcery),
-        TypeFilter::Planeswalker => Some(CoreType::Planeswalker),
-        TypeFilter::Battle => Some(CoreType::Battle),
-        // CR 308.1: Kindred maps to its core type.
-        TypeFilter::Kindred => Some(CoreType::Kindred),
-        // CR 314.1: scheme is a card type.
-        TypeFilter::Scheme => Some(CoreType::Scheme),
-        TypeFilter::Permanent
-        | TypeFilter::Card
-        | TypeFilter::Any
-        | TypeFilter::Non(_)
-        | TypeFilter::Subtype(_)
-        | TypeFilter::AnyOf(_) => None,
-    }
+    type_filter.named_card_type()
 }
 
 /// CR 109.4: whether the declared slot names an object that can have a

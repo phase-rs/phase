@@ -243,6 +243,27 @@ impl ReconnectManager {
         self.disconnected.contains_key(&key)
     }
 
+    /// Move one game's records to the seats its players hold after a seat edit.
+    /// Each keeps its deadline and settlement; one whose seat `seat_after`
+    /// answers with `None` is erased with the seat it was about.
+    pub fn reseat_game(
+        &mut self,
+        game_code: &str,
+        seat_after: impl Fn(PlayerId) -> Option<PlayerId>,
+    ) {
+        // Rebuilt from an empty map, so a record cannot overwrite one that has
+        // yet to move out of its way.
+        for (key, mut info) in std::mem::take(&mut self.disconnected) {
+            if info.game_code != game_code {
+                self.disconnected.insert(key, info);
+            } else if let Some(seat) = seat_after(info.player_id) {
+                info.player_id = seat;
+                self.disconnected
+                    .insert(format!("{}:{}", game_code, seat.0), info);
+            }
+        }
+    }
+
     /// Erase every disconnect record belonging to one game. `disconnected` is
     /// keyed per `(game, seat)`, so a game has one entry per lapsed seat and no
     /// keyed `remove` can reach them; the entries carry their own `game_code`,
@@ -316,6 +337,48 @@ mod tests {
             ReconnectResult::Ok { .. }
         ));
         assert!(manager.expired_players(Instant::now()).is_empty());
+    }
+
+    #[test]
+    fn a_seat_edit_moves_one_games_records_with_their_deadlines() {
+        let grace = Duration::from_secs(120);
+        let mut manager = ReconnectManager::new(grace);
+        let left_at = Instant::now();
+        let moments = [1, 2, 3].map(|seconds| left_at + Duration::from_secs(seconds));
+        for (seat, at) in (1..=3).zip(moments) {
+            manager.record_disconnect("GAME01", PlayerId(seat), grace, at);
+        }
+        manager.settle("GAME01", PlayerId(3));
+        manager.record_disconnect("GAME02", PlayerId(2), grace, left_at);
+
+        manager.reseat_game("GAME01", |seat| match seat.0 {
+            2 => Some(PlayerId(1)),
+            3 => Some(PlayerId(2)),
+            _ => None,
+        });
+
+        let left = |game, seat| {
+            manager
+                .absence(game, PlayerId(seat))
+                .map(|away| away.left_at)
+        };
+        assert_eq!(
+            [1, 2, 3].map(|seat| left("GAME01", seat)),
+            [Some(moments[1]), Some(moments[2]), None]
+        );
+        assert_eq!(
+            manager.settlement("GAME01", PlayerId(1)),
+            Some(LapseSettlement::Owed)
+        );
+        assert_eq!(
+            manager.settlement("GAME01", PlayerId(2)),
+            Some(LapseSettlement::Settled)
+        );
+        assert_eq!(left("GAME02", 2), Some(left_at));
+        let just_after_the_first = moments[1] + grace + Duration::from_nanos(1);
+        assert!(manager
+            .expired_players(just_after_the_first)
+            .contains(&("GAME01".to_string(), PlayerId(1))));
     }
 
     #[test]

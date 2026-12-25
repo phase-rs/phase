@@ -2364,6 +2364,18 @@
       "more": "Pay once more ({{total}} total)",
       "stop": "Stop at {{declared}}"
     },
+    "teamwork": {
+      "question": "Use teamwork {{power}}?",
+      "pay": "Use teamwork {{power}}",
+      "description": "Tap any number of creatures you control with total power {{power}} or more",
+      "without": "Continue without teamwork"
+    },
+    "conspire": {
+      "question": "Conspire?",
+      "pay": "Conspire",
+      "description": "Tap two untapped creatures you control that each share a color with this spell",
+      "without": "Continue without conspiring"
+    },
     "casualty": {
       "question": "Pay casualty {{power}}?",
       "pay": "Pay casualty {{power}}",
