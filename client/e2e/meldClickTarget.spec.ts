@@ -157,6 +157,15 @@ async function join(page: Page, state: Record<string, unknown>, slow: string) {
   return { ...online, picks };
 }
 
+/** Waits for the card's tile to carry `attribute`, and returns its place at once: the wait it opens lasts 1.5 s. */
+async function placeOnce(page: Page, attribute: string): Promise<Box> {
+  const found = await page.waitForFunction((selector) => {
+    const box = document.querySelector(selector)?.getBoundingClientRect();
+    return box ? { x: box.x, y: box.y, width: box.width, height: box.height } : null;
+  }, `[data-permanent-card="${CARD}"][${attribute}]`, { polling: "raf", timeout: 30_000 });
+  return (await found.jsonValue())!;
+}
+
 const middle = ({ x, y, width, height }: Box) => [x + width / 2, y + height / 2] as const;
 
 test("a melded permanent is clicked where it stands while its picture loads and slides in, and not where the picture is", async ({ page }) => {
@@ -174,8 +183,7 @@ test("a melded permanent is clicked where it stands while its picture loads and 
 
   const tile = page.locator(`[data-permanent-card="${CARD}"][data-object-incarnation="2"]`);
   const picture = tile.locator(":scope > .card-turn-copy");
-  await expect(tile).toHaveAttribute("data-tile-unpainted", "", { timeout: 30_000 });
-  const place = (await tile.boundingBox())!;
+  const place = await placeOnce(page, "data-tile-unpainted");
   await page.mouse.click(...middle(place));
   await expect.poll(picks).toEqual([{ Object: CARD }]);
 
@@ -237,8 +245,7 @@ test("Coral Trickster shows its own target outline and is picked while its old f
   ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
 
   const tile = page.locator(`[data-permanent-card="${CARD}"]`);
-  await expect(tile).toHaveAttribute("data-card-turning", "");
-  await page.mouse.click(...middle((await tile.boundingBox())!));
+  await page.mouse.click(...middle(await placeOnce(page, "data-card-turning")));
   await expect.poll(picks).toEqual([{ Object: CARD }]);
   expect(await presses(page)).toEqual([{ waiting: false, sliding: false, oldFace: true, outline: "1" }]);
 

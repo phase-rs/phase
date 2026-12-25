@@ -761,7 +761,7 @@ html.game-viewport-lock #root {
   z-index: 60 !important;
 }
 
-[data-tile-landing] > :not(.card-turn-copy, [data-live-mark], .permanent-keyword-trigger, .counted-keyword-strip, .permanent-status-lane) {
+[data-tile-landing] > :not(.card-turn-copy, [data-live-mark], .permanent-keyword-trigger, .counted-keyword-strip, .permanent-status-lane, [data-attack-arrow], [data-tap-flash]) {
   opacity: 0 !important;
 }
 
