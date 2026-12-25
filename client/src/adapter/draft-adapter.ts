@@ -1561,6 +1561,8 @@ export interface DraftWorkspaceAddition {
   basic_land: boolean | null;
   land: boolean | null;
   snow: boolean | null;
+  /** Colored mana this land can produce, WUBRG; `null` when unresolved. */
+  mana_colors: boolean[] | null;
   spell_stack: { row: number; column: number } | null;
 }
 
@@ -1588,6 +1590,8 @@ export interface DraftWorkspaceDeckStatistics {
   type_rows: DraftWorkspaceTypeRow[];
   /** Mana symbols per color, WUBRG. */
   color_pips: number[];
+  /** Lands able to produce each color of mana, WUBRG. */
+  color_sources: number[];
 }
 
 export interface DraftWorkspaceDeckAnalysis {

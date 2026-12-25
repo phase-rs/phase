@@ -33,8 +33,8 @@ export function AverageManaCost({ mean }: { mean: number | null }) {
 }
 
 /**
- * The engine's statistics for the projected Deck: mana symbols per color and
- * card counts per type, basic lands included. Every count, percentage and the
+ * The engine's statistics for the projected Deck: mana symbols and land mana
+ * sources per color, plus card counts per type, basic lands included. Every count, percentage and the
  * total come from the one `analysis` snapshot (which may trail the live Deck
  * while the next answer is pending), so the table never mixes two readings.
  * The rows are withheld while there is no snapshot or the engine has not
@@ -67,6 +67,7 @@ export function DeckStatistics({
               <tr className="border-b border-white/10 text-left text-[0.68rem] uppercase tracking-[0.12em] text-slate-500">
                 <th className="pb-2 font-semibold">{t("limitedDeck.manaColor")}</th>
                 <th className="pb-2 text-right font-semibold">{t("limitedDeck.countInCost")}</th>
+                <th className="pb-2 text-right font-semibold">{t("limitedDeck.manaSources")}</th>
               </tr>
             </thead>
             <tbody>
@@ -79,6 +80,7 @@ export function DeckStatistics({
                     </span>
                   </th>
                   <td className="py-1.5 text-right tabular-nums text-white">{statistics.color_pips[index] ?? 0}</td>
+                  <td className="py-1.5 text-right tabular-nums text-white/80">{statistics.color_sources[index] ?? 0}</td>
                 </tr>
               ))}
             </tbody>

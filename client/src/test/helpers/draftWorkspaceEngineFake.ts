@@ -44,6 +44,8 @@ export interface FakeWorkspaceCard {
   colors?: string[];
   /** Mana symbols per color, WUBRG. */
   pips?: readonly [number, number, number, number, number];
+  /** Colored mana this land can produce, WUBRG. */
+  sources?: readonly [boolean, boolean, boolean, boolean, boolean];
 }
 
 /** Mirrors `draft_core::validation::STANDARD_BASIC_LANDS`. */
@@ -52,6 +54,13 @@ const STANDARD_BASIC_LANDS = new Set([
   "Snow-Covered Plains", "Snow-Covered Island", "Snow-Covered Swamp",
   "Snow-Covered Mountain", "Snow-Covered Forest",
 ]);
+const BASIC_LAND_SUBTYPE_COLORS: Readonly<Record<string, number>> = {
+  Plains: 0,
+  Island: 1,
+  Swamp: 2,
+  Mountain: 3,
+  Forest: 4,
+};
 const MAX_MATERIALIZED_VIRTUAL_ADDITIONS = 1000;
 const TYPE_ROWS: readonly DraftWorkspaceTypeRowKind[] = [
   "Land", "Sorcery", "Creature", "Planeswalker", "Artifact", "Enchantment", "Instant",
@@ -92,10 +101,11 @@ function lookup(name: string, physical?: DraftCardInstance): FakeWorkspaceCard |
   const card = registered.get(name);
   if (card !== undefined) return card;
   if (STANDARD_BASIC_LANDS.has(name)) {
+    const baseName = name.replace(/^Snow-Covered /, "");
     return {
       core_types: ["Land"],
       supertypes: name.startsWith("Snow-Covered ") ? ["Basic", "Snow"] : ["Basic"],
-      subtypes: [],
+      subtypes: baseName in BASIC_LAND_SUBTYPE_COLORS ? [baseName] : [],
       mana_value: 0,
     };
   }
@@ -105,7 +115,7 @@ function lookup(name: string, physical?: DraftCardInstance): FakeWorkspaceCard |
     core_types: ["Artifact", "Creature", "Enchantment", "Instant", "Land", "Planeswalker", "Sorcery", "Battle"]
       .filter((type) => words.includes(type)),
     supertypes: ["Legendary", "Basic", "Snow", "World"].filter((type) => words.includes(type)),
-    subtypes: [],
+    subtypes: Object.keys(BASIC_LAND_SUBTYPE_COLORS).filter((subtype) => words.includes(subtype)),
     mana_value: physical.cmc,
     colors: physical.colors,
   };
@@ -113,6 +123,18 @@ function lookup(name: string, physical?: DraftCardInstance): FakeWorkspaceCard |
 
 const isLand = (card: FakeWorkspaceCard) => card.core_types.includes("Land");
 const isBasicLand = (card: FakeWorkspaceCard) => isLand(card) && (card.supertypes ?? []).includes("Basic");
+
+function fakeLandManaColors(card: FakeWorkspaceCard): [boolean, boolean, boolean, boolean, boolean] {
+  if (!isLand(card)) return [false, false, false, false, false];
+  const colors: [boolean, boolean, boolean, boolean, boolean] = card.sources
+    ? [...card.sources]
+    : [false, false, false, false, false];
+  for (const subtype of card.subtypes ?? []) {
+    const index = BASIC_LAND_SUBTYPE_COLORS[subtype];
+    if (index !== undefined) colors[index] = true;
+  }
+  return colors;
+}
 
 // Every request field defaults when absent, as the Rust DTOs' `#[serde(default)]` do.
 function grantFor(request: DraftWorkspacePolicyRequest, name: string) {
@@ -238,11 +260,17 @@ export async function analyzeWorkspaceDeckFake(request: DraftWorkspaceDeckReques
   const resolvedDeck = deck.flatMap(({ card }) => (card === null ? [] : [card]));
   const curve = [0, 0, 0, 0, 0, 0, 0];
   const pips = [0, 0, 0, 0, 0];
+  const sources = [0, 0, 0, 0, 0];
   let spells = 0;
   let manaValueSum = 0;
   for (const card of resolvedDeck) {
     (card.pips ?? [0, 0, 0, 0, 0]).forEach((count, index) => { pips[index] += count; });
-    if (isLand(card)) continue;
+    if (isLand(card)) {
+      fakeLandManaColors(card).forEach((produces, index) => {
+        if (produces) sources[index] += 1;
+      });
+      continue;
+    }
     spells += 1;
     manaValueSum += card.mana_value ?? 0;
     curve[Math.min(6, card.mana_value ?? 0)] += 1;
@@ -265,12 +293,13 @@ export async function analyzeWorkspaceDeckFake(request: DraftWorkspaceDeckReques
     additions: request.authorized_addition_names.map((name) => {
       const card = resolve(name);
       return card === null
-        ? { name, card_type: null, basic_land: null, land: null, snow: null, spell_stack: null }
+        ? { name, card_type: null, basic_land: null, land: null, snow: null, mana_colors: null, spell_stack: null }
         : {
             name,
             card_type: { supertypes: card.supertypes ?? [], core_types: card.core_types, subtypes: card.subtypes ?? [] },
             basic_land: isBasicLand(card),
             land: isLand(card),
+            mana_colors: fakeLandManaColors(card),
             spell_stack: isLand(card) ? null : {
               row: sectionKind(card) === "creatures" ? 0 : 1, column: card.mana_value ?? 0,
             },
@@ -303,6 +332,7 @@ export async function analyzeWorkspaceDeckFake(request: DraftWorkspaceDeckReques
         count: resolvedDeck.filter((card) => card.core_types.includes(coreType)).length,
       })),
       color_pips: pips,
+      color_sources: sources,
     } : null,
     sections: deckSections(deck),
     land_ids: deck.filter(({ card }) => card !== null && isLand(card)).map(({ id }) => id),

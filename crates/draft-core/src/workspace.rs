@@ -18,6 +18,10 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use engine::database::CardDatabase;
 use engine::game::deck_loading::DeckEntry;
 use engine::game::deck_validation::GrantableCommanderFiller;
+use engine::game::mana_payment::land_subtype_to_mana_type;
+use engine::game::mana_sources::mana_type_to_color;
+use engine::types::ability::{is_mana_ability, AbilityKind, Effect, ManaProduction};
+use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType, Supertype};
 use engine::types::mana::{ManaColor, ManaCost};
 use serde::{Deserialize, Serialize};
@@ -553,6 +557,9 @@ pub struct DraftWorkspaceAddition {
     pub land: Option<bool>,
     /// CR 205.4a: the Snow supertype.
     pub snow: Option<bool>,
+    /// Colored mana this land can produce, WUBRG (CR 105.1 + CR 305.6 + CR 605.1a).
+    /// All-false for nonlands and colorless-only lands; `None` when unresolved.
+    pub mana_colors: Option<[bool; 5]>,
     /// Default two-row mana-value stack for an authorized spell.
     pub spell_stack: Option<DraftSpellStack>,
 }
@@ -588,6 +595,9 @@ pub struct DraftWorkspaceDeckStatistics {
     pub type_rows: Vec<DraftWorkspaceTypeRow>,
     /// Mana symbols of each color across the deck's mana costs, WUBRG.
     pub color_pips: [usize; 5],
+    /// Lands able to produce each color of mana, WUBRG (CR 105.1 + CR 305.6 + CR 605.1a).
+    /// A land able to produce several colors counts once in each of those colors.
+    pub color_sources: [usize; 5],
 }
 
 /// A section of the Deck's listing, in display order.
@@ -691,6 +701,9 @@ struct ResolvedCard {
     mana_value: u32,
     mana_costs: Vec<ManaCost>,
     colors: Vec<String>,
+    /// Colored mana this land can produce, WUBRG (CR 105.1 + CR 305.6 + CR 605.1a).
+    /// Always all-false for nonlands.
+    land_mana_colors: [bool; 5],
 }
 
 impl ResolvedCard {
@@ -722,6 +735,91 @@ impl ResolvedCard {
     }
 }
 
+/// Record the colors a [`ManaProduction`] descriptor can statically produce.
+/// Exhaustive match — no wildcard arm — so any new variant must be classified.
+fn record_mana_production_colors(produced: &ManaProduction, mark: &mut impl FnMut(ManaColor)) {
+    match produced {
+        // CR 106.1a: Fixed and mixed productions name concrete colors.
+        ManaProduction::Fixed { colors, .. } | ManaProduction::Mixed { colors, .. } => {
+            for &color in colors {
+                mark(color);
+            }
+        }
+        // CR 106.1a: One or any combination of colored mana from a fixed option list.
+        ManaProduction::AnyOneColor { color_options, .. }
+        | ManaProduction::AnyCombination { color_options, .. } => {
+            for &color in color_options {
+                mark(color);
+            }
+        }
+        // CR 106.1a: Each combination lists concrete colored mana symbols.
+        ManaProduction::ChoiceAmongCombinations { options } => {
+            for combo in options {
+                for &color in combo {
+                    mark(color);
+                }
+            }
+        }
+        // CR 105.4: A chosen-color producer lets the player pick any of WUBRG on entry.
+        ManaProduction::ChosenColor { .. } => {
+            for color in ManaColor::ALL {
+                mark(color);
+            }
+        }
+        // CR 105.1 + CR 106.1b: Colorless is not a color.
+        ManaProduction::Colorless { .. } => {}
+        // Runtime-state-dependent productions (exiled cards, battlefield permanents,
+        // noted types, trigger events, or commander identity) have no fixed color set
+        // determined from the card alone.
+        ManaProduction::NotedType { .. }
+        | ManaProduction::AnyCombinationOfObjectColors { .. }
+        | ManaProduction::AnyProduceableBy { .. }
+        | ManaProduction::ChoiceAmongExiledColors { .. }
+        | ManaProduction::AnyInCommandersColorIdentity { .. }
+        | ManaProduction::DistinctColorsAmongPermanents { .. }
+        | ManaProduction::AnyOneColorAmongPermanents { .. }
+        | ManaProduction::TriggerEventManaType => {}
+    }
+}
+
+/// Colored mana a land's off-stack face can produce, WUBRG.
+/// CR 305.6 covers intrinsic basic-land-type mana abilities; CR 605.1a covers
+/// explicit activated mana abilities on the land. Nonlands return all-false.
+fn land_mana_colors(card_type: &CardType, face: &CardFace) -> [bool; 5] {
+    if !card_type.core_types.contains(&CoreType::Land) {
+        return [false; 5];
+    }
+    let mut colors = [false; 5];
+    let mut mark = |color: ManaColor| {
+        if let Some(index) = ManaColor::ALL
+            .iter()
+            .position(|&candidate| candidate == color)
+        {
+            colors[index] = true;
+        }
+    };
+    for subtype in &card_type.subtypes {
+        if let Some(mana_type) = land_subtype_to_mana_type(subtype) {
+            if let Some(color) = mana_type_to_color(mana_type) {
+                mark(color);
+            }
+        }
+    }
+    for ability in &face.abilities {
+        if ability.kind != AbilityKind::Activated || !is_mana_ability(ability) {
+            continue;
+        }
+        let mut cursor = Some(ability);
+        while let Some(node) = cursor {
+            if let Effect::Mana { produced, .. } = &*node.effect {
+                record_mana_production_colors(produced, &mut mark);
+            }
+            cursor = node.sub_ability.as_deref();
+        }
+    }
+    colors
+}
+
 /// CR 712.8a + CR 202.3d + CR 709.4b + CR 709.4c: resolve `name` as the whole
 /// card it names, off the battlefield and stack, the way deck admission does:
 /// the engine's deck entry carries the whole card's off-stack type line, mana
@@ -731,11 +829,14 @@ impl ResolvedCard {
 fn resolve_card(db: &CardDatabase, name: &str) -> Option<ResolvedCard> {
     let face = db.get_face_by_name(name)?;
     let entry = DeckEntry::from_resolved_face(db, face, 1);
+    let card_type = entry.off_stack_card_type().clone();
+    let land_mana_colors = land_mana_colors(&card_type, entry.off_stack_face());
     Some(ResolvedCard {
-        card_type: entry.off_stack_card_type().clone(),
+        card_type,
         mana_value: entry.off_stack_mana_value(),
         mana_costs: entry.off_stack_mana_costs().to_vec(),
         colors: crate::cube::card_colors(db, &entry),
+        land_mana_colors,
     })
 }
 
@@ -769,6 +870,7 @@ pub fn analyze_workspace_deck(
                 land: Some(card.is_land()),
                 spell_stack: card.spell_stack(),
                 snow: Some(card.card_type.supertypes.contains(&Supertype::Snow)),
+                mana_colors: Some(card.land_mana_colors),
             },
             None => DraftWorkspaceAddition {
                 name: name.clone(),
@@ -776,6 +878,7 @@ pub fn analyze_workspace_deck(
                 basic_land: None,
                 land: None,
                 snow: None,
+                mana_colors: None,
                 spell_stack: None,
             },
         })
@@ -957,6 +1060,7 @@ fn deck_statistics(deck: &[&ResolvedCard]) -> DraftWorkspaceDeckStatistics {
     let mut mana_value_sum = 0u64;
     let mut spells = 0usize;
     let mut color_pips = [0usize; 5];
+    let mut color_sources = [0usize; 5];
     for card in deck {
         // CR 709.4b: a split card's symbols are read from each half's cost.
         // A hybrid symbol shows each of its colors; a Phyrexian or monocolored
@@ -973,6 +1077,11 @@ fn deck_statistics(deck: &[&ResolvedCard]) -> DraftWorkspaceDeckStatistics {
             }
         }
         if card.is_land() {
+            for (index, produces) in card.land_mana_colors.into_iter().enumerate() {
+                if produces {
+                    color_sources[index] += 1;
+                }
+            }
             continue;
         }
         spells += 1;
@@ -1001,6 +1110,7 @@ fn deck_statistics(deck: &[&ResolvedCard]) -> DraftWorkspaceDeckStatistics {
             })
             .collect(),
         color_pips,
+        color_sources,
     }
 }
 
@@ -1813,6 +1923,7 @@ mod tests {
         assert_eq!(row(&statistics, CoreType::Land), 1);
         assert_eq!(row(&statistics, CoreType::Creature), 2);
         assert_eq!(statistics.color_pips, [0, 0, 1, 0, 1]);
+        assert_eq!(statistics.color_sources, [0, 0, 0, 0, 0]);
         assert_eq!(analysis.nonbasic_physical_deck_ids, names(&["elves"]));
         assert_eq!(analysis.removable_virtual_ids, names(&["ruins", "corpse"]));
         assert!(analysis.unresolved_ids.is_empty());
@@ -2187,5 +2298,253 @@ mod tests {
                 "additions": [{ "name": "Island", "count": 2 }]
             })
         );
+    }
+
+    /// CR 105.1 + CR 305.6 + CR 605.1a: `color_sources` counts lands able to
+    /// produce each color of mana (WUBRG), counting multi-color lands once per
+    /// producible color, deduplicating basic subtypes against explicit mana
+    /// abilities, and ignoring colorless-only lands and nonland mana dorks.
+    #[test]
+    fn color_sources_counts_land_mana_production_across_subtypes_and_abilities() {
+        let no_cost = json!({ "type": "NoCost" });
+        let tap_cost = json!({ "type": "Tap" });
+        let mana_ability = |produced: Value| {
+            json!({
+                "kind": "Activated",
+                "cost": tap_cost,
+                "effect": {
+                    "type": "Mana",
+                    "produced": produced,
+                },
+            })
+        };
+        let with_abilities = |mut record: Value, abilities: Vec<Value>| {
+            record["abilities"] = Value::Array(abilities);
+            record
+        };
+
+        let db = fixture_db(&[
+            (
+                "plains",
+                with_abilities(
+                    face(
+                        "Plains",
+                        "o-plains",
+                        no_cost.clone(),
+                        &["Basic"],
+                        &["Land"],
+                        &["Plains"],
+                    ),
+                    vec![mana_ability(
+                        json!({ "type": "Fixed", "colors": ["White"] }),
+                    )],
+                ),
+            ),
+            (
+                "snow-covered island",
+                face(
+                    "Snow-Covered Island",
+                    "o-snow-island",
+                    no_cost.clone(),
+                    &["Basic", "Snow"],
+                    &["Land"],
+                    &["Island"],
+                ),
+            ),
+            (
+                "dimir guildgate",
+                with_abilities(
+                    face(
+                        "Dimir Guildgate",
+                        "o-dimir",
+                        no_cost.clone(),
+                        &[],
+                        &["Land"],
+                        &["Gate"],
+                    ),
+                    vec![mana_ability(
+                        json!({ "type": "AnyOneColor", "color_options": ["Blue", "Black"] }),
+                    )],
+                ),
+            ),
+            (
+                "mana confluence",
+                with_abilities(
+                    face(
+                        "Mana Confluence",
+                        "o-confluence",
+                        no_cost.clone(),
+                        &[],
+                        &["Land"],
+                        &[],
+                    ),
+                    vec![mana_ability(json!({ "type": "AnyOneColor" }))],
+                ),
+            ),
+            (
+                "thriving grove",
+                with_abilities(
+                    face(
+                        "Thriving Grove",
+                        "o-thriving",
+                        no_cost.clone(),
+                        &[],
+                        &["Land"],
+                        &[],
+                    ),
+                    vec![mana_ability(json!({
+                        "type": "ChosenColor",
+                        "fixed_alternative": "Green"
+                    }))],
+                ),
+            ),
+            (
+                "uncharted haven",
+                with_abilities(
+                    face(
+                        "Uncharted Haven",
+                        "o-haven",
+                        no_cost.clone(),
+                        &[],
+                        &["Land"],
+                        &[],
+                    ),
+                    vec![mana_ability(json!({ "type": "ChosenColor" }))],
+                ),
+            ),
+            (
+                "cascade bluffs",
+                with_abilities(
+                    face(
+                        "Cascade Bluffs",
+                        "o-bluffs",
+                        no_cost.clone(),
+                        &[],
+                        &["Land"],
+                        &[],
+                    ),
+                    vec![
+                        mana_ability(json!({ "type": "Colorless" })),
+                        mana_ability(json!({
+                            "type": "ChoiceAmongCombinations",
+                            "options": [["Blue", "Blue"], ["Blue", "Red"], ["Red", "Red"]]
+                        })),
+                    ],
+                ),
+            ),
+            (
+                "command tower",
+                with_abilities(
+                    face(
+                        "Command Tower",
+                        "o-tower",
+                        no_cost.clone(),
+                        &[],
+                        &["Land"],
+                        &[],
+                    ),
+                    vec![mana_ability(
+                        json!({ "type": "AnyInCommandersColorIdentity" }),
+                    )],
+                ),
+            ),
+            (
+                "llanowar elves",
+                with_abilities(
+                    face(
+                        "Llanowar Elves",
+                        "o-elves",
+                        cost(&["Green"], 0),
+                        &[],
+                        &["Creature"],
+                        &["Elf", "Druid"],
+                    ),
+                    vec![mana_ability(
+                        json!({ "type": "Fixed", "colors": ["Green"] }),
+                    )],
+                ),
+            ),
+        ]);
+
+        let analysis = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                authorized_addition_names: names(&[
+                    "Plains",
+                    "Snow-Covered Island",
+                    "Savannah",
+                    "Wastes",
+                    "Llanowar Elves",
+                    "Unknown Addition",
+                ]),
+                physical_deck: vec![
+                    physical("savannah", "Savannah", "Land — Forest Plains"),
+                    physical("dimir", "Dimir Guildgate", "Land — Gate"),
+                    physical("confluence", "Mana Confluence", "Land"),
+                    physical("thriving", "Thriving Grove", "Land"),
+                    physical("haven", "Uncharted Haven", "Land"),
+                    physical("bluffs", "Cascade Bluffs", "Land"),
+                    physical("tower", "Command Tower", "Land"),
+                    physical("wastes", "Wastes", "Basic Land"),
+                    physical("elves", "Llanowar Elves", "Creature — Elf Druid"),
+                ],
+                virtual_deck: vec![
+                    copy("plains-1", "Plains", DraftWorkspaceZone::Deck),
+                    copy("snow-u", "Snow-Covered Island", DraftWorkspaceZone::Deck),
+                ],
+                ..Default::default()
+            },
+        );
+
+        let stats = analysis.statistics.expect("every card resolved");
+        // W: Savannah + Confluence + Thriving + Haven + Plains = 5
+        // U: Dimir + Confluence + Thriving + Haven + Bluffs + Snow-Covered Island = 6
+        // B: Dimir + Confluence + Thriving + Haven = 4
+        // R: Confluence + Thriving + Haven + Bluffs = 4
+        // G: Savannah + Confluence + Thriving + Haven = 4 (Llanowar Elves excluded as nonland)
+        assert_eq!(stats.color_sources, [5, 6, 4, 4, 4]);
+        assert_eq!(
+            analysis.additions[0].mana_colors,
+            Some([true, false, false, false, false])
+        );
+        assert_eq!(
+            analysis.additions[1].mana_colors,
+            Some([false, true, false, false, false])
+        );
+        assert_eq!(
+            analysis.additions[2].mana_colors,
+            Some([true, false, false, false, true])
+        );
+        assert_eq!(
+            analysis.additions[3].mana_colors,
+            Some([false, false, false, false, false])
+        );
+        assert_eq!(
+            analysis.additions[4].mana_colors,
+            Some([false, false, false, false, false])
+        );
+        assert_eq!(analysis.additions[5].mana_colors, None);
+    }
+
+    #[test]
+    fn real_fixture_lands_report_their_produced_mana_sources() {
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("integration fixture loads");
+        let analysis = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                physical_deck: vec![
+                    physical("seat", "Seat of the Synod", "Artifact Land"),
+                    physical("arbor", "Dryad Arbor", "Land Creature — Forest Dryad"),
+                    physical("island", "Island", "Basic Land — Island"),
+                    physical("elves", "Llanowar Elves", "Creature — Elf Druid"),
+                    physical("bolt", "Lightning Bolt", "Instant"),
+                ],
+                ..Default::default()
+            },
+        );
+        let stats = analysis.statistics.expect("every fixture card resolved");
+        assert_eq!(stats.color_pips, [0, 0, 0, 1, 1]);
+        assert_eq!(stats.color_sources, [0, 2, 0, 0, 1]);
     }
 }

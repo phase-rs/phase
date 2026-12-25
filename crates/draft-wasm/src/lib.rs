@@ -13536,11 +13536,17 @@ mod workspace_bridge_tests {
             json!([0, 0, 0, 0, 0, 0, 0])
         );
         assert_eq!(
+            analysis["statistics"]["color_sources"],
+            json!([0, 0, 0, 0, 0])
+        );
+        assert_eq!(
             analysis["additions"],
             json!([{
                 "name": "Academy Ruins",
                 "card_type": { "supertypes": ["Legendary"], "core_types": ["Land"], "subtypes": [] },
-                "basic_land": false, "land": true, "snow": false, "spell_stack": null
+                "basic_land": false, "land": true, "snow": false,
+                "mana_colors": [false, false, false, false, false],
+                "spell_stack": null
             }])
         );
     }

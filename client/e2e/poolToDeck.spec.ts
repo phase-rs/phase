@@ -214,7 +214,7 @@ async function addForests(page: Page, count: number) {
   await picker.getByRole("button", { name: "Add Forest", exact: true }).evaluate((button, n) => {
     for (let i = 0; i < n; i += 1) (button as HTMLButtonElement).click();
   }, count);
-  await picker.getByRole("button", { name: "Add Lands", exact: true }).click();
+  await picker.getByRole("button", { name: "Done", exact: true }).click();
 }
 
 test("Quick Draft keeps both card lists usable and Submit reachable in a short desktop window", async ({ page }) => {
@@ -762,7 +762,10 @@ test("Sealed Deck Stats and status agree on the engine's land and spell counts",
   const colorRows = stats.locator("table").first().locator("tbody tr");
   await expect(colorRows).toHaveCount(5);
   for (const [index, color] of ["W", "U", "B", "R", "G"].entries()) {
-    await expect(colorRows.nth(index).locator("td")).toHaveText(spellCard.colors.includes(color) ? "1" : "0");
+    await expect(colorRows.nth(index).locator("td")).toHaveText([
+      spellCard.colors.includes(color) ? "1" : "0",
+      color === "G" ? "2" : "0",
+    ]);
   }
 });
 
@@ -807,7 +810,7 @@ test("a cube's virtual nonbasic land and spell count in the status, curve and De
     await expect(add).toBeEnabled();
     await add.click();
   }
-  await picker.getByRole("button", { name: "Add Cards", exact: true }).click();
+  await picker.getByRole("button", { name: "Done", exact: true }).click();
   for (const name of [CUSTOM_LAND, CUSTOM_SPELL]) {
     await expect(deck.getByRole("img", { name, exact: true })).toHaveCount(1);
   }
@@ -827,7 +830,7 @@ test("a cube's virtual nonbasic land and spell count in the status, curve and De
   await expect(colorRows).toHaveCount(5);
   for (const [index, color] of ["W", "U", "B", "R", "G"].entries()) {
     await expect(colorRows.nth(index).locator("th")).toContainText(color);
-    await expect(colorRows.nth(index).locator("td")).toHaveText(color === "B" ? "1" : "0");
+    await expect(colorRows.nth(index).locator("td")).toHaveText([color === "B" ? "1" : "0", "0"]);
   }
 });
 
