@@ -6776,10 +6776,12 @@ impl ResolutionStack {
 /// Version 31 moves every member when an untargeted move names the resolution's own
 /// tracked set; an earlier writer's save paused at that move's one-card pick is
 /// refused (`refuse_legacy_tracked_set_pick`). A forwarded-result marker may carry
-/// `source_set`, omitted when absent.
+/// `source_set`, omitted when absent; an earlier writer's marker never names it, so
+/// its save that still owes a return of a tracked set holding a member is refused
+/// (`refuse_legacy_tracked_set_return`).
 pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 31;
 
-/// The last writer that asked for one card when an untargeted move named the resolution's own tracked set.
+/// The last writer that asked for one card when an untargeted move named the resolution's own tracked set, and the last whose forwarded-result marker named no tracked set.
 const LEGACY_TRACKED_SET_PICK_RESOLUTION_STATE_WIRE_VERSION: u64 = 30;
 
 /// The last writer whose coin keep prompt held one flip's coins as booleans.
@@ -8843,6 +8845,7 @@ impl ResolutionStateWire {
                 }
                 if version <= LEGACY_TRACKED_SET_PICK_RESOLUTION_STATE_WIRE_VERSION && !terminal {
                     refuse_legacy_tracked_set_pick(&wire.state)?;
+                    refuse_legacy_tracked_set_return(&wire.state)?;
                 }
                 crate::game::turns::validate_cleanup_prompt(&wire.state)?;
                 if version > LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
@@ -8887,6 +8890,40 @@ fn refuse_legacy_tracked_set_pick(state: &GameState) -> Result<(), String> {
         .is_some_and(|members| cards.iter().all(|card| members.contains(card)));
     if picks_from_chain_set {
         return Err(LEGACY_TRACKED_SET_PICK_RESTORE_ERROR.to_string());
+    }
+    Ok(())
+}
+
+const LEGACY_TRACKED_SET_RETURN_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_TRACKED_SET_RETURN: This saved game was made by an earlier version of the game while a spell or ability was still going to return a group of cards to the battlefield. That version could include a card whose earlier return was replaced (for example, a card exiled instead of entering), so that card could come back when it should not. Load a save from before that spell or ability resolved or start a new game.";
+
+/// CR 614.6 + CR 406.7: an older writer kept a member whose return was replaced among "those cards", so a pending read of that set could return it.
+fn refuse_legacy_tracked_set_return(state: &GameState) -> Result<(), String> {
+    let holds_members = |set: TrackedSetId| {
+        state
+            .tracked_object_sets
+            .get(&set)
+            .is_some_and(|members| !members.is_empty())
+    };
+    let paused_return = state.chain_tracked_set_id.is_some_and(holds_members)
+        && state
+            .resolution_stack
+            .ability_continuations()
+            .any(|pending| {
+                pending
+                    .chain
+                    .context
+                    .pending_forwarded_zone_result
+                    .is_some()
+            });
+    let pending_delayed_return = state.delayed_triggers.iter().any(|delayed| {
+        delayed
+            .ability
+            .effect
+            .zone_move_tracked_set_id()
+            .is_some_and(holds_members)
+    });
+    if paused_return || pending_delayed_return {
+        return Err(LEGACY_TRACKED_SET_RETURN_RESTORE_ERROR.to_string());
     }
     Ok(())
 }

@@ -866,11 +866,172 @@ fn a_v29_save_paused_at_the_one_card_tracked_set_pick_is_refused() {
 fn a_v29_save_away_from_the_tracked_set_pick_still_loads() {
     let cast = priest_replaced_high_roll(&["Grizzly Bears", "Grizzly Bears"], &[]);
     let mut state = cast.runner.state().clone();
+    let [delayed] = &state.delayed_triggers[..] else {
+        panic!("expected one end-step return")
+    };
+    let set = delayed
+        .ability
+        .effect
+        .zone_move_tracked_set_id()
+        .expect("the end-step return names its set");
+    assert_eq!(state.tracked_object_sets.get(&set), Some(&Vec::new()));
     state.capture_rng_word_pos();
     let mut wire = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
     wire["state"]["resolution_state_version"] = 29.into();
     assert!(matches!(
         restore(wire).waiting_for,
         WaitingFor::Priority { .. }
+    ));
+}
+
+fn parked_returns(wire: &serde_json::Value) -> Vec<&serde_json::Value> {
+    wire["state"]["resolution_frames"]["frames"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|frame| frame["type"] == "AbilityContinuation")
+        .map(|frame| &frame["data"]["pending"]["chain"]["context"]["pending_forwarded_zone_result"])
+        .filter(|marker| !marker.is_null())
+        .collect()
+}
+
+fn frozen_return_choice() -> serde_json::Value {
+    use std::io::Read;
+    // Frozen predecessor save; see its `.provenance` sibling before touching it.
+    let mut json = String::new();
+    GzDecoder::new(&include_bytes!("../fixtures/laezel_tracked_set_return_choice_v29.json.gz")[..])
+        .read_to_string(&mut json)
+        .unwrap();
+    serde_json::from_str(&json).unwrap()
+}
+
+#[test]
+fn a_v29_save_paused_at_a_tracked_set_returns_replacement_choice_is_refused() {
+    let wire = frozen_return_choice();
+    let state = &wire["state"];
+    assert_eq!(state["resolution_state_version"], 29);
+    assert_eq!(state["waiting_for"]["type"], "ReplacementChoice");
+    let names: Vec<&str> = state["waiting_for"]["data"]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|candidate| candidate["source_name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Triskelion", "Containment Priest"]);
+    assert_eq!(state["chain_tracked_set_id"], 1);
+    assert_eq!(state["tracked_object_sets"]["1"], serde_json::json!([1]));
+    let [marker] = parked_returns(&wire)[..] else {
+        panic!("expected one parked return")
+    };
+    assert_eq!(marker["selected"][0]["object_id"], 1);
+    assert!(marker.get("source_set").is_none());
+
+    for version in [29, 30] {
+        let mut legacy = wire.clone();
+        legacy["state"]["resolution_state_version"] = version.into();
+        let err = restore_error(legacy);
+        assert!(
+            err.contains("RESTORE_INCOMPATIBLE_TRACKED_SET_RETURN"),
+            "expected the tracked-set return refusal at v{version}, got: {err}"
+        );
+    }
+
+    let mut current = wire;
+    current["state"]["resolution_state_version"] = RESOLUTION_STATE_WIRE_VERSION.into();
+    assert!(matches!(
+        restore(current).waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+}
+
+#[test]
+fn a_v29_save_after_a_replaced_tracked_set_return_settled_is_refused() {
+    let mut wire = frozen_return_choice();
+    wire["state"]["resolution_state_version"] = RESOLUTION_STATE_WIRE_VERSION.into();
+    // The current reader resumes a marker without `source_set` exactly as the old writer did.
+    let mut runner = GameRunner::from_state(restore(wire));
+    let (triskelion, priest, bolt) = (ObjectId(1), ObjectId(2), ObjectId(4));
+    for (id, name) in [
+        (triskelion, "Triskelion"),
+        (priest, "Containment Priest"),
+        (bolt, "Lightning Bolt"),
+    ] {
+        assert_eq!(runner.state().objects[&id].name, name);
+    }
+    for _ in 0..12 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ReplacementChoice { candidates, .. } => {
+                let index = candidates
+                    .iter()
+                    .position(|candidate| candidate.source_id == priest)
+                    .expect("Containment Priest is a candidate");
+                runner.act(GameAction::ChooseReplacement { index }).unwrap();
+            }
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                runner.pass_holding_team().unwrap();
+            }
+            _ => break,
+        }
+    }
+    runner.cast(bolt).target_object(priest).resolve();
+    let state = runner.state();
+    assert_eq!(state.objects[&priest].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&triskelion].zone, Zone::Exile);
+    let [delayed] = &state.delayed_triggers[..] else {
+        panic!("expected one end-step return")
+    };
+    let set = delayed
+        .ability
+        .effect
+        .zone_move_tracked_set_id()
+        .expect("the end-step return names its set");
+    assert!(state.tracked_object_sets[&set].contains(&triskelion));
+
+    let mut state = state.clone();
+    state.capture_rng_word_pos();
+    let wire = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
+    for version in [29, 30] {
+        let mut legacy = wire.clone();
+        legacy["state"]["resolution_state_version"] = version.into();
+        let err = restore_error(legacy);
+        assert!(
+            err.contains("RESTORE_INCOMPATIBLE_TRACKED_SET_RETURN"),
+            "expected the tracked-set return refusal at v{version}, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn a_v29_save_paused_at_a_return_that_tracks_no_set_still_loads() {
+    let db = crate::support::shared_card_db().expect("integration card fixture loads");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let triskelion = scenario.add_real_card(P0, "Triskelion", Zone::Graveyard, db);
+    scenario.add_real_card(P1, "Containment Priest", Zone::Battlefield, db);
+    let footsteps = scenario.add_real_card(P0, "Footsteps of the Goryo", Zone::Hand, db);
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Black);
+    }
+    let mut runner = scenario.build();
+    runner.cast(footsteps).target_object(triskelion).commit();
+    for _ in 0..4 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        runner.pass_holding_team().unwrap();
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    assert_eq!(runner.state().chain_tracked_set_id, None);
+    let mut state = runner.state().clone();
+    state.capture_rng_word_pos();
+    let mut wire = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
+    assert_eq!(parked_returns(&wire).len(), 1);
+    wire["state"]["resolution_state_version"] = 29.into();
+    assert!(matches!(
+        restore(wire).waiting_for,
+        WaitingFor::ReplacementChoice { .. }
     ));
 }
