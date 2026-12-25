@@ -865,7 +865,7 @@ for (const [name, width, height] of [["desktop", 1920, 1080], ["small window", 1
 test.describe("desktop, a drop while a played card still fades", () => {
   test.use({ viewport: { width: 1920, height: 1080 } });
 
-  test("the new order stands, and the leaving card is neither measured nor moved", async ({ page }) => {
+  test("the new order stands, and the leaving card is not measured", async ({ page }) => {
     // Stepped frame by frame: a fade is shorter than a slow machine's drag.
     await page.clock.install();
     await loadHand(page, 2);
@@ -875,7 +875,14 @@ test.describe("desktop, a drop while a played card still fades", () => {
     const grab = await pointOn(page, third);
     const target = (await restingBox(page, first)).x + 5;
     await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
-    await mouseDrag(page, land, { x: land.x, y: land.y - 1080 * 0.45 });
+    // A drag starts and moves only in a frame, which the paused clock does not give by itself.
+    await page.mouse.move(land.x, land.y);
+    await page.mouse.down();
+    for (const part of [0.5, 1]) {
+      await page.mouse.move(land.x, land.y - 1080 * 0.45 * part);
+      await page.clock.runFor(16);
+    }
+    await page.mouse.up();
     const leaving = `[inert] [data-hand-card][data-object-id="${forest}"]`;
     // The engine answers in real time; the fade starts with its answer, on the stepped clock.
     await expect.poll(async () => {
