@@ -636,14 +636,19 @@ describe("HostSetup", () => {
         "List in lobby",
         "Start when full",
         "Sandbox Mode — allow debug actions",
+        "Universes Beyond cards",
         "Set password",
       ];
+      const described: Record<string, string> = {
+        "Sandbox Mode — allow debug actions": enMultiplayer.hostSetup.sandboxModeHelp,
+        "Universes Beyond cards": enMultiplayer.hostSetup.universesBeyondHelp,
+      };
 
       expect(screen.getAllByRole("switch")).toHaveLength(names.length);
       for (const name of names) {
         const control = screen.getByRole("switch", { name });
-        if (name === "Sandbox Mode — allow debug actions") {
-          expect(control).toHaveAccessibleDescription(enMultiplayer.hostSetup.sandboxModeHelp);
+        if (name in described) {
+          expect(control).toHaveAccessibleDescription(described[name]);
         } else {
           expect(control).not.toHaveAttribute("aria-describedby");
           expect(control).not.toHaveAccessibleDescription();
@@ -708,6 +713,15 @@ describe("HostSetup", () => {
       expect(sandboxSwitch).not.toBeChecked();
       await user.keyboard("{Enter}");
       expect(sandboxSwitch).toBeChecked();
+
+      // Issue #12701: the Universes Beyond switch sits between sandbox and the
+      // password switch, checked by default (allowed).
+      const universesSwitch = screen.getByRole("switch", { name: "Universes Beyond cards" });
+      await user.tab();
+      expect(universesSwitch).toHaveFocus();
+      expect(universesSwitch).toBeChecked();
+      await user.keyboard(" ");
+      expect(universesSwitch).not.toBeChecked();
 
       const passwordSwitch = screen.getByRole("switch", { name: "Set password" });
       await user.tab();

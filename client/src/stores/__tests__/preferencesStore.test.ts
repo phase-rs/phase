@@ -22,7 +22,7 @@ describe("preferencesStore", () => {
       await store.persist.rehydrate();
       expect(store.getState()).toMatchObject({ defaultSleeve: { pattern: "Orbit", color: "#1b183e" }, showOpponentsSleeves: false });
 
-      expect(saved.version).toBe(43);
+      expect(saved.version).toBe(44);
       localStorage.setItem(key, JSON.stringify({ version: 41, state: { defaultSleeve: "moss" } }));
       await store.persist.rehydrate();
       expect(store.getState().defaultSleeve).toEqual({ pattern: "Panel", color: "#213626" });
@@ -497,6 +497,49 @@ describe("preferencesStore", () => {
       localStorage.setItem("phase-preferences", reset);
       await act(async () => { await usePreferencesStore.persist.rehydrate(); });
       expect(usePreferencesStore.getState().showOwnerPrintings).toBe(true);
+    });
+  });
+
+  describe("Universes Beyond preference (issue #12701)", () => {
+    beforeEach(() => {
+      act(() => usePreferencesStore.setState(usePreferencesStore.getInitialState()));
+      localStorage.removeItem("phase-preferences");
+    });
+
+    afterEach(() => {
+      act(() => usePreferencesStore.setState(usePreferencesStore.getInitialState()));
+      localStorage.removeItem("phase-preferences");
+    });
+
+    it("defaults to false and persists an explicit true through rehydration", async () => {
+      expect(usePreferencesStore.getInitialState().universesBeyondBanned).toBe(false);
+
+      act(() => usePreferencesStore.getState().setUniversesBeyondBanned(true));
+      expect(usePreferencesStore.getState().universesBeyondBanned).toBe(true);
+      const saved = localStorage.getItem("phase-preferences")!;
+      expect(JSON.parse(saved)).toMatchObject({ state: { universesBeyondBanned: true } });
+
+      act(() => usePreferencesStore.getState().setUniversesBeyondBanned(false));
+      localStorage.setItem("phase-preferences", saved);
+      await act(async () => { await usePreferencesStore.persist.rehydrate(); });
+      expect(usePreferencesStore.getState().universesBeyondBanned).toBe(true);
+    });
+
+    it("legacy stores without the field default to false and reject a non-boolean", async () => {
+      localStorage.setItem("phase-preferences", JSON.stringify({
+        state: { cardSize: "large" },
+        version: 43,
+      }));
+      await act(async () => { await usePreferencesStore.persist.rehydrate(); });
+      expect(usePreferencesStore.getState().universesBeyondBanned).toBe(false);
+      expect(usePreferencesStore.getState().cardSize).toBe("large");
+
+      localStorage.setItem("phase-preferences", JSON.stringify({
+        state: { universesBeyondBanned: "yes" },
+        version: 44,
+      }));
+      await act(async () => { await usePreferencesStore.persist.rehydrate(); });
+      expect(usePreferencesStore.getState().universesBeyondBanned).toBe(false);
     });
   });
 

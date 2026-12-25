@@ -441,6 +441,7 @@ function MultiplayerPageContent({
     compatibilityPlayerCount,
     storeFormatConfig?.format,
     storeFormatConfig?.min_players,
+    storeFormatConfig?.universes_beyond,
   ]);
 
   // In deck-select, tapping a deck tile IS the confirmation — there's no
