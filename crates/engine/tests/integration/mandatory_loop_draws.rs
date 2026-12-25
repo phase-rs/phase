@@ -8827,3 +8827,68 @@ fn a_face_down_command_zone_card_is_an_out_only_when_its_owner_may_turn_it_up() 
     };
     assert_p0_sent_the_same(&legs, OFFERED_WITHOUT_END);
 }
+
+/// THROWAWAY probe: P1's Soul Warden gains life each cycle until P1's Transcendence ("When you
+/// have 20 or more life, you lose the game.") triggers.
+fn transcendence_probe(label: &str, board: Board, lives: &[i32]) {
+    use std::io::Write;
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(format!("/tmp/probe-{label}.log"))
+        .unwrap();
+    for &life in lives {
+        for mode in [LoopDetectionMode::Interactive, LoopDetectionMode::Off] {
+            let board = Board {
+                p1_life: life,
+                soul_warden: Some(P1),
+                ..board
+            };
+            let run = run(board, mode, Drive::Pass, 900).expect("fixture");
+            writeln!(
+                log,
+                "{label} start={life} {mode:?}: {:?} entries={} orders={} p1_life={}",
+                run.terminal,
+                run.entries,
+                run.prompted("OrderTriggers"),
+                run.life(P1)
+            )
+            .unwrap();
+        }
+    }
+}
+
+const PROBE_LIVES: [i32; 10] = [2, 5, 8, 10, 12, 14, 15, 16, 17, 18];
+
+#[test]
+fn probe_control_without_transcendence() {
+    transcendence_probe("control", PLAIN, &[10]);
+}
+
+#[test]
+fn probe_plain() {
+    let board = Board {
+        p1_cards: &["Transcendence"],
+        ..PLAIN
+    };
+    transcendence_probe("plain", board, &PROBE_LIVES);
+}
+
+#[test]
+fn probe_instigator_order_a() {
+    let board = Board {
+        p1_cards: &["Transcendence"],
+        ..INSTIGATOR
+    };
+    transcendence_probe("order_a", board, &PROBE_LIVES);
+}
+
+#[test]
+fn probe_instigator_order_b() {
+    let board = Board {
+        p1_cards: &["Transcendence"],
+        first: Some("Animate Dead"),
+        ..INSTIGATOR
+    };
+    transcendence_probe("order_b", board, &PROBE_LIVES);
+}
