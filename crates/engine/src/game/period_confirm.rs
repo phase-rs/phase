@@ -59,8 +59,9 @@ pub enum OfferRefusal {
     /// Engine policy under CR 732.2a: a span is offered to the player whose optional plays and
     /// answers it is made of; the holder is not offered `seat`'s span.
     ForeignSeat { seat: PlayerId },
-    /// CR 732.2a: a replayed action drew a random outcome.
-    Randomness,
+    /// CR 732.2a: a replayed action's next action turns on a game event's outcome its holder can't
+    /// predict.
+    UnpredictableOutcome { source: OutcomeSource },
     /// A prompt the replay reached that no recorded answer answers.
     UnanswerablePrompt,
     /// CR 732.2a: the reducer rejected a replayed play.
@@ -87,6 +88,15 @@ pub enum OfferRefusal {
     /// more than the last and a loss may end it, which neither the law, the unbounded road's, nor
     /// the threshold, a repeated loss's, counts.
     UncertifiedMultiplier,
+}
+
+/// The game event whose outcome an [`OfferRefusal::UnpredictableOutcome`] turns on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutcomeSource {
+    /// CR 705.1 + CR 706.1 + CR 701.9b: a coin flip, die roll or random choice.
+    Random,
+    /// CR 401.2 + CR 402.3: a card the holder's view hid.
+    HiddenCard,
 }
 
 /// One recorded play or answer of a period, as the replay makes it.
@@ -119,6 +129,9 @@ pub(crate) struct PeriodItem {
     /// For a play: the entry on top of the stack it was made over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     top: Option<TopOfStack>,
+    /// For an answer: see `EntryKind::Answer::hidden_read`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hidden_read: Option<ObjectId>,
 }
 
 impl PeriodItem {
@@ -145,12 +158,13 @@ impl PeriodItem {
     /// The ids `rebound_id` rebinds when it reads `id`: from the repetition's floor when the replay
     /// no longer holds `id`, otherwise from the period's.
     fn minted(&self, id: ObjectId, replay: &GameState) -> std::ops::Range<u64> {
-        let since = if replay.objects.contains_key(&id) {
-            self.minted_since
-        } else {
-            self.repetition_since.min(self.minted_since)
-        };
-        since..self.next_object_id
+        minted_range(
+            id,
+            replay,
+            self.minted_since,
+            self.repetition_since,
+            self.next_object_id,
+        )
     }
 
     /// CR 400.7: whether `id` is an object the period minted before this item was recorded, or
@@ -162,6 +176,11 @@ impl PeriodItem {
     /// The source of the trigger this target answer was made for, as `replay` names it.
     fn rebound_trigger_source(&self, replay: &GameState) -> Option<ObjectId> {
         self.trigger_source.map(|id| self.rebound_id(id, replay))
+    }
+
+    /// The source of the resolution this answer's hidden card was drawn by, as `replay` names it.
+    fn rebound_hidden_read(&self, replay: &GameState) -> Option<ObjectId> {
+        self.hidden_read.map(|id| self.rebound_id(id, replay))
     }
 
     /// CR 603.3d + CR 601.2c: a target answer belongs to the trigger it was announced for, or to
@@ -1070,12 +1089,13 @@ fn optional_choice(entry: &TraceEntry) -> bool {
 }
 
 /// The span's plays and answers as `frame` replays them, rotated to begin at the trace's current
-/// position; priority passes are left to the replay (CR 117.4).
+/// position, and its stamped stored answers; priority passes are left to the replay (CR 117.4).
 fn period_items(
     entries: &im::Vector<TraceEntry>,
     span: NamedSpan,
     frame: &GameState,
-) -> Vec<PeriodItem> {
+) -> PeriodRead {
+    let mut standing = Vec::new();
     let len = span.end - span.start;
     let rotation = if span.end < entries.len() {
         (entries.len() - span.start) % len
@@ -1086,7 +1106,7 @@ fn period_items(
         .get(span.end)
         .map_or(frame.next_object_id, |entry| entry.next_object_id)
         .saturating_sub(entries[span.start].next_object_id);
-    (span.start + rotation..span.end)
+    let items = (span.start + rotation..span.end)
         .chain(span.start..span.start + rotation)
         .filter_map(|at| {
             let entry = &entries[at];
@@ -1116,45 +1136,69 @@ fn period_items(
                     ordered: None,
                     trigger_source: None,
                     top: entry.top.clone(),
+                    hidden_read: None,
                 });
             }
             let minted_since = entries[at.saturating_sub(len)].next_object_id;
             let repetition_since = entry.next_object_id.saturating_sub(per_repetition);
-            let (action, play, cost_move, mandatory_answer, point, ordered, trigger_source) =
-                match &entry.kind {
-                    EntryKind::Play { action, .. } => (
-                        action,
-                        Some((entry.depth, entry.prompt)),
-                        None,
-                        false,
-                        None,
-                        None,
-                        None,
-                    ),
-                    EntryKind::Answer {
-                        action: GameAction::PassPriority,
-                        ..
-                    } if entry.prompt == PromptClass::Priority => return None,
-                    EntryKind::Answer {
-                        action,
-                        cost_move,
-                        optional,
-                        point,
-                        ordered,
-                        trigger_source,
-                        ..
-                    } => (
-                        action,
-                        None,
-                        cost_move.clone(),
-                        *optional == AnswerOptionality::Mandatory,
-                        *point,
-                        ordered.clone(),
-                        *trigger_source,
-                    ),
-                    // The certificate's standing answers answer it again (CR 603.5, CR 603.3b).
-                    EntryKind::Resolution { .. } | EntryKind::Remembered { .. } => return None,
-                };
+            let (
+                action,
+                play,
+                cost_move,
+                mandatory_answer,
+                point,
+                ordered,
+                trigger_source,
+                hidden_read,
+            ) = match &entry.kind {
+                EntryKind::Play { action, .. } => (
+                    action,
+                    Some((entry.depth, entry.prompt)),
+                    None,
+                    false,
+                    None,
+                    None,
+                    None,
+                    None,
+                ),
+                EntryKind::Answer {
+                    action: GameAction::PassPriority,
+                    ..
+                } if entry.prompt == PromptClass::Priority => return None,
+                EntryKind::Answer {
+                    action,
+                    cost_move,
+                    optional,
+                    point,
+                    ordered,
+                    trigger_source,
+                    hidden_read,
+                    ..
+                } => (
+                    action,
+                    None,
+                    cost_move.clone(),
+                    *optional == AnswerOptionality::Mandatory,
+                    *point,
+                    ordered.clone(),
+                    *trigger_source,
+                    *hidden_read,
+                ),
+                EntryKind::Remembered {
+                    hidden_read: Some(source),
+                    ..
+                } => {
+                    standing.push(StandingRead {
+                        source: *source,
+                        next_object_id: entry.next_object_id,
+                        minted_since,
+                        repetition_since,
+                    });
+                    return None;
+                }
+                // The certificate's standing answers answer it again (CR 603.5, CR 603.3b).
+                EntryKind::Resolution { .. } | EntryKind::Remembered { .. } => return None,
+            };
             Some(PeriodItem {
                 seat: entry.seat,
                 action: action.clone(),
@@ -1168,9 +1212,61 @@ fn period_items(
                 ordered,
                 trigger_source,
                 top: entry.top.clone(),
+                hidden_read,
             })
         })
-        .collect()
+        .collect();
+    PeriodRead { items, standing }
+}
+
+/// A span's items and the reads of its stamped stored answers, which the replay holds no item for.
+struct PeriodRead {
+    items: Vec<PeriodItem>,
+    standing: Vec<StandingRead>,
+}
+
+/// A stored answer that moved a card its asking resolution drew into view: that resolution's
+/// source and the counters that rebind it (CR 603.5, CR 401.2).
+#[derive(Debug, Clone)]
+struct StandingRead {
+    source: ObjectId,
+    next_object_id: u64,
+    minted_since: u64,
+    repetition_since: u64,
+}
+
+impl StandingRead {
+    /// The asking resolution's source, as `replay` names it (CR 400.7).
+    fn rebound_source(&self, replay: &GameState) -> ObjectId {
+        rebound_minted(
+            self.source,
+            minted_range(
+                self.source,
+                replay,
+                self.minted_since,
+                self.repetition_since,
+                self.next_object_id,
+            ),
+            replay.next_object_id.wrapping_sub(self.next_object_id),
+        )
+    }
+}
+
+/// CR 400.7: the ids a recorded `id` is rebound from: from the repetition's floor when `replay` no
+/// longer holds `id`, otherwise from the period's.
+fn minted_range(
+    id: ObjectId,
+    replay: &GameState,
+    minted_since: u64,
+    repetition_since: u64,
+    next_object_id: u64,
+) -> std::ops::Range<u64> {
+    let since = if replay.objects.contains_key(&id) {
+        minted_since
+    } else {
+        repetition_since.min(minted_since)
+    };
+    since..next_object_id
 }
 
 /// CR 405.2 + CR 405.5: entries are put on top and only the top resolves, so those beneath the
@@ -1746,6 +1842,8 @@ struct FrameEnd {
     /// The first item the run's last repetition had not made when it refused.
     stop: std::cell::Cell<Option<usize>>,
     answers: UnaskedAnswers,
+    /// The reads of the period's stamped stored answers ([`StandingRead`]).
+    standing: Vec<StandingRead>,
 }
 
 /// CR 732.2a: what a run does with a recorded answer whose prompt never comes.
@@ -1957,7 +2055,13 @@ impl FrameEnd {
             reveal: Default::default(),
             stop: Default::default(),
             answers: UnaskedAnswers::Pending,
+            standing: Vec::new(),
         }
+    }
+
+    /// The run with the period's stamped stored answers' reads.
+    fn with_standing(self, standing: Vec<StandingRead>) -> Self {
+        Self { standing, ..self }
     }
 
     /// The first item the run's last repetition had not made when it refused.
@@ -2826,7 +2930,9 @@ fn step(
     let drawn = replay.rng.outcome_draws() - outcomes;
     let Some(before) = before else {
         return if drawn > 0 {
-            Err(OfferRefusal::Randomness)
+            Err(OfferRefusal::UnpredictableOutcome {
+                source: OutcomeSource::Random,
+            })
         } else {
             Ok(())
         };
@@ -3567,6 +3673,9 @@ fn replay_cycle_judged(
     let lapse = end.answers == UnaskedAnswers::Lapse;
     let mut performed = Vec::new();
     let mut last_priority: Option<GameState> = None;
+    let mut hidden_ask = (!lapse
+        && (items.iter().any(|item| item.hidden_read.is_some()) || !end.standing.is_empty()))
+    .then_some(HiddenAsk { bound: None });
     let start = play_trace::WindowKey::of(replay);
     // The stack entries no target credit may come from: those standing at the last priority
     // beat, and each entry whose targets a prompt asked for.
@@ -3608,6 +3717,9 @@ fn replay_cycle_judged(
                     }
                 }
             }
+        }
+        if let Some(ask) = hidden_ask.as_mut() {
+            ask.observe(replay, items, done, &end.standing)?;
         }
         if let Some(judge) = judge.as_mut() {
             judge.walk(replay, end)?;
@@ -3827,6 +3939,16 @@ fn replay_cycle_judged(
                 .flatten()
                 .zip(replay.waiting_for.acting_player());
             let Some((action, seat)) = forced else {
+                if hidden_ask
+                    .as_ref()
+                    .is_some_and(|ask| ask.refuses_at_prompt(replay, done))
+                {
+                    // CR 732.2a + CR 401.2: the answer acted on a card its asking resolution drew
+                    // from a zone hidden from its holder.
+                    return Err(OfferRefusal::UnpredictableOutcome {
+                        source: OutcomeSource::HiddenCard,
+                    });
+                }
                 return Err(OfferRefusal::UnanswerablePrompt);
             };
             step(
@@ -4142,6 +4264,74 @@ fn replacement_orders(replay: &GameState) -> Vec<Vec<PinnedDecision>> {
                 .collect()
         })
         .collect()
+}
+
+/// CR 732.2a + CR 401.2: in a run that owes its unasked answers, the asking entry of a recorded
+/// answer that acted on a card its resolution drew from a zone hidden from the answer's holder.
+struct HiddenAsk {
+    bound: Option<(ObjectId, Bound)>,
+}
+
+/// What a [`HiddenAsk`] binding waits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bound {
+    /// The item's index: the binding ends when the replay makes it.
+    Answer(usize),
+    /// A stamped stored answer, which the replay's own store answers.
+    Standing,
+}
+
+impl HiddenAsk {
+    /// Unbinds a made answer, refuses once a bound entry is neither on the stack nor resolving
+    /// (CR 608.2n), and binds at a priority beat the stack top whose source asked a stamped answer.
+    fn observe(
+        &mut self,
+        replay: &GameState,
+        items: &[PeriodItem],
+        done: &[bool],
+        standing: &[StandingRead],
+    ) -> Result<(), OfferRefusal> {
+        if let Some((entry, bound)) = self.bound {
+            if matches!(bound, Bound::Answer(at) if done[at]) {
+                self.bound = None;
+            } else if !replay.stack.iter().any(|e| e.id == entry)
+                && replay.resolving_stack_entry.as_ref().map(|e| e.id) != Some(entry)
+            {
+                // CR 732.2a + CR 401.2: the answer acted on a card its asking resolution drew
+                // from a zone hidden from its holder.
+                return Err(OfferRefusal::UnpredictableOutcome {
+                    source: OutcomeSource::HiddenCard,
+                });
+            }
+        }
+        // CR 405.5: the top resolves when all pass.
+        let (WaitingFor::Priority { .. }, Some(top)) = (&replay.waiting_for, replay.stack.back())
+        else {
+            return Ok(());
+        };
+        if standing
+            .iter()
+            .any(|read| read.rebound_source(replay) == top.source_id)
+        {
+            self.bound = Some((top.id, Bound::Standing));
+        } else if let Some(at) = pending_answers(items, done).and_then(|mut range| {
+            range.find(|&at| {
+                !done[at] && items[at].rebound_hidden_read(replay) == Some(top.source_id)
+            })
+        }) {
+            self.bound = Some((top.id, Bound::Answer(at)));
+        }
+        Ok(())
+    }
+
+    /// Whether the bound answer is the first unmade one at a prompt after its entry left the stack:
+    /// the asking resolution's own prompt offers options without the card.
+    fn refuses_at_prompt(&self, replay: &GameState, done: &[bool]) -> bool {
+        self.bound.is_some_and(|(entry, bound)| {
+            matches!(bound, Bound::Answer(at) if done.iter().position(|made| !made) == Some(at))
+                && !replay.stack.iter().any(|e| e.id == entry)
+        })
+    }
 }
 
 /// The unmade items from the first one up to the next unmade play: the answers the current
@@ -4977,7 +5167,7 @@ fn replay_period(
     if let Some(refusal) = seat_refusal(&body, holder) {
         return Err(refusal);
     }
-    let items = period_items(entries, span, frame);
+    let PeriodRead { items, standing } = period_items(entries, span, frame);
     let standing_depth = period_standing(entries, span, frame);
     let performance = Some(PeriodPerformance::of(&body));
     let library_cost = library_cost_play(&body, frame);
@@ -4988,7 +5178,8 @@ fn replay_period(
     let end = match confirming {
         Some(cleanup) => FrameEnd::confirming(&s_n, holder, span.reach, standing_depth, cleanup),
         None => FrameEnd::of(&s_n, holder, span.reach, standing_depth),
-    };
+    }
+    .with_standing(standing);
     let mut replay = s_n.clone();
     let mut choices = Vec::new();
     let mut events = Vec::new();
@@ -6392,7 +6583,7 @@ impl MandatoryReading {
                 return None;
             };
             let entries = play_trace::span_entries(frame, span)?;
-            let items = period_items(entries, span, frame);
+            let PeriodRead { items, standing } = period_items(entries, span, frame);
             let _probe = SimulationProbeGuard::enter();
             let s0 = replay_base(frame, holder);
             let end = FrameEnd::of(
@@ -6400,7 +6591,8 @@ impl MandatoryReading {
                 holder,
                 span.reach,
                 period_standing(entries, span, frame),
-            );
+            )
+            .with_standing(standing);
             let mut replay = s0.clone();
             let (mut frames, mut events) = (Vec::new(), Vec::new());
             replay_cycle(
@@ -6530,7 +6722,7 @@ pub(crate) fn mandatory_reading(
         return None;
     };
     let entries = play_trace::span_entries(frame, span)?;
-    let items = period_items(entries, span, frame);
+    let PeriodRead { items, standing } = period_items(entries, span, frame);
     let standing_depth = period_standing(entries, span, frame);
     let viewers: Vec<PlayerId> = match on {
         ReadOn::Game => seats(frame).into_iter().collect(),
@@ -6557,7 +6749,7 @@ pub(crate) fn mandatory_reading(
     let _probe = SimulationProbeGuard::enter();
     let outcomes = OutcomesAdmitted::enter();
     outcomes.follow_writes();
-    let end = FrameEnd::of(&replay, holder, span.reach, standing_depth);
+    let end = FrameEnd::of(&replay, holder, span.reach, standing_depth).with_standing(standing);
     let hidden: Vec<BTreeSet<ObjectId>> = viewers
         .iter()
         .map(|viewer| &crate::game::visibility::hidden_from(&replay, *viewer) & &blanked)
@@ -6984,7 +7176,8 @@ pub(crate) fn decision_points(
     let Some(entries) = play_trace::span_entries(frame, span) else {
         return OptionProof::Undecided;
     };
-    let items: Vec<PeriodItem> = period_items(entries, span, frame)
+    let PeriodRead { items, standing } = period_items(entries, span, frame);
+    let items: Vec<PeriodItem> = items
         .into_iter()
         .filter(|item| item.point.is_none())
         .collect();
@@ -6996,7 +7189,8 @@ pub(crate) fn decision_points(
         holder,
         span.reach,
         period_standing(entries, span, frame),
-    );
+    )
+    .with_standing(standing);
     let living = seats(frame);
     // The replay from `from` to the decision prompt it stops at: the frame before the prompt, the
     // state at it, the answers given on the way, and what its outcomes wrote.
@@ -9010,14 +9204,14 @@ pub fn performed_for_tests(state: &GameState) -> Option<Result<Vec<String>, Offe
     let span = play_trace::play_trace_view(state)?.offered?;
     let holder = state.waiting_for.acting_player()?;
     let entries = play_trace::span_entries(state, span)?;
-    let items = period_items(entries, span, state);
+    let PeriodRead { items, standing } = period_items(entries, span, state);
     let standing_depth = period_standing(entries, span, state);
     let mut frame = state.clone();
     frame.waiting_for = WaitingFor::Priority { player: holder };
     crate::game::priority::clear_pass_automation_for_probe(&mut frame);
     let _probe = SimulationProbeGuard::enter();
     let frame = crate::game::visibility::proposer_hidden_view(&frame, holder);
-    let end = FrameEnd::of(&frame, holder, span.reach, standing_depth);
+    let end = FrameEnd::of(&frame, holder, span.reach, standing_depth).with_standing(standing);
     let mut replay = frame.clone();
     Some(replay_cycle(
         &mut replay,
@@ -9718,7 +9912,12 @@ mod tests {
             (
                 halt(&empty, &OfferRefusal::NoRecurrence),
                 halt(&empty, &OfferRefusal::UnanswerablePrompt),
-                halt(&empty, &OfferRefusal::Randomness),
+                halt(
+                    &empty,
+                    &OfferRefusal::UnpredictableOutcome {
+                        source: OutcomeSource::Random
+                    }
+                ),
                 halt(&with_stack(&[1]), &OfferRefusal::NoRecurrence),
                 halt(&ended, &OfferRefusal::UnanswerablePrompt),
             ),
@@ -9816,6 +10015,7 @@ mod tests {
             ordered: None,
             trigger_source: None,
             top: None,
+            hidden_read: None,
         };
         let items = [answer.clone(), answer];
         let mut done = [false; 2];
@@ -9922,6 +10122,7 @@ mod tests {
             ordered: None,
             trigger_source: None,
             top: None,
+            hidden_read: None,
         };
         let alternating = [item(false, true), item(false, true)];
         assert!(!cycle_complete(&alternating, &[true, false]));
@@ -10229,7 +10430,15 @@ mod tests {
             pile_disclosure: None,
             top: None,
         };
-        let remembered = |seat| entry(seat, EntryKind::Remembered { asked_by: None });
+        let remembered = |seat| {
+            entry(
+                seat,
+                EntryKind::Remembered {
+                    asked_by: None,
+                    hidden_read: None,
+                },
+            )
+        };
         let (p0, p1) = (PlayerId(0), PlayerId(1));
         assert_eq!(
             seat_refusal(&[remembered(p1)], p0),
@@ -10246,6 +10455,7 @@ mod tests {
                 point: None,
                 ordered: None,
                 trigger_source: None,
+                hidden_read: None,
             },
         );
         assert_eq!(
@@ -10368,6 +10578,139 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// CR 732.2a + CR 401.2: a stamped answer binds to its asking entry at priority and refuses
+    /// only once that entry's resolution is past it, at the next beat or at that resolution's own
+    /// prompt; an unstamped, made or foreign answer never refuses.
+    #[test]
+    fn a_hidden_ask_refuses_only_once_its_asking_resolution_is_past_the_answer() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::phase::Phase;
+        use crate::types::zones::Zone;
+        let db = crate::test_support::shared_card_db();
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(p0, "Earthcraft", Zone::Battlefield, db);
+        let chulane = scenario.add_real_card(p0, "Chulane, Teller of Tales", Zone::Battlefield, db);
+        let island = scenario.add_real_card(p0, "Island", Zone::Battlefield, db);
+        let drake = scenario.add_real_card(p0, "Shrieking Drake", Zone::Hand, db);
+        for seat in [p0, p1] {
+            for _ in 0..5 {
+                scenario.add_real_card(seat, "Island", Zone::Library, db);
+            }
+        }
+        let mut runner = scenario.build();
+        let tap = runner.state().objects[&island]
+            .abilities
+            .iter()
+            .position(crate::game::mana_abilities::is_mana_ability)
+            .expect("an Island has a mana ability");
+        for action in [
+            GameAction::ActivateAbility {
+                source_id: island,
+                ability_index: tap,
+                payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+            },
+            GameAction::CastSpell {
+                object_id: drake,
+                card_id: runner.state().objects[&drake].card_id,
+                targets: vec![],
+                payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+            },
+        ] {
+            runner.act(action).expect("P0 casts the Drake for {U}");
+        }
+        let s1 = runner.state().clone();
+        let trigger = s1
+            .stack
+            .back()
+            .expect("reach: Chulane's trigger is on top")
+            .id;
+        assert_eq!(s1.stack.back().map(|top| top.source_id), Some(chulane));
+        assert!(matches!(s1.waiting_for, WaitingFor::Priority { player } if player == p0));
+        for _ in 0..2 {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("both seats pass");
+        }
+        let s2 = runner.state().clone();
+        assert_eq!(
+            s2.resolving_stack_entry.as_ref().map(|entry| entry.id),
+            Some(trigger),
+            "reach: Chulane's land drop is asked while its trigger resolves"
+        );
+        assert_eq!(s2.waiting_for.acting_player(), Some(p0));
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: false })
+            .expect("P0 declines the land drop");
+        let s3 = runner.state().clone();
+        assert!(matches!(s3.waiting_for, WaitingFor::Priority { player } if player == p0));
+        assert!(
+            s3.resolving_stack_entry.is_none() && !s3.stack.iter().any(|e| e.id == trigger),
+            "reach: the trigger resolved"
+        );
+
+        let next = s1.next_object_id;
+        let answer = |hidden_read: Option<ObjectId>| PeriodItem {
+            seat: p0,
+            action: GameAction::DecideOptionalEffect { accept: true },
+            play: None,
+            mandatory_answer: false,
+            next_object_id: next,
+            minted_since: next,
+            repetition_since: next,
+            cost_move: None,
+            point: None,
+            ordered: None,
+            trigger_source: None,
+            top: None,
+            hidden_read,
+        };
+        let read = |source: ObjectId| StandingRead {
+            source,
+            next_object_id: next,
+            minted_since: next,
+            repetition_since: next,
+        };
+        let refusal = Err(OfferRefusal::UnpredictableOutcome {
+            source: OutcomeSource::HiddenCard,
+        });
+        let stamped = [answer(Some(chulane))];
+        let bound = |items: &[PeriodItem], standing: &[StandingRead]| {
+            let mut ask = HiddenAsk { bound: None };
+            assert_eq!(ask.observe(&s1, items, &[false], standing), Ok(()));
+            ask
+        };
+
+        let mut ask = bound(&stamped, &[]);
+        assert_eq!(ask.bound, Some((trigger, Bound::Answer(0))));
+        assert!(ask.refuses_at_prompt(&s2, &[false]));
+        assert_eq!(ask.observe(&s2, &stamped, &[false], &[]), Ok(()));
+        assert_eq!(ask.observe(&s3, &stamped, &[false], &[]), refusal);
+
+        let mut made = bound(&stamped, &[]);
+        assert_eq!(made.observe(&s3, &stamped, &[true], &[]), Ok(()));
+        assert_eq!(made.bound, None);
+
+        assert_eq!(bound(&[answer(None)], &[]).bound, None);
+
+        let standing = [read(chulane)];
+        let mut ask = bound(&[answer(None)], &standing);
+        assert_eq!(ask.bound, Some((trigger, Bound::Standing)));
+        assert!(!ask.refuses_at_prompt(&s2, &[false]));
+        assert_eq!(
+            ask.observe(&s2, &[answer(None)], &[false], &standing),
+            Ok(())
+        );
+        assert_eq!(
+            ask.observe(&s3, &[answer(None)], &[false], &standing),
+            refusal
+        );
+
+        assert_eq!(bound(&[answer(None)], &[read(drake)]).bound, None);
     }
 
     /// CR 514.1 + CR 800.4a: P0 holding eight Islands at its cleanup must discard one it has
@@ -11514,6 +11857,7 @@ mod tests {
             ordered: None,
             trigger_source: None,
             top: None,
+            hidden_read: None,
         };
         assert_eq!(drake, ObjectId(40));
         assert_eq!(item.rebound_id(drake, &replay), drake, "held");
@@ -11552,6 +11896,7 @@ mod tests {
             ordered: None,
             trigger_source: None,
             top: None,
+            hidden_read: None,
         };
         for (id, minted) in [(drake, false), (ObjectId(41), true), (ObjectId(46), true)] {
             assert_eq!(item.minted_before(id, &replay), minted, "{id:?}");
@@ -11676,6 +12021,7 @@ mod tests {
             ordered: None,
             trigger_source: None,
             top: top_of_stack(over),
+            hidden_read: None,
         };
         let end = |standing_depth| {
             FrameEnd::of(

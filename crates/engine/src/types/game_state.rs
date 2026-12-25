@@ -40991,9 +40991,8 @@ declare_game_state! {
     /// Plasma / Smog / Vapor — "you may copy this spell") can no longer find
     /// itself on the stack. This holds the popped entry; `copy_spell::resolve`
     /// falls back to it for `SelfRef`. Set by `resolve_top` before
-    /// `execute_effect` and cleared at the START of the next `resolve_top` —
-    /// it must survive a `WaitingFor::OptionalEffectChoice` round-trip (the
-    /// Chain cycle defers the copy past a player decision). For that same
+    /// `execute_effect` — it must survive a `WaitingFor::OptionalEffectChoice`
+    /// round-trip (the Chain cycle defers the copy past a player decision). For that same
     /// reason it must be serialized: a server game persisted while a
     /// Chain-cycle optional-copy prompt is pending and later reloaded would
     /// otherwise lose the entry and silently drop the accepted copy. Mirrors

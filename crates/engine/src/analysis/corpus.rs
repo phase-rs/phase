@@ -23,14 +23,15 @@ use crate::analysis::{detect_loop, LoopProbe};
 use crate::analysis::{IterationCount, LoopCertificate, WinKind};
 use crate::database::CardDatabase;
 use crate::game::object_reads::Reader;
-use crate::game::period_confirm::OfferRefusal;
+use crate::game::period_confirm::{OfferRefusal, OutcomeSource};
 use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
 use crate::game::scenario_db::GameScenarioDbExt;
 use crate::types::ability::{AbilityDefinition, AbilityKind, TargetRef};
 use crate::types::actions::{GameAction, PrecastCopyShortcutResponse};
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
-    CastPaymentMode, GameState, LoopDetectionMode, ManaChoice, ManaChoicePrompt, WaitingFor,
+    AutoMayChoice, CastPaymentMode, GameState, LoopDetectionMode, ManaChoice, ManaChoicePrompt,
+    WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::{ManaColor, ManaType};
@@ -101,6 +102,9 @@ pub enum Expect {
     /// recorded falling life (CR 704.5a), or `None`, a draw for a loop of mandatory actions
     /// (CR 104.4b).
     DetectorDeclaredEnd { winner: Option<PlayerId> },
+    /// CR 732.2a: the refusal the rules require, derived from the cards: a final reading, not a
+    /// deferral.
+    RulesRefusal(OfferRefusal),
     /// What the driver reads in place of that offer.
     Deferred(Deferral),
 }
@@ -193,6 +197,13 @@ fn refused(refusal: OfferRefusal, driver: fn(&CardDatabase) -> Option<Driven>) -
     deferred(Deferral::Refused(refusal), driver)
 }
 
+fn rules_refusal(refusal: OfferRefusal, driver: fn(&CardDatabase) -> Option<Driven>) -> RowSpec {
+    RowSpec::Driven {
+        expect: Expect::RulesRefusal(refusal),
+        driver,
+    }
+}
+
 fn declared_end(winner: Option<PlayerId>, driver: fn(&CardDatabase) -> Option<Driven>) -> RowSpec {
     RowSpec::Driven {
         expect: Expect::DetectorDeclaredEnd { winner },
@@ -207,6 +218,9 @@ const UNBOUNDED: u32 = crate::game::engine::MAX_SHORTCUT_CYCLES;
 pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
     use ObjectGrowthVerdict::ResourceRecurrence;
     use OfferRefusal::{Cover, NoRecurrence, UnanswerablePrompt};
+    const HIDDEN_CARD: OfferRefusal = OfferRefusal::UnpredictableOutcome {
+        source: OutcomeSource::HiddenCard,
+    };
     vec![
         ComboRow {
             name: "Heliod, Sun-Crowned + Walking Ballista",
@@ -804,7 +818,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Shrieking Drake", "Earthcraft", "Chulane, Teller of Tales"],
             family: ResourceFamily::Landfall,
             win_kind: WinKind::Advantage,
-            spec: refused(UnanswerablePrompt, drive_drake_earthcraft_chulane),
+            spec: rules_refusal(HIDDEN_CARD, drive_drake_earthcraft_chulane),
         },
         ComboRow {
             name: "Worldgorger Dragon + Animate Dead, no mana taken",
@@ -826,6 +840,52 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             family: ResourceFamily::Draw,
             win_kind: WinKind::Advantage,
             spec: offer(29, drive_drake_earthcraft_chulane_declined),
+        },
+        ComboRow {
+            name: "Shrieking Drake + Earthcraft + Chulane, Teller of Tales, the drawn Island put over a held Forest",
+            cards: &["Shrieking Drake", "Earthcraft", "Chulane, Teller of Tales"],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: rules_refusal(HIDDEN_CARD, drive_drake_earthcraft_chulane_over_forest),
+        },
+        ComboRow {
+            name: "Shrieking Drake + Earthcraft + Chulane, Teller of Tales, the held Island put",
+            cards: &["Shrieking Drake", "Earthcraft", "Chulane, Teller of Tales"],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: refused(UnanswerablePrompt, drive_drake_earthcraft_chulane_held_island),
+        },
+        ComboRow {
+            name: "Chulane, Teller of Tales + Selvala, Heart of the Wilds + Village Bell-Ringer, the land drop accepted",
+            cards: &[
+                "Chulane, Teller of Tales",
+                "Selvala, Heart of the Wilds",
+                "Village Bell-Ringer",
+            ],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: rules_refusal(HIDDEN_CARD, drive_chulane_selvala_bell_ringer_accepted),
+        },
+        ComboRow {
+            name: "Shrieking Drake + Earthcraft + Chulane, Teller of Tales, the drawn Island put over two held Forests",
+            cards: &["Shrieking Drake", "Earthcraft", "Chulane, Teller of Tales"],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: rules_refusal(HIDDEN_CARD, drive_drake_earthcraft_chulane_over_two_forests),
+        },
+        ComboRow {
+            name: "Shrieking Drake + Earthcraft + Chulane, Teller of Tales, the land drop remembered as accepted",
+            cards: &["Shrieking Drake", "Earthcraft", "Chulane, Teller of Tales"],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: rules_refusal(HIDDEN_CARD, drive_drake_earthcraft_chulane_remembered_accept),
+        },
+        ComboRow {
+            name: "Shrieking Drake + Earthcraft + Chulane, Teller of Tales, the land drop remembered as declined",
+            cards: &["Shrieking Drake", "Earthcraft", "Chulane, Teller of Tales"],
+            family: ResourceFamily::Draw,
+            win_kind: WinKind::Advantage,
+            spec: offer(28, drive_drake_earthcraft_chulane_remembered_decline),
         },
     ]
 });
@@ -910,6 +970,8 @@ pub enum Confirmation {
     /// CR 104.1: the loop detector declared the game's end: `Some` the winner, from the opponent's
     /// recorded falling life (CR 704.5a), or `None`, a draw (CR 104.4b).
     DetectorDeclaredEnd { winner: Option<PlayerId> },
+    /// CR 732.2a: the engine refused the shortcut as the rules require.
+    RulesRefusal,
 }
 
 /// The derived, read-only report the CLI consumes for one corpus row.
@@ -1010,13 +1072,23 @@ pub(crate) fn judge(row: &ComboRow, expect: &Expect, driven: Option<Driven>) -> 
             win_kind: row.win_kind,
             by: Confirmation::DetectorDeclaredEnd { winner: None },
         },
+        (Expect::RulesRefusal(expected), Driven::Refused(read)) if read == *expected => {
+            RowStatus::Confirmed {
+                unbounded: vec![],
+                win_kind: row.win_kind,
+                by: Confirmation::RulesRefusal,
+            }
+        }
         (Expect::Deferred(deferral), driven) if deferral.measured_by(&driven) => {
             RowStatus::Deferred {
                 deferral: deferral.clone(),
             }
         }
         (
-            expect @ (Expect::Offer(_) | Expect::DetectorDeclaredEnd { .. } | Expect::Deferred(_)),
+            expect @ (Expect::Offer(_)
+            | Expect::DetectorDeclaredEnd { .. }
+            | Expect::RulesRefusal(_)
+            | Expect::Deferred(_)),
             driven @ (Driven::Offered { .. }
             | Driven::Refused(_)
             | Driven::NoSpanNamed
@@ -5290,6 +5362,22 @@ fn drive_plunderer_pit_season(db: &CardDatabase) -> Option<Driven> {
 /// card a repetition, P0's 30-card library less the repetition before the offer, 29 (CR 121.4,
 /// CR 704.5b).
 fn drive_chulane_selvala_bell_ringer(db: &CardDatabase) -> Option<Driven> {
+    // Declines Chulane's land drop, which would grow the battlefield every repetition.
+    chulane_selvala_bell_ringer(db, |s, a| {
+        names_card(s, a, "Village Bell-Ringer") * 2 - accepts(a)
+    })
+}
+
+/// [`drive_chulane_selvala_bell_ringer`]'s board with Chulane's land drop accepted: the hand is
+/// empty, so the accept puts the drawn card only when it is a land (CR 121.1, CR 732.2a).
+fn drive_chulane_selvala_bell_ringer_accepted(db: &CardDatabase) -> Option<Driven> {
+    chulane_selvala_bell_ringer(db, |s, a| {
+        names_card(s, a, "Village Bell-Ringer") * 2 + accepts(a)
+    })
+}
+
+/// [`drive_chulane_selvala_bell_ringer`]'s board played under `score`.
+fn chulane_selvala_bell_ringer(db: &CardDatabase, score: Score) -> Option<Driven> {
     let mut sc = scenario(db, 30)?;
     for card in [
         "Chulane, Teller of Tales",
@@ -5339,8 +5427,7 @@ fn drive_chulane_selvala_bell_ringer(db: &CardDatabase) -> Option<Driven> {
                 .then(|| ab(s, "Chulane, Teller of Tales", nonmana))
                 .flatten()
         },
-        // Declines Chulane's land drop, which would grow the battlefield every repetition.
-        |s, a| names_card(s, a, "Village Bell-Ringer") * 2 - accepts(a),
+        score,
     )
 }
 
@@ -5721,12 +5808,90 @@ fn targets_tapped(state: &GameState, action: &GameAction, name: &str) -> i32 {
 /// the Drake's "When this creature enters, return a creature you control to its owner's hand"
 /// returns itself: +1 mana, card and land a repetition.
 fn drive_drake_earthcraft_chulane(db: &CardDatabase) -> Option<Driven> {
-    drive_drake_earthcraft(db, "Chulane, Teller of Tales", |s, a| {
-        names_card(s, a, "Shrieking Drake") * 2
-            + accepts(a)
-            + targets_tapped(s, a, "Island") * 3
-            + names_card(s, a, "Island")
-    })
+    drive_drake_earthcraft(
+        db,
+        "Chulane, Teller of Tales",
+        &[],
+        IslandPick::Drawn,
+        accepting_chulane,
+    )
+}
+
+/// The Drake, Earthcraft and Chulane loop's play with Chulane's land drop accepted.
+fn accepting_chulane(s: &GameState, a: &GameAction) -> i32 {
+    names_card(s, a, "Shrieking Drake") * 2
+        + accepts(a)
+        + targets_tapped(s, a, "Island") * 3
+        + names_card(s, a, "Island")
+}
+
+/// [`drive_drake_earthcraft_chulane`] with a Forest held: the accept is owed whatever is drawn,
+/// and the land choice puts the drawn Island over the Forest (CR 121.1, CR 732.2a).
+fn drive_drake_earthcraft_chulane_over_forest(db: &CardDatabase) -> Option<Driven> {
+    drive_drake_earthcraft(
+        db,
+        "Chulane, Teller of Tales",
+        &["Forest"],
+        IslandPick::Drawn,
+        accepting_chulane,
+    )
+}
+
+/// [`drive_drake_earthcraft_chulane`] with an Island held: the land choice puts the oldest Island
+/// in hand and keeps the one just drawn.
+fn drive_drake_earthcraft_chulane_held_island(db: &CardDatabase) -> Option<Driven> {
+    drive_drake_earthcraft(
+        db,
+        "Chulane, Teller of Tales",
+        &["Island"],
+        IslandPick::Held,
+        accepting_chulane,
+    )
+}
+
+/// [`drive_drake_earthcraft_chulane`] with two Forests held: Chulane's land choice offers the
+/// Forests and the drawn Island, and puts the Island (CR 121.1, CR 732.2a).
+fn drive_drake_earthcraft_chulane_over_two_forests(db: &CardDatabase) -> Option<Driven> {
+    drive_drake_earthcraft(
+        db,
+        "Chulane, Teller of Tales",
+        &["Forest", "Forest"],
+        IslandPick::Drawn,
+        accepting_chulane,
+    )
+}
+
+/// [`drive_drake_earthcraft_chulane`] with the land drop answered once by a stored accept, which
+/// answers it after that (CR 603.5).
+fn drive_drake_earthcraft_chulane_remembered_accept(db: &CardDatabase) -> Option<Driven> {
+    drive_drake_earthcraft(
+        db,
+        "Chulane, Teller of Tales",
+        &[],
+        IslandPick::Drawn,
+        |s, a| accepting_chulane(s, a) + remembers(a, AutoMayChoice::Accept) * 2,
+    )
+}
+
+/// [`drive_drake_earthcraft_chulane_declined`] with the land drop answered once by a stored
+/// decline (CR 603.5): offered after the second repetition, two draws gone from 30, so 28
+/// (CR 121.4, CR 704.5b).
+fn drive_drake_earthcraft_chulane_remembered_decline(db: &CardDatabase) -> Option<Driven> {
+    drive_drake_earthcraft(
+        db,
+        "Chulane, Teller of Tales",
+        &[],
+        IslandPick::Drawn,
+        |s, a| declining_chulane(s, a) + remembers(a, AutoMayChoice::Decline),
+    )
+}
+
+/// Scores a stored answer of `choice`, whose `ExactInstance` scope the tie-break takes.
+fn remembers(action: &GameAction, choice: AutoMayChoice) -> i32 {
+    i32::from(matches!(
+        action,
+        GameAction::DecideOptionalEffectAndRemember { choice: given, .. } if *given == choice
+    ))
 }
 
 /// Shrieking Drake cast for {U}: Torens's "Whenever you cast a creature spell, create a 1/1 green
@@ -5734,56 +5899,101 @@ fn drive_drake_earthcraft_chulane(db: &CardDatabase) -> Option<Driven> {
 /// over the Drake's enters trigger, Earthcraft taps the Drake to untap the Island before the
 /// trigger returns the Drake: +1 token a repetition.
 fn drive_drake_earthcraft_torens(db: &CardDatabase) -> Option<Driven> {
-    drive_drake_earthcraft(db, "Torens, Fist of the Angels", |s, a| {
-        names_card(s, a, "Shrieking Drake") * 2
-            + targets_tapped(s, a, "Island") * 3
-            + names_card(s, a, "Island")
-    })
+    drive_drake_earthcraft(
+        db,
+        "Torens, Fist of the Angels",
+        &[],
+        IslandPick::Drawn,
+        |s, a| {
+            names_card(s, a, "Shrieking Drake") * 2
+                + targets_tapped(s, a, "Island") * 3
+                + names_card(s, a, "Island")
+        },
+    )
 }
 
 /// [`drive_drake_earthcraft_chulane`]'s board with Chulane's land drop declined: P0 draws and
 /// puts no land onto the battlefield, the same answer whatever card was drawn (CR 732.2a).
 fn drive_drake_earthcraft_chulane_declined(db: &CardDatabase) -> Option<Driven> {
-    drive_drake_earthcraft(db, "Chulane, Teller of Tales", |s, a| {
-        names_card(s, a, "Shrieking Drake") * 2 - accepts(a) + targets_tapped(s, a, "Island") * 3
-    })
+    drive_drake_earthcraft(
+        db,
+        "Chulane, Teller of Tales",
+        &[],
+        IslandPick::Drawn,
+        declining_chulane,
+    )
 }
 
-/// Earthcraft, `payoff` and an Island on P0's battlefield and Shrieking Drake in hand, played
-/// round the Drake's cast and return under `score`.
-fn drive_drake_earthcraft(db: &CardDatabase, payoff: &str, score: Score) -> Option<Driven> {
+/// The Drake, Earthcraft and Chulane loop's play with Chulane's land drop declined.
+fn declining_chulane(s: &GameState, a: &GameAction) -> i32 {
+    names_card(s, a, "Shrieking Drake") * 2 - accepts(a) + targets_tapped(s, a, "Island") * 3
+}
+
+/// Which Island in P0's hand a land choice puts.
+#[derive(Debug, Clone, Copy)]
+enum IslandPick {
+    /// The newest: the one just drawn.
+    Drawn,
+    /// The oldest.
+    Held,
+}
+
+/// Earthcraft, `payoff` and an Island on P0's battlefield and Shrieking Drake and `held` in hand,
+/// played round the Drake's cast and return under `score`, a land choice putting `pick`.
+fn drive_drake_earthcraft(
+    db: &CardDatabase,
+    payoff: &str,
+    held: &[&str],
+    pick: IslandPick,
+    score: Score,
+) -> Option<Driven> {
     let mut sc = scenario(db, 30)?;
     for card in ["Earthcraft", payoff, "Island"] {
         put(&mut sc, db, P0, card, Zone::Battlefield)?;
     }
-    put(&mut sc, db, P0, "Shrieking Drake", Zone::Hand)?;
-    played(
-        finish(sc),
-        OFFER_STOP,
-        |s| {
-            if let WaitingFor::EffectZoneChoice { cards, .. } = &s.waiting_for {
-                let drakes: Vec<ObjectId> = cards
-                    .iter()
-                    .copied()
-                    .filter(|id| s.objects[id].name == "Shrieking Drake")
-                    .collect();
-                return (!drakes.is_empty()).then_some(GameAction::SelectCards { cards: drakes });
-            }
-            if !holds_priority(s) {
-                return None;
-            }
-            if !s.stack.is_empty() {
-                return (untapped(s, "Shrieking Drake") > 0
-                    && on_bf(s, "Island").iter().any(|id| s.objects[id].tapped))
-                .then(|| ab(s, "Earthcraft", nonmana))
-                .flatten();
-            }
-            in_zone(s, Zone::Hand, "Shrieking Drake")?;
-            if pool(s) >= 1 {
-                return cast(s, Zone::Hand, "Shrieking Drake");
-            }
-            tap_for_mana(s, "Island")
-        },
-        score,
-    )
+    for card in std::iter::once(&"Shrieking Drake").chain(held) {
+        put(&mut sc, db, P0, card, Zone::Hand)?;
+    }
+    let play: Play = match pick {
+        IslandPick::Drawn => |s| drake_earthcraft_play(s, IslandPick::Drawn),
+        IslandPick::Held => |s| drake_earthcraft_play(s, IslandPick::Held),
+    };
+    played(finish(sc), OFFER_STOP, play, score)
+}
+
+/// [`drive_drake_earthcraft`]'s play.
+fn drake_earthcraft_play(s: &GameState, pick: IslandPick) -> Option<GameAction> {
+    if let WaitingFor::EffectZoneChoice { cards, .. } = &s.waiting_for {
+        let drakes: Vec<ObjectId> = cards
+            .iter()
+            .copied()
+            .filter(|id| s.objects[id].name == "Shrieking Drake")
+            .collect();
+        if !drakes.is_empty() {
+            return Some(GameAction::SelectCards { cards: drakes });
+        }
+        let mut islands = s.players[0]
+            .hand
+            .iter()
+            .filter(|id| cards.contains(id) && s.objects[*id].name == "Island");
+        let island = match pick {
+            IslandPick::Drawn => islands.next_back(),
+            IslandPick::Held => islands.next(),
+        };
+        return island.map(|id| GameAction::SelectCards { cards: vec![*id] });
+    }
+    if !holds_priority(s) {
+        return None;
+    }
+    if !s.stack.is_empty() {
+        return (untapped(s, "Shrieking Drake") > 0
+            && on_bf(s, "Island").iter().any(|id| s.objects[id].tapped))
+        .then(|| ab(s, "Earthcraft", nonmana))
+        .flatten();
+    }
+    in_zone(s, Zone::Hand, "Shrieking Drake")?;
+    if pool(s) >= 1 {
+        return cast(s, Zone::Hand, "Shrieking Drake");
+    }
+    tap_for_mana(s, "Island")
 }

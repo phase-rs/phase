@@ -51,6 +51,7 @@ fn card_db() -> &'static CardDatabase {
 const SANGUINE_EXQUISITE: &str = "Sanguine Bond + Exquisite Blood";
 const BLIGHT_PRIEST_CONQUEROR: &str = "Marauding Blight-Priest + Bloodthirsty Conqueror";
 const WORLDGORGER_MANDATORY: &str = "Worldgorger Dragon + Animate Dead, no mana taken";
+const DRAKE_CHULANE: &str = "Shrieking Drake + Earthcraft + Chulane, Teller of Tales";
 
 fn row_idx(name: &str) -> usize {
     (0..corpus::corpus_len())
@@ -186,7 +187,7 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
     // The family check admits any seat's axis, so the opponents' axes are pinned per row.
     let lives =
         |seats: std::ops::Range<u8>| seats.map(|s| ResourceAxis::Life(PlayerId(s))).collect();
-    let required: [(&str, Vec<ResourceAxis>); 13] = [
+    let required: [(&str, Vec<ResourceAxis>); 14] = [
         ("Gravecrawler + Phyrexian Altar + Blood Artist", lives(1..2)),
         (
             "Phyrexian Altar + Gravecrawler + Altar of the Brood",
@@ -230,6 +231,10 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
             "Shrieking Drake + Earthcraft + Chulane, Teller of Tales, the land drop declined",
             vec![ResourceAxis::LibraryDelta(P0)],
         ),
+        (
+            "Shrieking Drake + Earthcraft + Chulane, Teller of Tales, the land drop remembered as declined",
+            vec![ResourceAxis::LibraryDelta(P0)],
+        ),
     ];
     for (name, axes) in required {
         match &reports[row_idx(name)].status {
@@ -244,6 +249,28 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
             }
         }
     }
+
+    // CR 732.2a + CR 401.2: an answer that acted on the card Chulane's draw showed is refused as a
+    // final reading, however the answer was given.
+    for name in [
+        DRAKE_CHULANE.to_string(),
+        format!("{DRAKE_CHULANE}, the drawn Island put over a held Forest"),
+        "Chulane, Teller of Tales + Selvala, Heart of the Wilds + Village Bell-Ringer, the land drop accepted".to_string(),
+        format!("{DRAKE_CHULANE}, the drawn Island put over two held Forests"),
+        format!("{DRAKE_CHULANE}, the land drop remembered as accepted"),
+    ] {
+        let status = &reports[row_idx(&name)].status;
+        assert!(
+            matches!(
+                status,
+                corpus::RowStatus::Confirmed {
+                    by: corpus::Confirmation::RulesRefusal,
+                    ..
+                }
+            ),
+            "{name}: {status:?}"
+        );
+    }
 }
 
 /// A reading confirms or defers its row only when it is the reading the row declares.
@@ -253,7 +280,7 @@ fn judge_compares_reading_against_expectation() {
     use crate::analysis::resource::{
         PeriodSignature, PeriodicDelta, ResidualPermanent, ResourceVector, SignatureScope,
     };
-    use crate::game::period_confirm::OfferRefusal;
+    use crate::game::period_confirm::{OfferRefusal, OutcomeSource};
     use corpus::{Confirmation, Deferral, Driven, Expect, RowStatus};
     let offered = |count: u32, certificate: LoopCertificate| Driven::Offered {
         certificate: Box::new(certificate),
@@ -341,6 +368,37 @@ fn judge_compares_reading_against_expectation() {
             falling: vec![ResourceAxis::Life(P1)],
         }))));
     }
+
+    // CR 732.2a: a rules refusal confirms only the refusal it names, and a deferral of the same
+    // refusal stays a deferral.
+    let hidden_card = || OfferRefusal::UnpredictableOutcome {
+        source: OutcomeSource::HiddenCard,
+    };
+    let chulane = |driven: Driven| judged(DRAKE_CHULANE, Some(driven));
+    assert!(matches!(
+        chulane(Driven::Refused(hidden_card())),
+        RowStatus::Confirmed {
+            by: Confirmation::RulesRefusal,
+            ..
+        }
+    ));
+    assert!(is_failed(&chulane(Driven::Refused(
+        OfferRefusal::UnanswerablePrompt
+    ))));
+    assert!(is_failed(&chulane(Driven::Refused(
+        OfferRefusal::UnpredictableOutcome {
+            source: OutcomeSource::Random,
+        }
+    ))));
+    assert!(is_failed(&chulane(offered(
+        29,
+        certificate(None, vec![ResourceAxis::LibraryDelta(P0)])
+    ))));
+    assert!(is_deferred(&refused_as(
+        DRAKE_CHULANE,
+        hidden_card(),
+        Some(Driven::Refused(hidden_card()))
+    )));
 
     let control = "Blasphemous Act + Repercussion";
     assert!(is_deferred(&judged(control, Some(Driven::Resolved))));

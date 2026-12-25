@@ -379,12 +379,19 @@ pub enum EntryKind {
         ordered: Option<Vec<crate::game::period_confirm::Label>>,
         /// CR 603.3d: for a trigger's target answer, the trigger's source.
         trigger_source: Option<crate::types::identifiers::ObjectId>,
+        /// CR 401.2 + CR 608.2d: the source of the resolution that asked this answer, when the
+        /// answer named or moved a card that resolution had moved out of a zone hiding it from the
+        /// answer's seat.
+        hidden_read: Option<crate::types::identifiers::ObjectId>,
     },
     /// CR 603.5: an optional answer a stored preference gave, which a replay answers again from
     /// the same store.
     Remembered {
         /// The triggered ability whose resolution asked it.
         asked_by: Option<usize>,
+        /// CR 401.2 + CR 608.2d: as `Answer::hidden_read`; a stored answer names no card, so only
+        /// a move stamps it.
+        hidden_read: Option<crate::types::identifiers::ObjectId>,
     },
 }
 
@@ -498,6 +505,41 @@ impl UndoPoint {
     }
 }
 
+/// A resolution's start as its controller saw it ([`PlayTrace::asking`]).
+#[derive(Clone, Debug)]
+struct AskingFrame {
+    entry: ObjectId,
+    seat: PlayerId,
+    hidden: im::OrdMap<ObjectId, Zone>,
+}
+
+/// What a resolution drew into its seat's view: its source, and the cards hidden from that seat as
+/// it began that the seat now sees outside the zone that hid them, each where it is.
+#[derive(Clone, Debug)]
+struct HiddenRead {
+    source: ObjectId,
+    seen: Vec<(ObjectId, Option<Zone>)>,
+}
+
+impl HiddenRead {
+    /// The source, when one of the seen cards is no longer where the read found it.
+    fn moved(&self, state: &GameState) -> Option<ObjectId> {
+        self.seen
+            .iter()
+            .any(|(id, zone)| state.objects.get(id).map(|object| object.zone) != *zone)
+            .then_some(self.source)
+    }
+}
+
+/// A remembered answer held through a priority pass ([`PlayTrace::held`]).
+#[derive(Clone, Debug)]
+struct HeldAnswer {
+    /// The stack entry resolving when it was made.
+    during: Option<ObjectId>,
+    entry: TraceEntry,
+    read: Option<HiddenRead>,
+}
+
 /// Every play and answer of one window. `im` collections, so a state copy shares it.
 #[derive(Clone, Debug)]
 pub(crate) struct PlayTrace {
@@ -544,7 +586,13 @@ pub(crate) struct PlayTrace {
     ordered: [Option<(usize, crate::game::period_confirm::OptionProof)>; 2],
     /// While a priority pass resolves the stack: the remembered answers made so far, each with the
     /// stack entry resolving when it was made, held until that entry's resolution is recorded.
-    held: Option<Vec<(Option<ObjectId>, TraceEntry)>>,
+    held: Option<Vec<HeldAnswer>>,
+    /// Each answer or stored answer recorded in the action in progress, with what its asking
+    /// resolution drew into view, stamped once the action is applied.
+    reads: Vec<(usize, HiddenRead)>,
+    /// CR 401.2: the entry the last recorded priority pass began resolving, its controller, and
+    /// the cards hidden from that controller as it began, each in its zone.
+    asking: Option<AskingFrame>,
     /// For each resolution entry, the identity of the stack entry directly beneath the one that
     /// resolved; `None` when it resolved alone.
     beneath: im::HashMap<usize, Option<crate::game::period_confirm::TopOfStack>>,
@@ -619,6 +667,8 @@ impl PlayTrace {
             witnessed: [None, None],
             ordered: [None, None],
             held: None,
+            reads: Vec::new(),
+            asking: None,
             beneath: im::HashMap::new(),
         }
     }
@@ -716,7 +766,7 @@ impl PlayTrace {
             EntryKind::Play { node, .. } | EntryKind::Resolution { node } => {
                 *node = reintern(self, *node);
             }
-            EntryKind::Answer { asked_by, .. } | EntryKind::Remembered { asked_by } => {
+            EntryKind::Answer { asked_by, .. } | EntryKind::Remembered { asked_by, .. } => {
                 *asked_by = asked_by.map(|node| reintern(self, node));
             }
         }
@@ -758,7 +808,7 @@ impl PlayTrace {
                 asked_by,
                 ..
             }
-            | EntryKind::Remembered { asked_by } => {
+            | EntryKind::Remembered { asked_by, .. } => {
                 self.last_optional = Some(self.entries.len());
                 // CR 603.5: a trigger whose resolution asked an optional answer.
                 if let Some(node) = asked_by {
@@ -1544,6 +1594,7 @@ pub(crate) fn begin_action(
         };
         let next_object_id = state.next_object_id;
         let mut cost = None;
+        let mut read = None;
         let (entry, continues) = match choice {
             Choice::Reverse(reversal) => {
                 return Some(TraceSnapshot {
@@ -1592,6 +1643,18 @@ pub(crate) fn begin_action(
                     _ => None,
                 };
                 let asking = asking_node(state, at);
+                // CR 608.2d: an answer that names a drawn card acted on it; any other waits for
+                // what the action moves.
+                let drawn = drawn_into_view(state, seat);
+                let named = action.related_object_ids();
+                let names_drawn = drawn
+                    .as_ref()
+                    .is_some_and(|read| read.seen.iter().any(|(id, _)| named.contains(id)));
+                let hidden_read = drawn
+                    .as_ref()
+                    .filter(|_| names_drawn)
+                    .map(|read| read.source);
+                read = drawn.filter(|_| !names_drawn);
                 let pile_disclosure =
                     super::effects::separate_piles::private_library::submitted_disclosure(
                         state, action,
@@ -1610,6 +1673,7 @@ pub(crate) fn begin_action(
                         point,
                         ordered,
                         trigger_source,
+                        hidden_read,
                     },
                     depth,
                     prompt,
@@ -1626,7 +1690,9 @@ pub(crate) fn begin_action(
             Choice::Setting => return None,
         };
         let opening = (!play_in_progress(state)).then(|| Box::new(prior.clone()));
-        trace_mut(state).record(&prior, entry, continues);
+        let trace = trace_mut(state);
+        trace.record(&prior, entry, continues);
+        trace.reads.extend(read.map(|read| (at, read)));
         Some(TraceSnapshot {
             before,
             reverses: None,
@@ -1700,6 +1766,11 @@ pub(crate) fn end_action(
         .play_trace
         .as_deref_mut()
         .is_some_and(|trace| std::mem::take(&mut trace.process_reversed));
+    let reads = state
+        .play_trace
+        .as_deref_mut()
+        .map(|trace| std::mem::take(&mut trace.reads))
+        .unwrap_or_default();
     if let Some(reversal) = snapshot.reverses {
         reverse(state, reversal);
     } else if process_reversed {
@@ -1709,7 +1780,21 @@ pub(crate) fn end_action(
     let cost_move = snapshot
         .cost
         .map(|(at, choices)| (at, choices.moved(state)));
+    // CR 401.2 + CR 608.2d: an answer that moved a card its asking resolution drew acted on it.
+    let stamps: Vec<(usize, Option<ObjectId>)> = reads
+        .into_iter()
+        .map(|(at, read)| (at, read.moved(state)))
+        .collect();
     if let Some(trace) = state.play_trace.as_deref_mut() {
+        for (at, stamp) in stamps {
+            match trace.entries.get_mut(at).map(|entry| &mut entry.kind) {
+                Some(
+                    EntryKind::Answer { hidden_read, .. }
+                    | EntryKind::Remembered { hidden_read, .. },
+                ) => *hidden_read = stamp,
+                Some(EntryKind::Play { .. } | EntryKind::Resolution { .. }) | None => {}
+            }
+        }
         if let Some((at, moved)) = cost_move {
             if let Some(TraceEntry {
                 kind: EntryKind::Answer { cost_move, .. },
@@ -1807,11 +1892,43 @@ pub(crate) fn stack_before_resolution(state: &mut GameState) -> Option<BeforeRes
         return None;
     }
     if recording {
-        trace_mut(state).held = Some(Vec::new());
+        let asking = state.stack.back().map(|top| AskingFrame {
+            entry: top.id,
+            seat: top.controller,
+            hidden: crate::game::visibility::hidden_from(state, top.controller)
+                .into_iter()
+                .filter_map(|id| state.objects.get(&id).map(|object| (id, object.zone)))
+                .collect(),
+        });
+        let trace = trace_mut(state);
+        trace.held = Some(Vec::new());
+        trace.asking = asking;
     }
     Some(BeforeResolution {
         stack: state.stack.clone(),
         next_object_id: state.next_object_id,
+    })
+}
+
+/// CR 401.2 + CR 608.2d: what the resolving entry drew into `seat`'s view, when it is the entry the
+/// asking frame began and `seat` its controller.
+fn drawn_into_view(state: &GameState, seat: PlayerId) -> Option<HiddenRead> {
+    let resolving = state.resolving_stack_entry.as_ref()?;
+    let frame = state.play_trace.as_ref()?.asking.as_ref()?;
+    if frame.seat != seat || resolving.id != frame.entry {
+        return None;
+    }
+    let hidden: BTreeSet<ObjectId> = frame.hidden.keys().copied().collect();
+    let seen = crate::game::visibility::shown(state, seat, &hidden)
+        .into_iter()
+        .map(|id| (id, state.objects.get(&id).map(|object| object.zone)))
+        // CR 701.23a: a search's pick is still in the zone the search shows; a drawn card has
+        // left it.
+        .filter(|(id, zone)| *zone != frame.hidden.get(id).copied())
+        .collect();
+    Some(HiddenRead {
+        source: resolving.source_id,
+        seen,
     })
 }
 
@@ -1826,11 +1943,15 @@ pub(crate) fn note_remembered(state: &mut GameState, seat: PlayerId) {
     let during = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
     let depth = state.stack.len();
     let next_object_id = state.next_object_id;
+    let read = drawn_into_view(state, seat);
     let trace = trace_mut(state);
     let asked_by = asking.map(|key| trace.intern(key));
     let entry = TraceEntry {
         seat,
-        kind: EntryKind::Remembered { asked_by },
+        kind: EntryKind::Remembered {
+            asked_by,
+            hidden_read: None,
+        },
         depth,
         prompt: PromptClass::Other,
         next_object_id,
@@ -1838,25 +1959,34 @@ pub(crate) fn note_remembered(state: &mut GameState, seat: PlayerId) {
         top: None,
     };
     if let Some(held) = trace.held.as_mut() {
-        held.push((during, entry));
+        held.push(HeldAnswer {
+            during,
+            entry,
+            read,
+        });
         return;
     }
+    let at = trace.entries.len();
     let prior = trace.clone();
     trace.record(&prior, entry, None);
+    trace.reads.extend(read.map(|read| (at, read)));
 }
 
 /// Records, in order, the held remembered answers made while `during` resolved, or every one
 /// left when `during` is `None`.
-fn record_held(
-    state: &mut GameState,
-    held: &mut Vec<(Option<ObjectId>, TraceEntry)>,
-    during: Option<ObjectId>,
-) {
+fn record_held(state: &mut GameState, held: &mut Vec<HeldAnswer>, during: Option<ObjectId>) {
     let (now, later): (Vec<_>, Vec<_>) = std::mem::take(held)
         .into_iter()
-        .partition(|(made, _)| during.is_none() || *made == during);
+        .partition(|answer| during.is_none() || answer.during == during);
     *held = later;
-    for (_, entry) in now {
+    for HeldAnswer {
+        mut entry, read, ..
+    } in now
+    {
+        // CR 401.2 + CR 608.2d: the pass bounds the asking resolution, so what it moved is known.
+        if let (EntryKind::Remembered { hidden_read, .. }, Some(read)) = (&mut entry.kind, &read) {
+            *hidden_read = read.moved(state);
+        }
         let trace = trace_mut(state);
         let prior = trace.clone();
         trace.record(&prior, entry, None);
@@ -3121,7 +3251,13 @@ mod tests {
         let recorded = entries(&state);
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].seat, PlayerId(1));
-        assert_eq!(recorded[0].kind, EntryKind::Remembered { asked_by: None });
+        assert_eq!(
+            recorded[0].kind,
+            EntryKind::Remembered {
+                asked_by: None,
+                hidden_read: None
+            }
+        );
         assert_eq!(state.loop_decision_tally.optional, tally.optional + 1);
 
         state.record_remembered_answer(PlayerId(1), AnswerOptionality::Mandatory);
@@ -3142,6 +3278,153 @@ mod tests {
         off.record_remembered_answer(PlayerId(1), AnswerOptionality::Optional);
         assert!(off.play_trace.is_none());
         assert_eq!(off.loop_decision_tally.optional, tally.optional + 1);
+    }
+
+    /// CR 401.2 + CR 608.2d: a stored decline given while its asking resolution's drawn card is
+    /// in view is stamped by what that resolution moved when the priority pass is recorded, even
+    /// when that pass runs inside an auto-pass setting and a later play moves the drawn card.
+    #[test]
+    fn a_held_stored_answer_is_stamped_by_its_asking_resolution_not_a_later_play() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::game_state::{
+            AutoMayChoice, AutoPassRequest, CastPaymentMode, LoopDetectionMode,
+            MayTriggerAutoChoiceScope,
+        };
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+        let db = crate::test_support::shared_card_db();
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(p0, "Earthcraft", Zone::Battlefield, db);
+        let chulane = scenario.add_real_card(p0, "Chulane, Teller of Tales", Zone::Battlefield, db);
+        scenario.add_real_card(p0, "Island", Zone::Battlefield, db);
+        let drake = scenario.add_real_card(p0, "Shrieking Drake", Zone::Hand, db);
+        // A vanilla second creature spell, so no prompt is answered between the stored decline
+        // and the land play.
+        let bears = scenario.add_real_card(p0, "Grizzly Bears", Zone::Hand, db);
+        for seat in [p0, p1] {
+            for _ in 0..5 {
+                scenario.add_real_card(seat, "Island", Zone::Library, db);
+            }
+        }
+        scenario.with_mana_pool(
+            p0,
+            [ManaType::Blue, ManaType::Green, ManaType::Green]
+                .into_iter()
+                .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        let cast = |state: &GameState, id: ObjectId| GameAction::CastSpell {
+            object_id: id,
+            card_id: state.objects[&id].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        };
+        let remembered = |state: &GameState| -> Vec<Option<ObjectId>> {
+            state.play_trace.as_deref().map_or_else(Vec::new, |trace| {
+                trace
+                    .entries
+                    .iter()
+                    .filter_map(|entry| match entry.kind {
+                        EntryKind::Remembered { hidden_read, .. } => Some(hidden_read),
+                        _ => None,
+                    })
+                    .collect()
+            })
+        };
+
+        runner
+            .act(cast(runner.state(), drake))
+            .expect("P0 casts the Drake");
+        for _ in 0..2 {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("both seats pass");
+        }
+        runner
+            .act(GameAction::DecideOptionalEffectAndRemember {
+                choice: AutoMayChoice::Decline,
+                scope: MayTriggerAutoChoiceScope::ExactInstance,
+            })
+            .expect("P0 declines Chulane's land drop and remembers it");
+        for _ in 0..40 {
+            let state = runner.state();
+            let action = match &state.waiting_for {
+                WaitingFor::EffectZoneChoice { cards, .. } => GameAction::SelectCards {
+                    cards: cards
+                        .iter()
+                        .copied()
+                        .filter(|id| state.objects[id].name == "Shrieking Drake")
+                        .collect(),
+                },
+                WaitingFor::Priority { .. } if state.stack.is_empty() => break,
+                _ => GameAction::PassPriority,
+            };
+            runner
+                .act(action)
+                .expect("the Drake resolves and returns itself");
+        }
+        let before = remembered(runner.state());
+
+        let state = runner.state();
+        assert!(state.stack.is_empty() && state.players[0].hand.contains(&bears));
+        let drawn: Vec<ObjectId> = state.players[0].library.iter().copied().collect();
+        runner
+            .act(cast(state, bears))
+            .expect("P0 casts Grizzly Bears");
+        let entries_at_cast = runner
+            .state()
+            .play_trace
+            .as_deref()
+            .map_or(0, |t| t.entries.len());
+        runner
+            .act(GameAction::SetAutoPass {
+                mode: AutoPassRequest::UntilStackEmpty,
+            })
+            .expect("P0 resolves the stack through an auto-pass session");
+        let state = runner.state();
+        assert!(
+            state.stack.is_empty()
+                && matches!(state.waiting_for, WaitingFor::Priority { player } if player == p0),
+            "reach: Chulane's trigger and the Bears resolved inside the auto-pass: {:?} {:?}",
+            state.waiting_for,
+            state.stack
+        );
+        let trace = state.play_trace.as_deref().expect("recording");
+        assert!(
+            !trace
+                .entries
+                .iter()
+                .skip(entries_at_cast)
+                .any(|entry| matches!(entry.kind, EntryKind::Answer { .. })),
+            "reach: the passes that resolved the trigger are no recorded answers"
+        );
+        let island = state.players[0]
+            .hand
+            .iter()
+            .copied()
+            .find(|id| drawn.contains(id))
+            .expect("reach: the trigger drew an Island from the library");
+        runner
+            .act(GameAction::PlayLand {
+                object_id: island,
+                card_id: runner.state().objects[&island].card_id,
+            })
+            .expect("P0 plays the drawn Island");
+        let state = runner.state();
+        assert_eq!(state.objects[&island].zone, Zone::Battlefield, "reach");
+
+        let after = remembered(state);
+        assert_eq!(
+            after.len(),
+            before.len() + 1,
+            "reach: the store answered the drop"
+        );
+        assert_eq!(after.last(), Some(&None), "{chulane:?}");
     }
 
     /// CR 732.2a: proposing, answering or declining a shortcut or a Resolve All is not a game
@@ -3367,6 +3650,7 @@ mod tests {
             point: None,
             ordered: None,
             trigger_source: None,
+            hidden_read: None,
         };
         let span = |kinds: Vec<EntryKind>| {
             let mut trace = PlayTrace::new(WindowKey::of(&state));

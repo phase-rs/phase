@@ -77,7 +77,7 @@ use super::match_flow;
 use super::morph;
 use super::mulligan;
 use super::payment_transaction;
-use super::period_confirm::{CycleEnd, OfferRefusal};
+use super::period_confirm::{CycleEnd, OfferRefusal, OutcomeSource};
 use super::planechase;
 use super::planeswalker;
 use super::priority;
@@ -8685,7 +8685,12 @@ pub(crate) fn drive_persistent_axis_collapse(
                         CycleEnd::Refused(OfferRefusal::RepetitionDiverged) => {
                             events.append(&mut partial);
                         }
-                        CycleEnd::Refused(OfferRefusal::UnanswerablePrompt) => {
+                        CycleEnd::Refused(
+                            OfferRefusal::UnanswerablePrompt
+                            | OfferRefusal::UnpredictableOutcome {
+                                source: OutcomeSource::HiddenCard,
+                            },
+                        ) => {
                             events.append(&mut partial);
                             *end = TakeEnd::Prompt;
                         }

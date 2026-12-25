@@ -1173,7 +1173,15 @@ fn observe_niv_window(seen: &mut NivWindows, state: &GameState, player: PlayerId
     seen.asked = seen.asked.max(
         view.entries
             .iter()
-            .filter(|entry| matches!(entry.kind, EntryKind::Remembered { asked_by: Some(_) }))
+            .filter(|entry| {
+                matches!(
+                    entry.kind,
+                    EntryKind::Remembered {
+                        asked_by: Some(_),
+                        ..
+                    }
+                )
+            })
             .count(),
     );
     seen.named = seen.named.max(view.named.len());
@@ -1185,6 +1193,7 @@ fn observe_niv_window(seen: &mut NivWindows, state: &GameState, player: PlayerId
     seen.ordered &= view.entries.iter().enumerate().all(|(at, entry)| {
         let EntryKind::Remembered {
             asked_by: Some(node),
+            ..
         } = entry.kind
         else {
             return true;

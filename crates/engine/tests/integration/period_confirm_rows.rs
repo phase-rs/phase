@@ -25,7 +25,7 @@ use engine::game::mana_sources::activatable_mana_source_selections;
 use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{self, play_trace_counters};
 use engine::game::period_confirm::{
-    confirm_for_tests, performed_for_tests, OfferRefusal, PeriodPerformance,
+    confirm_for_tests, performed_for_tests, OfferRefusal, OutcomeSource, PeriodPerformance,
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -660,7 +660,12 @@ fn a_period_that_flips_a_coin_is_refused_as_random() {
     }
     let verdict = latest_verdict(board.runner.state());
     assert!(
-        matches!(verdict, Err(OfferRefusal::Randomness)),
+        matches!(
+            verdict,
+            Err(OfferRefusal::UnpredictableOutcome {
+                source: OutcomeSource::Random
+            })
+        ),
         "{verdict:?}"
     );
 }
@@ -753,7 +758,9 @@ fn a_replaced_sacrifice_arriving_where_recorded_is_admitted() {
                 | OfferRefusal::IllegalReplayedPlay
                 | OfferRefusal::UnanswerablePrompt
                 | OfferRefusal::NoRecurrence
-                | OfferRefusal::Randomness
+                | OfferRefusal::UnpredictableOutcome {
+                    source: OutcomeSource::Random
+                }
                 | OfferRefusal::Fragmented { .. })
         ),
         "{verdict:?}"
@@ -820,9 +827,12 @@ fn a_period_paying_a_random_discard_cost_is_refused_as_random() {
     );
     let verdicts = confirm_for_tests(state);
     assert!(
-        verdicts
-            .iter()
-            .any(|(_, verdict)| matches!(verdict, Err(OfferRefusal::Randomness))),
+        verdicts.iter().any(|(_, verdict)| matches!(
+            verdict,
+            Err(OfferRefusal::UnpredictableOutcome {
+                source: OutcomeSource::Random
+            })
+        )),
         "{verdicts:?}"
     );
     assert!(!is_offer(state), "no offer");
@@ -11949,7 +11959,9 @@ fn a_repetition_that_wins_on_a_flip_is_refused_as_random() {
     );
     assert_eq!(
         latest_verdict(runner.state()),
-        Err(OfferRefusal::Randomness)
+        Err(OfferRefusal::UnpredictableOutcome {
+            source: OutcomeSource::Random
+        })
     );
     activate(&mut runner, goblin, tap);
     settle(&mut runner, &at_p1);
