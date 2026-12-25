@@ -359,6 +359,28 @@ describe("the handover to the stack row", () => {
     expect(shown).toBe("Klon");
   });
 
+  it("goes on fading to the name when the stack collapses during the fade", async () => {
+    lookup.noPicture = "Clone";
+    const copy = cloneActivates();
+    const leaving: number[] = [];
+    let collapsed = false;
+    await fly(copy, () => {
+      const flight = document.querySelector("[data-board-card-flight]");
+      if (!flight) return;
+      const opacity = Number((flight.firstElementChild!.children[1] as HTMLElement).style.opacity || 1);
+      leaving.push(opacity);
+      if (!collapsed && opacity > 0 && opacity < 1) {
+        collapsed = true;
+        const tab = document.createElement("div");
+        tab.setAttribute("data-testid", "stack-collapsed-tab");
+        tab.getBoundingClientRect = () => new DOMRect(900, 200, 40, 90);
+        document.body.append(tab);
+      }
+    });
+    expect(collapsed).toBe(true);
+    expect(leaving).toEqual([...leaving].sort((a, b) => b - a));
+  });
+
   it("ends the hold and a late fade at the same deadline", async () => {
     unloaded.set("/art/Clone.png", []);
     unloaded.set("/art/row.png", []);

@@ -148,10 +148,13 @@ export function CastArcAnimation({
       if (copy) copy.style.visibility = usesLandingCopy ? "inherit" : "hidden";
       // A landing drawn without a picture is matched by a tile with the name it writes.
       const blank = !!landing && !(landing instanceof HTMLImageElement);
-      const label = blank && !ownImage ? landing.label : null;
-      setRowLabel(label);
-      if (ownArrivalRef.current) ownArrivalRef.current.style.visibility = label === null ? "inherit" : "hidden";
-      const arrivalDecoded = usesLandingCopy
+      // Like the choice of picture, the name holds once the fade has begun, whatever the landing does then.
+      if (fadeFrom === undefined) {
+        const label = blank && !ownImage ? landing.label : null;
+        setRowLabel(label);
+        if (ownArrivalRef.current) ownArrivalRef.current.style.visibility = label === null ? "inherit" : "hidden";
+      }
+      const arrivalDecoded = fadeFrom !== undefined || usesLandingCopy
         || (ownImage ? cardImageDecoded(ownImage) : blank);
       const showArrival = t >= 0.5 && (!waitsForArrival || arrivalDecoded);
       // The arriving face lies under the leaving one, so fading the upper one never shows the table through.
