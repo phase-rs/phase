@@ -103,11 +103,9 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// life" names, and checks that life total as the spell resolves (CR 601.2c, CR 608.2c;
 /// Hidetsugu's Second Rite). Earlier formats cast such a spell without a target, and it dealt
 /// its damage to its caster at any life total. `ReplayPlayer` rejects such a recording at the
-/// first action that needs the target already chosen: one the target prompt does not accept,
-/// or, when only one player is a legal target, the step that casts the spell. At the prompt a
-/// preference change, `CancelCast` and a concession that ends the game still replay; one that
-/// closes the prompt without ending the game is rejected. Not detected: an effect that must
-/// cast the spell while no player is a legal target no longer casts it.
+/// step that casts the spell or puts a copy of it on the stack. While no player is a legal
+/// target the spell can no longer be cast. A step in which an older recording cast it
+/// (Sunforger), was offered it, or stopped for a player who could cast it is rejected too.
 pub const REPLAY_FORMAT_VERSION: u32 = TARGET_LIFE_CHECK_FORMAT_VERSION;
 
 /// First format version in which "if target player has exactly N life" targets that player.

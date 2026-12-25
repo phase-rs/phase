@@ -208,17 +208,12 @@ fn a_new_target_is_the_player_whose_life_is_read() {
     let mut runner = scenario.build();
     runner.cast(rite).target_player(P1).commit();
     runner.act(GameAction::PassPriority).expect("P0 passes");
-    runner.cast(redirect).target_object(rite).commit();
-    for _ in 0..4 {
-        let action = match runner.state().waiting_for {
-            WaitingFor::Priority { .. } => GameAction::PassPriority,
-            WaitingFor::OptionalEffectChoice { .. } => {
-                GameAction::DecideOptionalEffect { accept: true }
-            }
-            _ => break,
-        };
-        runner.act(action).expect("Redirect resolves");
-    }
+    runner
+        .cast(redirect)
+        .target_object(rite)
+        .commit()
+        .accept_optional()
+        .resolve();
     assert!(
         matches!(
             runner.state().waiting_for,
