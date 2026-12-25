@@ -11,6 +11,7 @@ use engine::game::replay::{reconstruct_initial_state, ReplayPlayer};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::{GameAction, MulliganChoice};
 use engine::types::format::FormatConfig;
+use engine::types::game_record::BlowCause;
 use engine::types::game_state::{
     CastPaymentMode, CommanderDamageEntry, GameState, PersistedGameState, WaitingFor,
 };
@@ -404,6 +405,16 @@ fn record_legacy_game(
 #[test]
 fn legacy_brawl_replay_reconstructs_its_commander_damage_loss() {
     let db = fixture_db();
+    let final_blow = |state: &GameState| {
+        state.game_record.get().as_ref().and_then(|record| {
+            record
+                .departures
+                .iter()
+                .flat_map(|departure| departure.players.iter())
+                .find(|departed| departed.player == P1)
+                .and_then(|departed| departed.final_blow.clone())
+        })
+    };
     for (format, lands) in [
         (FormatConfig::brawl(), 59),
         (FormatConfig::historic_brawl(), 99),
@@ -455,6 +466,24 @@ fn legacy_brawl_replay_reconstructs_its_commander_damage_loss() {
             "{label:?}"
         );
         assert_eq!(state.game_record.get(), live.game_record.get(), "{label:?}");
+        let live_blow = final_blow(&live)
+            .unwrap_or_else(|| panic!("{label:?}: the live game named Red Hulk's last hit"));
+        assert_eq!(
+            final_blow(state),
+            Some(live_blow.clone()),
+            "{label:?}: the replayed final blow"
+        );
+        assert_eq!(live_blow.card.name, "Red Hulk", "{label:?}");
+        assert_eq!(
+            (
+                live_blow.controller,
+                live_blow.cause,
+                live_blow.amount,
+                live_blow.taken_by
+            ),
+            (P0, BlowCause::CommanderDamage, 6, Some(P1)),
+            "{label:?}"
+        );
         let departed = state
             .game_record
             .get()

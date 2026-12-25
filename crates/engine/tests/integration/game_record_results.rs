@@ -34,8 +34,8 @@ use engine::types::game_record::{
     LethalCommander, TopCard,
 };
 use engine::types::game_state::{
-    CastPaymentMode, CastingVariant, FaceState, GameState, LoopDetectionMode, PersistedGameState,
-    PersistedRestoreFinalization, TrustedGameStateEnvelope, WaitingFor,
+    CastPaymentMode, CastingVariant, FaceState, GameState, LoopDetectionMode, ManaChoice,
+    PersistedGameState, PersistedRestoreFinalization, TrustedGameStateEnvelope, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -43,7 +43,7 @@ use engine::types::match_config::{
     DeckCardCount, MatchConfig, MatchForfeitCause, MatchPhase, MatchType,
 };
 use engine::types::phase::Phase;
-use engine::types::player::PlayerId;
+use engine::types::player::{PlayerCounterKind, PlayerId};
 use engine::types::proposed_event::ProposedEvent;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
@@ -5239,4 +5239,244 @@ fn a_win_in_the_same_resolution_as_the_last_hit_names_nobody() {
         final_blow(state, P1),
         blow("Electrolyze", P0, BlowCause::Damage, 1, Some(P1))
     );
+}
+
+/// Passes priority to the optional payment offer, answering any target prompt for `target`.
+fn reach_optional_payment(runner: &mut GameRunner, target: PlayerId) {
+    for _ in 0..12 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OptionalEffectChoice { .. } => return,
+            WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
+                runner
+                    .act(GameAction::SelectTargets {
+                        targets: vec![TargetRef::Player(target)],
+                    })
+                    .expect("target the player");
+            }
+            WaitingFor::Priority { .. } => pass(runner),
+            other => panic!("unexpected prompt before the payment: {other:?}"),
+        }
+    }
+    panic!("the optional payment never arrived");
+}
+
+/// Answers any deferred target prompt and passes priority until the damage settles.
+fn settle_optional_hit(runner: &mut GameRunner, target: PlayerId) {
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::GameOver { .. } => return,
+            WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
+                runner
+                    .act(GameAction::SelectTargets {
+                        targets: vec![TargetRef::Player(target)],
+                    })
+                    .expect("target the player");
+            }
+            WaitingFor::Priority { .. } => pass(runner),
+            other => panic!("unexpected prompt after the payment: {other:?}"),
+        }
+    }
+    panic!("the optional damage never settled");
+}
+
+/// Mana Confluence pays the {1} with 1 life in the same resolution as Embersmith's 1 damage;
+/// a Mountain pays it instead, leaving the hit alone.
+#[test]
+fn a_life_payment_inside_the_hit_names_nobody() {
+    let mut scenario = duel();
+    on_board(&mut scenario, P0, "Embersmith");
+    let confluence = on_board(&mut scenario, P0, "Mana Confluence");
+    let artifact = in_hand(&mut scenario, P0, "Ornithopter");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P0], 2);
+    runner.cast(artifact).target_player(P0).commit();
+    reach_optional_payment(&mut runner, P0);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: confluence,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Mana Confluence");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseManaColor { player, .. } if player == P0
+        ),
+        "reach guard: Mana Confluence offers a color, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Red),
+            count: 1,
+        })
+        .expect("choose red");
+    assert_eq!(runner.life(P0), 1, "reach guard: the cost paid 1 life");
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("pay {1}");
+    settle_optional_hit(&mut runner, P0);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P0);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(final_blow(state, P0), None);
+
+    let mut scenario = duel();
+    on_board(&mut scenario, P0, "Embersmith");
+    on_board(&mut scenario, P0, "Mountain");
+    let artifact = in_hand(&mut scenario, P0, "Ornithopter");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P0], 1);
+    runner.cast(artifact).target_player(P0).commit();
+    reach_optional_payment(&mut runner, P0);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("pay {1}");
+    settle_optional_hit(&mut runner, P0);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P0);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(
+        final_blow(state, P0),
+        blow("Embersmith", P0, BlowCause::Damage, 1, Some(P0))
+    );
+}
+
+/// Biorhythm sets P1's life total to the zero creatures they control, so nobody is named;
+/// Shock taking the same 2 life names itself.
+#[test]
+fn a_life_total_set_to_zero_names_nobody() {
+    let mut scenario = duel();
+    on_board(&mut scenario, P0, "Grizzly Bears");
+    let biorhythm = in_hand(&mut scenario, P0, "Biorhythm");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    ready(&mut runner, P0, &[GREEN; 8]);
+    runner.cast(biorhythm).resolve();
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(final_blow(state, P1), None);
+
+    let mut scenario = duel();
+    let shock = in_hand(&mut scenario, P0, "Shock");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P1));
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Shock", P0, BlowCause::Damage, 2, Some(P1))
+    );
+}
+
+/// Mirelurk Queen gives P1 two rad counters; P1's precombat main mills two nonland cards and
+/// loses 2 life, so nobody is named. Shock taking the same 2 life names itself.
+#[test]
+fn rad_counter_life_loss_names_nobody() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db());
+    }
+    for _ in 0..4 {
+        scenario.add_real_card(P1, "Mountain", Zone::Library, db());
+    }
+    let queen = in_hand(&mut scenario, P0, "Mirelurk Queen");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    cast_at(&mut runner, P0, queen, &[BLUE; 5], TargetRef::Player(P1));
+    assert_eq!(
+        runner.state().players[1].player_counter(&PlayerCounterKind::Rad),
+        2,
+        "reach guard: Mirelurk Queen gave two rad counters"
+    );
+    next_turn_of(&mut runner, P1);
+    assert_eq!(
+        runner.state().players[1].player_counter(&PlayerCounterKind::Rad),
+        2,
+        "reach guard: the rad trigger waits in P1's precombat main"
+    );
+    runner.advance_until_stack_empty();
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(final_blow(state, P1), None);
+
+    let mut scenario = duel();
+    let shock = in_hand(&mut scenario, P0, "Shock");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P1));
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Shock", P0, BlowCause::Damage, 2, Some(P1))
+    );
+}
+
+/// Phage's combat-damage trigger says the damaged player loses the game and resolves after the
+/// hit, so the loss names nobody; a lethal 4 damage from Phage names Phage.
+#[test]
+fn a_phage_hit_that_also_loses_the_game_names_nobody() {
+    for (life, named) in [
+        (5, None),
+        (
+            4,
+            blow("Phage the Untouchable", P0, BlowCause::Damage, 4, Some(P1)),
+        ),
+    ] {
+        let mut scenario = duel();
+        let phage = on_board(&mut scenario, P0, "Phage the Untouchable");
+        let mut runner = scenario.build();
+        set_life(&mut runner, &[P1], life);
+        attack(&mut runner, &[phage]);
+        assert_over(&runner, false);
+        let state = runner.state();
+        let left = departed_player(state, P1);
+        assert_eq!(left.life, Some(life - 4));
+        assert_eq!(
+            left.reasons.contains(&LossReason::EffectStatedLoss),
+            life == 5,
+            "reach guard: the trigger resolves only when P1 survives the hit"
+        );
+        assert_eq!(final_blow(state, P1), named);
+    }
+}
+
+/// Two positions from real play that differ only in the display-only notes compare equal.
+#[test]
+fn the_notes_do_not_take_part_in_state_equality() {
+    let (runner, ..) = helix_at_gain_choice();
+    let noted = runner.state().clone();
+    assert!(
+        noted
+            .loss_notes
+            .get()
+            .as_ref()
+            .is_some_and(|notes| !notes.notes.is_empty()),
+        "reach guard: the hit is noted at the replacement choice"
+    );
+    let mut bare = noted.clone();
+    bare.loss_notes = DisplayOnly::new(Some(Arc::default()));
+    assert_ne!(noted.loss_notes.get(), bare.loss_notes.get());
+    assert_eq!(noted.loss_notes, bare.loss_notes);
+    assert_eq!(noted, bare);
 }
