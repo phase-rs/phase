@@ -31508,10 +31508,11 @@ fn rebound_ability(
     Box::new(owned)
 }
 
-/// CR 608.2c + CR 701.20a: count the cards every seat revealed before a token
-/// copies them. A copy's own entry choice publishes its result as the latest
-/// tracked set (a devour, CR 702.82a), so a later read would miss them. Only
-/// the next instruction, checking that same population, is frozen.
+/// CR 608.2c + CR 608.2i: count the cards every seat revealed before a token
+/// copies them. A copy's own entry choice, such as Caprichrome's devour artifact
+/// (CR 702.82c), publishes its result as the latest tracked set, so a later read
+/// would miss them. Only the next instruction, checking that same population, is
+/// frozen.
 fn bind_scoped_reveal_count(
     state: &GameState,
     reveal: &ResolvedAbility,
