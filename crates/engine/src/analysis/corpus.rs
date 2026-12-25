@@ -31,7 +31,7 @@ use crate::types::actions::{GameAction, PrecastCopyShortcutResponse};
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
     AutoMayChoice, CastPaymentMode, GameState, LoopDetectionMode, ManaChoice, ManaChoicePrompt,
-    WaitingFor,
+    PriorityPassingMode, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::{ManaColor, ManaType};
@@ -897,6 +897,25 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             family: ResourceFamily::Combat,
             win_kind: WinKind::LethalDamage,
             spec: rules_refusal(HIDDEN_CARD, drive_assault_sword_braulios),
+        },
+        ComboRow {
+            name: "Hellkite Charger + Bear Umbra + Braulios of Pheres Band, the land drop accepted",
+            cards: &["Hellkite Charger", "Bear Umbra", "Braulios of Pheres Band"],
+            family: ResourceFamily::Drain,
+            win_kind: WinKind::LethalDamage,
+            spec: rules_refusal(HIDDEN_CARD, drive_charger_umbra_braulios),
+        },
+        ComboRow {
+            name: "Hellkite Charger + Bear Umbra + Braulios of Pheres Band + Sword of Feast and Famine, the land drop accepted on a standing auto-pass",
+            cards: &[
+                "Hellkite Charger",
+                "Bear Umbra",
+                "Braulios of Pheres Band",
+                "Sword of Feast and Famine",
+            ],
+            family: ResourceFamily::Drain,
+            win_kind: WinKind::LethalDamage,
+            spec: rules_refusal(HIDDEN_CARD, drive_charger_sword_braulios_standing),
         },
     ]
 });
@@ -4596,6 +4615,92 @@ fn drive_assault_sword(db: &CardDatabase) -> Option<Driven> {
 /// offer stop.
 fn drive_assault_sword_braulios(db: &CardDatabase) -> Option<Driven> {
     assault_sword(db, "Braulios of Pheres Band", 200, 109, |_, a| accepts(a))
+}
+
+/// [`drive_charger_umbra_offer`] beside Braulios of Pheres Band, whose land drop resolves between
+/// Umbra's untap and Charger's payment, so the action answering it names Charger's carried period
+/// (CR 500.8, CR 401.2); read at that action's priority.
+fn drive_charger_umbra_braulios(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let charger = put(&mut sc, db, P0, "Hellkite Charger", Zone::Battlefield)?;
+    put(
+        &mut sc,
+        db,
+        P0,
+        "Braulios of Pheres Band",
+        Zone::Battlefield,
+    )?;
+    put_n(&mut sc, db, P0, "Mountain", Zone::Battlefield, 7)?;
+    sc.with_life(P1, 1000);
+    let mut runner = finish(sc);
+    install(&mut runner, db, "Bear Umbra", Some(charger))?;
+    played(
+        runner,
+        30,
+        |s| match &s.waiting_for {
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let has = |at: usize, word: &str| triggers[at].description.contains(word);
+                let mut order: Vec<usize> = (0..triggers.len()).collect();
+                order.sort_by_key(|&at| (!has(at, "pay"), !has(at, "draw")));
+                Some(GameAction::OrderTriggers { order })
+            }
+            _ => widest_attack(s),
+        },
+        |_, a| accepts(a),
+    )
+}
+
+/// Both seats on a standing auto-pass (CR 117.3d) beside Hellkite Charger, Bear Umbra and Braulios
+/// of Pheres Band wearing Sword of Feast and Famine, so the action answering Braulios's land drop
+/// passes on to Sword's trigger in the damage step, whose change of step rebuilds Charger's carried
+/// period (CR 500.8, CR 401.2); read once Charger's next trigger tops the stack.
+fn drive_charger_sword_braulios_standing(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let charger = put(&mut sc, db, P0, "Hellkite Charger", Zone::Battlefield)?;
+    let braulios = put(
+        &mut sc,
+        db,
+        P0,
+        "Braulios of Pheres Band",
+        Zone::Battlefield,
+    )?;
+    put_n(&mut sc, db, P0, "Mountain", Zone::Battlefield, 7)?;
+    sc.with_life(P1, 1000);
+    let mut runner = finish(sc);
+    install(&mut runner, db, "Bear Umbra", Some(charger))?;
+    install(&mut runner, db, "Sword of Feast and Famine", Some(braulios))?;
+    for seat in [P0, P1] {
+        crate::game::engine::select_priority_passing_mode(
+            runner.state_mut(),
+            seat,
+            PriorityPassingMode::AutoPass,
+        )
+        .ok()?;
+    }
+    played(runner, 8, charger_sword_standing_play, |_, a| accepts(a))
+}
+
+/// Braulios's trigger below Charger's, and P0 back on Standard at the first attack after an Island
+/// is down.
+fn charger_sword_standing_play(s: &GameState) -> Option<GameAction> {
+    match &s.waiting_for {
+        WaitingFor::DeclareAttackers { .. }
+            if s.priority_passing_mode(P0) == PriorityPassingMode::AutoPass
+                && !on_bf(s, "Island").is_empty() =>
+        {
+            Some(GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::Standard,
+                boundary: None,
+            })
+        }
+        WaitingFor::OrderTriggers { triggers, .. } => {
+            let has = |at: usize, word: &str| triggers[at].description.contains(word);
+            let mut order: Vec<usize> = (0..triggers.len()).collect();
+            order.sort_by_key(|&at| (!has(at, "draw"), !has(at, "pay")));
+            Some(GameAction::OrderTriggers { order })
+        }
+        _ => widest_attack(s),
+    }
 }
 
 /// Aggravated Assault and five Mountains beside `creature` wearing Sword of Feast and Famine, P1 at

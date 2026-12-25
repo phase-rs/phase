@@ -539,6 +539,15 @@ struct Recorded {
     carried: Vec<(PlayerId, NodeKey, usize)>,
 }
 
+/// A write into a recorded entry that waits on what the action recording it moves.
+#[derive(Clone, Debug)]
+enum PendingWrite {
+    /// What the answer's asking resolution drew into view.
+    HiddenRead(HiddenRead),
+    /// What the object-moving cost the answer chose from offered.
+    CostMove(CostChoices),
+}
+
 /// A remembered answer held through a priority pass ([`PlayTrace::held`]).
 #[derive(Clone, Debug)]
 struct HeldAnswer {
@@ -595,9 +604,8 @@ pub(crate) struct PlayTrace {
     /// While a priority pass resolves the stack: the remembered answers made so far, each with the
     /// stack entry resolving when it was made, held until that entry's resolution is recorded.
     held: Option<Vec<HeldAnswer>>,
-    /// Each answer or stored answer recorded in the action in progress, with what its asking
-    /// resolution drew into view, stamped once the action is applied.
-    reads: Vec<(Recorded, HiddenRead)>,
+    /// The writes the entries recorded in the action in progress wait on, which [`settle`] makes.
+    pending: Vec<(Recorded, PendingWrite)>,
     /// CR 401.2: the entry the last recorded priority pass began resolving, its controller, and
     /// the cards hidden from that controller as it began, each in its zone.
     asking: Option<AskingFrame>,
@@ -675,7 +683,7 @@ impl PlayTrace {
             witnessed: [None, None],
             ordered: [None, None],
             held: None,
-            reads: Vec::new(),
+            pending: Vec::new(),
             asking: None,
             beneath: im::HashMap::new(),
         }
@@ -890,6 +898,42 @@ impl PlayTrace {
     }
 }
 
+/// Makes every pending write as `state` now stands, into each copy of its entry; anything that
+/// copies or rebuilds the entries settles first, so no copy misses a write.
+fn settle(state: &mut GameState) {
+    let pending = state
+        .play_trace
+        .as_deref_mut()
+        .map(|trace| std::mem::take(&mut trace.pending))
+        .unwrap_or_default();
+    for (recorded, write) in pending {
+        match write {
+            // CR 401.2 + CR 608.2d: an answer that moved a card its asking resolution drew acted
+            // on it.
+            PendingWrite::HiddenRead(read) => {
+                let stamp = read.moved(state);
+                if let Some(trace) = state.play_trace.as_deref_mut() {
+                    trace.stamp(&recorded, |kind| match kind {
+                        EntryKind::Answer { hidden_read, .. }
+                        | EntryKind::Remembered { hidden_read, .. } => *hidden_read = stamp,
+                        EntryKind::Play { .. } | EntryKind::Resolution { .. } => {}
+                    });
+                }
+            }
+            PendingWrite::CostMove(choices) => {
+                let moved = choices.moved(state);
+                if let Some(trace) = state.play_trace.as_deref_mut() {
+                    trace.stamp(&recorded, |kind| {
+                        if let EntryKind::Answer { cost_move, .. } = kind {
+                            *cost_move = Some(moved.clone());
+                        }
+                    });
+                }
+            }
+        }
+    }
+}
+
 fn trace_mut(state: &mut GameState) -> &mut PlayTrace {
     roll(state);
     if state.play_trace.is_none() {
@@ -903,6 +947,9 @@ fn trace_mut(state: &mut GameState) -> &mut PlayTrace {
 /// occurrence there (an extra-turn span from the window's start), and a carried span runs on while its reach admits the new window and its key
 /// is still carried.
 fn roll(state: &mut GameState) {
+    if current(state).is_none() {
+        settle(state);
+    }
     let window = WindowKey::of(state);
     let Some(old) = state
         .play_trace
@@ -1594,8 +1641,6 @@ pub(crate) struct TraceSnapshot {
     reverses: Option<Reversal>,
     /// The trace before the action's entry, when no play was in progress before it.
     opening: Option<Box<PlayTrace>>,
-    /// The entry of an answer to an object-moving cost, and what the cost offered.
-    cost: Option<(Recorded, CostChoices)>,
 }
 
 /// Records a player's game choice at the outermost action boundary, before it runs.
@@ -1640,7 +1685,6 @@ pub(crate) fn begin_action(
                     before,
                     reverses: Some(reversal),
                     opening: None,
-                    cost: None,
                 });
             }
             Choice::Play(play) => {
@@ -1731,13 +1775,15 @@ pub(crate) fn begin_action(
         let opening = (!play_in_progress(state)).then(|| Box::new(prior.clone()));
         let trace = trace_mut(state);
         let recorded = trace.record(&prior, entry, continues);
-        let cost = cost.map(|choices| (recorded.clone(), choices));
-        trace.reads.extend(read.map(|read| (recorded, read)));
+        trace.pending.extend(
+            (read.map(PendingWrite::HiddenRead).into_iter())
+                .chain(cost.map(PendingWrite::CostMove))
+                .map(|write| (recorded.clone(), write)),
+        );
         Some(TraceSnapshot {
             before,
             reverses: None,
             opening,
-            cost,
         })
     })
 }
@@ -1806,42 +1852,13 @@ pub(crate) fn end_action(
         .play_trace
         .as_deref_mut()
         .is_some_and(|trace| std::mem::take(&mut trace.process_reversed));
-    let reads = state
-        .play_trace
-        .as_deref_mut()
-        .map(|trace| std::mem::take(&mut trace.reads))
-        .unwrap_or_default();
+    settle(state);
     if let Some(reversal) = snapshot.reverses {
         reverse(state, reversal);
     } else if process_reversed {
         reverse(state, Reversal::Process);
     }
     let began_play = play_in_progress(state);
-    let cost_move = snapshot
-        .cost
-        .map(|(recorded, choices)| (recorded, choices.moved(state)));
-    // CR 401.2 + CR 608.2d: an answer that moved a card its asking resolution drew acted on it.
-    let stamps: Vec<(Recorded, Option<ObjectId>)> = reads
-        .into_iter()
-        .map(|(recorded, read)| (recorded, read.moved(state)))
-        .collect();
-    if let Some(trace) = state.play_trace.as_deref_mut() {
-        for (recorded, stamp) in stamps {
-            trace.stamp(&recorded, |kind| match kind {
-                EntryKind::Answer { hidden_read, .. }
-                | EntryKind::Remembered { hidden_read, .. } => *hidden_read = stamp,
-                EntryKind::Play { .. } | EntryKind::Resolution { .. } => {}
-            });
-        }
-        if let Some((recorded, moved)) = cost_move {
-            trace.stamp(&recorded, |kind| {
-                if let EntryKind::Answer { cost_move, .. } = kind {
-                    *cost_move = Some(moved.clone());
-                }
-            });
-        }
-    }
-    // Applied after the stamp, which indexes the action's entry in the unreversed trace.
     for (source, place) in reversed {
         reverse(state, Reversal::ManaAbility(source, place));
     }
@@ -1870,6 +1887,7 @@ pub(crate) fn end_action(
 /// making the play and their choices, which the engine does not reverse (CR 733.1), and a
 /// withdrawn mana ability leaves everything but its own answers.
 fn reverse(state: &mut GameState, reversal: Reversal) {
+    settle(state);
     let Some(trace) = state.play_trace.as_deref() else {
         return;
     };
@@ -2004,7 +2022,9 @@ pub(crate) fn note_remembered(state: &mut GameState, seat: PlayerId) {
     }
     let prior = trace.clone();
     let recorded = trace.record(&prior, entry, None);
-    trace.reads.extend(read.map(|read| (recorded, read)));
+    trace
+        .pending
+        .extend(read.map(|read| (recorded, PendingWrite::HiddenRead(read))));
 }
 
 /// Records, in order, the held remembered answers made while `during` resolved, or every one
@@ -2702,6 +2722,7 @@ fn current(state: &GameState) -> Option<&PlayTrace> {
 /// made after it, since a period is evidence about the seat that made it and only the holder's own
 /// is theirs to discard.
 pub(crate) fn discard_seat(state: &mut GameState, holder: PlayerId) {
+    settle(state);
     let Some(trace) = current(state) else {
         state.play_trace = None;
         return;

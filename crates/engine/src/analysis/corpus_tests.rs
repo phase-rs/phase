@@ -259,6 +259,8 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
         format!("{DRAKE_CHULANE}, the drawn Island put over two held Forests"),
         format!("{DRAKE_CHULANE}, the land drop remembered as accepted"),
         "Aggravated Assault + Sword of Feast and Famine + Braulios of Pheres Band, the land drop accepted".to_string(),
+        "Hellkite Charger + Bear Umbra + Braulios of Pheres Band, the land drop accepted".to_string(),
+        "Hellkite Charger + Bear Umbra + Braulios of Pheres Band + Sword of Feast and Famine, the land drop accepted on a standing auto-pass".to_string(),
     ] {
         let status = &reports[row_idx(&name)].status;
         assert!(
