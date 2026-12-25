@@ -265,9 +265,24 @@
   "workspace": {
     "deckBar": "Deck {{count}}",
     "locked": "Pick läuft.",
-    "shell": { "label": "Deck-Arbeitsbereich", "show": "Deck-Arbeitsbereich anzeigen", "hide": "Deck-Arbeitsbereich ausblenden", "title": "Deck bauen" },
-    "view": { "label": "Arbeitsbereichsansicht", "board": "Board", "compact": "Kompakt" },
-    "preview": { "label": "Kartenvorschau", "none": "Keine", "follow": "Folgen", "side": "Seite", "shift": "Umschalttaste" },
+    "shell": {
+      "label": "Deck-Arbeitsbereich",
+      "show": "Deck-Arbeitsbereich anzeigen",
+      "hide": "Deck-Arbeitsbereich ausblenden",
+      "title": "Deck bauen"
+    },
+    "view": {
+      "label": "Arbeitsbereichsansicht",
+      "board": "Board",
+      "compact": "Kompakt"
+    },
+    "preview": {
+      "label": "Kartenvorschau",
+      "none": "Keine",
+      "follow": "Folgen",
+      "side": "Seite",
+      "shift": "Umschalttaste"
+    },
     "count": {
       "deck_one": "Deck ({{count}} Karte)",
       "deck_few": "Deck ({{count}} Karten)",
@@ -278,7 +293,9 @@
       "sideboard_many": "Kartenpool ({{count}} Karten)",
       "sideboard_other": "Kartenpool ({{count}} Karten)"
     },
-    "empty": { "sideboard": "Keine Karten im Kartenpool" },
+    "empty": {
+      "sideboard": "Keine Karten im Kartenpool"
+    },
     "sideboard": {
       "expand_one": "Kartenpool anzeigen ({{count}} Karte)",
       "expand_few": "Kartenpool anzeigen ({{count}} Karten)",
@@ -306,15 +323,53 @@
         "sideboard_other": "Kartenpool ({{count}})"
       }
     },
-    "compact": { "sideboardRegion": "Kompakter Kartenpool" },
-    "toolbar": { "label": "Board-Layout" },
-    "layout": { "label": "Layout", "columns": "Spalten", "maxPerRow": "Maximale Spalten pro Reihe", "decreaseMaxPerRow": "Maximale Spalten pro Reihe verringern", "increaseMaxPerRow": "Maximale Spalten pro Reihe erhöhen", "sort": "Sortieren" },
-    "builderLayout": { "label": "Layout", "rail": "Deck-Leiste", "boards": "Boards", "columns": "Spalten", "stacks": "Stapel", "list": "Liste", "inspector": "Inspektor", "settings": "Layout-Einstellungen" },
-    "inspector": { "rail": "Karte und Deck", "stats": "Statistik", "empty": "Zeige auf eine Karte oder fokussiere sie, um sie anzusehen." },
-    "phoneLayout": { "tabs": "Tabs", "drawer": "Schublade" },
-    "drawer": { "label": "Deck", "view": "Deck ansehen", "done": "Fertig" },
-    "picks": { "label": "Deine Picks", "pending": "Deine Picks werden gelesen …", "unavailable": "Die Pick-Statistik ist nicht verfügbar." },
-    "stacks": { "rail": "Deck-Übersicht", "otherLands": "Weitere Länder" },
+    "compact": {
+      "sideboardRegion": "Kompakter Kartenpool"
+    },
+    "toolbar": {
+      "label": "Board-Layout"
+    },
+    "layout": {
+      "label": "Layout",
+      "columns": "Spalten",
+      "maxPerRow": "Maximale Spalten pro Reihe",
+      "decreaseMaxPerRow": "Maximale Spalten pro Reihe verringern",
+      "increaseMaxPerRow": "Maximale Spalten pro Reihe erhöhen",
+      "sort": "Sortieren"
+    },
+    "builderLayout": {
+      "label": "Layout",
+      "rail": "Deck-Leiste",
+      "boards": "Boards",
+      "columns": "Spalten",
+      "stacks": "Stapel",
+      "list": "Liste",
+      "inspector": "Inspektor",
+      "settings": "Layout-Einstellungen"
+    },
+    "inspector": {
+      "rail": "Karte und Deck",
+      "stats": "Statistik",
+      "empty": "Zeige auf eine Karte oder fokussiere sie, um sie anzusehen."
+    },
+    "phoneLayout": {
+      "tabs": "Tabs",
+      "drawer": "Schublade"
+    },
+    "drawer": {
+      "label": "Deck",
+      "view": "Deck ansehen",
+      "done": "Fertig"
+    },
+    "picks": {
+      "label": "Deine Picks",
+      "pending": "Deine Picks werden gelesen …",
+      "unavailable": "Die Pick-Statistik ist nicht verfügbar."
+    },
+    "stacks": {
+      "rail": "Deck-Übersicht",
+      "otherLands": "Weitere Länder"
+    },
     "filters": {
       "label": "Filter",
       "search": "Kartennamen suchen",
@@ -332,11 +387,28 @@
       "swap": "Gruppierung und Sortierung tauschen",
       "name": "Name",
       "none": "Keine",
-      "label": "Gruppieren nach", "group": "Gruppieren", "cmc": "Manawert", "color": "Farbe", "rarity": "Seltenheit", "type": "Typ"
+      "label": "Gruppieren nach",
+      "group": "Gruppieren",
+      "cmc": "Manawert",
+      "color": "Farbe",
+      "rarity": "Seltenheit",
+      "type": "Typ"
     },
-    "rows": { "label": "Board-Reihen", "one": "Eine Reihe", "two": "Zwei Reihen" },
-    "rowHeaders": { "creatures": "Kreaturen", "nonCreatures": "Nichtkreaturen" },
-    "columns": { "label": "Board-Spalten", "add": "Spalte hinzufügen", "removeFinal": "Letzte Spalte entfernen", "removeHeader": "Spalte {{column}} entfernen" },
+    "rows": {
+      "label": "Board-Reihen",
+      "one": "Eine Reihe",
+      "two": "Zwei Reihen"
+    },
+    "rowHeaders": {
+      "creatures": "Kreaturen",
+      "nonCreatures": "Nichtkreaturen"
+    },
+    "columns": {
+      "label": "Board-Spalten",
+      "add": "Spalte hinzufügen",
+      "removeFinal": "Letzte Spalte entfernen",
+      "removeHeader": "Spalte {{column}} entfernen"
+    },
     "headers": {
       "compact": "Überschriften",
       "show": "Überschriften anzeigen",
@@ -352,9 +424,24 @@
       "inspect": "{{card}} ansehen",
       "moveToZone": "{{card}} nach {{zone}} verschieben"
     },
-    "zone": { "deck": "Deck", "sideboard": "Kartenpool" },
-    "drop": { "zone": "In diese Zone ablegen", "column": "In diese Spalte ablegen", "row": "In diese Reihe ablegen" },
-    "drag": { "started": "{{card}} wird gezogen.", "target": "In {{zone}}, Spalte {{column}} ablegen.", "success": "{{card}} gewählt.", "moved": "{{card}} verschoben.", "cancelled": "Pick abgebrochen.", "rejected": "{{card}} konnte nicht gewählt werden und wurde wiederhergestellt.", "dispatchError": "{{card}} konnte nicht gesendet werden. Versuche es erneut." },
+    "zone": {
+      "deck": "Deck",
+      "sideboard": "Kartenpool"
+    },
+    "drop": {
+      "zone": "In diese Zone ablegen",
+      "column": "In diese Spalte ablegen",
+      "row": "In diese Reihe ablegen"
+    },
+    "drag": {
+      "started": "{{card}} wird gezogen.",
+      "target": "In {{zone}}, Spalte {{column}} ablegen.",
+      "success": "{{card}} gewählt.",
+      "moved": "{{card}} verschoben.",
+      "cancelled": "Pick abgebrochen.",
+      "rejected": "{{card}} konnte nicht gewählt werden und wurde wiederhergestellt.",
+      "dispatchError": "{{card}} konnte nicht gesendet werden. Versuche es erneut."
+    },
     "announcement": {
       "moved": "{{card}} nach {{zone}}, Spalte {{column}}, Position {{position}} verschoben.",
       "movedToSurface": "{{card}} nach {{zone}} ({{surface}}) verschoben.",
@@ -549,7 +636,8 @@
     "addablesCustomOnly": "Nur eigene",
     "customAddableCards": "Eigene hinzufügbare Karten",
     "customAddablePlaceholder": "Ein Kartenname pro Zeile",
-    "startCubeDraft": "Cube Draft starten"
+    "startCubeDraft": "Cube Draft starten",
+    "wholeNumbersRequired": "Plätze, Booster, Boostergröße und Mindestdeckgröße müssen ganze Zahlen sein."
   },
   "formatPicker": {
     "title": "Dein Deck ist bereit",
@@ -805,8 +893,8 @@
     "packCount_few": "{{count, number}} Booster",
     "packCount_many": "{{count, number}} Booster",
     "packCount_other": "{{count, number}} Booster",
-    "policyCompetitiveTimed": "Kompetitiv · Getimte Picks",
-    "policyCasualUntimed": "Locker · Ungetimte Picks",
+    "pickClockTimed": "Getimte Picks",
+    "pickClockUntimed": "Ungetimte Picks",
     "botSeat": "Bot",
     "waitingSeat": "Warten...",
     "seatNumber": "Platz {{number}}",

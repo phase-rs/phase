@@ -57,7 +57,7 @@ import * as draftProtocol from "../../network/draftProtocol";
 import { FakeDraftDataConnection } from "../../network/__tests__/fakeDraftDataConnection";
 import type { DraftHostSessionOwner, PersistedDraftHostSession } from "../../services/draftPersistence";
 import { commandAcknowledgement, draftIntergameDigest, type DraftIntergameCommand } from "../../services/intergameCommandLedger";
-import { draftProcedureFixture } from "./draftProcedureFixture";
+import { draftLobbyMetadataFixture, draftProcedureFixture } from "./draftProcedureFixture";
 import type { DraftWorkspaceState } from "../../components/draft/workspace/types";
 
 type PersistenceHost = {
@@ -68,7 +68,8 @@ type PersistenceHost = {
 };
 
 type AdmissionHost = PersistenceHost & {
-  procedure: { packs_per_player: number; min_deck_size: number };
+  procedure: unknown;
+  lobbyMetadata?: unknown;
   handleNewGuest: (session: unknown, displayName: string) => Promise<void>;
   handleReconnect: (session: unknown, draftToken: string) => Promise<void>;
   guestSessions: Map<number, unknown>;
@@ -1095,13 +1096,8 @@ describe("P2PDraftHost persistence disposal", () => {
         paused: boolean;
       };
       let draftView: DraftPlayerView;
-      privateHost.adapter.draftProcedure = vi.fn(async () => ({
-        packs_per_player: 3, min_deck_size: 40, launch_capability: "None", commanders_required: 0,
-        pick_selection_mode: "Direct", match_config: { match_type: "Bo1" },
-        // `buildLobbyView` copies this straight from the procedure, and every
-        // participant frame carries it from v30 on.
-        distribution: "PickAndPass",
-      }));
+      privateHost.adapter.draftProcedure = vi.fn(async () => draftProcedureFixture({ match_config: { match_type: "Bo1" } }));
+      (privateHost.adapter as unknown as Record<string, unknown>).draftLobbyMetadata = vi.fn(async () => draftLobbyMetadataFixture());
       privateHost.adapter.createMultiplayerDraft = vi.fn(async () => {});
       privateHost.adapter.setSeatConnected = vi.fn(async () => {});
       privateHost.adapter.getViewForSeat = vi.fn(async () => draftView);
@@ -1254,10 +1250,8 @@ describe("P2PDraftHost persistence disposal", () => {
       };
     };
     const queues = host as unknown as { persistQueue: Promise<void>; mutationQueue: Promise<void> };
-    adapter.draftProcedure = vi.fn(async () => ({
-      packs_per_player: 3, min_deck_size: 40, launch_capability: "None", commanders_required: 0,
-      pick_selection_mode: "Direct", match_config: { match_type: "Bo1" }, distribution: "PickAndPass",
-    }));
+    adapter.draftProcedure = vi.fn(async () => draftProcedureFixture({ match_config: { match_type: "Bo1" } }));
+    (adapter as unknown as Record<string, unknown>).draftLobbyMetadata = vi.fn(async () => draftLobbyMetadataFixture());
     adapter.createMultiplayerDraft = vi.fn(async () => {});
 
     try {
@@ -1726,7 +1720,8 @@ describe("P2PDraftHost persistence disposal", () => {
   it("commits a joining guest's token before welcome and preserves it for recovery", async () => {
     const host = recoveredHost("Host");
     const privateHost = host as unknown as AdmissionHost;
-    privateHost.procedure = { packs_per_player: 3, min_deck_size: 40 };
+    privateHost.procedure = draftProcedureFixture({ match_config: { match_type: "Bo1" } });
+    privateHost.lobbyMetadata = draftLobbyMetadataFixture();
     let initialSnapshot: Record<string, unknown> | undefined;
     let snapshot: Record<string, unknown> | undefined;
     let finishSave!: () => void;
@@ -1781,7 +1776,8 @@ describe("P2PDraftHost persistence disposal", () => {
     const recovered = recoveredHost("Host");
     await recovered.restoreFromPersisted(snapshot as never);
     const recoveredPrivate = recovered as unknown as AdmissionHost;
-    recoveredPrivate.procedure = { packs_per_player: 3, min_deck_size: 40 };
+    recoveredPrivate.procedure = draftProcedureFixture({ match_config: { match_type: "Bo1" } });
+    recoveredPrivate.lobbyMetadata = draftLobbyMetadataFixture();
     const reconnectSession = {
       onMessage: vi.fn(),
       send: vi.fn(async () => {}),
@@ -1800,7 +1796,8 @@ describe("P2PDraftHost persistence disposal", () => {
     saveDraftHostSession.mockRejectedValueOnce(new Error("IDB unavailable"));
     const host = recoveredHost("Host");
     const privateHost = host as unknown as AdmissionHost;
-    privateHost.procedure = { packs_per_player: 3, min_deck_size: 40 };
+    privateHost.procedure = draftProcedureFixture({ match_config: { match_type: "Bo1" } });
+    privateHost.lobbyMetadata = draftLobbyMetadataFixture();
     const session = {
       onMessage: vi.fn(),
       onDisconnect: vi.fn(() => vi.fn()),
@@ -1841,7 +1838,8 @@ describe("P2PDraftHost persistence disposal", () => {
   it("rolls back a first-contact disconnect that happens during durable admission", async () => {
     const host = recoveredHost("Host");
     const privateHost = host as unknown as AdmissionHost;
-    privateHost.procedure = { packs_per_player: 3, min_deck_size: 40 };
+    privateHost.procedure = draftProcedureFixture({ match_config: { match_type: "Bo1" } });
+    privateHost.lobbyMetadata = draftLobbyMetadataFixture();
     let finishAdmissionWrite!: () => void;
     let rollbackSnapshot: Record<string, unknown> | undefined;
     saveDraftHostSession
@@ -1885,7 +1883,8 @@ describe("P2PDraftHost persistence disposal", () => {
       });
     const host = recoveredHost("Host");
     const privateHost = host as unknown as AdmissionHost;
-    privateHost.procedure = { packs_per_player: 3, min_deck_size: 40 };
+    privateHost.procedure = draftProcedureFixture({ match_config: { match_type: "Bo1" } });
+    privateHost.lobbyMetadata = draftLobbyMetadataFixture();
     const firstSession = {
       onMessage: vi.fn(),
       onDisconnect: vi.fn(() => vi.fn()),
@@ -1915,7 +1914,8 @@ describe("P2PDraftHost persistence disposal", () => {
   it("does not admit a queued guest that disconnects before its transaction begins", async () => {
     const host = recoveredHost("Host");
     const privateHost = host as unknown as AdmissionHost;
-    privateHost.procedure = { packs_per_player: 3, min_deck_size: 40 };
+    privateHost.procedure = draftProcedureFixture({ match_config: { match_type: "Bo1" } });
+    privateHost.lobbyMetadata = draftLobbyMetadataFixture();
     const events = vi.fn();
     host.onEvent(events);
     let finishFirstAdmission!: () => void;
@@ -1962,7 +1962,8 @@ describe("P2PDraftHost persistence disposal", () => {
   it("rolls back a close injected during guest-session registration", async () => {
     const host = recoveredHost("Host");
     const privateHost = host as unknown as AdmissionHost;
-    privateHost.procedure = { packs_per_player: 3, min_deck_size: 40 };
+    privateHost.procedure = draftProcedureFixture({ match_config: { match_type: "Bo1" } });
+    privateHost.lobbyMetadata = draftLobbyMetadataFixture();
     let rollbackSnapshot: Record<string, unknown> | undefined;
     saveDraftHostSession
       .mockResolvedValueOnce()
@@ -2012,13 +2013,8 @@ describe("P2PDraftHost persistence disposal", () => {
       "ABCDE",
     );
     const adapter = (host as unknown as { adapter: Record<string, unknown> }).adapter;
-    adapter.draftProcedure = vi.fn(async () => ({
-      packs_per_player: 3,
-      cards_per_pick: 1,
-      distribution: "PickAndPass",
-      min_deck_size: 40,
-      match_config: { match_type: "Bo1" },
-    }));
+    adapter.draftProcedure = vi.fn(async () => draftProcedureFixture({ match_config: { match_type: "Bo1" } }));
+    adapter.draftLobbyMetadata = vi.fn(async () => draftLobbyMetadataFixture());
 
     let saveEntered!: () => void;
     const entered = new Promise<void>((resolve) => { saveEntered = resolve; });
@@ -2054,13 +2050,8 @@ describe("P2PDraftHost persistence disposal", () => {
       "Swiss",
       "Casual",
     );
-    (ephemeral as unknown as { adapter: Record<string, unknown> }).adapter.draftProcedure = vi.fn(async () => ({
-      packs_per_player: 3,
-      cards_per_pick: 1,
-      distribution: "PickAndPass",
-      min_deck_size: 40,
-      match_config: { match_type: "Bo1" },
-    }));
+    (ephemeral as unknown as { adapter: Record<string, unknown> }).adapter.draftProcedure = vi.fn(async () => draftProcedureFixture({ match_config: { match_type: "Bo1" } }));
+    (ephemeral as unknown as { adapter: Record<string, unknown> }).adapter.draftLobbyMetadata = vi.fn(async () => draftLobbyMetadataFixture());
     saveDraftHostSession.mockClear();
     await ephemeral.initialize();
     expect(saveDraftHostSession).not.toHaveBeenCalled();
@@ -2083,13 +2074,8 @@ describe("P2PDraftHost persistence disposal", () => {
       "shared-recovery",
       "ABCDE",
     );
-    (host as unknown as { adapter: Record<string, unknown> }).adapter.draftProcedure = vi.fn(async () => ({
-      packs_per_player: 3,
-      cards_per_pick: 1,
-      distribution: "PickAndPass",
-      min_deck_size: 40,
-      match_config: { match_type: "Bo1" },
-    }));
+    (host as unknown as { adapter: Record<string, unknown> }).adapter.draftProcedure = vi.fn(async () => draftProcedureFixture({ match_config: { match_type: "Bo1" } }));
+    (host as unknown as { adapter: Record<string, unknown> }).adapter.draftLobbyMetadata = vi.fn(async () => draftLobbyMetadataFixture());
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       saveDraftHostSession.mockRejectedValueOnce(new Error("idb write failed"));
@@ -2118,13 +2104,8 @@ describe("P2PDraftHost persistence disposal", () => {
         "ABCDE",
       );
       const adapter = (host as unknown as { adapter: Record<string, unknown> }).adapter;
-      adapter.draftProcedure = vi.fn(async () => ({
-        packs_per_player: 3,
-        cards_per_pick: 1,
-        distribution: "PickAndPass",
-        min_deck_size: 40,
-        match_config: { match_type: "Bo1" },
-      }));
+      adapter.draftProcedure = vi.fn(async () => draftProcedureFixture({ match_config: { match_type: "Bo1" } }));
+      adapter.draftLobbyMetadata = vi.fn(async () => draftLobbyMetadataFixture());
       return { host, onGuestConnected, adapter };
     };
 
@@ -2142,13 +2123,7 @@ describe("P2PDraftHost persistence disposal", () => {
     duringProcedure.adapter.draftProcedure = vi.fn(
       () => new Promise((resolve) => {
         procedureEntered();
-        releaseProcedure = () => resolve({
-          packs_per_player: 3,
-          cards_per_pick: 1,
-          distribution: "PickAndPass",
-          min_deck_size: 40,
-          match_config: { match_type: "Bo1" },
-        });
+        releaseProcedure = () => resolve(draftProcedureFixture({ match_config: { match_type: "Bo1" } }));
       }),
     );
     const procInit = duringProcedure.host.initialize();
@@ -2214,13 +2189,8 @@ describe("P2PDraftHost persistence disposal", () => {
     const closedHost = recoveredHost("Closed");
     const closedAdapter = (closedHost as unknown as { adapter: Record<string, unknown> }).adapter;
     const closedCreate = vi.fn(async () => {});
-    closedAdapter.draftProcedure = vi.fn(async () => ({
-      packs_per_player: 3,
-      cards_per_pick: 1,
-      distribution: "PickAndPass",
-      min_deck_size: 40,
-      match_config: { match_type: "Bo1" },
-    }));
+    closedAdapter.draftProcedure = vi.fn(async () => draftProcedureFixture({ match_config: { match_type: "Bo1" } }));
+    closedAdapter.draftLobbyMetadata = vi.fn(async () => draftLobbyMetadataFixture());
     closedAdapter.createMultiplayerDraft = closedCreate;
     closedAdapter.getViewForSeat = vi.fn(async () => ({
       status: "Drafting",
@@ -2255,13 +2225,8 @@ describe("P2PDraftHost persistence disposal", () => {
       pairings: [],
       current_round: 1,
     } as unknown as DraftPlayerView;
-    adapter.draftProcedure = vi.fn(async () => ({
-      packs_per_player: 3,
-      cards_per_pick: 1,
-      distribution: "PickAndPass",
-      min_deck_size: 40,
-      match_config: { match_type: "Bo1" },
-    }));
+    adapter.draftProcedure = vi.fn(async () => draftProcedureFixture({ match_config: { match_type: "Bo1" } }));
+    adapter.draftLobbyMetadata = vi.fn(async () => draftLobbyMetadataFixture());
     adapter.createMultiplayerDraft = vi.fn(
       () => new Promise<void>((resolve) => {
         firstEntered();
@@ -2863,6 +2828,7 @@ describe("P2PDraftHost persistence disposal", () => {
     };
     lobbyPriv.adapter = {
       draftProcedure: vi.fn(async () => draftProcedureFixture({ pod_size: 2, human_seats: 2 })),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
     };
     saveDraftHostSession
       .mockRejectedValueOnce(new Error("lobby write failed"))
@@ -3035,6 +3001,7 @@ describe("P2PDraftHost persistence disposal", () => {
     };
     priv.adapter = {
       draftProcedure: vi.fn(async () => draftProcedureFixture({ pod_size: 3, human_seats: 3 })),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
     };
     await host.initialize();
     saveDraftHostSession.mockClear();
@@ -3103,6 +3070,7 @@ describe("P2PDraftHost persistence disposal", () => {
     });
     priv.adapter = {
       draftProcedure: vi.fn(async () => draftProcedureFixture({ pod_size: 3, human_seats: 1 })),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
       loadCardDatabase: vi.fn(async () => 0),
       createMultiplayerDraft: vi.fn(async () => botDraftingView(0)),
       getViewForSeat: vi.fn(async (seat: number) => botDraftingView(seat)),
@@ -3449,6 +3417,7 @@ describe("P2PDraftHost persistence disposal", () => {
       const lobbyPriv = lobbyHost as unknown as typeof priv;
       lobbyPriv.adapter = {
         draftProcedure: vi.fn(async () => draftProcedureFixture({ pod_size: 2, human_seats: 2 })),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
         setSeatConnected: vi.fn(async () => simpleDraftingView()),
       };
       await lobbyHost.initialize();
@@ -5388,8 +5357,10 @@ describe("P2PDraftHost persistence disposal", () => {
       vi.useFakeTimers();
       const pod = owedPod();
       pod.priv.draftStarted = false;
-      (pod.priv as unknown as { procedure: unknown }).procedure =
+      (pod.priv as unknown as { procedure: unknown; lobbyMetadata: unknown }).procedure =
         draftProcedureFixture({ pod_size: 3, human_seats: 3 });
+      (pod.priv as unknown as { procedure: unknown; lobbyMetadata: unknown }).lobbyMetadata =
+        draftLobbyMetadataFixture();
       const other = pod.sessions.get(2)!;
       pod.priv.handleGuestDisconnect(1);
       await settle(pod.priv);
@@ -5423,6 +5394,7 @@ describe("P2PDraftHost persistence disposal", () => {
       });
       priv.adapter = {
         draftProcedure: vi.fn(async () => draftProcedureFixture({ pod_size: 3, human_seats: 1 })),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
         loadCardDatabase: vi.fn(async () => 0),
         createMultiplayerDraft: vi.fn(async () => view()),
         getViewForSeat: vi.fn(async () => {
@@ -5968,6 +5940,7 @@ describe("P2PDraftHost persistence disposal", () => {
           },
         });
         internals(pod).procedure = draftProcedureFixture({ pod_size: 3, human_seats: 2 });
+        (internals(pod) as unknown as { lobbyMetadata: unknown }).lobbyMetadata = draftLobbyMetadataFixture();
         saveDraftHostSession.mockResolvedValueOnce(undefined);
         if (failedSave) saveDraftHostSession.mockRejectedValueOnce(new Error("bot chain save failed"));
         await pod.host.replaceSeatWithBot(1);
@@ -6104,6 +6077,7 @@ describe("P2PDraftHost persistence disposal", () => {
       pod.priv.seatTokens.clear();
       pod.priv.seatNames.clear();
       internals(pod).procedure = draftProcedureFixture({ pod_size: 3, human_seats: 3 });
+      (internals(pod) as unknown as { lobbyMetadata: unknown }).lobbyMetadata = draftLobbyMetadataFixture();
       const joining = fakeSession();
       const admit = (session: OwedSession) => (pod.priv as unknown as {
         handleNewGuest: (s: unknown, name: string) => Promise<void>;
@@ -8729,6 +8703,7 @@ describe("P2PDraftHost persistence disposal", () => {
           const adapter = {
             ...engine.adapter,
             draftProcedure: vi.fn(async () => draftProcedureFixture({ pod_size: 3 })),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
             replaceSeatWithBot: vi.fn(async (seat: number) => {
               bots[seat] = true;
               return engine.adapter.getViewForSeat(0);

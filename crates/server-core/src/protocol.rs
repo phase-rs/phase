@@ -4401,6 +4401,7 @@ mod tests {
             next_pairing_round: 1,
             tournament_format: TournamentFormat::Swiss,
             pod_policy: PodPolicy::Competitive,
+            pick_clock: Some(draft_core::types::PickClockClassification::Inapplicable),
             post_draft_play: DraftKind::Sealed.procedure().post_draft_play,
             deck_submission_open: false,
             pairings: Vec::new(),

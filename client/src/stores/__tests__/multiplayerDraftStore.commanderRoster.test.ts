@@ -58,9 +58,17 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
         pod_size: 4, human_seats: 3, min_pod_size: 4, max_pod_size: 8,
         allowed_pod_sizes: [4, 6, 8], packs_per_player: 3, cards_per_pick: 2,
         pick_selection_mode: "Direct", distribution: "PickAndPass",
-        allowed_set_layouts: ["Uniform"], min_deck_size: 60, cube_min_deck_size: 60,
-        commanders_required: 1, post_draft_play: "None",
+        allowed_set_layouts: ["UniformByRound", "Chaos"], min_deck_size: 60, cube_min_deck_size: 60,
+        commanders_required: 1, post_draft_play: "CompleteImmediately",
         launch_capability: "CommanderMultiplayer", match_config: { match_type: "Bo1" },
+      };
+    }
+    async draftLobbyMetadata() {
+      return {
+        source: { type: "Set", data: { layout: { UniformByRound: { codes: ["CMR"] } } } },
+        pack_count: 3,
+        pack_set_codes: ["CMR", "CMR", "CMR"],
+        pick_clock: "Timed",
       };
     }
     async exportSession() {

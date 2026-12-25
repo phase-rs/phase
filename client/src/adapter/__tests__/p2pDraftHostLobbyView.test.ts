@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { P2PDraftHost } from "../p2p-draft-host";
-import type { DraftKind, DraftProcedure, PodPolicy, PoolInput, TournamentFormat } from "../draft-adapter";
+import type { DraftKind, DraftLobbyMetadata, DraftProcedure, PodPolicy, PoolInput, TournamentFormat } from "../draft-adapter";
+import { draftLobbyMetadataFixture } from "./draftProcedureFixture";
 import { DRAFT_PROTOCOL_VERSION, validateDraftMessage } from "../../network/draftProtocol";
 // draft-core's workspace operations cannot load under vitest; contract-faithful
 // fakes stand in for them (and for the preparation that loads them).
@@ -67,24 +68,30 @@ describe("P2PDraftHost pre-draft lobby view", () => {
       poolInput?: PoolInput;
       tournamentFormat?: TournamentFormat;
       podPolicy?: PodPolicy;
+      lobbyMetadata?: DraftLobbyMetadata;
     },
   ) {
+    const poolInput = (options?.poolInput ?? { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } }) as PoolInput;
+    const podPolicy = options?.podPolicy ?? "Competitive";
     const host = new P2PDraftHost(
       { id: "host" } as never,
       () => () => {},
-      (options?.poolInput ?? { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } }) as never,
+      poolInput,
       kind,
       podSize,
       "Host",
       options?.tournamentFormat ?? "Swiss",
-      options?.podPolicy ?? "Competitive",
+      podPolicy,
     );
     const draftProcedure = vi.fn(async () => procedure);
-    (host as unknown as { adapter: unknown }).adapter = { draftProcedure };
+    const draftLobbyMetadata = vi.fn(async () => options?.lobbyMetadata ?? draftLobbyMetadataFixture({
+      pack_count: procedure.packs_per_player,
+    }));
+    (host as unknown as { adapter: unknown }).adapter = { draftProcedure, draftLobbyMetadata };
 
     await host.initialize();
     const view = await host.getHostView();
-    return { view, draftProcedure };
+    return { view, draftProcedure, draftLobbyMetadata };
   }
 
   /**
@@ -170,27 +177,37 @@ describe("P2PDraftHost pre-draft lobby view", () => {
     await expect(host.getHostView()).rejects.toThrow("before initialize()");
   });
 
-  it("publishes uniform sets, tournament format, pod policy, and post-draft play for guests", async () => {
-    const { view } = await lobbyViewFor("Traditional", TRADITIONAL_PROCEDURE, 8, {
-      poolInput: {
-        type: "Set",
-        data: {
-          pools: [{ code: "ISD" }, { code: "DKA" }, { code: "AVR" }],
-          sequence: ["isd", "dka", "avr"],
-        },
+  it("delegates lobby source, pack codes, pack count, and pick clock to DraftAdapter.draftLobbyMetadata", async () => {
+    const poolInput: PoolInput = {
+      type: "Set",
+      data: {
+        pools: [{ code: "ISD" }, { code: "DKA" }, { code: "AVR" }],
+        sequence: ["isd", "dka", "avr"],
       },
+    };
+    const projected: DraftLobbyMetadata = {
+      source: {
+        type: "Set",
+        data: { layout: { UniformByRound: { codes: ["ISD", "DKA", "AVR"] } } },
+      },
+      pack_count: 3,
+      pack_set_codes: ["ISD", "DKA", "AVR"],
+      pick_clock: "Untimed",
+    };
+    const { view, draftLobbyMetadata } = await lobbyViewFor("Traditional", TRADITIONAL_PROCEDURE, 8, {
+      poolInput,
       tournamentFormat: "SingleElimination",
       podPolicy: "Casual",
+      lobbyMetadata: projected,
     });
 
-    expect(view.source).toEqual({
-      type: "Set",
-      data: { layout: { UniformByRound: { codes: ["ISD", "DKA", "AVR"] } } },
-    });
+    expect(draftLobbyMetadata).toHaveBeenCalledWith(poolInput, "Traditional", "Casual");
+    expect(view.source).toEqual(projected.source);
     expect(view.pack_set_codes).toEqual(["ISD", "DKA", "AVR"]);
     expect(view.pack_count).toBe(3);
     expect(view.tournament_format).toBe("SingleElimination");
     expect(view.pod_policy).toBe("Casual");
+    expect(view.pick_clock).toBe("Untimed");
     expect(view.post_draft_play).toBe("TournamentPairings");
 
     const decoded = validateDraftMessage({
@@ -206,86 +223,34 @@ describe("P2PDraftHost pre-draft lobby view", () => {
     if (decoded.type === "draft_welcome") {
       expect(decoded.view.source).toEqual(view.source);
       expect(decoded.view.pod_policy).toBe("Casual");
+      expect(decoded.view.pick_clock).toBe("Untimed");
       expect(decoded.view.tournament_format).toBe("SingleElimination");
     }
   });
 
-  it("publishes Sealed's repeated pack codes and Chaos's redacted candidate-only source", async () => {
-    const sealedProcedure: DraftProcedure = {
-      ...TRADITIONAL_PROCEDURE,
-      packs_per_player: 6,
-      distribution: "AllAtOnce",
-      match_config: { match_type: "Bo1" },
+  it("refuses initialize when engine lobby metadata violates the guest wire contract", async () => {
+    const onGuestConnected = vi.fn(() => vi.fn());
+    const host = new P2PDraftHost(
+      { id: "host" } as never,
+      onGuestConnected,
+      { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+      "Traditional",
+      4,
+      "Host",
+      "Swiss",
+      "Competitive",
+    );
+    (host as unknown as { adapter: unknown }).adapter = {
+      draftProcedure: vi.fn(async () => TRADITIONAL_PROCEDURE),
+      draftLobbyMetadata: vi.fn(async () => ({
+        source: { type: "Cube", data: { id: "custom-cube", name: "Bad Cube" } },
+        pack_count: 300,
+        pack_set_codes: [],
+        pick_clock: "Timed",
+      })),
     };
-    const { view: sealedView } = await lobbyViewFor("Sealed", sealedProcedure, 8, {
-      poolInput: { type: "Set", data: { pools: [{ code: "TDM" }], sequence: ["tdm"] } },
-      podPolicy: "Casual",
-    });
-    expect(sealedView.pack_count).toBe(6);
-    expect(sealedView.source).toEqual({
-      type: "Set",
-      data: { layout: { UniformByRound: { codes: ["TDM"] } } },
-    });
-    expect(sealedView.pack_set_codes).toEqual(["TDM", "TDM", "TDM", "TDM", "TDM", "TDM"]);
 
-    const { view: chaosView } = await lobbyViewFor("CommanderDraft", COMMANDER_PROCEDURE, 4, {
-      poolInput: {
-        type: "Chaos",
-        data: {
-          pools: [{ code: "CMR" }, { code: "CLB" }],
-          candidate_codes: ["cmr", "clb"],
-        },
-      },
-      podPolicy: "Casual",
-    });
-    expect(chaosView.source).toEqual({
-      type: "Set",
-      data: {
-        layout: {
-          Chaos: {
-            candidate_codes: ["CMR", "CLB"],
-            current_pack_code: null,
-            completed_own_pack_codes: null,
-            actual_set_codes: null,
-          },
-        },
-      },
-    });
-    expect(chaosView.pack_set_codes).toEqual([]);
-    expect(chaosView.post_draft_play).toBe("CompleteImmediately");
-  });
-
-  it("publishes a Cube pod's name and configured pack count in the lobby view", async () => {
-    const { view } = await lobbyViewFor("Winston", TRADITIONAL_PROCEDURE, 2, {
-      poolInput: {
-        type: "Cube",
-        data: {
-          cube_list_text: "1 Lightning Bolt",
-          cube_name: "Vintage Cube",
-          cube_draft_settings: {
-            pod_size: 2,
-            pack_count: 4,
-            cards_per_pack: 15,
-            min_deck_size: 40,
-            addable_cards: { policy: "StandardBasics", custom: [] },
-          },
-        },
-      },
-      podPolicy: "Competitive",
-    });
-
-    expect(view.source).toEqual({
-      type: "Cube",
-      data: { id: "custom-cube", name: "Vintage Cube" },
-    });
-    expect(view.pack_count).toBe(4);
-    expect(view.pack_sizes).toHaveLength(4);
-    expect(view.pack_pick_steps).toHaveLength(4);
-    expect(view.pack_set_codes).toEqual([
-      "custom-cube",
-      "custom-cube",
-      "custom-cube",
-      "custom-cube",
-    ]);
+    await expect(host.initialize()).rejects.toThrow(/pack_count must be a u8 count/);
+    expect(onGuestConnected).not.toHaveBeenCalled();
   });
 });

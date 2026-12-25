@@ -174,6 +174,12 @@ const wasmMock = vi.hoisted(() => ({
     launch_capability: "None",
     match_config: { match_type: "Bo1" },
   })),
+  draft_lobby_metadata: vi.fn(() => ({
+    source: { type: "Set", data: { layout: { UniformByRound: { codes: ["TST"] } } } },
+    pack_count: 3,
+    pack_set_codes: ["TST", "TST", "TST"],
+    pick_clock: "Timed",
+  })),
   check_restorable_draft_session: vi.fn((json: string) => {
     if (wasmState.checkRestorableHook) return wasmState.checkRestorableHook(json);
     return { type: "Admitted" };

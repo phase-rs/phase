@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { P2PDraftHost } from "../p2p-draft-host";
 import type { DraftPlayerView, SharedStackPileView, SharedStackView } from "../draft-adapter";
 import * as draftPersistence from "../../services/draftPersistence";
-import { draftProcedureFixture } from "./draftProcedureFixture";
+import { draftLobbyMetadataFixture, draftProcedureFixture } from "./draftProcedureFixture";
 // draft-core's workspace operations cannot load under vitest; contract-faithful
 // fakes stand in for them (and for the preparation that loads them).
 vi.mock("../draft-adapter", async (importOriginal) => ({
@@ -139,6 +139,7 @@ describe("P2PDraftHost shared-stack pick timer", () => {
     const sharedStackForcedDecision = vi.fn(async (_seat: number) => forcedDecision);
     (host as unknown as { adapter: unknown }).adapter = {
       draftProcedure: vi.fn(async () => WINSTON_PROCEDURE),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
       createMultiplayerDraft: vi.fn(async () => {}),
       getViewForSeat: vi.fn(async () => winstonView(sharedStack)),
       allPicksSubmitted: vi.fn(async () => false),
@@ -389,6 +390,7 @@ describe("P2PDraftHost shared-stack pick timer", () => {
     privateHost.guestSessions.set(1, seat1Session);
     privateHost.adapter = {
       draftProcedure: vi.fn(async () => WINSTON_PROCEDURE),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
       createMultiplayerDraft: vi.fn(async () => winstonView(currentStack)),
       getViewForSeat: vi.fn(async () => winstonView(currentStack)),
       allPicksSubmitted: vi.fn(async () => false),
@@ -506,6 +508,7 @@ describe("P2PDraftHost shared-stack pick timer", () => {
     privateHost.seatTokens.set(1, "guest-token");
     privateHost.adapter = {
       draftProcedure: vi.fn(async () => WINSTON_PROCEDURE),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
       loadCardDatabase: vi.fn(async () => 0),
       createMultiplayerDraft: vi.fn(async () => withBotSeat(currentStack)),
       getViewForSeat: vi.fn(async () => withBotSeat(currentStack)),

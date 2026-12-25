@@ -26,6 +26,7 @@ import type {
   DraftSourceView,
   GrantableCommanderFiller,
   PackDistribution,
+  PickClockClassification,
   PodPolicy,
   PostDraftPlay,
   SeatPublicView,
@@ -1861,7 +1862,7 @@ function normalizeGrantableCommanderFillers(value: unknown): GrantableCommanderF
     });
 }
 
-function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
+export function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
   if (raw === undefined) {
     throw new Error("Invalid draft message: launch_capability must be a known capability");
   }
@@ -1928,6 +1929,17 @@ function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
     }
     pod_policy = view.pod_policy;
   }
+  let pick_clock: PickClockClassification | undefined;
+  if (view.pick_clock !== undefined) {
+    if (
+      view.pick_clock !== "Timed"
+      && view.pick_clock !== "Untimed"
+      && view.pick_clock !== "Inapplicable"
+    ) {
+      throw new Error("Invalid draft message: pick_clock must be Timed, Untimed, or Inapplicable");
+    }
+    pick_clock = view.pick_clock;
+  }
   let tournament_format: TournamentFormat | undefined;
   if (view.tournament_format !== undefined) {
     if (view.tournament_format !== "Swiss" && view.tournament_format !== "SingleElimination") {
@@ -1971,6 +1983,7 @@ function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
     ...publicView,
     ...(kind !== undefined ? { kind } : {}),
     ...(pod_policy !== undefined ? { pod_policy } : {}),
+    ...(pick_clock !== undefined ? { pick_clock } : {}),
     ...(tournament_format !== undefined ? { tournament_format } : {}),
     ...(post_draft_play !== undefined ? { post_draft_play } : {}),
     ...(pack_count !== undefined ? { pack_count } : {}),

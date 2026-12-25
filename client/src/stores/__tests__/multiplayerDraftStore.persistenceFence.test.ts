@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { draftProcedureFixture } from "../../adapter/__tests__/draftProcedureFixture";
+import { draftLobbyMetadataFixture, draftProcedureFixture } from "../../adapter/__tests__/draftProcedureFixture";
 
 const idbState = vi.hoisted(() => ({
   store: new Map<string, unknown>(),
@@ -231,6 +231,7 @@ const wasmMock = vi.hoisted(() => ({
     min_deck_size: 40,
     match_config: { match_type: "Bo1" },
   })),
+  draft_lobby_metadata: vi.fn(() => draftLobbyMetadataFixture()),
   check_restorable_draft_session: vi.fn((json: string) => checkRestorableSession(json)),
   create_multiplayer_draft: vi.fn((_pool: string, _seats: string, _kind: number, _seed: number, code: string) => {
     wasmState.sessionJson = JSON.stringify({ status: "Drafting", code });

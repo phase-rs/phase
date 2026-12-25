@@ -11,9 +11,8 @@ import { workspaceStatesEqual } from "../components/draft/workspace/types";
  */
 
 import { DraftAdapter, draftViewPresentation, EMPTY_DRAFT_POOL_GROUPS, isSharedStackDistribution, prepareWorkspacePolicy, resolveDeckRegistration, workspacePolicyPrepared } from "./draft-adapter";
-import type { AcceptedDraftCopyPartition, DraftCardInstance, DraftEngineOperationLease, DraftEngineSessionOwner, DraftPlayerView, DraftSourceView, MultiplayerSeatDescriptor, PairingView, PoolInput, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
+import type { AcceptedDraftCopyPartition, DraftCardInstance, DraftEngineOperationLease, DraftEngineSessionOwner, DraftLobbyMetadata, DraftPlayerView, MultiplayerSeatDescriptor, PairingView, PoolInput, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
 import type { DraftKind, DraftProcedure, MultiplayerDraftSettings, PackDistribution, PodPolicy, TournamentFormat } from "./draft-adapter";
-import { CUSTOM_CUBE_SET_CODE } from "./draftKinds";
 import { Draft27IncompatibilityError, requireDraft27HostValue } from "./draft-compatibility";
 import {
   createDraftPeerSession,
@@ -26,6 +25,7 @@ import {
   deckPayloadFingerprint,
   draftRoomCredentialVerifier,
   hasExactDraftDeckIntent,
+  normalizeDraftPlayerView,
   ownerArtRows,
   DRAFT_PROTOCOL_VERSION,
   DraftPauseReason,
@@ -681,105 +681,6 @@ const DRAFT_GRACE_PERIOD_MS = 60_000;
  */
 const LOBBY_PLACEHOLDER_CARDS_PER_PACK = 14;
 
-/**
- * Resolve each set code against the supplied pool entries' canonical casing,
- * mirroring `draft-wasm`'s `ResolvedSetSelection::resolve` and
- * `preflight_chaos_pools`. Falls back to the raw code when a pool stub carries
- * no matching object.
- */
-function canonicalPoolCodes(pools: unknown[], codes: readonly string[]): string[] {
-  const byLower = new Map<string, string>();
-  for (const pool of pools) {
-    if (pool !== null && typeof pool === "object" && "code" in pool) {
-      const code = (pool as { code?: unknown }).code;
-      if (typeof code === "string" && code.length > 0) {
-        byLower.set(code.toLowerCase(), code);
-      }
-    }
-  }
-  return codes.map((code) => byLower.get(code.toLowerCase()) ?? code);
-}
-
-/**
- * Project the host's configured `PoolInput` into the redacted, view-safe
- * `DraftSourceView` shape for the pre-start lobby view. Matches
- * `draft_core::view::source_view_for_player` in `DraftStatus::Lobby`: a Chaos
- * pod publishes ONLY its candidate set codes, with every assignment field null.
- */
-function lobbySourceForPoolInput(poolInput: PoolInput): DraftSourceView | undefined {
-  switch (poolInput.type) {
-    case "Cube":
-      return {
-        type: "Cube",
-        data: {
-          id: CUSTOM_CUBE_SET_CODE,
-          name: poolInput.data.cube_name ?? "",
-        },
-      };
-    case "Chaos":
-      return {
-        type: "Set",
-        data: {
-          layout: {
-            Chaos: {
-              candidate_codes: canonicalPoolCodes(
-                poolInput.data.pools,
-                poolInput.data.candidate_codes,
-              ),
-              current_pack_code: null,
-              completed_own_pack_codes: null,
-              actual_set_codes: null,
-            },
-          },
-        },
-      };
-    case "Set":
-      if (
-        "sequence" in poolInput.data
-        && Array.isArray(poolInput.data.sequence)
-        && poolInput.data.sequence.length > 0
-      ) {
-        return {
-          type: "Set",
-          data: {
-            layout: {
-              UniformByRound: {
-                codes: canonicalPoolCodes(
-                  poolInput.data.pools,
-                  poolInput.data.sequence,
-                ),
-              },
-            },
-          },
-        };
-      }
-      return undefined;
-  }
-}
-
-/**
- * Per-pack set codes visible in the pre-start lobby view, mirroring
- * `draft_core::view::visible_pack_set_codes`: uniform sets repeat their last
- * code to fill `packCount`, cubes repeat the cube id, Chaos emits `[]`, and
- * legacy `{ set_pool_json }` falls back to empty strings.
- */
-function lobbyPackSetCodes(source: DraftSourceView | undefined, packCount: number): string[] {
-  if (source?.type === "Cube") {
-    return Array<string>(packCount).fill(source.data.id);
-  }
-  if (source?.type === "Set") {
-    if ("UniformByRound" in source.data.layout) {
-      const codes = source.data.layout.UniformByRound.codes;
-      if (codes.length > 0) {
-        return Array.from({ length: packCount }, (_, i) => codes[Math.min(i, codes.length - 1)]);
-      }
-    } else {
-      return [];
-    }
-  }
-  return Array<string>(packCount).fill("");
-}
-
 /** Arena-style escalating pick timer durations (ms). Index = pick number (0-based). */
 const PICK_TIMER_DURATIONS_MS: readonly number[] = [
   75_000, 70_000, 65_000, 58_000, 52_000, 46_000,
@@ -1060,6 +961,8 @@ export class P2PDraftHost {
    * read could not differ.
    */
   private procedure: DraftProcedure | null = null;
+  /** Engine-owned pre-start lobby metadata projected via `draft-wasm`. */
+  private lobbyMetadata: DraftLobbyMetadata | null = null;
   private listeners: DraftHostEventListener[] = [];
 
   private guestSessions = new Map<number, DraftPeerSession>();
@@ -1530,7 +1433,9 @@ export class P2PDraftHost {
   }
 
   private admittedLobbyView(): DraftPlayerView {
-    return this.admitHostView(this.buildLobbyView());
+    // Enforce the guest wire contract before any admission or publication so an
+    // invalid saved lobby can never be accepted and then dropped by peers.
+    return normalizeDraftPlayerView(this.admitHostView(this.buildLobbyView()));
   }
 
   /**
@@ -1621,7 +1526,11 @@ export class P2PDraftHost {
   // ── Initialization ─────────────────────────────────────────────────
 
   async prepareProcedure(): Promise<void> {
+    if (!workspacePolicyPrepared()) await prepareWorkspacePolicy();
     await this.ensureProcedure();
+    if (!this.draftStarted) {
+      await this.ensureLobbyMetadata();
+    }
   }
 
   get installedStorageOwner(): DraftHostSessionOwner | null {
@@ -1721,13 +1630,23 @@ export class P2PDraftHost {
     }
     this.adapter = DraftAdapter.forLease(lease, this.boundAdapter);
     try {
+      if (!workspacePolicyPrepared()) await prepareWorkspacePolicy();
+      if (this.persistenceClosed) throw new Error("Draft host is closed");
       const view = session ? await this.restoreFromPersisted(structuredClone(session)) : null;
       await this.ensureProcedure();
+      let initialView = view;
+      if (!this.draftStarted) {
+        await this.ensureLobbyMetadata();
+        if (this.persistenceClosed) throw new Error("Draft host is closed");
+        // Verify the lobby view satisfies the guest wire contract before
+        // persisting or committing installation, and publish it for the host.
+        initialView = this.admittedLobbyView();
+      }
       if (this.persistenceClosed) throw new Error("Draft host is closed");
       await this.persistSessionStrict();
       if (this.persistenceClosed) throw new Error("Draft host is closed");
       this.subscribeGuests();
-      return view;
+      return initialView;
     } catch (error) {
       this.persistenceClosed = true;
       throw error;
@@ -1919,6 +1838,13 @@ export class P2PDraftHost {
     // why that rule is load-bearing rather than defensive.
     await this.ensureProcedure();
     if (this.persistenceClosed) throw new Error("Draft host is closed");
+    if (!this.draftStarted) {
+      await this.ensureLobbyMetadata();
+      if (this.persistenceClosed) throw new Error("Draft host is closed");
+      // Verify the lobby view satisfies the guest wire contract before
+      // accepting guest connections.
+      this.admittedLobbyView();
+    }
 
     await this.persistSessionStrict();
     if (this.persistenceClosed) throw new Error("Draft host is closed");
@@ -1947,6 +1873,15 @@ export class P2PDraftHost {
   private async ensureProcedure(): Promise<DraftProcedure> {
     this.procedure ??= await this.adapter.draftProcedure(this.kind, this.tournamentFormat);
     return this.procedure;
+  }
+
+  private async ensureLobbyMetadata(): Promise<DraftLobbyMetadata> {
+    this.lobbyMetadata ??= await this.adapter.draftLobbyMetadata(
+      this.poolInput,
+      this.kind,
+      this.podPolicy,
+    );
+    return this.lobbyMetadata;
   }
 
   /**
@@ -7348,20 +7283,19 @@ export class P2PDraftHost {
     // fallback would advertise the CR 100.2b limited floor for a CR 903.13f(1)
     // 60-card format — exactly the class of defect the procedure read exists to
     // prevent.
-    if (!this.procedure) {
+    if (!this.procedure || !this.lobbyMetadata) {
       throw new Error("P2PDraftHost.buildLobbyView called before initialize()");
     }
-    const cubePackCount = this.poolInput.type === "Cube"
-      ? this.poolInput.data.cube_draft_settings?.pack_count
-      : undefined;
-    const packCount = typeof cubePackCount === "number" && Number.isInteger(cubePackCount) && cubePackCount > 0
-      ? cubePackCount
-      : this.procedure.packs_per_player;
-    const source = lobbySourceForPoolInput(this.poolInput);
+    const {
+      source,
+      pack_count: packCount,
+      pack_set_codes: packSetCodes,
+      pick_clock: pickClock,
+    } = this.lobbyMetadata;
     return {
       status: "Lobby",
       kind: this.kind,
-      ...(source !== undefined ? { source } : {}),
+      source,
       launch_capability: this.procedure.launch_capability,
       // From the SAME engine-published procedure as the capability above, so a
       // lobby view answers "is this a shared-stack pod" exactly as every
@@ -7397,10 +7331,8 @@ export class P2PDraftHost {
       pack_sizes: Array<number>(packCount).fill(
         LOBBY_PLACEHOLDER_CARDS_PER_PACK,
       ),
-      // Mirrors `draft_core::view::visible_pack_set_codes`: uniform sets repeat
-      // their last configured code, cubes repeat `custom-cube`, Chaos publishes
-      // `[]`, and legacy `{ set_pool_json }` falls back to `""`.
-      pack_set_codes: lobbyPackSetCodes(source, packCount),
+      // Engine-projected via `draft_lobby_metadata` -> `visible_pack_set_codes_for_source`.
+      pack_set_codes: [...packSetCodes],
       // Zeroes, for the same reason the scalar below is 0: there is no
       // engine-derived step count to publish before a session exists, and 0 is
       // a value no reachable producer emits. Sized to `packCount` so the array
@@ -7434,6 +7366,7 @@ export class P2PDraftHost {
       next_pairing_round: 1,
       tournament_format: this.tournamentFormat,
       pod_policy: this.podPolicy,
+      pick_clock: pickClock,
       post_draft_play: this.procedure.post_draft_play,
       pairings: [],
       match_config: this.procedure.match_config,

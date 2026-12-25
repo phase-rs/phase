@@ -32,7 +32,7 @@ import { useTranslation } from "react-i18next";
 import {
   distinctJoined,
   type DraftPlayerView,
-  type PackDistribution,
+  type PickClockClassification,
   type PodPolicy,
   type PostDraftPlay,
   type SeatPublicView,
@@ -239,15 +239,8 @@ function formatLobbyBanner(
     readonly kind: DraftKind | null;
     readonly sourceLabel: string | null;
     readonly packCount: number | null;
-    readonly distribution: PackDistribution | null;
-    /**
-     * Whether `podPolicy` alone governs per-pick timers on this transport.
-     * True for P2P pods (`P2PDraftHost.startPickTimer` gates on `podPolicy`),
-     * false for native server pods whose pick clock is controlled separately
-     * by `DraftClockPolicy` / server timer settings not published on the view.
-     */
-    readonly policyGovernsPickTimer: boolean;
     readonly podPolicy: PodPolicy | null;
+    readonly pickClock: PickClockClassification | null;
     readonly postDraftPlay: PostDraftPlay | null;
     readonly tournamentFormat: TournamentFormat | null;
   },
@@ -263,18 +256,15 @@ function formatLobbyBanner(
   if (input.packCount !== null && input.packCount > 0) {
     summaryItems.push(t("lobby.packCount", { count: input.packCount }));
   }
-  const hasPickTimer =
-    input.policyGovernsPickTimer
-    && input.distribution !== null
-    && input.distribution !== "AllAtOnce";
   if (input.podPolicy === "Competitive") {
-    summaryItems.push(
-      hasPickTimer ? t("lobby.policyCompetitiveTimed") : t("podSetup.policyCompetitive"),
-    );
+    summaryItems.push(t("podSetup.policyCompetitive"));
   } else if (input.podPolicy === "Casual") {
-    summaryItems.push(
-      hasPickTimer ? t("lobby.policyCasualUntimed") : t("podSetup.policyCasual"),
-    );
+    summaryItems.push(t("podSetup.policyCasual"));
+  }
+  if (input.pickClock === "Timed") {
+    summaryItems.push(t("lobby.pickClockTimed"));
+  } else if (input.pickClock === "Untimed") {
+    summaryItems.push(t("lobby.pickClockUntimed"));
   }
   if (input.postDraftPlay === "TournamentPairings") {
     if (input.tournamentFormat === "Swiss") {
@@ -313,60 +303,35 @@ export function DraftPodLobby({ onLeave }: DraftPodLobbyProps) {
   const toggleBotFill = useDraftPodStore((s) => s.toggleBotFill);
   const startDraft = useDraftPodStore((s) => s.startDraft);
   const config = useDraftPodStore((s) => s.config);
-  const poolMode = useDraftPodStore((s) => s.poolMode);
-  const setDraftMode = useDraftPodStore((s) => s.setDraftMode);
-  const cubeForm = useDraftPodStore((s) => s.cubeForm);
   const allowedPodSizes = useDraftPodStore((s) => s.allowedPodSizes);
   const packDistribution = useDraftPodStore((s) => s.packDistribution);
-  const packsPerPlayer = useDraftPodStore((s) => s.packsPerPlayer);
-  const postDraftPlay = useDraftPodStore((s) => s.postDraftPlay);
 
   const isHost = role === "host";
 
-  // Derive the lobby header and summary from the authoritative engine/session
-  // view whenever published (all guests and native pods). Only a fresh P2P host
-  // — whose local installation publishes no view until `startDraft` — falls
-  // back to its own `draftPodStore` setup. Guests and native pods without a
-  // view yet never read `draftPodStore.config`, which holds only host defaults.
+  // Derive the lobby header and summary exclusively from the authoritative
+  // engine/session view (published for P2P hosts, P2P guests, and native pods).
+  // Compatible pre-metadata P2P hosts omit `pick_clock` and send hardcoded
+  // placeholder values for `pod_policy` ("Competitive") and `tournament_format`
+  // ("Swiss"), so suppress policy and clock badges when `pick_clock` is absent
+  // on a P2P lobby view rather than displaying a misleading claim.
+  const legacyPlaceholderP2PLobby =
+    view !== null && !native && view.status === "Lobby" && view.pick_clock === undefined;
   const banner = view !== null
     ? formatLobbyBanner(
         {
           kind: isPodDraftKind(view.kind) ? view.kind : null,
           sourceLabel: sourceLabelFromView(view, t),
-          packCount: typeof view.pack_count === "number" && view.pack_count > 0 ? view.pack_count : null,
-          distribution: view.distribution ?? null,
-          policyGovernsPickTimer: !native,
-          podPolicy: view.pod_policy ?? null,
+          packCount: typeof view.pack_count === "number" && Number.isInteger(view.pack_count) && view.pack_count > 0
+            ? view.pack_count
+            : null,
+          podPolicy: legacyPlaceholderP2PLobby ? null : (view.pod_policy ?? null),
+          pickClock: legacyPlaceholderP2PLobby ? null : (view.pick_clock ?? null),
           postDraftPlay: view.post_draft_play ?? null,
           tournamentFormat: view.tournament_format ?? null,
         },
         t,
       )
-    : !native && isHost
-      ? formatLobbyBanner(
-          {
-            kind: isPodDraftKind(config.kind) ? config.kind : null,
-            sourceLabel: poolMode === "cube"
-              ? cubeForm?.cubeName.trim() || t("podSetup.tabs.cube")
-              : setDraftMode === "chaos"
-                ? (config.setName || config.setCode
-                    ? t("lobby.chaosSets", { sets: config.setName || config.setCode })
-                    : t("podSetup.chaosPacks"))
-                : config.setName || config.setCode || null,
-            packCount: poolMode === "cube"
-              ? (typeof cubeForm?.settings.pack_count === "number" && cubeForm.settings.pack_count > 0
-                  ? cubeForm.settings.pack_count
-                  : null)
-              : (typeof packsPerPlayer === "number" && packsPerPlayer > 0 ? packsPerPlayer : null),
-            distribution: packDistribution,
-            policyGovernsPickTimer: true,
-            podPolicy: config.podPolicy ?? null,
-            postDraftPlay,
-            tournamentFormat: config.tournamentFormat ?? null,
-          },
-          t,
-        )
-      : { subtitle: null, summaryItems: [] };
+    : { subtitle: null, summaryItems: [] };
   const filledSeats = seats.filter((s) => s.display_name).length;
   // Will bot fill actually pad this pod? The host's checkbox is a REQUEST; this
   // is the answer, and the two are not the same value. Every distribution the

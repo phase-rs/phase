@@ -2449,6 +2449,46 @@ impl DraftClockPolicy {
     }
 }
 
+/// Effective pick-clock classification published on player views and lobby
+/// projections so display layers translate an engine decision instead of
+/// inferring whether picks are timed from transport, distribution, or policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PickClockClassification {
+    /// Picks run against a countdown timer (`PickClockPolicy::Fixed` or `SeatStep`).
+    Timed,
+    /// Draft has a pick phase with no pick timer (`PickClockPolicy::Off`).
+    Untimed,
+    /// Procedure opens all boosters at once (`PackDistribution::AllAtOnce`) and
+    /// has no pick phase to time.
+    Inapplicable,
+}
+
+impl PickClockClassification {
+    /// Classify a pick clock from the procedure's pack distribution and the
+    /// effective [`PickClockPolicy`].
+    pub fn from_distribution_and_policy(
+        distribution: PackDistribution,
+        pick: PickClockPolicy,
+    ) -> Self {
+        match distribution {
+            PackDistribution::AllAtOnce => Self::Inapplicable,
+            PackDistribution::PickAndPass | PackDistribution::SharedStackPiles { .. } => match pick
+            {
+                PickClockPolicy::Off => Self::Untimed,
+                PickClockPolicy::Fixed { .. } | PickClockPolicy::SeatStep => Self::Timed,
+            },
+        }
+    }
+
+    /// Effective pick-clock classification for a P2P pod, derived from
+    /// [`DraftClockPolicy::p2p`] and the kind's procedure distribution.
+    pub fn for_p2p(kind: DraftKind, pod_policy: PodPolicy) -> Self {
+        let clock = DraftClockPolicy::p2p(pod_policy, 0)
+            .expect("zero review seconds is within clock bounds");
+        Self::from_distribution_and_policy(kind.procedure().distribution, clock.pick)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct DraftSessionId(pub String);

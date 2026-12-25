@@ -14,7 +14,10 @@ use draft_core::pack_source::PackSource;
 use draft_core::session;
 use draft_core::set_pool::LimitedSetPool;
 use draft_core::types::*;
-use draft_core::view::{filter_for_player, DraftPlayerView};
+use draft_core::view::{
+    filter_for_player, lobby_source_view, visible_pack_set_codes_for_source, DraftPlayerView,
+    DraftSourceView,
+};
 use engine::database::CardDatabase;
 use phase_ai::config::AiDifficulty;
 use session_cell::LocalOwner;
@@ -234,6 +237,106 @@ struct SetPackSequence {
     sequence: Vec<String>,
 }
 
+/// Minimal set-pool descriptor carrying only the canonical set code.
+///
+/// Shared between full draft start (`LimitedSetPool`) and pre-start lobby
+/// metadata projection (`PoolCodeEntry`) so both run the exact same sequence
+/// validation and case-canonicalization rules.
+trait PoolCode {
+    fn pool_code(&self) -> &str;
+}
+
+impl PoolCode for LimitedSetPool {
+    fn pool_code(&self) -> &str {
+        &self.code
+    }
+}
+
+#[derive(Deserialize)]
+struct PoolCodeEntry {
+    code: String,
+}
+
+impl PoolCode for PoolCodeEntry {
+    fn pool_code(&self) -> &str {
+        &self.code
+    }
+}
+
+/// Validate a uniform set sequence and canonicalize its codes against `pools`.
+/// Single authority shared by `ResolvedSetSelection::resolve` and
+/// `draft_lobby_metadata_inner`.
+fn resolve_uniform_set_codes<P: PoolCode>(
+    pools: &[P],
+    sequence: &[String],
+    expected_packs: Option<u8>,
+) -> Result<(Vec<String>, u8, Vec<usize>), String> {
+    let named = u8::try_from(sequence.len())
+        .ok()
+        .filter(|count| (1..=MAX_PACK_COUNT).contains(count))
+        .ok_or_else(|| format!("A draft must name between 1 and {MAX_PACK_COUNT} sets"))?;
+
+    // A sequence SHORTER than the event's pack count repeats its last entry
+    // (`entry_for_pack`) — that is the rule `DraftSource::Set` is defined
+    // by, and it is how a single-set draft stays a one-element sequence
+    // instead of the same code copied once per booster. A LONGER sequence
+    // names boosters the event never opens, so it is the caller's error
+    // rather than a silent truncation.
+    let pack_count = expected_packs.unwrap_or(named);
+    if named > pack_count {
+        return Err(format!(
+            "This event opens {pack_count} packs, but {named} sets were named"
+        ));
+    }
+
+    // Resolve every named set against the supplied pools up front, so a set
+    // with no pool data names itself here instead of surfacing as a short
+    // pack mid-draft.
+    let indices = sequence
+        .iter()
+        .map(|code| {
+            pools
+                .iter()
+                .position(|pool| pool.pool_code().eq_ignore_ascii_case(code))
+                .ok_or_else(|| format!("No pool data was supplied for set '{code}'"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    // Carry the pools' own casing into the source, so the per-pack set
+    // codes the view publishes match the codes on the cards it deals.
+    let codes: Vec<String> = indices
+        .iter()
+        .map(|&index| pools[index].pool_code().to_string())
+        .collect();
+    Ok((codes, pack_count, indices))
+}
+
+/// Validate and canonicalize Chaos candidate set codes against `pools`.
+/// Single authority shared by `preflight_chaos_pools` and
+/// `draft_lobby_metadata_inner`.
+fn resolve_chaos_candidate_codes<P: PoolCode>(
+    pools: &[P],
+    candidate_codes: &[String],
+) -> Result<(Vec<String>, Vec<usize>), String> {
+    if candidate_codes.is_empty() {
+        return Err("A Chaos draft must name at least one candidate set".to_string());
+    }
+    let indices = candidate_codes
+        .iter()
+        .map(|candidate| {
+            pools
+                .iter()
+                .position(|pool| pool.pool_code().eq_ignore_ascii_case(candidate))
+                .ok_or_else(|| format!("No pool data was supplied for set '{candidate}'"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let canonical_codes = indices
+        .iter()
+        .map(|&index| pools[index].pool_code().to_string())
+        .collect();
+    Ok((canonical_codes, indices))
+}
+
 /// A set-backed draft's source, pack shape, and generator, resolved from the
 /// selection the client sent. Single authority for turning a `SetPackSequence`
 /// into the three things every set-backed entry point needs.
@@ -260,40 +363,10 @@ impl ResolvedSetSelection {
     /// this directly, since its sequence arrives inside a `PoolInput` frame
     /// rather than as a JSON string of its own.
     fn resolve(mut selection: SetPackSequence, expected_packs: Option<u8>) -> Result<Self, String> {
-        let named = u8::try_from(selection.sequence.len())
-            .ok()
-            .filter(|count| (1..=MAX_PACK_COUNT).contains(count))
-            .ok_or_else(|| format!("A draft must name between 1 and {MAX_PACK_COUNT} sets"))?;
-
-        // A sequence SHORTER than the event's pack count repeats its last entry
-        // (`entry_for_pack`) — that is the rule `DraftSource::Set` is defined
-        // by, and it is how a single-set draft stays a one-element sequence
-        // instead of the same code copied once per booster. A LONGER sequence
-        // names boosters the event never opens, so it is the caller's error
-        // rather than a silent truncation.
-        let pack_count = expected_packs.unwrap_or(named);
-        if named > pack_count {
-            return Err(format!(
-                "This event opens {pack_count} packs, but {named} sets were named"
-            ));
-        }
+        let (codes, pack_count, indices) =
+            resolve_uniform_set_codes(&selection.pools, &selection.sequence, expected_packs)?;
 
         exclude_removed_cards_from_pools(&mut selection.pools)?;
-
-        // Resolve every named set against the supplied pools up front, so a set
-        // with no pool data names itself here instead of surfacing as a short
-        // pack mid-draft.
-        let indices = selection
-            .sequence
-            .iter()
-            .map(|code| {
-                selection
-                    .pools
-                    .iter()
-                    .position(|pool| pool.code.eq_ignore_ascii_case(code))
-                    .ok_or_else(|| format!("No pool data was supplied for set '{code}'"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
 
         // Every booster must have a size MTGJSON agrees on; pack 1's is the
         // session's nominal one.
@@ -302,12 +375,6 @@ impl ResolvedSetSelection {
         }
         let cards_per_pack = set_cards_per_pack(&selection.pools[indices[0]])?;
 
-        // Carry the pools' own casing into the source, so the per-pack set
-        // codes the view publishes match the codes on the cards it deals.
-        let codes: Vec<String> = indices
-            .iter()
-            .map(|&index| selection.pools[index].code.clone())
-            .collect();
         let generator =
             PackGenerator::for_sequence(selection.pools, &codes).map_err(|e| e.to_string())?;
 
@@ -329,13 +396,10 @@ fn preflight_chaos_pools(
     pools: &[LimitedSetPool],
     candidate_codes: &[String],
 ) -> Result<(Vec<String>, u8), String> {
-    let mut canonical_codes = Vec::with_capacity(candidate_codes.len());
+    let (canonical_codes, indices) = resolve_chaos_candidate_codes(pools, candidate_codes)?;
     let mut cards_per_pack = None;
-    for candidate in candidate_codes {
-        let pool = pools
-            .iter()
-            .find(|pool| pool.code.eq_ignore_ascii_case(candidate))
-            .ok_or_else(|| format!("No pool data was supplied for set '{candidate}'"))?;
+    for index in indices {
+        let pool = &pools[index];
         let size = set_cards_per_pack(pool)?;
         if let Some(expected) = cards_per_pack {
             if expected != size {
@@ -347,7 +411,6 @@ fn preflight_chaos_pools(
         } else {
             cards_per_pack = Some(size);
         }
-        canonical_codes.push(pool.code.clone());
     }
     let cards_per_pack = cards_per_pack
         .ok_or_else(|| "A Chaos draft must name at least one candidate set".to_string())?;
@@ -2316,6 +2379,160 @@ fn parse_tournament_format(tournament_format: &str) -> Result<TournamentFormat, 
     }
 }
 
+fn parse_pod_policy(pod_policy: &str) -> Result<PodPolicy, String> {
+    match pod_policy {
+        "Competitive" => Ok(PodPolicy::Competitive),
+        "Casual" => Ok(PodPolicy::Casual),
+        _ => Err("pod_policy must be Competitive or Casual".to_string()),
+    }
+}
+
+fn admit_cube_distribution(distribution: PackDistribution) -> Result<(), String> {
+    match distribution {
+        PackDistribution::AllAtOnce => Err("Sealed events require a Set pool".to_string()),
+        PackDistribution::PickAndPass | PackDistribution::SharedStackPiles { .. } => Ok(()),
+    }
+}
+
+fn validate_cube_pack_count(pack_count: u8) -> Result<u8, String> {
+    if (1..=MAX_PACK_COUNT).contains(&pack_count) {
+        Ok(pack_count)
+    } else {
+        Err(format!(
+            "Cube pack_count must be an integer between 1 and {MAX_PACK_COUNT}"
+        ))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LobbySetPoolInput {
+    Sequence {
+        pools: Vec<PoolCodeEntry>,
+        sequence: Vec<String>,
+    },
+    Legacy {
+        set_pool_json: String,
+    },
+}
+
+impl LobbySetPoolInput {
+    fn into_pools_and_sequence(self) -> Result<(Vec<PoolCodeEntry>, Vec<String>), String> {
+        match self {
+            Self::Sequence { pools, sequence } => Ok((pools, sequence)),
+            Self::Legacy { set_pool_json } => {
+                let pool: PoolCodeEntry = serde_json::from_str(&set_pool_json)
+                    .map_err(|e| format!("Failed to parse set pool: {e}"))?;
+                let code = pool.code.clone();
+                Ok((vec![pool], vec![code]))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", content = "data")]
+enum LobbyPoolInput {
+    Set(LobbySetPoolInput),
+    Chaos {
+        pools: Vec<PoolCodeEntry>,
+        candidate_codes: Vec<String>,
+    },
+    Cube {
+        #[serde(default)]
+        cube_name: String,
+        cube_draft_settings: CubeDraftSettings,
+    },
+}
+
+/// Engine-owned pre-start lobby projection for a P2P pod.
+///
+/// Resolves source metadata (with Chaos redaction), pack count, visible pack
+/// set codes, and pick clock classification through the same engine authorities
+/// used at draft start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct DraftLobbyMetadataDto {
+    source: DraftSourceView,
+    pack_count: u8,
+    pack_set_codes: Vec<String>,
+    pick_clock: PickClockClassification,
+}
+
+#[wasm_bindgen]
+pub fn draft_lobby_metadata(
+    pool_input_json: &str,
+    kind: u8,
+    pod_policy: &str,
+) -> Result<JsValue, JsValue> {
+    let dto = draft_lobby_metadata_inner(pool_input_json, kind, pod_policy)
+        .map_err(|e| JsValue::from_str(&e))?;
+    Ok(to_js(&dto))
+}
+
+fn draft_lobby_metadata_inner(
+    pool_input_json: &str,
+    kind: u8,
+    pod_policy: &str,
+) -> Result<DraftLobbyMetadataDto, String> {
+    let draft_kind = draft_kind_from_wire(kind)?;
+    let pod_policy = parse_pod_policy(pod_policy)?;
+    let procedure = draft_kind.procedure();
+    let pool_input: LobbyPoolInput = serde_json::from_str(pool_input_json)
+        .map_err(|e| format!("Failed to parse pool input: {e}"))?;
+
+    let (source, pack_count) = match pool_input {
+        LobbyPoolInput::Set(set_input) => {
+            let (pools, sequence) = set_input.into_pools_and_sequence()?;
+            let (codes, pack_count, _) =
+                resolve_uniform_set_codes(&pools, &sequence, Some(procedure.packs_per_player))?;
+            (
+                DraftSource::Set {
+                    layout: SetLayout::UniformByRound { codes },
+                },
+                pack_count,
+            )
+        }
+        LobbyPoolInput::Chaos {
+            pools,
+            candidate_codes,
+        } => {
+            let (canonical_codes, _) = resolve_chaos_candidate_codes(&pools, &candidate_codes)?;
+            let source = DraftSource::Set {
+                layout: SetLayout::Chaos {
+                    candidate_codes: canonical_codes,
+                    assignments: Vec::new(),
+                },
+            };
+            (source, procedure.packs_per_player)
+        }
+        LobbyPoolInput::Cube {
+            cube_name,
+            cube_draft_settings,
+        } => {
+            admit_cube_distribution(procedure.distribution)?;
+            let pack_count = validate_cube_pack_count(cube_draft_settings.pack_count)?;
+            (
+                DraftSource::Cube {
+                    id: "custom-cube".to_string(),
+                    name: cube_name,
+                },
+                pack_count,
+            )
+        }
+    };
+
+    procedure
+        .validate_source(&source)
+        .map_err(|e| e.to_string())?;
+
+    Ok(DraftLobbyMetadataDto {
+        source: lobby_source_view(&source),
+        pack_count,
+        pack_set_codes: visible_pack_set_codes_for_source(&source, pack_count),
+        pick_clock: PickClockClassification::for_p2p(draft_kind, pod_policy),
+    })
+}
+
 /// The numeric `kind` the JS bridge sends, and the single authority for it.
 ///
 /// Wildcard-free on the ENUM side: a sixth `DraftKind` is an `E0004` HERE, so a
@@ -2633,13 +2850,7 @@ fn create_multiplayer_draft_inner(
 
     let tournament_format = parse_tournament_format(tournament_format)?;
 
-    let pod_policy = match pod_policy {
-        "Competitive" => PodPolicy::Competitive,
-        "Casual" => PodPolicy::Casual,
-        _ => {
-            return Err("pod_policy must be Competitive or Casual".to_string());
-        }
-    };
+    let pod_policy = parse_pod_policy(pod_policy)?;
 
     settings.admit_legacy(pod_policy)?;
 
@@ -2776,16 +2987,8 @@ fn create_multiplayer_draft_inner(
         } => {
             // A cube pool has no unopened-pack distribution, so an all-at-once
             // kind cannot be run from one.
-            match draft_kind.procedure().distribution {
-                PackDistribution::AllAtOnce => {
-                    return Err("Sealed events require a Set pool".to_string());
-                }
-                // A shared stack is built by shuffling every opened pack
-                // together, and a cube source generates packs just as a set
-                // source does — so Winston-from-cube is permitted and this arm
-                // falls through with the pick-and-pass one.
-                PackDistribution::PickAndPass | PackDistribution::SharedStackPiles { .. } => {}
-            }
+            admit_cube_distribution(draft_kind.procedure().distribution)?;
+            validate_cube_pack_count(settings.pack_count)?;
             let entries = parse_cube_list(&cube_list_text).map_err(|errors| {
                 format!(
                     "Failed to parse cube list: {}",
@@ -13543,5 +13746,172 @@ mod workspace_bridge_tests {
                 "basic_land": false, "land": true, "snow": false, "spell_stack": null
             }])
         );
+    }
+
+    #[test]
+    fn draft_lobby_metadata_projects_uniform_legacy_chaos_and_cube_with_clock() {
+        use draft_core::view::SetLayoutView;
+        // Uniform multi-set with case canonicalization and short-sequence expansion.
+        let uniform = draft_lobby_metadata_inner(
+            &json!({
+                "type": "Set",
+                "data": {
+                    "pools": [{ "code": "ISD" }, { "code": "DKA" }],
+                    "sequence": ["isd", "dka"]
+                }
+            })
+            .to_string(),
+            2, // Traditional
+            "Competitive",
+        )
+        .expect("uniform lobby metadata");
+        assert_eq!(uniform.pack_count, 3);
+        assert_eq!(
+            uniform.source,
+            DraftSourceView::Set {
+                layout: SetLayoutView::UniformByRound {
+                    codes: vec!["ISD".to_string(), "DKA".to_string()],
+                },
+            }
+        );
+        assert_eq!(uniform.pack_set_codes, vec!["ISD", "DKA", "DKA"]);
+        assert_eq!(uniform.pick_clock, PickClockClassification::Timed);
+
+        // Historical single-set save shape `{ set_pool_json }` (F4).
+        let legacy_sealed = draft_lobby_metadata_inner(
+            &json!({
+                "type": "Set",
+                "data": {
+                    "set_pool_json": json!({ "code": "TDM" }).to_string()
+                }
+            })
+            .to_string(),
+            3, // Sealed
+            "Casual",
+        )
+        .expect("legacy single-set lobby metadata");
+        assert_eq!(legacy_sealed.pack_count, 6);
+        assert_eq!(
+            legacy_sealed.source,
+            DraftSourceView::Set {
+                layout: SetLayoutView::UniformByRound {
+                    codes: vec!["TDM".to_string()],
+                },
+            }
+        );
+        assert_eq!(legacy_sealed.pack_set_codes, vec!["TDM"; 6]);
+        assert_eq!(
+            legacy_sealed.pick_clock,
+            PickClockClassification::Inapplicable
+        );
+
+        // Chaos: canonical candidates, all assignments redacted, empty pack_set_codes.
+        let chaos = draft_lobby_metadata_inner(
+            &json!({
+                "type": "Chaos",
+                "data": {
+                    "pools": [{ "code": "CMR" }, { "code": "CLB" }],
+                    "candidate_codes": ["cmr", "clb"]
+                }
+            })
+            .to_string(),
+            4, // CommanderDraft
+            "Casual",
+        )
+        .expect("chaos lobby metadata");
+        assert_eq!(chaos.pack_count, 3);
+        assert_eq!(
+            chaos.source,
+            DraftSourceView::Set {
+                layout: SetLayoutView::Chaos {
+                    candidate_codes: vec!["CMR".to_string(), "CLB".to_string()],
+                    current_pack_code: None,
+                    completed_own_pack_codes: None,
+                    actual_set_codes: None,
+                },
+            }
+        );
+        assert!(chaos.pack_set_codes.is_empty());
+        assert_eq!(chaos.pick_clock, PickClockClassification::Untimed);
+
+        // Chaos is refused on Winston (shared stack) just like at draft start.
+        assert!(draft_lobby_metadata_inner(
+            &json!({
+                "type": "Chaos",
+                "data": {
+                    "pools": [{ "code": "ISD" }],
+                    "candidate_codes": ["ISD"]
+                }
+            })
+            .to_string(),
+            5, // Winston
+            "Competitive",
+        )
+        .is_err());
+
+        // Cube: custom pack count, custom-cube expansion, Winston timed clock.
+        let cube = draft_lobby_metadata_inner(
+            &json!({
+                "type": "Cube",
+                "data": {
+                    "cube_list_text": "1 Lightning Bolt",
+                    "cube_name": "Vintage Cube",
+                    "cube_draft_settings": {
+                        "pod_size": 2,
+                        "pack_count": 4,
+                        "cards_per_pack": 15,
+                        "min_deck_size": 40,
+                        "addable_cards": { "policy": "StandardBasics", "custom": [] }
+                    }
+                }
+            })
+            .to_string(),
+            5, // Winston
+            "Competitive",
+        )
+        .expect("cube lobby metadata");
+        assert_eq!(cube.pack_count, 4);
+        assert_eq!(
+            cube.source,
+            DraftSourceView::Cube {
+                id: "custom-cube".to_string(),
+                name: "Vintage Cube".to_string(),
+            }
+        );
+        assert_eq!(cube.pack_set_codes, vec!["custom-cube"; 4]);
+        assert_eq!(cube.pick_clock, PickClockClassification::Timed);
+
+        // Cube rejections: Sealed + Cube, fractional pack_count, zero, > MAX_PACK_COUNT, > 255.
+        for (kind, pack_count) in [
+            (3u8, json!(3)),   // Sealed + Cube
+            (2u8, json!(2.5)), // Fractional (F5)
+            (2u8, json!(0)),   // Zero
+            (2u8, json!(9)),   // Above MAX_PACK_COUNT (8)
+            (2u8, json!(300)), // Above u8 wire ceiling (255)
+        ] {
+            let err = draft_lobby_metadata_inner(
+                &json!({
+                    "type": "Cube",
+                    "data": {
+                        "cube_list_text": "1 Lightning Bolt",
+                        "cube_name": "Bad Cube",
+                        "cube_draft_settings": {
+                            "pod_size": 2,
+                            "pack_count": pack_count,
+                            "cards_per_pack": 15,
+                            "min_deck_size": 40,
+                            "addable_cards": { "policy": "StandardBasics", "custom": [] }
+                        }
+                    }
+                })
+                .to_string(),
+                kind,
+                "Competitive",
+            );
+            assert!(
+                err.is_err(),
+                "expected rejection for kind={kind} pack_count={pack_count}"
+            );
+        }
     }
 }
