@@ -122,17 +122,20 @@ function nonPaymentFrame(type: "Generic" | "DrawCards" | "ShuffleLibrary", playe
 }
 
 const literalName = "Alex {9}";
-it("keeps the delegated payer literal and renders only the price as mana", () => {
-  useMultiplayerStore.setState({ playerNames: new Map([[1, literalName]]) });
+// A direct P2P guest's name skips the lobby's validation, so it can hold anything.
+it.each([literalName, "Al\u001fex", "\uE001Al\uE000ex\uE001"])("keeps the delegated payer literal and renders only the price as mana: %j", name => {
+  useMultiplayerStore.setState({ playerNames: new Map([[1, name]]) });
   render(prompt(paymentFrame("Delegated")));
-  const pay = "Have Alex {9} pay {2}";
-  for (const element of [screen.getByRole("heading", { level: 2 }), document.querySelector('[aria-current="step"]')!, action(pay)]) {
-    expect(element).toHaveTextContent(literalName);
+  const pay = `Have ${name} pay {2}`;
+  for (const [element, sentence] of [
+    [screen.getByRole("heading", { level: 2 }), `${pay}?`],
+    [document.querySelector('[aria-current="step"]')!, `${pay}?`],
+    [action(pay), pay],
+  ] as const) {
+    expect(words(element)).toBe(sentence);
     expect([...element.querySelectorAll("img")].map(img => img.alt)).toEqual(["2"]);
   }
-  const decline = action("Have Alex {9} decline");
-  expect(decline).toHaveTextContent(literalName);
-  expect(decline.querySelector("img")).toBeNull();
+  expect(action(`Have ${name} decline`).querySelector("img")).toBeNull();
 });
 
 it.each(["ShuffleLibrary", "DrawCards"] as const)("keeps the player literal in %s", type => {
@@ -147,6 +150,29 @@ it.each(["ShuffleLibrary", "DrawCards"] as const)("keeps the player literal in %
   fireEvent.click(screen.getAllByRole("checkbox")[0]);
   expect(action(always)).toHaveTextContent(literalName);
   expect(action(always).querySelector("img")).toBeNull();
+});
+
+it("keeps translation braces in a name apart from the count", async () => {
+  const name = "Al{{count}}ex";
+  const player = { type: "Player", id: 1 } as const;
+  useMultiplayerStore.setState({ playerNames: new Map([[1, name]]) });
+  const frame = nonPaymentFrame("DrawCards", player);
+  Object.assign(frame.view.question, { count: 3 });
+  Object.assign(frame.view.outcomes[0].label, { count: 3 });
+  Object.assign(frame.view.outcomes[0].remembered_label!, { count: 3 });
+  frame.view.done_steps = [{ type: "LookAtTop", library: player, count: 3 }];
+  frame.view.later_steps = [{ type: "Draw", player, count: 3 }];
+  const ja = i18n.cloneInstance({ lng: "ja", fallbackLng: false });
+  await ja.changeLanguage("ja");
+  render(<I18nextProvider i18n={ja}>{prompt(frame)}</I18nextProvider>);
+  const draw = `${name}にカードを3枚引かせる`;
+  expect(words(screen.getByRole("heading", { level: 2 }))).toBe(`${name}にカードを3枚引かせますか？`);
+  expect([...document.querySelectorAll("li")].map(step => words(step)).slice(-3)).toEqual([
+    `✓ ${name}のライブラリーの一番上から3枚を見る`, `${name}にカードを3枚引かせますか？`, draw,
+  ]);
+  action(draw);
+  fireEvent.click(screen.getAllByRole("checkbox")[0]);
+  action(`常に${draw}`);
 });
 
 it.each(["Generic", "DrawCards", "ShuffleLibrary"] as const)(
