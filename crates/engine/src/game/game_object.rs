@@ -2668,12 +2668,14 @@ impl GameObject {
 
     /// The total perpetual +N/+M on this object. Digital-only Alchemy, no CR entry.
     /// CR 708.2: a face-down spell or permanent has only its face-down characteristics,
-    /// so the bonus of the card under it does not count.
+    /// so the bonus of the card under it does not count. CR 730.2a: nor does that of a
+    /// card buried face down in a face-up pile.
     // ponytail: a bonus given while face down is not told apart, so a later setter
     // overwrites it. Record it separately if a card needs it.
     pub(crate) fn perpetual_pt_bonus(&self) -> (i32, i32) {
         use crate::types::ability::{PerpetualModification, QuantityExpr};
-        if self.face_down && matches!(self.zone, Zone::Stack | Zone::Battlefield) {
+        let hidden = self.face_down || self.component_face_down == Some(true);
+        if hidden && matches!(self.zone, Zone::Stack | Zone::Battlefield) {
             return (0, 0);
         }
         self.perpetual_mods
