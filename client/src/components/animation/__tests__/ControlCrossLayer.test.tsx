@@ -289,7 +289,9 @@ describe("ControlCrossLayer", () => {
     const ids = [1, 2, 3, 4, 5, 6, 7];
     // Seven tiles 200 px apart: the screen is wide enough to show them all.
     vi.stubGlobal("innerWidth", 1600);
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
     show(board(...ids.map((id) => card(id, 0))), ids.map((id) => ({ id })));
     commit(board(...ids.map((id) => card(id, 1))), ids.map((id) => changed(id)));
 
