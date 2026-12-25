@@ -20,7 +20,7 @@ const forest = {
 
 const LIBRARY = 10;
 
-function drawState(handSize: number, active: number, seats: number, inGraveyard = 0) {
+function drawState(handSize: number, active: number, seats: number, inGraveyard = 0, phase = "Upkeep") {
   const objects: Record<number, unknown> = {};
   let next = 1;
   const add = (owner: number, zone: string) => {
@@ -43,7 +43,7 @@ function drawState(handSize: number, active: number, seats: number, inGraveyard 
     graveyard: Array.from({ length: inGraveyard }, () => add(id, "Graveyard")),
   }));
   return {
-    ...native, rng_seed: 1, turn_number: 3 + active, active_player: active, phase: "Upkeep",
+    ...native, rng_seed: 1, turn_number: 3 + active, active_player: active, phase,
     players, seat_order: players.map(({ id }) => id), objects, battlefield: [], stack: [], exile: [], command_zone: [],
     ...(seats > 2 && {
       format_config: {
@@ -109,6 +109,7 @@ function flightSteps(trail: readonly TrailPoint[], toggleAt: number) {
 
 async function load(
   page: Page, handSize: number, active: number, preferences: Record<string, unknown> = {}, seats = 2, inGraveyard = 0,
+  phase = "Upkeep",
 ) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -129,7 +130,7 @@ async function load(
   }, preferences);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(drawState(handSize, active, seats, inGraveyard)));
+  await page.getByRole("textbox").fill(JSON.stringify(drawState(handSize, active, seats, inGraveyard, phase)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await page.mouse.move(10, 10);
 }
@@ -514,6 +515,33 @@ function offsetOf(page: Page, zone: string) {
   });
 }
 
+/** The rail's phone controls by accessible name: each inside the board column, taking the pointer at its centre, and reached by Tab. */
+async function expectRailControlsUsable(page: Page) {
+  for (const [name, label] of [
+    ["Priority mode", "Priority control: Full control"],
+    ["Manual mana", "Manual"],
+    ["End turn", /^End turn/],
+  ] as const) {
+    const control = typeof label === "string"
+      ? page.getByRole("button", { name: label, exact: true })
+      : page.getByRole("button", { name: label });
+    await expect(control, `${name} is enabled`).toBeEnabled();
+    for (let press = 0; press < 100 && !(await control.evaluate((element) => element === document.activeElement)); press++) {
+      await page.keyboard.press("Tab");
+    }
+    await expect(control, `${name} is reached by Tab`).toBeFocused();
+    expect(await control.evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+      return {
+        inside: box.left >= column.left - 0.5 && box.right <= column.right + 0.5
+          && box.top >= column.top - 0.5 && box.bottom <= column.bottom + 0.5,
+        takesPointer: button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)),
+      };
+    }), `${name} is inside the board and takes the pointer`).toEqual({ inside: true, takesPointer: true });
+  }
+}
+
 const seen = { inside: true, takesPointer: true };
 
 test("a rail dragged to the bottom edge and saved keeps End turn on the board", async ({ page }) => {
@@ -606,12 +634,13 @@ async function expectRailButtonsOnBoard(page: Page, needed = ["[data-mobile-acti
 
 test.describe("an enlarged rail on a phone", () => {
   test.use({ hasTouch: true, isMobile: true });
+  const steps = [["default step", "Upkeep"], ["End Combat step", "EndCombat"]] as const;
   for (const [width, height] of [[390, 844], [320, 700]] as const) {
-    for (const scale of [2, 1.5] as const) test(`scale ${scale} at ${width}x${height} keeps the rail on the board`, async ({ page }) => {
+    for (const [step, phase] of steps) test(`scale 2 at ${width}x${height} in the ${step} keeps the rail on the board`, async ({ page }) => {
       await page.setViewportSize({ width, height });
-      await load(page, 7, 0, { flexLayout: { scales: { actionRail: scale } } });
+      await load(page, 7, 0, { flexLayout: { scales: { actionRail: 2 } } }, 2, 0, phase);
       await expectRailButtonsOnBoard(page);
-      expect(await tabToEndTurn(page)).toEqual(seen);
+      await expectRailControlsUsable(page);
       expect(await scrolledBoxes(page)).toEqual([]);
 
       await page.getByRole("button", { name: "Game menu", exact: true }).click();
@@ -627,22 +656,24 @@ test.describe("an enlarged rail on a phone", () => {
       await page.mouse.down();
       await page.mouse.move(start.x + 150, start.y, { steps: 6 });
       await page.mouse.move(start.x + 300, start.y, { steps: 6 });
+      // The drag followed the pointer; a release snaps home (dx 0) and clears the saved offset.
+      await expect.poll(async () => (await offsetOf(page, "actionRail")).dx, { message: "the drag moved the rail" }).not.toBe(0);
       await page.mouse.up();
       await page.getByRole("button", { name: "Done", exact: true }).click();
       await expect(page.getByRole("button", { name: "Done", exact: true })).toHaveCount(0);
 
       await expectRailButtonsOnBoard(page);
-      expect(await tabToEndTurn(page)).toEqual(seen);
+      await expectRailControlsUsable(page);
       expect(await scrolledBoxes(page)).toEqual([]);
       const saved = await page.evaluate(() =>
         JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.scales.actionRail);
-      expect(saved).toBe(scale);
+      expect(saved).toBe(2);
     });
   }
 
-  test("scale 2 at 568x320 sideways keeps the rail buttons on the board", async ({ page }) => {
+  for (const [step, phase] of steps) test(`scale 2 at 568x320 sideways in the ${step} keeps the rail buttons on the board`, async ({ page }) => {
     await page.setViewportSize({ width: 568, height: 320 });
-    await load(page, 7, 0, { flexLayout: { scales: { actionRail: 2 } } });
+    await load(page, 7, 0, { flexLayout: { scales: { actionRail: 2 } } }, 2, 0, phase);
     await expectRailButtonsOnBoard(page, ["[data-mobile-action-right]"]);
     expect(await scrolledBoxes(page)).toEqual([]);
   });
