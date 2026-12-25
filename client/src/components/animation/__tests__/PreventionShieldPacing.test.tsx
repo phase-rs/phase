@@ -384,6 +384,90 @@ describe("prevention shield pacing", () => {
     }
   });
 
+  it.each([1, 2, 3])("shows each of %i shields still waiting when the next hit comes in another engine response", (waiting) => {
+    // Several Urza's Armors each take 1 of the first hit; one shield takes all of the second.
+    const specs = [{ source: 71, power: waiting + 1 }, { source: 72, power: 2 }];
+    const preEventState = stateWithAttackers(specs);
+    const responses: GameEvent[][] = [
+      Array.from({ length: waiting + 1 }, (_, index) => shieldReport({ Player: 1 }, 71, 1, index === waiting ? 1 : 0, 100 + index)),
+      [shieldReport({ Player: 1 }, 72, 2, 1)],
+    ];
+    const steps = responses.flatMap((events) => normalizeEvents(events, { preEventState, pacingMultipliers: PACING }));
+    expect(steps).toHaveLength(2);
+
+    const source = sourceElement();
+    const { container } = render(<PreventionShieldLayer />);
+    try {
+      const timeline = play(steps, container, source);
+      const [firstLanding, secondLanding] = timeline.landings as [number, number];
+      // At its full time the last one would still wait when the second hit lands.
+      expect(secondLanding - firstLanding).toBeLessThan(waiting * PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE);
+      expect(timeline.samples.every((sample) => sample.rendered === sample.cues.length)).toBe(true);
+      expect(timeline.samples.every((sample) => sample.readable.length <= 1)).toBe(true);
+      const created = cuesCreated(timeline.samples);
+      const readable = readableCueIds(timeline.samples).map((id) => created.find((cue) => cue.id === id)!);
+      expect(readable.map(({ amount }) => amount)).toEqual([...Array<number>(waiting + 1).fill(1), 2]);
+      for (const cue of readable) expect(readableSpan(timeline.samples, cue.id)).toBeGreaterThanOrEqual(80);
+      const stamps = readable.map(({ stampsAt }) => stampsAt - timeline.origin);
+      // The first is on its hit, the waiting ones are over before the next hit, whose own is on time.
+      expect(stamps[0]! - firstLanding).toBeGreaterThanOrEqual(0);
+      expect(stamps[0]! - firstLanding).toBeLessThanOrEqual(10);
+      for (const stamp of stamps.slice(1, -1)) expect(stamp).toBeLessThan(secondLanding);
+      expect(stamps.at(-1)! - secondLanding).toBeGreaterThanOrEqual(0);
+      expect(stamps.at(-1)! - secondLanding).toBeLessThanOrEqual(10);
+    } finally {
+      source.remove();
+    }
+  });
+
+  it("adds a waiting shield's amount to the next hit's when that hit lands at once", () => {
+    const specs = [{ source: 81, power: 2 }, { source: 82, power: 4 }];
+    const preEventState = stateWithAttackers(specs);
+    const steps = [
+      [shieldReport({ Player: 1 }, 81, 1, 0, 100), shieldReport({ Player: 1 }, 81, 1, 1, 101)],
+      [shieldReport({ Player: 1 }, 82, 4, 1)],
+    ].flatMap((events) => normalizeEvents(events, { preEventState, pacingMultipliers: PACING }));
+    expect(steps).toHaveLength(2);
+
+    const source = sourceElement();
+    const amounts = () => usePreventionCues.getState().cues.map(({ amount, stampsAt }) => [amount, stampsAt <= performance.now()]);
+    // Minimal quality shows no swing: each hit lands as its step starts.
+    const land = (step: AnimationStep) => presentEffect(hitOf(step), { ...contextFor(step.effects, source), vfxQuality: "minimal" });
+    render(<PreventionShieldLayer />);
+    try {
+      act(() => { land(steps[0]!); });
+      expect(amounts()).toEqual([[1, true], [1, false]]);
+      act(() => { vi.advanceTimersByTime(100); });
+      act(() => { land(steps[1]!); });
+      act(() => { vi.advanceTimersByTime(0); });
+      expect(amounts()).toEqual([[5, true]]);
+      act(() => { vi.advanceTimersByTime(PREVENTION_SHIELD_MS); });
+      expect(amounts()).toEqual([]);
+    } finally {
+      source.remove();
+    }
+  });
+
+  it("leaves a hit's own waiting shield its time when more of that hit starts", () => {
+    const source = sourceElement();
+    const preEventState = stateWithAttackers([{ source: 91, power: 2 }]);
+    const [step] = normalizeEvents(
+      [shieldReport({ Player: 1 }, 91, 1, 0, 100), shieldReport({ Player: 1 }, 91, 1, 1, 101)],
+      { preEventState, pacingMultipliers: PACING },
+    ) as [AnimationStep];
+    try {
+      presentEffect(hitOf(step), { ...contextFor(step.effects, source), vfxQuality: "minimal" });
+      const before = usePreventionCues.getState().cues;
+      expect(before).toHaveLength(2);
+      usePreventionCues.getState().hurry({ Player: 1 }, 200, hitOf(step).shieldHit);
+      expect(usePreventionCues.getState().cues).toBe(before);
+      usePreventionCues.getState().hurry({ Player: 1 }, 200);
+      expect(usePreventionCues.getState().cues.map(({ stampsAt }) => stampsAt - performance.now())).toEqual([0, 100]);
+    } finally {
+      source.remove();
+    }
+  });
+
   it("lets two different targets keep their own shields and takes neither away", () => {
     const specs = [
       { source: 41, power: 2 },

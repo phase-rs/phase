@@ -27,7 +27,7 @@ export interface PreventionCue {
   drop?: number;
   /** A player's shield hangs under the name bar, or above it where the screen ends, so name and life stay readable. */
   underBar: boolean;
-  /** The prevented amount, as the engine reported it. */
+  /** The prevented amount, as the engine reported it, plus any amount whose own shield had no time left. */
   amount: number;
   /** Where each source was, to show who was stopped. */
   froms: Point[];
@@ -42,8 +42,8 @@ export interface PreventionCue {
 interface PreventionCueStore {
   cues: PreventionCue[];
   show: (cue: Omit<PreventionCue, "id" | "waitMs" | "stampsAt">) => void;
-  /** The next hit on `target` lands in `ms`: the shields still waiting there share that time, so each is seen before it. */
-  hurry: (target: TargetRef, ms: number) => void;
+  /** The hit `next` lands on `target` in `ms`: earlier hits' shields still waiting there share that time, so each is seen before it. */
+  hurry: (target: TargetRef, ms: number, next?: number) => void;
   /** The shield stamps: it takes the place of every one before it on its target, also of one still waiting. */
   stamp: (id: number) => void;
   remove: (id: number) => void;
@@ -64,11 +64,14 @@ export const usePreventionCues = create<PreventionCueStore>((set) => ({
     // Never for an earlier hit's shields: the moment of its own hit counts, also when that hit came in an earlier batch.
     const free = cues.filter(({ hit, target }) => hit === cue.hit && sameTarget(target, cue.target)).map(({ stampsAt, holdMs }) => stampsAt + holdMs);
     const stampsAt = Math.max(now + streakMs, ...free);
-    return { cues: [...cues, { ...cue, id: (nextId += 1), waitMs: stampsAt - streakMs - now, stampsAt }] };
+    // A hit that landed at once left an earlier hit's waiting shield no time: its amount joins this one, since the stamp would drop it unseen.
+    const unseen = cues.filter((other) => other.hit !== cue.hit && other.stampsAt > stampsAt && sameTarget(other.target, cue.target));
+    const amount = unseen.reduce((sum, other) => sum + other.amount, cue.amount);
+    return { cues: [...cues.filter((other) => !unseen.includes(other)), { ...cue, amount, id: (nextId += 1), waitMs: stampsAt - streakMs - now, stampsAt }] };
   }),
-  hurry: (target, ms) => set(({ cues }) => {
+  hurry: (target, ms, next) => set(({ cues }) => {
     const now = performance.now();
-    const waiting = cues.filter((cue) => cue.stampsAt > now && sameTarget(cue.target, target));
+    const waiting = cues.filter((cue) => cue.stampsAt > now && cue.hit !== next && sameTarget(cue.target, target));
     const turn = (cue: PreventionCue) => Math.min(cue.stampsAt, now + (ms * (waiting.indexOf(cue) + 1)) / (waiting.length + 1));
     if (!(ms > 0) || waiting.every((cue) => turn(cue) === cue.stampsAt)) return {};
     // A new id draws it afresh, with its new times.

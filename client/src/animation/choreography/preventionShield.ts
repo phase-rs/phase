@@ -13,10 +13,10 @@ const CARD_DROP = 0.18;
 
 type ShieldContext = Pick<ChoreographyContext, "classic" | "pace" | "reduceMotion">;
 
-/** `effect` starts: if it will show a shield, those still waiting on its target get their turn before it lands. */
+/** `effect` starts: if it will show a shield, earlier hits' still waiting on its target get their turn before it lands. */
 export function makeWayForShield(effect: StepEffect, pace: number): void {
   const target = shieldTarget(effect);
-  if (target) usePreventionCues.getState().hurry(target, damageLandingMs(effect, null) * pace);
+  if (target) usePreventionCues.getState().hurry(target, damageLandingMs(effect, null) * pace, effect.shieldHit);
 }
 
 /**
