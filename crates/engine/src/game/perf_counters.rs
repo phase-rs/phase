@@ -1082,6 +1082,7 @@ thread_local! {
             margins_read: 0,
             crossings_read: 0,
             pairs_tested: 0,
+            ledger_compares: 0,
         })
     };
     #[cfg(feature = "test-support")]
@@ -2215,6 +2216,8 @@ pub struct PeriodBatchCounters {
     pub crossings_read: u64,
     /// Offset pairs those crossings were tested over, one count per pair a read iterates.
     pub pairs_tested: u64,
+    /// Counter-added ledger entries an insertion compared its record with.
+    pub ledger_compares: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -2232,6 +2235,7 @@ impl PeriodBatchCounters {
             margins_read: self.margins_read - earlier.margins_read,
             crossings_read: self.crossings_read - earlier.crossings_read,
             pairs_tested: self.pairs_tested - earlier.pairs_tested,
+            ledger_compares: self.ledger_compares - earlier.ledger_compares,
         }
     }
 }

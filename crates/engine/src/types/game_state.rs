@@ -5027,55 +5027,102 @@ impl CounterAddedEntry {
 }
 
 /// CR 122.6: the turn's counter placements, identical events kept once with a repeat count.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct CounterAddedLedger(im::Vector<CounterAddedEntry>);
+pub struct CounterAddedLedger {
+    entries: im::Vector<CounterAddedEntry>,
+    /// Entry positions by recipient and counter type, ascending; `None` until rebuilt from
+    /// `entries`, as after a load or an in-place record edit.
+    #[serde(skip)]
+    index: Option<im::HashMap<(ObjectId, CounterType), Vec<usize>>>,
+}
 
 impl CounterAddedLedger {
     /// Records `repeats` identical placement events.
     pub fn insert(&mut self, record: CounterAddedRecord, repeats: std::num::NonZeroU32) {
         if records_each_counter_placement() {
             for _ in 0..repeats.get() {
-                self.0.push_back(CounterAddedEntry {
+                self.entries.push_back(CounterAddedEntry {
                     record: record.clone(),
                     repeats: one_event(),
                 });
             }
+            self.index = None;
             return;
         }
-        // ponytail: O(distinct events) compares per insertion; index by recipient and counter type if that grows.
+        let entries = &self.entries;
+        let index = self.index.get_or_insert_with(|| {
+            let mut index = im::HashMap::new();
+            for (position, entry) in entries.iter().enumerate() {
+                index
+                    .entry((entry.record.object_id, entry.record.counter_type.clone()))
+                    .or_insert_with(Vec::new)
+                    .push(position);
+            }
+            index
+        });
+        let key = (record.object_id, record.counter_type.clone());
+        let hit = index.get(&key).and_then(|positions| {
+            positions.iter().copied().find(|&position| {
+                #[cfg(feature = "test-support")]
+                crate::game::perf_counters::record_period_batch(|c| c.ledger_compares += 1);
+                self.entries[position].record == record
+            })
+        });
         // Index the hit, not `iter_mut()`, so a shared vector copies only the chunk written.
-        match self.0.iter().position(|entry| entry.record == record) {
-            Some(index) => {
-                let entry = &mut self.0[index];
+        match hit {
+            Some(position) => {
+                let entry = &mut self.entries[position];
                 entry.repeats = entry.repeats.saturating_add(repeats.get());
             }
-            None => self.0.push_back(CounterAddedEntry { record, repeats }),
+            None => {
+                index.entry(key).or_default().push(self.entries.len());
+                self.entries
+                    .push_back(CounterAddedEntry { record, repeats });
+            }
         }
     }
 
     pub fn entries(&self) -> &im::Vector<CounterAddedEntry> {
-        &self.0
+        &self.entries
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.entries.is_empty()
     }
 
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.entries.clear();
+        self.index = None;
     }
 
     pub fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
+        self.entries.ptr_eq(&other.entries)
     }
 
     pub(crate) fn records_mut(&mut self) -> impl Iterator<Item = &mut CounterAddedRecord> {
-        self.0.iter_mut().map(|entry| &mut entry.record)
+        self.index = None;
+        self.entries.iter_mut().map(|entry| &mut entry.record)
+    }
+}
+
+impl PartialEq for CounterAddedLedger {
+    fn eq(&self, other: &Self) -> bool {
+        let Self { entries, index: _ } = self;
+        *entries == other.entries
+    }
+}
+
+impl Eq for CounterAddedLedger {}
+
+impl std::fmt::Debug for CounterAddedLedger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { entries, index: _ } = self;
+        f.debug_tuple("CounterAddedLedger").field(entries).finish()
     }
 }
 

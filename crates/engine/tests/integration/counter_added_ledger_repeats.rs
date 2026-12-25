@@ -14,7 +14,7 @@ use engine::types::ability::{
     TargetFilter, TypedFilter,
 };
 use engine::types::counter::{CounterMatch, CounterType};
-use engine::types::game_state::{CounterAddedLedger, RecordEachCounterPlacement};
+use engine::types::game_state::{CounterAddedLedger, GameState, RecordEachCounterPlacement};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
@@ -233,6 +233,19 @@ fn counters_put_this_turn_sums_count_times_repeats() {
     ));
 }
 
+#[test]
+fn a_placement_after_a_restore_merges_with_the_identical_one_before_it() {
+    let mut board = spike_thune_after_three_gains();
+    let json = serde_json::to_string(board.runner.state()).expect("serialize state");
+    *board.runner.state_mut() = serde_json::from_str::<GameState>(&json).expect("restore");
+    gain_life(&mut board.runner, board.feeder, 1);
+    let ledger = &board.runner.state().counter_added_this_turn;
+    assert_eq!(entries_of(ledger, board.feeder), vec![(2, 1), (1, 4)]);
+    assert_eq!(entries_of(ledger, board.thune), vec![(1, 4)]);
+    assert_eq!(ledger.len(), 3);
+}
+
+/// CR 122.6: no printed ledger reader's recipient filter tests power, toughness or counters; the nearest is Iridescent Hornbeetle's "creatures under your control", so these filters are synthetic.
 #[test]
 fn a_record_filter_reading_power_or_counters_fails_closed() {
     let board = spike_thune_after_three_gains();

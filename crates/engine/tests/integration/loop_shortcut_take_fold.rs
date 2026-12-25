@@ -234,6 +234,22 @@ fn a_certification_reads_margins_linearly_in_the_creature_count() {
     }
 }
 
+/// CR 122.6: recording the counters Archangel of Thune puts compares at most twice the ledger
+/// entries with 100 Bears as with 50, at the offer and at a take of 20.
+#[test]
+fn a_repetition_records_its_counters_in_work_linear_in_the_creature_count() {
+    let [fifty, hundred] = [50, 100].map(|bears| {
+        let (offered, at_offer) = metered_offer(bears, &[]);
+        let taken = take(&offered, 20);
+        assert_eq!(taken.batch.folded, 15, "reach: {bears}: {:?}", taken.batch);
+        [at_offer.ledger_compares, taken.batch.ledger_compares]
+    });
+    for (fifty, hundred) in fifty.into_iter().zip(hundred) {
+        assert!(fifty >= 50, "reach: {fifty}");
+        assert!(hundred <= 2 * fifty, "{fifty} vs {hundred}");
+    }
+}
+
 /// CR 120.6 + CR 613.11: beside Zilortha, Strength Incarnate ("Lethal damage dealt to creatures
 /// you control is determined by their power rather than their toughness.") every survival margin
 /// is read at every boundary, so the margins read grow faster than the creature count.

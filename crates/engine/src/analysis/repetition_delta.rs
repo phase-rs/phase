@@ -205,6 +205,11 @@ pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
         "omits destruction_member_index, a derived lookup cache equality skips",
     ),
     (
+        "CounterAddedLedger",
+        PositionRead::Fieldwise,
+        "omits index, a derived lookup cache equality skips",
+    ),
+    (
         "DeferredTriggerQueue",
         PositionRead::Fieldwise,
         "omits its held stages and resume mark only while neither is set",
@@ -312,6 +317,11 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
         "StagedBatchDelivery",
         PositionRead::Fieldwise,
         "skips destruction_member_index, a derived lookup cache its rendering omits",
+    ),
+    (
+        "CounterAddedLedger",
+        PositionRead::Fieldwise,
+        "skips index, a derived lookup cache its rendering omits",
     ),
     (
         "PreviewObjectRoot",
@@ -11549,7 +11559,10 @@ fn gather_watches(frames: [&GameState; 3], slice: &RepetitionSlice) -> Option<Ve
             Some(Written::Object(id) | Written::Balance(Balance::Counters(id, _))) => {
                 named.insert(id);
             }
-            Some(Written::Balance(_)) | None => {}
+            Some(Written::Balance(
+                Balance::Life(_) | Balance::Energy(_) | Balance::PlayerCounters(..),
+            ))
+            | None => {}
         });
     let mut ids: Vec<ObjectId> = s2.objects.keys().copied().collect();
     ids.sort();
@@ -11618,7 +11631,18 @@ impl Watch {
                 }
                 (Pool::Energy(p), Balance::Energy(q)) => p == q,
                 (Pool::PlayerCounter(p, k), Balance::PlayerCounters(q, j)) => p == q && k == j,
-                _ => false,
+                (
+                    Pool::Counters(..),
+                    Balance::Life(_) | Balance::Energy(_) | Balance::PlayerCounters(..),
+                )
+                | (
+                    Pool::Energy(_),
+                    Balance::Life(_) | Balance::Counters(..) | Balance::PlayerCounters(..),
+                )
+                | (
+                    Pool::PlayerCounter(..),
+                    Balance::Life(_) | Balance::Counters(..) | Balance::Energy(_),
+                ) => false,
             },
             (WatchKey::Condition(_), _)
             | (WatchKey::Survival(_), Written::Balance(_))
@@ -11648,7 +11672,7 @@ fn boundary_reads(watches: &[Watch], slice: &RepetitionSlice) -> Vec<Vec<usize>>
                 by_object.entry(*id).or_default().push(at);
                 balances.push(at);
             }
-            WatchKey::Pool(_) => balances.push(at),
+            WatchKey::Pool(Pool::Energy(_) | Pool::PlayerCounter(..)) => balances.push(at),
         }
     }
     let mut settles = slice.settles.iter().copied().peekable();
