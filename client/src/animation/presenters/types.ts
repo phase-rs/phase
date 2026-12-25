@@ -144,9 +144,9 @@ export interface BoardArcRequest {
   holdLanding?: () => boolean;
   /** Once true, the flight hands over at once, whatever is still loading or fading. */
   landingOver?: () => boolean;
-  /** What is painted where the flight lands: an image, or "blank" for a card drawn without one. The
+  /** What is painted where the flight lands: an image, or the name a card drawn without one shows. The
    *  flight may arrive with that very picture, and hands over only after its arrival has been on screen. */
-  arrivalPicture?: () => HTMLImageElement | "blank" | null;
+  arrivalPicture?: () => HTMLImageElement | { label: string } | null;
   /** The face each endpoint is allowed to show. `null` is a card back. */
   endFace: AnimationImageSnapshot | null;
   startBack?: BackPresentation;

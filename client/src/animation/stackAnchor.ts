@@ -345,11 +345,14 @@ function shownStackEntry(id: ObjectId): HTMLElement | null {
 }
 
 /** What a shown entry paints its card with: its image, whose `currentSrc` is the rung the browser chose,
- *  or "blank" once it has settled without one. Null while it is still loading or is not shown. */
-export function stackEntryShownPicture(id: ObjectId): HTMLImageElement | "blank" | null {
+ *  or the name it writes once it has settled without one. Null while it is still loading or is not shown. */
+export function stackEntryShownPicture(id: ObjectId): HTMLImageElement | { label: string } | null {
   const entry = shownStackEntry(id);
   if (!entry) return null;
-  return entry.querySelector("img") ?? (entry.querySelector("[data-stack-art-loading]") ? null : "blank");
+  const image = entry.querySelector("img");
+  if (image) return image;
+  if (entry.querySelector("[data-stack-art-loading]")) return null;
+  return { label: entry.querySelector<HTMLElement>("[data-stack-art-label]")?.dataset.stackArtLabel ?? "" };
 }
 
 /** Whether an entry the open stack shows still has its picture on the way. One

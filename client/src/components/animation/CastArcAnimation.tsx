@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS,
@@ -87,6 +87,8 @@ export function CastArcAnimation({
   const arrivalRef = useRef<HTMLDivElement>(null);
   const ownArrivalRef = useRef<HTMLDivElement>(null);
   const landingCopyRef = useRef<HTMLImageElement>(null);
+  /** The name the landing writes, shown in place of the flight's own tile when neither has a picture. */
+  const [rowLabel, setRowLabel] = useState<string | null>(null);
   const departureRef = useRef<HTMLDivElement>(null);
   const rowOwnerId = board.opponentRow === true ? board.ownerId ?? board.flight?.route.ownerId : undefined;
   const { stripRef, clipRef, paint: paintOpponentRow, turn } = useOpponentRowFlight(board.opponentRow === true, rowOwnerId);
@@ -136,7 +138,7 @@ export function CastArcAnimation({
       if (fadeFrom === undefined) {
         usesLandingCopy = false;
         if (copy && !(ownImage && cardImageDecoded(ownImage))
-          && landing && landing !== "blank" && cardImageDecoded(landing)) {
+          && landing instanceof HTMLImageElement && cardImageDecoded(landing)) {
           // The very URL the landing paints: the browser holds it already.
           const url = landing.currentSrc || landing.src;
           if (copy.getAttribute("src") !== url) copy.setAttribute("src", url);
@@ -144,9 +146,13 @@ export function CastArcAnimation({
         }
       }
       if (copy) copy.style.visibility = usesLandingCopy ? "inherit" : "hidden";
-      // A landing drawn without a picture is matched by the flight's own tile.
+      // A landing drawn without a picture is matched by a tile with the name it writes.
+      const blank = !!landing && !(landing instanceof HTMLImageElement);
+      const label = blank && !ownImage ? landing.label : null;
+      setRowLabel(label);
+      if (ownArrivalRef.current) ownArrivalRef.current.style.visibility = label === null ? "inherit" : "hidden";
       const arrivalDecoded = usesLandingCopy
-        || (ownImage ? cardImageDecoded(ownImage) : landing === "blank");
+        || (ownImage ? cardImageDecoded(ownImage) : blank);
       const showArrival = t >= 0.5 && (!waitsForArrival || arrivalDecoded);
       // The arriving face lies under the leaving one, so fading the upper one never shows the table through.
       const faded = !showArrival ? 0 : !waitsForArrival ? 1 : Math.min(1, (now - (fadeFrom ??= now)) / fadeMs);
@@ -190,6 +196,8 @@ export function CastArcAnimation({
       paint(destination, elapsed, now);
       lastDestination = destination;
       const landed = elapsed >= duration + pressMs;
+      // Any limit on the hold runs from the first paint of the landing, not from the frame after it.
+      if (landed && !landedShown) board.holdLanding?.();
       // A self-timed flight stays one more frame after painting its landing, so that the landing is shown.
       let done = false;
       if (landed && (board.timing || landedShown)) {
@@ -222,6 +230,9 @@ export function CastArcAnimation({
         <div ref={ownArrivalRef} style={fill}>
           <CastCardImage snapshot={board.endFace} sleeve={board.endBack} size={board.arrivalImageSize ?? board.imageSize} />
         </div>
+        {rowLabel !== null && (
+          <div style={{ position: "absolute", inset: 0 }}><CardTileFallback cardName={rowLabel} /></div>
+        )}
         {board.arrivalPicture && (
           <img ref={landingCopyRef} alt="" draggable={false}
             style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover", visibility: "hidden" }} />

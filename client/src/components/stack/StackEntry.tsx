@@ -1016,6 +1016,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             : {}),
         }}
         className={`relative overflow-hidden rounded-lg shadow-lg ${ringClass}`}
+        data-stack-art-label={displaySourceName}
       >
         {isLoading ? (
           <div

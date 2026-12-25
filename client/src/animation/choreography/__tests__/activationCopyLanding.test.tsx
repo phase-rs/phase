@@ -11,13 +11,17 @@ import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameO
 import { buildGameState, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
 import { normalizeEvents } from "../../eventNormalizer.ts";
 import type { BoardArcRequest, ChoreographyContext } from "../../presenters/types.ts";
+import { ACTIVATION_COPY_MS } from "../../boardMotion.ts";
 import { presentActivationCopy } from "../activationCopy.ts";
 
 const SOURCE = 100;
 const ENTRY = 70;
 
 /** A card's picture is told apart by the name it was looked up under; `loading` holds the lookup open. */
-const lookup = vi.hoisted(() => ({ loading: false, noPicture: "" }));
+const lookup = vi.hoisted(() => ({ loading: false, noPicture: "", localized: {} as Record<string, string> }));
+vi.mock("../../../hooks/useLocalizedCardContent.ts", () => ({
+  useLocalizedCardContent: (name: string | null) => name && lookup.localized[name] ? { name: lookup.localized[name] } : null,
+}));
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: (cardName: string, options?: { tokenImageRef?: { face_name?: string } | null }) => lookup.loading || cardName === lookup.noPicture
     ? { src: null, isLoading: lookup.loading }
@@ -57,6 +61,7 @@ beforeEach(() => {
   copies = [];
   lookup.loading = false;
   lookup.noPicture = "";
+  lookup.localized = {};
   useGameStore.getState().reset();
   usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
   const permanent = document.createElement("div");
@@ -212,7 +217,17 @@ function onScreenPicture(): string {
   const hidden = (element: HTMLElement | null): boolean =>
     element !== null && element !== flight && (element.style.visibility === "hidden" || hidden(element.parentElement));
   const images = Array.from(layer.querySelectorAll("img")).filter((image) => !hidden(image) && image.getAttribute("src"));
-  return images.at(-1)?.getAttribute("src") ?? layer.textContent ?? "";
+  const words = Array.from(layer.querySelectorAll<HTMLElement>("*"))
+    .filter((element) => !element.children.length && !hidden(element)).map((element) => element.textContent);
+  return images.at(-1)?.getAttribute("src") ?? words.join("");
+}
+
+/** The picture the arriving layer would show, whatever covers it. */
+function arrivingPicture(): string {
+  const under = document.querySelector("[data-board-card-flight]")!.firstElementChild!.children[0] as HTMLElement;
+  const images = Array.from(under.querySelectorAll("img"))
+    .filter((image) => image.getAttribute("src") && image.style.visibility !== "hidden");
+  return images.at(-1)?.getAttribute("src") ?? "";
 }
 
 describe("the handover to the stack row", () => {
@@ -294,6 +309,54 @@ describe("the handover to the stack row", () => {
     expect(doneAt).toBeGreaterThanOrEqual(350);
     expect(shown).toBe("/art/Clone.png");
     expect(seen).not.toContain("/art/row.png");
+  });
+
+  it("keeps the row's picture when its own loads during the fade", async () => {
+    unloaded.set("/art/Clone.png", []);
+    const copy = cloneActivates();
+    Object.defineProperty(copy.element.querySelector("img")!, "currentSrc", { value: "/art/Clone-small.png" });
+    const before: string[] = [];
+    const after: string[] = [];
+    let arrived = false;
+    await fly(copy, () => {
+      const flight = document.querySelector("[data-board-card-flight]");
+      if (!flight) return;
+      const leaving = flight.firstElementChild!.children[1] as HTMLElement;
+      const fading = Number(leaving.style.opacity) > 0 && Number(leaving.style.opacity) < 1;
+      if (arrived) after.push(arrivingPicture());
+      else if (fading) before.push(arrivingPicture());
+      if (fading && !arrived) {
+        arrived = true;
+        arrives("/art/Clone.png");
+      }
+    });
+    expect(before).toContain("/art/Clone-small.png");
+    expect(after.length).toBeGreaterThan(1);
+    expect(new Set(after)).toEqual(new Set(["/art/Clone-small.png"]));
+  });
+
+  // The frame that first paints the landing is followed by a long one.
+  it("counts the limit from the first landed frame, across a long frame after it", async () => {
+    unloaded.set("/art/Clone.png", []);
+    unloaded.set("/art/row.png", []);
+    const copy = cloneActivates();
+    Object.defineProperty(copy.element.querySelector("img")!, "currentSrc", { value: "/art/row.png" });
+    // The clock starts on the second frame, at 10, and the flight lands on the first frame past its length.
+    const landedAt = Math.ceil((10 + ACTIVATION_COPY_MS) / 10) * 10;
+    const { doneAt } = await fly(copy, () => {
+      if (clock === landedAt + 10) clock += 50;
+      if (clock >= landedAt + 380) arrives("/art/Clone.png");
+    });
+    expect(doneAt).toBeGreaterThanOrEqual(landedAt + 390);
+    expect(doneAt).toBeLessThanOrEqual(landedAt + 416);
+  });
+
+  it("writes the name the row writes when neither has a picture", async () => {
+    lookup.noPicture = "Clone";
+    lookup.localized = { Clone: "Klon" };
+    const { shown, doneAt } = await fly(cloneActivates());
+    expect(doneAt).toBeDefined();
+    expect(shown).toBe("Klon");
   });
 
   it("ends the hold and a late fade at the same deadline", async () => {
