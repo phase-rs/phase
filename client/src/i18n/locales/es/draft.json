@@ -163,6 +163,18 @@
     "draftSet": "Draftear {{name}}",
     "fillRemaining_one": "Llenar el último sobre con {{name}}",
     "fillRemaining_other": "Llenar los {{count}} sobres restantes con {{name}}",
+    "searchPlaceholder": "Buscar por nombre o código",
+    "filterLabel": "Filtrar colecciones",
+    "noMatches": "Ninguna colección coincide.",
+    "categories": {
+      "all": "Todas",
+      "recent": "Recientes",
+      "standard": "Estándar",
+      "masters": "Masters",
+      "remastered": "Remastered"
+    },
+    "fillTile": "Llenar {{count}}",
+    "fillOpenPacks": "Llenar {{count}} sobres libres con {{name}}",
     "startDraft": "Empezar draft",
     "startSealed": "Empezar sellado"
   },

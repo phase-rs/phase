@@ -4,22 +4,36 @@ use std::cmp::Ordering;
 use engine::game::commander::commander_tax;
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
+use engine::game::mana_abilities::is_mana_ability;
 use engine::game::players;
-use engine::types::ability::{Effect, TargetFilter};
+use engine::types::ability::{
+    AbilityDefinition, AbilityKind, CostCategory, Effect, ManaProduction, QuantityExpr,
+    TargetFilter,
+};
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::game_state::GameState;
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::{Keyword, WardCost};
+use engine::types::keywords::{Keyword, KeywordKind, WardCost};
+use engine::types::mana::ManaSourceQuantity;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 
+use crate::ability_chain::collect_chain_effects;
 use crate::cast_facts::cast_facts_for_action;
 use crate::config::PolicyPenalties;
 use crate::eval::{
     evaluate_creature, evaluate_creature_intrinsic, opponent_battlefield_creature_threat_value,
 };
+use crate::features::devotion::mana_production_count;
 
 use super::context::PolicyContext;
+use super::fetch_land_patience::cost_sacrifices_self;
+use super::redundancy_avoidance::object_has_live_regen_shield;
+use super::stack_awareness::{
+    can_be_destroyed, has_pending_removal, removal_step, RemovalStep, StackForecast,
+};
 
 /// Registry score-unit contract (`registry.rs`): `delta = 1.0` is one card of
 /// expected value; drawing one card is worth exactly this. Shared by
@@ -132,6 +146,192 @@ pub(crate) fn targetable_threat_value(
                 .flatten()
         })
         .fold(0.0, f64::max)
+}
+
+/// Whether removing `object_id` is worth one of the AI's own permanents: a
+/// living opponent controls it, and it is a creature worth removing, a nontoken
+/// artifact, enchantment, planeswalker or battle, or a land that does more than
+/// make one mana.
+///
+/// A land's static and triggered abilities are not read, because some are
+/// drawbacks (City of Brass, Glimmervoid). Such a land counts only for its
+/// activated abilities.
+pub(crate) fn removal_target_is_worthwhile(
+    state: &GameState,
+    ai_player: PlayerId,
+    object_id: ObjectId,
+) -> bool {
+    let Some(object) = opponent_permanent(state, ai_player, object_id) else {
+        return false;
+    };
+    let core_types = &object.card_types.core_types;
+    if core_types.contains(&CoreType::Land) && object.abilities.iter().any(improves_land) {
+        return true;
+    }
+    if core_types.contains(&CoreType::Creature) {
+        return opponent_battlefield_creature_threat_value(state, ai_player, object_id)
+            .is_some_and(|value| value > 0.0);
+    }
+    !core_types.contains(&CoreType::Land) && !object.is_token
+}
+
+/// Whether nothing visible stops `removal`, aimed at the legal target
+/// `object_id`, from being what gets rid of it. Ward counts as stopping it,
+/// because the payment isn't checked (CR 702.21a), and so does a pending effect
+/// that already harms the object.
+pub(crate) fn removal_takes_effect(
+    stack: &mut StackForecast<'_>,
+    removal: &Effect,
+    object_id: ObjectId,
+) -> bool {
+    let Some(object) = stack.state().objects.get(&object_id) else {
+        return false;
+    };
+    if removal_step(removal) == Some(RemovalStep::Destroy)
+        // CR 122.1c + CR 701.19a: a shield counter or a regeneration shield
+        // keeps the permanent on the battlefield.
+        && (!can_be_destroyed(object)
+            || object
+                .counters(Reader::Outside)
+                .get(&CounterType::Shield)
+                .is_some_and(|&count| count > 0)
+            || object_has_live_regen_shield(object))
+    {
+        return false;
+    }
+    !object.has_keyword_kind(KeywordKind::Ward) && !has_pending_removal(stack, object_id)
+}
+
+/// Whether `object_id` is an opponent's land that is fully read as doing no more
+/// than make one mana or sacrifice itself: a dual, a tapland, a fetchland.
+/// Anything not read (a trigger, a static ability, a keyword, a counter, an
+/// attachment, a conditional amount of mana) makes this false.
+pub(crate) fn is_low_value_land(
+    state: &GameState,
+    ai_player: PlayerId,
+    object_id: ObjectId,
+) -> bool {
+    let Some(object) = opponent_permanent(state, ai_player, object_id) else {
+        return false;
+    };
+    let core_types = &object.card_types.core_types;
+    core_types.contains(&CoreType::Land)
+        && !core_types.contains(&CoreType::Creature)
+        && object.trigger_definitions.is_empty()
+        && object.static_definitions.is_empty()
+        && object.keywords.is_empty()
+        && object
+            .counters(Reader::Outside)
+            .values()
+            .all(|&count| count == 0)
+        && object.attachments.is_empty()
+        && !object.abilities.is_empty()
+        && object.abilities.iter().all(|ability| {
+            ability.kind == AbilityKind::Activated
+                && (!activates_on_battlefield(ability)
+                    || cost_sacrifices_self(ability.cost.as_ref())
+                    || makes_exactly_one_mana(ability))
+        })
+}
+
+/// `object_id` if it is a permanent a living opponent of `ai_player` controls.
+fn opponent_permanent(
+    state: &GameState,
+    ai_player: PlayerId,
+    object_id: ObjectId,
+) -> Option<&GameObject> {
+    state.objects.get(&object_id).filter(|object| {
+        object.zone == Zone::Battlefield
+            && players::is_alive(state, object.controller)
+            && players::is_opponent(state, ai_player, object.controller)
+    })
+}
+
+/// CR 602.1: an activated ability usable from the battlefield, which leaves out
+/// a land's cycling or channel.
+fn activates_on_battlefield(ability: &AbilityDefinition) -> bool {
+    ability.kind == AbilityKind::Activated
+        && matches!(ability.activation_zone, None | Some(Zone::Battlefield))
+}
+
+/// Whether `ability` makes its land better than a basic one: a repeatable
+/// ability other than mana, or repeatably more than one mana. Sacrificing the
+/// land (Crystal Vein) or using up its counters (Peat Bog) is not repeatable. A
+/// fixed amount behind a mana cost is a filter land, which adds nothing; a
+/// variable amount is not (Cabal Coffers, Nykthos).
+fn improves_land(ability: &AbilityDefinition) -> bool {
+    if !activates_on_battlefield(ability) || cost_sacrifices_self(ability.cost.as_ref()) {
+        return false;
+    }
+    if !is_mana_ability(ability) {
+        return true;
+    }
+    let Effect::Mana { produced, .. } = &*ability.effect else {
+        return false;
+    };
+    match mana_yield(produced) {
+        ManaSourceQuantity::Fixed(amount) => {
+            amount > 1
+                && !ability.cost_categories().iter().any(|category| {
+                    matches!(
+                        category,
+                        CostCategory::ManaOnly | CostCategory::RemovesCounters
+                    )
+                })
+        }
+        ManaSourceQuantity::Variable => true,
+    }
+}
+
+/// CR 605.1a: a mana ability whose only mana instruction adds exactly one mana.
+/// A second one (Urza's Tower) can raise the amount.
+fn makes_exactly_one_mana(ability: &AbilityDefinition) -> bool {
+    let effects = collect_chain_effects(ability);
+    let mut yields = effects.iter().filter_map(|effect| match effect {
+        Effect::Mana { produced, .. } => Some(mana_yield(produced)),
+        _ => None,
+    });
+    is_mana_ability(ability)
+        && yields.next() == Some(ManaSourceQuantity::Fixed(1))
+        && yields.next().is_none()
+}
+
+/// The amount of mana one activation adds, when the text fixes it.
+fn mana_yield(produced: &ManaProduction) -> ManaSourceQuantity {
+    if let Some(count) = mana_production_count(produced) {
+        return match count {
+            QuantityExpr::Fixed { value } => ManaSourceQuantity::Fixed((*value).max(0) as u32),
+            _ => ManaSourceQuantity::Variable,
+        };
+    }
+    match produced {
+        ManaProduction::Fixed { colors, .. } => ManaSourceQuantity::Fixed(colors.len() as u32),
+        ManaProduction::Mixed {
+            colorless_count,
+            colors,
+        } => ManaSourceQuantity::Fixed(colorless_count + colors.len() as u32),
+        ManaProduction::ChoiceAmongCombinations { options } => ManaSourceQuantity::Fixed(
+            options
+                .iter()
+                .map(|option| option.len() as u32)
+                .max()
+                .unwrap_or(0),
+        ),
+        ManaProduction::ChoiceAmongExiledColors { .. } | ManaProduction::TriggerEventManaType => {
+            ManaSourceQuantity::Fixed(1)
+        }
+        // The amount depends on the board. Variants with a `count` returned above.
+        ManaProduction::DistinctColorsAmongPermanents { .. }
+        | ManaProduction::Colorless { .. }
+        | ManaProduction::AnyOneColor { .. }
+        | ManaProduction::AnyCombination { .. }
+        | ManaProduction::ChosenColor { .. }
+        | ManaProduction::NotedType { .. }
+        | ManaProduction::AnyCombinationOfObjectColors { .. }
+        | ManaProduction::AnyProduceableBy { .. }
+        | ManaProduction::AnyInCommandersColorIdentity { .. }
+        | ManaProduction::AnyOneColorAmongPermanents { .. } => ManaSourceQuantity::Variable,
+    }
 }
 
 pub(crate) fn battlefield_pressure_delta(state: &GameState, ai_player: PlayerId) -> f64 {

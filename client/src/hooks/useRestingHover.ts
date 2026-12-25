@@ -29,6 +29,45 @@ function inFootCorner(card: Element, x: number, y: number) {
 /** A corner keeps only its own pointer from lifting the card underneath. */
 const cornerHolders = new Map<number, Element>();
 
+/** Cards on their way to a new place in the hand, by owner, each with the timer of one that has landed
+ *  until its place is drawn; and the hovers that wait for them to come to rest. */
+const reorderFlights = new Map<string, number | null>();
+const waitingForRest = new Set<() => void>();
+
+/** A reordered card flies past under a still pointer, and so do the cards that make way for it: none of
+ *  them is what the pointer rests on. Hover waits until `landReorder` with the same owner. */
+export function startReorderFlight(owner: string): void {
+  window.clearTimeout(reorderFlights.get(owner) ?? undefined);
+  reorderFlights.set(owner, null);
+}
+
+export function landReorder(owner: string): void {
+  if (reorderFlights.get(owner) !== null) return;
+  // One frame on, when the card that landed is drawn in its place between the others.
+  reorderFlights.set(owner, window.setTimeout(() => {
+    reorderFlights.delete(owner);
+    if (reorderFlights.size > 0) return;
+    const looks = Array.from(waitingForRest);
+    waitingForRest.clear();
+    for (const look of looks) look();
+  }, STOPPED_MS));
+}
+
+/** Another game has started: no card of the old one is on its way any more, and none of its hovers waits. */
+export function forgetReorderFlights(): void {
+  for (const timer of reorderFlights.values()) window.clearTimeout(timer ?? undefined);
+  reorderFlights.clear();
+  waitingForRest.clear();
+}
+
+/** Runs `look` once no reordered card is on its way any more, unless the returned function calls it off.
+ *  Null, and nothing runs, when none is on its way now. */
+export function afterReorderFlight(look: () => void): (() => void) | null {
+  if (reorderFlights.size === 0) return null;
+  waitingForRest.add(look);
+  return () => { waitingForRest.delete(look); };
+}
+
 /** Hover for elements the pointer has to cross to reach something else.
  *  `resting` turns true (and `onRest` runs) as soon as a mouse or pen slows or
  *  stops on the element, and stays true until it leaves. A pointer passing
@@ -57,14 +96,28 @@ export function useRestingHover(
   const timer = useRef<number | undefined>(undefined);
   const holding = useRef(false);
   const unhold = useRef<(() => void) | null>(null);
-  useEffect(() => () => {
+  const stopWaiting = useRef<(() => void) | null>(null);
+  const forgetRest = useCallback(() => {
     window.clearTimeout(timer.current);
-    unhold.current?.();
+    stopWaiting.current?.();
+    stopWaiting.current = null;
   }, []);
+  useEffect(() => () => {
+    forgetRest();
+    unhold.current?.();
+  }, [forgetRest]);
 
   const settle = () => {
-    window.clearTimeout(timer.current);
+    forgetRest();
     if (restingRef.current) return;
+    const look = () => {
+      forgetRest();
+      // The browser reports a card that moved away from the pointer late.
+      const under = document.elementFromPoint?.(lastPoint.current.x, lastPoint.current.y);
+      if (!under || element.current?.contains(under)) settle();
+    };
+    stopWaiting.current = afterReorderFlight(look);
+    if (stopWaiting.current) return;
     restingRef.current = true;
     setResting(true);
     if (element.current) onRest(element.current, lastPoint.current);
@@ -88,7 +141,7 @@ export function useRestingHover(
     // `onRest`: it measures the element where it rests, and this one is lifted.
     if (returned) corner?.back();
     if (restingRef.current) return;
-    window.clearTimeout(timer.current);
+    forgetRest();
     if (event.buttons !== 0) return;
     const sample = { x: event.clientX, y: event.clientY, time: event.timeStamp };
     const previous = last.current;
@@ -103,7 +156,7 @@ export function useRestingHover(
   // A press is a grab or a click, not a rest: drop the pending one.
   const press = (event: ReactPointerEvent) => {
     touched.current = event.pointerType === "touch";
-    if (event.pointerId === owner.current) window.clearTimeout(timer.current);
+    if (event.pointerId === owner.current) forgetRest();
   };
 
   const reset = useCallback(() => {
@@ -151,7 +204,7 @@ export function useRestingHover(
   const leave = (event: ReactPointerEvent) => {
     if (owner.current === null && event.pointerType !== "touch") pointing.current = false;
     if (event.pointerId !== owner.current) return;
-    window.clearTimeout(timer.current);
+    forgetRest();
     const card = element.current;
     // A pointer that goes nowhere (a pen lifted away) sends no later move: nothing to hold.
     if (event.nativeEvent.relatedTarget !== null
@@ -166,10 +219,10 @@ export function useRestingHover(
   // A grabbed card moves under the pointer, so its old resting hover
   // may never get a leave until the card is already returning.
   const cancelRest = useCallback(() => {
-    window.clearTimeout(timer.current);
+    forgetRest();
     unhold.current?.();
     reset();
-  }, [reset]);
+  }, [forgetRest, reset]);
 
   return {
     cancelRest,

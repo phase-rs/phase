@@ -5205,3 +5205,161 @@ fn literal_reveal_requires_singular_agreement_and_complete_guard() {
         );
     }
 }
+
+const HAUNTING: &str = "Each player reveals the top card of their library. For each creature card revealed this way, create a token that's a copy of that card, except it's 1/1, it's a Spirit in addition to its other types, and it has flying. If no creature cards were revealed this way, return Haunting Imitation to its owner's hand.";
+
+fn assert_printed_revealed_copies() {
+    let parsed = parse_card(HAUNTING, "Haunting Imitation", &[], &["Sorcery"]);
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+    let [reveal] = parsed.abilities.as_slice() else {
+        panic!("expected one spell")
+    };
+    assert_eq!(reveal.kind, AbilityKind::Spell);
+    assert_eq!(reveal.player_scope, Some(PlayerFilter::All));
+    assert!(matches!(
+        *reveal.effect,
+        Effect::RevealTop {
+            player: TargetFilter::ScopedPlayer,
+            count: 1
+        }
+    ));
+    let copy = reveal.sub_ability.as_deref().unwrap();
+    assert_eq!(copy.sub_link, SubAbilityLink::SequentialSibling);
+    assert!(
+        copy.repeat_for.is_none() && copy.player_scope.is_none(),
+        "unexpected copy iteration in {:#?}",
+        parse_effect_chain_ir(
+            &normalize_card_name_refs(HAUNTING, "Haunting Imitation"),
+            AbilityKind::Spell,
+            &mut ParseContext::default(),
+        )
+        .clauses
+    );
+    assert_eq!(copy.repeat_timing, RepeatForTiming::Sequential);
+    let Effect::CopyTokenOf {
+        target:
+            TargetFilter::TrackedSetFiltered {
+                id: TrackedSetId(0),
+                filter,
+                caused_by: None,
+            },
+        source_filter: None,
+        count: QuantityExpr::Fixed { value: 1 },
+        owner: TargetFilter::Controller,
+        ..
+    } = &*copy.effect
+    else {
+        panic!("{copy:?}")
+    };
+    assert!(
+        matches!(filter.as_ref(), TargetFilter::Typed(t) if t.type_filters == [TypeFilter::Creature])
+    );
+    let guard = copy.sub_ability.as_deref().unwrap();
+    assert_eq!(guard.sub_link, SubAbilityLink::SequentialSibling);
+    assert!(guard.player_scope.is_none() && guard.sub_ability.is_none());
+    assert!(matches!(
+        *guard.effect,
+        Effect::Bounce {
+            target: TargetFilter::SelfRef,
+            destination: None,
+            ..
+        }
+    ));
+    assert!(
+        matches!(&guard.condition, Some(AbilityCondition::QuantityCheck {
+        lhs: QuantityExpr::Ref { qty: QuantityRef::FilteredTrackedSetSize { filter: checked, caused_by: None, destination: None } },
+        comparator: Comparator::EQ, rhs: QuantityExpr::Fixed { value: 0 },
+    }) if checked == filter)
+    );
+}
+
+// Synthetic: no printed Haunting Imitation omits, scopes differently or
+// interrupts the reveal, changes the copy operand/verb, or tests another type.
+#[test]
+fn plural_reveal_refuses_unproved_population_and_operand() {
+    assert_printed_revealed_copies();
+    let text = normalize_card_name_refs(HAUNTING, "Haunting Imitation");
+    for (from, to) in [
+        ("Each player reveals the top card of their library. ", ""),
+        ("Each player reveals", "Each opponent reveals"),
+        ("Each player reveals", "Each player may reveal"),
+        ("the top card", "the top two cards"),
+        ("For each", "Draw a card. For each"),
+        ("If no", "Reveal the top card of your library. If no"),
+        ("If no creature", "If no land"),
+        ("card revealed", "card exiled"),
+        ("return ~ to its owner's hand", "each player draws a card"),
+    ] {
+        let altered = text.replace(from, to);
+        assert_ne!(altered, text);
+        let def = parse_effect_chain(&altered, AbilityKind::Spell);
+        assert!(chain_effects(&def).iter().any(|e| matches!(e, Effect::Unimplemented { name, .. } if name == "reveal_outcome_unbound")), "{altered}: {def:?}");
+    }
+}
+
+// Synthetic: no printed Haunting Imitation combines the scalar repeat with
+// an independent copy source_filter. Inject it in IR to isolate that check.
+#[test]
+fn plural_reveal_refuses_competing_copy_source() {
+    assert_printed_revealed_copies();
+    let text = normalize_card_name_refs(HAUNTING, "Haunting Imitation");
+    let mut ir = parse_effect_chain_ir(&text, AbilityKind::Spell, &mut ParseContext::default());
+    let [_, copy, guard] = ir.clauses.as_mut_slice() else {
+        panic!("expected three clauses")
+    };
+    let Some(AbilityCondition::QuantityCheck { lhs, .. }) = &guard.condition else {
+        panic!("expected check")
+    };
+    copy.repeat_for = Some(lhs.clone());
+    copy.repeat_timing = RepeatForTiming::SimultaneousInstances;
+    let Effect::CopyTokenOf {
+        target,
+        source_filter,
+        ..
+    } = &mut copy.parsed.effect
+    else {
+        panic!("expected copy")
+    };
+    let TargetFilter::TrackedSetFiltered { filter, .. } =
+        std::mem::replace(target, TargetFilter::ParentTarget)
+    else {
+        panic!("expected filtered set")
+    };
+    *source_filter = Some(TargetFilter::Any);
+    assert!(bind_revealed_copies(&mut ir.clauses, &filter).is_none());
+    let Effect::CopyTokenOf { source_filter, .. } = &mut ir.clauses[1].parsed.effect else {
+        unreachable!()
+    };
+    *source_filter = None;
+    assert!(bind_revealed_copies(&mut ir.clauses, &filter).is_some());
+}
+
+// Synthetic: no printed Haunting Imitation uses these mismatched nouns,
+// verbs, unparsed modifiers or trailing words.
+#[test]
+fn plural_reveal_requires_agreement_and_complete_description() {
+    let printed = "If no creature cards were revealed this way, return Haunting Imitation to its owner's hand.";
+    let (filter, body) = conditions::plural_reveal_guard(printed).unwrap();
+    assert!(matches!(filter, TargetFilter::Typed(t) if t.type_filters == [TypeFilter::Creature]));
+    assert_eq!(body, "return Haunting Imitation to its owner's hand.");
+    assert!(
+        conditions::single_reveal_guard(printed, conditions::single_reveal_object_condition)
+            .is_none()
+    );
+    for (from, to) in [
+        ("cards", "card"),
+        ("were", "was"),
+        ("were", "is"),
+        ("cards", "painted yesterday cards"),
+        ("this way", "this way twice"),
+    ] {
+        assert!(
+            conditions::plural_reveal_guard(&printed.replace(from, to)).is_none(),
+            "{to}"
+        );
+    }
+}

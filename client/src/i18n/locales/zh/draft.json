@@ -655,6 +655,18 @@
     "packsFull": "补充包列表已满",
     "removePack": "移除补充包 {{number}}",
     "setIconAlt": "{{name}} 系列图标",
+    "searchPlaceholder": "按系列名称或代码搜索",
+    "filterLabel": "筛选系列",
+    "noMatches": "没有匹配的系列。",
+    "categories": {
+      "all": "全部",
+      "recent": "最新",
+      "standard": "标准",
+      "masters": "大师",
+      "remastered": "重制"
+    },
+    "fillTile": "填满 {{count}} 包",
+    "fillOpenPacks": "用 {{name}} 填满 {{count}} 个空缺补充包",
     "startDraft": "开始轮抽",
     "startSealed": "开始现开"
   },

@@ -20,6 +20,7 @@ use super::activation::turn_only;
 use super::chalice_avoidance::spell_can_be_countered;
 use super::context::{collect_resolved_abilities, PolicyContext, PolicySweep};
 use super::effect_classify::{effect_polarity, is_spell_beneficial, EffectPolarity};
+use super::effect_legs::{slot_reading, SlotReading};
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use super::removal_lethality::{outcome_is_lethal, DamageOutcome};
 
@@ -82,11 +83,12 @@ impl StackAwarenessPolicy {
         match &ctx.candidate.action {
             GameAction::ChooseTarget {
                 target: Some(TargetRef::Object(id)),
-            } => score_target(ctx, *id, stack),
+            } => score_target(ctx, 0, *id, stack),
             GameAction::SelectTargets { targets } => targets
                 .iter()
-                .map(|t| match t {
-                    TargetRef::Object(id) => score_target(ctx, *id, stack),
+                .enumerate()
+                .map(|(position, t)| match t {
+                    TargetRef::Object(id) => score_target(ctx, position, *id, stack),
                     _ => 0.0,
                 })
                 .sum(),
@@ -131,20 +133,34 @@ impl TacticalPolicy for StackAwarenessPolicy {
 
 fn score_target(
     ctx: &PolicyContext<'_>,
+    position: usize,
     target_id: ObjectId,
     stack: &mut StackForecast<'_>,
 ) -> f64 {
-    score_target_redundancy(ctx, target_id, stack)
+    score_target_redundancy(ctx, position, target_id, stack)
         + score_counter_target_value(ctx, target_id)
-        + score_pump_response(ctx, target_id, stack)
+        + score_pump_response(ctx, position, target_id, stack)
+}
+
+/// Whether the pending spell helps the object that fills the slot at `position`
+/// of the submission, by the slot's own reading where it has one.
+fn helps_target(ctx: &PolicyContext<'_>, position: usize, target_id: ObjectId) -> bool {
+    match slot_reading(ctx, position, &TargetRef::Object(target_id)) {
+        SlotReading::Helps => true,
+        SlotReading::Hurts => false,
+        SlotReading::Survives | SlotReading::Takes(_) | SlotReading::NoOp | SlotReading::Unread => {
+            is_spell_beneficial(ctx)
+        }
+    }
 }
 
 fn score_target_redundancy(
     ctx: &PolicyContext<'_>,
+    position: usize,
     target_id: ObjectId,
     stack: &mut StackForecast<'_>,
 ) -> f64 {
-    if is_spell_beneficial(ctx) {
+    if helps_target(ctx, position, target_id) {
         return 0.0;
     }
 
@@ -283,10 +299,11 @@ fn score_counter_target_value(ctx: &PolicyContext<'_>, target_id: ObjectId) -> f
 /// creature and the pump spell (2-for-1).
 fn score_pump_response(
     ctx: &PolicyContext<'_>,
+    position: usize,
     target_id: ObjectId,
     stack: &mut StackForecast<'_>,
 ) -> f64 {
-    if is_spell_beneficial(ctx) {
+    if helps_target(ctx, position, target_id) {
         return 0.0;
     }
 
@@ -2724,7 +2741,7 @@ mod tests {
             cast_facts: None,
             search_depth: crate::policies::context::SearchDepth::Root,
         };
-        score_pump_response(&ctx, target, &mut StackForecast::new(state))
+        score_pump_response(&ctx, 0, target, &mut StackForecast::new(state))
     }
 
     #[test]

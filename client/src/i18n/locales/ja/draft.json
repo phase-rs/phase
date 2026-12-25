@@ -163,6 +163,18 @@
     "draftSet": "{{name}}でドラフト",
     "fillRemaining_one": "最後のパックを{{name}}にする",
     "fillRemaining_other": "残りの{{count}}パックを{{name}}にする",
+    "searchPlaceholder": "セット名またはコードで検索",
+    "filterLabel": "セットを絞り込む",
+    "noMatches": "一致するセットがありません。",
+    "categories": {
+      "all": "すべて",
+      "recent": "最新",
+      "standard": "スタンダード",
+      "masters": "マスターズ",
+      "remastered": "リマスター"
+    },
+    "fillTile": "{{count}}パック埋める",
+    "fillOpenPacks": "空いている{{count}}パックを{{name}}にする",
     "startDraft": "ドラフトを開始",
     "startSealed": "シールドを開始"
   },

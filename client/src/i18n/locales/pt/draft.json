@@ -163,6 +163,18 @@
     "draftSet": "Draftar {{name}}",
     "fillRemaining_one": "Preencher o último booster com {{name}}",
     "fillRemaining_other": "Preencher os {{count}} boosters restantes com {{name}}",
+    "searchPlaceholder": "Buscar por nome ou código",
+    "filterLabel": "Filtrar coleções",
+    "noMatches": "Nenhuma coleção encontrada.",
+    "categories": {
+      "all": "Todas",
+      "recent": "Recentes",
+      "standard": "Padrão",
+      "masters": "Masters",
+      "remastered": "Remastered"
+    },
+    "fillTile": "Preencher {{count}}",
+    "fillOpenPacks": "Preencher {{count}} boosters livres com {{name}}",
     "startDraft": "Iniciar draft",
     "startSealed": "Iniciar sealed"
   },

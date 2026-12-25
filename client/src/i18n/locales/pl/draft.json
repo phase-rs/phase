@@ -163,6 +163,18 @@
     "draftSet": "Draftuj {{name}}",
     "fillRemaining_one": "Wypełnij ostatni booster dodatkiem {{name}}",
     "fillRemaining_other": "Wypełnij pozostałe {{count}} boostery dodatkiem {{name}}",
+    "searchPlaceholder": "Szukaj po nazwie lub kodzie",
+    "filterLabel": "Filtruj dodatki",
+    "noMatches": "Brak pasujących dodatków.",
+    "categories": {
+      "all": "Wszystkie",
+      "recent": "Najnowsze",
+      "standard": "Standard",
+      "masters": "Masters",
+      "remastered": "Remastered"
+    },
+    "fillTile": "Wypełnij {{count}}",
+    "fillOpenPacks": "Wypełnij wolne boostery ({{count}}) dodatkiem {{name}}",
     "startDraft": "Rozpocznij draft",
     "startSealed": "Rozpocznij sealed"
   },

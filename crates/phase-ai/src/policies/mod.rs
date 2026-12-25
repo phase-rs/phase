@@ -24,6 +24,7 @@ mod discard_payoff;
 mod downside_awareness;
 mod draw_payoff;
 pub(crate) mod effect_classify;
+mod effect_legs;
 mod effect_timing;
 mod equipment_priority;
 mod etb_value;

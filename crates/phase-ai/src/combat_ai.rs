@@ -4,10 +4,12 @@ use std::sync::Arc;
 
 use engine::ai_support::{adversarial_swarm_witness, SwarmWitnessResult};
 use engine::game::combat::{
-    can_block_pair, can_block_pair_with_precomputed, collect_block_restriction_statics,
-    collect_blocker_allowed_statics, collect_blocker_restriction_statics, AttackTarget,
+    build_declare_attackers_waiting_for, can_block_pair, can_block_pair_with_precomputed,
+    collect_block_restriction_statics, collect_blocker_allowed_statics,
+    collect_blocker_restriction_statics, creatures_not_held_by_defender, AttackTarget,
     BlockRestrictions, CombatTaxPosture,
 };
+use engine::game::combat_damage::combat_damage_amount;
 use engine::game::commander::commander_lethal_headroom;
 use engine::game::effects::deal_damage::CombatDamageForecast;
 use engine::game::game_object::GameObject;
@@ -18,7 +20,7 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::format::FormatTopology;
-use engine::types::game_state::GameState;
+use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::player::PlayerId;
@@ -601,7 +603,7 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
                 continue;
             };
             let my_value = evaluate_creature(state, id);
-            let my_power = obj.power(Reader::Outside).unwrap_or(0);
+            let my_power = assigned_damage(obj);
             let is_unblockable = has_cant_be_blocked(state, obj);
             let has_lifelink = obj.has_keyword(&Keyword::Lifelink);
             let is_commander = obj.is_commander;
@@ -1035,7 +1037,8 @@ fn redirect_attackers_to_planeswalker(
     }
     let total_power: i32 = attacking_ids
         .iter()
-        .filter_map(|&id| state.objects.get(&id)?.power(Reader::Outside))
+        .filter_map(|&id| state.objects.get(&id))
+        .map(assigned_damage)
         .sum();
     if total_power >= opponent_life {
         return all_at_player();
@@ -1545,7 +1548,7 @@ fn expanded_multiplayer_choice(
                     block.kills_blocker && block.attacker_survives,
                     block.kills_blocker && attacker_value <= block.blocker_value / 5.0,
                     attacker.has_keyword(&Keyword::Lifelink),
-                    attacker.power(Reader::Outside).unwrap_or(0),
+                    assigned_damage(attacker),
                     block.attacker_survives,
                     attacker.is_commander,
                 )
@@ -2062,12 +2065,7 @@ fn assign_attack_targets(
         // Sort attackers by power (ascending) — send smallest first to just-kill threshold
         let mut sorted_attackers: Vec<(ObjectId, i32)> = attacking_ids
             .iter()
-            .filter_map(|&id| {
-                state
-                    .objects
-                    .get(&id)
-                    .map(|o| (id, o.power(Reader::Outside).unwrap_or(0)))
-            })
+            .filter_map(|&id| state.objects.get(&id).map(|o| (id, assigned_damage(o))))
             .collect();
         sorted_attackers.sort_by_key(|&(_, p)| p);
 
@@ -2523,7 +2521,7 @@ fn choose_blockers_with_forecast(
                         let damage_prevented = if attacker.has_keyword(&Keyword::Trample) {
                             blocker.toughness(Reader::Outside).unwrap_or(1)
                         } else {
-                            attacker.power(Reader::Outside).unwrap_or(0)
+                            assigned_damage(attacker)
                         };
                         let favorable_trade = priority != 1
                             || selected_blocker_value <= attacker_value + damage_prevented as f64;
@@ -2556,7 +2554,7 @@ fn choose_blockers_with_forecast(
             continue;
         }
 
-        let attacker_power = attacker.power(Reader::Outside).unwrap_or(0);
+        let attacker_power = assigned_damage(attacker);
         // CR 903.10a: For commander attackers, the effective lethal threshold can be
         // tighter than raw life. Use min(life, headroom) so we chump-stabilize when
         // a 5-power commander would cross the 21-cmd-damage threshold.
@@ -2686,7 +2684,7 @@ fn choose_blockers_with_forecast(
             None => continue,
         };
         let attacker_toughness = attacker.toughness(Reader::Outside).unwrap_or(0);
-        let attacker_power = attacker.power(Reader::Outside).unwrap_or(0);
+        let attacker_power = assigned_damage(attacker);
         let attacker_has_deathtouch = attacker.has_keyword(&Keyword::Deathtouch);
         let attacker_has_first_strike = attacker.has_keyword(&Keyword::FirstStrike)
             || attacker.has_keyword(&Keyword::DoubleStrike);
@@ -2701,11 +2699,7 @@ fn choose_blockers_with_forecast(
             })
             .filter_map(|&bid| {
                 let b = state.objects.get(&bid)?;
-                Some((
-                    bid,
-                    b.power(Reader::Outside).unwrap_or(0),
-                    blocker_value(&bid),
-                ))
+                Some((bid, assigned_damage(b), blocker_value(&bid)))
             })
             .collect();
         gang_candidates.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
@@ -3025,7 +3019,7 @@ fn choose_blockers_with_forecast(
             .iter()
             .filter(|&&(aid, _)| !blocked_attackers.contains(&aid))
             .filter_map(|&(aid, _)| state.objects.get(&aid))
-            .map(|obj| obj.power(Reader::Outside).unwrap_or(0))
+            .map(assigned_damage)
             .sum();
 
         if unblocked_damage >= p_life {
@@ -3038,7 +3032,7 @@ fn choose_blockers_with_forecast(
                 .filter(|&&(aid, _)| !blocked_attackers.contains(&aid))
                 .filter_map(|&(aid, _)| {
                     let obj = state.objects.get(&aid)?;
-                    let power = obj.power(Reader::Outside).unwrap_or(0);
+                    let power = assigned_damage(obj);
                     let estimated_prevented = if obj.has_keyword(&Keyword::Trample) {
                         1 // chump only prevents ~1 damage vs trample
                     } else {
@@ -3116,7 +3110,7 @@ fn choose_blockers_with_forecast(
             let Some(headroom) = commander_lethal_headroom(state, player, attacker_id) else {
                 continue; // Not a commander or no commander-damage threshold
             };
-            let attacker_power = attacker.power(Reader::Outside).unwrap_or(0).max(0) as u32;
+            let attacker_power = combat_damage_amount(attacker);
             if attacker_power < headroom {
                 continue; // This commander can't push lethal commander damage this combat
             }
@@ -3265,12 +3259,7 @@ fn determine_block_objective(
         let Some(headroom) = commander_lethal_headroom(state, player, aid) else {
             return false;
         };
-        let attacker_power = state
-            .objects
-            .get(&aid)
-            .and_then(|o| o.power(Reader::Outside))
-            .unwrap_or(0)
-            .max(0) as u32;
+        let attacker_power = state.objects.get(&aid).map_or(0, combat_damage_amount);
         attacker_power >= headroom
     });
     if cmd_path_lethal {
@@ -3438,7 +3427,7 @@ fn crackback_damage(
                     && can_crack_back(obj)
                     && !obj.has_keyword(&Keyword::Defender)
                 {
-                    Some((id, obj.power(Reader::Outside).unwrap_or(0)))
+                    Some((id, assigned_damage(obj)))
                 } else {
                     None
                 }
@@ -3495,31 +3484,23 @@ fn crackback_damage(
     unblocked_damage
 }
 
-fn battlefield_power(state: &GameState, player: PlayerId) -> i32 {
-    state
-        .battlefield
-        .iter()
-        .filter_map(|&id| {
-            let object = state.objects.get(&id)?;
-            if object.controller == player
-                && object.card_types.core_types.contains(&CoreType::Creature)
-            {
-                Some(object.power(Reader::Outside).unwrap_or(0))
-            } else {
-                None
-            }
-        })
-        .sum()
+/// CR 510.1a: the combat damage `obj` assigns, from the engine's authority.
+/// Differs from power under effects such as Felothar the Steadfast's.
+pub(crate) fn assigned_damage(obj: &GameObject) -> i32 {
+    i32::try_from(combat_damage_amount(obj)).unwrap_or(i32::MAX)
 }
 
+/// Combat damage `player`'s board threatens. CR 702.3b: creatures that
+/// defender keeps from attacking threaten none.
+fn battlefield_power(state: &GameState, player: PlayerId) -> i32 {
+    sum_power(state, &creatures_not_held_by_defender(state, player))
+}
+
+/// Combat damage the creatures `ids` assign in total.
 fn sum_power(state: &GameState, ids: &[ObjectId]) -> i32 {
     ids.iter()
-        .filter_map(|&id| {
-            state
-                .objects
-                .get(&id)
-                .map(|object| object.power(Reader::Outside).unwrap_or(0))
-        })
+        .filter_map(|id| state.objects.get(id))
+        .map(assigned_damage)
         .sum()
 }
 
@@ -3561,7 +3542,7 @@ fn block_is_futile(
         let Some(a) = state.objects.get(&aid) else {
             continue;
         };
-        let power = a.power(Reader::Outside).unwrap_or(0).max(0);
+        let power = assigned_damage(a);
         total_attacker_power += power;
         if has_cant_be_blocked(state, a) {
             unblockable_power += power;
@@ -3660,7 +3641,8 @@ fn can_attack(state: &GameState, obj_id: ObjectId) -> bool {
 
 /// Returns true when the AI can deal lethal damage this turn by attacking:
 /// - All opponent creatures are tapped (no blockers available)
-/// - The AI's total untapped attackable power >= the opponent's minimum life total
+/// - For some opponent, the damage assigned by the AI's creatures that can attack that
+///   player >= that player's life total
 ///
 /// Used in the pre-combat main phase to discourage spending resources (mana from
 /// dorks, convoke creatures) before attacking when a winning attack is available.
@@ -3690,21 +3672,38 @@ pub fn is_lethal_attack_available(state: &GameState, ai_player: PlayerId) -> boo
     if any_untapped_blocker {
         return false;
     }
-    // Sum all AI creatures that could attack right now.
-    let attack_power: i32 = state
+    // Cheap upper bound: build the engine's attack prompt only if the board could kill.
+    let board_damage: i32 = state
         .battlefield
         .iter()
-        .filter_map(|&id| {
-            if can_attack(state, id) {
-                let obj = state.objects.get(&id)?;
-                if obj.controller == ai_player {
-                    return obj.power(Reader::Outside);
-                }
-            }
-            None
+        .filter_map(|id| state.objects.get(id))
+        .filter(|obj| {
+            obj.controller == ai_player && obj.card_types.core_types.contains(&CoreType::Creature)
         })
+        .map(assigned_damage)
         .sum();
-    attack_power >= min_opp_life
+    if board_damage < min_opp_life {
+        return false;
+    }
+    // CR 508.1b + CR 508.1c: a creature may be able to attack only some players, so
+    // read the engine's targets per attacker and total each opponent's separately.
+    let WaitingFor::DeclareAttackers {
+        valid_attack_targets_by_attacker: Some(targets_by_attacker),
+        ..
+    } = build_declare_attackers_waiting_for(state)
+    else {
+        return false;
+    };
+    opponents.iter().any(|&opp| {
+        let damage: i32 = targets_by_attacker
+            .iter()
+            .filter(|(_, targets)| targets.contains(&AttackTarget::Player(opp)))
+            .filter_map(|(id, _)| state.objects.get(id))
+            .filter(|obj| obj.controller == ai_player)
+            .map(assigned_damage)
+            .sum();
+        damage >= state.players[opp.0 as usize].life
+    })
 }
 
 /// Check if a creature has the absolute "can't be blocked" static ability.
@@ -3883,7 +3882,7 @@ impl BlockStats {
         Some(Self {
             id: source.id,
             controller: source.controller,
-            power: source.power(Reader::Outside).unwrap_or(0),
+            power: assigned_damage(source),
             toughness: source.toughness(Reader::Outside).unwrap_or(0),
             damage_marked: i32::try_from(source.damage_marked(Reader::Outside)).unwrap_or(i32::MAX),
             first_strike: source.has_keyword(&Keyword::FirstStrike),
@@ -4262,7 +4261,7 @@ fn should_attack_ev(input: &AttackEvInputs<'_>) -> bool {
         return true;
     }
 
-    let power = f64::from(input.attacker.power(Reader::Outside).unwrap_or(0).max(0));
+    let power = f64::from(assigned_damage(input.attacker));
     let has_lifelink = input.attacker.has_keyword(&Keyword::Lifelink);
 
     // CR 903.8: never trade the commander outside lethal — mirror
@@ -4344,7 +4343,7 @@ mod tests {
     use crate::config::{create_config, AiDifficulty, Platform};
     use crate::planner::cached_position_hash;
     use crate::projection::ProjectionKey;
-    use engine::game::combat::{AttackerInfo, CombatState};
+    use engine::game::combat::{get_valid_attacker_ids, AttackerInfo, CombatState};
     use engine::game::game_object::ObjectIncarnationRefExt;
     use engine::game::scenario::{GameScenario, P0};
     use engine::game::scenario_db::GameScenarioDbExt;
@@ -4353,7 +4352,6 @@ mod tests {
         ContinuousModification, Duration, Effect, EffectScope, PreventionAmount, PreventionScope,
         ResolvedAbility, TargetFilter,
     };
-    use engine::types::game_state::WaitingFor;
     use engine::types::identifiers::CardId;
     use engine::types::keywords::ProtectionTarget;
     use rand::{rngs::SmallRng, SeedableRng};
@@ -12915,5 +12913,436 @@ Whenever this creature attacks while you have the most life or are tied for most
                 state.waiting_for
             );
         });
+    }
+
+    /// Real cards on the battlefield, able to attack, with the layer-written
+    /// damage basis (CR 613.11) in place. Returns the ids in `cards` order.
+    fn real_card_board(cards: &[(PlayerId, &str)]) -> (GameState, Vec<ObjectId>) {
+        real_card_board_with_hand(cards, &[])
+    }
+
+    /// `real_card_board` with P0 holding `hand`, whose ids follow the board's.
+    fn real_card_board_with_hand(
+        cards: &[(PlayerId, &str)],
+        hand: &[&str],
+    ) -> (GameState, Vec<ObjectId>) {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+        let ids: Vec<ObjectId> = cards
+            .iter()
+            .map(|&(player, name)| (player, name, Zone::Battlefield))
+            .chain(hand.iter().map(|&name| (PlayerId(0), name, Zone::Hand)))
+            .map(|(player, name, zone)| {
+                scenario.add_real_card(
+                    player,
+                    name,
+                    zone,
+                    crate::test_support::shared_integration_card_db(),
+                )
+            })
+            .collect();
+        let mut state = scenario.build().state().clone();
+        state.turn_number = 2;
+        for id in &ids[..cards.len()] {
+            state.objects.get_mut(id).unwrap().entered_battlefield_turn = Some(1);
+        }
+        engine::game::layers::evaluate_layers(&mut state);
+        (state, ids)
+    }
+
+    /// The declaration `choose_action` submits for `player`, asserted equal
+    /// across three seeds and two difficulties.
+    fn stable_combat_choice(state: &GameState, player: PlayerId) -> GameAction {
+        let mut choices = Vec::new();
+        for difficulty in [AiDifficulty::Medium, AiDifficulty::VeryHard] {
+            let config = create_config(difficulty, Platform::Native);
+            for seed in [1, 7, 42] {
+                let mut rng = SmallRng::seed_from_u64(seed);
+                choices.push(
+                    crate::search::choose_action(state, player, &config, &mut rng)
+                        .expect("a combat declaration"),
+                );
+            }
+        }
+        assert!(
+            choices.iter().all(|choice| choice == &choices[0]),
+            "every seed and difficulty must agree, got {choices:?}"
+        );
+        choices.swap_remove(0)
+    }
+
+    /// The attackers P0's `choose_action` declares from the engine's own prompt.
+    fn declared_attackers(state: &mut GameState) -> Vec<ObjectId> {
+        state.phase = engine::types::phase::Phase::DeclareAttackers;
+        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(state);
+        let action = stable_combat_choice(state, PlayerId(0));
+        let GameAction::DeclareAttackers { attacks, .. } = action else {
+            panic!("expected an attack declaration, got {action:?}");
+        };
+        attacks.into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// P0 attacks P1 with `attackers` through the engine; returns the blocks
+    /// P1's `choose_action` declares.
+    fn declared_blocks(state: GameState, attackers: &[ObjectId]) -> Vec<(ObjectId, ObjectId)> {
+        let mut runner = engine::game::scenario::GameRunner::from_state(state);
+        runner.pass_both_players();
+        let attacks: Vec<(ObjectId, AttackTarget)> = attackers
+            .iter()
+            .map(|&id| (id, AttackTarget::Player(PlayerId(1))))
+            .collect();
+        runner
+            .declare_attackers(&attacks)
+            .expect("the engine accepts the attack");
+        for _ in 0..4 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { .. }
+            ) {
+                break;
+            }
+            runner.pass_both_players();
+        }
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { player, .. } if player == PlayerId(1)
+            ),
+            "never reached the block prompt: {:?}",
+            runner.state().waiting_for
+        );
+        let action = stable_combat_choice(runner.state(), PlayerId(1));
+        let GameAction::DeclareBlockers { assignments } = action else {
+            panic!("expected a block declaration, got {action:?}");
+        };
+        assignments
+    }
+
+    /// CR 510.1a + CR 613.11: under Felothar the Steadfast a 0/4 Wall assigns 4,
+    /// so the AI swings its Walls into an open board.
+    #[test]
+    fn walls_attack_when_they_assign_damage_equal_to_toughness() {
+        let walls = [(PlayerId(0), "Wall of Omens"); 3];
+
+        // Reach guard: defender keeps the same Walls home without Felothar.
+        let (state, _) = real_card_board(&walls);
+        assert!(engine::game::combat::get_valid_attacker_ids(&state).is_empty());
+
+        let mut cards = vec![(PlayerId(0), "Felothar the Steadfast")];
+        cards.extend(walls);
+        let (mut state, ids) = real_card_board(&cards);
+        state.objects.get_mut(&ids[0]).unwrap().tapped = true;
+        assert_eq!(declared_attackers(&mut state), ids[1..].to_vec());
+    }
+
+    /// CR 510.1a: a Wall under its controller's Felothar kills what it blocks,
+    /// so a Hill Giant stays home; against the same Wall alone (raw power 0) or
+    /// with nothing to block it, the Giant's attack costs nothing.
+    #[test]
+    fn a_wall_that_assigns_toughness_deters_a_losing_attack() {
+        let board = |felothar: bool, wall_tapped: bool| {
+            let mut cards = vec![(PlayerId(0), "Hill Giant"), (PlayerId(1), "Wall of Omens")];
+            if felothar {
+                cards.push((PlayerId(1), "Felothar the Steadfast"));
+            }
+            let (mut state, ids) = real_card_board(&cards);
+            state.objects.get_mut(&ids[1]).unwrap().tapped = wall_tapped;
+            if felothar {
+                state.objects.get_mut(&ids[2]).unwrap().tapped = true;
+            }
+            let giant = ids[0];
+            let exchange = evaluate_block_outcome(
+                &mut CombatDamageForecast::new(&state),
+                &state.objects[&ids[1]],
+                &state.objects[&giant],
+            );
+            (declared_attackers(&mut state), giant, exchange)
+        };
+
+        let (attackers, _, exchange) = board(true, false);
+        assert!(attackers.is_empty(), "got {attackers:?}");
+        assert_eq!(exchange, Some((true, true)), "the Wall kills the Giant");
+
+        let (_, _, exchange) = board(false, false);
+        assert_eq!(
+            exchange,
+            Some((false, true)),
+            "a plain 0/4 Wall kills nothing"
+        );
+
+        let (attackers, giant, _) = board(true, true);
+        assert_eq!(attackers, vec![giant], "nothing can block the Giant");
+    }
+
+    /// CR 510.1a: a 0/4 Wall attacking under Felothar kills a 2/2 blocker, so
+    /// the AI declines a block it would call free from raw power. Birds of
+    /// Paradise under the same Felothar assign 1 and are still a free kill.
+    #[test]
+    fn no_free_block_on_a_wall_that_assigns_toughness() {
+        for (attacker, blocks) in [("Wall of Omens", false), ("Birds of Paradise", true)] {
+            let (mut state, ids) = real_card_board(&[
+                (PlayerId(0), "Felothar the Steadfast"),
+                (PlayerId(0), attacker),
+                (PlayerId(1), "Giada, Font of Hope"),
+            ]);
+            state.objects.get_mut(&ids[0]).unwrap().tapped = true;
+            let expected = if blocks {
+                vec![(ids[2], ids[1])]
+            } else {
+                vec![]
+            };
+            assert_eq!(declared_blocks(state, &ids[1..2]), expected, "{attacker}");
+        }
+    }
+
+    /// The incoming damage at stake is 8 (two Walls assigning 4 each): not worth
+    /// a chump at 40 life, worth one at 8.
+    #[test]
+    fn chumps_walls_only_when_their_assigned_damage_threatens_life() {
+        for (life, chumps) in [(40, false), (8, true)] {
+            let (mut state, ids) = real_card_board(&[
+                (PlayerId(0), "Felothar the Steadfast"),
+                (PlayerId(0), "Wall of Omens"),
+                (PlayerId(0), "Wall of Omens"),
+                (PlayerId(1), "Eager Cadet"),
+                (PlayerId(1), "Eager Cadet"),
+            ]);
+            state.objects.get_mut(&ids[0]).unwrap().tapped = true;
+            state.players[1].life = life;
+            let blocks = declared_blocks(state, &ids[1..3]);
+            assert_eq!(!blocks.is_empty(), chumps, "at {life} life: {blocks:?}");
+        }
+    }
+
+    /// CR 702.3b: three Walls under Assault Formation assign 12 but defender
+    /// holds them back, so they are no threat to 12 life. Felothar lets them
+    /// attack, and then they are.
+    #[test]
+    fn attack_objective_counts_walls_only_when_they_can_attack() {
+        for (enabler, stabilizes) in [
+            ("Assault Formation", false),
+            ("Felothar the Steadfast", true),
+        ] {
+            let (mut state, ids) = real_card_board(&[
+                (PlayerId(0), "Grizzly Bears"),
+                (PlayerId(1), enabler),
+                (PlayerId(1), "Wall of Omens"),
+                (PlayerId(1), "Wall of Omens"),
+                (PlayerId(1), "Wall of Omens"),
+            ]);
+            state.players[0].life = 12;
+            assert!(
+                state.objects[&ids[2]].damage_assignment_basis.is_some(),
+                "{enabler} must set the Walls' damage basis"
+            );
+            let objective = determine_attack_objective(
+                &state,
+                PlayerId(0),
+                &[PlayerId(1)],
+                &ids[..1],
+                &ids[2..],
+                &AiProfile::default(),
+            );
+            assert_eq!(
+                objective == CombatObjective::Stabilize,
+                stabilizes,
+                "{enabler}: {objective:?}"
+            );
+        }
+    }
+
+    /// CR 510.1a + CR 903.10a: Felothar has power 0 but assigns 5, which is
+    /// lethal commander damage at 16 already dealt and short of it at 15.
+    #[test]
+    fn commander_damage_threat_reads_assigned_damage() {
+        for (dealt, chumps) in [(16, true), (15, false)] {
+            let (mut state, ids) = real_card_board(&[
+                (PlayerId(0), "Felothar the Steadfast"),
+                (PlayerId(1), "Eager Cadet"),
+            ]);
+            state.format_config = engine::types::format::FormatConfig::commander();
+            state.players[1].life = 40;
+            state.objects.get_mut(&ids[0]).unwrap().is_commander = true;
+            state
+                .commander_damage
+                .push(engine::types::game_state::CommanderDamageEntry {
+                    player: PlayerId(1),
+                    commander: ids[0],
+                    damage: dealt,
+                });
+            let blocks = choose_blockers(&state, PlayerId(1), &ids[..1]);
+            assert_eq!(!blocks.is_empty(), chumps, "{dealt} dealt: {blocks:?}");
+        }
+    }
+
+    /// CR 510.1a: lethal and crackback reads count Felothar's 5 assigned
+    /// damage, not its power 0. Grizzly Bears without Felothar still count 2.
+    #[test]
+    fn lethal_and_crackback_reads_use_assigned_damage() {
+        for (card, damage) in [("Felothar the Steadfast", 5), ("Grizzly Bears", 2)] {
+            let (mut state, _) = real_card_board(&[(PlayerId(0), card)]);
+            state.players[1].life = damage;
+            assert!(is_lethal_attack_available(&state, PlayerId(0)), "{card}");
+            state.players[1].life = damage + 1;
+            assert!(!is_lethal_attack_available(&state, PlayerId(0)), "{card}");
+
+            let (state, _) = real_card_board(&[(PlayerId(1), card)]);
+            assert_eq!(
+                crackback_damage(&state, PlayerId(0), &[PlayerId(1)], &[], None),
+                damage,
+                "{card}"
+            );
+        }
+    }
+
+    /// P0's `enabler` and five ready Walls of Omens against an empty board at
+    /// 20 life, with two Forests, and Pacifism and Grizzly Bears in hand (the
+    /// last two ids). The enabler is tapped, so only the Walls can attack.
+    fn five_walls_board(enabler: &str) -> (GameState, Vec<ObjectId>) {
+        let mut cards = vec![(PlayerId(0), enabler)];
+        cards.extend([(PlayerId(0), "Wall of Omens"); 5]);
+        cards.extend([(PlayerId(0), "Forest"); 2]);
+        let (mut state, ids) = real_card_board_with_hand(&cards, &["Pacifism", "Grizzly Bears"]);
+        state.objects.get_mut(&ids[0]).unwrap().tapped = true;
+        (state, ids)
+    }
+
+    /// CR 702.3b + CR 510.1a: five Walls under Felothar assign 20, lethal only
+    /// if all five can attack. Felothar lifts defender alone: a tapped,
+    /// summoning-sick (CR 302.6) or pacified (CR 508.1c) Wall stays out. Under
+    /// Assault Formation the Walls assign 20 too, but defender holds them.
+    #[test]
+    fn lethal_attack_counts_walls_only_when_they_can_attack() {
+        let lethal = |enabler: &str, hinder: &dyn Fn(&mut GameState, &[ObjectId])| {
+            let (mut state, ids) = five_walls_board(enabler);
+            hinder(&mut state, &ids);
+            engine::game::layers::evaluate_layers(&mut state);
+            let walls: Vec<ObjectId> = ids[1..6].to_vec();
+            assert_eq!(sum_power(&state, &walls), 20, "{enabler}");
+            is_lethal_attack_available(&state, PlayerId(0))
+        };
+        let felothar = "Felothar the Steadfast";
+
+        assert!(lethal(felothar, &|_, _| {}), "five ready Walls");
+        assert!(!lethal("Assault Formation", &|_, _| {}), "held by defender");
+        assert!(
+            !lethal(felothar, &|state, ids| {
+                state.objects.get_mut(&ids[1]).unwrap().tapped = true;
+            }),
+            "one Wall tapped"
+        );
+        assert!(
+            !lethal(felothar, &|state, ids| {
+                let wall = state.objects.get_mut(&ids[1]).unwrap();
+                wall.summoning_sick = true;
+                wall.entered_battlefield_turn = Some(state.turn_number);
+            }),
+            "one Wall summoning sick"
+        );
+        assert!(
+            !lethal(felothar, &|state, ids| {
+                engine::game::zones::move_to_zone(
+                    state,
+                    ids[8],
+                    Zone::Battlefield,
+                    &mut Vec::new(),
+                );
+                engine::game::effects::attach::attach_to(state, ids[8], ids[1]);
+            }),
+            "one Wall pacified"
+        );
+
+        // Without Felothar the same Walls assign their power, 0.
+        let (state, _) = five_walls_board("Grizzly Bears");
+        assert!(!is_lethal_attack_available(&state, PlayerId(0)));
+    }
+
+    /// The lethal Walls attack comes before a precombat Grizzly Bears; with one
+    /// Wall tapped the attack isn't lethal and the Bears are cast.
+    #[test]
+    fn holds_a_precombat_spell_when_walls_have_lethal() {
+        for (wall_tapped, casts) in [(false, false), (true, true)] {
+            let (mut state, ids) = five_walls_board("Felothar the Steadfast");
+            state.objects.get_mut(&ids[1]).unwrap().tapped = wall_tapped;
+            let action = stable_combat_choice(&state, PlayerId(0));
+            assert_eq!(
+                matches!(action, GameAction::CastSpell { object_id, .. } if object_id == ids[9]),
+                casts,
+                "one Wall tapped: {wall_tapped}, got {action:?}"
+            );
+        }
+    }
+
+    /// P0's ready Weathered Sentinels (2 damage) and two Forests, with Grizzly
+    /// Bears (the returned id) in hand, against opponents at `lives`. During its
+    /// last turn `attacked_by` attacked P0.
+    fn sentinels_board(lives: &[i32], attacked_by: Option<PlayerId>) -> (GameState, ObjectId) {
+        let mut scenario = GameScenario::new_n_player(lives.len() as u8 + 1, 42);
+        scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+        let sentinels = scenario
+            .add_creature_from_oracle(
+                PlayerId(0),
+                "Weathered Sentinels",
+                2,
+                5,
+                "Defender, reach, vigilance, trample\nThis creature can attack players who attacked you during their last turn as though it didn't have defender.\nWhenever this creature attacks, it gets +3/+3 and gains indestructible until end of turn.",
+            )
+            .id();
+        let db = crate::test_support::shared_integration_card_db();
+        for _ in 0..2 {
+            scenario.add_real_card(PlayerId(0), "Forest", Zone::Battlefield, db);
+        }
+        let bears = scenario.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Hand, db);
+        let mut state = scenario.build().state().clone();
+        for (player, &life) in state.players.iter_mut().skip(1).zip(lives) {
+            player.life = life;
+        }
+        if let Some(attacker) = attacked_by {
+            state
+                .attacked_defenders_last_turn
+                .entry(attacker)
+                .or_default()
+                .insert(PlayerId(0));
+        }
+        engine::game::layers::evaluate_layers(&mut state);
+        // The engine lists the Sentinels before a defending player is named.
+        assert_eq!(get_valid_attacker_ids(&state), [sentinels]);
+        (state, bears)
+    }
+
+    /// CR 702.3b + CR 508.1c: Weathered Sentinels can attack only a player who
+    /// attacked its controller last turn, so only that player's life counts.
+    #[test]
+    fn lethal_attack_counts_a_defender_only_against_players_it_can_attack() {
+        for (lives, attacked_by, lethal) in [
+            (&[2][..], None, false),
+            (&[2], Some(PlayerId(1)), true),
+            (&[3], Some(PlayerId(1)), false),
+            (&[2, 20], Some(PlayerId(2)), false),
+            (&[2, 20], Some(PlayerId(1)), true),
+            (&[1, 2], Some(PlayerId(2)), true),
+        ] {
+            let (state, _) = sentinels_board(lives, attacked_by);
+            assert_eq!(
+                is_lethal_attack_available(&state, PlayerId(0)),
+                lethal,
+                "lives {lives:?}, attacked by {attacked_by:?}"
+            );
+        }
+    }
+
+    /// With no player for the Sentinels to attack the Bears are cast; a lethal
+    /// Sentinels attack comes before them.
+    #[test]
+    fn holds_a_precombat_spell_only_when_a_defender_can_attack_for_lethal() {
+        for (attacked_by, casts) in [(None, true), (Some(PlayerId(1)), false)] {
+            let (state, bears) = sentinels_board(&[2], attacked_by);
+            let action = stable_combat_choice(&state, PlayerId(0));
+            assert_eq!(
+                matches!(action, GameAction::CastSpell { object_id, .. } if object_id == bears),
+                casts,
+                "attacked by {attacked_by:?}, got {action:?}"
+            );
+        }
     }
 }

@@ -19,7 +19,7 @@ use super::error::{oracle_err, OracleError, OracleResult};
 use super::filter as nom_filter;
 use super::primitives::{
     parse_article, parse_color, parse_counter_type_typed, parse_keyword_name, parse_mana_cost,
-    parse_number, parse_object_recipient_pronoun, parse_property_keyword,
+    parse_mana_type_word, parse_number, parse_object_recipient_pronoun, parse_property_keyword,
     parse_superlative_adjective, scan_at_word_boundaries,
 };
 use super::quantity as nom_quantity;
@@ -9748,11 +9748,11 @@ fn parse_colors_of_mana_spent_threshold(input: &str) -> OracleResult<'_, StaticC
     ))
 }
 
-/// CR 106.3 + CR 601.2h: Parse "{at least N | N or more | N or fewer | N or
-/// less} <color> mana {was|were} spent to cast <self>" — the Adamant threshold
+/// CR 106.1b + CR 601.2h: Parse "{at least N | N or more | N or fewer | N or
+/// less} <type> mana {was|were} spent to cast <self>" — the Adamant threshold
 /// (CR 207.2c ability word; the label itself carries no rules meaning and is
 /// peeled by the caller). Measures `CastManaSpentMetric::OfColor` — how much
-/// mana of exactly one color paid the cost — against a fixed threshold.
+/// mana of exactly one type paid the cost — against a fixed threshold.
 ///
 /// Sibling of `parse_colors_of_mana_spent_threshold` (distinct colors) and
 /// `parse_mana_spent_threshold` (total): all three share
@@ -9761,7 +9761,7 @@ fn parse_colors_of_mana_spent_threshold(input: &str) -> OracleResult<'_, StaticC
 fn parse_color_mana_spent_threshold(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, (n, comparator)) = parse_amount_threshold(input)?;
     let (rest, _) = tag(" ").parse(rest)?;
-    let (rest, color) = parse_color(rest)?;
+    let (rest, color) = parse_mana_type_word(rest)?;
     let (rest, _) = tag(" mana ").parse(rest)?;
     let (rest, _) = alt((tag("was "), tag("were "))).parse(rest)?;
     let (rest, _) = tag("spent to cast ").parse(rest)?;
@@ -14006,7 +14006,7 @@ mod tests {
         TargetFilter, TriggerCondition, TypeFilter, TypedFilter, UnlessPayScaling, ZoneRef,
     };
     use crate::types::card_type::Supertype;
-    use crate::types::mana::{ManaColor, ManaCost};
+    use crate::types::mana::{ManaColor, ManaCost, ManaType};
 
     /// The "they control" sites decline every other controller phrase.
     const NOT_THEY_CONTROL: [&str; 4] = [
@@ -26034,18 +26034,11 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CR 106.3 + CR 601.2h: per-color mana-spent threshold (Adamant grammar).
+    // CR 106.1b + CR 601.2h: per-type mana-spent threshold (Adamant grammar).
     // Group A — accepted forms across every axis of the composed combinator.
     // -----------------------------------------------------------------------
 
-    fn color_mana_spent(
-        text: &str,
-    ) -> (
-        CastManaObjectScope,
-        crate::types::mana::ManaColor,
-        Comparator,
-        i32,
-    ) {
+    fn color_mana_spent(text: &str) -> (CastManaObjectScope, ManaType, Comparator, i32) {
         let (rest, c) = parse_inner_condition(text)
             .unwrap_or_else(|e| panic!("expected {text:?} to parse, got {e:?}"));
         assert_eq!(rest, "", "combinator must self-delimit for {text:?}");
@@ -26066,31 +26059,32 @@ mod tests {
         }
     }
 
-    /// All five colors route through the shared `parse_color` leaf — the arm is
-    /// not hardcoded to white (the color of the first Adamant card fixed).
     #[test]
-    fn color_mana_spent_threshold_all_five_colors() {
-        use crate::types::mana::ManaColor;
+    fn color_mana_spent_threshold_all_six_types() {
         for (text, expected) in [
             (
                 "at least three white mana was spent to cast this spell",
-                ManaColor::White,
+                ManaType::White,
             ),
             (
                 "at least three blue mana was spent to cast this spell",
-                ManaColor::Blue,
+                ManaType::Blue,
             ),
             (
                 "at least three black mana was spent to cast this spell",
-                ManaColor::Black,
+                ManaType::Black,
             ),
             (
                 "at least three red mana was spent to cast this spell",
-                ManaColor::Red,
+                ManaType::Red,
             ),
             (
                 "at least three green mana was spent to cast this spell",
-                ManaColor::Green,
+                ManaType::Green,
+            ),
+            (
+                "at least three colorless mana was spent to cast this spell",
+                ManaType::Colorless,
             ),
         ] {
             let (scope, color, comparator, value) = color_mana_spent(text);
@@ -26166,7 +26160,7 @@ mod tests {
 
     // -----------------------------------------------------------------------
     // Hostile rows U1-U3: the new arm must not STEAL its siblings' phrases.
-    // Reach-guard: `color_mana_spent_threshold_all_five_colors` above proves the
+    // Reach-guard: `color_mana_spent_threshold_all_six_types` above proves the
     // arm is live, so these negatives are not vacuous.
     // -----------------------------------------------------------------------
 

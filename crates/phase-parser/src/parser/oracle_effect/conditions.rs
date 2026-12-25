@@ -2102,18 +2102,44 @@ pub(super) fn single_reveal_guard(
 }
 
 fn passive_reveal_description(guard: &str) -> Option<String> {
+    let (polarity, description) = passive_reveal_guard(guard)?;
+    matches!(polarity, ReferentPolarity::Affirmative).then_some(description)
+}
+
+pub(super) fn plural_reveal_guard(text: &str) -> Option<(TargetFilter, String)> {
+    let (guard, body) = split_leading_conditional(text)?;
+    let (ReferentPolarity::Negative, description) = passive_reveal_guard(&guard)? else {
+        return None;
+    };
+    Some((revealed_description_filter(&description)?, body))
+}
+
+fn passive_reveal_guard(guard: &str) -> Option<(ReferentPolarity, String)> {
+    use ReferentPolarity::{Affirmative, Negative};
     let lower = guard.to_lowercase();
     let rest = parse_leading_conditional_prefix(&lower)?;
-    let (desc, _) = nom_primitives::parse_article(rest).ok()?;
+    let (desc, polarity) = alt((
+        value(Affirmative, nom_primitives::parse_article),
+        value(Negative, tag("no ")),
+    ))
+    .parse(rest)
+    .ok()?;
     let tail = nom_primitives::scan_at_word_boundaries(desc, |i| {
+        let agreement = |input| match polarity {
+            Affirmative => alt((tag("is "), tag("was "))).parse(input),
+            Negative => recognize((tag("cards "), tag("were "))).parse(input),
+        };
         all_consuming(recognize((
-            alt((tag("is "), tag("was "))),
+            agreement,
             tag("revealed this way"),
             opt(tag(".")),
         )))
         .parse(i)
     })?;
-    Some(revealed_description(TextPair::new(guard, &lower), desc, tail)?.to_owned())
+    Some((
+        polarity,
+        revealed_description(TextPair::new(guard, &lower), desc, tail)?.to_owned(),
+    ))
 }
 
 pub(super) fn single_reveal_object_condition(description: &str) -> Option<AbilityCondition> {
@@ -2190,7 +2216,7 @@ pub(super) fn named_reveal_condition(description: &str) -> Option<AbilityConditi
     let filter = revealed_description_filter(description)?;
     (crate::types::ability::is_card_with_chosen_name(&filter)
         || crate::types::ability::is_card_with_literal_name(&filter))
-    .then(|| super::revealed_set_contains(filter))
+    .then(|| super::revealed_set_contains(filter, ReferentPolarity::Affirmative))
 }
 
 fn revealed_description_filter(description: &str) -> Option<TargetFilter> {
@@ -3232,7 +3258,7 @@ fn parse_target_anaphoric_subject(
 }
 
 #[derive(Clone, Copy)]
-enum ReferentPolarity {
+pub(super) enum ReferentPolarity {
     Affirmative,
     Negative,
 }
@@ -12008,6 +12034,7 @@ mod tests {
         SharedQuality, SharedQualityRelation,
     };
     use crate::types::counter::{CounterMatch, CounterType};
+    use crate::types::mana::ManaType;
     use crate::types::player::PlayerCounterKind;
 
     /// CR 205.4a: a cost-paid supertype predicate consumes the whole property.
@@ -17249,7 +17276,7 @@ mod tests {
                     qty: QuantityRef::ManaSpentToCast {
                         scope: CastManaObjectScope::SelfObject,
                         metric: CastManaSpentMetric::OfColor {
-                            color: ManaColor::Red
+                            color: ManaType::Red
                         },
                     },
                 },
@@ -17292,7 +17319,7 @@ mod tests {
                     qty: QuantityRef::ManaSpentToCast {
                         scope: CastManaObjectScope::TriggeringSpell,
                         metric: CastManaSpentMetric::OfColor {
-                            color: ManaColor::White
+                            color: ManaType::White
                         },
                     },
                 },
