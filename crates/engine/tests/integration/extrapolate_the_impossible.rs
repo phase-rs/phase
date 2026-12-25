@@ -276,8 +276,8 @@ fn vm1_two_player_happy_path_unchosen_stays_outside_game() {
 
     // Dark Ritual enters P0's hand (not P1's); Doom Blade stays outside the game.
     let p0_hand = hand_names(&runner, P0);
-    assert!(p0_hand.contains(&"Dark Ritual".to_string()));
-    assert!(!p0_hand.contains(&"Doom Blade".to_string()));
+    assert!(p0_hand.iter().any(|i| i == "Dark Ritual"));
+    assert!(!p0_hand.iter().any(|i| i == "Doom Blade"));
     assert!(hand_names(&runner, P1).is_empty());
     assert_eq!(runner.state().outside_game_cards_brought_in.len(), 1);
     assert_eq!(
