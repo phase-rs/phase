@@ -1,8 +1,7 @@
 import type { ObjectId, TargetRef } from "../../adapter/types.ts";
 import type { ChoreographyContext, Point } from "../presenters/types.ts";
-import { shieldTarget } from "../preventedHits.ts";
-import { PREVENTION_SHIELD_FADE, PREVENTION_SHIELD_MS, usePreventionCues } from "../preventionCues.ts";
-import { damageLandingMs, type StepEffect } from "../types.ts";
+import { PREVENTION_READ_MS, PREVENTION_SHIELD_FADE, PREVENTION_SHIELD_MS, usePreventionCues } from "../preventionCues.ts";
+import type { StepEffect } from "../types.ts";
 
 const MIN_SIZE = 40;
 const MAX_SIZE = 92;
@@ -15,17 +14,12 @@ const CARD_FLOOR = 0.38;
 
 type ShieldContext = Pick<ChoreographyContext, "classic" | "pace" | "reduceMotion">;
 
-/** `effect` starts: if it will show a shield, earlier hits' still waiting on its target get their turn before it lands. */
-export function makeWayForShield(effect: StepEffect, pace: number): void {
-  const target = shieldTarget(effect);
-  if (target) usePreventionCues.getState().hurry(target, damageLandingMs(effect, null) * pace, effect.shieldHit);
-}
-
 /**
  * CR 615: the shields over a creature or player whose damage was prevented, one
  * after another, each with its reported amount struck through. Those of one hit take
  * turns: each waits until the one before fades, or sooner when another hit follows
- * (`shieldMs`). A later hit's shield never waits.
+ * (`shieldMs`), but never before it could be read. A later hit's shield waits for
+ * an earlier hit's only on a card too narrow for both.
  * `streaksFrom` names sources nothing else showed on their way: each sends a
  * streak with the first shield.
  */
@@ -46,7 +40,7 @@ export function showPreventionShield(
   });
   const card = "Object" in target ? classic.objectRect(target.Object) : null;
   const size = card ? Math.max(MIN_SIZE, Math.min(MAX_SIZE, Math.min(card.width, card.height * 1.6) / 2)) : PLAYER_SIZE;
-  const holdMs = Math.min(PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE, shieldMs) * pace;
+  const holdMs = Math.max(PREVENTION_READ_MS, Math.min(PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE, shieldMs)) * pace;
   prevented.filter((amount) => amount > 0).forEach((amount, index) => {
     usePreventionCues.getState().show({ target, hit: shieldHit, holdMs, at, ...("Object" in target && { on: target.Object }), drop: card ? Math.min(card.height * CARD_DROP, card.height * CARD_FLOOR - size * 0.54) : 0, underBar: "Player" in target, amount, froms: index === 0 ? froms : [], size, sideBySide: !card || card.width >= size * 2, speed: pace });
   });

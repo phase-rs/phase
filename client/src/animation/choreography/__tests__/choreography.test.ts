@@ -1,7 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { act, createElement } from "react";
@@ -17,6 +13,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildLegalActionsResult, buildManaPaymentWaitingFor, buildPendingCast, buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { batch, stepsOf } from "../../../test/preventedDamageBatches.ts";
 import { type AnimationEvent, type StepEffect } from "../../types.ts";
 import type { BatchTiming } from "../../batchTiming.ts";
 import { FLIGHT_BATCH_MAX } from "../../../components/animation/cardVfx/cardFlightSpecs.ts";
@@ -233,22 +230,11 @@ const flurry = effectFor({
   data: { player_id: 1, source_ids: [X], total_damage: 9, hit_count: 3 },
 });
 
-type PreventedBatch = Record<string, {
-  viewer: number;
-  cards: Record<string, string>;
-  responses: { combat: GameState["combat"]; events: GameEvent[] }[];
-}>;
-
-const preventedBatches = JSON.parse(readFileSync(resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  "../../../../../fixtures/adapter-contract/prevented_damage_batches.json",
-), "utf8")) as PreventedBatch;
-
 type ShockScenario = "shock_heal" | "shock_mending_hands";
 
 /** Shock with Heal or Mending Hands, on the stack above the scenario's other cards. */
 function fixtureState(scenario: ShockScenario): GameState {
-  const { cards } = preventedBatches[scenario]!;
+  const { cards } = batch(scenario);
   const shockCard = buildGameObject({
     id: 1,
     name: "Shock",
@@ -268,7 +254,7 @@ function fixtureState(scenario: ShockScenario): GameState {
 
 /** The DamageDealt effect the fixture's events normalize to. */
 function fixtureHitEffect(scenario: ShockScenario): StepEffect {
-  const effect = normalizeEvents(preventedBatches[scenario]!.responses[0]!.events)
+  const effect = normalizeEvents(batch(scenario).responses[0]!.events)
     .flatMap((step) => step.effects)
     .find(({ event }) => event.type === "DamageDealt");
   if (!effect) throw new Error(`no DamageDealt effect in ${scenario}`);
@@ -1190,28 +1176,30 @@ describe("a combat pair's returning hit", () => {
 
   describe("whose damage was prevented", () => {
     const shields = () => usePreventionCues.getState().cues.map(({ amount, froms }) => [amount, froms.length]);
-    const caught = (hit: StepEffect, dealt = 0): StepEffect => {
-      if (hit.event.type !== "DamageDealt") throw new Error("expected a hit");
-      return { ...hit, event: { ...hit.event, data: { ...hit.event.data, amount: dealt } }, prevented: [3] };
+    const played = (name: string, wanted: (effect: StepEffect) => boolean): StepEffect => {
+      const effect = stepsOf(name).flat().flatMap(({ effects }) => effects).find(wanted);
+      if (!effect) throw new Error(`no such effect in ${name}`);
+      return effect;
     };
     beforeEach(() => usePreventionCues.setState({ cues: [] }));
 
     it("hurts as usual with what got through, and shields the rest", () => {
-      const { calls } = present(() => boardObjectElement(), [caught(slamAtPlayer, 2)]);
+      const { calls } = present(() => boardObjectElement(), [
+        played("knight_then_wurm", ({ event }) => event.type === "DamageDealt" && event.data.amount === 2),
+      ]);
       slams.impact!();
-      expect(shields()).toEqual([[3, 0]]);
+      expect(shields()).toEqual([[4, 0]]);
       expect(calls).toEqual(["particles.playerDamage", "landDamageHit:2:true"]);
     });
 
     it("shields at once, with a streak, a spell that nothing shows on its way", () => {
-      const { calls } = present(() => null, [caught(damageDealt)]);
-      expect(shields()).toEqual([[3, 1]]);
+      const { calls } = present(() => null, [fixtureHitEffect("shock_mending_hands")]);
+      expect(shields()).toEqual([[2, 1]]);
       expect(calls).toEqual([]);
     });
 
     it("lands a prevented swarm as one shield", () => {
-      const swarm = effectFor({ type: "GroupedDamageFlurry", data: { player_id: 1, source_ids: [X], total_damage: 0, hit_count: 12 } });
-      const { calls, specs } = run({ ...swarm, prevented: [12] }, "accept");
+      const { calls, specs } = run(played("fog_swarm", ({ event }) => event.type === "GroupedDamageFlurry"), "accept");
       expect(shields()).toEqual([[12, 0]]);
       expect([calls, specs]).toEqual([["particles.damageFlurry"], []]);
     });

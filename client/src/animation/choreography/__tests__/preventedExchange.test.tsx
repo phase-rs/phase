@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TargetRef } from "../../../adapter/types.ts";
 import { audioManager } from "../../../audio/AudioManager.ts";
+import { applyCombatKnockback } from "../../../components/animation/CardSlamAnimation.tsx";
 import type { CardVfxLayerHandle } from "../../../components/animation/cardVfx/CardVfxLayer.tsx";
 import type { CardVfxSpec } from "../../../components/animation/cardVfx/cardVfxSpecs.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -233,6 +234,7 @@ const MODES: Mode[] = ["none", "accept"];
 
 beforeEach(() => {
   vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+  vi.mocked(applyCombatKnockback).mockClear();
   usePreventionCues.setState({ cues: [] });
 });
 
@@ -305,6 +307,7 @@ describe("an exchange whose lead was prevented in full", () => {
 
     expect(before).toMatchObject({ shields: [], bursts: [], numbers: [] });
     expect(after.shields).toEqual([["Grizzly Bears", 2], ["War Mammoth", 2]]);
+    expect(applyCombatKnockback).not.toHaveBeenCalled();
     expect(after.bursts).toEqual([]);
     expect(after.numbers).toEqual([]);
   });

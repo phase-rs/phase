@@ -7128,6 +7128,652 @@
     ],
     "viewer": 1
   },
+  "fog_trampler_in_swarm": {
+    "cards": {
+      "1": "Llanowar Elves",
+      "10": "Llanowar Elves",
+      "11": "Llanowar Elves",
+      "12": "Llanowar Elves",
+      "13": "War Mammoth",
+      "14": "Grizzly Bears",
+      "15": "Fog",
+      "2": "Llanowar Elves",
+      "3": "Llanowar Elves",
+      "4": "Llanowar Elves",
+      "5": "Llanowar Elves",
+      "6": "Llanowar Elves",
+      "7": "Llanowar Elves",
+      "8": "Llanowar Elves",
+      "9": "Llanowar Elves"
+    },
+    "responses": [
+      {
+        "combat": {
+          "attacked_defenders_this_combat": {
+            "0": [
+              1
+            ]
+          },
+          "attacked_permanent_kinds": {},
+          "attacked_permanents": {},
+          "attackers": [
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 1
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 2
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 3
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 4
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 5
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 6
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 7
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 8
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 9
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 10
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 11
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 12
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": true,
+              "defending_player": 1,
+              "object_id": 13
+            }
+          ],
+          "attacking_incarnations_this_combat": [
+            {
+              "incarnation": 1,
+              "object_id": 1
+            },
+            {
+              "incarnation": 1,
+              "object_id": 2
+            },
+            {
+              "incarnation": 1,
+              "object_id": 3
+            },
+            {
+              "incarnation": 1,
+              "object_id": 4
+            },
+            {
+              "incarnation": 1,
+              "object_id": 5
+            },
+            {
+              "incarnation": 1,
+              "object_id": 6
+            },
+            {
+              "incarnation": 1,
+              "object_id": 7
+            },
+            {
+              "incarnation": 1,
+              "object_id": 8
+            },
+            {
+              "incarnation": 1,
+              "object_id": 9
+            },
+            {
+              "incarnation": 1,
+              "object_id": 10
+            },
+            {
+              "incarnation": 1,
+              "object_id": 11
+            },
+            {
+              "incarnation": 1,
+              "object_id": 12
+            },
+            {
+              "incarnation": 1,
+              "object_id": 13
+            }
+          ],
+          "blocker_assignments": {
+            "13": [
+              14
+            ]
+          },
+          "blocker_to_attacker": {
+            "14": [
+              13
+            ]
+          },
+          "blockers_declared_by": [
+            1
+          ],
+          "chosen_block_pairs": null,
+          "creature_attacked_defenders_this_combat": {
+            "1": [
+              1
+            ],
+            "10": [
+              1
+            ],
+            "11": [
+              1
+            ],
+            "12": [
+              1
+            ],
+            "13": [
+              1
+            ],
+            "2": [
+              1
+            ],
+            "3": [
+              1
+            ],
+            "4": [
+              1
+            ],
+            "5": [
+              1
+            ],
+            "6": [
+              1
+            ],
+            "7": [
+              1
+            ],
+            "8": [
+              1
+            ],
+            "9": [
+              1
+            ]
+          },
+          "creature_blocked_attackers_this_combat": [
+            {
+              "attacker": {
+                "incarnation": 1,
+                "object_id": 13
+              },
+              "blocker": {
+                "incarnation": 1,
+                "object_id": 14
+              }
+            }
+          ],
+          "damage_assignments": {},
+          "damage_step_index": 12,
+          "declared_block_pairs": [
+            [
+              14,
+              13
+            ]
+          ],
+          "first_strike_done": false,
+          "first_strike_participants": [],
+          "pending_blocker_declaration_events": [],
+          "pending_damage": [
+            [
+              1,
+              {
+                "amount": 1,
+                "target": {
+                  "Player": 1
+                }
+              }
+            ],
+            [
+              2,
+              {
+                "amount": 1,
+                "target": {
+                  "Player": 1
+                }
+              }
+            ],
+            [
+              3,
+              {
+                "amount": 1,
+                "target": {
+                  "Player": 1
+                }
+              }
+            ],
+            [
+              4,
+              {
+                "amount": 1,
+                "target": {
+                  "Player": 1
+                }
+              }
+            ],
+            [
+              5,
+              {
+                "amount": 1,
+                "target": {
+                  "Player": 1
+                }
+              }
+            ],
+            [
+              6,
+              {
+                "amount": 1,
+                "target": {
+                  "Player": 1
+                }
+              }
+            ],
+            [
+              7,
+              {
+                "amount": 1,
+                "target": {
+                  "Player": 1
+                }
+              }
+            ],
+            [
+              8,
+              {
+                "amount": 1,
+                "target": {
+                  "Player": 1
+                }
+              }
+            ],
+            [
+              9,
+              {
+                "amount": 1,
+                "target": {
+                  "Player": 1
+                }
+              }
+            ],
+            [
+              10,
+              {
+                "amount": 1,
+                "target": {
+                  "Player": 1
+                }
+              }
+            ],
+            [
+              11,
+              {
+                "amount": 1,
+                "target": {
+                  "Player": 1
+                }
+              }
+            ],
+            [
+              12,
+              {
+                "amount": 1,
+                "target": {
+                  "Player": 1
+                }
+              }
+            ]
+          ],
+          "regular_damage_done": false,
+          "removed_attacker_defenders": [],
+          "removed_attackers_this_combat": []
+        },
+        "events": [
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "amount": 2,
+              "hits": [
+                {
+                  "amount": 2,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 14
+                }
+              ],
+              "is_combat": true,
+              "source_id": 0,
+              "target": {
+                "Object": 13
+              }
+            },
+            "type": "DamagePrevented"
+          },
+          {
+            "data": {
+              "amount": 2,
+              "hits": [
+                {
+                  "amount": 2,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 13
+                }
+              ],
+              "is_combat": true,
+              "source_id": 0,
+              "target": {
+                "Object": 14
+              }
+            },
+            "type": "DamagePrevented"
+          },
+          {
+            "data": {
+              "amount": 13,
+              "hits": [
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 1
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 2
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 3
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 4
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 5
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 6
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 7
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 8
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 9
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 10
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 11
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 12
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 13
+                }
+              ],
+              "is_combat": true,
+              "source_id": 0,
+              "target": {
+                "Player": 1
+              }
+            },
+            "type": "DamagePrevented"
+          }
+        ]
+      }
+    ],
+    "viewer": 1
+  },
   "fog_two_attackers": {
     "cards": {
       "1": "Grizzly Bears",

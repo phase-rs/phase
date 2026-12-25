@@ -8,7 +8,8 @@ import { createCardVfxPresenter } from "../../../animation/presenters/cardVfx.ts
 import type { ClassicPresenter } from "../../../animation/presenters/types.ts";
 import { usePreventionCues } from "../../../animation/preventionCues.ts";
 import { stepLandings } from "../../../animation/stepLandings.ts";
-import { GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS, type StepEffect } from "../../../animation/types.ts";
+import { GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS } from "../../../animation/types.ts";
+import { stepsOf } from "../../../test/preventedDamageBatches.ts";
 import { ParticleCanvas, type ParticleCanvasHandle } from "../ParticleCanvas.tsx";
 import { COMBAT_COLOR, DAMAGE_COLOR, damageFlurryProjectileCount, WHITE } from "../particleEffects.ts";
 import type { RGB } from "../particleSystem.ts";
@@ -100,14 +101,11 @@ const flurry = (totalDamage: number) =>
   paintFrames((handle) => handle.damageFlurry([FROM], TO, HITS, totalDamage, DELAY));
 
 /** The same flurry through the choreography, with the real particle canvas behind it. */
-function presented(totalDamage: number, prevented: number) {
+function presented(name: string) {
   let cues: number[] = [];
   const painted = paintFrames((handle) => {
-    const effect: StepEffect = {
-      event: { type: "GroupedDamageFlurry", data: { player_id: 1, source_ids: [7], total_damage: totalDamage, hit_count: HITS } },
-      duration: 500,
-      prevented: [prevented],
-    };
+    const effect = stepsOf(name).flat().flatMap(({ effects }) => effects)
+      .find(({ event }) => event.type === "GroupedDamageFlurry")!;
     const timers: (() => void)[] = [];
     let layerImpact: (() => void) | undefined;
     const stepEffects = [effect];
@@ -211,14 +209,14 @@ describe("ParticleCanvas damage flurry", () => {
   });
 
   it("shows a fully prevented flurry as travel and one shield", () => {
-    const { painted, cues } = presented(0, HITS);
+    const { painted, cues } = presented("fog_swarm");
 
     expect(cues).toEqual([HITS]);
     expectTravelOnly(painted);
   });
 
   it("bursts a partial flurry for what landed, with one shield for the rest", () => {
-    const { painted, cues } = presented(8, 4);
+    const { painted, cues } = presented("elves_mending_hands");
 
     expect(cues).toEqual([4]);
     expect(impact(painted)).toEqual(impact(flurry(8)));

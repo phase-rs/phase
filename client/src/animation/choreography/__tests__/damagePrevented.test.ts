@@ -5,9 +5,10 @@ import { batch, stateFor } from "../../../test/preventedDamageBatches.ts";
 import type { ChoreographyContext, ClassicPresenter } from "../../presenters/types.ts";
 import { createCardVfxPresenter } from "../../presenters/cardVfx.ts";
 import { normalizeEvents } from "../../eventNormalizer.ts";
-import { PREVENTION_SHIELD_FADE, PREVENTION_SHIELD_MS, usePreventionCues } from "../../preventionCues.ts";
+import { PREVENTION_READ_MS, PREVENTION_SHIELD_FADE, PREVENTION_SHIELD_MS, usePreventionCues } from "../../preventionCues.ts";
 import type { StepEffect } from "../../types.ts";
 import { presentDamagePrevented } from "../damagePrevented.ts";
+import { showPreventionShield } from "../preventionShield.ts";
 import { presentEffect } from "../index.ts";
 
 function classicPresenter(): ClassicPresenter {
@@ -87,6 +88,12 @@ describe("prevented damage", () => {
     const steps = normalizeEvents(reports, { preEventState: stateFor(fixture.cards, body.combat) });
     expect(steps).toHaveLength(1);
     expect(steps[0]!.effects).toHaveLength(3);
+  });
+
+  it("gives each of three shields of one hit time to be read, also when the next hit follows sooner", () => {
+    const context = { pace: 1, reduceMotion: false, classic: classicPresenter() } as unknown as ChoreographyContext;
+    showPreventionShield(context, { Player: 1 }, { prevented: [1, 1, 1], shieldMs: 170 });
+    expect(usePreventionCues.getState().cues.map(({ waitMs }) => waitMs)).toEqual([0, PREVENTION_READ_MS, 2 * PREVENTION_READ_MS]);
   });
 
   it("shows nothing at speed 0", () => {

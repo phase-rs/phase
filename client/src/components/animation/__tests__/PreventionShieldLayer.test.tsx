@@ -4,6 +4,8 @@ import { cleanup, render, screen } from "@testing-library/react";
 
 import type { TargetRef } from "../../../adapter/types.ts";
 import { PREVENTION_SHIELD_FADE, PREVENTION_SHIELD_MS, usePreventionCues } from "../../../animation/preventionCues.ts";
+import { showPreventionShield } from "../../../animation/choreography/preventionShield.ts";
+import type { ClassicPresenter } from "../../../animation/presenters/types.ts";
 import * as slams from "../CardSlamAnimation.tsx";
 import { PreventionShieldLayer } from "../PreventionShieldLayer.tsx";
 
@@ -87,6 +89,53 @@ describe("PreventionShieldLayer", () => {
     expect(container.querySelectorAll("[data-prevention-shield]")).toHaveLength(2);
   });
 
+  it("glides aside when the next hit's shield comes", async () => {
+    vi.useRealTimers();
+    const { container } = render(<PreventionShieldLayer />);
+    const show = (amount: number, hit: number) => act(() => usePreventionCues.getState().show({
+      target: { Player: 1 }, hit, holdMs: PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE,
+      at: { x: 200, y: 200 }, underBar: true, amount, froms: [], size: 76, sideBySide: true, speed: 1,
+    }));
+    const xOf = (index: number) => {
+      const { transform } = container.querySelectorAll<HTMLElement>("[data-prevention-shield]")[index]!.style;
+      return parseFloat(/translateX\((-?[\d.]+)px\)/.exec(transform)?.[1] ?? "0");
+    };
+    show(1, 1);
+    await new Promise((done) => setTimeout(done, 40));
+    show(4, 2);
+    // The new shield stands on its own side from the start; the one before it sets off from the middle.
+    expect([xOf(0), xOf(1)]).toEqual([0, 38]);
+    const seen: number[] = [];
+    await vi.waitFor(() => {
+      seen.push(xOf(0));
+      expect(seen.at(-1)).toBe(-38);
+    }, { timeout: 1000, interval: 8 });
+    expect(seen.some((x) => x < 0 && x > -38)).toBe(true);
+    expect(seen).toEqual([...seen].sort((a, b) => b - a));
+  });
+
+  // Card and power/toughness boxes as the browser drew them on a phone held sideways, a phone held upright and a desktop.
+  it.each([
+    { width: 61.47, height: 88.89, ptTop: 78.66 },
+    { width: 103.28, height: 144.61, ptTop: 129.14 },
+    { width: 107.14, height: 150, ptTop: 134.41 },
+  ])("keeps clear of the power and toughness of a $width px card, also while it stamps", ({ width, height, ptTop }) => {
+    const { container } = render(<PreventionShieldLayer />);
+    const card = new DOMRect(300, 100, width, height);
+    act(() => showPreventionShield({
+      pace: 1, reduceMotion: false,
+      classic: {
+        damageTargetPosition: () => ({ x: card.x + width / 2, y: card.y + height / 2 }),
+        objectRect: () => card,
+      } as unknown as ClassicPresenter,
+    }, { Object: 5 }, { prevented: [2] }));
+    const { top, height: tall, transformOrigin } = container.querySelector<HTMLElement>("[data-prevention-shield]")!.style;
+    expect(parseFloat(top) + parseFloat(tall)).toBeLessThanOrEqual(card.y + ptTop);
+    expect(usePreventionCues.getState().cues[0]!.sideBySide).toBe(width >= 80);
+    // Its lower edge is the point it grows from.
+    expect(transformOrigin).toMatch(/^50% 100%/);
+  });
+
   it("stands lower with its drop than without one", () => {
     const { container } = render(<PreventionShieldLayer />);
     const topFor = (drop?: number) => {
@@ -123,6 +172,24 @@ describe("PreventionShieldLayer", () => {
     // The viewer's own bar sits on the screen's edge.
     const bar = window.innerHeight - 17;
     expect(boxAt(bar)[1]).toBeLessThan(bar);
+  });
+
+  it.each([[20, 0], [500, 424], [1010, 848]])("keeps a player's two shields on the screen: plate at %i px", (x, left) => {
+    vi.stubGlobal("innerWidth", 1000);
+    try {
+      const { container } = render(<PreventionShieldLayer />);
+      act(() => {
+        for (const hit of [1, 2]) usePreventionCues.getState().show({
+          target: { Player: 1 }, hit, holdMs: PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE,
+          at: { x, y: 200 }, underBar: true, amount: hit, froms: [], size: 76, sideBySide: true, speed: 1,
+        });
+      });
+      const second = container.querySelectorAll<HTMLElement>("[data-prevention-shield]")[1]!.style;
+      const shift = parseFloat(/translateX\((-?[\d.]+)px\)/.exec(second.transform)?.[1] ?? "0");
+      expect(parseFloat(second.left) + shift).toBe(left + 76);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("follows the copy that swings for a card lifted out of a scrolling row", () => {

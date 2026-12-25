@@ -10,11 +10,15 @@ export const PREVENTION_SHIELD_MS = 800;
 export const PREVENTION_STREAK_MS = 180;
 /** A shield starts to fade at this share of its time. */
 export const PREVENTION_SHIELD_FADE = 0.8;
+/** Every amount stands at least this long before another takes its place, at normal speed. */
+export const PREVENTION_READ_MS = 250;
+/** How much longer the newest shield stands than the last one beside it, at normal speed. */
+const OUTLASTS_MS = 100;
 
 /** One shield over one protected creature or player. */
 export interface PreventionCue {
   id: number;
-  /** Who was protected: a target shows one shield at a time. */
+  /** Who was protected: a target shows one shield at a time, or two hits' side by side. */
   target: TargetRef;
   /** The hit it belongs to (`StepEffect.shieldHit`). */
   hit?: number;
@@ -36,10 +40,10 @@ export interface PreventionCue {
   sideBySide?: boolean;
   /** Which half it stands on while it shares the spot with another hit's shield: the earlier hit's is on the left. */
   side?: "left" | "right";
-  /** How long it is on screen, when that is less than its normal time. */
+  /** How long it is on screen, when that is not its normal time. */
   lastsMs?: number;
   speed: number;
-  /** How long the shield waits for the one before it of the same hit. */
+  /** How long the shield waits for those before it. */
   waitMs: number;
   /** When it stamps, on the `performance.now` clock. */
   stampsAt: number;
@@ -48,8 +52,6 @@ export interface PreventionCue {
 interface PreventionCueStore {
   cues: PreventionCue[];
   show: (cue: Omit<PreventionCue, "id" | "waitMs" | "stampsAt" | "side" | "lastsMs">) => void;
-  /** The hit `next` lands on `target` in `ms`: earlier hits' shields still waiting there share that time, so each is seen before it. */
-  hurry: (target: TargetRef, ms: number, next?: number) => void;
   /** The shield stamps: it takes the place of every one before it on its target, but not of the other hit's beside it. */
   stamp: (id: number) => void;
   remove: (id: number) => void;
@@ -67,34 +69,40 @@ export const usePreventionCues = create<PreventionCueStore>((set) => ({
   show: (cue) => set(({ cues }) => {
     const now = performance.now();
     const streakMs = streakMsOf(cue);
-    // Never for an earlier hit's shields: the moment of its own hit counts, also when that hit came in an earlier batch.
-    const free = cues.filter(({ hit, target }) => hit === cue.hit && sameTarget(target, cue.target)).map(({ stampsAt, holdMs }) => stampsAt + holdMs);
-    const stampsAt = Math.max(now + streakMs, ...free);
-    const unseen = cues.filter((other) => other.hit !== cue.hit && other.stampsAt > stampsAt && sameTarget(other.target, cue.target));
-    if (!unseen.length) return { cues: [...cues, { ...cue, id: (nextId += 1), waitMs: stampsAt - streakMs - now, stampsAt }] };
-    // This hit landed at once and left an earlier hit's waiting shields no time. They take turns beside this one and are gone
-    // before it; where two don't fit, they and this one share its time.
-    const turnMs = cue.holdMs / (unseen.length + (cue.sideBySide ? 0 : 1));
-    const late = unseen.map((other, index): PreventionCue => {
-      const turn = stampsAt + index * turnMs;
-      return { ...other, id: (nextId += 1), froms: [], waitMs: turn - now, stampsAt: turn, holdMs: turnMs, lastsMs: turnMs, side: cue.sideBySide ? "left" : undefined };
+    const readMs = PREVENTION_READ_MS * cue.speed;
+    const here = cues.filter(({ target }) => sameTarget(target, cue.target));
+    const own = here.filter(({ hit }) => hit === cue.hit);
+    const lands = now + streakMs;
+    const placed = (stampsAt: number, beside: readonly PreventionCue[], side?: PreventionCue["side"]): PreventionCue => {
+      const lifeMs = PREVENTION_SHIELD_MS * cue.speed;
+      const ends = beside.map((other) => other.stampsAt + (other.lastsMs ?? lifeMs) + OUTLASTS_MS * cue.speed);
+      return { ...cue, id: (nextId += 1), waitMs: stampsAt - streakMs - now, stampsAt, side, lastsMs: Math.max(lifeMs, ...ends.map((end) => end - stampsAt)) };
+    };
+    if (own.length) {
+      const stampsAt = Math.max(lands, ...own.map((other) => other.stampsAt + other.holdMs));
+      return { cues: [...cues, placed(stampsAt, here.filter(({ side }) => side === "left"), own[0]!.side)] };
+    }
+    // Earlier hits' amounts nobody had time to read: they keep their turns, beside this shield or, where two don't fit, before it.
+    const unread = here.filter((other) => other.stampsAt + readMs > lands).sort((a, b) => a.stampsAt - b.stampsAt);
+    if (!unread.length) return { cues: [...cues, placed(lands, [])] };
+    const side = cue.sideBySide ? "left" : undefined;
+    let turn = lands;
+    const earlier = unread.map((other, index): PreventionCue => {
+      if (index === 0 && other.stampsAt <= lands) {
+        // It is up already: it stays, and moves aside.
+        turn = (cue.sideBySide ? lands : other.stampsAt) + readMs;
+        return { ...other, side };
+      }
+      const stampsAt = turn;
+      turn += readMs;
+      return { ...other, id: (nextId += 1), froms: [], waitMs: stampsAt - now, stampsAt, side, lastsMs: readMs / PREVENTION_SHIELD_FADE };
     });
-    const own = cue.sideBySide ? stampsAt : stampsAt + unseen.length * turnMs;
     return { cues: [
-      ...cues.filter((other) => !unseen.includes(other)),
-      ...late,
-      { ...cue, id: (nextId += 1), waitMs: own - streakMs - now, stampsAt: own, ...(cue.sideBySide ? { side: "right" } : { holdMs: turnMs }) },
+      // One already read makes room on the left at once.
+      ...cues.filter((other) => !unread.includes(other) && !(other.side === "left" && here.includes(other))),
+      ...earlier,
+      cue.sideBySide ? placed(lands, earlier, "right") : placed(turn, []),
     ] };
-  }),
-  hurry: (target, ms, next) => set(({ cues }) => {
-    const now = performance.now();
-    const waiting = cues.filter((cue) => cue.stampsAt > now && cue.hit !== next && sameTarget(cue.target, target));
-    const turn = (cue: PreventionCue) => Math.min(cue.stampsAt, now + (ms * (waiting.indexOf(cue) + 1)) / (waiting.length + 1));
-    if (!(ms > 0) || waiting.every((cue) => turn(cue) === cue.stampsAt)) return {};
-    // A new id draws it afresh, with its new times.
-    return { cues: cues.map((cue) => waiting.includes(cue)
-      ? { ...cue, id: (nextId += 1), froms: [], waitMs: turn(cue) - now, stampsAt: turn(cue) }
-      : cue) };
   }),
   stamp: (id) => set(({ cues }) => {
     const stamped = cues.find((cue) => cue.id === id);

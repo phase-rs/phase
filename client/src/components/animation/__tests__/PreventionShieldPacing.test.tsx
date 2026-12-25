@@ -8,7 +8,7 @@ import { COMBAT_STRIKE_BANDS } from "../../../animation/combatStrike.ts";
 import { createCardVfxPresenter } from "../../../animation/presenters/cardVfx.ts";
 import type { ChoreographyContext, ClassicPresenter } from "../../../animation/presenters/types.ts";
 import {
-  PREVENTION_SHIELD_FADE, PREVENTION_SHIELD_MS, usePreventionCues, type PreventionCue,
+  PREVENTION_READ_MS, PREVENTION_SHIELD_FADE, PREVENTION_SHIELD_MS, usePreventionCues, type PreventionCue,
 } from "../../../animation/preventionCues.ts";
 import type { AnimationStep, StepEffect, VfxQuality } from "../../../animation/types.ts";
 import { stepsOf } from "../../../test/preventedDamageBatches.ts";
@@ -207,6 +207,19 @@ function readableRuns(samples: readonly Sample[]): ReadableRun[] {
   return [...runs.values()];
 }
 
+/** Every amount stands long enough to read, never more than two at once, and of two the earlier hit's is on the left and gone first. */
+function expectEachReadable(samples: readonly Sample[]): void {
+  for (const { from, to } of readableRuns(samples)) expect(to + 10 - from).toBeGreaterThanOrEqual(PREVENTION_READ_MS);
+  for (const { readable } of samples) {
+    expect(readable.length).toBeLessThanOrEqual(2);
+    if (readable.length < 2) continue;
+    expect(readable.map(({ side }) => side)).toEqual(["left", "right"]);
+    const [left, right] = readable as [PreventionCue, PreventionCue];
+    expect(samples.findLast(({ cues }) => cues.some(({ id }) => id === left.id))!.at)
+      .toBeLessThan(samples.findLast(({ cues }) => cues.some(({ id }) => id === right.id))!.at);
+  }
+}
+
 function shieldElements(container: HTMLElement): HTMLElement[] {
   return [...container.querySelectorAll<HTMLElement>("[data-prevention-shield]")];
 }
@@ -319,29 +332,26 @@ describe("prevention shield pacing", () => {
       try {
         const timeline = play(steps, container, source);
         expect(timeline.samples.every((sample) => sample.rendered === sample.cues.length)).toBe(true);
-        expect(timeline.samples.every((sample) => sample.readable.length <= 1)).toBe(true);
+        expectEachReadable(timeline.samples);
         const runs = readableRuns(timeline.samples);
-        expect(runs.map(({ cue }) => cue.amount)).toEqual(amounts);
+        expect(runs.map(({ cue }) => cue.amount).sort()).toEqual(amounts);
 
-        const [firstLanding, secondLanding] = timeline.landings as [number, number];
-        // Each response's first shield (the second response's shields start at readable index 2).
-        for (const [hitIndex, runIndex] of [[0, 0], [1, 2]] as const) {
-          const cue = runs[runIndex]!.cue;
-          expect(cue.stampsAt - timeline.origin).toBeGreaterThanOrEqual(timeline.landings[hitIndex]!);
-          expect(cue.stampsAt - timeline.origin).toBeLessThanOrEqual(timeline.landings[hitIndex]! + 10);
+        const hits = [...new Set(runs.map(({ cue }) => cue.hit))];
+        expect(hits).toHaveLength(2);
+        // Each hit's first shield stamps as that hit lands.
+        for (const [index, hit] of hits.entries()) {
+          const first = Math.min(...runs.filter(({ cue }) => cue.hit === hit).map(({ from }) => from));
+          expect(first).toBeGreaterThanOrEqual(timeline.landings[index]!);
+          expect(first).toBeLessThanOrEqual(timeline.landings[index]! + 10);
         }
-        // The first response's second shield is seen for at least 80 ms before the second landing.
-        const second = runs[1]!;
-        expect(second.to - second.from).toBeGreaterThanOrEqual(80);
-        expect(second.cue.stampsAt - timeline.origin).toBeGreaterThanOrEqual(firstLanding);
-        expect(second.to).toBeLessThanOrEqual(secondLanding);
+        expect(timeline.samples.at(-1)!.cues).toEqual([]);
       } finally {
         source.remove();
       }
     },
   );
 
-  it("keeps the earlier hit's unseen shield beside the Wurm's single 4 at minimal quality, then gives it up first", () => {
+  it("shows both of the Knight's 1s beside the Wurm's 4 at minimal quality, each to be read, and gone first", () => {
     const steps = stepsFor("knight_then_wurm");
     expect(steps).toHaveLength(2);
     const [knight, wurm] = steps as [AnimationStep, AnimationStep];
@@ -357,109 +367,74 @@ describe("prevention shield pacing", () => {
       act(() => { presentEffect(hitOf(wurm), contextFor(wurm.effects, source, { vfxQuality: "minimal" })); });
       act(() => { vi.advanceTimersByTime(0); });
 
-      const both = readableShields(container);
-      expect(both).toHaveLength(2);
-      expect(both.map(({ element }) => element.textContent)).toEqual(["1", "4"]);
-      const [left, right] = both as [{ cue: PreventionCue; element: HTMLElement }, { cue: PreventionCue; element: HTMLElement }];
-      expect(left.cue.side).toBe("left");
-      expect(right.cue.side).toBe("right");
-      expect(left.cue.sideBySide).toBe(true);
-      expect(right.cue.sideBySide).toBe(true);
-      expect(left.cue.hit).toBe(hitOf(knight).shieldHit);
-      expect(right.cue.hit).toBe(hitOf(wurm).shieldHit);
-      expect(left.cue.hit).not.toBe(right.cue.hit);
-      expect(parseFloat(left.element.style.top)).toBeCloseTo(parseFloat(right.element.style.top));
-      expect(parseFloat(right.element.style.left) - parseFloat(left.element.style.left)).toBeCloseTo(left.cue.size);
-      const leftEnds = left.cue.stampsAt + (left.cue.lastsMs ?? PREVENTION_SHIELD_MS);
-      const rightEnds = right.cue.stampsAt + (right.cue.lastsMs ?? PREVENTION_SHIELD_MS);
-      expect(leftEnds).toBeLessThan(rightEnds);
-
-      act(() => { vi.advanceTimersByTime(640); });
-      expect(usePreventionCues.getState().cues.map(({ amount }) => amount)).toEqual([4]);
-      expect(readableShields(container).map(({ element }) => element.textContent)).toEqual(["4"]);
-      act(() => { vi.advanceTimersByTime(160); });
-      expect(usePreventionCues.getState().cues).toEqual([]);
+      // The first 1 has been up for 100 ms: it moves to the left, and the other 1 follows it there.
+      const both = () => readableShields(container).map(({ cue, element }) => [cue.side, element.textContent, cue.hit]);
+      const [first, second] = [hitOf(knight).shieldHit, hitOf(wurm).shieldHit];
+      expect(first).not.toBe(second);
+      expect(both()).toEqual([["left", "1", first], ["right", "4", second]]);
+      const [left, right] = shieldElements(container).filter((element) => element.style.visibility === "visible");
+      expect(left!.style.top).toBe(right!.style.top);
+      const samples: Sample[] = [];
+      for (let at = 0; at <= 1500; at += 10) {
+        samples.push(sampleStore(container, at));
+        if (at === PREVENTION_READ_MS) expect(both()).toEqual([["left", "1", first], ["right", "4", second]]);
+        act(() => { vi.advanceTimersByTime(10); });
+      }
+      expectEachReadable(samples);
+      expect(readableRuns(samples).map(({ cue }) => cue.amount)).toEqual([1, 4, 1]);
       expect(shieldElements(container)).toHaveLength(0);
     } finally {
       source.remove();
     }
   });
 
-  // The two tests below drive the store itself with plain numbers: it knows no cards, only amounts per hit.
-  it("shows two shields of one creature target one after another without side-by-side room", () => {
-    const target = { Object: 50 };
-    const source = sourceElement();
+  // Below, the store alone, with plain numbers: it knows no cards, only amounts per hit.
+  it.each([
+    ["side by side where two fit", true, [1, 7, 2, 3, 4]],
+    ["one after another on the smallest card", false, [1, 2, 3, 4, 7]],
+  ] as [string, boolean, number[]][])("gives each amount its time when the next hit lands at once: %s", (_name, sideBySide, order) => {
     const { container } = render(<PreventionShieldLayer />);
-    try {
-      const show = (amount: number, hit: number) => usePreventionCues.getState().show({
-        target, hit, holdMs: HOLD_MS, at: { x: 200, y: 200 }, underBar: false,
-        amount, froms: [], size: 60, sideBySide: false, speed: 1,
-      });
-      const samples: Sample[] = [];
-      for (let at = 0; at <= 2500; at += 10) {
-        if (at === 0) act(() => { show(1, 1); show(1, 1); });
-        if (at === 100) act(() => { show(4, 2); show(2, 2); });
-        act(() => { vi.advanceTimersByTime(0); });
-        samples.push(sampleStore(container, at));
-        act(() => { vi.advanceTimersByTime(10); });
-      }
-      const runs = readableRuns(samples);
-      expect(runs.map(({ cue }) => cue.amount)).toEqual([1, 1, 4, 2]);
-      expect(runs.map(({ cue }) => cue.hit)).toEqual([1, 1, 2, 2]);
-      expect(runs.map(({ cue }) => cue.id)).toEqual(runs.map(({ cue }) => cue.id).sort((a, b) => a - b));
-      expect(samples.every((sample) => sample.readable.length <= 1)).toBe(true);
-      expect(samples.at(-1)!.cues).toEqual([]);
-    } finally {
-      source.remove();
+    const show = (amount: number, hit: number) => usePreventionCues.getState().show({
+      target: { Object: 60 }, hit, holdMs: HOLD_MS, at: { x: 200, y: 200 }, underBar: false,
+      amount, froms: [], size: 40, sideBySide, speed: 1,
+    });
+    const samples: Sample[] = [];
+    for (let at = 0; at <= 2500; at += 10) {
+      if (at === 0) act(() => { show(1, 1); show(2, 1); show(3, 1); show(4, 1); });
+      if (at === 30) act(() => { show(7, 2); });
+      act(() => { vi.advanceTimersByTime(0); });
+      samples.push(sampleStore(container, at));
+      act(() => { vi.advanceTimersByTime(10); });
     }
+    expectEachReadable(samples);
+    expect(readableRuns(samples).map(({ cue }) => cue.amount)).toEqual(order);
+    expect(Math.max(...samples.map(({ readable }) => readable.length))).toBe(sideBySide ? 2 : 1);
+    expect(samples.at(-1)!.cues).toEqual([]);
   });
 
-  it("shows three late shields in turn beside a new one, without ever showing more than two at once", () => {
-    const target = { Object: 60 };
-    const source = sourceElement();
+  it.each([true, false])("loses no amount of three hits that land at once (side by side: %s)", (sideBySide) => {
     const { container } = render(<PreventionShieldLayer />);
-    try {
-      const show = (amount: number, hit: number) => usePreventionCues.getState().show({
-        target, hit, holdMs: HOLD_MS, at: { x: 200, y: 200 }, underBar: false,
-        amount, froms: [], size: 60, sideBySide: true, speed: 1,
-      });
-      const samples: Sample[] = [];
-      for (let at = 0; at <= 1000; at += 10) {
-        if (at === 0) act(() => { show(1, 1); show(2, 1); show(3, 1); show(4, 1); });
-        if (at === 100) act(() => { show(7, 2); });
-        act(() => { vi.advanceTimersByTime(0); });
-        samples.push(sampleStore(container, at));
-        act(() => { vi.advanceTimersByTime(10); });
-      }
-      const runs = readableRuns(samples);
-      expect(runs.map(({ cue }) => cue.amount).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 7]);
-      for (const { cue } of runs) {
-        if (cue.amount === 7) expect(cue.side).toBe("right");
-        else if (cue.amount !== 1) expect(cue.side).toBe("left");
-      }
-      expect(samples.every((sample) => sample.readable.length <= 2)).toBe(true);
-      expect(Math.max(...samples.map((sample) => sample.readable.length))).toBe(2);
-      expect(samples.at(-1)!.cues).toEqual([]);
-    } finally {
-      source.remove();
+    const show = (amount: number, hit: number) => usePreventionCues.getState().show({
+      target: { Player: 1 }, hit, holdMs: PREVENTION_READ_MS, at: { x: 200, y: 200 }, underBar: true,
+      amount, froms: [], size: 76, sideBySide, speed: 1,
+    });
+    const samples: Sample[] = [];
+    for (let at = 0; at <= 3000; at += 10) {
+      if (at === 0) act(() => { show(1, 1); show(2, 1); });
+      if (at === 100) act(() => { show(3, 2); show(4, 2); });
+      if (at === 150) act(() => { show(5, 3); });
+      act(() => { vi.advanceTimersByTime(0); });
+      samples.push(sampleStore(container, at));
+      act(() => { vi.advanceTimersByTime(10); });
     }
-  });
-
-  it("leaves a hit's own waiting shield its time when more of that hit starts", () => {
-    const responses = stepsOf("crusader_armors", { pacingMultipliers: PACING });
-    const step = responses[0]![0]!;
-    const source = sourceElement();
-    try {
-      act(() => { presentEffect(hitOf(step), contextFor(step.effects, source, { vfxQuality: "minimal" })); });
-      const before = usePreventionCues.getState().cues;
-      expect(before).toHaveLength(2);
-      usePreventionCues.getState().hurry({ Player: 1 }, 200, hitOf(step).shieldHit);
-      expect(usePreventionCues.getState().cues).toBe(before);
-      usePreventionCues.getState().hurry({ Player: 1 }, 200);
-      expect(usePreventionCues.getState().cues.map(({ stampsAt }) => stampsAt - performance.now())).toEqual([0, 100]);
-    } finally {
-      source.remove();
+    const shown = new Map<number, number>();
+    for (const { readable } of samples) {
+      expect(readable.length).toBeLessThanOrEqual(sideBySide ? 2 : 1);
+      for (const { amount } of readable) shown.set(amount, (shown.get(amount) ?? 0) + 10);
     }
+    expect([...shown.keys()].sort()).toEqual([1, 2, 3, 4, 5]);
+    for (const time of shown.values()) expect(time).toBeGreaterThanOrEqual(PREVENTION_READ_MS);
+    expect(samples.at(-1)!.cues).toEqual([]);
   });
 
   it("shows fog_two_targets' shields on their own landings, the player's second after the first has gone", () => {

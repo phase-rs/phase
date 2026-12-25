@@ -354,6 +354,20 @@ describe("prevented damage batches written by the engine", () => {
     });
   });
 
+  it("fog_trampler_in_swarm: the blocked trampler's rest joins the flurry and its one shield", () => {
+    expect(play("fog_trampler_in_swarm")).toEqual([{
+      hits: [
+        ["War Mammoth", "Grizzly Bears", 0, [2]],
+        ["Grizzly Bears", "War Mammoth", 0, [2]],
+      ],
+      shields: [],
+    }]);
+    const flurries = stepsOf("fog_trampler_in_swarm")[0]!.flatMap(({ effects }) => effects)
+      .filter(({ event }) => event.type === "GroupedDamageFlurry");
+    expect(flurries).toHaveLength(1);
+    expect(flurries[0]).toMatchObject({ event: { data: { total_damage: 0, hit_count: 13 } }, prevented: [13] });
+  });
+
   it("ballista_awe_strike: both hits are noncombat", () => {
     for (const response of stepsOf("ballista_awe_strike")) {
       const hit = response.flatMap(({ effects }) => effects)

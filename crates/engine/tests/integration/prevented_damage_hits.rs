@@ -1733,6 +1733,37 @@ fn two_armors_stop_both_steps_of_a_double_strike_swarm() {
     assert_eq!(board.runner.life(P1), 20);
 }
 
+/// Fog over a swarm in which the one blocked attacker tramples over to P1.
+fn fog_trampler_in_swarm() -> Board {
+    let mut cards = vec![(P0, "Llanowar Elves", Zone::Battlefield); 12];
+    cards.extend([
+        (P0, "War Mammoth", Zone::Battlefield),
+        (P1, "Grizzly Bears", Zone::Battlefield),
+        (P1, "Fog", Zone::Hand),
+    ]);
+    let mut board = Board::new(&cards);
+    board.p1_casts("Fog", None);
+    let mut attackers = vec!["Llanowar Elves"; 12];
+    attackers.push("War Mammoth");
+    board.fight(&attackers, &[("Grizzly Bears", "War Mammoth")], no_choice);
+    board
+}
+
+#[test]
+fn fog_reports_a_swarm_and_a_trampler_together() {
+    let board = fog_trampler_in_swarm();
+    let outcomes = board.outcomes();
+    let [(dealt, reports)] = &outcomes[..] else {
+        panic!("expected one combat damage response");
+    };
+    assert!(dealt.is_empty());
+    let on_player = reports
+        .iter()
+        .find(|report| report.0 == TargetRef::Player(P1))
+        .expect("a report on P1");
+    assert_eq!((on_player.1, on_player.2.len()), (13, 13));
+}
+
 /// Two Heals stop White Knight's first strike, point by point; Mending Hands then
 /// takes 4 of Craw Wurm's regular damage.
 fn knight_then_wurm() -> Board {
@@ -2520,6 +2551,7 @@ fn prevented_damage_batches_match_the_adapter_fixture() {
         "altisaur_attacks": altisaur_attacks().wire(),
         "crusader_armors": crusader_armors().wire(),
         "crusader_swarm": crusader_swarm().wire(),
+        "fog_trampler_in_swarm": fog_trampler_in_swarm().wire(),
         "knight_then_wurm": knight_then_wurm().wire(),
         "elves_armor": elves_armor().wire(),
         "bears_armors": bears_armors().wire(),
