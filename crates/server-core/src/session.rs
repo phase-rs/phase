@@ -8982,6 +8982,77 @@ mod tests {
             .expect("supported persisted format config")
     }
 
+    /// CR 709.5: a restart keeps the triggers of both halves of a Room, each with its
+    /// door. Ritual Chamber is cast and Unholy Annex is unlocked.
+    #[test]
+    fn a_room_keeps_both_halves_over_a_restart() {
+        use engine::game::game_object::RoomDoor;
+        use engine::types::identifiers::ObjectId;
+        use engine::types::mana::{ManaType, ManaUnit};
+        use engine::types::triggers::TriggerMode;
+
+        let db = Arc::new(CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap());
+        let (mgr, code, _, _) = setup_two_player_game();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let room = scenario.add_real_card(P0, "Unholy Annex", Zone::Hand, &db);
+        for player in [P0, P1] {
+            for _ in 0..4 {
+                scenario.add_real_card(player, "Forest", Zone::Library, &db);
+            }
+        }
+        let mut runner = scenario.build();
+        engine::game::install_card_db(runner.state_mut(), Arc::clone(&db));
+        for color in [ManaType::Black, ManaType::Colorless] {
+            for _ in 0..5 {
+                let unit = ManaUnit::new(color, ObjectId(0), false, vec![]);
+                runner.state_mut().add_mana_to_pool(P0, unit).unwrap();
+            }
+        }
+        runner.cast(room).modal_back_face(true).resolve();
+        runner.advance_until_stack_empty();
+        runner
+            .act(GameAction::UnlockRoomDoor {
+                object_id: room,
+                door: RoomDoor::Left,
+            })
+            .expect("the door unlocks");
+        runner.advance_until_stack_empty();
+
+        let mut session = mgr.try_session(&code).unwrap();
+        session.game_started = true;
+        session.state = runner.state().clone();
+        bind_fresh_interaction_session(&mut session.state, &code);
+        let assert_both_halves = |session: &GameSession| {
+            let object = &session.state.objects[&room];
+            let doors: Vec<_> = object
+                .base_trigger_definitions
+                .iter()
+                .map(|trigger| (trigger.mode.clone(), trigger.room_door))
+                .collect();
+            assert_eq!(
+                doors,
+                [
+                    (TriggerMode::UnlockDoor, Some(RoomDoor::Right)),
+                    (TriggerMode::Phase, Some(RoomDoor::Left)),
+                ]
+            );
+            assert_eq!(object.name, "Unholy Annex // Ritual Chamber");
+        };
+        assert_both_halves(&session);
+        let once = round_trip_through_disk(&session, &db);
+        assert_both_halves(&once);
+        let twice = round_trip_through_disk(&once, &db);
+        assert_both_halves(&twice);
+
+        // One card, 2 life gained and 2 lost: the trigger works once.
+        let mut restored = GameRunner::from_state(twice.state.clone());
+        restored.advance_to_end_step();
+        restored.advance_until_stack_empty();
+        assert_eq!(restored.state().players[0].hand.len(), 1);
+        assert_eq!((restored.life(P0), restored.life(P1)), (22, 18));
+    }
+
     #[test]
     fn native_cube_pool_survives_start_and_disk_recovery_without_deduplication() {
         let db = Arc::new(CardDatabase::default());
