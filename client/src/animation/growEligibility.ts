@@ -1,0 +1,81 @@
+import type { GameObject, ObjectId } from "../adapter/types.ts";
+import { cardImageLookup } from "../services/cardImageLookup.ts";
+import {
+  getCardPrintings,
+  residentOraclePrintings,
+  resolveOracleIdSync,
+} from "../services/scryfall.ts";
+import type { PrintingEntry } from "../services/scryfall.ts";
+import { useGameStore } from "../stores/gameStore.ts";
+import { usePreferencesStore } from "../stores/preferencesStore.ts";
+import { skipsDrawMotion } from "./cardFlightTiming.ts";
+
+const ART_PRESERVING_FRAME_EFFECTS: Readonly<Record<string, true>> = { legendary: true };
+const NON_GROW_CORE_TYPES: Readonly<Record<string, true>> = { Battle: true, Planeswalker: true };
+const NON_GROW_SUBTYPES: Readonly<Record<string, true>> = { Saga: true, Class: true, Case: true };
+
+function hasNormalSingleFaceLayout(obj: GameObject): boolean {
+  if (obj.transformed || obj.flipped) return false;
+  if (obj.back_face != null) return false;
+  if (obj.merge_kind != null || (obj.merged_components?.length ?? 0) > 0) return false;
+  if (obj.is_emblem || obj.is_conspiracy) return false;
+  if (obj.case_state != null || obj.class_level != null) return false;
+  if (obj.name.includes(" // ")) return false;
+  const cardTypes = obj.card_types;
+  if (!cardTypes) return false;
+  if (cardTypes.core_types.some((type) => NON_GROW_CORE_TYPES[type] === true)) return false;
+  if (cardTypes.subtypes.some((type) => NON_GROW_SUBTYPES[type] === true)) return false;
+  return true;
+}
+
+function oracleIdFor(obj: GameObject): string | null {
+  const lookup = cardImageLookup(obj);
+  const oracleId = lookup.oracleId ?? resolveOracleIdSync(lookup.name);
+  return oracleId ? oracleId.toLowerCase() : null;
+}
+
+function scryfallImageIdentity(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const match = /^https?:\/\/([^/]+)\/(?:small|normal|large|art_crop)\/(front|back)\/[^/]+\/[^/]+\/([^/?#.]+)\.[a-z]+(?:[?#].*)?$/i.exec(url.trim());
+  if (!match || match[1]?.toLowerCase() !== "cards.scryfall.io") return null;
+  return `${match[2]?.toLowerCase()}/${match[3]?.toLowerCase()}`;
+}
+
+function isPlainModernFramePrinting(printing: PrintingEntry): boolean {
+  if (printing.frame !== "2015") return false;
+  if (printing.full_art !== false) return false;
+  if (!Array.isArray(printing.frame_effects)) return false;
+  if (printing.frame_effects.some((effect) => ART_PRESERVING_FRAME_EFFECTS[effect] !== true)) return false;
+  if (typeof printing.border_color !== "string" || printing.border_color === "borderless") return false;
+  return true;
+}
+
+export function growsIntoTile(
+  objectId: ObjectId,
+  shownImageUrl: string | null,
+): boolean {
+  if (usePreferencesStore.getState().battlefieldCardDisplay !== "art_crop") return false;
+  if (skipsDrawMotion()) return false;
+  const obj = useGameStore.getState().gameState?.objects[objectId];
+  if (!obj || obj.face_down) return false;
+  if (obj.display_source === "Token"
+    || (obj.is_token === true && obj.display_source !== "Card")) return false;
+  if (!hasNormalSingleFaceLayout(obj)) return false;
+  const identity = scryfallImageIdentity(shownImageUrl);
+  if (!identity) return false;
+  const oracleId = oracleIdFor(obj);
+  if (!oracleId) return false;
+  const printings = residentOraclePrintings(oracleId);
+  if (!printings || printings.length === 0) return false;
+  const printing = printings.find((entry) =>
+    entry.faces.some((face) => scryfallImageIdentity(face.normal) === identity));
+  return printing !== undefined && isPlainModernFramePrinting(printing);
+}
+
+export function warmGrowPrintings(objectId: ObjectId): void {
+  const obj = useGameStore.getState().gameState?.objects[objectId];
+  if (!obj) return;
+  const oracleId = oracleIdFor(obj);
+  if (!oracleId) return;
+  void getCardPrintings(oracleId).catch(() => undefined);
+}

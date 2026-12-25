@@ -576,7 +576,7 @@ function selectablePrintings(printings: readonly PrintingEntry[]): PrintingEntry
  * resident (`[]` when the catalog lacks the oracle), otherwise the list the
  * per-oracle loader retains, otherwise `undefined`.
  */
-function residentOraclePrintings(oracleId: string): PrintingEntry[] | undefined {
+export function residentOraclePrintings(oracleId: string): PrintingEntry[] | undefined {
   if (printingsDataResolved) {
     return Object.hasOwn(printingsDataResolved, oracleId) ? printingsDataResolved[oracleId] : [];
   }
