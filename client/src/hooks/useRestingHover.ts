@@ -53,6 +53,13 @@ export function landReorder(owner: string): void {
   }, STOPPED_MS));
 }
 
+/** Another game has started: no card of the old one is on its way any more, and none of its hovers waits. */
+export function forgetReorderFlights(): void {
+  for (const timer of reorderFlights.values()) window.clearTimeout(timer ?? undefined);
+  reorderFlights.clear();
+  waitingForRest.clear();
+}
+
 /** Runs `look` once no reordered card is on its way any more, unless the returned function calls it off.
  *  Null, and nothing runs, when none is on its way now. */
 export function afterReorderFlight(look: () => void): (() => void) | null {

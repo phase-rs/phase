@@ -75,13 +75,15 @@ function setup(overrides: {
   outcome?: (call: number) => Promise<DispatchOutcome>;
   insideHand?: boolean;
   restY?: () => number;
+  /** Whether a drop inside the hand changes the order. */
+  reorders?: boolean;
 } = {}) {
   let call = 0;
   const commitPlay = vi.fn(async (): Promise<DispatchOutcome | null> => {
     call += 1;
     return overrides.outcome ? overrides.outcome(call) : { status: "applied" };
   });
-  const commitReorder = vi.fn();
+  const commitReorder = vi.fn(() => overrides.reorders ?? true);
   const onCancel = vi.fn();
   const onRelease = vi.fn();
   const { result, rerender, unmount } = renderHook(
@@ -208,7 +210,7 @@ describe("useCardGesture", () => {
     expect(afterReorderFlight(hovered)).not.toBeNull();
     const calledOff = vi.fn();
     afterReorderFlight(calledOff)?.();
-    // The pointer has gone on to a card on the board: its preview opens at once.
+    // A board inspection request is accepted while hand hover waits.
     act(() => useUiStore.getState().inspectObject(77));
     expect(useUiStore.getState().inspectedObjectId).toBe(77);
     expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
@@ -218,6 +220,37 @@ describe("useCardGesture", () => {
     expect(calledOff).not.toHaveBeenCalled();
     expect(useUiStore.getState().inspectedObjectId).toBe(77);
     act(() => useUiStore.getState().inspectObject(null));
+  });
+
+  it("sends a card dropped back in its own slot home without holding back the hand's hover", () => {
+    animation.animate.mockImplementation(() => new Promise(() => {}));
+    const { result, commitReorder } = setup({ insideHand: true, reorders: false });
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 20, y: -10 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 20, y: -10 })));
+    expect(commitReorder).toHaveBeenCalledOnce();
+    expect(animation.animate).toHaveBeenCalledOnce();
+    expect(result.current.phase).toBe("Cancelled");
+    expect(afterReorderFlight(() => {})).toBeNull();
+  });
+
+  it.each(["flying", "caught"] as const)("puts a reordered card in its place when another game starts: %s", async (how) => {
+    animation.animate.mockImplementation(() => new Promise(() => {}));
+    const { result } = setup({ insideHand: true, restY: () => 12 });
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 90, y: -10 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 90, y: -10 })));
+    await vi.waitFor(() => expect(animation.animate).toHaveBeenCalledOnce());
+    if (how === "caught") act(() => result.current.surface.onPointerDownCapture(press(2)));
+    const { gameSessionGeneration } = useGameStore.getState();
+    try {
+      act(() => useGameStore.setState({ gameSessionGeneration: gameSessionGeneration + 1 }));
+      expect(result.current.phase).toBe("Idle");
+      expect(animation.animate).toHaveBeenLastCalledWith(expect.anything(), { x: 0, y: 12 }, { duration: 0 });
+      expect(afterReorderFlight(() => {})).toBeNull();
+    } finally {
+      useGameStore.setState({ gameSessionGeneration });
+    }
   });
 
   it("counts a reordered card as home when the pointer leaving it has replaced the height of its way", async () => {

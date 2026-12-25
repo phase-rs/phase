@@ -10,6 +10,7 @@ import { dispatchAction, dispatchActionWithOutcome } from "../../../game/dispatc
 import type { GameAction } from "../../../adapter/types.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { RETURN_SETTLE_FALLBACK_MS } from "../../../hooks/useCardGesture.ts";
 import { afterReorderFlight } from "../../../hooks/useRestingHover.ts";
 import { PlayerHand } from "../PlayerHand.tsx";
 
@@ -278,10 +279,9 @@ describe("slim hand drag band", () => {
     });
   });
 
-  it.each(["the card leaves the hand", "every hand is gone", "another game starts"] as const)("lets hover go on when %s while the dropped card is on its way", async (how) => {
+  it.each(["the card leaves the hand", "every hand is gone"] as const)("lets hover go on when %s while the dropped card is on its way", async (how) => {
     // The flight itself never reports an end.
     dragDouble.animate.mockImplementation(() => new Promise(() => {}));
-    const { gameSessionGeneration } = useGameStore.getState();
     try {
       setHand();
       const { container, unmount } = render(<PlayerHand slimBar />);
@@ -292,13 +292,57 @@ describe("slim hand drag band", () => {
       act(() => {
         const state = useGameStore.getState().gameState!;
         if (how === "every hand is gone") unmount();
-        else if (how === "another game starts") useGameStore.setState({ gameSessionGeneration: gameSessionGeneration + 1 });
         else useGameStore.setState({ gameState: { ...state, players: state.players.map((p) => (p.id === 0 ? { ...p, hand: HAND.slice(1) } : p)) } });
       });
       await vi.waitFor(() => expect(hovered).toHaveBeenCalledOnce(), { timeout: 3000 });
       expect(afterReorderFlight(() => {})).toBeNull();
     } finally {
+      dragDouble.animate.mockImplementation(async () => undefined);
+    }
+  });
+
+  it("ends the flight and the hover that waits for it when another game starts and the card stays on screen", async () => {
+    // Nothing but the new game ends the flight: the clock of the fallback moves only when told to.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    dragDouble.animate.mockImplementation(() => new Promise(() => {}));
+    const { gameSessionGeneration } = useGameStore.getState();
+    try {
+      setHand();
+      const { container } = render(<PlayerHand slimBar />);
+      container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
+      const card = container.querySelector(`[data-hand-card][data-object-id="${HAND[0]}"]`)!;
+      dragDouble.animate.mockClear();
+      drag(HAND[0], pan(500, BAND_ABOVE_RESTING_PEEK, -20));
+      await vi.waitFor(() => expect(dragDouble.animate).toHaveBeenCalled());
+      const hovered = vi.fn();
+      expect(afterReorderFlight(hovered), "a card is on its way").not.toBeNull();
+      act(() => useGameStore.setState({ gameSessionGeneration: gameSessionGeneration + 1 }));
+      expect(container.querySelector(`[data-hand-card][data-object-id="${HAND[0]}"]`), "React keeps the card").toBe(card);
+      expect(afterReorderFlight(() => {}), "hover is free at once").toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2 * RETURN_SETTLE_FALLBACK_MS); });
+      expect(hovered, "the old game's hover").not.toHaveBeenCalled();
+    } finally {
       useGameStore.setState({ gameSessionGeneration });
+      dragDouble.animate.mockImplementation(async () => undefined);
+    }
+  });
+
+  it("lifts the next card as usual after a card is dropped back in its own slot", () => {
+    vi.useFakeTimers();
+    // The way home never reports an end.
+    dragDouble.animate.mockImplementation(() => new Promise(() => {}));
+    try {
+      setHand();
+      const { container } = render(<PlayerHand slimBar />);
+      container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
+      // Right of every other card, where the last one already is.
+      drag(HAND[2], pan(500, BAND_ABOVE_RESTING_PEEK, -20));
+      expect(dispatchAction).not.toHaveBeenCalled();
+      const next = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND[1]}"]`)!;
+      fireEvent.pointerEnter(next, { pointerType: "mouse", pointerId: 1, buttons: 0 });
+      act(() => vi.advanceTimersByTime(100));
+      expect(next.closest("[data-hand-peek]")).toHaveAttribute("data-hand-peek", "active");
+    } finally {
       dragDouble.animate.mockImplementation(async () => undefined);
     }
   });
