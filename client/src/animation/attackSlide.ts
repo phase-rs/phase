@@ -211,6 +211,9 @@ interface SeatWatch {
 
 const seats = new Map<Element, SeatWatch>();
 
+/** How long a drawer's scroll has to rest before it is read again. */
+const DRAWER_SCROLL_REST_MS = 120;
+
 function watchArea(area: Element): SeatWatch {
   const listeners = new Set<(cards: SeatCard[]) => void>();
   let frame = 0;
@@ -234,8 +237,14 @@ function watchArea(area: Element): SeatWatch {
   moved.observe(area, { subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: ["style", "class"] });
   const resized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
   resized?.observe(area);
-  // Scrolling a crowded creature grid moves its cards toward or away from the line without changing any of them.
-  area.addEventListener("scroll", schedule, true);
+  // Scrolling a crowded creature grid moves its cards toward or away from the line without changing any of them. An open pile's drawer
+  // is read once its scroll rests: read every frame, each attacker in it is drawn again every frame, which a long pile cannot afford.
+  let rest = 0;
+  const scrolled = area.matches(AREA) ? schedule : () => {
+    window.clearTimeout(rest);
+    rest = window.setTimeout(schedule, DRAWER_SCROLL_REST_MS);
+  };
+  area.addEventListener("scroll", scrolled, true);
   return {
     listeners,
     resized,
@@ -243,7 +252,8 @@ function watchArea(area: Element): SeatWatch {
     stop: () => {
       moved.disconnect();
       resized?.disconnect();
-      area.removeEventListener("scroll", schedule, true);
+      area.removeEventListener("scroll", scrolled, true);
+      window.clearTimeout(rest);
       cancelAnimationFrame(frame);
     },
   };

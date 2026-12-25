@@ -176,6 +176,12 @@ describe("free attack room: an attacker in a scrolling grid is not cut off", () 
       box.dispatchEvent(new Event("scroll"));
       await frames();
     });
+    // A seat follows the scroll frame by frame; a drawer waits until it rests, so that scrolling it redraws nothing.
+    expect(result.current.room).toBe(inSeat ? 15 : 40);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await frames();
+    });
     expect(result.current.room).toBe(15);
   });
 });
