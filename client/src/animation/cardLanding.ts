@@ -1,5 +1,6 @@
 import type { ObjectId } from "../adapter/types.ts";
-import { BOARD_ARRIVAL_FLASH_MS, BOARD_LAND_PRESS_MS, BOARD_LAND_PRESS_SCALE_X, BOARD_LAND_PRESS_SCALE_Y } from "./boardMotion.ts";
+import { BOARD_ARRIVAL_FLASH_MS, BOARD_LAND_PRESS_MS, BOARD_LAND_PRESS_PEAK_MS } from "./boardMotion.ts";
+import { landingSpecFor } from "./landingSpec.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 import { trackFlight } from "./presentationTail.ts";
 
@@ -62,11 +63,14 @@ export function clearCardLandings(): void {
   for (const landing of landings.values()) landing.cancel();
 }
 
-export function playCardLanding(element: HTMLElement, pace: number, seq: number, signal?: AbortSignal): void {
+export function playCardLanding(
+  element: HTMLElement, objectId: ObjectId, pace: number, seq: number, signal?: AbortSignal,
+): void {
   if (signal?.aborted || !(pace > 0) || typeof element.animate !== "function") return;
+  const { pressX, pressY } = landingSpecFor(objectId);
   const animation = element.animate([
     { scale: "1 1" },
-    { scale: `${BOARD_LAND_PRESS_SCALE_X} ${BOARD_LAND_PRESS_SCALE_Y}` },
+    { scale: `${pressX} ${pressY}`, offset: BOARD_LAND_PRESS_PEAK_MS / BOARD_LAND_PRESS_MS },
     { scale: "1 1" },
   ], { duration: BOARD_LAND_PRESS_MS * pace, easing: "linear" });
   const cancel = () => animation.cancel();
