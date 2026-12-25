@@ -1416,8 +1416,8 @@ fn votes_are_counted_on_the_board_the_departure_leaves_behind() {
 
 /// "Each opponent chooses" asks opponents of the spell's controller in APNAP
 /// order starting with the active player (CR 101.4 + CR 109.5). On P2's turn,
-/// P0 casts Seize the Spotlight via Leyline of Anticipation (CR 601.3b) and P1
-/// takes it with Commandeer, so P2, P3 and P0 choose in that order. When P1
+/// P0 casts Seize the Spotlight via Leyline of Anticipation (CR 609.4 + CR
+/// 702.8a) and P1 takes it with Commandeer, so P2, P3 and P0 choose in that order. When P1
 /// leaves, the spell is P0's again (CR 800.4a): P0 is no longer an opponent
 /// and isn't asked, whether P0 is still queued or is choosing right then.
 #[test]
