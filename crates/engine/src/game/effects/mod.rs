@@ -24000,11 +24000,8 @@ fn conjunct_obstacle(
                 if infeasible {
                     return Some(ConjunctObstacle::Other);
                 }
-                let Some((departed, destination)) =
-                    change_zone::referent_move_departures(judged, effective.as_ref())
-                else {
-                    return None;
-                };
+                let (departed, destination) =
+                    change_zone::referent_move_departures(judged, effective.as_ref())?;
                 prefix.record_move(departed, destination);
             }
             // CR 118.3 + CR 118.12 + CR 608.2d: "and exile eight cards from your
