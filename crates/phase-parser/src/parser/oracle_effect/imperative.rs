@@ -4509,6 +4509,16 @@ fn parse_same_name_zone_owner(input: &str) -> OracleResult<'_, Option<Controller
     .parse(input)
 }
 
+/// CR 608.2c + CR 400.1: the player whose hand an earlier clause of this chain
+/// revealed, for a later "from it". `None` without a reveal, for an unmapped
+/// one, or for the population `Opponent` (not one revealed player).
+pub(super) fn revealed_hand_owner(ctx: &ParseContext) -> Option<ControllerRef> {
+    ctx.chain_prior_hand_reveal_target
+        .as_ref()
+        .and_then(hand_reveal_target_to_controller_ref)
+        .filter(|owner| *owner != ControllerRef::Opponent)
+}
+
 /// The zones a same-name mass exile reaches: an owner possessive and a zone
 /// union, or "it" for the hand an earlier clause of this chain revealed. "it"
 /// resolves through the recorded reveal (CR 608.2c), as the "from among them"
@@ -4521,14 +4531,7 @@ fn parse_same_name_exile_source<'a>(
 ) -> OracleResult<'a, (Option<ControllerRef>, Vec<Zone>)> {
     alt((
         (parse_same_name_zone_owner, parse_zone_word_union),
-        map(tag("it"), |_| {
-            let owner = ctx
-                .chain_prior_hand_reveal_target
-                .as_ref()
-                .and_then(hand_reveal_target_to_controller_ref)
-                .filter(|owner| *owner != ControllerRef::Opponent);
-            (owner, vec![Zone::Hand])
-        }),
+        map(tag("it"), |_| (revealed_hand_owner(ctx), vec![Zone::Hand])),
     ))
     .parse(input)
 }
@@ -5691,8 +5694,16 @@ fn parse_hand_reveal_target_and_card_filter(
     ObjectSelectionCardinality,
     Option<QuantityExpr>,
 ) {
-    if let Ok((_, target)) = all_consuming(terminated(parse_subject_hand_owner, opt(tag("."))))
-        .parse(after_reveal_lower.trim())
+    // CR 109.5 + CR 701.20a: "your hand" is a whole hand too, the ability
+    // controller's.
+    if let Ok((_, target)) = all_consuming(terminated(
+        alt((
+            parse_subject_hand_owner,
+            value(TargetFilter::Controller, tag("your hand")),
+        )),
+        opt(tag(".")),
+    ))
+    .parse(after_reveal_lower.trim())
     {
         return (
             target,
