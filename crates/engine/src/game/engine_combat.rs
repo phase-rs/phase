@@ -67,7 +67,8 @@ pub(super) fn stage_attack_share(
             next,
             reopened_reason,
         } => {
-            let mut waiting = super::combat::build_declare_attackers_waiting_for(state, next);
+            let mut waiting =
+                super::combat::build_declare_attackers_waiting_for_cached(state, next);
             if let (
                 crate::types::game_state::WaitingFor::DeclareAttackers {
                     reopened_reason: slot,
@@ -133,6 +134,7 @@ fn commit_validated_staged_attack_declaration(
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     state.staged_attack_declarations.clear();
+    state.cached_attack_target_support = None;
 
     // CR 508.1g + CR 508.1h: enumerate the UnlessPay statics (Ghostly Prison,
     // Propaganda, Sphere of Safety, …) and lock the aggregate total. If any tax
@@ -830,7 +832,8 @@ pub(super) fn handle_pay_combat_tax(
             // every teammate re-stages from scratch, starting with the
             // active player.
             state.staged_attack_declarations.clear();
-            Ok(super::combat::build_declare_attackers_waiting_for(
+            state.cached_attack_target_support = None;
+            Ok(super::combat::build_declare_attackers_waiting_for_cached(
                 state,
                 state.active_player,
             ))
@@ -1437,6 +1440,7 @@ pub(super) fn handle_empty_attackers(
     // attackers — reachable only when nothing was staged, or when an
     // elimination emptied the step mid-declaration).
     state.staged_attack_declarations.clear();
+    state.cached_attack_target_support = None;
     super::combat::declare_attackers(state, &[], events).map_err(EngineError::InvalidAction)?;
 
     let trigger_events = events.clone();

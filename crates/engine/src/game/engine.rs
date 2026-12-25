@@ -1738,6 +1738,15 @@ fn apply_action_boundary_core(
             return Err(err);
         }
     }
+    // Cached attacker-target support only survives staged share handoffs,
+    // reopens, and standing auto-pass preferences; any other action clears it
+    // so changed legality inputs always recompute.
+    if !matches!(
+        &action,
+        GameAction::DeclareAttackers { .. } | GameAction::SetAutoPass { .. }
+    ) {
+        state.cached_attack_target_support = None;
+    }
     if recovered_stale_priority_pass {
         return Ok(RawActionApplication {
             result: ActionResult::applied(vec![], state.waiting_for.clone()),

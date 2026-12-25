@@ -38141,6 +38141,18 @@ pub struct StagedAttackDeclaration {
     pub bands: Vec<Vec<ObjectId>>,
 }
 
+/// Transient, non-serialized cache of the board-dependent attacker-target
+/// support computed for the live `DeclareAttackers` window. Reused across
+/// staged share handoffs and reopens (where only `staged_attack_declarations`
+/// and `waiting_for` change), and cleared on any other action, departure,
+/// refresh, or combat commit.
+#[derive(Debug, Clone)]
+pub struct CachedAttackTargetSupport {
+    pub valid_attacker_ids: Vec<ObjectId>,
+    pub valid_attack_targets_by_attacker: HashMap<ObjectId, Vec<AttackTarget>>,
+    pub attacker_constraints: HashMap<ObjectId, crate::game::combat::CombatRequirement>,
+}
+
 // A pre-entry board keeps its objects and their derived indexes together. Every
 // other field is refreshed exhaustively from live state by declare_game_state.
 macro_rules! refresh_pre_entry_context_field {
@@ -38157,6 +38169,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
     ($view:ident, $live:ident, started_static_effects) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
+    ($view:ident, $live:ident, cached_attack_target_support) => {};
     ($view:ident, $live:ident, replacement_destructions) => {};
     ($view:ident, $live:ident, detached_staged_entry) => {};
     ($view:ident, $live:ident, $field:ident) => {
@@ -38528,6 +38541,12 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub staged_attack_declarations: Box<HashMap<PlayerId, StagedAttackDeclaration>>,
+    /// Transient cache of the unstaged attacker-target support for the live
+    /// `DeclareAttackers` prompt. Reused across staged handoffs and reopens
+    /// while board legality inputs are unchanged; never serialized, never
+    /// compared.
+    #[serde(skip)]
+    pub(crate) cached_attack_target_support: Option<std::sync::Arc<CachedAttackTargetSupport>>,
 
     // Game flow
     pub waiting_for: WaitingFor,
@@ -52344,6 +52363,7 @@ impl GameState {
             active_simultaneous_entrants: Vec::new(),
             active_departure_combat: None,
             pre_entry_board_cache: Default::default(),
+            cached_attack_target_support: None,
             active_copy_token_resolution_tokens: None,
             active_casting_permission_index: None,
             active_exile_cast_route: None,
@@ -57253,6 +57273,7 @@ impl GameState {
             active_simultaneous_entrants: _,
             active_departure_combat: _,
             pre_entry_board_cache: _,
+            cached_attack_target_support: _,
             active_copy_token_resolution_tokens: _,
             active_casting_permission_index: _,
             active_exile_cast_route: _,
@@ -58666,6 +58687,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         active_simultaneous_entrants: _,
         active_departure_combat: _,
         pre_entry_board_cache: _,
+        cached_attack_target_support: _,
         active_copy_token_resolution_tokens: _,
         active_casting_permission_index: _,
         active_exile_cast_route: _,

@@ -977,6 +977,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         settle_witness: _,
         // CR 614.12: a scratch allocation for one copy-owner delivery, dropped by `Clone`.
         pre_entry_board_cache: _,
+        cached_attack_target_support: _,
         active_simultaneous_entrants,
         active_departure_combat,
         next_extra_turn_id,

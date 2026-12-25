@@ -1853,7 +1853,9 @@ pub(crate) fn eliminate_players(
         // so later merged validation can never wedge on stale ids.
         if matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. }) {
             // CR 613.1: flush layers first so ended control-changing effects
-            // are reflected before judging surviving shares.
+            // are reflected before judging surviving shares, and drop any
+            // cached attacker-target support from the pre-departure board.
+            state.cached_attack_target_support = None;
             super::layers::flush_layers(state);
             let departed: Vec<PlayerId> = state
                 .staged_attack_declarations

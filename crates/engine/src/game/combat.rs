@@ -12644,24 +12644,37 @@ pub(crate) fn ordered_valid_blocker_ids(
     blocker_ids
 }
 
-/// CR 508.1a / CR 509.1a: Rebuild the eligibility snapshot carried by the
-/// `DeclareAttackers` / `DeclareBlockers` waiting states from the live game
-/// queries. The declare-step waiting payloads are computed exactly once by
-/// `turns::auto_advance` when combat enters the step, but a mid-step state
-/// mutation (notably debug actions that flip summoning sickness — CR 302.6 —
-/// tapped status, or grant/remove Haste/Defender) can change which creatures
-/// are legal attackers/blockers. Re-deriving the payload mirrors the
-/// `turns.rs` declare-step arms so there is a single authority for the payload
-/// shape. A no-op for every non-declaration `WaitingFor` variant.
-/// CR 508.1a–d: build the `DeclareAttackers` waiting payload from the single live
-/// constraints model. The per-attacker map is selectable support (each pair has a
-/// complete accepted-declaration witness), not a hard-legality verdict. The
-/// aggregate compatibility list is its sorted union. `attacker_constraints`
-/// (display badges) reuse the same team-aware predicates. New prompts always emit
-/// `Some(map)` (never `None`, which is legacy-only).
-pub fn build_declare_attackers_waiting_for(
+#[cfg(test)]
+thread_local! {
+    static ATTACK_TARGET_SUPPORT_BUILDS: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// Compute the board-dependent attacker-target support (independent of which
+/// teammates have already staged and which seat currently holds the prompt).
+fn compute_attack_target_support(
+    state: &GameState,
+) -> crate::types::game_state::CachedAttackTargetSupport {
+    #[cfg(test)]
+    ATTACK_TARGET_SUPPORT_BUILDS.with(|count| count.set(count.get() + 1));
+
+    let constraints = AttackDeclarationConstraints::build(state);
+    let attacker_constraints =
+        attacker_constraints_for_active_player(state, &constraints.candidates);
+    let valid_attack_targets_by_attacker = constraints.selectable_targets_by_attacker(state);
+    crate::types::game_state::CachedAttackTargetSupport {
+        valid_attacker_ids: constraints.candidates,
+        valid_attack_targets_by_attacker,
+        attacker_constraints,
+    }
+}
+
+/// Project cached board-dependent support onto the live staged exclusions and
+/// declaring seat.
+fn project_declare_attackers_waiting_for(
     state: &GameState,
     declarer: PlayerId,
+    support: &crate::types::game_state::CachedAttackTargetSupport,
 ) -> crate::types::game_state::WaitingFor {
     // Already-staged creatures are spoken for: exclude them so the next
     // declarer can only stage what is still undeclared.
@@ -12670,20 +12683,24 @@ pub fn build_declare_attackers_waiting_for(
         .values()
         .flat_map(|share| share.attacks.iter().map(|(id, _)| *id))
         .collect();
-    let constraints = AttackDeclarationConstraints::build(state);
-    let valid_attacker_ids: Vec<ObjectId> = constraints
-        .candidates
+    let valid_attacker_ids: Vec<ObjectId> = support
+        .valid_attacker_ids
         .iter()
         .copied()
         .filter(|id| !staged_ids.contains(id))
         .collect();
-    let attacker_constraints = attacker_constraints_for_active_player(state, &valid_attacker_ids);
-    let valid_attack_targets_by_attacker: std::collections::HashMap<ObjectId, Vec<AttackTarget>> =
-        constraints
-            .selectable_targets_by_attacker(state)
-            .into_iter()
-            .filter(|(id, _)| !staged_ids.contains(id))
-            .collect();
+    let attacker_constraints: HashMap<ObjectId, CombatRequirement> = support
+        .attacker_constraints
+        .iter()
+        .filter(|(id, _)| !staged_ids.contains(id))
+        .map(|(&id, req)| (id, req.clone()))
+        .collect();
+    let valid_attack_targets_by_attacker: HashMap<ObjectId, Vec<AttackTarget>> = support
+        .valid_attack_targets_by_attacker
+        .iter()
+        .filter(|(id, _)| !staged_ids.contains(id))
+        .map(|(&id, targets)| (id, targets.clone()))
+        .collect();
     let mut valid_attack_targets: Vec<AttackTarget> = valid_attack_targets_by_attacker
         .values()
         .flatten()
@@ -12740,6 +12757,54 @@ pub fn build_declare_attackers_waiting_for(
         valid_attack_targets_by_attacker: Some(valid_attack_targets_by_attacker),
         attacker_constraints,
     }
+}
+
+/// Build `WaitingFor::DeclareAttackers`, reusing `state.cached_attack_target_support`
+/// when board legality inputs have not changed across staged handoffs or reopens.
+pub(crate) fn build_declare_attackers_waiting_for_cached(
+    state: &mut GameState,
+    declarer: PlayerId,
+) -> crate::types::game_state::WaitingFor {
+    let cached = if matches!(
+        state.layers_dirty,
+        crate::types::game_state::LayersDirty::Clean
+    ) {
+        state.cached_attack_target_support.clone()
+    } else {
+        None
+    };
+    let support = match cached {
+        Some(support) => support,
+        None => {
+            let computed = std::sync::Arc::new(compute_attack_target_support(state));
+            state.cached_attack_target_support = Some(std::sync::Arc::clone(&computed));
+            computed
+        }
+    };
+    project_declare_attackers_waiting_for(state, declarer, &support)
+}
+
+/// CR 508.1a / CR 509.1a: Rebuild the eligibility snapshot carried by the
+/// `DeclareAttackers` / `DeclareBlockers` waiting states from the live game
+/// queries. The declare-step waiting payloads are computed exactly once by
+/// `turns::auto_advance` when combat enters the step, but a mid-step state
+/// mutation (notably debug actions that flip summoning sickness — CR 302.6 —
+/// tapped status, or grant/remove Haste/Defender) can change which creatures
+/// are legal attackers/blockers. Re-deriving the payload mirrors the
+/// `turns.rs` declare-step arms so there is a single authority for the payload
+/// shape. A no-op for every non-declaration `WaitingFor` variant.
+/// CR 508.1a–d: build the `DeclareAttackers` waiting payload from the single live
+/// constraints model. The per-attacker map is selectable support (each pair has a
+/// complete accepted-declaration witness), not a hard-legality verdict. The
+/// aggregate compatibility list is its sorted union. `attacker_constraints`
+/// (display badges) reuse the same team-aware predicates. New prompts always emit
+/// `Some(map)` (never `None`, which is legacy-only).
+pub fn build_declare_attackers_waiting_for(
+    state: &GameState,
+    declarer: PlayerId,
+) -> crate::types::game_state::WaitingFor {
+    let support = compute_attack_target_support(state);
+    project_declare_attackers_waiting_for(state, declarer, &support)
 }
 
 /// CR 509.1a-c: Build a fresh blocker prompt from the sole live constraint
@@ -12801,7 +12866,8 @@ pub fn refresh_combat_declaration_waiting_for(state: &mut GameState) {
             } else {
                 saved_owner
             };
-            let mut rebuilt = build_declare_attackers_waiting_for(state, declarer);
+            state.cached_attack_target_support = None;
+            let mut rebuilt = build_declare_attackers_waiting_for_cached(state, declarer);
             if let (
                 crate::types::game_state::WaitingFor::DeclareAttackers {
                     player: rebuilt_owner,
@@ -32726,5 +32792,217 @@ mod tests {
             .is_ok(),
             "with Oppressive Rays on the Bears no block is free, so declining is legal"
         );
+    }
+
+    /// CR 805.10b + CR 508.1c + CR 508.1d: across repeated staged share handoffs
+    /// and failed-completion reopens on a coupled board (printed Caverns of
+    /// Despair + printed Juggernaut + two Grizzly Bears), the engine reuses its
+    /// cached board-dependent attacker-target support instead of re-running the
+    /// exact solver. A departure that removes Caverns of Despair invalidates the
+    /// cache, triggers a single recomputation, and lets all three creatures
+    /// attack cleanly.
+    #[test]
+    fn attack_target_support_reused_across_handoffs_and_reopens_and_invalidated_on_departure() {
+        use crate::game::engine::apply;
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::actions::GameAction;
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::WaitingFor;
+        use crate::types::phase::Phase;
+        use crate::types::zones::Zone;
+
+        const P0: PlayerId = PlayerId(0);
+        const P1: PlayerId = PlayerId(1);
+        const P2: PlayerId = PlayerId(2);
+        const P3: PlayerId = PlayerId(3);
+
+        let db = crate::test_support::shared_card_db();
+        let mut format = FormatConfig::archenemy();
+        format.archenemy_player = Some(P0);
+        let mut sc = GameScenario::new_with_format(format, 4, 42);
+        sc.at_phase(Phase::PreCombatMain);
+        for player in [P0, P1, P2, P3] {
+            sc.with_library_top(player, &["Swamp"; 12]);
+        }
+        let bear_one = sc.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let bear_two = sc.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let juggernaut = sc.add_real_card(P2, "Juggernaut", Zone::Battlefield, db);
+        sc.add_real_card(P3, "Caverns of Despair", Zone::Battlefield, db);
+        let mut runner = sc.build();
+        runner.state_mut().archenemy = Some(P0);
+
+        // Advance to turn 3 heroes' pre-combat main phase.
+        for _ in 0..512 {
+            let state = runner.state();
+            if state.turn_number == 3
+                && state.active_player == P1
+                && state.phase == Phase::PreCombatMain
+                && matches!(state.waiting_for, WaitingFor::Priority { .. })
+            {
+                break;
+            }
+            match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => {
+                    runner.pass_holding_team().expect("pass priority");
+                }
+                WaitingFor::DeclareAttackers { .. } => {
+                    runner
+                        .act(GameAction::DeclareAttackers {
+                            attacks: vec![],
+                            bands: vec![],
+                        })
+                        .expect("empty declaration");
+                }
+                WaitingFor::DiscardToHandSize {
+                    ref cards, count, ..
+                } => {
+                    let discards: Vec<ObjectId> = cards.iter().copied().take(*count).collect();
+                    runner
+                        .act(GameAction::SelectCards { cards: discards })
+                        .expect("discard down");
+                }
+                WaitingFor::ChooseDrawStepOrder { ref candidates, .. } => {
+                    runner
+                        .act(GameAction::ChooseDrawStepPlayer {
+                            player: candidates[0],
+                        })
+                        .expect("order draw");
+                }
+                other => panic!("unexpected prompt while advancing: {other:?}"),
+            }
+        }
+        assert_eq!(runner.state().turn_number, 3);
+
+        // Reset counter right before entering DeclareAttackers.
+        ATTACK_TARGET_SUPPORT_BUILDS.with(|count| count.set(0));
+        for _ in 0..64 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareAttackers { .. }
+            ) {
+                break;
+            }
+            runner
+                .pass_holding_team()
+                .expect("pass to declare attackers");
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { player, .. } if player == P1
+        ));
+        assert_eq!(
+            ATTACK_TARGET_SUPPORT_BUILDS.with(std::cell::Cell::get),
+            1,
+            "entering DeclareAttackers builds attacker-target support once"
+        );
+
+        // Two full failing cycles (4 handoffs + 2 reopens) must reuse the
+        // cached support with zero additional builds.
+        for cycle in 1..=2 {
+            apply(
+                runner.state_mut(),
+                P1,
+                GameAction::DeclareAttackers {
+                    attacks: vec![
+                        (bear_one, AttackTarget::Player(P0)),
+                        (bear_two, AttackTarget::Player(P0)),
+                    ],
+                    bands: vec![],
+                },
+            )
+            .expect("P1 stages two Bears into the cap");
+            apply(
+                runner.state_mut(),
+                P2,
+                GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+            )
+            .expect("P2 stages empty");
+            apply(
+                runner.state_mut(),
+                P3,
+                GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+            )
+            .expect("P3 empty share triggers reopen");
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::DeclareAttackers {
+                        player,
+                        reopened_reason: Some(_),
+                        ..
+                    } if player == P1
+                ),
+                "cycle {cycle} must reopen on P1 with a reason, got {:?}",
+                runner.state().waiting_for
+            );
+            assert_eq!(
+                ATTACK_TARGET_SUPPORT_BUILDS.with(std::cell::Cell::get),
+                1,
+                "cycle {cycle} handoffs and reopen must reuse cached support"
+            );
+        }
+
+        // Removing Caverns of Despair via P3's concession changes legality
+        // inputs and must invalidate and recompute support once.
+        apply(
+            runner.state_mut(),
+            P3,
+            GameAction::Concede { player_id: P3 },
+        )
+        .expect("P3 concedes and removes Caverns of Despair");
+        assert_eq!(
+            ATTACK_TARGET_SUPPORT_BUILDS.with(std::cell::Cell::get),
+            2,
+            "legality-changing departure must recompute attacker-target support once"
+        );
+
+        // All three creatures can now attack together, reusing the post-departure support.
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::DeclareAttackers {
+                attacks: vec![
+                    (bear_one, AttackTarget::Player(P0)),
+                    (bear_two, AttackTarget::Player(P0)),
+                ],
+                bands: vec![],
+            },
+        )
+        .expect("P1 stages both Bears");
+        apply(
+            runner.state_mut(),
+            P2,
+            GameAction::DeclareAttackers {
+                attacks: vec![(juggernaut, AttackTarget::Player(P0))],
+                bands: vec![],
+            },
+        )
+        .expect("P2 completes with Juggernaut");
+        assert_eq!(
+            ATTACK_TARGET_SUPPORT_BUILDS.with(std::cell::Cell::get),
+            2,
+            "post-departure handoff must reuse the recomputed support"
+        );
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        let attackers: Vec<(ObjectId, AttackTarget)> = runner
+            .state()
+            .combat
+            .as_ref()
+            .expect("combat state after declaration")
+            .attackers
+            .iter()
+            .map(|info| (info.object_id, info.attack_target))
+            .collect();
+        assert_eq!(attackers.len(), 3, "all three attack: {attackers:?}");
     }
 }
