@@ -3544,41 +3544,20 @@ impl VoteRoundState {
         }
     }
 
-    /// CR 109.5 + CR 608.2d + CR 701.38d + CR 800.4a: bring the round back in
-    /// line with the game after a player left it. Everything the round read from
-    /// the board when it opened, and still has to act on, is read again here;
-    /// ballots already cast are left alone.
-    ///
-    /// * Its controller is the resolving object's controller now.
-    /// * Who has not started voting yet, and for how many votes, is counted again
-    ///   (`effects::vote::votes_due`). A player who left, or who is no longer an
-    ///   opponent of the controller, is not asked, and an extra vote lasts only as
-    ///   long as the permanent granting it (CR 611.3b). Once the current voter has
-    ///   cast their first vote in this round, all of their votes happen at the
-    ///   same time (CR 701.38d), so their remaining votes are left alone unless
-    ///   they themselves left the game (CR 800.4a).
-    /// * An object-pool vote offers what the controller's instruction can name
-    ///   now: a permanent that left, or that the controller has come to control,
-    ///   is withdrawn in place, and one that has become eligible is added at the
-    ///   end. No index changes meaning, so every ballot already cast still names
-    ///   the object it was cast for.
-    fn reconcile_after_departure(&mut self, state: &GameState) {
-        self.controller =
-            effects::vote::live_vote_controller(state, self.source_id, self.controller);
-        let (scope, controller) = (self.voter_scope, self.controller);
-        let votes_due = |voter| effects::vote::votes_due(state, scope, controller, voter);
-        if !super::players::is_alive(state, self.player) {
-            // CR 800.4a: a departed voter cannot be prompted for further votes.
-            self.remaining_votes = 0;
-        } else if !self.ballots.iter().any(|(voter, _)| *voter == self.player) {
-            // CR 701.38d: recount only before the player's first vote in this
-            // round; once they have cast one, their extra votes happen together.
-            self.remaining_votes = votes_due(self.player);
-        }
-        self.remaining_voters.retain_mut(|(voter, votes)| {
-            *votes = votes_due(*voter);
-            *votes > 0
-        });
+    /// CR 701.38d: whether the current voter has already cast a ballot in this
+    /// round. All of a player's votes happen at the same time, so once they have
+    /// cast one, neither their remaining vote count nor their offered candidate
+    /// pool changes while they finish voting.
+    fn current_voter_has_voted(&self) -> bool {
+        self.ballots.iter().any(|(voter, _)| *voter == self.player)
+    }
+
+    /// CR 608.2d + CR 701.38b: bring an object-pool vote's offered candidates
+    /// back in line with the board and current controller. A permanent that left,
+    /// or that the controller has come to control, is withdrawn in place, and one
+    /// that has become eligible is added at the end. No index changes meaning, so
+    /// every ballot already cast still names the object it was cast for.
+    fn refresh_candidates(&mut self, state: &GameState) {
         let Some(filter) = self.candidate_filter.as_deref() else {
             return;
         };
@@ -3598,6 +3577,46 @@ impl VoteRoundState {
             .filter(|(_, id)| !eligible.contains(id))
             .map(|(index, _)| index)
             .collect();
+    }
+
+    /// CR 109.5 + CR 608.2d + CR 701.38d + CR 800.4a: bring the round back in
+    /// line with the game after a player left it. Everything the round read from
+    /// the board when it opened, and still has to act on, is read again here;
+    /// ballots already cast are left alone.
+    ///
+    /// * Its controller is the resolving object's controller now.
+    /// * Who has not started voting yet, and for how many votes, is counted again
+    ///   (`effects::vote::votes_due`). A player who left, or who is no longer an
+    ///   opponent of the controller, is not asked, and an extra vote lasts only as
+    ///   long as the permanent granting it (CR 611.3b). Once the current voter has
+    ///   cast their first vote in this round, all of their votes happen at the
+    ///   same time (CR 701.38d), so both their remaining votes and their offered
+    ///   candidate pool are left alone unless they themselves left the game
+    ///   (CR 800.4a); [`advance_vote_round`] refreshes the pool for the next voter
+    ///   who starts after them.
+    /// * For a voter who has not started voting yet, an object-pool vote refreshes
+    ///   its candidates immediately ([`Self::refresh_candidates`]).
+    fn reconcile_after_departure(&mut self, state: &GameState) {
+        self.controller =
+            effects::vote::live_vote_controller(state, self.source_id, self.controller);
+        let (scope, controller) = (self.voter_scope, self.controller);
+        let votes_due = |voter| effects::vote::votes_due(state, scope, controller, voter);
+        self.remaining_voters.retain_mut(|(voter, votes)| {
+            *votes = votes_due(*voter);
+            *votes > 0
+        });
+        if !super::players::is_alive(state, self.player) {
+            // CR 800.4a: a departed voter cannot be prompted for further votes.
+            self.remaining_votes = 0;
+        } else if !self.current_voter_has_voted() {
+            // CR 701.38d: reconcile the current voter's vote count and candidate
+            // pool only before their first vote in this round; once they have
+            // cast one, all of their votes happen together.
+            self.remaining_votes = votes_due(self.player);
+            if self.remaining_votes > 0 {
+                self.refresh_candidates(state);
+            }
+        }
     }
 
     /// CR 608.2d: whether a voter still has something to vote for.
@@ -3724,6 +3743,10 @@ fn advance_vote_round(
         }
         // CR 101.4: Advance to the next voter in turn order.
         (round.player, round.remaining_votes) = round.remaining_voters.remove(0);
+        // CR 608.2d: refresh the candidate pool as the next voter starts voting,
+        // picking up any departure that happened while the previous voter was
+        // casting simultaneous votes (CR 701.38d).
+        round.refresh_candidates(state);
     }
     if !round.offers_a_choice() {
         return finalize_vote(state, events, round);

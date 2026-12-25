@@ -20,11 +20,12 @@
 //! (`VoteActor::Delegated`). A permanent that left can't be voted for
 //! (CR 608.2d), and choices that aren't votes report no vote (CR 701.38c).
 //!
-//! How many votes a player gets, and who is an opponent being asked, depend on
-//! the board too. A departure can change both, so they are read again for every
-//! voter who has not started voting yet (CR 611.3b + CR 109.5); once a player
-//! has cast their first vote in this round, all of their votes happen at the
-//! same time (CR 701.38d).
+//! How many votes a player gets, who is an opponent being asked, and which
+//! permanents an object vote can name depend on the board too. A departure can
+//! change them, so they are read again for every voter who has not started
+//! voting yet (CR 611.3b + CR 109.5 + CR 608.2d); once a player has cast their
+//! first vote in this round, all of their votes happen at the same time
+//! (CR 701.38d).
 
 use engine::game::effects::attach::attach_to;
 use engine::game::engine::apply;
@@ -77,6 +78,9 @@ const HUMILITY: &str = "All creatures lose all abilities and have base power and
 
 /// Leyline of Anticipation {2}{U}{U} Enchantment (MTGJSON Oracle text).
 const LEYLINE_OF_ANTICIPATION: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nYou may cast spells as though they had flash.";
+
+/// Turn Against {4}{R} Instant (MTGJSON Oracle text).
+const TURN_AGAINST: &str = "Devoid (This card has no color.)\nGain control of target creature until end of turn. Untap that creature. It gains haste until end of turn.";
 
 const TIME: u32 = 0;
 const FRIEND: u32 = 0;
@@ -1320,6 +1324,287 @@ fn a_current_voter_gains_a_returned_extra_vote_only_before_voting() {
             assert_expropriate_finished(&runner, &log, spell, 6);
         }
     }
+}
+
+/// CR 701.38d + CR 608.2d: on Council's Judgment with Ballot Broker, a player's
+/// multiple votes happen at the same time. If P1 concedes after P2 has cast the
+/// first of two votes for P1's Birds of Paradise, P2's second prompt still offers
+/// Birds so P2 can cast both votes for it (3-1, Ballot Broker stays). If P1
+/// concedes before P2 casts their first vote, Birds is withdrawn and P2 cannot
+/// select it.
+#[test]
+fn a_simultaneous_object_vote_keeps_its_candidates_after_the_first_ballot() {
+    for cast_first in [false, true] {
+        let (mut scenario, spell) = scenario(3, "Council's Judgment", COUNCILS_JUDGMENT);
+        let birds = scenario.add_creature(P1, "Birds of Paradise", 0, 1).id();
+        let broker = scenario
+            .add_creature_from_oracle(P2, "Ballot Broker", 2, 3, BALLOT_BROKER)
+            .id();
+        let mut runner = scenario.build();
+        let mut log = runner.cast(spell).resolve().events().to_vec();
+
+        vote_for(&mut runner, P0, birds, &mut log);
+        vote_for(&mut runner, P1, broker, &mut log);
+        assert_eq!(
+            votes_left(&runner),
+            (P2, 2),
+            "reach guard: P2 has two votes"
+        );
+        assert_eq!(vote_candidates(&runner), (vec![birds, broker], vec![]));
+
+        if cast_first {
+            vote_for(&mut runner, P2, birds, &mut log);
+            assert_eq!(votes_left(&runner), (P2, 1), "reach guard: one vote left");
+            concede(&mut runner, P1, &mut log);
+            assert_eq!(
+                votes_left(&runner),
+                (P2, 1),
+                "CR 701.38d: P2 keeps their second simultaneous vote"
+            );
+            assert_eq!(
+                vote_candidates(&runner),
+                (vec![birds, broker], vec![]),
+                "CR 701.38d: Birds stays offered for P2's second simultaneous vote"
+            );
+            let offered = engine::ai_support::candidate_actions(runner.state())
+                .into_iter()
+                .map(|candidate| candidate.action)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                offered,
+                vec![
+                    GameAction::SubmitVoteCandidate { candidate_index: 0 },
+                    GameAction::SubmitVoteCandidate { candidate_index: 1 },
+                ]
+            );
+            vote_for(&mut runner, P2, birds, &mut log);
+            assert_eq!(
+                vote_resolutions(&log),
+                vec![tally(&[("birds of paradise", 3), ("ballot broker", 1)])],
+                "P0 and P2 (twice) voted for Birds; P1 voted for Broker"
+            );
+            assert_eq!(
+                runner.state().objects[&broker].zone,
+                Zone::Battlefield,
+                "Birds won 3-1, so Ballot Broker stays on the battlefield"
+            );
+            assert_eq!(stack_resolved_count(&log, spell), 1);
+            assert_vote_finished(&runner);
+        } else {
+            concede(&mut runner, P1, &mut log);
+            assert_eq!(votes_left(&runner), (P2, 2));
+            assert_eq!(
+                vote_candidates(&runner),
+                (vec![broker], vec![birds]),
+                "CR 608.2d: Birds is withdrawn before P2 starts voting"
+            );
+            assert!(
+                submit_candidate(&mut runner, birds, &mut log).is_err(),
+                "CR 608.2d: a voter starting after the departure cannot select Birds"
+            );
+            vote_for(&mut runner, P2, broker, &mut log);
+            vote_for(&mut runner, P2, broker, &mut log);
+            assert_eq!(
+                vote_resolutions(&log),
+                vec![tally(&[("birds of paradise", 1), ("ballot broker", 3)])]
+            );
+            assert_eq!(
+                runner.state().objects[&broker].zone,
+                Zone::Exile,
+                "Broker won 3-1 and is exiled"
+            );
+            assert_eq!(stack_resolved_count(&log, spell), 1);
+            assert_vote_finished(&runner);
+        }
+    }
+}
+
+/// Sibling 4-player path: P1 concedes between P2's two simultaneous Council's
+/// Judgment ballots while P3 is still queued after P2. P2 still sees Birds for
+/// their second vote (CR 701.38d), and once P2 finishes, the refresh on advancing
+/// to P3 withdraws Birds so P3 cannot select it (CR 608.2d).
+#[test]
+fn a_later_voter_cannot_select_a_candidate_that_left_during_an_earlier_double_vote() {
+    let (mut scenario, spell) = scenario(4, "Council's Judgment", COUNCILS_JUDGMENT);
+    let birds = scenario.add_creature(P1, "Birds of Paradise", 0, 1).id();
+    let broker = scenario
+        .add_creature_from_oracle(P2, "Ballot Broker", 2, 3, BALLOT_BROKER)
+        .id();
+    let elves = scenario.add_creature(P3, "Llanowar Elves", 1, 1).id();
+    let mut runner = scenario.build();
+    let mut log = runner.cast(spell).resolve().events().to_vec();
+
+    vote_for(&mut runner, P0, birds, &mut log);
+    vote_for(&mut runner, P1, broker, &mut log);
+    vote_for(&mut runner, P2, birds, &mut log);
+    assert_eq!(votes_left(&runner), (P2, 1));
+
+    concede(&mut runner, P1, &mut log);
+    assert_eq!(votes_left(&runner), (P2, 1));
+    assert_eq!(
+        vote_candidates(&runner),
+        (vec![birds, broker, elves], vec![])
+    );
+
+    vote_for(&mut runner, P2, birds, &mut log);
+    assert_eq!(votes_left(&runner), (P3, 1));
+    assert_eq!(
+        vote_candidates(&runner),
+        (vec![broker, elves], vec![birds]),
+        "CR 608.2d: advancing to P3 withdraws Birds"
+    );
+    assert!(
+        submit_candidate(&mut runner, birds, &mut log).is_err(),
+        "CR 608.2d: P3 cannot vote for the departed Birds"
+    );
+    vote_for(&mut runner, P3, broker, &mut log);
+    assert_eq!(
+        vote_resolutions(&log),
+        vec![tally(&[
+            ("birds of paradise", 3),
+            ("ballot broker", 2),
+            ("llanowar elves", 0),
+        ])]
+    );
+    assert_eq!(runner.state().objects[&broker].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&elves].zone, Zone::Battlefield);
+    assert_eq!(stack_resolved_count(&log, spell), 1);
+    assert_vote_finished(&runner);
+}
+
+/// Sibling controller-handoff path: P1 stole Council's Judgment with Commandeer
+/// and P3's Hill Giant with Control Magic, then concedes between P2's two
+/// simultaneous votes. While P2 finishes voting, P0's Grizzly Bears remains
+/// offered and Hill Giant is not yet added (CR 701.38d). When voting advances to
+/// P3 under P0's restored control of Council's Judgment, Bears is withdrawn and
+/// Hill Giant becomes eligible (CR 109.5 + CR 608.2d).
+#[test]
+fn a_controller_change_mid_double_vote_updates_candidates_for_the_next_voter() {
+    let (mut scenario, spell) = scenario(4, "Council's Judgment", COUNCILS_JUDGMENT);
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let broker = scenario
+        .add_creature_from_oracle(P2, "Ballot Broker", 2, 3, BALLOT_BROKER)
+        .id();
+    let elves = scenario.add_creature(P3, "Llanowar Elves", 1, 1).id();
+    let borrowed = scenario.add_creature(P3, "Hill Giant", 3, 3).id();
+    let control = scenario
+        .add_enchantment_from_oracle(P1, "Control Magic", CONTROL_MAGIC)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let commandeer = scenario
+        .add_spell_to_hand_from_oracle(P1, "Commandeer", true, COMMANDEER)
+        .id();
+    let mut runner = scenario.build();
+    attach_to(runner.state_mut(), control, borrowed);
+    let mut log = Vec::new();
+    resolve_under_thief(&mut runner, spell, commandeer, P1);
+    assert_eq!(
+        vote_candidates(&runner),
+        (vec![bears, broker, elves], vec![])
+    );
+
+    vote_for(&mut runner, P1, bears, &mut log);
+    vote_for(&mut runner, P2, bears, &mut log);
+    assert_eq!(votes_left(&runner), (P2, 1));
+
+    concede(&mut runner, P1, &mut log);
+    assert_eq!(votes_left(&runner), (P2, 1));
+    assert_eq!(
+        vote_candidates(&runner),
+        (vec![bears, broker, elves], vec![]),
+        "CR 701.38d: P2's simultaneous vote keeps its candidate pool frozen"
+    );
+    vote_for(&mut runner, P2, bears, &mut log);
+
+    assert_eq!(votes_left(&runner), (P3, 1));
+    assert_eq!(
+        vote_candidates(&runner),
+        (vec![broker, elves, borrowed], vec![bears]),
+        "CR 109.5 + CR 608.2d: advancing to P3 withdraws P0's Bears and adds P3's returned Hill Giant"
+    );
+    assert!(submit_candidate(&mut runner, bears, &mut log).is_err());
+    vote_for(&mut runner, P3, borrowed, &mut log);
+    vote_for(&mut runner, P0, elves, &mut log);
+    assert_eq!(
+        vote_resolutions(&log),
+        vec![tally(&[
+            ("grizzly bears", 3),
+            ("ballot broker", 0),
+            ("llanowar elves", 1),
+            ("hill giant", 1),
+        ])]
+    );
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&broker].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&elves].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&borrowed].zone, Zone::Battlefield);
+    assert_eq!(stack_resolved_count(&log, spell), 1);
+    assert_vote_finished(&runner);
+}
+
+/// Sibling empty-pool path: P1 owns both Birds of Paradise and Ballot Broker
+/// (which P2 borrowed with Turn Against), and P3 has no nonland permanents. P1
+/// concedes between P2's two simultaneous Council's Judgment votes. P2 still
+/// casts their second vote for Birds (CR 701.38d), then advancing to P3 refreshes
+/// the pool, finds no eligible permanents left (CR 608.2d), and finalizes the
+/// vote without prompting P3.
+#[test]
+fn advancing_after_a_double_vote_finalizes_when_no_candidate_remains() {
+    let (mut scenario, spell) = scenario(4, "Council's Judgment", COUNCILS_JUDGMENT);
+    let birds = scenario.add_creature(P1, "Birds of Paradise", 0, 1).id();
+    let broker = scenario
+        .add_creature_from_oracle(P1, "Ballot Broker", 2, 3, BALLOT_BROKER)
+        .id();
+    let turn_against = scenario
+        .add_spell_to_hand_from_oracle(P2, "Turn Against", true, TURN_AGAINST)
+        .id();
+    let mut runner = scenario.build();
+    // P2 borrows P1's Ballot Broker with Turn Against before P0 casts Council's Judgment.
+    while runner.state().waiting_for != (WaitingFor::Priority { player: P2 }) {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("players pass priority to P2");
+    }
+    runner.cast(turn_against).target_object(broker).resolve();
+    assert_eq!(
+        runner.state().objects[&broker].controller,
+        P2,
+        "reach guard: P2 controls P1's Ballot Broker"
+    );
+
+    let mut log = runner.cast(spell).resolve().events().to_vec();
+    assert_eq!(vote_candidates(&runner), (vec![birds, broker], vec![]));
+
+    vote_for(&mut runner, P0, birds, &mut log);
+    vote_for(&mut runner, P1, broker, &mut log);
+    assert_eq!(
+        votes_left(&runner),
+        (P2, 2),
+        "reach guard: P2 has two votes"
+    );
+
+    vote_for(&mut runner, P2, birds, &mut log);
+    assert_eq!(votes_left(&runner), (P2, 1));
+
+    concede(&mut runner, P1, &mut log);
+    assert_eq!(
+        votes_left(&runner),
+        (P2, 1),
+        "CR 701.38d: P2 keeps their second simultaneous vote even though Broker left with P1"
+    );
+    assert_eq!(
+        vote_candidates(&runner),
+        (vec![birds, broker], vec![]),
+        "CR 701.38d: P2's simultaneous vote keeps its candidate pool"
+    );
+    vote_for(&mut runner, P2, birds, &mut log);
+
+    assert_eq!(
+        vote_resolutions(&log),
+        vec![tally(&[("birds of paradise", 3), ("ballot broker", 1)])]
+    );
+    assert_eq!(stack_resolved_count(&log, spell), 1);
+    assert_vote_finished(&runner);
 }
 
 /// If the current voter themselves leaves after casting their first of two
