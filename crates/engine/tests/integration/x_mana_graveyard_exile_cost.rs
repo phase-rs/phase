@@ -1,8 +1,9 @@
 //! CR 602.1a + CR 107.3a + CR 601.2b via CR 602.2b: an activation cost that exiles cards from the
 //! graveyard announces its X, whether X is the number of cards (Necropolis Fiend, Ludevic, Taigam,
 //! Winter) or their mana value (Osgir), and whether or not the same X is also paid as `{X}` mana.
-//! The announced X then fixes the mana, the exile prompt and the effect, and the mana is paid before
-//! any card is exiled (CR 601.2g). A source's own delve pays for none of it (CR 702.66a).
+//! The announced X fixes the mana cost when it contains X, the exile prompt, and the effect.
+//! CR 601.2g: Mana abilities precede cost payment. This engine pays the mana leg before the exile
+//! leg, an order permitted by CR 601.2h. A source's own delve pays for none of it (CR 702.66a).
 //!
 //! Every card is the printed card from the integration fixture, placed with `add_real_card` and
 //! driven through the public `GameRunner` actions from `GameAction::ActivateAbility` until the stack
@@ -760,8 +761,8 @@ fn winter_exiles_x_artifact_cards_and_shrinks_the_other_nonartifact_creatures() 
     assert_eq!(b.size(thopter), (Some(0), Some(2)), "an artifact creature");
 }
 
-/// CR 107.3c: Nourishing Shoal's "exile a green card with mana value X from your hand" defines X by
-/// the card exiled, so its X is never announced.
+/// CR 107.3c + CR 601.2b: the card chosen for Nourishing Shoal's pitch cost
+/// defines X, so casting it this way needs no separate numeric X prompt.
 #[test]
 fn nourishing_shoal_pitch_does_not_announce_x() {
     let mut scenario = GameScenario::new();

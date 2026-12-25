@@ -18327,8 +18327,8 @@ fn additional_cost_x_max(
         }
         // CR 107.3a + CR 601.2h: X read as the exiled card's mana value (Osgir,
         // the Reconstructor) is capped by the dearest matching card. Graveyard
-        // only: a spell pitching "a card with mana value X" from hand has its X
-        // defined by the card exiled and never announces it (CR 107.3c).
+        // only: for a pitch cost from hand, the chosen card defines X, so no
+        // separate numeric choice is needed (CR 107.3c + CR 601.2b).
         AbilityCost::Exile {
             zone: Some(Zone::Graveyard),
             filter: Some(filter),
@@ -41944,7 +41944,10 @@ its replicate cost was paid.)\nDraw a card.";
 
     /// CR 601.2h + CR 602.2b: Exile residuals other than a graveyard exile whose
     /// X is known remain outside the supported X-mana continuation, before any
-    /// card changes zones. Synthetic costs: no printed card has these shapes.
+    /// card changes zones. These are synthetic post-X-mana residuals. Jhoira of
+    /// the Ghitu and Food Chain are the hand and battlefield exile analogues.
+    /// Painbringer exiles any number without X mana. Necropolis Fiend's X count
+    /// must already be bound when this guard runs.
     #[test]
     fn x_residual_exile_forms_keep_the_original_guard() {
         let battlefield_filter: TargetFilter = TypedFilter::creature()
