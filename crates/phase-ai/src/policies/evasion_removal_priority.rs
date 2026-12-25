@@ -13,6 +13,7 @@ use crate::projection::{ProjectionHorizon, VelocitySample};
 use super::activation::turn_only;
 use super::context::{PolicyContext, PolicySweep};
 use super::effect_classify::targeted_object_impact;
+use super::effect_legs::{slot_reading, SlotReading};
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use super::removal_lethality::{
     divided_damage_remaining_budget_in_sweep, divided_damage_verdict_in_sweep,
@@ -53,13 +54,23 @@ impl EvasionRemovalPriorityPolicy {
         }
 
         let GameAction::ChooseTarget {
-            target: Some(TargetRef::Object(target_id)),
+            target: Some(target_ref @ TargetRef::Object(target_id)),
         } = &ctx.candidate.action
         else {
             return 0.0;
         };
 
-        if !targeted_object_impact(ctx, *target_id).is_some_and(|impact| impact < -0.25) {
+        let harmful = match slot_reading(ctx, 0, target_ref) {
+            SlotReading::Hurts => true,
+            SlotReading::Unread => {
+                targeted_object_impact(ctx, *target_id).is_some_and(|impact| impact < -0.25)
+            }
+            SlotReading::Helps
+            | SlotReading::Survives
+            | SlotReading::Takes(_)
+            | SlotReading::NoOp => false,
+        };
+        if !harmful {
             return 0.0;
         }
 
