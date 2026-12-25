@@ -748,6 +748,16 @@ fn x_spells_are_offered_when_repeated_or_hand_mana_abilities_pay_three() {
                 ("Prophetic Prism", Battlefield),
             ],
         ),
+        // Celestial Prism costs {2} and adds one mana; the other three make the mana.
+        (
+            chalice,
+            (2, ManaColor::Blue),
+            0,
+            &[
+                ("Celestial Prism", Battlefield),
+                ("Lotus Petal", Battlefield),
+            ],
+        ),
         // Cabal Coffers costs {2} and adds {B}; the other three make the mana.
         (
             chalice,
@@ -795,6 +805,16 @@ fn x_spells_are_offered_when_repeated_or_hand_mana_abilities_pay_three() {
                 relic,
             ],
         ),
+        // Badgermole Cub adds {G} for Shaman of Forgotten Ways, whose mana is for creatures.
+        (
+            chalice,
+            (2, RED),
+            0,
+            &[
+                ("Badgermole Cub", Battlefield),
+                ("Shaman of Forgotten Ways", Battlefield),
+            ],
+        ),
         // Mana Flare doubles the Forest's {G} and Skirk Prospector adds {R}.
         (
             chalice,
@@ -825,9 +845,7 @@ fn x_spells_are_not_offered_when_every_mana_ability_falls_short_of_three() {
     let rows: &[ManaBoard] = &[
         (chalice, (0, RED), 0, &[("Ancient Tomb", Battlefield)]),
         (chalice, (1, BLUE), 0, &[("Shivan Reef", Battlefield)]),
-        (chalice, (1, BLUE), 0, &[("Dimir Signet", Battlefield)]),
         (chalice, (1, BLUE), 0, &[("Lotus Petal", Battlefield)]),
-        (chalice, (2, BLUE), 0, &[("Prophetic Prism", Battlefield)]),
         (chalice, (0, RED), 0, &[("City of Traitors", Battlefield)]),
         // It isn't an artifact, and P0 has none.
         (
@@ -903,8 +921,6 @@ fn chalice_of_the_void_is_not_offered_with_too_few_counters() {
         // With no counter to remove, Mage-Ring Network only adds {C}.
         (1, "Mage-Ring Network", ("storage", 0)),
         (0, "Bottomless Vault", ("storage", 0)),
-        // It adds {R}, or {R}{R} for {R}, which the Plains can't pay.
-        (1, "Arena of Glory", ("storage", 0)),
     ] {
         let (runner, (chalice, _)) = chalice_beside_counters(lands, source, counters);
         assert!(!offered(&runner, chalice), "{lands} lands, {source}");

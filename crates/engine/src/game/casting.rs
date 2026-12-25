@@ -27705,7 +27705,7 @@ pub(super) fn lowest_x_refusal_is_final(
     x > 0
         || (without_floor == *total
             && casting_costs::defiler_reduction_entry_alongside(state, player, spell, 0).is_none())
-        || usable_mana_coverage(state, player, spell, total) == ManaCoverage::Complete
+        || usable_mana_coverage(state, player, spell) == ManaCoverage::Complete
 }
 
 /// CR 118.3 + CR 601.2f: whether the mana of `prepared` can be paid at the lowest X its

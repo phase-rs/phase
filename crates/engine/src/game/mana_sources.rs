@@ -3258,28 +3258,30 @@ pub(super) fn reserved_offer_coverage(
 }
 
 /// CR 601.2g + CR 605.3a: whether the payment planner counts all the mana `player` could
-/// make for `total`, the cost of `spell`, with the abilities they can activate now. It
-/// doesn't once one of them is an ability the Auto payer leaves to the player: they can
-/// repeat it (Ashnod's Altar), pay for another ability with it, or use it beside improvise
-/// or life paid for {G/P}. Nor does it for a source outside the battlefield (Simian Spirit
-/// Guide), a permanent that convoke or improvise can tap instead, or an ability it plans
+/// make for `spell` with the abilities they can activate now. It doesn't once one of them
+/// is an ability the Auto payer leaves to the player: they can repeat it (Ashnod's Altar),
+/// pay for another ability with it, or use it beside improvise or life paid for {G/P}. Nor
+/// does it for triggered mana (Badgermole Cub's {G} for a creature whose own mana can't pay
+/// for `spell`), a source outside the battlefield (Simian Spirit Guide), an ability that
+/// costs mana, a permanent that convoke or improvise can tap instead, or an ability it plans
 /// for less than it can add (Mage-Ring Network's "Remove any number of storage counters
 /// from this land").
 pub(super) fn usable_mana_coverage(
     state: &GameState,
     player: PlayerId,
     spell: ObjectId,
-    total: &ManaCost,
 ) -> ManaCoverage {
     // No payment context: Grand Architect's mana can't pay for a sorcery, but it can for
     // an artifact's mana ability.
-    if has_activatable_player_choice_mana_ability_for_payment(
-        state,
-        player,
-        Some(spell),
-        None,
-        ManualManaAbilityScope::AnyManual,
-    ) {
+    if has_uncounted_mana_effect(state)
+        || has_activatable_player_choice_mana_ability_for_payment(
+            state,
+            player,
+            Some(spell),
+            None,
+            ManualManaAbilityScope::AnyManual,
+        )
+    {
         return ManaCoverage::MayFallShort;
     }
     let spell_meta = super::casting::build_spell_meta(state, player, spell);
@@ -3307,28 +3309,15 @@ pub(super) fn usable_mana_coverage(
         )
         .unwrap_or(0)
     };
-    let costs_mana = |ability: &AbilityDefinition| {
-        mana_abilities::mana_sub_cost_of(&ability.cost).is_some_and(|cost| cost.mana_value() > 0)
-    };
     let tap_payment = super::casting::spell_tap_payment_mode(state, player, spell);
     let planned_for_less = |(id, index, ability): &(ObjectId, usize, AbilityDefinition)| {
         let object = &state.objects[id];
         let mana = adds(*id, ability);
         let is_sized = ability.cost.as_ref().is_some_and(auto_cost_is_sized)
             || (mana == 0 && has_no_counter_to_choose(object, &ability.cost));
-        // The Auto payer doesn't choose colors for Selvala, Heart of the Wilds'
-        // "{G}, {T}: Add X mana in any combination of colors", and it can plan Cabal
-        // Coffers, whose amount it doesn't know, for less than the {2} it costs.
-        let costs_mana_for_unknown_amount = costs_mana(ability)
-            && matches!(
-                &*ability.effect,
-                Effect::Mana { produced, .. }
-                    if matches!(produced, ManaProduction::AnyCombination { .. })
-                        || !adds_fixed_amount(produced)
-            );
-        // It can sacrifice Blood Pet before Gaea's Cradle or Leafkin Druid ("If you control
-        // four or more creatures, add {G}{G} instead.") counts creatures, or an artifact that
-        // Mox Opal's metalcraft needs.
+        // The Auto payer can sacrifice Blood Pet before Gaea's Cradle or Leafkin Druid ("If
+        // you control four or more creatures, add {G}{G} instead.") counts creatures, or an
+        // artifact that Mox Opal's metalcraft needs.
         let loses_to_sacrifice = (!ability.activation_restrictions.is_empty()
             || ability
                 .sub_ability
@@ -3355,21 +3344,10 @@ pub(super) fn usable_mana_coverage(
         object.zone != Zone::Battlefield
             || is_tap_payment
             || !is_sized
-            || costs_mana_for_unknown_amount
             || loses_to_sacrifice
             || is_second_ability
     };
-    // For {1}{G}{G} the Auto payer plans one Island beside two Prophetic Prisms ("{1}, {T}:
-    // Add one mana of any color."), without the {1} each Prism costs. One such source it
-    // plans right for a cost of generic mana only.
-    let has_colored_symbols = matches!(total, ManaCost::Cost { shards, .. } if !shards.is_empty());
-    let mut paid_sources = abilities
-        .iter()
-        .filter(|(_, _, ability)| costs_mana(ability));
-    let misplans_paid_sources = paid_sources
-        .next()
-        .is_some_and(|(first, ..)| has_colored_symbols || paid_sources.any(|(id, ..)| id != first));
-    if misplans_paid_sources || abilities.iter().any(planned_for_less) {
+    if abilities.iter().any(planned_for_less) {
         ManaCoverage::MayFallShort
     } else {
         ManaCoverage::Complete
@@ -3416,13 +3394,12 @@ fn has_no_counter_to_choose(
 }
 
 /// CR 118.3 + CR 605.3a: whether the payment planner sizes all the mana one activation for
-/// `cost` can add: {T}, {Q}, exert, mana, life, energy, a sacrifice, other permanents to
-/// tap and counters of its source, each in a fixed amount. An amount chosen on payment is sized
-/// as 0, and any other component isn't sized.
+/// `cost` can add: {T}, {Q}, exert, life, energy, a sacrifice, other permanents to tap and
+/// counters of its source, each in a fixed amount. An amount chosen on payment is sized as
+/// 0, and any other component isn't sized.
 fn auto_cost_is_sized(cost: &AbilityCost) -> bool {
     match cost {
         AbilityCost::Tap | AbilityCost::Untap | AbilityCost::Exert => true,
-        AbilityCost::Mana { cost } => !super::casting_costs::cost_has_x(cost),
         AbilityCost::PayLife { amount } | AbilityCost::PayEnergy { amount } => {
             matches!(amount, QuantityExpr::Fixed { .. })
         }
@@ -3438,7 +3415,10 @@ fn auto_cost_is_sized(cost: &AbilityCost) -> bool {
             ..
         } => !is_variable_remove_counter_cost_count(*count),
         AbilityCost::Composite { costs } => costs.iter().all(auto_cost_is_sized),
-        AbilityCost::RemoveCounter {
+        // For Chalice of the Void it plans two Islands and Celestial Prism ("{2}, {T}: Add
+        // one mana of any color."), without the {2}.
+        AbilityCost::Mana { .. }
+        | AbilityCost::RemoveCounter {
             target: Some(_), ..
         }
         | AbilityCost::ManaDynamic { .. }
