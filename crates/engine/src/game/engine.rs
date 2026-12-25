@@ -24058,21 +24058,40 @@ pub(super) fn refresh_equip_target_offer(state: &mut GameState) {
     }
 }
 
-/// CR 702.61a: a crew, saddle or station prompt can outlive the moment its
-/// activation was allowed, as in a save made while split second didn't stop crew
-/// yet. The announcement would refuse every creature, so the prompt lists none;
-/// nothing has been paid (CR 602.2b), so it can still be canceled. Equip has its
-/// own refresh, [`refresh_equip_target_offer`], and a ninjutsu-family activation
-/// has no prompt before it is announced.
+/// CR 702.61a + CR 702.26b: a crew, saddle or station prompt can outlive the
+/// moment its activation was allowed, as in a save made while split second or a
+/// phased-out permanent didn't stop crew yet. The announcement would refuse some or
+/// all of the creatures, so the prompt lists none; a shortened list might not reach
+/// the crew or saddle number. Nothing has been paid (CR 602.2b), so it can still be
+/// canceled. Equip has its own refresh, [`refresh_equip_target_offer`], and a
+/// ninjutsu-family activation has no prompt before it is announced.
 pub(super) fn withdraw_prohibited_tap_payment_offer(state: &mut GameState) {
-    let offers_creatures = matches!(
-        &state.waiting_for,
-        WaitingFor::CrewVehicle { eligible_creatures, .. }
-        | WaitingFor::SaddleMount { eligible_creatures, .. }
-        | WaitingFor::StationTarget { eligible_creatures, .. }
-            if !eligible_creatures.is_empty()
-    );
-    if !offers_creatures || !super::keywords::stack_has_split_second(state) {
+    let (source_id, creatures) = match &state.waiting_for {
+        WaitingFor::CrewVehicle {
+            vehicle_id: source_id,
+            eligible_creatures,
+            ..
+        }
+        | WaitingFor::SaddleMount {
+            mount_id: source_id,
+            eligible_creatures,
+            ..
+        }
+        | WaitingFor::StationTarget {
+            spacecraft_id: source_id,
+            eligible_creatures,
+            ..
+        } if !eligible_creatures.is_empty() => (source_id, eligible_creatures),
+        _ => return,
+    };
+    let phased_out = |id: &ObjectId| {
+        let object = state.objects.get(id);
+        object.is_some_and(|object| object.is_phased_out_permanent())
+    };
+    if !super::keywords::stack_has_split_second(state)
+        && !phased_out(source_id)
+        && !creatures.iter().any(phased_out)
+    {
         return;
     }
     state.edit_waiting_for(|waiting_for| match waiting_for {

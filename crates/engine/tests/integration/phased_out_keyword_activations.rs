@@ -1,16 +1,23 @@
 //! CR 702.26b: a phased-out permanent is treated as though it does not exist. It can't be crewed,
 //! saddled or stationed, and a phased-out creature can't pay for crew, saddle or station.
 
+use std::mem::discriminant;
+
 use engine::ai_support::{candidate_actions, legal_actions};
 use engine::game::engine::{
     creature_can_pay_crew, keyword_priority_preflight_for_tests, EngineError,
     KeywordPriorityPreflightCounts,
 };
+use engine::game::filter_state_for_viewer;
+use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{GameState, PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::interaction::{
+    InteractionAvailability, InteractionReasonCode, InteractionSessionId,
+};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -166,6 +173,58 @@ fn listed(runner: &GameRunner) -> (Vec<ObjectId>, Option<Vec<i32>>) {
     }
 }
 
+/// A board with `row`'s source, Grizzly Bears, Fathom Seer and a castable Reality Ripple (the ids
+/// are in that order), and the prompt P0 opened there and canceled. It lists both creatures.
+fn canceled_prompt(row: &TapActivation) -> (GameRunner, WaitingFor, [ObjectId; 4]) {
+    let card = row.card;
+    let (mut runner, ids) = main_phase(
+        [
+            (card, Zone::Battlefield),
+            ("Grizzly Bears", Zone::Battlefield),
+            ("Fathom Seer", Zone::Battlefield),
+            ("Reality Ripple", Zone::Hand),
+        ],
+        &[ManaType::Blue; 2],
+    );
+    let [source, bears, seer, _] = ids;
+    runner.act((row.action)(source, None)).expect(card);
+    assert_eq!(listed(&runner).0, [bears, seer], "{card}");
+    let prompt = runner.state().waiting_for.clone();
+    runner.act(GameAction::CancelCast).expect(card);
+    (runner, prompt, ids)
+}
+
+/// `runner`'s board once Reality Ripple has phased out `target`.
+fn after_ripple_on(runner: &GameRunner, ripple: ObjectId, target: ObjectId) -> GameRunner {
+    let mut runner = GameRunner::from_state(runner.state().clone());
+    runner.cast(ripple).target_object(target).resolve();
+    assert!(phased_out(&runner, target));
+    runner
+}
+
+/// `runner`'s board with `prompt` open.
+fn at_prompt(runner: &GameRunner, prompt: &WaitingFor) -> GameRunner {
+    let mut state = runner.state().clone();
+    state.waiting_for = prompt.clone();
+    GameRunner::from_state(state)
+}
+
+/// Saves the game and loads it.
+fn reload(runner: &GameRunner) -> GameRunner {
+    let saved = PersistedGameState::capture(runner.state().clone());
+    let saved = serde_json::to_string(&saved).expect("save");
+    let loaded: PersistedGameState = serde_json::from_str(&saved).expect("decode the save");
+    GameRunner::from_state(loaded.into_game_state().expect("restore the save"))
+}
+
+/// What the typed interaction surface lets P0 do.
+fn typed_availability(runner: &GameRunner) -> InteractionAvailability {
+    let mut state = runner.state().clone();
+    let session = InteractionSessionId("restored-tap-payment".into());
+    bind_interaction_authority(&mut state, session).expect("bind the game");
+    derive_viewer_interaction(&state, &filter_state_for_viewer(&state, P0), P0).availability
+}
+
 #[test]
 fn phased_out_permanent_is_neither_offered_nor_activated() {
     for row in &TAP_ACTIVATIONS {
@@ -268,39 +327,14 @@ fn phased_out_creature_neither_enables_nor_pays() {
 fn stale_prompt_refuses_a_phased_out_source_and_payer() {
     for row in &TAP_ACTIVATIONS {
         let card = row.card;
-        let (mut runner, [source, bears, seer, ripple]) = main_phase(
-            [
-                (card, Zone::Battlefield),
-                ("Grizzly Bears", Zone::Battlefield),
-                ("Fathom Seer", Zone::Battlefield),
-                ("Reality Ripple", Zone::Hand),
-            ],
-            &[ManaType::Blue; 2],
-        );
-        let before = runner.state().clone();
-        runner.act((row.action)(source, None)).expect(card);
-        assert_eq!(listed(&runner).0, [bears, seer], "{card}");
-        let prompt = runner.state().waiting_for.clone();
-        runner.act(GameAction::CancelCast).expect(card);
-
-        let with_prompt = |state: &GameState| {
-            let mut state = state.clone();
-            state.waiting_for = prompt.clone();
-            GameRunner::from_state(state)
-        };
-        let after_ripple_on = |target| {
-            let mut runner = GameRunner::from_state(runner.state().clone());
-            runner.cast(ripple).target_object(target).resolve();
-            assert!(phased_out(&runner, target), "{card}");
-            with_prompt(runner.state())
-        };
+        let (runner, prompt, [source, bears, seer, ripple]) = canceled_prompt(row);
         let pay_with = |creature| (row.action)(source, Some(creature));
 
-        let mut unchanged = with_prompt(&before);
+        let mut unchanged = at_prompt(&runner, &prompt);
         assert_paid_by(&mut unchanged, pay_with(bears), bears, card);
 
         let label = format!("{card}: phased-out source");
-        let mut no_source = after_ripple_on(source);
+        let mut no_source = at_prompt(&after_ripple_on(&runner, ripple, source), &prompt);
         let error = assert_refused(&mut no_source, pay_with(bears), &label);
         assert!(
             matches!(error, EngineError::ActionNotAllowed(_)),
@@ -310,8 +344,56 @@ fn stale_prompt_refuses_a_phased_out_source_and_payer() {
         assert!(in_own_main_phase(no_source.state(), P0), "{label}");
 
         let label = format!("{card}: phased-out payer");
-        let mut no_payer = after_ripple_on(bears);
+        let mut no_payer = at_prompt(&after_ripple_on(&runner, ripple, bears), &prompt);
         assert_refused(&mut no_payer, pay_with(bears), &label);
         assert_paid_by(&mut no_payer, pay_with(seer), seer, &label);
+    }
+}
+
+/// A saved prompt that names a phased-out source or creature loads with nothing to pay with, so
+/// it can only be canceled.
+#[test]
+fn restored_prompt_with_a_phased_out_permanent_offers_only_cancel() {
+    for row in &TAP_ACTIVATIONS {
+        let card = row.card;
+        let (runner, prompt, [source, bears, seer, ripple]) = canceled_prompt(row);
+
+        let unchanged = reload(&at_prompt(&runner, &prompt));
+        assert_eq!(unchanged.state().waiting_for, prompt, "{card}");
+        assert_eq!(listed(&unchanged).0, [bears, seer], "{card}");
+
+        for (target, name) in [(source, "source"), (bears, "creature")] {
+            let label = format!("{card}: phased-out {name}");
+            let board = after_ripple_on(&runner, ripple, target);
+            let mut restored = reload(&at_prompt(&board, &prompt));
+            assert!(phased_out(&restored, target), "{label}");
+            assert_eq!(
+                discriminant(&restored.state().waiting_for),
+                discriminant(&prompt),
+                "{label}"
+            );
+            let (creatures, contributions) = listed(&restored);
+            assert_eq!(creatures, [], "{label}");
+            let contributions = contributions.unwrap_or_default();
+            assert!(contributions.is_empty(), "{label}: {contributions:?}");
+            assert_eq!(
+                typed_availability(&restored),
+                InteractionAvailability::EscapeOnly {
+                    reason: InteractionReasonCode::CancelOnly
+                },
+                "{label}"
+            );
+
+            restored.act(GameAction::CancelCast).expect(&label);
+            assert!(in_own_main_phase(restored.state(), P0), "{label}");
+            assert_eq!(tapped(&restored), [], "{label}");
+
+            if target == bears {
+                restored.act((row.action)(source, None)).expect(&label);
+                assert_eq!(listed(&restored).0, [seer], "{label}");
+                let pay = (row.action)(source, Some(seer));
+                assert_paid_by(&mut restored, pay, seer, &label);
+            }
+        }
     }
 }
