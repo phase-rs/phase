@@ -120858,30 +120858,64 @@ fn undercity_plague_sacrifice_is_scoped_to_target_player() {
     assert_eq!(legs[0].controller, Some(ControllerRef::TargetPlayer));
 }
 
-/// CR 608.2c + CR 701.21a: Nicol Bolas, Planeswalker's −9 "That player or that
-/// planeswalker's controller ... then sacrifices seven permanents" is the
-/// player declared by the damage node, the same one its discard reads.
+/// SHAPE. CR 608.2c + CR 109.4: "that player or that planeswalker's controller"
+/// as an acting subject is the parent target's controller, which answers for a
+/// player target and for a planeswalker target. The declared player names no one
+/// for a planeswalker. Nicol Bolas's elided "then sacrifices" (CR 701.21a)
+/// carries the same player.
 #[test]
-fn nicol_bolas_minus_nine_sacrifice_is_the_declared_player() {
-    let parsed = parse_oracle_text(
-        "[+3]: Destroy target noncreature permanent.\n[\u{2212}2]: Gain control of target creature.\n[\u{2212}9]: Nicol Bolas deals 7 damage to target player or planeswalker. That player or that planeswalker's controller discards seven cards, then sacrifices seven permanents of their choice.",
-        "Nicol Bolas, Planeswalker",
-        &[],
-        &["Planeswalker".to_string()],
-        &["Bolas".to_string()],
-    );
-    let nodes = all_card_defs(&parsed);
-    let group = nodes
-        .iter()
-        .find(|d| matches!(&*d.effect, Effect::DealDamage { .. }))
-        .and_then(|d| d.declares_chosen_group)
-        .expect("the damage node declares a group");
-    let legs = typed_legs(first_sacrifice(&nodes));
-    assert_eq!(legs.len(), 1);
-    assert_eq!(
-        legs[0].controller,
-        Some(ControllerRef::DeclaredPlayer { group })
-    );
+fn player_or_planeswalker_controller_subject_is_the_parent_targets_controller() {
+    for (name, core_type, text) in [
+        ("Blightning", "Sorcery", "Blightning deals 3 damage to target player or planeswalker. That player or that planeswalker's controller discards two cards."),
+        ("Rakdos's Return", "Sorcery", "Rakdos's Return deals X damage to target opponent or planeswalker. That player or that planeswalker's controller discards X cards."),
+        ("Nicol Bolas, Planeswalker", "Planeswalker", "[+3]: Destroy target noncreature permanent.\n[\u{2212}2]: Gain control of target creature.\n[\u{2212}9]: Nicol Bolas deals 7 damage to target player or planeswalker. That player or that planeswalker's controller discards seven cards, then sacrifices seven permanents of their choice."),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+        let nodes = all_card_defs(&parsed);
+        // Reach guard: the chain does announce a player, so the bare-anaphor rewrite is armed.
+        assert!(
+            nodes.iter().any(|d| matches!(&*d.effect, Effect::DealDamage { .. })
+                && d.declares_chosen_group.is_some()),
+            "{name}"
+        );
+        let discard = nodes
+            .iter()
+            .find_map(|d| match &*d.effect {
+                Effect::Discard { target, .. } => Some(target),
+                _ => None,
+            })
+            .expect("a Discard node");
+        assert_eq!(*discard, TargetFilter::ParentTargetController, "{name}");
+        if core_type == "Planeswalker" {
+            let legs = typed_legs(first_sacrifice(&nodes));
+            assert_eq!(legs.len(), 1);
+            assert_eq!(
+                legs[0].controller,
+                Some(ControllerRef::ParentTargetController)
+            );
+        }
+    }
+}
+
+/// CR 608.2c: the compound referent is not a bare "that player"; every bare one
+/// still counts, including one in the same text as the compound.
+#[test]
+fn player_anaphor_scan_skips_only_the_compound_referent() {
+    for (text, expected) in [
+        // Blightning, in both apostrophe forms.
+        ("that player or that planeswalker's controller discards two cards", false),
+        ("that player or that planeswalker\u{2019}s controller discards two cards", false),
+        // Duress.
+        ("that player discards that card", true),
+        // Chain of Plasma: its "any target" announces no player, so nothing rebinds it.
+        ("that player or that permanent's controller may discard a card", true),
+        // Quenchable Fire.
+        ("it deals an additional 3 damage to that player or planeswalker at the beginning of your next upkeep step unless that player or that planeswalker's controller pays {u} before that step", true),
+        // Flames of the Blood Hand.
+        ("if that player or that planeswalker's controller would gain life this turn, that player gains no life instead", true),
+    ] {
+        assert_eq!(has_player_anaphoric_reference(text), expected, "{text}");
+    }
 }
 
 /// CR 608.2c: the declared-player sacrifice scope does not reach zone changes.
