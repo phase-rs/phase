@@ -7928,6 +7928,9 @@ mod oversized_publication {
                 install(&table, state, &[]).await;
                 let mut p0 = table.connect(P0).await;
                 let mut p1 = table.connect(P1).await;
+                // Hold the server's lapse until the vote is pending, however long
+                // a loaded runner takes to open it.
+                let (reached, release) = gate_say_expiry_drain(&table.key.game_code);
                 let outcome = tokio::time::timeout(Duration::from_secs(15), async {
                     // The first of two sayings opens the window between them.
                     let first = GameAction::SayPhrase {
@@ -7938,26 +7941,20 @@ mod oversized_publication {
                     };
                     send_command_frame(&mut p0, &first, 1).await;
                     completion(&mut p0, 1).await;
-                    let deadline = session_read(&table, |session| {
-                        session
-                            .state
-                            .say_payment
-                            .as_ref()
-                            .and_then(|payment| payment.deadline_ms)
-                    })
-                    .await
-                    .expect("reach guard: one saying of two armed the window");
 
                     request_takeback(&mut p0).await;
                     assert_requested(&mut p1, P0).await;
-                    // Queue the vote decline BEFORE the window closes or during the expiry report
-                    // so the decline arrives while expiry claim is held / when vote is pending.
-                    let now = crate::epoch_ms_at_ingress(std::time::Instant::now());
-                    let remaining = deadline.saturating_sub(now);
-                    tokio::spawn(async move {
-                        tokio::time::sleep(Duration::from_millis(remaining + 10)).await;
-                    });
-                    tokio::time::sleep(Duration::from_millis(remaining + 20)).await;
+                    reached.notified().await;
+                    ungate_say_expiry_drain(&table.key.game_code);
+                    release.notify_one();
+                    // The refused lapse retires its owner and leaves the payment live.
+                    while session_read(&table, |s| s.active_say_expiry_claim.is_some()).await {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    assert!(
+                        session_read(&table, |s| s.state.say_payment.is_some()).await,
+                        "the pending vote refused the lapse"
+                    );
                     send_test_message(
                         &mut p1,
                         &ClientMessage::RespondTakeback { approve: false },
@@ -7972,6 +7969,7 @@ mod oversized_publication {
                     }
                 })
                 .await;
+                ungate_say_expiry_drain(&table.key.game_code);
                 let state = session_read(&table, |session| session.state.clone()).await;
                 table.server.abort();
                 outcome.expect("the payment never lapsed after the vote was declined");
@@ -8053,6 +8051,15 @@ mod oversized_publication {
             crate::claim_say_phrase_expiry(&mut session)
         }
 
+        /// Reads the saying's own publication: the accepted saying opens a real
+        /// one-second window, which can lapse before a loaded runner reads the session.
+        fn assert_first_saying_accepted(completion: &serde_json::Value) {
+            assert_eq!(
+                completion["data"]["state"]["say_payment"]["said"], 1,
+                "the first saying was accepted: {completion}"
+            );
+        }
+
         #[test]
         fn say_phrase_drains_queued_saying_before_expiry() {
             run_async_test(|| async {
@@ -8093,10 +8100,7 @@ mod oversized_publication {
                 decode_gate.release.notify_one();
                 let outcome = tokio::time::timeout(Duration::from_secs(10), async {
                     let comp = completion(&mut p0, 42).await;
-                    assert_eq!(comp["command_id"], 42);
-                    let state = session_read(&table, |s| s.state.clone()).await;
-                    let say_payment = state.say_payment.as_ref().expect("payment still active");
-                    assert_eq!(say_payment.said, 1);
+                    assert_first_saying_accepted(&comp);
                 })
                 .await;
                 table.server.abort();
@@ -8147,10 +8151,7 @@ mod oversized_publication {
 
                 let outcome = tokio::time::timeout(Duration::from_secs(10), async {
                     let comp = completion(&mut p0, 42).await;
-                    assert_eq!(comp["command_id"], 42);
-                    let state = session_read(&table, |s| s.state.clone()).await;
-                    let say_payment = state.say_payment.as_ref().expect("payment still active");
-                    assert_eq!(say_payment.said, 1);
+                    assert_first_saying_accepted(&comp);
                 })
                 .await;
                 table.server.abort();
@@ -8591,31 +8592,26 @@ mod oversized_publication {
                         &table.app.combos,
                     )
                 };
-                let claims = {
-                    let mut session =
-                        crate::lock_session(&table.app.sessions, &table.key.game_code)
-                            .await
-                            .unwrap();
-                    (0..5)
-                        .map(|_| crate::claim_say_phrase_expiry(&mut session))
-                        .collect::<Vec<_>>()
-                };
-                assert!(claims[0].is_some(), "the live payment is claimed once");
-                assert!(
-                    claims[1..].iter().all(Option::is_none),
-                    "an owned payment admits no second task: {claims:?}"
-                );
-                for claim in claims {
-                    schedule(claim);
-                }
-
-                // Rekey the live payment while the first owner sleeps.
+                // One lock hold spans the first claim and the rekey, so the first
+                // owner cannot lapse its payment before it is rekeyed.
                 let rekeyed = payment_id + 100;
                 let rekey_claim = {
                     let mut session =
                         crate::lock_session(&table.app.sessions, &table.key.game_code)
                             .await
                             .unwrap();
+                    let claims = (0..5)
+                        .map(|_| crate::claim_say_phrase_expiry(&mut session))
+                        .collect::<Vec<_>>();
+                    assert!(claims[0].is_some(), "the live payment is claimed once");
+                    assert!(
+                        claims[1..].iter().all(Option::is_none),
+                        "an owned payment admits no second task: {claims:?}"
+                    );
+                    for claim in claims {
+                        schedule(claim);
+                    }
+
                     session
                         .state
                         .say_payment
@@ -8859,9 +8855,9 @@ mod oversized_publication {
             run_async_test(|| async {
                 let table = NativeTable::duel().await;
                 let now = crate::epoch_ms_at_ingress(std::time::Instant::now());
-                // The early report must reach the server before the deadline on
-                // a loaded runner too; the armed timer still lapses it after.
-                let (state, payment_id) = toy_boat_state(Some(now + 2_000));
+                // The deadline stays far ahead until the test itself moves it behind
+                // the clock, so the report is early on a loaded runner too.
+                let (state, payment_id) = toy_boat_state(Some(now + 60_000));
                 install(&table, state, &[]).await;
                 let mut p0 = table.connect(P0).await;
                 let schedule = |claim| {
@@ -8882,6 +8878,8 @@ mod oversized_publication {
                         &table.app.combos,
                     )
                 };
+                // The timer wakes at once and is held in its drain, still the owner.
+                let (reached, release) = gate_say_expiry_drain(&table.key.game_code);
                 let claim = {
                     let mut session =
                         crate::lock_session(&table.app.sessions, &table.key.game_code)
@@ -8889,8 +8887,10 @@ mod oversized_publication {
                             .unwrap();
                     crate::claim_say_phrase_expiry(&mut session)
                 };
-                assert!(claim.is_some(), "the live payment is claimed");
-                schedule(claim);
+                let mut claim = claim.expect("the live payment is claimed");
+                claim.deadline_ms = now;
+                schedule(Some(claim));
+                reached.notified().await;
 
                 let original_claim = session_read(&table, |s| s.active_say_expiry_claim)
                     .await
@@ -8929,7 +8929,18 @@ mod oversized_publication {
                 };
                 assert!(duplicate_claim.is_none(), "duplicate claim rejected");
 
-                // Now wait for the original timer to elapse and lapse the payment.
+                // The deadline passes: the original timer lapses the payment.
+                let passed = crate::epoch_ms_at_ingress(std::time::Instant::now()) - 1;
+                session_read(&table, move |s| {
+                    s.state
+                        .say_payment
+                        .as_mut()
+                        .expect("payment still live")
+                        .deadline_ms = Some(passed);
+                })
+                .await;
+                ungate_say_expiry_drain(&table.key.game_code);
+                release.notify_one();
                 let outcome = tokio::time::timeout(Duration::from_secs(10), async {
                     loop {
                         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -8971,8 +8982,7 @@ mod oversized_publication {
         fn say_phrase_expiry_resolves_submitter_under_turn_control() {
             run_async_test(|| async {
                 let table = NativeTable::duel().await;
-                let now = crate::epoch_ms_at_ingress(std::time::Instant::now());
-                let (mut state, payment_id) = toy_boat_state(Some(now + 150));
+                let (mut state, payment_id) = toy_boat_state(None);
                 // P1 controls P0 during P0's turn
                 state.active_full_turn_control =
                     Some(engine::types::game_state::ActivePlayerControl {
@@ -8985,25 +8995,35 @@ mod oversized_publication {
                 install(&table, state, &[]).await;
                 let mut p1 = table.connect(P1).await;
 
+                // P1 (the controller) submits the first saying, held at decode with
+                // its arrival stamped until the expiry timer is armed.
+                let saying_action = GameAction::SayPhrase {
+                    payment: payment_id,
+                    seq: 1,
+                    at_ms: 0,
+                    report: engine::types::un_actions::SayPhraseReport::Saying,
+                };
+                let decode_gate = table
+                    .app
+                    .context
+                    .socket_hooks
+                    .arm_resync(crate::socket_test_hooks::ResyncPoint::Decode);
+                send_command_frame(&mut p1, &saying_action, 50).await;
+                decode_gate.entered.notified().await;
+                let claim = claim_expiry_due_now(&table).await;
+
                 // Verify authorized submitter is P1 while semantic payer is P0
-                let (payer, submitter) = session_read(&table, |s| {
-                    let (payer, ..) = crate::live_say_phrase_payment(s).expect("payment is live");
-                    let (submitter, ..) = crate::live_say_phrase_submitter(s, payer)
-                        .expect("submitter is authorized");
-                    (payer, submitter)
+                assert_eq!(
+                    claim.as_ref().map(|claim| claim.payer),
+                    Some(P0),
+                    "semantic payer is P0"
+                );
+                let submitter = session_read(&table, |s| {
+                    crate::live_say_phrase_submitter(s, P0).map(|(submitter, _)| submitter)
                 })
                 .await;
-                assert_eq!(payer, P0, "semantic payer is P0");
-                assert_eq!(submitter, P1, "authorized submitter is P1");
+                assert_eq!(submitter, Some(P1), "authorized submitter is P1");
 
-                // Claim and schedule the first expiry timer
-                let claim = {
-                    let mut session =
-                        crate::lock_session(&table.app.sessions, &table.key.game_code)
-                            .await
-                            .unwrap();
-                    crate::claim_say_phrase_expiry(&mut session)
-                };
                 crate::schedule_say_phrase_expiry(
                     claim,
                     &table.app.context.game_executor,
@@ -9021,24 +9041,9 @@ mod oversized_publication {
                     &table.app.combos,
                 );
 
-                // P1 (the controller) submits the first saying
-                let saying_action = GameAction::SayPhrase {
-                    payment: payment_id,
-                    seq: 1,
-                    at_ms: now,
-                    report: engine::types::un_actions::SayPhraseReport::Saying,
-                };
-                send_command_frame(&mut p1, &saying_action, 50).await;
+                decode_gate.release.notify_one();
                 let comp = completion(&mut p1, 50).await;
-                assert_eq!(comp["command_id"], 50);
-
-                let said =
-                    session_read(&table, |s| s.state.say_payment.as_ref().map(|p| p.said)).await;
-                assert_eq!(
-                    said,
-                    Some(1),
-                    "first saying was accepted from controlling seat P1"
-                );
+                assert_first_saying_accepted(&comp);
 
                 // P1 stops. Wait for the authoritative expiry timer for the 2nd saying to lapse the payment.
                 let outcome = tokio::time::timeout(Duration::from_secs(10), async {
