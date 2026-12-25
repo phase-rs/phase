@@ -1,8 +1,8 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameEvent, GameState } from "../../../adapter/types.ts";
-import { CastArcAnimation, type CastCardImage } from "../../../components/animation/CastArcAnimation.tsx";
+import type { GameEvent, GameState, TokenImageRef } from "../../../adapter/types.ts";
+import { CastArcAnimation, CastCardImage } from "../../../components/animation/CastArcAnimation.tsx";
 import { StackEntry } from "../../../components/stack/StackEntry.tsx";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -19,9 +19,9 @@ const ENTRY = 70;
 /** A card's picture is told apart by the name it was looked up under; `loading` holds the lookup open. */
 const lookup = vi.hoisted(() => ({ loading: false }));
 vi.mock("../../../hooks/useCardImage.ts", () => ({
-  useCardImage: (cardName: string) => lookup.loading
+  useCardImage: (cardName: string, options?: { tokenImageRef?: { face_name?: string } | null }) => lookup.loading
     ? { src: null, isLoading: true }
-    : { src: `/art/${encodeURIComponent(cardName)}.png`, isLoading: false },
+    : { src: `/art/${encodeURIComponent(options?.tokenImageRef?.face_name ?? cardName)}.png`, isLoading: false },
 }));
 vi.mock("../../../hooks/useEngineCardData.ts", () => ({
   useEngineCardData: () => null,
@@ -119,6 +119,29 @@ describe("where the activation copy lands", () => {
     expect(arrival.style.visibility).toBe("inherit");
     expect(departure.style.visibility).toBe("hidden");
     expect(picture(arrival).getAttribute("src")).toBe(rowPicture);
+  });
+
+  // A Clue token sacrificed for its own ability no longer exists (CR 704.5d): only the row's details say
+  // what it looked like.
+  it("lands a sacrificed token as the row's details show it", () => {
+    const details = {
+      source_name: "Clue", kind_label: "Ability",
+      token_image_ref: { face_name: "Clue token" } as unknown as TokenImageRef,
+    };
+    const post = buildGameState({ objects: {}, stack: [stackEntry], derived: { stack_entry_details: { [ENTRY]: details } } });
+    const clue = gameObjectFactory.withId(SOURCE).named("Clue")
+      .params({ zone: "Battlefield", incarnation: 2, display_visible_to_viewer: true, display_source: "Token" }).build();
+    present(buildGameState({ objects: buildObjectMap(clue), stack: [] }), post);
+    const [{ board }] = copies;
+
+    useGameStore.setState({ gameState: post });
+    const row = render(<StackEntry entry={stackEntry} details={details} index={0} isTop isPending={false} cardSize={{ width: 112, height: 156 }} />);
+    const rowPicture = row.container.querySelector<HTMLImageElement>("img")!.getAttribute("src");
+    expect(rowPicture).toBe("/art/Clue%20token.png");
+    row.unmount();
+
+    render(<CastCardImage snapshot={board.endFace} />);
+    expect(document.querySelector("img")!.getAttribute("src")).toBe(rowPicture);
   });
 
   it("fades from the leaving picture to the arriving one instead of switching", async () => {
