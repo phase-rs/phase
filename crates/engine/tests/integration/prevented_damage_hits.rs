@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use engine::game::combat::AttackTarget;
+use engine::game::effects::attach::attach_to;
 use engine::game::morph::manifest_card;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -1543,6 +1544,58 @@ fn urzas_armor_prevents_one_of_each_unblocked_attackers_damage() {
         )]
     );
     assert_eq!(board.runner.life(P1), 19);
+}
+
+/// CR 615.10 + CR 614.9: P1's Palisade Giant takes all of Steam Blast's hits on P1's side:
+/// 1 meant for P1 (Urza's Armor prevented the other), 2 for Grizzly Bears and its own 2.
+/// Each Shield of the Realm prevents 2 of those 5 together, and one of them has to end the
+/// hit of 1 and take 1 of the next. Each hit counts by its own rest.
+#[test]
+fn a_shield_counts_each_hit_it_ended_of_several_that_meet() {
+    let mut board = Board::new(&[
+        (P0, "Steam Blast", Zone::Hand),
+        (P1, "Palisade Giant", Zone::Battlefield),
+        (P1, "Grizzly Bears", Zone::Battlefield),
+        (P1, "Urza's Armor", Zone::Battlefield),
+        (P1, "Shield of the Realm", Zone::Battlefield),
+        (P1, "Shield of the Realm", Zone::Battlefield),
+    ]);
+    let [blast, giant, armor] =
+        ["Steam Blast", "Palisade Giant", "Urza's Armor"].map(|name| board.id(name));
+    let shields: Vec<_> = board.ids("Shield of the Realm").collect();
+    for shield in shields {
+        attach_to(board.runner.state_mut(), shield, giant);
+    }
+    board.runner.cast(blast).commit();
+    respond(&mut board.runner, GameAction::PassPriority);
+    respond(&mut board.runner, GameAction::PassPriority);
+    // CR 616.1: the Armor first, or the hit is the Giant's before it can prevent any of it.
+    let armor_first = apply_first(&board.runner, P1, |effect| effect.source_id == armor);
+    let response = respond(&mut board.runner, armor_first);
+    board.responses.push(response);
+
+    let [to_giant, to_p0, to_p1] = [
+        TargetRef::Object(giant),
+        TargetRef::Player(P0),
+        TargetRef::Player(P1),
+    ];
+    let by_a_shield = (
+        to_giant.clone(),
+        2,
+        vec![ended(blast, 2, NONCOMBAT)],
+        Some(false),
+    );
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![(blast, to_p0, 2), (blast, to_giant, 1)],
+            vec![
+                by_a_shield.clone(),
+                by_a_shield,
+                (to_p1, 1, vec![partial(blast, 1, NONCOMBAT)], Some(false))
+            ]
+        )]
+    );
 }
 
 /// The boards above as P1's client receives them. The client's animation tests read this

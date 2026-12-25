@@ -38539,36 +38539,6 @@ mod tests {
             .collect()
     }
 
-    /// CR 615.10: "prevent 3" over portions of 2 and 3 ends the first and leaves 2 of the
-    /// second. Each portion counts by its own rest, not by what the group has left.
-    /// Built by hand: it takes a prevention larger than one portion, and the nearest printed
-    /// card, Urza's Armor ("prevent 1 of that damage"), can't reach into a second one.
-    #[test]
-    fn a_grouped_prevention_counts_each_portion_it_ended() {
-        let (mut state, mut legs) =
-            static_prevention_legs(damage_repl(DamageModification::PreventionMinus {
-                value: PreventionFormula::Fixed(3),
-            }));
-        // The first occurrence is the second leg.
-        legs[1].amount = 2;
-        legs[0].amount = 3;
-        let Some(DamageDecision::Selected(chosen)) = damage_decision(&state, &legs, None).unwrap()
-        else {
-            panic!("one forced group")
-        };
-        assert_eq!(
-            commit_group_prevention(&mut state, &mut legs, &chosen, &mut Vec::new()).unwrap(),
-            [0, 1]
-        );
-        assert_eq!((legs[1].amount, legs[0].amount), (0, 2));
-        let tally = state.combat_prevention_tally.unwrap();
-        assert_eq!(tally.len(), 1);
-        assert_eq!(
-            shown_hits(tally.values().next().unwrap().hits.get()),
-            [(50, 3, Some(DamageKind::Noncombat), Some(1))]
-        );
-    }
-
     /// CR 510.2 + CR 615.13: inside a combat-damage batch, `PreventionMinus`
     /// must defer BOTH the `DamagePrevented` emission and the
     /// `last_effect_count` stamp to the post-batch aggregate — it accumulates
