@@ -520,25 +520,83 @@ mod card_database_bridge_tests {
             0
         );
 
-        let db_bytes = br#"{
-            "serra angel": {
-                "name": "Serra Angel",
-                "card_type": { "supertypes": [], "core_types": ["Creature"], "subtypes": ["Angel"] },
-                "oracle_text": "Flying, vigilance"
+        use engine::types::card_type::{CardType, CoreType, Supertype};
+        use engine::types::mana::{ManaCost, ManaCostShard};
+        use engine::types::PtValue;
+
+        let mut valki = serde_json::to_value(CardFace {
+            name: "Valki, God of Lies".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Black],
+                generic: 1,
             },
-            "valki, god of lies": {
-                "name": "Valki, God of Lies",
-                "card_type": { "supertypes": ["Legendary"], "core_types": ["Creature"], "subtypes": ["God"] },
-                "oracle_text": "When Valki enters, each opponent reveals their hand.",
-                "layout_kind": "modal_dfc",
-                "back_face": {
-                    "name": "Tibalt, Cosmic Impostor",
-                    "card_type": { "supertypes": ["Legendary"], "core_types": ["Planeswalker"], "subtypes": ["Tibalt"] },
-                    "oracle_text": "As Tibalt enters, you get an emblem."
-                }
-            }
-        }"#
-        .to_vec();
+            card_type: CardType {
+                supertypes: vec![Supertype::Legendary],
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["God".to_string()],
+            },
+            power: Some(PtValue::Fixed(2)),
+            toughness: Some(PtValue::Fixed(1)),
+            oracle_text: Some(
+                "When Valki enters, each opponent reveals their hand. For each opponent, exile a creature card they revealed this way until Valki leaves the battlefield.\n{X}: Choose a creature card exiled with Valki with mana value X. Valki becomes a copy of that card."
+                    .to_string(),
+            ),
+            scryfall_oracle_id: Some("907ae517-22d5-4ac7-bc3a-3f4d5eaeeb57".to_string()),
+            ..CardFace::default()
+        })
+        .unwrap();
+        valki["layout"] = json!("modal_dfc");
+        valki["face_index"] = json!(0);
+
+        let mut tibalt = serde_json::to_value(CardFace {
+            name: "Tibalt, Cosmic Impostor".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Red],
+                generic: 5,
+            },
+            card_type: CardType {
+                supertypes: vec![Supertype::Legendary],
+                core_types: vec![CoreType::Planeswalker],
+                subtypes: vec!["Tibalt".to_string()],
+            },
+            loyalty: Some("5".to_string()),
+            oracle_text: Some(
+                "As Tibalt enters, you get an emblem with \"You may play cards exiled with Tibalt, Cosmic Impostor, and you may spend mana as though it were mana of any color to cast those spells.\"\n[+2]: Exile the top card of each player's library.\n[\u{2212}3]: Exile target artifact or creature.\n[\u{2212}8]: Exile all graveyards. Add {R}{R}{R}."
+                    .to_string(),
+            ),
+            scryfall_oracle_id: Some("907ae517-22d5-4ac7-bc3a-3f4d5eaeeb57".to_string()),
+            ..CardFace::default()
+        })
+        .unwrap();
+        tibalt["layout"] = json!("modal_dfc");
+        tibalt["face_index"] = json!(1);
+
+        let serra = serde_json::to_value(CardFace {
+            name: "Serra Angel".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::White, ManaCostShard::White],
+                generic: 3,
+            },
+            card_type: CardType {
+                supertypes: vec![],
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["Angel".to_string()],
+            },
+            power: Some(PtValue::Fixed(4)),
+            toughness: Some(PtValue::Fixed(4)),
+            oracle_text: Some(
+                "Flying\nVigilance (Attacking doesn't cause this creature to tap.)".to_string(),
+            ),
+            scryfall_oracle_id: Some("4b7ac066-e5c7-43e6-9e7e-2739b24a905d".to_string()),
+            ..CardFace::default()
+        })
+        .unwrap();
+
+        let db_bytes = export(&[
+            ("serra angel", serra),
+            ("valki, god of lies", valki),
+            ("tibalt, cosmic impostor", tibalt),
+        ]);
         install_card_database(db_bytes).expect("card database installs");
 
         let vigilance = project_pool_listing_inner(&listing, &request("vigilance")).unwrap();

@@ -144,16 +144,20 @@ fn evaluate_state(
         .collect();
     let cards_to_bottom = owed - bottomed.len();
 
-    // CR 103.5: "Once a player chooses not to take a mulligan, ... that player
-    // may not take any further mulligans", and none may be taken past an
-    // opening hand of zero cards.
+    // CR 103.5: bottomed cards are placed on the bottom of the library before
+    // any cards are drawn, so drawing can reach them once every card above them
+    // has been drawn (CR 121.1).
+    let bottomed_is_empty = bottomed.is_empty();
+    undrawn.extend(bottomed);
     let applied_draws = if cards_to_bottom == 0 {
         state.draws.min(undrawn.len())
     } else {
         0
     };
-    let can_mulligan = kept > 0 && bottomed.is_empty() && applied_draws == 0;
-    undrawn.extend(bottomed);
+    // CR 103.5: "Once a player chooses not to take a mulligan, ... that player
+    // may not take any further mulligans", and none may be taken past an
+    // opening hand of zero cards.
+    let can_mulligan = kept > 0 && bottomed_is_empty && applied_draws == 0;
 
     if applied_draws > 0 {
         hand.extend(undrawn.drain(..applied_draws));
@@ -444,9 +448,15 @@ mod tests {
             kept
         );
 
-        // The bottomed card is the last one the library gives back.
+        // The bottomed card is the last one the library gives back. Bound the
+        // loop so a draw-cap regression fails promptly instead of hanging.
         let mut cursor = kept;
+        let mut draws = 0;
         while cursor.available_actions.contains(&SampleHandAction::Draw) {
+            assert!(
+                draws < cards.len(),
+                "sample hand draw loop did not empty the library"
+            );
             cursor = step(
                 DraftKind::Quick,
                 &cards,
@@ -454,7 +464,9 @@ mod tests {
                 Some(cursor.state),
                 SampleHandAction::Draw,
             );
+            draws += 1;
         }
+        assert_eq!(cursor.library_count, 0);
         assert_eq!(cursor.hand.len(), 40);
         assert_eq!(
             cursor.hand.last().map(|card| card.instance_id.as_str()),
@@ -574,7 +586,12 @@ mod tests {
                 },
             );
             assert_eq!(cursor.cards_to_bottom, 0);
+            let mut draws = 0;
             while cursor.available_actions.contains(&SampleHandAction::Draw) {
+                assert!(
+                    draws < cards.len(),
+                    "sample hand draw loop did not empty the library"
+                );
                 cursor = step(
                     DraftKind::Quick,
                     &cards,
@@ -582,7 +599,9 @@ mod tests {
                     Some(cursor.state),
                     SampleHandAction::Draw,
                 );
+                draws += 1;
             }
+            assert_eq!(cursor.library_count, 0);
             let drawn = ids(&cursor);
             drawn[drawn.len() - 2..].to_vec()
         };
@@ -647,7 +666,12 @@ mod tests {
             None,
             SampleHandAction::NewHand { seed: 7 },
         );
+        let mut draws = 0;
         while cursor.available_actions.contains(&SampleHandAction::Draw) {
+            assert!(
+                draws < cards.len(),
+                "sample hand draw loop did not empty the library"
+            );
             cursor = step(
                 DraftKind::CommanderDraft,
                 &cards,
@@ -655,7 +679,9 @@ mod tests {
                 Some(cursor.state),
                 SampleHandAction::Draw,
             );
+            draws += 1;
         }
+        assert_eq!(cursor.library_count, 0);
         assert_eq!(cursor.hand.len(), 59);
         assert!(!ids(&cursor).iter().any(|id| id == "card-0"));
         assert!(ids(&cursor).iter().any(|id| id == "card-1"));

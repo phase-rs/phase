@@ -136,12 +136,17 @@ pub fn pick_log(session: &DraftSession) -> Result<Vec<DraftPickLogEntry>, DraftE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cube::{cube_cards_from_entries, parse_cube_list, CubePackSource};
     use crate::pack_source::FixturePackSource;
     use crate::pick_pass::legal_auto_selection;
-    use crate::session::{apply, apply_at};
+    use crate::session::apply_at;
     use crate::types::*;
-    use engine::types::card::DraftEffect;
+    use engine::database::CardDatabase;
+    use engine::types::card::{CardFace, DraftEffect};
+    use engine::types::card_type::{CardType, CoreType};
+    use engine::types::mana::{ManaCost, ManaCostShard};
     use engine::types::player::PlayerId;
+    use engine::types::PtValue;
 
     const CARDS_PER_PACK: u8 = 3;
 
@@ -348,80 +353,341 @@ mod tests {
         }
     }
 
-    /// CR 905.2: both cards of a draft-effect pick are logged against the
-    /// booster as it was before the effect card went back into it, and the
-    /// projection classifies each copy individually (including duplicate names).
+    /// CR 905.2: deal and draft printed Cogwork Librarian through the local
+    /// Cube path, then spend its effect on a later booster containing duplicate
+    /// copies. Both selected copies are logged against the original booster
+    /// before Librarian returns to it, and the projection classifies each copy
+    /// individually (including duplicate names).
     #[test]
     fn a_draft_effect_pick_logs_both_cards_and_classifies_duplicate_names() {
-        let mut session = started(DraftFlow::LegacyBarrier, 1);
-        let pack = session.current_pack[0].as_mut().unwrap();
-        pack.0[0].name = "Grizzly Bears".to_string();
-        pack.0[1].name = "Grizzly Bears".to_string();
-        pack.0[2].name = "Lightning Bolt".to_string();
+        let mut export = serde_json::Map::new();
+        export.insert(
+            "cogwork librarian".to_string(),
+            serde_json::to_value(CardFace {
+                name: "Cogwork Librarian".to_string(),
+                mana_cost: ManaCost::Cost {
+                    shards: vec![],
+                    generic: 4,
+                },
+                card_type: CardType {
+                    supertypes: vec![],
+                    core_types: vec![CoreType::Artifact, CoreType::Creature],
+                    subtypes: vec!["Construct".to_string()],
+                },
+                power: Some(PtValue::Fixed(3)),
+                toughness: Some(PtValue::Fixed(3)),
+                oracle_text: Some(
+                    "Draft this card face up.\nAs you draft a card, you may draft an additional card from that booster pack. If you do, put this card into that booster pack."
+                        .to_string(),
+                ),
+                scryfall_oracle_id: Some("ec0d964e-ca2c-4252-8551-cf1916576653".to_string()),
+                ..CardFace::default()
+            })
+            .unwrap(),
+        );
+        export.insert(
+            "grizzly bears".to_string(),
+            serde_json::to_value(CardFace {
+                name: "Grizzly Bears".to_string(),
+                mana_cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::Green],
+                    generic: 1,
+                },
+                card_type: CardType {
+                    supertypes: vec![],
+                    core_types: vec![CoreType::Creature],
+                    subtypes: vec!["Bear".to_string()],
+                },
+                power: Some(PtValue::Fixed(2)),
+                toughness: Some(PtValue::Fixed(2)),
+                scryfall_oracle_id: Some("14c8f55d-d177-4c25-a931-ebeb9e6062a0".to_string()),
+                ..CardFace::default()
+            })
+            .unwrap(),
+        );
+        export.insert(
+            "lightning bolt".to_string(),
+            serde_json::to_value(CardFace {
+                name: "Lightning Bolt".to_string(),
+                mana_cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::Red],
+                    generic: 0,
+                },
+                card_type: CardType {
+                    supertypes: vec![],
+                    core_types: vec![CoreType::Instant],
+                    subtypes: vec![],
+                },
+                oracle_text: Some("Lightning Bolt deals 3 damage to any target.".to_string()),
+                scryfall_oracle_id: Some("4457ed35-7c10-48c8-9776-456485fdf070".to_string()),
+                ..CardFace::default()
+            })
+            .unwrap(),
+        );
+        let db = CardDatabase::from_json_str(&serde_json::to_string(&export).unwrap())
+            .expect("printed cube card database loads");
 
-        let mut cogwork = session.pools[1]
-            .first()
-            .cloned()
-            .unwrap_or_else(|| session.head_pack(1).unwrap().0[0].clone());
-        cogwork.instance_id = "cogwork".to_string();
-        cogwork.draft_effect = Some(DraftEffect::AdditionalPick);
-        session.pools[0].push(cogwork);
-        let offered = ids(session.head_pack(0).unwrap());
-        let picked = vec![offered[2].clone(), offered[0].clone()];
-
-        apply(
-            &mut session,
-            DraftAction::PickWithDraftEffect {
-                seat: 0,
-                effect_card_instance_id: "cogwork".to_string(),
-                card_instance_ids: picked.clone(),
-            },
-            None,
+        let entries = parse_cube_list(
+            "1 Cogwork Librarian
+10 Grizzly Bears
+5 Lightning Bolt
+",
         )
         .unwrap();
-
+        let cube_cards = cube_cards_from_entries(&entries, &db).expect("cube cards resolve");
         assert_eq!(
-            session.pick_log,
-            [DraftPickRecord {
-                pack_number: 0,
-                pick_number: 0,
-                offered_card_instance_ids: offered.clone(),
-                picked_card_instance_ids: picked,
-            }]
+            cube_cards
+                .iter()
+                .filter(|card| card.name == "Cogwork Librarian"
+                    && card.draft_effect == Some(DraftEffect::AdditionalPick))
+                .count(),
+            1,
+            "Cube import must derive AdditionalPick from printed Cogwork Librarian"
         );
+        let source = CubePackSource::new(cube_cards);
 
-        draft_out(&mut session);
-        let log = pick_log(&session).unwrap();
-        let classifications: Vec<_> = log[0]
-            .offered
-            .iter()
-            .map(|item| {
-                (
-                    item.card.instance_id.as_str(),
-                    item.card.name.as_str(),
-                    item.selection,
+        // Pick a deterministic seed where seat 0 opens printed Cogwork Librarian
+        // in Pack 1 and opens a Pack 2 booster with at least two Grizzly Bears
+        // and one Lightning Bolt.
+        let make_session = |flow: DraftFlow, seed: u64| {
+            let config = DraftConfig {
+                flow,
+                selection_policy: DraftSelectionPolicy::default(),
+                clock_policy: DraftClockPolicy::default(),
+                source: DraftSource::Cube {
+                    id: "librarian-log-test".to_string(),
+                    name: "Librarian Log Test".to_string(),
+                },
+                set_code: DraftSource::Cube {
+                    id: "librarian-log-test".to_string(),
+                    name: "Librarian Log Test".to_string(),
+                }
+                .set_code()
+                .to_string(),
+                kind: DraftKind::Quick,
+                pod_size: 2,
+                cards_per_pack: 4,
+                pack_count: 2,
+                min_deck_size: 4,
+                addable_cards: DeckAddableCards::standard_basics(),
+                rng_seed: seed,
+                tournament_format: TournamentFormat::Swiss,
+                pod_policy: PodPolicy::Competitive,
+                spectator_visibility: SpectatorVisibility::default(),
+            };
+            let seats = vec![
+                DraftSeat::Human {
+                    player_id: PlayerId(0),
+                    display_name: "Player 0".to_string(),
+                },
+                DraftSeat::Bot {
+                    name: "Bot 1".to_string(),
+                },
+            ];
+            let mut session = match flow {
+                DraftFlow::LegacyBarrier => {
+                    DraftSession::new(config, seats, "CUBE-LOG".to_string())
+                }
+                DraftFlow::FifoAsync => DraftSession::new_fifo(
+                    config,
+                    seats,
+                    "CUBE-LOG".to_string(),
+                    DraftSessionId("cube-log".to_string()),
                 )
+                .unwrap(),
+            };
+            apply_at(&mut session, DraftAction::StartDraft, Some(&source), 1).unwrap();
+            session
+        };
+
+        let seed = (1u64..1000)
+            .find(|&candidate| {
+                let probe = make_session(DraftFlow::LegacyBarrier, candidate);
+                let p0 = &probe.current_pack[0].as_ref().unwrap().0;
+                let p1 = &probe.packs_by_seat[0][0].0;
+                p0.iter().any(|c| c.name == "Cogwork Librarian")
+                    && p1.iter().filter(|c| c.name == "Grizzly Bears").count() >= 2
+                    && p1.iter().any(|c| c.name == "Lightning Bolt")
             })
-            .collect();
-        assert_eq!(
-            classifications,
-            [
-                (
-                    offered[0].as_str(),
-                    "Grizzly Bears",
-                    PickLogCardSelection::Picked
-                ),
-                (
-                    offered[1].as_str(),
-                    "Grizzly Bears",
-                    PickLogCardSelection::Passed
-                ),
-                (
-                    offered[2].as_str(),
-                    "Lightning Bolt",
-                    PickLogCardSelection::Picked
-                ),
-            ]
-        );
+            .expect(
+                "deterministic seed deals Librarian in pack 1 and duplicate Bears + Bolt in pack 2",
+            );
+
+        for flow in [DraftFlow::LegacyBarrier, DraftFlow::FifoAsync] {
+            let mut session = make_session(flow, seed);
+            let mut librarian_id: Option<String> = None;
+            let mut double_pick_step: Option<(usize, Vec<String>, String, String, String)> = None;
+
+            while session.status == DraftStatus::Drafting {
+                for seat in 0..2u8 {
+                    if flow == DraftFlow::LegacyBarrier && session.seats_picked_this_round.get(seat)
+                    {
+                        continue;
+                    }
+                    let Some(pack) = session.head_pack(seat).cloned() else {
+                        continue;
+                    };
+                    if pack.0.is_empty() {
+                        continue;
+                    }
+                    let action = if seat == 0 {
+                        if let Some(lib) = pack.0.iter().find(|c| c.name == "Cogwork Librarian") {
+                            librarian_id = Some(lib.instance_id.clone());
+                            match flow {
+                                DraftFlow::LegacyBarrier => DraftAction::Pick {
+                                    seat: 0,
+                                    card_instance_ids: vec![lib.instance_id.clone()],
+                                },
+                                DraftFlow::FifoAsync => {
+                                    let Some(DraftAction::Select {
+                                        prompt_id,
+                                        burned_card_instance_ids,
+                                        ..
+                                    }) = legal_auto_selection(&session, 0)
+                                    else {
+                                        unreachable!("seat 0 has a live prompt");
+                                    };
+                                    DraftAction::Select {
+                                        seat: 0,
+                                        prompt_id,
+                                        picked_card_instance_ids: vec![lib.instance_id.clone()],
+                                        burned_card_instance_ids,
+                                        effect_card_instance_ids: Vec::new(),
+                                    }
+                                }
+                            }
+                        } else if double_pick_step.is_none()
+                            && librarian_id.is_some()
+                            && session.current_pack_number == 1
+                        {
+                            let bears: Vec<&DraftCardInstance> = pack
+                                .0
+                                .iter()
+                                .filter(|c| c.name == "Grizzly Bears")
+                                .collect();
+                            let bolt = pack.0.iter().find(|c| c.name == "Lightning Bolt");
+                            if let (Some(&first_bear), Some(&second_bear), Some(bolt)) =
+                                (bears.first(), bears.get(1), bolt)
+                            {
+                                let effect_id = librarian_id.clone().unwrap();
+                                let offered_before = ids(&pack);
+                                let picked =
+                                    vec![bolt.instance_id.clone(), first_bear.instance_id.clone()];
+                                double_pick_step = Some((
+                                    session.pick_log.len(),
+                                    offered_before,
+                                    first_bear.instance_id.clone(),
+                                    second_bear.instance_id.clone(),
+                                    bolt.instance_id.clone(),
+                                ));
+                                match flow {
+                                    DraftFlow::LegacyBarrier => DraftAction::PickWithDraftEffect {
+                                        seat: 0,
+                                        effect_card_instance_id: effect_id,
+                                        card_instance_ids: picked,
+                                    },
+                                    DraftFlow::FifoAsync => {
+                                        let Some(DraftAction::Select {
+                                            prompt_id,
+                                            burned_card_instance_ids,
+                                            ..
+                                        }) = legal_auto_selection(&session, 0)
+                                        else {
+                                            unreachable!("seat 0 has a live prompt");
+                                        };
+                                        DraftAction::Select {
+                                            seat: 0,
+                                            prompt_id,
+                                            picked_card_instance_ids: picked,
+                                            burned_card_instance_ids,
+                                            effect_card_instance_ids: vec![effect_id],
+                                        }
+                                    }
+                                }
+                            } else {
+                                let last = pack.0.last().unwrap().instance_id.clone();
+                                match flow {
+                                    DraftFlow::LegacyBarrier => DraftAction::Pick {
+                                        seat: 0,
+                                        card_instance_ids: vec![last],
+                                    },
+                                    DraftFlow::FifoAsync => legal_auto_selection(&session, 0)
+                                        .expect("seat 0 legal auto selection"),
+                                }
+                            }
+                        } else {
+                            let last = pack.0.last().unwrap().instance_id.clone();
+                            match flow {
+                                DraftFlow::LegacyBarrier => DraftAction::Pick {
+                                    seat: 0,
+                                    card_instance_ids: vec![last],
+                                },
+                                DraftFlow::FifoAsync => legal_auto_selection(&session, 0)
+                                    .expect("seat 0 legal auto selection"),
+                            }
+                        }
+                    } else {
+                        match flow {
+                            DraftFlow::LegacyBarrier => DraftAction::Pick {
+                                seat,
+                                card_instance_ids: vec![pack.0.last().unwrap().instance_id.clone()],
+                            },
+                            DraftFlow::FifoAsync => {
+                                let Some(action) = legal_auto_selection(&session, seat) else {
+                                    continue;
+                                };
+                                action
+                            }
+                        }
+                    };
+                    apply_at(&mut session, action, None, 1).unwrap();
+                }
+            }
+
+            let librarian_id = librarian_id.expect("printed Cogwork Librarian was drafted");
+            let (log_index, offered_before, picked_bear, passed_bear, picked_bolt) =
+                double_pick_step
+                    .expect("printed Cogwork Librarian was used on a duplicate booster");
+            assert!(
+                !offered_before.contains(&librarian_id),
+                "the original booster did not contain Librarian before the effect fired"
+            );
+
+            let log = pick_log(&session).unwrap();
+            let entry = &log[log_index];
+            let logged_ids: Vec<String> = entry
+                .offered
+                .iter()
+                .map(|item| item.card.instance_id.clone())
+                .collect();
+            assert_eq!(logged_ids, offered_before, "{flow:?}");
+
+            let selection_of = |id: &str| {
+                entry
+                    .offered
+                    .iter()
+                    .find(|item| item.card.instance_id == id)
+                    .map(|item| (item.card.name.as_str(), item.selection))
+            };
+            assert_eq!(
+                selection_of(&picked_bear),
+                Some(("Grizzly Bears", PickLogCardSelection::Picked)),
+                "{flow:?}"
+            );
+            assert_eq!(
+                selection_of(&passed_bear),
+                Some(("Grizzly Bears", PickLogCardSelection::Passed)),
+                "{flow:?}"
+            );
+            assert_eq!(
+                selection_of(&picked_bolt),
+                Some(("Lightning Bolt", PickLogCardSelection::Picked)),
+                "{flow:?}"
+            );
+            assert!(
+                selection_of(&librarian_id).is_none(),
+                "{flow:?}: Librarian returned to booster must not appear as originally offered"
+            );
+        }
     }
 }

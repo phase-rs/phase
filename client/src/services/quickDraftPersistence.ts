@@ -83,6 +83,8 @@ interface PersistedQuickDraftSession {
   poolSortMode: PoolSortMode;
   poolPanelOpen: boolean;
   workspace?: unknown;
+  /** Monotonic revision counter bumped on each accepted deck revision. */
+  deckRevision?: number;
 }
 
 export interface QuickDraftSnapshot {
@@ -92,6 +94,7 @@ export interface QuickDraftSnapshot {
   poolSortMode: PoolSortMode;
   poolPanelOpen: boolean;
   workspace: DraftWorkspaceState | null;
+  deckRevision?: number;
 }
 
 export interface QuickDraftSnapshotInput {
@@ -101,6 +104,19 @@ export interface QuickDraftSnapshotInput {
   poolSortMode: PoolSortMode;
   poolPanelOpen: boolean;
   workspace?: DraftWorkspaceState;
+  /** Revision counter to persist on the session record. */
+  deckRevision?: number;
+  /**
+   * When set, atomic snapshot writes refuse to overwrite IndexedDB or meta if
+   * another tab already committed a newer deck revision.
+   */
+  expectedDeckRevision?: number;
+  /**
+   * When true (always implied for `phase === "launching"`), refuse to write if
+   * another tab already started a durable run (`activeMatch`, results, or used
+   * opponents).
+   */
+  rejectIfRunStarted?: boolean;
 }
 
 export interface DraftMatchPayload {
@@ -203,7 +219,9 @@ function rawDeleteMetaIfMatching(raw: string | null, draftId?: string): void {
 async function quickDraftSessionRecord(
   sessionJson: string,
   uiState: QuickDraftSnapshotInput,
+  deckRevisionOverride?: number,
 ): Promise<PersistedQuickDraftSession> {
+  const deckRevision = deckRevisionOverride ?? uiState.deckRevision;
   return {
     compressedSessionJson: await compressString(sessionJson),
     compressed: HAS_COMPRESSION,
@@ -212,6 +230,7 @@ async function quickDraftSessionRecord(
     poolSortMode: uiState.poolSortMode,
     poolPanelOpen: uiState.poolPanelOpen,
     workspace: uiState.workspace,
+    ...(deckRevision === undefined ? {} : { deckRevision }),
   };
 }
 
@@ -234,6 +253,7 @@ async function rawLoadQuickDraftSession(id: string): Promise<QuickDraftSnapshot 
     poolSortMode: data.poolSortMode,
     poolPanelOpen: data.poolPanelOpen,
     workspace: parseWorkspace(data.workspace),
+    ...(data.deckRevision === undefined ? {} : { deckRevision: data.deckRevision }),
   };
 }
 
@@ -339,6 +359,11 @@ export function cleanupQuickDraftLifecycle(id: string): Promise<void> {
   });
 }
 
+function runHasStarted(run: DraftRunState | undefined): boolean {
+  return run !== undefined
+    && (run.activeMatch !== undefined || run.results.length > 0 || run.usedBotSeats.length > 0);
+}
+
 export function persistQuickDraftSnapshot(
   id: string,
   sessionJson: string,
@@ -346,8 +371,55 @@ export function persistQuickDraftSnapshot(
   meta: ActiveQuickDraftMeta,
 ): Promise<void> {
   return enqueuePersistence(async () => {
-    await rawSaveQuickDraftSession(id, sessionJson, uiState);
-    rawWriteMeta(meta);
+    const guardRun = uiState.phase === "launching" || uiState.rejectIfRunStarted === true;
+    const expectedDeckRevision = uiState.expectedDeckRevision;
+    if (!guardRun && expectedDeckRevision === undefined) {
+      await rawSaveQuickDraftSession(id, sessionJson, uiState);
+      rawWriteMeta(meta);
+      return;
+    }
+    const baseSession = await quickDraftSessionRecord(sessionJson, uiState);
+    const store = getDraftStore();
+    const committed = await store("readwrite", (objectStore) => new Promise<boolean>(
+      (resolve, reject) => {
+        const tx = objectStore.transaction;
+        const runRequest = objectStore.get(DRAFT_RUN_KEY_PREFIX + id);
+        runRequest.onerror = () => reject(runRequest.error ?? new Error("Failed to read draft run"));
+        runRequest.onsuccess = () => {
+          const currentRun = runRequest.result as DraftRunState | undefined;
+          const sessionRequest = objectStore.get(QUICK_DRAFT_KEY_PREFIX + id);
+          sessionRequest.onerror = () => reject(sessionRequest.error ?? new Error("Failed to read draft session"));
+          sessionRequest.onsuccess = () => {
+            try {
+              const currentSession = sessionRequest.result as PersistedQuickDraftSession | undefined;
+              const currentDeckRevision = currentSession?.deckRevision ?? 0;
+              if (guardRun && runHasStarted(currentRun)) {
+                resolve(false);
+                return;
+              }
+              if (expectedDeckRevision !== undefined && currentDeckRevision !== expectedDeckRevision) {
+                resolve(false);
+                return;
+              }
+              const nextRevision = uiState.deckRevision ?? currentSession?.deckRevision;
+              objectStore.put(
+                nextRevision === undefined ? baseSession : { ...baseSession, deckRevision: nextRevision },
+                QUICK_DRAFT_KEY_PREFIX + id,
+              );
+              tx.oncomplete = () => resolve(true);
+              tx.onabort = () => reject(tx.error ?? new Error("Draft snapshot transaction aborted"));
+              tx.onerror = () => reject(tx.error ?? new Error("Draft snapshot transaction failed"));
+            } catch (error) {
+              try { tx.abort(); } catch { /* ignore */ }
+              reject(error);
+            }
+          };
+        };
+      },
+    ));
+    if (committed) {
+      rawWriteMeta(meta);
+    }
   });
 }
 
@@ -379,12 +451,13 @@ export interface DraftDeckRevisionDeck {
 export type DraftDeckRevisionConflictReason =
   | "pending-match"
   | "stale-run"
+  | "stale-session"
   | "run-complete"
   | "run-missing"
   | "run-started";
 
 export type PersistDraftDeckRevisionResult =
-  | { status: "saved"; run: DraftRunState | null }
+  | { status: "saved"; run: DraftRunState | null; deckRevision: number }
   | { status: "conflict"; reason: DraftDeckRevisionConflictReason; currentRun: DraftRunState | null };
 
 function isRunComplete(run: DraftRunState): boolean {
@@ -423,14 +496,15 @@ export function persistDraftDeckRevision(input: {
   sessionJson: string;
   snapshot: QuickDraftSnapshotInput;
   expectedRun: DraftRunState | null;
+  expectedDeckRevision?: number;
   deck: DraftDeckRevisionDeck;
   makeMeta: (run: DraftRunState | null) => ActiveQuickDraftMeta;
 }): Promise<PersistDraftDeckRevisionResult> {
   return enqueuePersistence(async () => {
-    const { draftId, expectedRun, deck } = input;
+    const { draftId, expectedRun, expectedDeckRevision, deck } = input;
     // Compress before opening the IDB transaction so no non-IDB microtask runs
     // while the transaction is active.
-    const session = await quickDraftSessionRecord(input.sessionJson, input.snapshot);
+    const baseSession = await quickDraftSessionRecord(input.sessionJson, input.snapshot);
     const store = getDraftStore();
     const outcome = await store("readwrite", (objectStore) => new Promise<PersistDraftDeckRevisionResult>(
       (resolve, reject) => {
@@ -438,61 +512,79 @@ export function persistDraftDeckRevision(input: {
         const readRequest = objectStore.get(DRAFT_RUN_KEY_PREFIX + draftId);
         readRequest.onerror = () => reject(readRequest.error ?? new Error("Failed to read draft run"));
         readRequest.onsuccess = () => {
-          try {
-            const currentRun = readRequest.result as DraftRunState | undefined;
-            if (expectedRun === null) {
-              if (currentRun !== undefined) {
-                if (currentRun.activeMatch !== undefined) {
-                  resolve({ status: "conflict", reason: "pending-match", currentRun });
+          const currentRun = readRequest.result as DraftRunState | undefined;
+          const sessionRequest = objectStore.get(QUICK_DRAFT_KEY_PREFIX + draftId);
+          sessionRequest.onerror = () => reject(sessionRequest.error ?? new Error("Failed to read draft session"));
+          sessionRequest.onsuccess = () => {
+            try {
+              const currentSession = sessionRequest.result as PersistedQuickDraftSession | undefined;
+              const currentDeckRevision = currentSession?.deckRevision ?? 0;
+              if (expectedRun === null) {
+                if (currentRun !== undefined) {
+                  if (currentRun.activeMatch !== undefined) {
+                    resolve({ status: "conflict", reason: "pending-match", currentRun });
+                    return;
+                  }
+                  if (currentRun.results.length > 0 || currentRun.usedBotSeats.length > 0) {
+                    resolve({ status: "conflict", reason: "run-started", currentRun });
+                    return;
+                  }
+                }
+                if (expectedDeckRevision !== undefined && currentDeckRevision !== expectedDeckRevision) {
+                  resolve({ status: "conflict", reason: "stale-session", currentRun: currentRun ?? null });
                   return;
                 }
-                if (currentRun.results.length > 0 || currentRun.usedBotSeats.length > 0) {
-                  resolve({ status: "conflict", reason: "run-started", currentRun });
-                  return;
+                if (currentRun !== undefined) {
+                  // An abandoned pre-match run with no active match or history can be cleared atomically.
+                  objectStore.delete(DRAFT_RUN_KEY_PREFIX + draftId);
                 }
-                // An abandoned pre-match run with no active match or history can be cleared atomically.
-                objectStore.delete(DRAFT_RUN_KEY_PREFIX + draftId);
+                const nextRevision = currentDeckRevision + 1;
+                objectStore.put({ ...baseSession, deckRevision: nextRevision }, QUICK_DRAFT_KEY_PREFIX + draftId);
+                tx.oncomplete = () => resolve({ status: "saved", run: null, deckRevision: nextRevision });
+                tx.onabort = () => reject(tx.error ?? new Error("Draft revision transaction aborted"));
+                tx.onerror = () => reject(tx.error ?? new Error("Draft revision transaction failed"));
+                return;
               }
-              objectStore.put(session, QUICK_DRAFT_KEY_PREFIX + draftId);
-              tx.oncomplete = () => resolve({ status: "saved", run: null });
+
+              if (currentRun === undefined) {
+                resolve({ status: "conflict", reason: "run-missing", currentRun: null });
+                return;
+              }
+              if (currentRun.activeMatch !== undefined) {
+                resolve({ status: "conflict", reason: "pending-match", currentRun });
+                return;
+              }
+              if (isRunComplete(currentRun)) {
+                resolve({ status: "conflict", reason: "run-complete", currentRun });
+                return;
+              }
+              if (!sameRunProgress(currentRun, expectedRun)) {
+                resolve({ status: "conflict", reason: "stale-run", currentRun });
+                return;
+              }
+              if (expectedDeckRevision !== undefined && currentDeckRevision !== expectedDeckRevision) {
+                resolve({ status: "conflict", reason: "stale-session", currentRun });
+                return;
+              }
+
+              const nextRevision = currentDeckRevision + 1;
+              const { playerMainPrintings: _replaced, ...rest } = currentRun;
+              const updatedRun: DraftRunState = {
+                ...rest,
+                playerDeck: deck.playerDeck,
+                ...(deck.playerMainPrintings === undefined ? {} : { playerMainPrintings: deck.playerMainPrintings }),
+                companion: deck.companion,
+              };
+              objectStore.put({ ...baseSession, deckRevision: nextRevision }, QUICK_DRAFT_KEY_PREFIX + draftId);
+              objectStore.put(updatedRun, DRAFT_RUN_KEY_PREFIX + draftId);
+              tx.oncomplete = () => resolve({ status: "saved", run: updatedRun, deckRevision: nextRevision });
               tx.onabort = () => reject(tx.error ?? new Error("Draft revision transaction aborted"));
               tx.onerror = () => reject(tx.error ?? new Error("Draft revision transaction failed"));
-              return;
+            } catch (error) {
+              try { tx.abort(); } catch { /* ignore */ }
+              reject(error);
             }
-
-            if (currentRun === undefined) {
-              resolve({ status: "conflict", reason: "run-missing", currentRun: null });
-              return;
-            }
-            if (currentRun.activeMatch !== undefined) {
-              resolve({ status: "conflict", reason: "pending-match", currentRun });
-              return;
-            }
-            if (isRunComplete(currentRun)) {
-              resolve({ status: "conflict", reason: "run-complete", currentRun });
-              return;
-            }
-            if (!sameRunProgress(currentRun, expectedRun)) {
-              resolve({ status: "conflict", reason: "stale-run", currentRun });
-              return;
-            }
-
-            const { playerMainPrintings: _replaced, ...rest } = currentRun;
-            const updatedRun: DraftRunState = {
-              ...rest,
-              playerDeck: deck.playerDeck,
-              ...(deck.playerMainPrintings === undefined ? {} : { playerMainPrintings: deck.playerMainPrintings }),
-              companion: deck.companion,
-            };
-            objectStore.put(session, QUICK_DRAFT_KEY_PREFIX + draftId);
-            objectStore.put(updatedRun, DRAFT_RUN_KEY_PREFIX + draftId);
-            tx.oncomplete = () => resolve({ status: "saved", run: updatedRun });
-            tx.onabort = () => reject(tx.error ?? new Error("Draft revision transaction aborted"));
-            tx.onerror = () => reject(tx.error ?? new Error("Draft revision transaction failed"));
-          } catch (error) {
-            try { tx.abort(); } catch { /* ignore */ }
-            reject(error);
-          }
+          };
         };
       },
     ));

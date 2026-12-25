@@ -3301,51 +3301,33 @@ mod tests {
 
         // CR 712.8: Valki, God of Lies // Tibalt, Cosmic Impostor carries only
         // the front face's type line (`Legendary Creature — God`) in the pool,
-        // and neither face's Oracle text contains "planeswalker". Searching
-        // "planeswalker" or "tibalt" must still find it through its back face.
-        let mdfc_db = CardDatabase::from_json_str(
-            r#"{
-                "valki, god of lies": {
-                    "name": "Valki, God of Lies",
-                    "card_type": {
-                        "supertypes": ["Legendary"],
-                        "core_types": ["Creature"],
-                        "subtypes": ["God"]
-                    },
-                    "oracle_text": "When Valki enters, each opponent reveals their hand.",
-                    "layout_kind": "modal_dfc",
-                    "back_face": {
-                        "name": "Tibalt, Cosmic Impostor",
-                        "card_type": {
-                            "supertypes": ["Legendary"],
-                            "core_types": ["Planeswalker"],
-                            "subtypes": ["Tibalt"]
-                        },
-                        "oracle_text": "As Tibalt enters, you get an emblem."
-                    }
-                }
-            }"#,
-        )
-        .expect("MDFC database fixture loads");
+        // and neither face's Oracle text contains "planeswalker". The committed
+        // integration export stores Valki and Tibalt as separate records linked
+        // by their shared Scryfall Oracle ID; searching "planeswalker" or
+        // "tibalt" must still find the Valki pool copy through its back face.
         let mdfc_pool = [draft_card(
             "Valki, God of Lies",
             &["B"],
             2,
             "Legendary Creature — God",
         )];
-        let search_mdfc = |query: &str| {
+        let search_mdfc = |query: &str, db: Option<&CardDatabase>| {
             filter_pool_listing(
                 &mdfc_pool,
                 &PoolFilter {
                     query: query.to_string(),
                     ..PoolFilter::default()
                 },
-                Some(&mdfc_db),
+                db,
             )
         };
-        assert_eq!(search_mdfc("planeswalker"), ["Valki, God of Lies"]);
-        assert_eq!(search_mdfc("tibalt"), ["Valki, God of Lies"]);
-        assert!(search_mdfc("sorcery").is_empty());
+        assert!(search_mdfc("planeswalker", None).is_empty());
+        assert_eq!(
+            search_mdfc("planeswalker", Some(&cards)),
+            ["Valki, God of Lies"]
+        );
+        assert_eq!(search_mdfc("tibalt", Some(&cards)), ["Valki, God of Lies"]);
+        assert!(search_mdfc("sorcery", Some(&cards)).is_empty());
     }
 
     #[test]

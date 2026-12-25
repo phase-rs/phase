@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -7,13 +8,29 @@ import type { DraftCardInstance, PoolListingProjection, PoolListingRequest } fro
 
 /**
  * Real-WASM proof for `project_pool_listing`'s database handoff:
- * - Searches a query that exists ONLY in a card's Oracle text (absent from its
- *   name and type line), so the test fails if WASM stops passing `CARD_DB` into
- *   `draft_core::view::project_pool_listing`.
+ * - Loads verbatim printed card export records from the committed engine
+ *   integration fixture (`Serra Angel`, `Valki, God of Lies`, and
+ *   `Tibalt, Cosmic Impostor` as separate records sharing one Oracle ID).
+ * - Searches a query that exists ONLY in a card's Oracle text (`vigilance`,
+ *   absent from Serra Angel's name and type line), so the test fails if WASM
+ *   stops passing `CARD_DB` into `draft_core::view::project_pool_listing`.
  * - Searches an alternate-face type line (`planeswalker`) on Valki, God of Lies
  *   // Tibalt, Cosmic Impostor, whose displayed pool type line is only
- *   `Legendary Creature — God`.
+ *   `Legendary Creature — God` (CR 712.8).
  */
+const FIXTURE_DIR = resolve(__dirname, "../../../../crates/engine/tests/fixtures/integration_cards");
+
+function fixtureCardRecords(names: readonly string[]): Record<string, unknown> {
+  return Object.fromEntries(names.map((name) => {
+    const key = name.toLowerCase();
+    const rows = readFileSync(resolve(FIXTURE_DIR, `${key[0]}.jsonl`), "utf8");
+    const entry = rows.split("\n").find((row) => row.startsWith(`{"key":"${key}",`));
+    if (!entry) throw new Error(`No printed card fixture for ${name}`);
+    const { card } = JSON.parse(entry) as { card: unknown };
+    return [key, card] as const;
+  }));
+}
+
 const POOL: DraftCardInstance[] = [
   {
     instance_id: "serra-1",
@@ -37,24 +54,9 @@ const POOL: DraftCardInstance[] = [
   },
 ];
 
-const CARD_DB_FIXTURE = JSON.stringify({
-  "serra angel": {
-    name: "Serra Angel",
-    card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Angel"] },
-    oracle_text: "Flying, vigilance",
-  },
-  "valki, god of lies": {
-    name: "Valki, God of Lies",
-    card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["God"] },
-    oracle_text: "When Valki enters, each opponent reveals their hand.",
-    layout_kind: "modal_dfc",
-    back_face: {
-      name: "Tibalt, Cosmic Impostor",
-      card_type: { supertypes: ["Legendary"], core_types: ["Planeswalker"], subtypes: ["Tibalt"] },
-      oracle_text: "As Tibalt enters, you get an emblem.",
-    },
-  },
-});
+const CARD_DB_FIXTURE = JSON.stringify(
+  fixtureCardRecords(["Serra Angel", "Valki, God of Lies", "Tibalt, Cosmic Impostor"]),
+);
 
 function search(query: string): PoolListingProjection {
   const request: PoolListingRequest = {
@@ -76,7 +78,7 @@ describe("project_pool_listing real-WASM database handoff", () => {
     expect(search("vigilance").matching).toBe(0);
     expect(search("planeswalker").matching).toBe(0);
 
-    expect(load_card_database(new TextEncoder().encode(CARD_DB_FIXTURE))).toBeGreaterThanOrEqual(2);
+    expect(load_card_database(new TextEncoder().encode(CARD_DB_FIXTURE))).toBeGreaterThanOrEqual(3);
 
     const vigilance = search("vigilance");
     expect(vigilance.matching).toBe(1);
