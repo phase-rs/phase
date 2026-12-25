@@ -1,7 +1,7 @@
 import { act, cleanup, createEvent, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { landReorder, startReorderFlight, useRestingHover } from "../useRestingHover.ts";
+import { forgetReorderFlights, landReorder, startReorderFlight, useRestingHover } from "../useRestingHover.ts";
 
 // The test DOM's hit test always finds nothing. Without one the hook takes the card to be there;
 // `hitTestAt` gives a test its own.
@@ -13,6 +13,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   cleanup();
+  forgetReorderFlights();
   // Remove the own property so `document` falls back to the environment's prototype.
   Reflect.deleteProperty(document, "elementFromPoint");
 });
@@ -633,4 +634,147 @@ describe("useRestingHover", () => {
     expect(hand.release).not.toHaveBeenCalled();
     expect(held.dataset.resting).toBe("true");
   });
+
+  type TableState = "idle" | "dwelling" | "waiting" | "resting";
+  type TableEvent =
+    | "enter" | "leave" | "press" | "cancel" | "out" | "reset"
+    | "unmount" | "cancelRest" | "landingHit" | "landingMiss" | "dwellEnd";
+  interface Row { after: TableState | "gone"; onRest: number; listeners: boolean }
+
+  const table: Record<TableState, Record<TableEvent, Row>> = {
+    idle: {
+      enter: { after: "dwelling", onRest: 0, listeners: true },
+      leave: { after: "idle", onRest: 0, listeners: false },
+      press: { after: "idle", onRest: 0, listeners: false },
+      cancel: { after: "idle", onRest: 0, listeners: false },
+      out: { after: "idle", onRest: 0, listeners: false },
+      reset: { after: "idle", onRest: 0, listeners: false },
+      unmount: { after: "gone", onRest: 0, listeners: false },
+      cancelRest: { after: "idle", onRest: 0, listeners: false },
+      landingHit: { after: "idle", onRest: 0, listeners: false },
+      landingMiss: { after: "idle", onRest: 0, listeners: false },
+      dwellEnd: { after: "idle", onRest: 0, listeners: false },
+    },
+    dwelling: {
+      enter: { after: "dwelling", onRest: 0, listeners: true },
+      leave: { after: "idle", onRest: 0, listeners: false },
+      press: { after: "idle", onRest: 0, listeners: false },
+      cancel: { after: "idle", onRest: 0, listeners: false },
+      out: { after: "idle", onRest: 0, listeners: false },
+      reset: { after: "idle", onRest: 0, listeners: false },
+      unmount: { after: "gone", onRest: 0, listeners: false },
+      cancelRest: { after: "idle", onRest: 0, listeners: false },
+      landingHit: { after: "resting", onRest: 1, listeners: false },
+      landingMiss: { after: "idle", onRest: 0, listeners: false },
+      dwellEnd: { after: "resting", onRest: 1, listeners: false },
+    },
+    waiting: {
+      enter: { after: "dwelling", onRest: 0, listeners: true },
+      leave: { after: "idle", onRest: 0, listeners: false },
+      press: { after: "idle", onRest: 0, listeners: false },
+      cancel: { after: "idle", onRest: 0, listeners: false },
+      out: { after: "idle", onRest: 0, listeners: false },
+      reset: { after: "idle", onRest: 0, listeners: false },
+      unmount: { after: "gone", onRest: 0, listeners: false },
+      cancelRest: { after: "idle", onRest: 0, listeners: false },
+      landingHit: { after: "resting", onRest: 1, listeners: false },
+      landingMiss: { after: "idle", onRest: 0, listeners: false },
+      dwellEnd: { after: "waiting", onRest: 0, listeners: true },
+    },
+    resting: {
+      enter: { after: "resting", onRest: 1, listeners: false },
+      leave: { after: "idle", onRest: 1, listeners: false },
+      press: { after: "resting", onRest: 1, listeners: false },
+      cancel: { after: "resting", onRest: 1, listeners: false },
+      out: { after: "resting", onRest: 1, listeners: false },
+      reset: { after: "resting", onRest: 1, listeners: false },
+      unmount: { after: "gone", onRest: 1, listeners: false },
+      cancelRest: { after: "idle", onRest: 1, listeners: false },
+      landingHit: { after: "resting", onRest: 1, listeners: false },
+      landingMiss: { after: "resting", onRest: 1, listeners: false },
+      dwellEnd: { after: "resting", onRest: 1, listeners: false },
+    },
+  };
+
+  const states = ["idle", "dwelling", "waiting", "resting"] as const;
+  const events = [
+    "enter", "leave", "press", "cancel", "out", "reset",
+    "unmount", "cancelRest", "landingHit", "landingMiss", "dwellEnd",
+  ] as const;
+
+  it.each(states.flatMap((state) => events.map((event) => [state, event] as const)))(
+    "state %s with event %s",
+    (state, event) => {
+      vi.useFakeTimers();
+      const onRest = vi.fn();
+      let cancelRest = () => {};
+      const Cancelable = () => {
+        const { resting, handlers, cancelRest: cancel } = useRestingHover(onRest);
+        cancelRest = cancel;
+        return <div data-testid="probe" data-resting={resting} {...handlers} />;
+      };
+      const added = vi.spyOn(window, "addEventListener");
+      const removed = vi.spyOn(window, "removeEventListener");
+      const active = () => {
+        const types = ["pointermove", "pointerout", "pointercancel"];
+        const live = added.mock.calls.filter(([type, , capture]) => capture === true && types.includes(type as string));
+        return live.filter(([type, fn, capture]) =>
+          !removed.mock.calls.some((call) => call[0] === type && call[1] === fn && call[2] === capture)).length;
+      };
+      const hit = (under: Element | undefined) => Object.defineProperty(document, "elementFromPoint", {
+        configurable: true, writable: true, value: under ? () => under : undefined,
+      });
+      const view = render(<Cancelable />);
+      const probe = view.getByTestId("probe");
+      const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0, clientX: 0, clientY: 0 };
+      const move = (x: number, time: number) => {
+        const e = createEvent.pointerMove(probe, { ...mouse, clientX: x, clientY: 0 });
+        Object.defineProperty(e, "timeStamp", { value: time });
+        fireEvent(probe, e);
+      };
+      const advance = (ms = 20) => act(() => vi.advanceTimersByTime(ms));
+      const land = () => { act(() => landReorder("flight")); advance(); };
+
+      hit(probe);
+      if (state === "dwelling" || state === "resting") move(0, 100);
+      if (state === "waiting") {
+        startReorderFlight("flight");
+        // A miss while the dwell fires must not decide; only the landing may.
+        hit(document.body);
+        move(0, 100);
+      }
+      if (state === "waiting" || state === "resting") advance();
+      const want = table[state][event];
+
+      if (event === "enter") move(40, 108);
+      if (event === "leave") fireEvent.pointerLeave(probe, { ...mouse, relatedTarget: document.body });
+      if (event === "press") fireEvent.pointerDown(probe, { ...mouse, buttons: 1 });
+      if (event === "cancel") fireEvent.pointerCancel(document.body, mouse);
+      if (event === "out") fireEvent.pointerOut(document.body, { ...mouse, relatedTarget: null });
+      if (event === "reset") act(() => forgetReorderFlights());
+      if (event === "unmount") act(() => view.unmount());
+      if (event === "cancelRest") act(() => cancelRest());
+      if (event === "landingHit" || event === "landingMiss") {
+        if (state !== "waiting") startReorderFlight("flight");
+        hit(event === "landingHit" ? probe : document.body);
+        land();
+      }
+      if (event === "dwellEnd") { hit(probe); advance(); }
+
+      if (want.after === "gone") expect(() => view.getByTestId("probe")).toThrow();
+      else expect(probe.dataset.resting).toBe(want.after === "resting" ? "true" : "false");
+      expect(onRest).toHaveBeenCalledTimes(want.onRest);
+      expect(active()).toBe(want.listeners ? 3 : 0);
+
+      // Nothing left behind for a later flight to lift.
+      if (want.after === "idle") {
+        hit(probe);
+        startReorderFlight("flight");
+        land();
+        expect(onRest).toHaveBeenCalledTimes(want.onRest);
+        expect(probe.dataset.resting).toBe("false");
+        expect(active()).toBe(0);
+      }
+    },
+  );
 });

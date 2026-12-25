@@ -30,9 +30,11 @@ function inFootCorner(card: Element, x: number, y: number) {
 const cornerHolders = new Map<number, Element>();
 
 /** Cards on their way to a new place in the hand, by owner, each with the timer of one that has landed
- *  until its place is drawn; and the hovers that wait for them to come to rest. */
+ *  until its place is drawn; the hovers waiting for them, and the drop function of every pending
+ *  hover's pointer follower (dwelling or waiting for a landing). */
 const reorderFlights = new Map<string, number | null>();
-const waitingForRest = new Set<{ look: () => void; discard?: () => void }>();
+const waitingForRest = new Set<() => void>();
+const pendingHovers = new Set<() => void>();
 
 /** A reordered card flies past under a still pointer, and so do the cards that make way for it: none of
  *  them is what the pointer rests on. Hover waits until `landReorder` with the same owner. */
@@ -49,7 +51,7 @@ export function landReorder(owner: string): void {
     if (reorderFlights.size > 0) return;
     const waits = Array.from(waitingForRest);
     waitingForRest.clear();
-    for (const { look } of waits) look();
+    for (const look of waits) look();
   }, STOPPED_MS));
 }
 
@@ -57,21 +59,42 @@ export function landReorder(owner: string): void {
 export function forgetReorderFlights(): void {
   for (const timer of reorderFlights.values()) window.clearTimeout(timer ?? undefined);
   reorderFlights.clear();
-  const waits = Array.from(waitingForRest);
-  waitingForRest.clear();
-  for (const { discard } of waits) discard?.();
+  for (const drop of Array.from(pendingHovers)) drop();
 }
 
 /** Runs `look` once no reordered card is on its way any more, unless the returned function calls it off.
- *  A waiting hover also passes `discard`, which forgetReorderFlights runs if the wait is abandoned.
  *  Null, and nothing runs, when none is on its way now. */
-export function afterReorderFlight(look: () => void, discard?: () => void): (() => void) | null {
+export function afterReorderFlight(look: () => void): (() => void) | null {
   if (reorderFlights.size === 0) return null;
-  const waiting = { look, discard };
-  waitingForRest.add(waiting);
-  return () => { waitingForRest.delete(waiting); };
+  waitingForRest.add(look);
+  return () => { waitingForRest.delete(look); };
 }
 
+/**
+ * State table.
+ *
+ *   idle      no rest pending or held.
+ *   dwelling  pointer stopped on the card; the 16 ms dwell timer decides.
+ *   waiting   rest waits for a reordered card to land, then the hit test decides.
+ *   resting   onRest has run; a held foot corner is part of resting.
+ *
+ * Event       idle      dwelling  waiting   resting
+ * enter       dwelling  dwelling  dwelling  resting
+ * leave       idle      idle      idle      idle (held corner: resting)
+ * press       idle      idle      idle      resting
+ * cancel      idle      idle      idle      resting
+ * out(null)   idle      idle      idle      resting
+ * reset       idle      idle      idle      resting
+ * unmount     idle      idle      idle      idle
+ * cancelRest  idle      idle      idle      idle
+ * landing hit idle      *         resting   resting
+ * landing miss idle     *         idle      resting
+ * dwell end   idle      resting/  waiting   resting
+ *                       idle
+ * * a flight landing before the dwell ends leaves dwelling; the dwell then
+ *   decides with the hit test. While a flight runs, the dwell only queues the
+ *   landing decision and never hit-tests.
+ */
 /** Hover for elements the pointer has to cross to reach something else.
  *  `resting` turns true (and `onRest` runs) as soon as a mouse or pen slows or
  *  stops on the element, and stays true until it leaves. A pointer passing
@@ -144,10 +167,12 @@ export function useRestingHover(
     window.addEventListener("pointermove", move, true);
     window.addEventListener("pointerout", out, true);
     window.addEventListener("pointercancel", gone, true);
+    pendingHovers.add(forsake);
     unfollow.current = () => {
       window.removeEventListener("pointermove", move, true);
       window.removeEventListener("pointerout", out, true);
       window.removeEventListener("pointercancel", gone, true);
+      pendingHovers.delete(forsake);
       unfollow.current = null;
     };
   };
@@ -166,7 +191,7 @@ export function useRestingHover(
   const settle = () => {
     forgetWait();
     if (restingRef.current) return;
-    const stop = afterReorderFlight(look, forsake);
+    const stop = afterReorderFlight(look);
     if (stop) {
       stopWaiting.current = stop;
       follow();
@@ -206,7 +231,8 @@ export function useRestingHover(
     const slow = previous !== null && elapsed > 0
       && Math.hypot(sample.x - previous.x, sample.y - previous.y) / elapsed < PASSING_PX_PER_MS;
     if (slow) settle();
-    else timer.current = window.setTimeout(look, STOPPED_MS);
+    // The dwell decides now, unless a flight is running: then only its landing may.
+    else timer.current = window.setTimeout(() => (reorderFlights.size > 0 ? settle() : look()), STOPPED_MS);
   };
 
   // A press is a grab or a click, not a rest: drop the pending one.
