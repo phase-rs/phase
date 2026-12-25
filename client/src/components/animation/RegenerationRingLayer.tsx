@@ -16,7 +16,9 @@ export function RegenerationRingLayer({ reduceMotion }: { reduceMotion: boolean 
   return (
     <div
       aria-hidden="true"
-      style={{ position: "fixed", inset: 0, pointerEvents: "none", zIndex: 46 }}
+      // Above the hit flash (ParticleCanvas, 55) so the word stays readable,
+      // below the damage numbers (60).
+      style={{ position: "fixed", inset: 0, pointerEvents: "none", zIndex: 56 }}
     >
       {cues.map((cue) => (
         <RegenerationRing key={cue.key} cue={cue} reduceMotion={reduceMotion} />

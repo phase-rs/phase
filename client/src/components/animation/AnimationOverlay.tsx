@@ -850,7 +850,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
         speedMultiplier={speedMultiplier}
       />
 
-      {/* Regeneration rings and chips (z-46) */}
+      {/* Regeneration rings and chips (z-56, above the hit flash) */}
       <RegenerationRingLayer reduceMotion={reduceMotion || liveReducedMotion} />
 
       {/* Card reveals */}
