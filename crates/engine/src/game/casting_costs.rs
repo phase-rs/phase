@@ -2955,7 +2955,8 @@ fn graveyard_exile_supply(
     }
     reachable.sort_unstable();
     reachable.dedup();
-    // CR 111.8 + CR 400.3: only a card the player owns ends up there.
+    // CR 400.3: objects go to their owners' graveyards.
+    // CR 111.8: a token there can't move again to pay the exile cost.
     reachable.retain(|&id| {
         id != source_id
             && state
@@ -3004,6 +3005,7 @@ fn graveyard_exile_supply(
 fn as_graveyard_card(object: &super::game_object::GameObject) -> super::game_object::GameObject {
     let mut card = object.clone();
     card.revert_layered_characteristics_to_base();
+    // allow-raw-zone: a detached copy for filter matching; the object itself does not move.
     card.zone = Zone::Graveyard;
     card.controller = card.owner;
     card
