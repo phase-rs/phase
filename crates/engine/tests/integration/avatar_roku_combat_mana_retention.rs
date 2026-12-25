@@ -318,7 +318,7 @@ fn sacrifice_power_six(offer: &mut OzaiOffer) {
     assert_settled(runner);
 }
 
-/// CR 608.2c + CR 500.5a: the amount is the sacrificed creature's power, and the
+/// CR 608.2h + CR 500.5a: the amount is the sacrificed creature's power, and the
 /// mana is still there after combat damage to pay for Ozai's {6} ability.
 #[test]
 fn ozai_sacrifice_mana_lasts_and_pays_for_its_activated_ability() {
@@ -339,7 +339,7 @@ fn ozai_sacrifice_mana_lasts_and_pays_for_its_activated_ability() {
     assert_eq!(zone_of(runner, offer.opponent_second), Zone::Library);
 }
 
-/// CR 608.2c: "If you do" — declining the sacrifice adds no mana.
+/// CR 118.12: "If you do" — declining the sacrifice adds no mana.
 #[test]
 fn ozai_declined_sacrifice_adds_no_mana() {
     let mut offer = ozai_offer();

@@ -1335,10 +1335,11 @@ pub enum ManaExpiry {
     /// than end of step (see the "Mana Burn (Obsolete)" glossary entry), and is
     /// opted into per format by `LegacyRuleSet.mana_burn`.
     ///
-    /// Generalizes [`ManaExpiry::EndOfCombat`], which is this same "survive my
-    /// phase's internal steps, drain at the real boundary" shape hardcoded to
-    /// one phase. Like its two siblings this variant names no specific phase —
-    /// it resolves against whichever group is active when it is checked.
+    /// Like [`ManaExpiry::EndOfCombat`], it survives its phase's internal steps.
+    /// Unlike it, it compares phase groups, so it does not expire between two
+    /// combat phases with no other phase between them. Like its two
+    /// siblings this variant names no specific phase — it resolves against
+    /// whichever group is active when it is checked.
     EndOfPhaseGroup,
 }
 
