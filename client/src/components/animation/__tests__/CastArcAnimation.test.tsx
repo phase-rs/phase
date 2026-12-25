@@ -16,9 +16,14 @@ import type { GrowPaint, GrowTile } from "../cardVfx/growTile.ts";
 
 vi.mock("../../card/CardBackFallback.tsx", () => ({ CardBackFallback: () => <span>Card back</span> }));
 vi.mock("../ResolvedAnimationImage.tsx", () => ({
-  ResolvedAnimationImage: ({ snapshot }: { snapshot: unknown }) => (
+  ResolvedAnimationImage: ({ snapshot }: { snapshot: { cardName: string } | null }) => (
     snapshot
-      ? <img src="https://cards.scryfall.io/normal/front/8/f/8f7a1b2c-3d4e-4f50-9a6b-7c8d9e0f1a2b.jpg?1783905591" alt="" />
+      ? (
+        <img
+          src={`https://cards.scryfall.io/normal/front/8/f/${snapshot.cardName.replace(/[^a-z0-9]/gi, "")}.jpg?1783905591`}
+          alt=""
+        />
+      )
       : <span>Card face</span>
   ),
 }));
@@ -502,5 +507,52 @@ it("holds at the origin for a hidden-hand landing until the arrival face loads",
   expect(growMock.create).toHaveBeenCalledWith(7, face, 45);
   expect(fake.paint).not.toHaveBeenCalled();
   advance(66 + BOARD_LAND_MS * 0.5);
+  expect(fake.paint).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a different departing picture until the middle, then paints the arriving grow picture", () => {
+  const fake = makeGrowTile("grow");
+  fake.setPaintResult("drawn");
+  growMock.create.mockReturnValue(fake.tile);
+  const endFace = { ...SNAPSHOT, cardName: "Grizzly Bears" };
+  const { advance } = frames();
+  render(<CastArcAnimation
+    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={vi.fn()} board={growBoard(undefined, endFace)}
+  />);
+  const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
+  const [arrival, departure] = Array.from((shell.firstElementChild as HTMLElement).children) as HTMLElement[];
+  const arrivalFace = arrival.querySelector<HTMLImageElement>("img")!;
+  const departureFace = departure.querySelector<HTMLImageElement>("img")!;
+  for (const img of [arrivalFace, departureFace]) {
+    Object.defineProperty(img, "complete", { configurable: true, value: true });
+    Object.defineProperty(img, "naturalWidth", { configurable: true, value: 100 });
+  }
+  advance(0);
+  expect(growMock.create).toHaveBeenCalledWith(7, arrivalFace, 45);
+  expect(fake.paint).not.toHaveBeenCalled();
+  expect(departure.style.visibility).toBe("inherit");
+  expect(arrival.style.visibility).toBe("hidden");
+
+  advance(BOARD_LAND_MS * 0.25);
+  expect(fake.paint).not.toHaveBeenCalled();
+  expect(departure.style.visibility).toBe("inherit");
+
+  advance(BOARD_LAND_MS * 0.5);
+  expect(fake.paint).toHaveBeenCalledTimes(1);
+  expect(fake.paint.mock.calls[0][0].t).toBeCloseTo(0.5, 6);
+  expect(shell.style.visibility).toBe("hidden");
+});
+
+it("paints the grow picture from the start when both faces are the same picture", () => {
+  const fake = makeGrowTile("grow");
+  fake.setPaintResult("drawn");
+  growMock.create.mockReturnValue(fake.tile);
+  const { advance } = frames();
+  render(<CastArcAnimation
+    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={vi.fn()} board={growBoard(undefined, SNAPSHOT)}
+  />);
+  const face = loadedFace();
+  advance(0);
+  expect(growMock.create).toHaveBeenCalledWith(7, face, 45);
   expect(fake.paint).toHaveBeenCalledTimes(1);
 });

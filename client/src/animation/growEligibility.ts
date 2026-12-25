@@ -73,7 +73,8 @@ export function useGrowWarmEnabled(): boolean {
   const liveReducedMotion = useSyncExternalStore(subscribeDrawMotion, skipsDrawMotion, () => false);
   const reduceMotion = useReducedMotion();
   const moving = usePreferencesStore((s) => s.animationSpeedMultiplier > 0);
-  return artCrop && !liveReducedMotion && !reduceMotion && moving;
+  const quality = usePreferencesStore((s) => s.vfxQuality);
+  return artCrop && quality !== "minimal" && !liveReducedMotion && !reduceMotion && moving;
 }
 
 /** `unknown` while the card could grow but its printing list is not loaded. */

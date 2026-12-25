@@ -23,7 +23,7 @@ import type { ObjectId } from "../../../adapter/types.ts";
 import type { VfxQuality } from "../../../animation/types.ts";
 import { boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS, type BoardFlightWash } from "../../../animation/boardMotion.ts";
 import { DRAW_FLIGHT_MS, FAN_SETTLE_MAX_MS } from "../../../animation/cardFlightTiming.ts";
-import { GROW_READY_MAX_MS } from "../../../animation/growMotion.ts";
+import { GROW_READY_MAX_MS, TEXT_GONE_AT } from "../../../animation/growMotion.ts";
 import {
   DRAW_RETARGET_MS,
   type DrawApproachState,
@@ -487,6 +487,10 @@ class CardFlightEffect implements CardFlight {
   private firstFrameDrawn = false;
   /** `undefined` until the card is due to leave; `null` when it does not grow. */
   private grow: GrowTile | null | undefined;
+  /** The flight time of the last frame the grow picture drew; negative while it is hidden. */
+  private growPaintedT = -1;
+  /** The last board frame, for finishing the landing from a lost context. */
+  private lastBoardFrame: FlightFrame | null = null;
 
   constructor(
     private readonly host: EffectHost,
@@ -585,6 +589,14 @@ class CardFlightEffect implements CardFlight {
     const board = this.params.board;
     if (!board || this.handedOff || board.signal.aborted || this.phase.kind !== "flying") return;
     this.handedOff = true;
+    // Once the grow picture has faded the printed text, Classic would flash
+    // the full card back: finish the landing on the picture instead.
+    const frame = this.lastBoardFrame;
+    if (this.grow && this.growPaintedT >= TEXT_GONE_AT && frame) {
+      this.grow.finish();
+      this.release("land", { kind: "fading", startMs: 0, durationMs: 0, frame });
+      return;
+    }
     this.params.onContextLost?.();
   }
 
@@ -662,6 +674,7 @@ class CardFlightEffect implements CardFlight {
   private dropGrow() {
     this.grow?.dispose();
     this.grow = null;
+    this.growPaintedT = -1;
   }
 
   /** Board flights already have an authorized, committed destination. Use
@@ -692,6 +705,7 @@ class CardFlightEffect implements CardFlight {
       quaternion: planar.clone().multiply(new Quaternion().setFromAxisAngle(Y_AXIS, flip)),
     };
     this.state = frame;
+    this.lastBoardFrame = frame;
     // Before the release below, so a frame that skips the whole press still touches down.
     if (this.landing && !this.touchedDown && elapsed >= duration) {
       this.touchedDown = true;
@@ -709,6 +723,7 @@ class CardFlightEffect implements CardFlight {
         return false;
       }
       this.card.visible = painted !== "drawn";
+      this.growPaintedT = painted === "drawn" ? t : -1;
     }
     if (elapsed >= duration + pressMs) {
       // Release the commit owner's veil at landing, before dispose or any later reveal.

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { ObjectId } from "../../../../adapter/types.ts";
 import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../../../animation/boardMotion.ts";
-import { GROW_READY_MAX_MS } from "../../../../animation/growMotion.ts";
+import { GROW_READY_MAX_MS, TEXT_GONE_AT } from "../../../../animation/growMotion.ts";
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
 import type { Aim, CardPose } from "../cardAnchors.ts";
@@ -84,6 +84,7 @@ interface FlyOptions {
   board?: NonNullable<CardFlightParams["board"]>;
   route?: CardFlightRoute;
   origin?: DOMRect;
+  onContextLost?: () => void;
 }
 
 function flyGrow(options: FlyOptions = {}) {
@@ -119,6 +120,7 @@ function flyGrow(options: FlyOptions = {}) {
     aim: () => target,
     committed: () => false,
     board: options.board ?? boardFor("resolve-permanent"),
+    ...(options.onContextLost && { onContextLost: options.onContextLost }),
     onRelease: (reason) => releases.push(reason),
   });
   return {
@@ -297,4 +299,36 @@ it("dispose disposes the grow tile", () => {
   expect(harness.frame(0)).toBe(true);
   harness.flight.dispose(true);
   expect(fake.dispose).toHaveBeenCalledTimes(1);
+});
+
+it("hands to Classic on context loss before the grow picture fades the text", () => {
+  const fake = setupGrow("grow");
+  fake.setPaintResult("drawn");
+  const onContextLost = vi.fn();
+  const harness = flyGrow({ onContextLost });
+  expect(harness.frame(0)).toBe(true);
+  expect(harness.frame(BOARD_LAND_MS * TEXT_GONE_AT * 0.5)).toBe(true);
+  expect(fake.paints.at(-1)?.t).toBeLessThan(TEXT_GONE_AT);
+
+  harness.flight.contextLost();
+
+  expect(onContextLost).toHaveBeenCalledTimes(1);
+  expect(fake.finish).not.toHaveBeenCalled();
+  expect(harness.releases).toEqual([]);
+});
+
+it("finishes the landing on context loss once the grow picture has faded the text", () => {
+  const fake = setupGrow("grow");
+  fake.setPaintResult("drawn");
+  const onContextLost = vi.fn();
+  const harness = flyGrow({ onContextLost });
+  expect(harness.frame(0)).toBe(true);
+  expect(harness.frame(BOARD_LAND_MS * (TEXT_GONE_AT + 0.01))).toBe(true);
+  expect(fake.paints.at(-1)?.t).toBeGreaterThan(TEXT_GONE_AT);
+
+  harness.flight.contextLost();
+
+  expect(onContextLost).not.toHaveBeenCalled();
+  expect(fake.finish).toHaveBeenCalledTimes(1);
+  expect(harness.releases).toEqual(["land"]);
 });

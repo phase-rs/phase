@@ -1,3 +1,4 @@
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject } from "../../adapter/types.ts";
@@ -6,7 +7,9 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../test/factories/gameStateFactory.ts";
-import { growsIntoTile, growVerdict, sameCardPicture, warmGrowPrintings } from "../growEligibility.ts";
+import {
+  growsIntoTile, growVerdict, sameCardPicture, useGrowWarmEnabled, warmGrowPrintings,
+} from "../growEligibility.ts";
 
 const scryfallMock = vi.hoisted(() => ({
   resident: new Map<string, PrintingEntry[]>(),
@@ -131,6 +134,8 @@ function setReducedMotion(matches: boolean): void {
 beforeEach(() => {
   usePreferencesStore.setState({
     battlefieldCardDisplay: "art_crop",
+    vfxQuality: "full",
+    animationSpeedMultiplier: 1,
     showOwnerPrintings: true,
     artChain: [],
     artOverrides: {},
@@ -524,5 +529,17 @@ describe("sameCardPicture", () => {
   it("rejects URLs that are not Scryfall card pictures", () => {
     expect(sameCardPicture(modern.normal!, `https://packs.example/cards/${MODERN_ELVES.id}.jpg`)).toBe(false);
     expect(sameCardPicture(`blob:${modern.art_crop!}`, modern.art_crop!)).toBe(false);
+  });
+});
+
+describe("useGrowWarmEnabled", () => {
+  it("is false when VFX quality is minimal", () => {
+    const { result, unmount } = renderHook(() => useGrowWarmEnabled());
+    expect(result.current).toBe(true);
+    act(() => {
+      usePreferencesStore.setState({ vfxQuality: "minimal" });
+    });
+    expect(result.current).toBe(false);
+    unmount();
   });
 });

@@ -184,6 +184,8 @@ function growPose(overrides: Partial<GrowPaint> = {}): GrowPaint {
 }
 
 const overlay = () => document.querySelector<HTMLElement>("[data-grow-tile]");
+/** The picture the full-copy layer of the overlay shows at touchdown. */
+const shownCopyArt = () => overlay()?.lastElementChild?.querySelector<HTMLImageElement>("img.object-cover") ?? null;
 
 async function settle(): Promise<void> {
   for (let turn = 0; turn < 20; turn++) await Promise.resolve();
@@ -692,5 +694,55 @@ describe("createGrowTile", () => {
     tile.remove();
     expect(grow.paint(growPose({ t: 0.6, progress: 0.6 ** 1.6 }))).toBe("stale");
     expect(overlay()).toBeNull();
+  });
+
+  it("goes stale when the tile's requested art src changes while its currentSrc still shows the old picture", async () => {
+    const { grow, art } = await readyGrowTile();
+    expect(grow.paint(growPose())).toBe("drawn");
+    // The new picture is loading, so `currentSrc` is still the old one.
+    Object.defineProperty(art, "currentSrc", { configurable: true, value: ART_CROP_URL });
+    art.src = OTHER_ART_CROP_URL;
+    expect(grow.paint(growPose({ t: 0.6, progress: 0.6 ** 1.6 }))).toBe("stale");
+    expect(overlay()).toBeNull();
+  });
+
+  it("keeps the copy shown until a replacement copy's new picture decodes, then swaps it in", async () => {
+    const { grow, art } = await readyGrowTile();
+    expect(grow.paint(growPose({ t: 0.5 }))).toBe("drawn");
+    expect(shownCopyArt()?.src).toBe(ART_CROP_URL);
+
+    // The tile switches to a new URL for the same picture while it loads.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    decodeMock.mockImplementation(() => gate);
+    const next = `${ART_CROP_URL}?fresh=1`;
+    Object.defineProperty(art, "currentSrc", { configurable: true, value: ART_CROP_URL });
+    art.src = next;
+
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
+    expect(decodeMock).toHaveBeenCalled();
+    expect(shownCopyArt()?.src).toBe(ART_CROP_URL);
+
+    release();
+    await settle();
+    expect(shownCopyArt()?.src).toBe(next);
+  });
+
+  it("keeps the copy shown when a replacement copy's new picture fails to decode", async () => {
+    const { grow, art } = await readyGrowTile();
+    expect(grow.paint(growPose({ t: 0.5 }))).toBe("drawn");
+    expect(shownCopyArt()?.src).toBe(ART_CROP_URL);
+
+    decodeMock.mockImplementation(() => Promise.reject(new Error("decode failed")));
+    const next = `${ART_CROP_URL}?fresh=1`;
+    Object.defineProperty(art, "currentSrc", { configurable: true, value: ART_CROP_URL });
+    art.src = next;
+
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
+    await settle();
+    expect(shownCopyArt()?.src).toBe(ART_CROP_URL);
+    expect(overlay()).not.toBeNull();
   });
 });

@@ -140,8 +140,10 @@ function buildPicture(
   const style = getComputedStyle(el);
   const W = parseFloat(style.width) || el.offsetWidth;
   const H = parseFloat(style.height) || el.offsetHeight;
-  const url = face.currentSrc || face.src;
-  const artSrc = art.currentSrc || art.src;
+  // The requested addresses, not `currentSrc`: while a replacement picture
+  // loads, `currentSrc` still names the picture it replaces.
+  const url = face.src;
+  const artSrc = art.src;
   const root = document.createElement("div");
   root.dataset.growTile = String(id);
   for (let i = 0; i < style.length; i++) {
@@ -281,6 +283,7 @@ function buildPicture(
   // inline style (its tap fade and turn, which the copy overrides).
   let dirty = false;
   let changed = false;
+  let copyAttempt = 0;
   const markDirty = (records: MutationRecord[]) => {
     for (const record of records) {
       if (record.type === "attributes" && record.attributeName === "style") {
@@ -307,7 +310,7 @@ function buildPicture(
     const object = useGameStore.getState().gameState?.objects[id];
     if (!object || object.face_down || growVerdict(id, url) !== "grow") return true;
     const currentArt = artOf(el);
-    if (!currentArt || !sameCardPicture(currentArt.currentSrc || currentArt.src, artSrc)) return true;
+    if (!currentArt || !sameCardPicture(currentArt.src, artSrc)) return true;
     const nowStyle = getComputedStyle(el);
     const w = parseFloat(nowStyle.width) || el.offsetWidth;
     const h = parseFloat(nowStyle.height) || el.offsetHeight;
@@ -350,7 +353,21 @@ function buildPicture(
     tilePart(icon, at.icon);
   };
 
+  /** Replaces the full copy only once its pictures can paint; until then, or
+   *  after a decode failure, the copy already shown stays. */
+  const replaceCopy = (copy: HTMLElement) => {
+    const attempt = ++copyAttempt;
+    const images = Array.from(copy.querySelectorAll("img"));
+    void Promise.all(images.map((img) => img.decode()))
+      // A picture that cannot decode keeps the copy already shown.
+      .catch(() => null)
+      .then((decoded) => {
+        if (decoded && attempt === copyAttempt) full.holder.replaceChildren(copy);
+      });
+  };
+
   const remove = () => {
+    copyAttempt += 1;
     observer.disconnect();
     root.remove();
   };
@@ -380,10 +397,11 @@ function buildPicture(
       root.style.opacity = String(1 + (dim - 1) * arriving);
 
       const k = pose.toWidth / W;
-      // The tile changed since take-off; hand over what it shows now.
+      // The tile changed since take-off; hand over what it shows now once its
+      // pictures have decoded.
       if (replacement) {
         changed = false;
-        full.holder.replaceChildren(replacement);
+        replaceCopy(replacement);
       }
       full.holder.style.opacity = done ? "1" : "0";
       full.holder.style.transform = `translate(${(-W * k) / 2}px, ${(-H * k) / 2}px) scale(${k})`;
@@ -400,7 +418,7 @@ function buildPicture(
 export function createGrowTile(
   id: ObjectId, face: HTMLImageElement, zIndex = Z_INDEX,
 ): GrowTile | null {
-  const url = face.currentSrc || face.src;
+  const url = face.src;
   if (growVerdict(id, url) === "today") return null;
 
   let picture: Picture | null = null;
@@ -443,7 +461,7 @@ export function createGrowTile(
       if (!el) return ++missing >= MISSING_TILE_POLLS ? refuse() : "wait";
       const art = artOf(el);
       if (!el.classList.contains("permanent-card-art-crop")
-        || (art && !sameCardPicture(art.currentSrc || art.src, url))) {
+        || (art && !sameCardPicture(art.src, url))) {
         return refuse();
       }
       if (!art || !loaded(art)) return "wait";

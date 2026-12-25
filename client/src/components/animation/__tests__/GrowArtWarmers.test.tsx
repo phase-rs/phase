@@ -59,6 +59,7 @@ beforeEach(() => {
     battlefieldCardDisplay: "art_crop",
     animationSpeedMultiplier: 1,
     cardAnimationStyle: "webgl",
+    vfxQuality: "full",
   });
 });
 
@@ -110,12 +111,13 @@ describe("GrowArtWarmers", () => {
     expect(images).toHaveLength(0);
   });
 
-  it.each(["OS reduced motion", "app reduced motion", "zero animation speed"] as const)(
+  it.each(["OS reduced motion", "app reduced motion", "zero animation speed", "minimal VFX quality"] as const)(
     "loads nothing under %s",
     (mode) => {
       if (mode === "OS reduced motion") setReducedMotion(true);
       if (mode === "app reduced motion") motion.reduced = true;
       if (mode === "zero animation speed") usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+      if (mode === "minimal VFX quality") usePreferencesStore.setState({ vfxQuality: "minimal" });
       const hand = visibleObject(10, "Hand Creature", "Hand");
       useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(hand) }) });
 

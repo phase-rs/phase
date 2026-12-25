@@ -4,6 +4,7 @@ import {
   boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS,
   type BoardFlightFrame, type BoardFlightMode,
 } from "../../animation/boardMotion.ts";
+import { sameCardPicture } from "../../animation/growEligibility.ts";
 import { GROW_READY_MAX_MS } from "../../animation/growMotion.ts";
 import type { BoardArcRequest } from "../../animation/presenters/types.ts";
 import { landingSpecFor } from "../../animation/landingSpec.ts";
@@ -100,9 +101,6 @@ export function CastArcAnimation({
     const startsMidFlight = board.timing?.startedAtMs !== undefined;
     let began = board.timing?.startedAtMs;
     const mayGrow = usePreferencesStore.getState().battlefieldCardDisplay === "art_crop";
-    // A hidden hand shows the back until the middle of the flight; the growing
-    // picture is the arriving face, so it appears from there.
-    const backFirst = snapshot === null && board.endFace !== null;
     let dueAt: number | null = null;
     let holdFrom: number | null = null;
     let heldForGrow = false;
@@ -124,6 +122,18 @@ export function CastArcAnimation({
     const dropGrow = () => {
       growRef.current?.dispose();
       growRef.current = null;
+    };
+    /** Whether the departing face is a different picture from the one the grow
+     *  tile shows: the departure stays until the middle, then the picture takes over. */
+    const facesDiffer = () => {
+      const departure = departureRef.current?.querySelector<HTMLImageElement>("img") ?? null;
+      // Without a separate end face, the departure picture is the one growing.
+      const arrival = board.endFace
+        ? arrivalRef.current?.querySelector<HTMLImageElement>("img") ?? null
+        : departure;
+      // A missing image is a card back; both missing means they match.
+      if (!departure || !arrival) return departure !== arrival;
+      return departure.src !== arrival.src && !sameCardPicture(departure.src, arrival.src);
     };
     const resting = () => boardFlightFrame(mode, origin, origin, 0, duration, pressMs, landing);
     const paint = (pose: BoardFlightFrame, now: number, grown: boolean) => {
@@ -153,8 +163,8 @@ export function CastArcAnimation({
         return null;
       }
       if (state === "wait") return null;
-      // The departure back is still showing until the flip at the middle.
-      if (backFirst && pose.t < 0.5) return null;
+      // A different departing picture still shows until the flip at the middle.
+      if (pose.t < 0.5 && facesDiffer()) return null;
       const result = grow.paint({
         x: pose.x, y: pose.y, angleDeg: pose.angleDeg, scaleX: pose.scaleX, scaleY: pose.scaleY,
         flip: 0, t: pose.t, progress: pose.progress, from: origin, toWidth: destination.w,
