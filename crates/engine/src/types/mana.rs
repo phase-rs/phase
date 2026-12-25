@@ -1092,9 +1092,9 @@ impl ManaPool {
     /// for mana at a boundary the engine cannot confirm they crossed.
     ///
     /// `EndOfCombat` deliberately keys off the DESTINATION alone rather than
-    /// the crossing: a combat-retained unit drains at any non-combat step,
-    /// whether or not that step is a phase-group boundary, and at a beginning
-    /// of combat step.
+    /// the crossing: any non-combat step, whether or not it is a phase-group
+    /// boundary, and any beginning of combat step clear the marker. The mana is
+    /// then eligible for the ordinary empty-pool event.
     pub fn clear_expired_retention_markers(
         &self,
         from: Option<Phase>,
