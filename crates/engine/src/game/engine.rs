@@ -5912,6 +5912,8 @@ fn entry_announces(
     //     built exactly as the gate builds it; `player` is `proposer` only because `&&`
     //     short-circuits left to right and (a) has already proved them equal. Present ⇒
     //     refuse; `may_trigger_origin: None` ⇒ no key exists ⇒ nothing to refuse.
+    //     The gate does prompt over a stored accept whose payment needs mana made by
+    //     hand (CR 608.2g); no slot is minted for that prompt either.
     // (c) CARDINALITY. CR 732.2a: the shortcut describes THE sequence of choices, so one
     //     published slot may stand for exactly ONE CR 603.5 prompt. Production suppresses
     //     the single up-front gate for three `repeat_for` shapes and re-fires optionality

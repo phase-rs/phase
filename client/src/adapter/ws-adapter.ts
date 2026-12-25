@@ -1740,7 +1740,8 @@ type InitialFallbackSource = "salvaged" | "held";
  *  - `awaitingGameStarted`: a held source's pregame return completed. Not an
  *    active episode: no deadline, no event suppression, and it cannot admit
  *    another fallback. Waiting for the game to start is base behavior; the
- *    eventual GameStarted is preflighted against `credentials`.
+ *    eventual GameStarted is preflighted against `credentials`, whose seat
+ *    follows the host's seat removals.
  *  - `finished`: the episode was consumed (success or failure) and never
  *    re-admits.
  */
@@ -1974,6 +1975,8 @@ function sameJoinCredentials(a: StateCodecJoinCredentials, b: StateCodecJoinCred
 const FALLBACK_GAME_STARTED_RULES: SessionIdentityRules = { label: "Reconnect", seat: "required", token: "optional" };
 const FALLBACK_SESSION_ATTACHED_RULES: SessionIdentityRules = { label: "Reconnect", seat: "required", token: "required" };
 const FALLBACK_GAME_CREATED_RULES: SessionIdentityRules = { label: "Reconnect", seat: "absent", token: "required" };
+/** A waiting guest told their new seat: the seat is the news, everything else must still match. */
+const FALLBACK_SEAT_MOVED_RULES: SessionIdentityRules = { label: "Reconnect", seat: "absent", token: "required" };
 
 /**
  * The rules a native reconnect's frames are held to. Each frame type carries a
@@ -3936,6 +3939,28 @@ export class WebSocketAdapter implements EngineAdapter {
   }
 
   /**
+   * A SessionAttached while the recovered join waits for the game to start: the
+   * host removed a seat before this guest's, and the server names the new one.
+   * The eventual GameStarted is then checked against that seat.
+   */
+  private acceptMovedFallbackSeat(
+    expected: StateCodecJoinCredentials,
+    frame: { game_code: string; player_id: PlayerId; player_token: string; full_key?: FullSessionKey },
+  ): boolean {
+    const message = sessionIdentityMismatch(identityOfCredentials(expected), {
+      gameCode: frame.game_code,
+      playerToken: frame.player_token,
+      fullKey: frame.full_key,
+    }, FALLBACK_SEAT_MOVED_RULES);
+    if (message !== null) return this.rejectSessionIdentity(new AdapterError("WS_ERROR", message, false));
+    this.initialFallback = {
+      kind: "awaitingGameStarted",
+      credentials: { ...expected, yourPlayer: frame.player_id },
+    };
+    return true;
+  }
+
+  /**
    * Records the credentials this join's own SessionAttached delivered, against
    * the socket that received them. Only a complete tuple counts (nonempty
    * token, nonnegative safe-integer seat, and the Full key the identity guard
@@ -4333,6 +4358,8 @@ export class WebSocketAdapter implements EngineAdapter {
           this.answerFallbackWithPregameFrame(fallback, { type: "SessionAttached", ...data });
           break;
         }
+        if (fallback.kind === "awaitingGameStarted"
+          && !this.acceptMovedFallbackSeat(fallback.credentials, data)) break;
         if (!this.acceptNativeReconnectIdentity({
           gameCode: data.game_code,
           playerId: data.player_id,
