@@ -9,8 +9,9 @@ import { stackChipFontPx, stackCopyTagTopPx, stackFanStepPx } from "../stackLayo
 import { COPY_PEEL_MS, useCopyPeel } from "../useCopyPeel.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import type { GameEvent } from "../../../adapter/types.ts";
-import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
+import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -29,10 +30,11 @@ vi.mock("framer-motion", async (importOriginal) => ({
   useReducedMotion: () => motionState.reduced,
 }));
 
-// Lightning Bolt (12) and the copies Reverberate made of it (20, 21).
-const copied = (object_id: number): GameEvent => ({
+// Lightning Bolt (12) and a copy Reverberate made of it (20). Grapeshot's storm
+// makes the two copies in its own test below.
+const copied = (object_id: number, card_id = 1): GameEvent => ({
   type: "SpellCopied",
-  data: { card_id: 1, controller: 0, object_id, original_id: 12 },
+  data: { card_id, controller: 0, object_id, original_id: 12 },
 });
 
 const motionQuery = Object.assign(new EventTarget(), { matches: false });
@@ -89,6 +91,7 @@ describe("a copied spell lifts off the original", () => {
     const [frames] = animate.mock.calls[0];
     expect(animate.mock.contexts[0]).toBe(copy);
     expect(frames[0].translate).toBe("-240px -150px");
+    expect(frames[1].translate).toBe("-168px -75px");
     expect(frames[frames.length - 1].translate).toBe("0px 0px");
     expect(animate.mock.calls[0][1].duration).toBe(264);
     expect(COPY_PEEL_MS).toBe(264);
@@ -215,7 +218,7 @@ describe("a copied spell lifts off the original", () => {
   });
 
   it.each([[0, 1], [1, 0]])("keeps the panel open until both of two peels have landed, flight %i first", async (first, second) => {
-    // jsdom does not split the overflow shorthand into the two longhands a browser computes.
+    // happy-dom does not split the overflow shorthand into the two longhands a browser computes.
     vi.stubGlobal("getComputedStyle", (node: HTMLElement) => {
       const overflow = node.style.overflow || "visible";
       return { overflowX: overflow, overflowY: overflow };
@@ -252,14 +255,38 @@ describe("a copied spell lifts off the original", () => {
     expect(pile.scrollTop).toBe(900);
   });
 
-  it("stays hidden when the layout motion clears the card's inline visibility", async () => {
-    // What framer-motion does to an entry whose pile changes size.
+  it("keeps a scrolling pile's overflow during the flight", async () => {
+    vi.stubGlobal("getComputedStyle", (node: HTMLElement) => {
+      const overflow = node.style.overflow || (node.dataset.scrolls ? "auto" : "hidden");
+      return { overflowX: overflow, overflowY: overflow };
+    });
+    useGameStore.setState({ announcedEvents: [copied(20)] });
+    const { container } = render(<div data-scrolls="yes"><Entry id={12} /><Entry id={20} /></div>);
+    const pile = container.firstElementChild as HTMLElement;
+    const original = container.querySelector<HTMLElement>('[data-stack-entry="12"]')!;
+    const copy = container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
+    vi.spyOn(pile, "scrollHeight", "get").mockReturnValue(900);
+    pile.getBoundingClientRect = () => new DOMRect(0, 0, 200, 300);
+    original.getBoundingClientRect = () => new DOMRect(0, 10, 100, 100);
+    copy.getBoundingClientRect = () => new DOMRect(0, 120, 100, 100);
+
+    await waitFor(() => expect(animate).toHaveBeenCalledTimes(1));
+    expect(copy).toHaveAttribute("data-copy-peel", "flying");
+    expect(pile.style.overflow).toBe("");
+
+    (animate.mock.results[0].value as Animation).onfinish?.({} as AnimationPlaybackEvent);
+
+    expect(pile.style.overflow).toBe("");
+    expect(pile.scrollTop).toBe(0);
+  });
+
+  it("hides a waiting copy through the stylesheet rule until it lifts off", async () => {
+    // framer-motion clears an inline `visibility` when the pile changes size, so the stylesheet does the hiding.
     const rule = /\[data-copy-peel="waiting"\] \{\s*visibility: hidden !important;/;
     expect(readFileSync("src/index.css", "utf8")).toMatch(rule);
     useGameStore.setState({ announcedEvents: [copied(20)] });
     const { container } = render(<><Entry id={12} /><Entry id={20} /></>);
     const copy = container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
-    copy.style.visibility = "";
 
     expect(copy).toHaveAttribute("data-copy-peel", "waiting");
     await waitFor(() => expect(motions()).toEqual(["lifts off"]));
@@ -279,7 +306,8 @@ describe("a copied spell lifts off the original", () => {
   });
 
   it("flies only the first of several copies of one spell", async () => {
-    useGameStore.setState({ announcedEvents: [copied(20), copied(21)] });
+    // Grapeshot's storm made copies 20 and 21 of the spell at 12.
+    useGameStore.setState({ announcedEvents: [copied(20, 3), copied(21, 3)] });
     const { container } = render(<><Entry id={12} /><Entry id={20} /><Entry id={21} /></>);
 
     expect(flies(container, 20)).toBe("true");
@@ -333,12 +361,81 @@ describe("a copied spell lifts off the original", () => {
     expect(flies(container, 20)).toBe("false");
     expect(animate).not.toHaveBeenCalled();
   });
+
+  it("waits while another card is leaving, then lifts off once it is gone", async () => {
+    useGameStore.setState({ announcedEvents: [copied(20)] });
+    const departing = <div data-stack-entry={15} data-stack-departing="" />;
+    const view = render(<><Entry id={12} /><Entry id={20} />{departing}</>);
+    const copy = view.container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
+
+    expect(copy).toHaveAttribute("data-copy-peel", "waiting");
+    await someFrames();
+    expect(copy).toHaveAttribute("data-copy-peel", "waiting");
+    expect(animate).not.toHaveBeenCalled();
+
+    view.rerender(<><Entry id={12} /><Entry id={20} /></>);
+    await waitFor(() => expect(motions()).toEqual(["lifts off"]));
+  });
+
+  it("waits while its own box keeps moving, then lifts off once it holds still", async () => {
+    useGameStore.setState({ announcedEvents: [copied(20)] });
+    const { container } = render(<><Entry id={12} /><Entry id={20} /></>);
+    const copy = container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
+    let moving = true;
+    let left = 0;
+    copy.getBoundingClientRect = () => new DOMRect(moving ? (left += 10) : left, 0, 100, 100);
+
+    await someFrames();
+    expect(copy).toHaveAttribute("data-copy-peel", "waiting");
+    expect(animate).not.toHaveBeenCalled();
+
+    moving = false;
+    await waitFor(() => expect(motions()).toEqual(["lifts off"]));
+  });
+
+  it("lifts off after 1500 ms when the departing card never goes", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      useGameStore.setState({ announcedEvents: [copied(20)] });
+      const { container } = render(<><Entry id={12} /><Entry id={20} /><div data-stack-departing="" /></>);
+      const copy = container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
+      const frame = async () => {
+        now += 500;
+        await new Promise(requestAnimationFrame);
+      };
+
+      expect(copy).toHaveAttribute("data-copy-peel", "waiting");
+      await frame();
+      await frame();
+      expect(copy).toHaveAttribute("data-copy-peel", "waiting");
+      expect(animate).not.toHaveBeenCalled();
+
+      await frame();
+      expect(copy).toHaveAttribute("data-copy-peel", "flying");
+      expect(motions()).toEqual(["lifts off"]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 });
 
-const bolt = (flags: { is_copy?: boolean; is_token?: boolean }) => buildGameState({
-  objects: buildObjectMap(buildGameObject({ id: 20, card_id: 1, zone: "Stack", name: "Lightning Bolt", ...flags })),
+const lightningBolt = (id: number, flags: { is_copy?: boolean; is_token?: boolean } = {}) =>
+  gameObjectFactory.withId(id).named("Lightning Bolt").instant().withCost(["Red"]).colored("Red")
+    .params({
+      card_id: 1,
+      zone: "Stack",
+      abilities: [{ description: "Lightning Bolt deals 3 damage to any target." }],
+      ...flags,
+    }).build();
+const spellEntry = (id: number) => buildStackEntry({
+  id, source_id: id, controller: 0, kind: { type: "Spell", data: { card_id: 1, actual_mana_spent: 0 } },
 });
-const boltEntry = buildStackEntry({ id: 20, source_id: 20, controller: 0, kind: { type: "Spell", data: { card_id: 1, actual_mana_spent: 0 } } });
+const bolt = (flags: { is_copy?: boolean; is_token?: boolean }) => buildGameState({
+  objects: buildObjectMap(lightningBolt(12), lightningBolt(20, flags)),
+  stack: [spellEntry(12), spellEntry(20)],
+});
+const boltEntry = spellEntry(20);
 const card = (props: Partial<Parameters<typeof StackEntry>[0]> = {}) => (
   <StackEntry entry={boltEntry} index={0} isTop calloutOpen={false} calloutSide="left" cardSize={{ width: 120, height: 168 }} {...props} />
 );
@@ -371,6 +468,28 @@ describe("a copy's card on the stack", () => {
     expect(copy).not.toHaveAttribute("data-copy-peel");
     await someFrames();
     expect(animate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { speed: 0, duration: null, label: "plays no peel at animation speed 0" },
+    { speed: 0.5, duration: 132, label: "flies in 132 ms at animation speed 0.5" },
+    { speed: 2, duration: 264, label: "caps the flight at 264 ms at animation speed 2" },
+  ])("$label", async ({ speed, duration }) => {
+    const previous = usePreferencesStore.getState().animationSpeedMultiplier;
+    usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+    try {
+      const copy = show();
+      if (duration === null) {
+        expect(copy).not.toHaveAttribute("data-copy-peel");
+        await someFrames();
+        expect(animate).not.toHaveBeenCalled();
+        return;
+      }
+      await waitFor(() => expect(motions()).toEqual(["lifts off"]));
+      expect(animate.mock.calls[0][1].duration).toBe(duration);
+    } finally {
+      usePreferencesStore.setState({ animationSpeedMultiplier: previous });
+    }
   });
 });
 
@@ -406,6 +525,24 @@ describe("the Copy tag", () => {
   it.each([["a token on the stack", { is_token: true }], ["a copy made to be cast", { is_copy: true }]])("is on %s", (_, flags) => {
     show(flags);
     expect(screen.getByTestId("stack-copy-badge")).toHaveTextContent("Copy");
+  });
+
+  it.each([1, 1.33, 2].flatMap((scale) => [3, 5, 9].map((count) => [count, scale])))(
+    "sits under the cost at the right edge of a covered card, %i on the stack at scale %f", (count, scale) => {
+      const { width, height } = getStackCardSize(count, scale);
+      useGameStore.setState({ gameState: bolt({ is_token: true }) });
+      render(card({ isTop: false, cardSize: { width, height } }));
+      const badge = screen.getByTestId("stack-copy-badge");
+      expect(badge.style.top).toBe(`${stackCopyTagTopPx(width, height)}px`);
+      expect(badge).toHaveClass("right-1");
+    });
+
+  it("sits at the bottom of the top card", () => {
+    useGameStore.setState({ gameState: bolt({ is_token: true }) });
+    render(card({ isTop: true }));
+    const badge = screen.getByTestId("stack-copy-badge");
+    expect(badge.style.top).toBe("");
+    expect(badge).toHaveClass("bottom-1");
   });
 
   it("is not on a cast spell", () => {
