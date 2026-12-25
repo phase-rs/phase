@@ -176,8 +176,8 @@ const FRAME_MS = 16;
 const CARD_W = 63;
 const CARD_H = 88;
 
-function face(objectId: number, cardName = "Llanowar Elves"): AnimationImageSnapshot {
-  return { objectId, cardName, faceIndex: 0, isToken: false };
+function face(objectId: number, cardName = "Llanowar Elves", isToken = false): AnimationImageSnapshot {
+  return { objectId, cardName, faceIndex: 0, isToken };
 }
 
 /** The snapshot a step queued now animates: the next to commit. */
@@ -614,15 +614,15 @@ describe("CardVfxLayer present contract", () => {
   });
 
   it.each([
-    ["light", 2, 1.025, 0.96],
-    ["heavy", 6, 1.04, 0.93],
+    ["light", "Llanowar Elves", 1, 1.025, 0.96],
+    ["heavy", "Colossal Dreadmaw", 6, 1.04, 0.93],
   ] as const)(
     "renders a committed %s landing from its captured source without an outgoing DOM node",
-    async (_weight, manaValue, pressX, pressY) => {
+    async (_weight, name, manaValue, pressX, pressY) => {
       const { present } = await readyLayer();
       useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: manaValue } } }) });
-      // Llanowar Elves — “{T}: Add {G}.”
-      const image = face(X);
+      // Llanowar Elves — 1/1 for {G}; Colossal Dreadmaw — 6/6 Dinosaur with trample for {4}{G}{G}.
+      const image = face(X, name);
       const { flight, to, complete } = committedBoard(
         spec(X, RESOLVE, { startFace: image, endFace: image }, 0), "resolve-permanent",
       );
@@ -630,7 +630,7 @@ describe("CardVfxLayer present contract", () => {
       canvas().getBoundingClientRect = () => new DOMRect(10, 20, 800, 600);
       const fallback = present(flight);
       await frames(2); // Decode is allowed even though the pre-commit step was zero.
-      const loader = faceLoader();
+      const loader = faceLoader(name);
       if (!loader) throw new Error("no face loader for committed flight");
       await act(async () => fireEvent.load(loader));
       await frames(1);
@@ -1803,10 +1803,12 @@ describe("CardVfxLayer landing dust", () => {
 
   function seedTable(
     objectId: number,
-    { manaValue, controller = 0, players = [0, 1] as number[] }:
-      { manaValue: number; controller?: number; players?: number[] },
+    { manaValue, controller = 0, players = [0, 1] as number[], isToken = false }:
+      { manaValue: number; controller?: number; players?: number[]; isToken?: boolean },
   ) {
-    const object = gameObjectFactory.withId(objectId).controlledBy(controller).build();
+    const object = gameObjectFactory.withId(objectId).controlledBy(controller)
+      .params(isToken ? { is_token: true } : {})
+      .build();
     act(() => {
       useGameStore.setState({
         gameState: buildGameState({
@@ -1822,8 +1824,8 @@ describe("CardVfxLayer landing dust", () => {
   /** Presents a committed board landing and waits for its first drawn frame (elapsed 0). */
   async function boardLanding(
     present: Present,
-    { id = X, name = "Llanowar Elves", manaValue, controller = 0, players = [0, 1] as number[] }:
-      { id?: number; name?: string; manaValue: number; controller?: number; players?: number[] },
+    { id = X, name, manaValue, controller = 0, players = [0, 1] as number[] }:
+      { id?: number; name: string; manaValue: number; controller?: number; players?: number[] },
   ) {
     seedTable(id, { manaValue, controller, players });
     const { flight, controller: abort, complete } = committedBoard(
@@ -1843,13 +1845,13 @@ describe("CardVfxLayer landing dust", () => {
 
   it("raises one dust cloud on the touchdown frame of a resolve-permanent flight, and none when aborted", async () => {
     const { present } = await readyLayer();
-    const aborted = await boardLanding(present, { id: X, name: "Llanowar Elves", manaValue: 6 });
+    const aborted = await boardLanding(present, { id: X, name: "Llanowar Elves", manaValue: 1 });
     expect(flightRenders().length).toBeGreaterThan(0);
     aborted.abort.abort();
     await frames(RELEASE_FRAME + 1);
     expect(noDustSeen()).toBe(true);
 
-    const landed = await boardLanding(present, { id: Y, name: "Grizzly Bears", manaValue: 6 });
+    const landed = await boardLanding(present, { id: Y, name: "Colossal Dreadmaw", manaValue: 6 });
     expect(noDustSeen()).toBe(true);
     await frames(TOUCHDOWN_FRAME - 1);
     expect(noDustSeen()).toBe(true);
@@ -1866,13 +1868,13 @@ describe("CardVfxLayer landing dust", () => {
   });
 
   it.each([
-    [3, 70],
-    [4, 110],
-    [5, 110],
-    [6, 150],
-  ] as const)("raises %i mana value's %i specks on the touchdown frame, not before", async (manaValue, specks) => {
+    [3, 70, "Centaur Courser"],
+    [4, 110, "Hill Giant"],
+    [5, 110, "Serra Angel"],
+    [6, 150, "Colossal Dreadmaw"],
+  ] as const)("raises %i mana value's %i specks (%s) on the touchdown frame, not before", async (manaValue, specks, name) => {
     const { present } = await readyLayer();
-    await boardLanding(present, { id: X, manaValue });
+    await boardLanding(present, { id: X, name, manaValue });
     await frames(TOUCHDOWN_FRAME - 1);
     expect(noDustSeen()).toBe(true);
     await frames(1);
@@ -1890,7 +1892,7 @@ describe("CardVfxLayer landing dust", () => {
     document.body.appendChild(anchor({ "data-play-surface": "1" }, 50, 400));
     const { present } = await readyLayer();
 
-    const { complete, classic } = await boardLanding(present, { id: X, manaValue: 6, controller: 2, players: [0, 1, 2] });
+    const { complete, classic } = await boardLanding(present, { id: X, name: "Colossal Dreadmaw", manaValue: 6, controller: 2, players: [0, 1, 2] });
     expect(flightRenders().length).toBeGreaterThan(0);
     await frames(RELEASE_FRAME - 1);
     const arrived = last(flightRenders())?.children?.find((child) => child.name === "card-flight");
@@ -1913,26 +1915,27 @@ describe("CardVfxLayer landing dust", () => {
     ownArea.appendChild(anchor({ "data-permanent-card": String(X) }, 50, 400));
     const { present } = await readyLayer();
 
-    await boardLanding(present, { id: X, manaValue: 6, controller: 1, players: [0, 1, 2] });
+    await boardLanding(present, { id: X, name: "Colossal Dreadmaw", manaValue: 6, controller: 1, players: [0, 1, 2] });
     await frames(TOUCHDOWN_FRAME - 1);
     expect(noDustSeen()).toBe(true);
     await frames(1);
     expect(dustSpecks()).toBe(150);
   });
 
-  type Arrival = { kind: "library" | "token"; route: CardFlightRoute; manaValue: number; specks: number };
+  type Arrival = { kind: "library" | "token"; route: CardFlightRoute; name: string; manaValue: number; specks: number };
   const ARRIVALS: Arrival[] = [
-    { kind: "library", route: { from: "Library", to: "Battlefield", ownerId: 0 }, manaValue: 6, specks: 150 },
-    { kind: "token", route: { from: "Stack", to: "Battlefield", ownerId: 0 }, manaValue: 2, specks: 70 },
+    // Colossal Dreadmaw — {4}{G}{G}. Raise the Alarm's Soldier token is a 1/1 with mana value 0.
+    { kind: "library", route: { from: "Library", to: "Battlefield", ownerId: 0 }, name: "Colossal Dreadmaw", manaValue: 6, specks: 150 },
+    { kind: "token", route: { from: "Stack", to: "Battlefield", ownerId: 0 }, name: "Soldier", manaValue: 0, specks: 70 },
   ];
 
-  async function presentArrival(present: Present, { kind, route, manaValue }: Arrival, controller = 1) {
-    seedTable(X, { manaValue, controller, players: [0, 1, 2] });
+  async function presentArrival(present: Present, { kind, route, name, manaValue }: Arrival, controller = 1) {
+    seedTable(X, { manaValue, controller, players: [0, 1, 2], isToken: kind === "token" });
     if (kind === "library") anchor({ "data-library-pile": "0" }, 40, 700);
     else anchor({ "data-stack-entry": String(Y) }, 700, 200);
     const faces = kind === "library"
-      ? { startFace: null, endFace: face(X) }
-      : { startFace: face(X, "Soldier"), endFace: face(X, "Soldier") };
+      ? { startFace: null, endFace: face(X, name) }
+      : { startFace: face(X, name, true), endFace: face(X, name, true) };
     const arrival: CardFlightSpec = {
       ...spec(X, route, faces),
       ...(kind === "token" && { sourceId: Y }),
@@ -1940,7 +1943,7 @@ describe("CardVfxLayer landing dust", () => {
     commitEngine();
     const classic = present(arrival);
     await frames(1);
-    const loader = faceLoader(kind === "library" ? "Llanowar Elves" : "Soldier");
+    const loader = faceLoader(name);
     if (!loader) throw new Error("no arrival face loader");
     await act(async () => { fireEvent.load(loader); });
     await frames(1);
