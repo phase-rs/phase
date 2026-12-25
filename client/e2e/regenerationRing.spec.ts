@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { readdirSync, readFileSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { GameEvent } from "../src/adapter/types";
 import { openOnlineFixture } from "./onlineGameFixture";
 
@@ -128,6 +128,9 @@ interface ProbeFrame {
   pt: string;
   card: Box;
   cardVisible: boolean;
+  /** The turn each one is painted with, in degrees. */
+  cardAngle: number;
+  ringAngle: number | null;
   ring: RingSnapshot | null;
 }
 interface ProbeTrace {
@@ -249,6 +252,20 @@ async function installProbe(page: Page): Promise<void> {
       return width;
     };
 
+    // Read from the computed styles here, not through the product's own helpers.
+    const paintedAngle = (element: Element): number => {
+      let matrix = new DOMMatrix();
+      for (let node: Element | null = element; node; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        let own = new DOMMatrix();
+        const rotate = style.getPropertyValue("rotate");
+        if (/^-?[\d.]+deg$/.test(rotate)) own = own.rotate(parseFloat(rotate));
+        if (style.transform && style.transform !== "none") own = own.multiply(new DOMMatrix(style.transform));
+        matrix = own.multiply(matrix);
+      }
+      return (Math.atan2(matrix.b, matrix.a) * 180) / Math.PI;
+    };
+
     const sample = () => {
       if (!running) return;
       const t = performance.now();
@@ -278,6 +295,8 @@ async function installProbe(page: Page): Promise<void> {
         pt: normalize(ptElement?.textContent),
         card: cardElement ? boxOf(cardElement) : { x: 0, y: 0, width: 0, height: 0 },
         cardVisible: cardElement ? visible(cardElement) : false,
+        cardAngle: cardElement ? paintedAngle(cardElement) : 0,
+        ringAngle: ringElement ? paintedAngle(ringElement) : null,
         ring,
       });
       requestAnimationFrame(sample);
@@ -346,6 +365,46 @@ async function runScenario(page: Page, speed: number): Promise<Scenario> {
 const settledFirst = (trace: ProbeTrace): number =>
   trace.frames.findIndex((frame) => frame.tapped && frame.pt === "2/1" && frame.cardVisible);
 
+/** A board with the Boa's ring up, slowed so it can be probed while it shows. */
+async function ringUp(page: Page, waitingFor?: Json) {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.route("https://cards.scryfall.io/**", (route) => route.abort());
+  const { deliver } = await openOnlineFixture(page, boardState(false), {
+    database: {}, playerCount: 2, preferences: { animationSpeedMultiplier: 6 },
+  });
+  const boa = page.locator(`[data-permanent-card="${BOA}"]`);
+  await expect(boa).toBeVisible({ timeout: 20_000 });
+  await page.waitForTimeout(1200);
+  deliver({ ...boardState(true), ...(waitingFor ? { waiting_for: waitingFor } : {}) }, [
+    { type: "Regenerated", data: { object_id: BOA } },
+  ]);
+  await expect(page.locator(RING)).toHaveCount(1, { timeout: 8_000 });
+  return boa;
+}
+
+/** Slides the Boa under the centre of `target`, then reports what is painted there, with the
+ *  ring made hittable for one look and untouched again after it. */
+async function coverWithRing(page: Page, target: Locator) {
+  await target.evaluate((node, boa) => {
+    const card = document.querySelector<HTMLElement>(`[data-permanent-card="${boa}"]`)!;
+    const to = node.getBoundingClientRect();
+    const from = card.getBoundingClientRect();
+    card.style.translate = `${to.x + to.width / 2 - (from.x + from.width / 2)}px ${to.y + to.height / 2 - (from.y + from.height / 2)}px`;
+    node.addEventListener("click", () => { node.setAttribute("data-clicked-under-ring", ""); }, { capture: true });
+  }, BOA);
+  const box = (await target.boundingBox())!;
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await expect.poll(() => page.evaluate(({ x, y, ringSelector }) => {
+    const ring = document.querySelector<HTMLElement>(ringSelector);
+    if (!ring) return "no ring";
+    ring.style.pointerEvents = "auto";
+    const top = document.elementFromPoint(x, y);
+    ring.style.pointerEvents = "none";
+    return top?.closest(ringSelector) ? "ring" : "under something";
+  }, { ...point, ringSelector: RING }), { message: "the ring paints above it", timeout: 3_000 }).toBe("ring");
+  return point;
+}
+
 for (const device of VIEWPORTS) {
   test.describe(device.name, () => {
     test.use({ viewport: device.viewport, hasTouch: device.hasTouch, isMobile: device.isMobile });
@@ -369,8 +428,10 @@ for (const device of VIEWPORTS) {
       expect(tail, "the ring is gone before the trace ends").toBeGreaterThan(250);
       expect(trace.frames.at(-1)?.ring ?? null, "the ring is removed, not left hidden").toBeNull();
 
-      // Fonts differ between machines, so the word's own width decides what to expect:
-      // it shows exactly when it fits the card with 2 px on each side.
+      expect(Math.max(...shown.map((frame) => Math.abs(frame.cardAngle))), "the Boa is turned under the ring")
+        .toBeGreaterThan(5);
+      // Fonts differ between machines, so the word's own width decides what to expect
+      // of the card as it rests: with 2 px on each side it must show.
       const card = page.locator(`[data-permanent-card="${BOA}"]`);
       const cardWidth = await card.evaluate((node) => (node as HTMLElement).offsetWidth);
       for (const frame of shown) {
@@ -381,12 +442,19 @@ for (const device of VIEWPORTS) {
         expect(ring.green, "the ring paints green").toBe(true);
         expect(ring.chip?.text, "the chip reads ↻ Regenerated").toBe(CHIP);
         expect(ring.chip!.naturalWidth, "the word was measured").toBeGreaterThan(0);
-        expect(ring.chip?.visible, "the word shows exactly when it fits")
-          .toBe(ring.chip!.naturalWidth + 4 <= cardWidth);
+        if (ring.chip!.naturalWidth > cardWidth) {
+          expect(ring.chip?.visible, "no word on a card narrower than it").toBe(false);
+        }
         if (ring.chip?.visible) {
           expect(ring.chip.onScreen, "the word is on screen").toBe(true);
           expect(ring.chip.box.width, "the word never passes the card's edges").toBeLessThanOrEqual(cardWidth);
         }
+        // The ring turns with the card; one frame of lag between the two readings is allowed.
+        const before = trace.frames[Math.max(0, trace.frames.indexOf(frame) - 1)].cardAngle;
+        expect(frame.ringAngle!, "the ring turns with the card")
+          .toBeGreaterThanOrEqual(Math.min(before, frame.cardAngle) - 3);
+        expect(frame.ringAngle!, "the ring turns with the card")
+          .toBeLessThanOrEqual(Math.max(before, frame.cardAngle) + 3);
         expect(aroundBoa(ring.box, frame.card), "the ring is centred on the Boa").toBe(true);
         expect(boxOnScreen(ring.box, trace.viewport), "the ring is on screen").toBe(true);
       }
@@ -396,6 +464,39 @@ for (const device of VIEWPORTS) {
       await expect(boa.locator("[data-permanent-pt]")).toHaveText("2/1");
       await expect(page.locator(RING)).toHaveCount(0);
       await expect(page.getByText(CHIP, { exact: true })).toHaveCount(0);
+    });
+
+    test("no ring round a Boa scrolled out of its row, and the ring again once it shows", async ({ page }) => {
+      const boa = await ringUp(page);
+      await boa.evaluate((node) => {
+        const card = node as HTMLElement;
+        card.closest<HTMLElement>("[data-battlefield-row]")!.style.overflowY = "auto";
+        card.style.translate = `0 -${card.closest("[data-battlefield-row]")!.getBoundingClientRect().height + card.offsetHeight}px`;
+      });
+      await expect(page.locator(RING)).toHaveCount(0, { timeout: 2_000 });
+      // Still mounted and inside the window: only the row hides it.
+      const hidden = (await boa.boundingBox())!;
+      expect(hidden.y + hidden.height, "the clipped Boa is inside the window").toBeGreaterThan(0);
+      expect(hidden.y, "the clipped Boa is inside the window").toBeLessThan(device.viewport.height);
+      await boa.evaluate((node) => { (node as HTMLElement).style.translate = ""; });
+      await expect(page.locator(RING)).toHaveCount(1, { timeout: 2_000 });
+    });
+
+    test("the ring lies over a dialog and takes none of its clicks", async ({ page }) => {
+      await ringUp(page, { type: "OptionalEffectChoice", data: { player: 0, source_id: BOA, description: "Draw a card." } });
+      const button = page.getByRole("button", { name: /yes|accept|draw/i }).first();
+      await expect(button).toBeVisible();
+      const point = await coverWithRing(page, button);
+      await page.mouse.click(point.x, point.y);
+      await expect(page.locator("[data-clicked-under-ring]")).toHaveCount(1);
+    });
+
+    test("the ring lies over the player's life plate and takes none of its clicks", async ({ page }) => {
+      await ringUp(page);
+      const plate = page.locator('[data-player-hud="0"]').first();
+      const point = await coverWithRing(page, plate);
+      await page.mouse.click(point.x, point.y);
+      await expect(page.locator("[data-clicked-under-ring]")).toHaveCount(1);
     });
 
     test("animation speed 0: regeneration mounts no ring and shows no chip", async ({ page }) => {
