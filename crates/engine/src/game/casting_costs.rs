@@ -3009,7 +3009,9 @@ fn graveyard_exile_supply(
             let matches = |object: &super::game_object::GameObject| {
                 super::filter::matches_target_filter_on_object(state, object, filter, &ctx)
             };
-            matches(&as_graveyard_card(state, card))
+            let arrival = as_graveyard_card(state, card);
+            matches(&arrival)
+                || changes_own_type_in_graveyard(&arrival)
                 || (*types_reach_graveyard
                     .get_or_insert_with(|| super::layers::type_effect_reaches_graveyard(state))
                     && matches(&placed_in_graveyard(state.objects[&permanent].clone())))
@@ -3042,6 +3044,21 @@ fn as_graveyard_card(state: &GameState, id: ObjectId) -> super::game_object::Gam
     );
     card.revert_layered_characteristics_to_base();
     placed_in_graveyard(card)
+}
+
+/// CR 113.6b + CR 613.1d: whether an ability of `card` sets its own types or colors in
+/// a graveyard (Grist, the Hunger Tide: "As long as Grist isn't on the battlefield, it's
+/// a 1/1 Insect creature in addition to its other types.").
+fn changes_own_type_in_graveyard(card: &super::game_object::GameObject) -> bool {
+    use crate::types::layers::Layer;
+    card.base_static_definitions.iter().any(|definition| {
+        definition.affected == Some(TargetFilter::SelfRef)
+            && definition.active_zones.contains(&Zone::Graveyard)
+            && definition
+                .modifications
+                .iter()
+                .any(|modification| matches!(modification.layer(), Layer::Type | Layer::Color))
+    })
 }
 
 /// The detached copy `card` in its owner's graveyard, otherwise unchanged.

@@ -1480,6 +1480,38 @@ fn winter_exiles_a_creature_card_that_a_static_makes_an_artifact_there() {
     }
 }
 
+/// "As long as Grist isn't on the battlefield, it's a 1/1 Insect creature in addition to its other
+/// types." Skirge Familiar ("Discard a card: Add {B}.") puts that creature card into the graveyard.
+#[test]
+fn ludevic_exiles_a_card_that_is_a_creature_only_off_the_battlefield() {
+    for (discarded, range) in [("Grist, the Hunger Tide", (1, 2)), ("Lotus Petal", (1, 1))] {
+        let (mut b, (familiar, card)) =
+            board_with(LUDEVIC, &["Grizzly Bears"], &LUDEVIC_X2[..5], |s| {
+                (
+                    s.add_real_card(P0, "Skirge Familiar", Zone::Battlefield, db()),
+                    s.add_real_card(P0, discarded, Zone::Hand, db()),
+                )
+            });
+        b.activate();
+        assert_eq!(b.x_range(), range, "{discarded}");
+        if range.1 == 1 {
+            continue;
+        }
+        b.choose_x(2);
+        // The only card in hand is discarded without a prompt.
+        b.make_mana(familiar, "Discard a card", ManaType::Black, None);
+        assert_eq!(b.zones(&[card]), [Zone::Graveyard]);
+        b.pass();
+        let cards = [b.graveyard[0], card];
+        let (offered, count) = b.exile_prompt();
+        assert_eq!((offered.len(), count), (2, 2));
+        b.exile(&cards);
+        b.resolve();
+        assert_eq!(b.zones(&cards), [Zone::Exile; 2]);
+        assert!(b.runner.state().objects[&b.source].transformed);
+    }
+}
+
 /// Mutavault ("{1}: This land becomes a 2/2 creature with all creature types until end of turn. It's
 /// still a land.") can be sacrificed to Phyrexian Altar, but is no creature card in the graveyard.
 #[test]

@@ -8822,8 +8822,7 @@ pub(super) fn type_effect_reaches_graveyard(state: &GameState) -> bool {
         .iter()
         .any(|effect| {
             matches!(effect.layer, Layer::Type | Layer::Color)
-                && continuous_effect_scan_zones(state, &effect.affected_filter)
-                    .contains(&Zone::Graveyard)
+                && continuous_effect_reaches_zone(state, &effect.affected_filter, Zone::Graveyard)
         })
 }
 
