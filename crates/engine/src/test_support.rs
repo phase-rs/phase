@@ -53,6 +53,7 @@ pub(crate) fn assert_same_database(expected: &CardDatabase, actual: &CardDatabas
         layout_index,
         legalities,
         printings_index,
+        universes_beyond_index,
         rulings_index,
         errors,
         bracket_lists,
@@ -102,6 +103,10 @@ pub(crate) fn assert_same_database(expected: &CardDatabase, actual: &CardDatabas
     assert!(
         *printings_index == actual.printings_index,
         "printings_index differs"
+    );
+    assert!(
+        *universes_beyond_index == actual.universes_beyond_index,
+        "universes_beyond_index differs"
     );
     assert!(
         *rulings_index == actual.rulings_index,

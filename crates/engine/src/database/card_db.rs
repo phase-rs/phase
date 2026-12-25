@@ -284,6 +284,9 @@ pub struct CardDatabase {
     /// Populated only via the export path (MTGJSON `printings` field).
     /// Used by the coverage dashboard to group cards by set.
     pub(crate) printings_index: HashMap<String, Vec<String>>,
+    /// Face keys (lowercased card name) of cards whose every printing is from a
+    /// set MTGJSON flags `isUniversesBeyond`. Populated only via the export path.
+    pub(crate) universes_beyond_index: HashSet<String>,
     /// Maps face key (lowercased card name) → official WotC rulings.
     /// Populated only via the export path. Only front faces of multi-face
     /// cards carry rulings; back-face lookups return the empty slice.
@@ -430,6 +433,7 @@ impl CardDatabase {
                         layout: entry.layout,
                         face_order: entry.face_index,
                         printings: entry.printings,
+                        universes_beyond: entry.universes_beyond,
                         rulings: entry.rulings,
                         bracket_signals: entry.bracket_signals,
                     }
@@ -455,6 +459,7 @@ impl CardDatabase {
                         layout: aux.layout,
                         face_order: aux.face_index,
                         printings: aux.printings,
+                        universes_beyond: aux.universes_beyond,
                         rulings: aux.rulings,
                         bracket_signals: aux.bracket_signals,
                     }
@@ -475,6 +480,7 @@ impl CardDatabase {
                     layout: entry.layout,
                     face_order: entry.face_index,
                     printings: entry.printings,
+                    universes_beyond: entry.universes_beyond,
                     rulings: entry.rulings,
                     bracket_signals: entry.bracket_signals,
                 },
@@ -491,6 +497,7 @@ impl CardDatabase {
         let mut legalities = HashMap::new();
         let mut printings_index: HashMap<String, Vec<String>> = HashMap::new();
         let mut rulings_index: HashMap<String, Vec<Ruling>> = HashMap::new();
+        let mut universes_beyond_index: HashSet<String> = HashSet::new();
         let mut bracket_signals_by_name: HashMap<String, BracketSignals> =
             HashMap::with_capacity(entries.size_hint().0);
 
@@ -513,6 +520,10 @@ impl CardDatabase {
 
             if !entry.printings.is_empty() {
                 printings_index.insert(storage_key.clone(), entry.printings);
+            }
+
+            if entry.universes_beyond {
+                universes_beyond_index.insert(storage_key.clone());
             }
 
             if !entry.rulings.is_empty() {
@@ -566,6 +577,7 @@ impl CardDatabase {
             layout_index,
             legalities,
             printings_index,
+            universes_beyond_index,
             rulings_index,
             errors: Vec::new(),
             bracket_lists,
@@ -614,6 +626,7 @@ impl CardDatabase {
                 face_index: self.face_order_index.get(&key).copied(),
                 printings: self.printings_index.get(&key).cloned().unwrap_or_default(),
                 rulings: self.rulings_index.get(&key).cloned().unwrap_or_default(),
+                universes_beyond: self.universes_beyond_index.contains(&key),
                 bracket_signals: self
                     .bracket_signals_by_name
                     .get(&key)
@@ -681,6 +694,14 @@ impl CardDatabase {
     pub fn printings_for(&self, name: &str) -> Option<&[String]> {
         let key = self.lookup_key(name);
         self.printings_index.get(&key).map(Vec::as_slice)
+    }
+
+    /// Whether the card named `name` is a Universes Beyond card: every printing
+    /// of it in the export is from a set MTGJSON flags `isUniversesBeyond`
+    /// (stamped by the export generator). False for unknown names and for data
+    /// generated before the flag existed.
+    pub fn is_universes_beyond(&self, name: &str) -> bool {
+        self.universes_beyond_index.contains(&self.lookup_key(name))
     }
 
     /// CR 712.2 + CR 601.3e: whether the face stored under `key` (a
@@ -1489,6 +1510,10 @@ struct CardExportEntry {
     /// Set codes the card has been printed in (from MTGJSON `printings`).
     #[serde(default)]
     printings: Vec<String>,
+    /// Every printing is from an `isUniversesBeyond` set (stamped by the export
+    /// generator from MTGJSON SetList.json). Older exports deserialize to false.
+    #[serde(default)]
+    universes_beyond: bool,
     /// Official WotC rulings; populated on the front face only for multi-face cards.
     #[serde(default)]
     rulings: Vec<Ruling>,
@@ -1505,6 +1530,7 @@ struct ExportRecord {
     layout: Option<String>,
     face_order: Option<usize>,
     printings: Vec<String>,
+    universes_beyond: bool,
     rulings: Vec<Ruling>,
     bracket_signals: BracketSignals,
 }
@@ -1583,6 +1609,8 @@ struct ExportRecordAux {
     face_index: Option<usize>,
     #[serde(default)]
     printings: Vec<String>,
+    #[serde(default)]
+    universes_beyond: bool,
     #[serde(default)]
     rulings: Vec<Ruling>,
     #[serde(default)]
@@ -1982,6 +2010,7 @@ mod tests {
             layout: None,
             face_order,
             printings: Vec::new(),
+            universes_beyond: false,
             rulings: Vec::new(),
             bracket_signals: BracketSignals::default(),
         }
@@ -2440,6 +2469,40 @@ mod tests {
             db.legality_status("Test Card", LegalityFormat::Premodern),
             Some(LegalityStatus::Banned)
         );
+    }
+
+    #[test]
+    fn universes_beyond_flag_loads_from_export_entries() {
+        let face = |name: &str| {
+            serde_json::json!({
+                "name": name,
+                "mana_cost": { "type": "NoCost" },
+                "card_type": { "supertypes": [], "core_types": [], "subtypes": [] },
+                "power": null, "toughness": null, "loyalty": null, "defense": null,
+                "oracle_text": null, "non_ability_text": null, "flavor_name": null,
+                "keywords": [], "abilities": [], "triggers": [], "static_abilities": [],
+                "replacements": [], "color_override": null, "scryfall_oracle_id": null,
+                "legalities": { "standard": "Legal" }
+            })
+        };
+        let mut ub = face("The One Ring");
+        ub["printings"] = serde_json::json!(["LTR", "LTC"]);
+        ub["universes_beyond"] = serde_json::json!(true);
+        let mut mixed = face("Sol Ring");
+        mixed["printings"] = serde_json::json!(["LTC", "C21"]);
+        mixed["universes_beyond"] = serde_json::json!(false);
+        let mut legacy = face("Legacy Card");
+        legacy["printings"] = serde_json::json!(["LTR"]);
+        let map = serde_json::json!({
+            "the one ring": ub,
+            "sol ring": mixed,
+            "legacy card": legacy
+        });
+        let db = CardDatabase::from_json_str(&map.to_string()).unwrap();
+        assert!(db.is_universes_beyond("The One Ring"));
+        assert!(!db.is_universes_beyond("Sol Ring"));
+        assert!(!db.is_universes_beyond("Legacy Card"));
+        assert!(!db.is_universes_beyond("Unknown Card"));
     }
 
     #[test]

@@ -65,8 +65,18 @@ struct CardExportEntry {
     /// false to keep card-data.json compact.
     #[serde(default, skip_serializing_if = "is_clean_signals")]
     bracket_signals: BracketSignals,
+    /// Every printing of this card is in a set MTGJSON flags `isUniversesBeyond`.
+    /// Stamped by `stamp_universes_beyond` after the export map is built; omitted
+    /// when false to keep card-data.json compact.
+    #[serde(default, skip_serializing_if = "is_false")]
+    universes_beyond: bool,
     #[serde(skip)]
     trace_input: Option<OracleTraceInput>,
+}
+
+/// Serde `skip_serializing_if` for the `universes_beyond` export flag.
+fn is_false(flag: &bool) -> bool {
+    !*flag
 }
 
 #[derive(Debug, Clone)]
@@ -763,6 +773,24 @@ fn insert_face_with_priority(
 /// CR 707.13 + CR 709.3c: gap every copy-by-name clause whose names the export
 /// cannot materialize as whole single-faced cards (see
 /// `database::name_copy_gate`). A single-faced export entry carries no `layout`.
+/// Stamps `universes_beyond` on every exported face: a card is a Universes Beyond
+/// card when it has printings and every one of them is from a set MTGJSON flags
+/// `isUniversesBeyond`. A card with any printing outside such sets (Sol Ring in
+/// 40K Commander and a core set) keeps the flag false — the rule is card identity,
+/// not "appears in a UB set". `SetCatalog::get` uppercases the code.
+fn stamp_universes_beyond(
+    face_index: &mut BTreeMap<String, CardExportEntry>,
+    set_catalog: &engine::database::set_catalog::SetCatalog,
+) {
+    for entry in face_index.values_mut() {
+        entry.universes_beyond = !entry.printings.is_empty()
+            && entry
+                .printings
+                .iter()
+                .all(|code| set_catalog.get(code).is_some_and(|m| m.is_universes_beyond));
+    }
+}
+
 fn gate_unmaterializable_name_copies_in_export(face_index: &mut BTreeMap<String, CardExportEntry>) {
     let single_faced: HashSet<String> = face_index
         .iter()
@@ -914,6 +942,7 @@ fn build_card_work<'a>(
                     rulings: source.rulings.clone(),
                     rarities,
                     bracket_signals,
+                    universes_beyond: false,
                     trace_input: ctx
                         .trace_enabled
                         .then(|| OracleTraceInput::from_atomic(source, false)),
@@ -979,6 +1008,7 @@ fn build_card_work<'a>(
                     rulings,
                     rarities,
                     bracket_signals,
+                    universes_beyond: false,
                     trace_input: ctx
                         .trace_enabled
                         .then(|| OracleTraceInput::from_atomic(source, true)),
@@ -1015,6 +1045,7 @@ fn build_card_work<'a>(
                 rulings: faces[0].rulings.clone(),
                 rarities,
                 bracket_signals,
+                universes_beyond: false,
                 trace_input: ctx
                     .trace_enabled
                     .then(|| OracleTraceInput::from_atomic(&faces[0], false)),
@@ -1702,6 +1733,7 @@ fn main() {
         );
     }
 
+    stamp_universes_beyond(&mut face_index, &set_catalog);
     gate_unmaterializable_name_copies_in_export(&mut face_index);
     let misparses = engine::types::confirmed_misparse::ConfirmedMisparses::committed();
     let stamped = misparses.stamp_all(
@@ -1974,6 +2006,8 @@ struct SetListRawEntry {
     #[serde(default)]
     is_online_only: bool,
     #[serde(default)]
+    is_universes_beyond: bool,
+    #[serde(default)]
     base_set_size: Option<u32>,
     #[serde(default)]
     parent_code: Option<String>,
@@ -1991,6 +2025,8 @@ struct SetListEntry {
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     set_type: Option<String>,
     is_online_only: bool,
+    /// MTGJSON `isUniversesBeyond`: the set is a Universes Beyond product.
+    is_universes_beyond: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     base_set_size: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2043,6 +2079,7 @@ fn run_set_list(remaining_args: &[String]) {
                     release_date: s.release_date,
                     set_type: s.set_type,
                     is_online_only: s.is_online_only,
+                    is_universes_beyond: s.is_universes_beyond,
                     base_set_size: s.base_set_size,
                     parent_code: s.parent_code,
                 },
@@ -2688,6 +2725,7 @@ mod tests {
             rulings: Vec::new(),
             rarities: BTreeSet::new(),
             bracket_signals: BracketSignals::default(),
+            universes_beyond: false,
             trace_input: None,
         }
     }

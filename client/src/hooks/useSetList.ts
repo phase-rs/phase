@@ -11,6 +11,8 @@ export interface SetMeta {
   releaseDate?: string;
   type?: string;
   isOnlineOnly: boolean;
+  /** MTGJSON `isUniversesBeyond`: the set is a Universes Beyond product. */
+  isUniversesBeyond?: boolean;
   baseSetSize?: number;
   /** Parent set code for draft innovation / supplemental children (e.g. MAT → MOM). */
   parentCode?: string;
