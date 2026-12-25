@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MotionGlobalConfig } from "framer-motion";
 
 import { SealedPackOpening } from "../SealedPackOpening";
@@ -47,7 +47,7 @@ const VIEW = {
 } as unknown as DraftPlayerView;
 
 const zoomSrc = () => document.querySelector("[data-card-preview] img")?.getAttribute("src") ?? null;
-const zoom = () => document.querySelector("[data-card-preview]");
+const zoom = () => document.querySelector<HTMLElement>("[data-card-preview]");
 
 async function openPack() {
   render(<SealedPackOpening view={VIEW} onComplete={vi.fn()} />);
@@ -175,6 +175,28 @@ describe("SealedPackOpening zoom", () => {
 
       press(document.body, pointer);
       await waitFor(() => expect(zoom()).toBeNull());
+    });
+
+    it.each([["mouse", mouse], ["finger", touch]])("turns the card and its pull over by the zoom's own button with a %s, both ways", async (_name, pointer) => {
+      await zoomDelver(pointer);
+
+      for (const [side, shown] of [[1, "Insectile Aberration"], [0, "Delver of Secrets"]] as const) {
+        press(within(zoom()!).getByRole("button", { name: /Flip/ }), pointer);
+        await settle();
+        expect(zoomSrc()).toBe(`/art/Delver of Secrets/${side}/isd-51`);
+        expect(within(flipButton().parentElement!).getByAltText(shown)).toBeInTheDocument();
+      }
+
+      press(document.querySelector("[data-card-preview] img")!, pointer);
+      await waitFor(() => expect(zoom()).toBeNull());
+    });
+
+    it("offers no flip in the zoom of a card with one face", async () => {
+      await openPack();
+      fireEvent.pointerEnter(screen.getByAltText("Think Twice").closest("[data-deck-card-hover]")!, mouse);
+      await waitFor(() => expect(zoomSrc()).toBe("/art/Think Twice/0/isd-83"));
+
+      expect(within(zoom()!).queryByRole("button")).toBeNull();
     });
 
     it.each([

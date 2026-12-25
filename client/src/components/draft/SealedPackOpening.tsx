@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -66,16 +66,21 @@ function PullCard({ card, index, delay, hover }: {
   );
   const reduceMotion = useReducedMotion();
   const resolvedDelay = delay ?? index * 0.045;
-  const pull = { instanceId: card.instance_id, info: draftCardHoverInfo(card, otherFaceName) };
+  // The pull owns the side shown: its own button and the zoom's both turn it here.
+  const pull = useMemo<HoveredPull>(() => ({
+    instanceId: card.instance_id,
+    info: {
+      ...draftCardHoverInfo(card, otherFaceName),
+      ...(hasAlternateFace && { onSwitchFace: toggleFace }),
+    },
+  }), [card, otherFaceName, hasAlternateFace, toggleFace]);
   const longPress = useLongPress(() => hover.show(pull));
   const mouseHover = mouseHoverPreview(
     (info) => hover.show(info && { instanceId: card.instance_id, info }),
     pull.info,
   );
   const { refresh } = hover;
-  useEffect(() => {
-    refresh({ instanceId: card.instance_id, info: draftCardHoverInfo(card, otherFaceName) });
-  }, [card, otherFaceName, refresh]);
+  useEffect(() => refresh(pull), [pull, refresh]);
   const rarity = calloutRarity(card.rarity);
 
   return (

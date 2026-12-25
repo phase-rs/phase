@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import type { DraftCardInstance } from "../../adapter/draft-adapter";
 import type { CardPrinting } from "../../adapter/types";
@@ -25,6 +25,7 @@ export function useDraftCardFace(
   const alternateFace = resolveAlternateCardFaceSync(cardName);
   const [showAlternate, setShowAlternate] = useState(false);
   useEffect(() => setShowAlternate(false), [cardName]);
+  const toggleFace = useCallback(() => setShowAlternate((current) => !current), []);
   const activeAlternate = showAlternate && alternateFace !== null && alternateFace !== undefined;
   const image = useCardImage(cardName, {
     size: "normal",
@@ -38,6 +39,6 @@ export function useDraftCardFace(
     otherFaceName: activeAlternate ? alternateFace.name : undefined,
     displayName: activeAlternate ? alternateFace.name : cardName,
     hasAlternateFace: alternateFace !== null && alternateFace !== undefined,
-    toggleFace: () => setShowAlternate((current) => !current),
+    toggleFace,
   };
 }

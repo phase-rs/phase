@@ -101,6 +101,9 @@ export interface CardHoverInfo {
   backFaceName?: string;
   /** Opens on the `backFaceName` face, for a surface showing that side. */
   showsOtherFace?: boolean;
+  /** Turns the card over on a surface that owns the side shown. The surface
+   *  answers with that side's identity, so its card and preview stay in step. */
+  onSwitchFace?: () => void;
 }
 
 export type CardPreviewDockPosition = "top-right" | "middle-right";
@@ -121,6 +124,9 @@ interface CardPreviewProps {
   backFaceName?: string | null;
   /** Opens on the `backFaceName` face; switching faces then shows `cardName`'s. */
   showsOtherFace?: boolean;
+  /** Turns the card over where it is shown, which then passes the new side. The
+   *  mobile layouts, "compact" included, offer it as a button beside the card. */
+  onSwitchFace?: () => void;
   backCatalogName?: string;
   faceIndex?: number;
   position?: { x: number; y: number };
@@ -236,6 +242,7 @@ export function CardPreview({
   openedAs,
   backFaceName,
   showsOtherFace = false,
+  onSwitchFace,
   backCatalogName,
   faceIndex,
   position,
@@ -406,6 +413,7 @@ export function CardPreview({
           backCatalogName={backCatalogName}
           backFaceName={backFaceName ?? null}
           showsOtherFace={showsOtherFace}
+          onSwitchFace={onSwitchFace}
           faceIndex={faceIndex}
           position={position}
           scryfallId={scryfallId}
@@ -505,6 +513,7 @@ function CardPreviewInner({
   openedAs,
   backFaceName: backFaceNameProp,
   showsOtherFace,
+  onSwitchFace,
   backCatalogName,
   faceIndex,
   position,
@@ -527,6 +536,7 @@ function CardPreviewInner({
   openedAs?: string | null;
   backFaceName: string | null;
   showsOtherFace: boolean;
+  onSwitchFace?: () => void;
   backCatalogName?: string;
   faceIndex?: number;
   position?: { x: number; y: number };
@@ -1433,7 +1443,8 @@ function CardPreviewInner({
         layout={needsDetailView
           ? (!isMobile && !previewSticky ? "passive" : "modal")
           : mobileLayout === "compact" ? "compact" : "modal"}
-        onSwitchFace={canTapToSwitchFaces ? () => setMobileOtherFace((other) => !other) : undefined}
+        onSwitchFace={onSwitchFace
+          ?? (canTapToSwitchFaces ? () => setMobileOtherFace((other) => !other) : undefined)}
         report={reportContext}
       />
     );
@@ -1663,9 +1674,10 @@ function MobilePreviewOverlay({
   reloadOtherSurfaces?: () => void;
   onDismiss: () => void;
   layout?: "modal" | "compact" | "passive";
+  /** Turns the card over. Shown as a button beside the card, never over it. */
   onSwitchFace?: () => void;
   /** In-game report context; absent in the deck builder. Only the full modal
-   *  layout hosts the button — the compact peek dismisses on any tap. */
+   *  layout hosts the button. */
   report?: CardReportContext;
 }) {
   const { t } = useTranslation("game");
@@ -1674,8 +1686,7 @@ function MobilePreviewOverlay({
   const isFlip = art.kind === "face" && art.isFlip;
 
   // Mobile has no Ctrl key, so a Kamigawa flip card's 180° spin is a tap toggle
-  // (desktop holds Ctrl). Only the full-screen modal layout can host the button —
-  // the compact peek dismisses on any tap via document-level capture listeners.
+  // (desktop holds Ctrl). Only the full-screen modal layout hosts that button.
   const [flipped, setFlipped] = useState(false);
 
   // Compact layout: dismiss on the next tap or scroll anywhere, so no separate
@@ -1709,41 +1720,62 @@ function MobilePreviewOverlay({
     // Non-blocking peek: a smaller card, no dimming backdrop, click-through
     // container (taps fall through to the deck so the next card can be tapped
     // directly). In the touch peek, the card itself dismisses on tap.
+    const peek = art.kind === "back" ? (
+      <CardBackFallback sleeve={art.sleeve} className={`pointer-events-auto w-[min(68vw,calc(60vh*488/680))] rounded-xl border border-white/15 shadow-2xl`} />
+    ) : fallback ? (
+      <CardArtFallback
+        name={fallback.name}
+        oracleText={fallback.rulesText}
+        variant="peek"
+        className={`pointer-events-auto aspect-[5/7] max-h-[60vh] max-w-[68vw] w-[68vw] rounded-xl border border-white/15 shadow-2xl`}
+      />
+    ) : !src ? (
+      // Still resolving. The compact peek is a non-blocking overlay, so it
+      // stays empty rather than flashing a skeleton over the board.
+      null
+    ) : (
+      <CardFoilImage
+        ownerFace={art.ownerFace}
+        foilObjectId={art.foilObjectId}
+        src={src}
+        {...SUMMONED_CARD_IMAGE_PROPS}
+        alt={cardName}
+        draggable={false}
+        onPointerDown={onDismiss}
+        onError={() => art.advanceFailedSource?.(src)}
+        className={
+          isRotated
+            // A quarter turn makes the height set here the width shown. Beside a
+            // flip button it also keeps the turned card within the frame's height.
+            ? `pointer-events-auto ${onSwitchFace
+              ? "h-[min(58vw,calc(60vh*680/488))] w-auto max-w-none shrink-0"
+              : "max-h-[58vw] max-w-[80vh]"} rotate-90 rounded-xl border border-white/15 object-contain shadow-2xl`
+            : `pointer-events-auto max-h-[60vh] max-w-[68vw] rounded-xl border border-white/15 object-contain shadow-2xl`
+        }
+      />
+    );
     return (
       <div
         className="pointer-events-none fixed inset-0 z-[100] flex items-center justify-center p-4"
         data-card-preview
       >
-        {art.kind === "back" ? (
-          <CardBackFallback sleeve={art.sleeve} className={`pointer-events-auto w-[min(68vw,calc(60vh*488/680))] rounded-xl border border-white/15 shadow-2xl`} />
-        ) : fallback ? (
-          <CardArtFallback
-            name={fallback.name}
-            oracleText={fallback.rulesText}
-            variant="peek"
-            className={`pointer-events-auto aspect-[5/7] max-h-[60vh] max-w-[68vw] w-[68vw] rounded-xl border border-white/15 shadow-2xl`}
-          />
-        ) : !src ? (
-          // Still resolving. The compact peek is a non-blocking overlay, so it
-          // stays empty rather than flashing a skeleton over the board.
-          null
-        ) : (
-          <CardFoilImage
-            ownerFace={art.ownerFace}
-            foilObjectId={art.foilObjectId}
-            src={src}
-            {...SUMMONED_CARD_IMAGE_PROPS}
-            alt={cardName}
-            draggable={false}
-            onPointerDown={onDismiss}
-            onError={() => art.advanceFailedSource?.(src)}
-            className={
-              isRotated
-                ? `pointer-events-auto max-h-[58vw] max-w-[80vh] rotate-90 rounded-xl border border-white/15 object-contain shadow-2xl`
-                : `pointer-events-auto max-h-[60vh] max-w-[68vw] rounded-xl border border-white/15 object-contain shadow-2xl`
-            }
-          />
-        )}
+        {onSwitchFace ? (
+          // The peek can lie over the control that turns its card on the page,
+          // so it carries its own. The frame holds an upright card's size while
+          // the other side loads or lies sideways, so the button stays under the
+          // finger for the next press. Frame and button strip meet, so a mouse
+          // crosses from one to the other without leaving the preview.
+          <div className="flex flex-col items-center">
+            <div className="pointer-events-auto flex aspect-[488/680] min-h-0 w-[min(488px,68vw,calc(60vh*488/680))] items-center justify-center">
+              {peek}
+            </div>
+            <div className="pointer-events-auto relative px-2 pt-3" data-keeps-card-preview data-card-preview-actions>
+              <button type="button" onClick={onSwitchFace} className={`${MOBILE_ACTION_PILL_CLASS} text-white`}>
+                ⟳ {t("preview.flip")}
+              </button>
+            </div>
+          </div>
+        ) : peek}
       </div>
     );
   }
