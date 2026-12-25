@@ -51,6 +51,7 @@ import { kickerActions } from "./kickerFixture";
 import { capturedDeclaration, declarationCases, declarationProjection, actionFrames, protocolDeclaration } from "./buybackFixture";
 import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
+import { expectFinishedResult, resultDerivedCases } from "./resultRecordFixtures";
 import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind } from "../types";
 import { STATE_CODEC_DECODE_TIMEOUT_MS, StateCodecRuntime, type StateCodecSession } from "../state-codec-runtime";
 import type { EngineModule } from "../engine-queries";
@@ -2741,6 +2742,24 @@ describe("WebSocketAdapter", () => {
     }));
     expect((await adapter.getSnapshot()).state.derived?.activation_preview_text).toEqual(update);
   });
+
+  // Native P2P seats use this adapter too, over `NativeEngineSocket`.
+  it.each(resultDerivedCases())(
+    "retains the $label finished-game record across GameStarted and StateUpdate",
+    async ({ derived }) => {
+      ws.dispatchSynthetic("message", JSON.stringify({
+        type: "GameStarted",
+        data: { state: createMockState(), derived: structuredClone(derived), your_player: 0 },
+      }));
+      expectFinishedResult(await adapter.getState(), derived);
+
+      ws.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        data: { state: createMockState(), derived: structuredClone(derived), events: [], log_entries: [] },
+      }));
+      expectFinishedResult((await adapter.getSnapshot()).state, derived);
+    },
+  );
 
   it("retains own_touch unchanged across StateUpdate and GameStarted", async () => {
     const ownTouch = { target: { object_id: 7, incarnation: 0 }, from_revision: 10 };

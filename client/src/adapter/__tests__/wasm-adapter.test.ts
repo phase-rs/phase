@@ -38,6 +38,7 @@ import type { EngineModule } from "../engine-queries";
 import { PLAYER_ID } from "../../constants/game";
 import { mockLocalPosition } from "../../test/factories/engineAdapterFactory";
 import { buildGameState, buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory";
+import { expectFinishedResult, resultDerivedCases } from "./resultRecordFixtures";
 
 const ensureWasmInit = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const resumeRestoredGameState = vi.hoisted(() => vi.fn());
@@ -1116,6 +1117,23 @@ describe("WasmAdapter", () => {
       const snapshot = await adapter.getViewerTransitionSnapshot(1, []);
       expect(snapshot.state.derived?.activation_preview_text).toEqual(text);
     });
+
+    // Tauri desktop uses this adapter too (see the `EngineAdapter` doc).
+    it.each(resultDerivedCases().flatMap(({ label, derived }) =>
+      [["worker"], ["main thread"]].map(([path]) => ({ label, derived, path }))))(
+      "preserves the $label finished-game record through a $path envelope",
+      async ({ derived, path }) => {
+        const envelope = { state: buildGameState(), derived: structuredClone(derived) };
+        if (path === "worker") {
+          mockWorkerClient.getState.mockResolvedValueOnce(envelope);
+        } else {
+          mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+          getGameStateJs.mockReturnValueOnce(envelope);
+        }
+        await adapter.initialize();
+        expectFinishedResult(await adapter.getState(), derived);
+      },
+    );
 
     it("throws if not initialized", async () => {
       await expect(adapter.getState()).rejects.toThrow(AdapterError);

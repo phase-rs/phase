@@ -50,6 +50,7 @@ import { capturedDeclaration, declarationCases, declarationProjection, actionFra
 import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { announcedSince, arrivedNow } from "../../animation/announcedEvents";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
+import { expectFinishedResult, resultDerivedCases } from "./resultRecordFixtures";
 
 const ownerArt = vi.hoisted(() => ({ face: vi.fn(), printings: vi.fn() }));
 vi.mock("../../services/scryfall", async (original) => ({
@@ -6882,6 +6883,101 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expectChoice(ack!.state, chooser === 1);
     expect(ack!.state.derived?.copied_permanents).toEqual(copiedPermanents);
     expect(ack!.state.derived?.legend_candidate_identities).toEqual(legendCandidateIdentities);
+  });
+
+  // Browser P2P: what the host puts on the wire, then what the guest publishes from it.
+  describe("finished-game result record round-trip", () => {
+    const defaultViewerSnapshot = (pid: number) => ({
+      state: { filteredFor: pid, players: [] },
+      actions: [],
+      autoPassRecommended: false,
+    });
+
+    it.each(resultDerivedCases())(
+      "browser host sends the $label record unchanged through game_setup and state_update",
+      async ({ derived }) => {
+        const viewerSnapshot = mocks.getViewerSnapshot as unknown as {
+          mockImplementation: (fn: (pid: number) => Promise<unknown>) => void;
+        };
+        viewerSnapshot.mockImplementation(async (pid: number) => ({
+          state: { ...remoteState(`result-${pid}`), derived: structuredClone(derived) },
+          actions: [],
+          autoPassRecommended: false,
+        }));
+        try {
+          const { adapter, emitConnection } = makeHost(2, 5_000);
+          await adapter.initialize();
+          const guest = await joinGuest(emitConnection, {
+            type: "guest_deck",
+            deckData: { player: { main_deck: [], sideboard: [] } },
+          });
+          await adapter.initializeGame();
+
+          const setup = (await guest.getSentMessages()).find(
+            (m): m is { type: "game_setup"; state: GameState } =>
+              typeof m === "object" && m !== null && (m as { type: string }).type === "game_setup",
+          );
+          expect(setup).toBeDefined();
+          expectFinishedResult(setup!.state, derived);
+
+          guest.sent.length = 0;
+          await adapter.submitAction({ type: "PassPriority" }, 0);
+          const update = (await guest.getSentMessages()).find(
+            (m): m is { type: "state_update"; state: GameState } =>
+              typeof m === "object" && m !== null && (m as { type: string }).type === "state_update",
+          );
+          expect(update).toBeDefined();
+          expectFinishedResult(update!.state, derived);
+          adapter.dispose();
+        } finally {
+          viewerSnapshot.mockImplementation(async (pid: number) => defaultViewerSnapshot(pid));
+        }
+      },
+    );
+
+    it.each(resultDerivedCases())(
+      "browser guest publishes the $label record unchanged from game_setup and state_update",
+      async ({ derived }) => {
+        const { peer } = createFakePeer();
+        const conn = new FakeDataConnection();
+        const guest = new P2PGuestAdapter(
+          { player: { main_deck: [], sideboard: [] } },
+          peer as unknown as Peer,
+          "host-peer",
+          conn as unknown as DataConnection,
+        );
+        try {
+          await guest.initialize();
+          await conn.simulateData({
+            type: "game_setup",
+            wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+            assignedPlayerId: 1,
+            playerToken: "seat-token",
+            state: { ...remoteState("result-setup"), derived: structuredClone(derived) },
+            events: [],
+            legalActions: [],
+            autoPassRecommended: false,
+            manaPaymentShortcutActions: [],
+          });
+          await guest.initializeGame();
+          expectFinishedResult(await guest.getState(), derived);
+          expectFinishedResult((await guest.getSnapshot()).state, derived);
+
+          await conn.simulateData({
+            type: "state_update",
+            revision: 5,
+            events: [],
+            legalActions: [],
+            autoPassRecommended: false,
+            state: { ...remoteState("result-update"), derived: structuredClone(derived) },
+          });
+          expectFinishedResult(await guest.getState(), derived);
+          expectFinishedResult((await guest.getSnapshot()).state, derived);
+        } finally {
+          guest.dispose();
+        }
+      },
+    );
   });
 
   it("keeps turn-controller auto-pass recommendations viewer-scoped on setup, update, and reconnect", async () => {
