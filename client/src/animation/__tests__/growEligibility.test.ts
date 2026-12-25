@@ -256,7 +256,7 @@ describe("growsIntoTile", () => {
     ["leveler"],
     ["legendary", "showcase"],
     ["future-effect"],
-  ])("rejects art-moving frame effects %j", (frame_effects) => {
+  ].map((frame_effects) => ({ frame_effects })))("rejects art-moving frame effects %j", ({ frame_effects }) => {
     const row = printing("effect", { frame_effects });
     expect(place(card(), faceUrl(row), [row])).toBe(false);
   });
