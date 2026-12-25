@@ -179,7 +179,10 @@ it("never names a player of the last room in the next one's waiting room, and na
   }
 });
 
-it("keeps the players' names on a board through a dropped connection and a reload", async () => {
+it.each([
+  { how: "a reload of its join link", path: route("first", "ROOM01") },
+  { how: "a resume from the menu", path: "/game/first?mode=host" },
+])("keeps the players' names on a board through a dropped connection and $how", async ({ path }) => {
   const names = ["Me", "Abe", "Ben"];
   const page = open(route("first", "ROOM01"));
   const first = await room("ROOM01");
@@ -195,17 +198,21 @@ it("keeps the players' names on a board through a dropped connection and a reloa
     await act(async () => first.close());
     await waitFor(() => expect(ServerSocket.returned).toHaveLength(1), { timeout: 10_000 });
     expect(useGameStore.getState().gameState).not.toBeNull();
+    expect(useMultiplayerStore.getState().connectionStatus).toBe("connecting");
     await act(async () => ServerSocket.returned[0].receive("GameStarted", { ...started("ROOM01", names), state_revision: 2 }));
+    await waitFor(() => expect(useMultiplayerStore.getState().connectionStatus).toBe("connected"));
 
     page.unmount();
-    // A reload forgets the store and comes back from the saved session.
+    // A new page starts with empty stores.
+    ServerSocket.joined.clear();
     act(() => {
       useGameStore.setState(game, true);
       useMultiplayerStore.setState(multiplayer, true);
     });
-    open("/game/first?mode=host");
-    await waitFor(() => expect(ServerSocket.returned).toHaveLength(2), { timeout: 10_000 });
-    await act(async () => ServerSocket.returned[1].receive("GameStarted", { ...started("ROOM01", names), state_revision: 3 }));
+    open(path);
+    const back = () => ServerSocket.returned[1] ?? ServerSocket.joined.get("ROOM01");
+    await waitFor(() => expect(back()).toBeDefined(), { timeout: 10_000 });
+    await act(async () => back()!.receive("GameStarted", { ...started("ROOM01", names), state_revision: 3 }));
     await waitFor(() => expect(useGameStore.getState().gameState).not.toBeNull());
     expect([...shown]).toEqual(["Ben"]);
   } finally {
