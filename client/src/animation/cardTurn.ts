@@ -250,9 +250,51 @@ export function mirrorTilePaint(tile: HTMLElement, ring: HTMLElement): void {
 
 /** Forgets the grown click area of a tile. */
 export function dropOverhangHits(tile: HTMLElement): void {
+  overhangs.delete(tile);
   tile.removeAttribute(TURN_OVERHANG_ATTRIBUTE);
   tile.style.removeProperty("--turn-hit-outset");
   tile.style.removeProperty("--turn-hit-clip");
+}
+
+/** What the grown click area was measured at, to draw it again when the tile's layout changes. */
+interface Overhang {
+  layoutWidth: number;
+  layoutHeight: number;
+  width: number;
+  height: number;
+  radius: number;
+  out: number;
+  boxes: { left: number; top: number; width: number; height: number }[];
+}
+const overhangs = new WeakMap<HTMLElement, Overhang>();
+
+/** The area grown by the largest overhang and clipped to the tile and the marks, at the scale of its layout. */
+function drawOverhang(tile: HTMLElement, measured: Overhang, sx: number, sy: number): void {
+  const px = (value: number) => Math.round(value * 100) / 100;
+  const width = measured.width * sx;
+  const height = measured.height * sy;
+  const radius = px(measured.radius * Math.min(sx, sy));
+  const out = measured.out * Math.max(sx, sy);
+  // The tile's own rounded corners, then each mark, all drawn clockwise so they add up.
+  const near = px(out);
+  const right = px(out + width);
+  const bottom = px(out + height);
+  const corner = (x: number, y: number) => `A${radius} ${radius} 0 0 1 ${px(x)} ${px(y)}`;
+  const face = `M${px(near + radius)} ${near}H${px(right - radius)}${corner(right, near + radius)}`
+    + `V${px(bottom - radius)}${corner(right - radius, bottom)}H${px(near + radius)}${corner(near, bottom - radius)}`
+    + `V${px(near + radius)}${corner(near + radius, near)}Z`;
+  const rects = measured.boxes.map((box) =>
+    `M${px(out + box.left * sx)} ${px(out + box.top * sy)}h${px(box.width * sx)}v${px(box.height * sy)}h${px(-box.width * sx)}Z`);
+  tile.style.setProperty("--turn-hit-outset", `${px(-out)}px`);
+  tile.style.setProperty("--turn-hit-clip", `path("${face}${rects.join("")}")`);
+}
+
+/** A row may resize its cards during a turn, as when another permanent arrives: the click area goes
+ *  with the tile. `offsetWidth` is layout, which the turn's rotation does not change. */
+export function refitOverhangHits(tile: HTMLElement): void {
+  const measured = overhangs.get(tile);
+  if (!measured || !measured.layoutWidth || !measured.layoutHeight) return;
+  drawOverhang(tile, measured, tile.offsetWidth / measured.layoutWidth, tile.offsetHeight / measured.layoutHeight);
 }
 
 /** Keeps the face's marks that lie past the tile at rest inside its click area:
@@ -286,21 +328,17 @@ function addOverhangHits(tile: HTMLElement): void {
     Math.max(-box.left, -box.top, box.left + box.width - width, box.top + box.height - height);
   const over = boxes.filter((box) => box.width > 0 && box.height > 0 && past(box) > 0);
   if (over.length === 0) return;
-  const out = Math.max(...over.map(past));
-  const px = (value: number) => Math.round(value * 100) / 100;
-  // The tile's own rounded corners, then each mark, all drawn clockwise so they add up.
-  const radius = px(Number.parseFloat(window.getComputedStyle(tile).borderTopLeftRadius) || 0);
-  const near = px(out);
-  const right = px(out + width);
-  const bottom = px(out + height);
-  const corner = (x: number, y: number) => `A${radius} ${radius} 0 0 1 ${px(x)} ${px(y)}`;
-  const face = `M${px(near + radius)} ${near}H${px(right - radius)}${corner(right, near + radius)}`
-    + `V${px(bottom - radius)}${corner(right - radius, bottom)}H${px(near + radius)}${corner(near, bottom - radius)}`
-    + `V${px(near + radius)}${corner(near + radius, near)}Z`;
-  const rects = over.map((box) =>
-    `M${px(out + box.left)} ${px(out + box.top)}h${px(box.width)}v${px(box.height)}h${px(-box.width)}Z`);
-  tile.style.setProperty("--turn-hit-outset", `${px(-out)}px`);
-  tile.style.setProperty("--turn-hit-clip", `path("${face}${rects.join("")}")`);
+  const measured: Overhang = {
+    layoutWidth: tile.offsetWidth,
+    layoutHeight: tile.offsetHeight,
+    width,
+    height,
+    radius: Number.parseFloat(window.getComputedStyle(tile).borderTopLeftRadius) || 0,
+    out: Math.max(...over.map(past)),
+    boxes: over,
+  };
+  overhangs.set(tile, measured);
+  drawOverhang(tile, measured, 1, 1);
   tile.setAttribute(TURN_OVERHANG_ATTRIBUTE, "");
 }
 
