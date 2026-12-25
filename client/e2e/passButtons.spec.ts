@@ -1614,10 +1614,23 @@ test.describe("one press, one pass", () => {
     expect(await picture.evaluate((el) => (el as HTMLElement).style.backgroundColor)).toBe(hovered);
   });
 
+  /** Two clicks whose own times are `gap` ms apart, however late a busy machine hands the second one over. */
+  async function clicksApart(page: Page, x: number, y: number, gap: number) {
+    const cdp = await page.context().newCDPSession(page);
+    const first = Date.now();
+    for (const at of [first, first + gap]) {
+      if (at > Date.now()) await page.waitForTimeout(at - Date.now());
+      for (const type of ["mousePressed", "mouseReleased"] as const) {
+        await cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1, timestamp: at / 1000 });
+      }
+    }
+    await cdp.detach();
+  }
+
   // Online the next window can be on screen before the second half of a double click: this stand-in server answers at once.
   for (const [name, act, passes] of [
     ["a double click passes once", (page: Page, x: number, y: number) => page.mouse.dblclick(x, y), 1],
-    ["two clicks 100ms apart pass once", (page: Page, x: number, y: number) => page.mouse.click(x, y).then(() => page.waitForTimeout(100)).then(() => page.mouse.click(x, y)), 1],
+    ["two clicks 100ms apart pass once", (page: Page, x: number, y: number) => clicksApart(page, x, y, 100), 1],
     ["two clicks half a second apart pass twice", (page: Page, x: number, y: number) => page.mouse.click(x, y).then(() => page.waitForTimeout(500)).then(() => page.mouse.click(x, y)), 2],
   ] as const) {
     test(`answered at once: ${name}`, async ({ page }) => {
