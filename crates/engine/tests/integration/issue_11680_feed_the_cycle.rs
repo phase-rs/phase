@@ -3819,22 +3819,15 @@ fn pollen_board(swamps_before: usize, swamps_after: usize) -> PollenBoard {
                 .id()
         })
         .collect();
-    let griselbrand = scenario
-        .add_creature_to_graveyard(P0, "Griselbrand", 7, 7)
-        .with_mana_cost(ManaCost::Cost {
-            generic: 4,
-            shards: vec![ManaCostShard::Black; 4],
-        })
-        .id();
+    let griselbrand = real_card(&mut scenario, P0, "Griselbrand", Zone::Graveyard);
     swamps.extend((0..swamps_after).map(|i| {
         scenario
             .add_land_to_graveyard(P0, &format!("Swamp b{i}"))
             .id()
     }));
-    scenario.add_card_to_library_top(P0, "Forest");
-    let bears = scenario
-        .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
-        .id();
+    // `add_real_card` appends to the library bottom, so Bears goes first to stay on top.
+    let bears = real_card(&mut scenario, P0, "Grizzly Bears", Zone::Library);
+    real_card(&mut scenario, P0, "Forest", Zone::Library);
     scenario.with_mana_pool(P0, mana(&[(ManaType::Green, 1)]));
     PollenBoard {
         runner: scenario.build(),
