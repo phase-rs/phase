@@ -127,8 +127,8 @@ function pressGhost(input: "mouse" | "touch") {
     pointerId, pointerType: input, isPrimary: true, button: 0, buttons: 1, clientX: 5, clientY: 5,
     bubbles: true, cancelable: true,
   });
-  expect(capture.mock.contexts).toEqual([ghost]);
-  ghost!.dispatchEvent(new PointerEvent("gotpointercapture", {
+  expect(capture.mock.contexts).toEqual(expect.arrayContaining([ghost, host]));
+  host!.dispatchEvent(new PointerEvent("gotpointercapture", {
     bubbles: true, pointerId, pointerType: input, isPrimary: true,
   }));
   return { ...view, host: host!, ghost: ghost!, pointerId };
@@ -157,11 +157,11 @@ function pressAttachment(input: "mouse" | "touch") {
     pointerId, pointerType: input, isPrimary: true, button: 0, buttons: 1, clientX: 5, clientY: 5,
     bubbles: true, cancelable: true,
   });
-  // Both the attachment's and the host's useLongPress handlers hear the press; only the
-  // attachment's captures the pointer, or a mouse's click would go to the host. happy-dom
-  // does not move the capture owner, so deliver the attachment's gotpointercapture.
-  expect(capture.mock.contexts).toEqual([attachment]);
-  attachment!.dispatchEvent(new PointerEvent("gotpointercapture", {
+  // Both the attachment's and the host's useLongPress handlers capture the pointer;
+  // in a browser the later host capture wins. happy-dom records both captures and
+  // does not move the capture owner, so deliver the host's own gotpointercapture.
+  expect(capture.mock.contexts).toEqual(expect.arrayContaining([attachment, host]));
+  host!.dispatchEvent(new PointerEvent("gotpointercapture", {
     bubbles: true, pointerId, pointerType: input, isPrimary: true,
   }));
   return { ...view, host: host!, attachment: attachment!, pointerId };
@@ -264,7 +264,7 @@ describe("seat activation with a real PermanentCard attachment", () => {
   it.each(["mouse", "touch"] as const)(
     "does not open an exile ghost's preview when the guard refuses its lift (%s)",
     (input) => {
-      const { ghost, pointerId } = pressGhost(input);
+      const { host, ghost, pointerId } = pressGhost(input);
       const current = useGameStore.getState().gameState!;
       const next: GameState = {
         ...current,
@@ -274,7 +274,7 @@ describe("seat activation with a real PermanentCard attachment", () => {
         useGameStore.setState({ gameState: next, waitingFor: next.waiting_for });
         vi.advanceTimersByTime(200);
       });
-      fireEvent.pointerUp(ghost, {
+      fireEvent.pointerUp(host, {
         pointerId, pointerType: input, isPrimary: true, button: 0, clientX: 5, clientY: 5,
         bubbles: true, cancelable: true,
       });

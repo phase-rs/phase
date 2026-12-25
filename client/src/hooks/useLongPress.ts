@@ -14,9 +14,6 @@ export const LONG_PRESS_DELAY_MS = 500;
  */
 export const OWNS_TAP_ATTRIBUTE = "data-owns-tap";
 
-/** Presses a surface has captured. One surface can lie in another, as a card attached to a permanent lies in its tile. */
-const capturedPresses = new WeakSet<Event>();
-
 interface UseLongPressOptions {
   delay?: number;
   /** Called on lift/cancel of a press that already fired, with the pointer
@@ -86,9 +83,7 @@ export function useLongPress(
       const tapOwner = e.target instanceof Element ? e.target.closest(`[${OWNS_TAP_ATTRIBUTE}]`) : null;
       const descendantOwnsTap =
         tapOwner !== null && tapOwner !== e.currentTarget && e.currentTarget.contains(tapOwner);
-      // The innermost surface sees the press first and keeps it: the last capture would win, and a mouse's click with it.
-      if (!descendantOwnsTap && !capturedPresses.has(e.nativeEvent)) {
-        capturedPresses.add(e.nativeEvent);
+      if (!descendantOwnsTap) {
         try {
           e.currentTarget.setPointerCapture?.(e.pointerId);
         } catch {

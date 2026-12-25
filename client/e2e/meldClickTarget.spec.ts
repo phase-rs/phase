@@ -335,6 +335,8 @@ for (const pointer of ["mouse", "touch"] as const) {
         }), rancor,
       ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
 
+      // As at rest: a mouse press on the strip goes to the host, which captures the pointer; a tap goes to the Aura.
+      const strip = pointer === "mouse" ? CARD : RANCOR;
       const picked: { Object: number }[] = [];
       const press = async ([x, y]: [number, number], card: number, moment: string) => {
         if (pointer === "touch") await page.touchscreen.tap(x, y);
@@ -349,7 +351,7 @@ for (const pointer of ["mouse", "touch"] as const) {
       ] as const) {
         await turnTo(page, half, share);
         await press(before.at.face, CARD, moment);
-        await press(before.at.peek, RANCOR, moment);
+        await press(before.at.peek, strip, moment);
         // A press that starts in the turn and ends after it is still a click on the card.
         const outlasting = pointer === "mouse" && half === "opening";
         if (outlasting) {
@@ -368,6 +370,9 @@ for (const pointer of ["mouse", "touch"] as const) {
       }
       await expect(page.locator("[data-card-turn-ring]")).toHaveCount(0);
       expect(await hitsWhile(page, "")).toMatchObject({ face: CARD, peek: RANCOR });
+      // The same two presses with the board at rest pick the same two cards.
+      await press(before.at.face, CARD, "after the turn");
+      await press(before.at.peek, strip, "after the turn");
     });
   });
 }
@@ -390,23 +395,4 @@ test("a melded permanent and the Rancor on it are hit at the same points while i
     .evaluate((copy) => { for (const animation of copy.getAnimations()) animation.play(); });
   await expect(page.locator("[data-tile-landing]")).toHaveCount(0);
   expect(await hitsWhile(page, ""), "at rest").toMatchObject({ face: CARD, peek: RANCOR });
-});
-
-test("a mouse click picks the Rancor on its visible strip and its host in the middle, with the board at rest", async ({ page }) => {
-  // Nothing arrives after the join and the host's picture is answered; only the unused Township's is not.
-  const { picks } = await join(page, boardState([
-    permanent(CARD, "Hanweir Garrison", "Creature", ["Human", "Soldier"], [2, 3], {
-      color: ["Red"], base_color: ["Red"], power: 4, attachments: [RANCOR],
-    }), rancor,
-  ], true), TOWNSHIP);
-  // Both spots lie on the card they are meant for, so a wrong pick is not a matter of where the click lands.
-  const hits = await hitsWhile(page, "");
-  expect(hits).toMatchObject({ face: CARD, peek: RANCOR });
-
-  await page.mouse.click(...hits.at.face);
-  await expect.poll(picks, "the host's middle").toEqual([{ Object: CARD }]);
-  // The answer to this pick is in, so the next one is sent.
-  await page.waitForTimeout(250);
-  await page.mouse.click(...hits.at.peek);
-  await expect.poll(picks, "the Rancor's visible strip").toEqual([{ Object: CARD }, { Object: RANCOR }]);
 });

@@ -41,25 +41,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** An attached card's surface inside its host's. */
-function Nested() {
-  const { handlers: outer } = useLongPress(() => {});
-  const { handlers: inner } = useLongPress(() => {});
-  return <div data-testid="outer" {...outer}><div data-testid="inner" {...inner} /></div>;
-}
-
 describe("useLongPress", () => {
-  it.each(["inner", "outer"])("captures a press on the %s of two nested surfaces for that one alone", (on) => {
-    render(<Nested />);
-    const captured: string[] = [];
-    for (const id of ["inner", "outer"]) screen.getByTestId(id).setPointerCapture = () => { captured.push(id); };
-    fireEvent.pointerDown(screen.getByTestId(on), mouse);
-    expect(captured).toEqual([on]);
-    // The next press is a new one.
-    fireEvent.pointerDown(screen.getByTestId(on), mouse);
-    expect(captured).toEqual([on, on]);
-  });
-
   it("fires once for a press held to the delay", () => {
     const onLongPress = vi.fn();
     render(<Target onLongPress={onLongPress} />);
