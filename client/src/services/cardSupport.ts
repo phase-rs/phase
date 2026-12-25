@@ -1,4 +1,4 @@
-import * as wasmAdapter from "../adapter/wasm-adapter";
+import { subscribeSharedCardDbReady } from "../adapter/wasm-adapter";
 import { evaluateDeckCompatibility, type UnsupportedCard } from "./deckCompatibility";
 
 /** The engine's support verdict for one card name. */
@@ -38,20 +38,7 @@ function notifyRecovery(): void {
 
 function attachCardDbRecovery(): void {
   if (unsubscribeCardDbReady !== null) return;
-  if (
-    "subscribeSharedCardDbReady" in wasmAdapter
-    && typeof wasmAdapter.subscribeSharedCardDbReady === "function"
-  ) {
-    unsubscribeCardDbReady = wasmAdapter.subscribeSharedCardDbReady(notifyRecovery);
-    return;
-  }
-  const adapter = "getSharedAdapter" in wasmAdapter
-    && typeof wasmAdapter.getSharedAdapter === "function"
-    ? wasmAdapter.getSharedAdapter()
-    : null;
-  if (typeof adapter?.subscribeCardDbReady === "function") {
-    unsubscribeCardDbReady = adapter.subscribeCardDbReady(notifyRecovery);
-  }
+  unsubscribeCardDbReady = subscribeSharedCardDbReady(notifyRecovery);
 }
 
 function detachCardDbRecovery(): void {

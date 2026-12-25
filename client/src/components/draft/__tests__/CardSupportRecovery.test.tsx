@@ -400,22 +400,44 @@ describe("mounted card-support recovery when the shared card database becomes re
     });
     expect(mockWorkerClient.evaluateDeckCompatibility).toHaveBeenCalledTimes(1);
 
-    // Stale-name guard: switch primary card to a supported card while an in-flight recovery settles.
+    // Stale-name guard: switch primary card to a second unsupported card while an in-flight recovery settles.
     let resolveLate!: (result: DeckCompatibilityResult) => void;
+    let markLateStarted!: () => void;
+    const lateStarted = new Promise<void>((resolve) => { markLateStarted = resolve; });
     mockWorkerClient.evaluateDeckCompatibility.mockImplementationOnce(
-      () => new Promise<DeckCompatibilityResult>((resolve) => { resolveLate = resolve; }),
+      () => new Promise<DeckCompatibilityResult>((resolve) => {
+        resolveLate = resolve;
+        markLateStarted();
+      }),
     );
     // Start a fresh recovery via a new DB-ready transition after singleton reset.
     getSharedAdapter().dispose();
     await act(async () => {
       await getSharedAdapter().getCardFaceData("Leovold's Operative");
+      await lateStarted;
       await flushMicrotasks();
     });
-    rerender(<Harness cardName="Shock" showSecond={false} />);
+
+    // Switch to Deal Broker and confirm its warning renders before the stale reply arrives.
+    rerender(<Harness cardName="Deal Broker" showSecond={false} />);
+    await act(async () => {
+      await flushMicrotasks(12);
+    });
+    expect(
+      within(screen.getByTestId("primary")).getByRole("button", {
+        name: /Immediately after the draft, you may reveal a card in your card pool/,
+      }),
+    ).toHaveAttribute("data-card-support", "unsupported");
+
+    // Let the stale Leovold's Operative reply arrive; Deal Broker's warning must stay intact.
     await act(async () => {
       resolveLate(evaluatePrintedCards({ main_deck: ["Leovold's Operative"] }));
       await flushMicrotasks(12);
     });
-    expect(screen.getByTestId("primary").querySelector("[data-card-support]")).toBeNull();
+    expect(
+      within(screen.getByTestId("primary")).getByRole("button", {
+        name: /Immediately after the draft, you may reveal a card in your card pool/,
+      }),
+    ).toHaveAttribute("data-card-support", "unsupported");
   });
 });

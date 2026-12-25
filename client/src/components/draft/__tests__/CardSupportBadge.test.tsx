@@ -33,6 +33,7 @@ const adapterStub = vi.hoisted(() => ({
 
 vi.mock("../../../adapter/wasm-adapter", () => ({
   getSharedAdapter: () => adapterStub,
+  subscribeSharedCardDbReady: vi.fn(() => () => {}),
 }));
 
 vi.mock("../../../adapter/draft-adapter", async (importOriginal) => ({

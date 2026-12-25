@@ -401,7 +401,6 @@ export class WasmAdapter
   private readonly receiptByToken = new Map<string, AiDecisionDiagnosticReceipt>();
   private readonly tokenBySemanticOwner = new Map<PlayerId, string>();
   private readonly aiDecisionDiagnosticListeners = new Set<(receipt: AiDecisionDiagnosticReceipt) => void>();
-  private readonly cardDbReadyListeners = new Set<CardDbReadyListener>();
 
   // ── #7920: pod-issued whole-match concede ──────────────────────────────
   // Mirrors the P2P adapters' conditional MatchConcedeCapability: the duck-
@@ -433,28 +432,6 @@ export class WasmAdapter
   subscribeAiDecisionDiagnostics(listener: (receipt: AiDecisionDiagnosticReceipt) => void): () => void {
     this.aiDecisionDiagnosticListeners.add(listener);
     return () => this.aiDecisionDiagnosticListeners.delete(listener);
-  }
-
-  /**
-   * Subscribe to this adapter's card database transitioning to loaded.
-   * Does not fire synchronously if already loaded; callers check `cardDbLoaded` first.
-   */
-  subscribeCardDbReady(listener: CardDbReadyListener): () => void {
-    this.cardDbReadyListeners.add(listener);
-    return () => {
-      this.cardDbReadyListeners.delete(listener);
-    };
-  }
-
-  private notifyCardDbReady(): void {
-    if (this.cardDbReadyListeners.size === 0) return;
-    for (const listener of [...this.cardDbReadyListeners]) {
-      try {
-        listener();
-      } catch (err) {
-        console.warn("Card-DB ready listener failed:", err);
-      }
-    }
   }
 
   private retainAiDecisionDiagnostic(
@@ -583,11 +560,8 @@ export class WasmAdapter
     // short-circuits on the `cardDbLoaded` latch above and never re-enters.
     this.cardDbPromise = pending.finally(() => {
       this.cardDbPromise = null;
-      if (becameReady && !this.disposed) {
-        this.notifyCardDbReady();
-        if (!this.disposed && sharedAdapter === this) {
-          notifySharedCardDbReady();
-        }
+      if (becameReady && !this.disposed && sharedAdapter === this) {
+        notifySharedCardDbReady();
       }
     });
     return this.cardDbPromise;
@@ -1818,7 +1792,6 @@ export class WasmAdapter
     this.unregisterDiagnostics = null;
     this.setAiDecisionDiagnosticsEnabled(false);
     this.aiDecisionDiagnosticListeners.clear();
-    this.cardDbReadyListeners.clear();
     this.lifecycleGeneration += 1;
     this.aiPoolGeneration += 1;
     // Clear the singleton reference so getSharedAdapter() creates a fresh

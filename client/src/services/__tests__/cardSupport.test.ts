@@ -9,19 +9,22 @@ import {
 } from "../cardSupport";
 
 const cardDbReadyListeners = vi.hoisted(() => new Set<() => void>());
-const adapterStub = vi.hoisted(() => ({
-  cardDbLoaded: true,
-  checkDeckCompatibility: vi.fn(),
-  subscribeCardDbReady: vi.fn((listener: () => void) => {
+const subscribeSharedCardDbReadyMock = vi.hoisted(() =>
+  vi.fn((listener: () => void) => {
     cardDbReadyListeners.add(listener);
     return () => {
       cardDbReadyListeners.delete(listener);
     };
   }),
+);
+const adapterStub = vi.hoisted(() => ({
+  cardDbLoaded: true,
+  checkDeckCompatibility: vi.fn(),
 }));
 
 vi.mock("../../adapter/wasm-adapter", () => ({
   getSharedAdapter: () => adapterStub,
+  subscribeSharedCardDbReady: subscribeSharedCardDbReadyMock,
 }));
 
 // Real Conspiracy card (CNS #54) whose unimplemented draft clauses remain in
@@ -84,7 +87,7 @@ beforeEach(() => {
   cardDbReadyListeners.clear();
   adapterStub.cardDbLoaded = true;
   adapterStub.checkDeckCompatibility.mockReset();
-  adapterStub.subscribeCardDbReady.mockClear();
+  subscribeSharedCardDbReadyMock.mockClear();
 });
 
 describe("lookupCardSupport through evaluateDeckCompatibility", () => {
@@ -167,8 +170,8 @@ describe("lookupCardSupport through evaluateDeckCompatibility", () => {
     const unsubFirst = subscribeCardSupportRecovery(first);
     const unsubSecond = subscribeCardSupportRecovery(second);
 
-    // One shared adapter subscription serves all waiting recovery listeners.
-    expect(adapterStub.subscribeCardDbReady).toHaveBeenCalledTimes(1);
+    // One shared subscription serves all waiting recovery listeners.
+    expect(subscribeSharedCardDbReadyMock).toHaveBeenCalledTimes(1);
     expect(cardDbReadyListeners.size).toBe(1);
 
     for (const listener of [...cardDbReadyListeners]) listener();
@@ -178,6 +181,15 @@ describe("lookupCardSupport through evaluateDeckCompatibility", () => {
     unsubFirst();
     expect(cardDbReadyListeners.size).toBe(1);
     unsubSecond();
+    expect(cardDbReadyListeners.size).toBe(0);
+
+    // Re-subscribing after detaching re-attaches, and cache reset cleans up.
+    const third = vi.fn();
+    subscribeCardSupportRecovery(third);
+    expect(subscribeSharedCardDbReadyMock).toHaveBeenCalledTimes(2);
+    expect(cardDbReadyListeners.size).toBe(1);
+
+    resetCardSupportCache();
     expect(cardDbReadyListeners.size).toBe(0);
   });
 });
