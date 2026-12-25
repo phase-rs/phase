@@ -8,6 +8,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { PlayerHand } from "../PlayerHand.tsx";
 
 const CARDS = [401, 402, 403, 404].map((id) => gameObjectFactory.withId(id).inHand().named(`Card ${id}`).build());
@@ -29,8 +30,7 @@ describe("PlayerHand centring", () => {
 
   it("is asked for in the render that shows other cards, and not for a new order", () => {
     const show = (hand: number[]) => {
-      const state = stateWith(hand);
-      useGameStore.setState({ gameMode: "local", gameState: state, waitingFor: state.waiting_for });
+      setGameStoreForTest({ gameMode: "local", gameState: stateWith(hand) });
     };
     show([401, 402]);
     const { container } = render(<PlayerHand slimBar />);
@@ -39,20 +39,19 @@ describe("PlayerHand centring", () => {
     const shown: number[] = [];
     centring.centre.mockImplementation(() => { shown.push(container.querySelectorAll("[data-hand-card]").length); });
 
-    act(() => show([401, 402, 403]));
+    show([401, 402, 403]);
     expect(shown).toEqual([3]);
-    act(() => show([402, 401, 403]));
+    show([402, 401, 403]);
     expect(shown).toEqual([3]);
-    act(() => show([402, 401]));
+    show([402, 401]);
     expect(shown).toHaveLength(2);
     // As many cards, but others: a hand thrown away and drawn anew.
-    act(() => show([403, 404]));
+    show([403, 404]);
     expect(shown).toHaveLength(3);
   });
 
   it("is asked for when a card goes from the hand straight to the castable cards beside it", () => {
-    const first = stateWith([401, 402]);
-    useGameStore.setState({ gameMode: "local", gameState: first, waitingFor: first.waiting_for });
+    setGameStoreForTest({ gameMode: "local", gameState: stateWith([401, 402]) });
     const { container } = render(<PlayerHand slimBar />);
     centring.centre.mockClear();
     const next = stateWith([402]);
@@ -69,8 +68,7 @@ describe("PlayerHand centring", () => {
     const { animationSpeedMultiplier } = usePreferencesStore.getState();
     try {
       usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
-      const first = stateWith([401, 402]);
-      useGameStore.setState({ gameMode: "local", gameState: first, waitingFor: first.waiting_for });
+      setGameStoreForTest({ gameMode: "local", gameState: stateWith([401, 402]) });
       render(<PlayerHand slimBar />);
       act(() => useGameStore.setState({ gameState: stateWith([401, 402, 403]) }));
       expect(centring.centre).not.toHaveBeenCalled();

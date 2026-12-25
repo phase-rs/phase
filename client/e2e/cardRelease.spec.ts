@@ -925,7 +925,7 @@ test.describe("desktop, a drop while a played card still fades", () => {
     await page.clock.install();
     await loadHand(page, 2);
     const order = await shownHand(page);
-    const [first, forest, third] = order;
+    const [first, forest, third, fourth, fifth] = order;
     const land = await pointOn(page, forest);
     await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
     // A drag starts and moves only in a frame, which the paused clock does not give by itself.
@@ -951,8 +951,15 @@ test.describe("desktop, a drop while a played card still fades", () => {
       places = await page.locator("[data-hand-card]:not([inert] *)").evaluateAll((cards) => cards.map((card) => Math.round(card.getBoundingClientRect().left)).join());
       return places === last;
     }, { intervals: [16] }).toBe(true);
-    const grab = await pointOn(page, third);
-    const target = (await page.locator(`[data-hand-card][data-object-id="${first}"]`).boundingBox())!.x + 5;
+    const grab = await pointOn(page, fifth);
+    // Between two cards in the middle of the row: there the leaving card, to the left of the point,
+    // would move the slot by one if the drop counted it.
+    const centre = async (id: number) => {
+      const box = (await page.locator(`[data-hand-card][data-object-id="${id}"]`).boundingBox())!;
+      return box.x + box.width / 2;
+    };
+    const target = (await centre(third) + await centre(fourth)) / 2;
+    expect(await centre(forest), "the leaving card is left of the drop point").toBeLessThan(target);
     await page.evaluate((selector) => {
       const card = document.querySelector<HTMLElement>(selector)!;
       const offsetLeft = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetLeft")!.get!;
@@ -966,11 +973,11 @@ test.describe("desktop, a drop while a played card still fades", () => {
       await page.mouse.move(grab.x + (target - grab.x) * part, grab.y);
       await page.clock.runFor(16);
     }
-    await expect(page.locator(`[data-hand-carried] [data-hand-card][data-object-id="${third}"]`), "a drag of the other card began").toHaveCount(1);
+    await expect(page.locator(`[data-hand-carried] [data-hand-card][data-object-id="${fifth}"]`), "a drag of the other card began").toHaveCount(1);
     await expect(page.locator(leaving), "the played card still fades when the other is dropped").toHaveCount(1);
     await page.mouse.up();
     await page.clock.resume();
-    await expect.poll(() => shownHand(page)).toEqual([third, first, ...order.slice(3)]);
+    await expect.poll(() => shownHand(page)).toEqual([first, third, fifth, fourth]);
     expect(await page.evaluate(() => (window as unknown as { leavingCard: { measured: number } }).leavingCard.measured)).toBe(0);
   });
 });
