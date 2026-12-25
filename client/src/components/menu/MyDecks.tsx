@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { GameFormat, MatchType } from "../../adapter/types";
+import type { GameFormat, MatchType, UniversesBeyondPolicy } from "../../adapter/types";
 import type { FeedDeck } from "../../types/feed";
 import {
   ACTIVE_DECK_KEY,
@@ -668,6 +668,9 @@ interface MyDecksProps {
    * selection applies alone there).
    */
   aiCatalog?: AiDeckCatalogResult;
+  /** Issue #12701: the host Universes Beyond policy for the current setup; every
+   *  compatibility scan here answers under it so a banned deck reads incompatible. */
+  universesBeyond?: UniversesBeyondPolicy | null;
   /** An import deep link: mounts a second, prefilled Import dialog while set. Each new `id` remounts it. */
   importLink?: {
     id: number;
@@ -695,6 +698,7 @@ export function MyDecks({
   bare = false,
   onActiveDeckCompatChange,
   aiCatalog,
+  universesBeyond = null,
   importLink,
   onImportLinkClose,
 }: MyDecksProps) {
@@ -1011,7 +1015,7 @@ export function MyDecks({
     setCompatibilityStatus(null);
     setDeckScanIndex(0);
     setCoverageStatus(null);
-  }, [deckNamesKey, selectedFormatForCompatibility, selectedMatchType]);
+  }, [deckNamesKey, selectedFormatForCompatibility, selectedMatchType, universesBeyond]);
 
   // Push up ONLY the active deck's compat result, not the whole map. Parent
   // re-renders only when the selected deck's compat actually changes; scanner
@@ -1044,7 +1048,7 @@ export function MyDecks({
 
   useEffect(() => {
     setDeckScanIndex(0);
-  }, [unknownFormatDeckNamesKey, requiresCompatibilityFilter, selectedFormatForCompatibility, selectedMatchType]);
+  }, [unknownFormatDeckNamesKey, requiresCompatibilityFilter, selectedFormatForCompatibility, selectedMatchType, universesBeyond]);
 
   useEffect(() => {
     if (!requiresCompatibilityFilter || !selectedFormatForCompatibility) return;
@@ -1076,6 +1080,7 @@ export function MyDecks({
     evaluateDeckCompatibilityBatch(batch, {
       selectedFormat: selectedFormatForCompatibility,
       selectedMatchType,
+      universesBeyond,
       summaryOnly: true,
       onStatus: (status) => {
         if (cancelled || generation !== compatibilityGeneration.current) return;
@@ -1124,6 +1129,7 @@ export function MyDecks({
     selectedMatchType,
     t,
     unknownFormatDeckNames,
+    universesBeyond,
   ]);
 
   const filteredDeckNames = useMemo(() => {
@@ -1559,6 +1565,7 @@ export function MyDecks({
     evaluateDeckCompatibilityBatch(batch, {
       selectedFormat: selectedFormatForCompatibility,
       selectedMatchType,
+      universesBeyond,
       onStatus: (status, statusDeckName) => {
         if (generation !== compatibilityGeneration.current) return;
         const currentDeckName = statusDeckName ?? firstName;
@@ -1597,6 +1604,7 @@ export function MyDecks({
     selectedFormatForCompatibility,
     selectedMatchType,
     t,
+    universesBeyond,
     visibleCoverageDeckNames,
   ]);
 
@@ -1666,6 +1674,7 @@ export function MyDecks({
           const results = await evaluateDeckCompatibilityBatch(unknownCandidates, {
             selectedFormat: selectedFormatForCompatibility,
             selectedMatchType,
+            universesBeyond,
             summaryOnly: true,
           });
           nextCompatibilities = { ...compatibilities, ...results };
@@ -1714,6 +1723,7 @@ export function MyDecks({
     onSelectDeck,
     randomBaseCandidates,
     randomSelectableCandidates,
+    universesBeyond,
     randomSelectionMode,
     selectedFormatForCompatibility,
     selectedMatchType,

@@ -33,6 +33,7 @@ import { refreshServerDirectory } from "../../services/serverDirectory";
 import type { HostSeed } from "../../pages/multiplayerPageState";
 import { DEFAULT_MULTIPLAYER_SERVER_URL } from "../../config/multiplayerServer";
 import { submitCandidateSeatDeck, useAiDeckCatalog } from "../../services/aiDeckCatalog";
+import { withUniversesBeyondPolicy } from "../../services/universesBeyond";
 import { useHordeSeating } from "../../hooks/useHordeSeating";
 import {
   cedhSeatProblem,
@@ -406,8 +407,14 @@ export function HostSetup({
     && (!isP2P || rememberedMinPlayers <= P2P_MAX_PEERS)
       ? lastHostConfig
       : null;
-  const initialFormatConfig =
+  const baseInitialFormatConfig =
     seedFormat ?? remembered?.formatConfig ?? storeFormatConfig ?? FORMAT_DEFAULTS.Commander;
+  // Issue #12701: a player who turned Universes Beyond off hosts under that
+  // policy (they only play with players who did the same); otherwise the
+  // remembered/room choice stands (absent = allowed).
+  const initialFormatConfig = usePreferencesStore.getState().universesBeyondBanned
+    ? withUniversesBeyondPolicy(baseInitialFormatConfig, true)
+    : baseInitialFormatConfig;
   // Clamp a remembered player count to what this mode/format can actually seat.
   const seatCeiling = isP2P
     ? Math.min(initialFormatConfig.max_players, P2P_MAX_PEERS)
@@ -469,6 +476,7 @@ export function HostSetup({
   const aiDeckCatalog = useAiDeckCatalog({
     selectedFormat: formatConfig.format,
     selectedMatchType: effectiveMatchType,
+    universesBeyond: formatConfig.universes_beyond ?? null,
   });
   // A supplied-deck format's AI seats submit nothing, so no catalog deck is
   // needed and no per-seat deck picker is shown.
@@ -1497,6 +1505,16 @@ export function HostSetup({
             desc={t("hostSetup.sandboxModeHelp")}
             on={formatConfig.allow_debug_actions}
             onChange={(v) => setLocalFormatConfig((prev) => ({ ...prev, allow_debug_actions: v }))}
+            accent={accentTone}
+          />
+          {/* Issue #12701: host-chosen Universes Beyond policy for the room.
+              Off = decks holding Universes Beyond cards are rejected for every
+              seat, by the engine gate, so the room only plays without them. */}
+          <OptionRow
+            label={t("hostSetup.universesBeyond")}
+            desc={t("hostSetup.universesBeyondHelp")}
+            on={formatConfig.universes_beyond !== "banned"}
+            onChange={(v) => setLocalFormatConfig((prev) => withUniversesBeyondPolicy(prev, !v))}
             accent={accentTone}
           />
           {!seed && (

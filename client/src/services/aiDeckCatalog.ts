@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 
-import type { ChallengeDeck, GameFormat, MatchType } from "../adapter/types";
+import type {
+  ChallengeDeck,
+  GameFormat,
+  MatchType,
+  UniversesBeyondPolicy,
+} from "../adapter/types";
 import { estimateDeckBracket } from "./bracketEstimate";
 import { evaluateDeckCompatibility } from "./deckCompatibility";
 import {
@@ -59,6 +64,9 @@ export interface AiDeckCatalogOptions {
    * constructed-block hordes).
    */
   selectedChallengeDeck?: ChallengeDeck | null;
+  /** Issue #12701: when "banned", candidates must pass the gate under the ban,
+   *  so a Universes Beyond deck is never dealt to an AI seat. */
+  universesBeyond?: UniversesBeyondPolicy | null;
   /**
    * Set false when the caller receives the catalog from a hoisted call
    * instead (e.g. `AiOpponentConfig` under `GameSetupPage`, which shares one
@@ -101,8 +109,9 @@ export function catalogRequestKey(
   selectedFormat?: GameFormat | null,
   selectedMatchType?: MatchType | null,
   selectedChallengeDeck?: ChallengeDeck | null,
+  universesBeyond?: UniversesBeyondPolicy | null,
 ): string {
-  return `${selectedFormat ?? ""}::${selectedMatchType ?? ""}::${selectedChallengeDeck ?? ""}`;
+  return `${selectedFormat ?? ""}::${selectedMatchType ?? ""}::${selectedChallengeDeck ?? ""}::${universesBeyond ?? ""}`;
 }
 
 /**
@@ -197,6 +206,7 @@ async function legalCandidate(
     // Horde survivor scans pass the picked challenge WITHOUT a format tag;
     // the engine answers the challenge's survivor verdict per candidate.
     selectedChallengeDeck: options.selectedChallengeDeck,
+    universesBeyond: options.universesBeyond ?? null,
     summaryOnly: true,
   });
   if (result.selected_format_compatible !== true) return null;
@@ -331,6 +341,7 @@ export function useAiDeckCatalog({
   selectedFormat,
   selectedMatchType,
   selectedChallengeDeck,
+  universesBeyond,
   enabled = true,
 }: AiDeckCatalogOptions): UseAiDeckCatalogResult {
   const [result, setResult] = useState<UseAiDeckCatalogResult>({
@@ -375,10 +386,20 @@ export function useAiDeckCatalog({
 
   useEffect(() => {
     if (!enabled) return;
-    const key = catalogRequestKey(selectedFormat, selectedMatchType, selectedChallengeDeck);
+    const key = catalogRequestKey(
+      selectedFormat,
+      selectedMatchType,
+      selectedChallengeDeck,
+      universesBeyond,
+    );
     let cancelled = false;
     setResult((current) => ({ ...current, loading: true, error: null }));
-    buildLegalAiDeckCatalog({ selectedFormat, selectedMatchType, selectedChallengeDeck })
+    buildLegalAiDeckCatalog({
+      selectedFormat,
+      selectedMatchType,
+      selectedChallengeDeck,
+      universesBeyond,
+    })
       .then((catalog) => {
         if (!cancelled) setResult({ ...catalog, loading: false, error: null, requestKey: key });
       })
@@ -396,7 +417,7 @@ export function useAiDeckCatalog({
     return () => {
       cancelled = true;
     };
-  }, [selectedFormat, selectedMatchType, selectedChallengeDeck, enabled, libraryRevision]);
+  }, [selectedFormat, selectedMatchType, selectedChallengeDeck, universesBeyond, enabled, libraryRevision]);
 
   return result;
 }

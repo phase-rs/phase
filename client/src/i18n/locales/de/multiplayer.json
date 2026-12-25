@@ -234,6 +234,8 @@
     "invalidJoinServer": "Die Serveradresse in diesem Beitrittscode ist ungültig."
   },
   "hostSetup": {
+    "universesBeyond": "Universes Beyond cards",
+    "universesBeyondHelp": "Unchecked: decks holding Universes Beyond cards are rejected for every seat (AI and players).",
     "dedicatedUnavailable": "Derzeit ist kein dedizierter Server verfügbar. Du kannst ein Spiel per P2P hosten.",
     "hostDirectMatch": "Direkte Partie hosten",
     "hostMatch": "Partie hosten",
@@ -299,6 +301,7 @@
     "poolBracketConflict": "Keines der {{selected}} gewählten Decks ist unter den aktuellen Filtern legal, daher ziehen zufällige KI-Gegner aus allen {{total}} Decks."
   },
   "page": {
+    "roomUniversesBeyondMismatch": "This room allows Universes Beyond cards. Turn them off in your preferences to join, or pick another room.",
     "deckRejected": "Das Deck wurde vom Host abgelehnt.",
     "selectDeckFirst": "Wähle ein Deck, bevor du fortfährst.",
     "couldNotLoadDeck": "Deck konnte nicht geladen werden. Versuche, es erneut zu importieren.",

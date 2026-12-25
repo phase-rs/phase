@@ -11,7 +11,9 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router";
 
-import type { GameFormat, JoinTargetInfo } from "../adapter/types";
+import type { GameFormat, JoinTargetInfo, UniversesBeyondPolicy } from "../adapter/types";
+import { usePreferencesStore } from "../stores/preferencesStore";
+import { roomUniversesBeyondMismatch } from "../services/universesBeyond";
 import { useAudioContext } from "../audio/useAudioContext";
 import { DiscordBadge } from "../components/chrome/DiscordBadge";
 import { ScreenChrome } from "../components/chrome/ScreenChrome";
@@ -163,6 +165,9 @@ type PendingAction =
       code: string;
       password?: string;
       format?: GameFormat;
+      /** Issue #12701: the joined room's Universes Beyond policy (from its
+       *  format_config at lookup), threaded to the deck gate hints. */
+      universesBeyond?: UniversesBeyondPolicy | null;
       isP2P?: boolean;
       /**
        * The authority this join opens on, latched when the user acted. It
@@ -415,6 +420,7 @@ function MultiplayerPageContent({
         selectedFormat: format,
         playerCount:
           compatibilityPlayerCount ?? storeFormatConfig?.min_players ?? 2,
+        universesBeyond: storeFormatConfig?.universes_beyond ?? null,
       })
         .then((result) => {
           if (cancelled) return;
@@ -555,6 +561,13 @@ function MultiplayerPageContent({
       while (true) {
         const result = await resolveGuestFromStore(code, origin, password);
         if (result.ok) {
+          if (roomUniversesBeyondMismatch(
+            result.peerInfo.format_config,
+            usePreferencesStore.getState().universesBeyondBanned,
+          )) {
+            showToast(t("page.roomUniversesBeyondMismatch"));
+            return null;
+          }
           return stripPeerIdPrefix(result.peerInfo.host_peer_id);
         }
         if (result.reason === "password_required") {
@@ -648,6 +661,9 @@ function MultiplayerPageContent({
           const compat = await evaluateDeckCompatibility(deck, {
             selectedFormat: format,
             playerCount: action.type === "host" ? action.settings.formatConfig.max_players : undefined,
+            universesBeyond: action.type === "host"
+              ? (action.settings.formatConfig.universes_beyond ?? null)
+              : (action.universesBeyond ?? null),
           });
           return compat.selected_format_compatible === false
             ? (compat.selected_format_reasons[0] ?? t("page.deckNotLegal", { format }))
@@ -1159,11 +1175,19 @@ function MultiplayerPageContent({
         void handleJoinDraftFromLobby(trimmedCode, origin, resolvedPassword, info);
         return;
       }
+      if (roomUniversesBeyondMismatch(
+        info.format_config,
+        usePreferencesStore.getState().universesBeyondBanned,
+      )) {
+        showToast(t("page.roomUniversesBeyondMismatch"));
+        return;
+      }
       const action: PendingAction = {
         type: "join",
         code,
         password: resolvedPassword,
         format: info.format_config?.format ?? format,
+        universesBeyond: info.format_config?.universes_beyond ?? null,
         isP2P: info.is_p2p,
         origin,
         context,

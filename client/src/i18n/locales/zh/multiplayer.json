@@ -86,6 +86,8 @@
     "youAreHosting": "你是此牌局的房主。"
   },
   "hostSetup": {
+    "universesBeyond": "Universes Beyond cards",
+    "universesBeyondHelp": "Unchecked: decks holding Universes Beyond cards are rejected for every seat (AI and players).",
     "ai": "AI",
     "back": "返回",
     "bo1": "BO1",
@@ -230,6 +232,7 @@
     "title": "正在打开 phase.rs 桌面应用…"
   },
   "page": {
+    "roomUniversesBeyondMismatch": "This room allows Universes Beyond cards. Turn them off in your preferences to join, or pick another room.",
     "activeDeck": "当前套牌",
     "alreadyInDraftPod": "你已在一个轮抽组中。加入其他轮抽组前请先离开。",
     "anonymous": "匿名",

@@ -400,6 +400,7 @@ function buildDefaultPreferences(): PreferencesState {
     flexLayout: defaultFlexLayout(),
     telemetryEnabled: true,
     nativeEngineEnabled: true,
+    universesBeyondBanned: false,
   };
 }
 
@@ -562,6 +563,11 @@ interface PreferencesState {
   /** Prefer the shell-managed native engine for eligible desktop local games
    * and P2P games hosted through a lobby. */
   nativeEngineEnabled: boolean;
+  /** Issue #12701: when true, games and rooms this player hosts are created
+   *  with `universes_beyond: "banned"` (decks holding Universes Beyond cards
+   *  are rejected, for AI and PvP alike) and rooms that allow them are not
+   *  joinable. Off by default (the engine's Allowed policy). */
+  universesBeyondBanned: boolean;
 }
 
 interface PreferencesActions {
@@ -629,6 +635,7 @@ interface PreferencesActions {
   setShowFoilEffects: (show: boolean) => void;
   setShowOpponentsSleeves: (show: boolean) => void;
   setDefaultSleeve: (design: ProfileSleeve) => void;
+  setUniversesBeyondBanned: (banned: boolean) => void;
   setAiSeatDifficulty: (index: number, difficulty: AIDifficulty) => void;
   setAiSeatDeckId: (index: number, id: AiDeckSelection) => void;
   /** Grow or shrink `aiSeats` to `count` slots. New slots inherit defaults;
@@ -835,6 +842,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       setShowCardPreviewFooter: (show) => set({ showCardPreviewFooter: show }),
       setShowOpponentsSleeves: (show) => set({ showOpponentsSleeves: show }),
       setDefaultSleeve: (design) => set({ defaultSleeve: design }),
+      setUniversesBeyondBanned: (banned) => set({ universesBeyondBanned: banned }),
       setShowOwnerPrintings: (show) => set({ showOwnerPrintings: show }),
       setShowFoilEffects: (show) => set({ showFoilEffects: show }),
       setAiSeatDifficulty: (index, difficulty) =>
@@ -991,7 +999,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
     }),
     {
       name: "phase-preferences",
-      version: 43,
+      version: 44,
       partialize: ({ priorityPassingModePicks: _session, ...stored }) => stored,
       // v0 → v1: flat aiDifficulty + aiDeckName become aiSeats[0].
       // v1 → v2: discrete animationSpeed/combatPacing enums become numeric
@@ -1097,6 +1105,8 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       // v41 → v42: Convert gallery IDs and local images to public patterns with optional overlays.
       // v42 → v43: Add graveyardSort; legacy stores default to "none" (graveyard
       //          order — the prior viewer behavior) via the shallow merge.
+      // v43 → v44: Add universesBeyondBanned; legacy stores default to false
+      //          (the engine's Allowed policy) via the shallow merge.
       migrate: (persisted: unknown, version: number) => {
         if (!persisted || typeof persisted !== "object") return persisted;
         let migrated = persisted as Record<string, unknown>;
@@ -1372,6 +1382,9 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
             ? saved.showOpponentsSleeves
             : current.showOpponentsSleeves,
           showFoilEffects: typeof saved.showFoilEffects === "boolean" ? saved.showFoilEffects : true,
+          universesBeyondBanned: typeof saved.universesBeyondBanned === "boolean"
+            ? saved.universesBeyondBanned
+            : current.universesBeyondBanned,
           logDockSide: saved.logDockSide === "left" || saved.logDockSide === "right"
             ? saved.logDockSide
             : "right",

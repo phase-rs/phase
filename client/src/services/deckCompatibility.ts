@@ -1,4 +1,10 @@
-import type { ChallengeDeck, GameFormat, ManaColor, MatchType } from "../adapter/types";
+import type {
+  ChallengeDeck,
+  GameFormat,
+  ManaColor,
+  MatchType,
+  UniversesBeyondPolicy,
+} from "../adapter/types";
 import { getSharedAdapter } from "../adapter/wasm-adapter";
 import { expandParsedDeck, type ExpandedDeck, type ParsedDeck } from "./deckParser";
 
@@ -93,6 +99,10 @@ interface DeckCompatibilityRequest extends ExpandedDeck {
   selected_challenge_deck?: ChallengeDeck | null;
   player_count?: number;
   summary_only?: boolean;
+  /** Issue #12701: the game's Universes Beyond policy; null/absent keeps the
+   *  format config's own value (Allowed unless a Resolved custom config says
+   *  otherwise). */
+  universes_beyond?: UniversesBeyondPolicy | null;
 }
 
 interface EvaluateOptions {
@@ -110,6 +120,8 @@ interface EvaluateOptions {
    */
   selectedChallengeDeck?: ChallengeDeck | null;
   summaryOnly?: boolean;
+  /** Issue #12701 host policy carried on the gate request (null = Allowed). */
+  universesBeyond?: UniversesBeyondPolicy | null;
   onResult?: (name: string, result: DeckCompatibilityResult) => void;
   onStatus?: (status: "starting-worker" | "loading-card-database" | "checking-deck", name?: string) => void;
   playerCount?: number;
@@ -142,6 +154,7 @@ function buildRequest(deck: ParsedDeck, options: EvaluateOptions): DeckCompatibi
     summary_only: options.summaryOnly ?? false,
     draft_set_codes: [...(options.draftSetCodes ?? [])],
     min_deck_size: options.minDeckSize ?? null,
+    universes_beyond: options.universesBeyond ?? null,
   };
 }
 
@@ -172,6 +185,7 @@ function compatibilityCacheKey(request: DeckCompatibilityRequest): string {
     // src/services/__tests__/deckCompatibility.test.ts`.
     draft_set_codes: request.draft_set_codes,
     min_deck_size: request.min_deck_size ?? null,
+    universes_beyond: request.universes_beyond ?? null,
   });
 }
 
@@ -221,7 +235,7 @@ export async function evaluateDeckCompatibility(
  */
 export async function evaluateDeckFormatGate(
   deck: ParsedDeck,
-  options: Pick<EvaluateOptions, "selectedFormat" | "selectedMatchType" | "playerCount">,
+  options: Pick<EvaluateOptions, "selectedFormat" | "selectedMatchType" | "playerCount" | "universesBeyond">,
 ): Promise<CompatibilityCheck> {
   return await getSharedAdapter().evaluateDeckFormatGate(buildRequest(deck, options)) as CompatibilityCheck;
 }

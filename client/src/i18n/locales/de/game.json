@@ -1537,6 +1537,10 @@
       "unknownCardsTitle": "Unbekannte Karten:\n{{cards}}"
     },
     "config": {
+      "universesBeyond": "Universes Beyond",
+      "universesBeyondHint": "Uncheck to reject decks with Universes Beyond cards (AI and multiplayer).",
+      "universesBeyond": "Universes Beyond",
+      "universesBeyondHint": "Uncheck to reject decks with Universes Beyond cards (AI and multiplayer).",
       "startingLife": "Startleben",
       "commanderDamage": "Kommandeurschaden",
       "poisonCounters": "Giftmarken",

@@ -1885,6 +1885,8 @@
     "cedhWarningUntagged": "未标记",
     "commanderNote": "指挥官：100 张单例套牌，指挥官伤害为 {{threshold}}",
     "config": {
+      "universesBeyond": "Universes Beyond",
+      "universesBeyondHint": "Uncheck to reject decks with Universes Beyond cards (AI and multiplayer).",
       "commanderDamage": "指挥官伤害",
       "poisonCounters": "中毒指示物",
       "firstPlayer": {

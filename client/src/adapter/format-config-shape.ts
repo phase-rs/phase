@@ -186,7 +186,7 @@ export function isCustomFormatRulesShape(value: unknown): value is CustomFormatR
  * The easy-to-miss ones are checked explicitly because they are
  * serde-optional and therefore invisible in most payloads:
  * `range_of_influence`, `archenemy_player`, `supplies_fixed_deck`,
- * `poison_counter_threshold`.
+ * `poison_counter_threshold`, `universes_beyond`.
  */
 export function isFormatConfigShape(value: unknown): value is FormatConfig {
   if (!isRecord(value)) return false;
@@ -233,6 +233,15 @@ export function isFormatConfigShape(value: unknown): value is FormatConfig {
     value.deck_size_origin !== undefined
     && value.deck_size_origin !== "Registry"
     && value.deck_size_origin !== "DraftSession"
+  ) {
+    return false;
+  }
+
+  // Absent = "allowed" (the engine skips serializing the default).
+  if (
+    value.universes_beyond !== undefined
+    && value.universes_beyond !== "allowed"
+    && value.universes_beyond !== "banned"
   ) {
     return false;
   }

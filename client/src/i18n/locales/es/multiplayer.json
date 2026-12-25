@@ -234,6 +234,8 @@
     "invalidJoinServer": "La dirección del servidor de ese código no es válida."
   },
   "hostSetup": {
+    "universesBeyond": "Universes Beyond cards",
+    "universesBeyondHelp": "Unchecked: decks holding Universes Beyond cards are rejected for every seat (AI and players).",
     "dedicatedUnavailable": "No hay ningún servidor dedicado disponible en este momento. Puedes alojar la partida mediante P2P.",
     "hostDirectMatch": "Hospedar partida directa",
     "hostMatch": "Hospedar partida",
@@ -299,6 +301,7 @@
     "poolBracketConflict": "Ninguno de los {{selected}} mazos elegidos es legal con los filtros actuales, así que los rivales aleatorios eligen entre los {{total}} mazos."
   },
   "page": {
+    "roomUniversesBeyondMismatch": "This room allows Universes Beyond cards. Turn them off in your preferences to join, or pick another room.",
     "deckRejected": "El anfitrión rechazó el mazo.",
     "selectDeckFirst": "Selecciona un mazo antes de continuar.",
     "couldNotLoadDeck": "No se pudo cargar el mazo. Intenta volver a importarlo.",

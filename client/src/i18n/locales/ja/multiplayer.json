@@ -234,6 +234,8 @@
     "invalidJoinServer": "参加コードのサーバーアドレスが無効です。"
   },
   "hostSetup": {
+    "universesBeyond": "Universes Beyond cards",
+    "universesBeyondHelp": "Unchecked: decks holding Universes Beyond cards are rejected for every seat (AI and players).",
     "dedicatedUnavailable": "現在利用できる専用サーバーがありません。P2Pでホストできます。",
     "hostDirectMatch": "ダイレクトマッチをホスト",
     "hostMatch": "マッチをホスト",
@@ -299,6 +301,7 @@
     "poolBracketConflict": "選択中の{{selected}}デッキは現在のフィルターで1つも使用できないため、ランダムな対戦相手は全{{total}}デッキから選択します。"
   },
   "page": {
+    "roomUniversesBeyondMismatch": "This room allows Universes Beyond cards. Turn them off in your preferences to join, or pick another room.",
     "deckRejected": "ホストにデッキを拒否されました。",
     "selectDeckFirst": "続行する前にデッキを選択してください。",
     "couldNotLoadDeck": "デッキを読み込めませんでした。再インポートしてください。",

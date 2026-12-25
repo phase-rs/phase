@@ -539,6 +539,15 @@ export type DeckSizeRule =
   | { type: "Exactly"; data: number };
 
 /**
+ * Host-chosen Universes Beyond card policy (issue #12701). `"banned"` rejects
+ * decks holding a card whose every printing is from an MTGJSON
+ * `isUniversesBeyond` set, at the deck gate for both AI and PvP; hosts/players
+ * who set it only match each other (the host's room/queue config is the
+ * authority). Absent on the wire means `"allowed"`.
+ */
+export type UniversesBeyondPolicy = "allowed" | "banned";
+
+/**
  * Provenance of `FormatConfig.deck_size`'s magnitude, mirroring the engine's
  * `DeckSizeOrigin`. `DraftSession` (CR 100.2b: a Cube session configures its
  * own minimum deck size) is admitted by the engine for Limited only.
@@ -642,6 +651,12 @@ export interface FormatConfig {
    * of a session.
    */
   allow_debug_actions: boolean;
+  /**
+   * Host-chosen Universes Beyond policy. Absent means `"allowed"` (the engine
+   * skips serializing the default); `"banned"` rejects Universes Beyond cards
+   * in any deck for this game. Host choice like `allow_debug_actions`.
+   */
+  universes_beyond?: UniversesBeyondPolicy;
   /**
    * Present exactly when `format` is a `Custom:<id>` string, and then
    * `custom_rules.id` must equal that id — the engine's

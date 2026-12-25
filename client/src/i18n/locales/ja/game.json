@@ -1578,6 +1578,8 @@
       "unknownCardsTitle": "不明なカード：\n{{cards}}"
     },
     "config": {
+      "universesBeyond": "Universes Beyond",
+      "universesBeyondHint": "Uncheck to reject decks with Universes Beyond cards (AI and multiplayer).",
       "startingLife": "開始時のライフ",
       "commanderDamage": "統率者ダメージ",
       "poisonCounters": "毒カウンター",
