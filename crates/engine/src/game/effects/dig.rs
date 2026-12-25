@@ -266,19 +266,7 @@ pub(super) fn resolve_with_look(
         );
     }
 
-    // Pre-compute selectable cards by evaluating the filter against each card.
-    // CR 107.3a + CR 601.2b: Use ability context so dynamic thresholds (e.g.
-    // `CmcLE { Variable("X") }`) resolve against the caster's announced X.
-    let selectable_cards = if matches!(filter, TargetFilter::Any) {
-        cards.clone()
-    } else {
-        let ctx = FilterContext::from_ability(ability);
-        cards
-            .iter()
-            .filter(|&&card_id| matches_target_filter(state, card_id, &filter, &ctx))
-            .copied()
-            .collect()
-    };
+    let selectable_cards = keep_options(state, ability, &filter, &cards, kept_dest);
     // CR 608.2c + CR 701.20a/701.20e: A mass "put ALL <filter> from among them
     // onto [destination] and the rest [elsewhere]" instruction is deterministic —
     // the controller keeps EVERY matching looked-at card with no selection step.
@@ -455,6 +443,28 @@ fn dig_counts(state: &GameState, ability: &ResolvedAbility) -> Option<DigCounts>
     Some(DigCounts { looked, kept })
 }
 
+// CR 608.2d: a card that can't be put onto the battlefield is not an option to keep there.
+fn keep_options(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    filter: &TargetFilter,
+    cards: &[ObjectId],
+    destination: Option<Zone>,
+) -> Vec<ObjectId> {
+    // CR 107.3a + CR 601.2b: Use ability context so dynamic thresholds (e.g.
+    // `CmcLE { Variable("X") }`) resolve against the caster's announced X.
+    let ctx = FilterContext::from_ability(ability);
+    cards
+        .iter()
+        .copied()
+        .filter(|&id| {
+            (matches!(filter, TargetFilter::Any) || matches_target_filter(state, id, filter, &ctx))
+                && (destination != Some(Zone::Battlefield)
+                    || crate::game::zone_pipeline::can_put_onto_battlefield(state, id, None, false))
+        })
+        .collect()
+}
+
 /// CR 122.1 + CR 614.1c: resolve entry-counter `QuantityExpr` counts to
 /// concrete u32 values up front (mirrors the ChangeZone resolver).
 fn resolve_entry_counters(
@@ -483,16 +493,7 @@ fn second_keep_prompt(
     cards: &[ObjectId],
     library_owner: PlayerId,
 ) -> DigSecondKeepPrompt {
-    let selectable_cards = if matches!(second.filter, TargetFilter::Any) {
-        cards.to_vec()
-    } else {
-        let ctx = FilterContext::from_ability(ability);
-        cards
-            .iter()
-            .filter(|&&card_id| matches_target_filter(state, card_id, &second.filter, &ctx))
-            .copied()
-            .collect()
-    };
+    let selectable_cards = keep_options(state, ability, &second.filter, cards, second.destination);
     DigSecondKeepPrompt {
         keep_count: second.keep_count.unwrap_or(1) as usize,
         up_to: second.up_to,
@@ -664,16 +665,7 @@ fn resolve_from_prior_look(
 
     // Interactive path: present DigChoice. selectable_cards uses the sacrifice
     // snapshot already stamped onto ability.context.effect_context_object.
-    let selectable_cards = if matches!(filter, TargetFilter::Any) {
-        cards.clone()
-    } else {
-        let ctx = FilterContext::from_ability(ability);
-        cards
-            .iter()
-            .filter(|&&card_id| matches_target_filter(state, card_id, &filter, &ctx))
-            .copied()
-            .collect()
-    };
+    let selectable_cards = keep_options(state, ability, &filter, &cards, kept_dest);
 
     // CR 608.2c: If no cards pass the filter, auto-resolve by routing all to
     // rest_dest instead of surfacing an impossible DigChoice prompt.

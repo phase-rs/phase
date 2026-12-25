@@ -681,17 +681,26 @@ fn resolve_choose_any_number(
     // `up_to` lets the controller keep zero. The reveal markers on every card are
     // cleared automatically when each card changes zone during the choice's
     // resolution (CR 400.7, `zones::move_*` clears `revealed_cards`).
+    // CR 608.2d: a card that can't be put onto the battlefield is not an option to put there.
+    let selectable: Vec<ObjectId> = matched
+        .iter()
+        .copied()
+        .filter(|&id| {
+            kept_destination != Zone::Battlefield
+                || crate::game::zone_pipeline::can_put_onto_battlefield(state, id, None, false)
+        })
+        .collect();
     state.set_waiting_for(WaitingFor::DigChoice {
         mode: crate::types::game_state::DigChoiceMode::Select,
         player: ability.controller,
         library_owner: revealing_player,
         cards: revealed,
-        keep_count: matched.len(),
+        keep_count: selectable.len(),
         // CR 701.20a + CR 608.2h: the revealed pile is public, so the
-        // matched count is already public — carry it through.
-        public_keep_count: Some(matched.len()),
+        // selectable count is already public — carry it through.
+        public_keep_count: Some(selectable.len()),
         up_to: true,
-        selectable_cards: matched,
+        selectable_cards: selectable,
         kept_destination: Some(kept_destination),
         rest_destination: Some(rest_destination),
         rest_remainder: crate::types::ability::DigRestRemainder::Route,

@@ -815,6 +815,21 @@ fn resolution_zone_candidates(
                 .and_then(crate::types::game_state::InstructionResult::zone_changes)
                 .unwrap_or_default()
         });
+    let enters_transformed = matches!(
+        ability.effect,
+        Effect::ChangeZone {
+            enter_transformed: true,
+            ..
+        }
+    );
+    let controller_override = match &ability.effect {
+        Effect::ChangeZone { enters_under, .. } => {
+            resolve_enters_under_player(state, ability, "ChangeZone", enters_under.as_ref())
+                .ok()
+                .flatten()
+        }
+        _ => None,
+    };
     state
         .objects
         .iter()
@@ -855,6 +870,16 @@ fn resolution_zone_candidates(
                     object.zone,
                     target_filter,
                     &ctx,
+                )
+        })
+        // CR 608.2d: a card that can't be put onto the battlefield is not an option to put there.
+        .filter(|(id, _)| {
+            destination != Zone::Battlefield
+                || crate::game::zone_pipeline::can_put_onto_battlefield(
+                    state,
+                    **id,
+                    controller_override,
+                    enters_transformed,
                 )
         })
         .filter(|(id, object)| {
@@ -11750,6 +11775,11 @@ mod tests {
             "Hand B".to_string(),
             Zone::Hand,
         );
+        // CR 712.14a: only a double-faced card can be put onto the battlefield transformed.
+        for id in [a, b] {
+            state.objects.get_mut(&id).unwrap().back_face =
+                Some(crate::game::game_object::BackFaceData::default());
+        }
         let ability = ResolvedAbility::new(
             Effect::ChangeZone {
                 actor: crate::types::ability::LibraryInstructionActor::Controller,

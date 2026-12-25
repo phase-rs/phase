@@ -10078,6 +10078,36 @@ fn specified_aura_host_outcome(
     }
 }
 
+/// CR 608.2d + CR 614.17d + CR 303.4g: whether a card may be chosen to be put onto the battlefield,
+/// judged by delivery's two refusals: the "can't enter" guard and the Aura-host consult.
+pub(crate) fn can_put_onto_battlefield(
+    state: &GameState,
+    id: ObjectId,
+    controller_override: Option<PlayerId>,
+    enter_transformed: bool,
+) -> bool {
+    let Some(from) = state.objects.get(&id).map(|obj| obj.zone) else {
+        return false;
+    };
+    if !zones::can_enter_battlefield(state, id, enter_transformed) {
+        return false;
+    }
+    let mut event = ProposedEvent::zone_change(id, from, Zone::Battlefield, None);
+    if let ProposedEvent::ZoneChange {
+        controller_override: c,
+        enter_transformed: t,
+        ..
+    } = &mut event
+    {
+        *c = controller_override;
+        *t = enter_transformed;
+    }
+    matches!(
+        consult_aura_host_post_replace(state, &mut event, None),
+        AuraHostPostReplaceOutcome::Deliver { .. } | AuraHostPostReplaceOutcome::NeedsHost { .. }
+    )
+}
+
 /// CR 303.4f + CR 303.4g + CR 303.4i: decide the Aura-host half of one
 /// approved battlefield entry. Mutates `event`'s `attach_to` for a sole legal
 /// host and never touches the game state. The CR 303.4i half covers a bound

@@ -1623,7 +1623,10 @@ fn zone_choice_departure_refresh(chain: &ResolvedAbility) -> Option<ZoneChoiceDe
 ///   single one gets the counters as with an untied bolster; with none, the
 ///   bolster does nothing.
 ///
-/// Every other prompt is left alone. A per-player iteration and an untargeted
+/// An open `ChangeZone` `EffectZoneChoice` is refreshed by
+/// [`settle_zone_pick_candidates_after_departure`].
+///
+/// Every other `ChooseFromZoneChoice` is left alone. A per-player iteration and an untargeted
 /// `TargetOnly` object choice have their own departure handling (see
 /// [`effects::choose_from_zone::reconcile_per_player_choice_after_departure`]
 /// and [`settle_resolution_object_choice_after_departure`]). A per-category
@@ -1641,6 +1644,14 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     departure_sweep: std::ops::Range<usize>,
     departure_triggers: DepartureTriggers,
 ) -> Result<DepartureSettlement, EngineError> {
+    if matches!(state.waiting_for, WaitingFor::EffectZoneChoice { .. }) {
+        return settle_zone_pick_candidates_after_departure(
+            state,
+            events,
+            departure_sweep,
+            departure_triggers,
+        );
+    }
     let WaitingFor::ChooseFromZoneChoice {
         player,
         cards,
@@ -1665,15 +1676,7 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     };
     let live: Vec<ObjectId> = match refresh {
         ZoneChoiceDepartureRefresh::StoredCandidates => {
-            // CR 400.7: an offered object this departure moved is a new object
-            // in its new zone, no longer one the choice can name.
-            let departed: HashSet<ObjectId> = events[departure_sweep]
-                .iter()
-                .filter_map(|event| match event {
-                    GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
-                    _ => None,
-                })
-                .collect();
+            let departed = moved_by_departure(&events[departure_sweep]);
             cards
                 .iter()
                 .copied()
@@ -1725,6 +1728,77 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     }
     adopt_departure_choice_outcome(state, events, outcome, event_start);
     Ok(DepartureSettlement::Settled)
+}
+
+/// CR 400.7: the objects a departure's sweep moved; each is a new object in its new zone, no
+/// longer one a choice can name.
+fn moved_by_departure(events: &[GameEvent]) -> HashSet<ObjectId> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 800.4a + CR 400.7 + CR 609.3: after a player leaves, an open `ChangeZone`
+/// `EffectZoneChoice` whose chooser is still in the game (Gyruda, Doom of Depths' pick from among
+/// the milled cards; Lord of the Void's pick from among the exiled cards) keeps only the
+/// candidates the departure's sweep did not move, asking for no more than remain; an exact pick
+/// with a survivor stays exact. With none left the pick is impossible, so it is answered with
+/// nothing through its own handler and the resolution goes on.
+fn settle_zone_pick_candidates_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    departure_sweep: std::ops::Range<usize>,
+    departure_triggers: DepartureTriggers,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        effect_kind: EffectKind::ChangeZone,
+        is_cost_payment: false,
+        mass_library_order: None,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    let chooser = *player;
+    if !super::players::is_alive(state, chooser)
+        || state.active_per_player_zone_choice().is_some()
+        || state.active_per_category_zone_choice().is_some()
+    {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let departed = moved_by_departure(&events[departure_sweep]);
+    let live: Vec<ObjectId> = cards
+        .iter()
+        .copied()
+        .filter(|id| !departed.contains(id))
+        .collect();
+    if live.len() == cards.len() {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let emptied = live.is_empty();
+    state.edit_waiting_for(|waiting| {
+        if let WaitingFor::EffectZoneChoice {
+            cards,
+            count,
+            min_count,
+            ..
+        } = waiting
+        {
+            *count = (*count).min(live.len());
+            *min_count = (*min_count).min(live.len());
+            *cards = live;
+        }
+    });
+    if !emptied {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    answer_prompt_for_departure(state, events, departure_triggers, chooser, Vec::new())
 }
 
 /// CR 800.4a: run the instructions a departure's settlement resumed, and
