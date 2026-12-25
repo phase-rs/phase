@@ -876,6 +876,201 @@ fn mulldrifter_evoke_stays_offered_with_only_the_evoke_cost() {
 }
 
 // ---------------------------------------------------------------------------
+// V10b: an alternative cost with a non-mana part, beside a mana source that is
+// sacrificed (Lotus Petal, Black Lotus). When that part can't be paid, the cast
+// handler falls through to the printed cost, whose payment stops at the choice of
+// the source to sacrifice. The trial run of the offered action therefore succeeds
+// and can't reveal that neither cost is payable.
+// ---------------------------------------------------------------------------
+
+/// Verbatim Oracle text (Scryfall), Grief {2}{B}{B}. Not in the fixture.
+const GRIEF_ORACLE: &str = "Menace\nWhen this creature enters, target opponent reveals their hand. You choose a nonland card from it. That player discards that card.\nEvoke\u{2014}Exile a black card from your hand.";
+
+/// P0's main phase with `card` and `hand` in hand and the named cards in play and
+/// in the graveyard.
+fn non_mana_cost_board(
+    card: &str,
+    hand: &[&str],
+    battlefield: &[&str],
+    graveyard: &[&str],
+) -> (GameRunner, ObjectId) {
+    let db = load_db().expect("integration fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for (names, zone) in [
+        (hand, Zone::Hand),
+        (battlefield, Zone::Battlefield),
+        (graveyard, Zone::Graveyard),
+    ] {
+        for name in names {
+            scenario.add_real_card(P0, name, zone, db);
+        }
+    }
+    let id = if card == "Grief" {
+        scenario
+            .add_creature_to_hand_from_oracle(P0, card, 3, 2, GRIEF_ORACLE)
+            .with_mana_cost(cost(2, vec![ManaCostShard::Black, ManaCostShard::Black]))
+            .id()
+    } else {
+        scenario.add_real_card(P0, card, Zone::Hand, db)
+    };
+    (build(scenario), id)
+}
+
+/// The object named `name`, which must be unique on the board.
+fn zone_of(runner: &GameRunner, name: &str) -> Zone {
+    let mut found = runner.state().objects.values().filter(|o| o.name == name);
+    let zone = found.next().expect("the named card exists").zone;
+    assert!(found.next().is_none(), "{name} must be unique");
+    zone
+}
+
+/// The state once `id` has been cast, if some sequence of answers to the prompts of
+/// `action` gets there without canceling. `budget` bounds the actions tried.
+fn completed_cast(
+    runner: &GameRunner,
+    id: ObjectId,
+    action: GameAction,
+    budget: &mut usize,
+) -> Option<GameRunner> {
+    *budget = budget.checked_sub(1).expect("the search stays small");
+    let mut next = GameRunner::from_state(runner.state().clone());
+    next.act(action).ok()?;
+    if matches!(next.state().waiting_for, WaitingFor::Priority { .. }) {
+        return stacked_variant(&next, id).is_some().then_some(next);
+    }
+    engine::ai_support::legal_actions(next.state())
+        .into_iter()
+        .filter(|answer| !matches!(answer, GameAction::CancelCast))
+        .find_map(|answer| completed_cast(&next, id, answer, budget))
+}
+
+/// CR 118.3 + CR 601.2h + CR 702.74a: with too little mana and no card of its color
+/// to exile, an Incarnation can be cast for neither cost and is not offered, whether
+/// or not the mana source is one that is sacrificed.
+#[test]
+fn incarnations_without_a_card_to_exile_are_not_offered_beside_a_sacrificed_source() {
+    let mut offered = Vec::new();
+    for (card, land) in [
+        ("Fury", "Mountain"),
+        ("Grief", "Swamp"),
+        ("Solitude", "Plains"),
+        ("Subtlety", "Island"),
+    ] {
+        for board in [&[land][..], &["Lotus Petal"], &["Lotus Petal", land]] {
+            let (runner, id) = non_mana_cost_board(card, &["Memnite", land], board, &[]);
+            if offered_cast(&runner, id).is_some() {
+                offered.push(format!("{card} beside {board:?}"));
+            }
+        }
+    }
+    // A white card is no help.
+    let (runner, fury) = non_mana_cost_board("Fury", &["Doomed Traveler"], &["Black Lotus"], &[]);
+    if offered_cast(&runner, fury).is_some() {
+        offered.push("Fury beside Black Lotus".to_string());
+    }
+    assert!(offered.is_empty(), "offered: {offered:#?}");
+}
+
+/// CR 702.74a + CR 118.9: a card of the right color pays for evoke, and the source
+/// stays in play.
+#[test]
+fn incarnations_with_a_card_to_exile_are_evoked_beside_a_sacrificed_source() {
+    for (card, pitch) in [
+        ("Fury", "Pyroblast"),
+        ("Grief", "Duress"),
+        ("Solitude", "Doomed Traveler"),
+        ("Subtlety", "Force of Will"),
+    ] {
+        let (runner, id) = non_mana_cost_board(card, &[pitch], &["Lotus Petal"], &[]);
+        let offered = offered_cast(&runner, id).unwrap_or_else(|| panic!("{card} is offered"));
+        let cast = completed_cast(&runner, id, offered, &mut 200)
+            .unwrap_or_else(|| panic!("{card} can be cast"));
+        assert_eq!(stacked_variant(&cast, id), Some(CastingVariant::Evoke));
+        assert_eq!(zone_of(&cast, pitch), Zone::Exile, "{card}");
+        assert_eq!(zone_of(&cast, "Lotus Petal"), Zone::Battlefield, "{card}");
+    }
+}
+
+/// CR 601.2g-h: without a card to exile, the mana cost is still payable with the
+/// sacrificed source.
+#[test]
+fn fury_without_a_red_card_is_cast_for_its_mana_cost() {
+    let (runner, fury) = non_mana_cost_board(
+        "Fury",
+        &["Memnite"],
+        &["Black Lotus", "Mountain", "Mountain"],
+        &[],
+    );
+    let offered = offered_cast(&runner, fury).expect("{3}{R}{R} is payable");
+    let cast = completed_cast(&runner, fury, offered, &mut 200).expect("Fury can be cast");
+    assert_eq!(stacked_variant(&cast, fury), Some(CastingVariant::Normal));
+    assert_eq!(zone_of(&cast, "Black Lotus"), Zone::Graveyard);
+}
+
+/// CR 601.2b + CR 601.2h: the menu Omniscience opens lists evoke only when a card can
+/// be exiled for it.
+#[test]
+fn omniscience_menu_lists_evoke_only_with_a_card_to_exile() {
+    for (hand, evoke) in [("Memnite", false), ("Pyroblast", true)] {
+        let (runner, fury) =
+            non_mana_cost_board("Fury", &[hand], &["Omniscience", "Lotus Petal"], &[]);
+        let variants: Vec<CastingVariant> =
+            engine::game::casting::current_casting_variant_choice_options(runner.state(), P0, fury)
+                .into_iter()
+                .map(|option| option.variant)
+                .collect();
+        assert!(
+            variants
+                .iter()
+                .any(|variant| matches!(variant, CastingVariant::HandPermission { .. })),
+            "{hand}: {variants:?}"
+        );
+        assert_eq!(
+            variants.contains(&CastingVariant::Evoke),
+            evoke,
+            "{hand}: {variants:?}"
+        );
+    }
+}
+
+/// CR 702.152a + CR 601.2h: Sabin, Master Monk ({4}{R}, "Blitz\u{2014}{2}{R}{R}, Discard a
+/// card.") with four mana can only be cast for blitz, which needs a card to discard.
+#[test]
+fn sabin_blitz_beside_a_sacrificed_source_needs_a_card_to_discard() {
+    let board = &["Black Lotus", "Mountain"];
+    let (runner, sabin) = non_mana_cost_board("Sabin, Master Monk", &[], board, &[]);
+    assert_eq!(offered_cast(&runner, sabin), None);
+
+    let (runner, sabin) = non_mana_cost_board("Sabin, Master Monk", &["Memnite"], board, &[]);
+    let offered = offered_cast(&runner, sabin).expect("Memnite can be discarded");
+    let cast = completed_cast(&runner, sabin, offered, &mut 200).expect("Sabin can be cast");
+    assert_eq!(stacked_variant(&cast, sabin), Some(CastingVariant::Blitz));
+    assert_eq!(zone_of(&cast, "Memnite"), Zone::Graveyard);
+}
+
+/// CR 702.103a + CR 601.2h: Detective's Phoenix ({2}{R}, "Bestow\u{2014}{R}, Collect
+/// evidence 6.") with one mana can only be bestowed, which needs cards with total mana
+/// value 6 in the graveyard.
+#[test]
+fn detectives_phoenix_bestow_beside_a_sacrificed_source_needs_evidence() {
+    let board = &["Lotus Petal", "Grizzly Bears"];
+    let (runner, phoenix) =
+        non_mana_cost_board("Detective's Phoenix", &[], board, &["Force of Will"]);
+    assert_eq!(offered_cast(&runner, phoenix), None);
+
+    let evidence = &["Force of Will", "Pyroblast"];
+    let (runner, phoenix) = non_mana_cost_board("Detective's Phoenix", &[], board, evidence);
+    let offered = offered_cast(&runner, phoenix).expect("evidence 6 can be collected");
+    let cast = completed_cast(&runner, phoenix, offered, &mut 200).expect("it can be bestowed");
+    assert_eq!(
+        stacked_variant(&cast, phoenix),
+        Some(CastingVariant::Bestow)
+    );
+    assert_eq!(zone_of(&cast, "Force of Will"), Zone::Exile);
+}
+
+// ---------------------------------------------------------------------------
 // V11: Granted Warp (issue #10973). Printed cards throughout:
 // - Tannuk, Steadfast Second: "Artifact cards and red creature cards in your hand
 //   have warp {2}{R}."
