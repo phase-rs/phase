@@ -21,4 +21,16 @@ describe("RegenerationRingLayer", () => {
     expect(zIndex).toBeGreaterThan(55);
     expect(zIndex).toBeLessThan(60);
   });
+
+  it("takes no clicks, so whatever lies under it stays usable", () => {
+    const { container } = render(<RegenerationRingLayer reduceMotion={false} />);
+    act(() => {
+      startRegenerationRings([1], 1);
+    });
+    const layer = container.firstElementChild as HTMLElement;
+    expect(layer.style.pointerEvents).toBe("none");
+    const parts = Array.from(layer.querySelectorAll<HTMLElement>("*"));
+    expect(parts.length).toBeGreaterThan(0);
+    for (const part of parts) expect(["", "none"]).toContain(part.style.pointerEvents);
+  });
 });
