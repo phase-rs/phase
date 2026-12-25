@@ -2744,6 +2744,19 @@ impl Keyword {
         }
     }
 
+    /// CR 702.1d: "with [keyword ability]" means "with a [keyword ability]
+    /// ability", so a parameterized keyword named without its parameter
+    /// ("creature you control with modular") refers to every instance, whatever
+    /// its number or cost. Returns the kind that tests for exactly that, reading
+    /// `name` through the same parameter table as `FromStr`.
+    ///
+    /// `None` when `name` is not a parameterized keyword, or when no kind-level
+    /// test is exact for it (see [`Keyword::kind_identifies_ability`]).
+    pub fn bare_parameterized_kind(name: &str) -> Option<KeywordKind> {
+        let Ok(keyword) = Keyword::from_str(&format!("{name}:"));
+        keyword.kind_identifies_ability().then(|| keyword.kind())
+    }
+
     /// CR 601.2f + CR 707.2: Keywords that only function while a player is
     /// casting a spell. A token created by `CopyTokenOf` was not cast, so these
     /// keywords are inert on the copy and are stripped at creation time so the
