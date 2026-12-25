@@ -285,7 +285,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         const question = asked(row, footprints);
         if (settled.get(row) === question) continue;
         const restoreScroll = keepScroll(row);
-        if (judge(row, footprints, restoreScroll, still)) settled.set(row, question);
+        // As on main, a row without room is asked every time: its cards can grow under the rail with all else the same.
+        if (judge(row, footprints, restoreScroll, still) && row.dataset.railPadded !== undefined) settled.set(row, question);
         else settled.delete(row);
         restoreScroll();
       }
