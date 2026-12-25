@@ -464,8 +464,8 @@ impl Player {
             .or_insert(0) += count;
     }
 
-    /// CR 122.3: Remove generic counters of a given Oracle-text type from this
-    /// player. Returns the number actually removed (saturates at zero).
+    /// CR 122.1 + CR 609.3: Remove up to `count` counters of the given type from
+    /// this player and return the number removed.
     pub fn remove_generic_player_counters(
         &mut self,
         counter_type: &CounterType,
