@@ -316,8 +316,17 @@ async function runScenario(page: Page, speed: number): Promise<Scenario> {
   deliver(boardState(true), events);
   await expect(boa).toHaveAttribute("data-tap-angle", /.+/);
   await expect(boa.locator("[data-permanent-pt]")).toHaveText("2/1");
-  // Watch past the ring's full ~0.85 s life and the silence after it.
-  await page.waitForTimeout(1300);
+  if (speed > 0) {
+    // Wait for the ring to mount, then poll for its removal instead of timing
+    // the 220 ms turn plus 850 ms ring; keep sampling to record the silence.
+    const ring = page.locator(RING);
+    await expect(ring).toHaveCount(1, { timeout: 5_000 });
+    await expect(ring).toHaveCount(0, { timeout: 5_000 });
+    await page.waitForTimeout(400);
+  } else {
+    // Speed 0 shows no ring; watch past its would-be life and the silence after it.
+    await page.waitForTimeout(1300);
+  }
   return { trace: await readProbe(page), page };
 }
 
@@ -326,10 +335,11 @@ const settledFirst = (trace: ProbeTrace): number =>
 
 for (const device of VIEWPORTS) {
   test.describe(device.name, () => {
-    test.use({ ...device.viewport, hasTouch: device.hasTouch, isMobile: device.isMobile });
+    test.use({ viewport: device.viewport, hasTouch: device.hasTouch, isMobile: device.isMobile });
 
     test("regenerated River Boa: green ring and chip hold about 0.85 s on the tapped, undamaged Boa", async ({ page }) => {
       const { trace } = await runScenario(page, 1);
+      expect(trace.viewport, "the trace was sampled at the device viewport").toEqual(device.viewport);
       const settled = settledFirst(trace);
       expect(settled, "the board shows the tapped, undamaged Boa").toBeGreaterThanOrEqual(0);
       expect(trace.mounts.length, "the ring mounted").toBeGreaterThan(0);
@@ -368,6 +378,7 @@ for (const device of VIEWPORTS) {
 
     test("animation speed 0: regeneration mounts no ring and shows no chip", async ({ page }) => {
       const { trace } = await runScenario(page, 0);
+      expect(trace.viewport, "the trace was sampled at the device viewport").toEqual(device.viewport);
       const settled = settledFirst(trace);
       expect(settled, "the board shows the tapped, undamaged Boa").toBeGreaterThanOrEqual(0);
       expect(trace.mounts, "no ring ever mounts").toEqual([]);

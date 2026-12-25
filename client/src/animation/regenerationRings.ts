@@ -4,7 +4,7 @@ import { trackFlight } from "./presentationTail.ts";
 
 /** The ring and chip's life at animation speed 1, in ms. */
 export const REGENERATION_RING_MS = 850;
-/** The tapped card's 220 ms turn at animation speed 1, in ms. */
+/** The tapped card's 220 ms turn at animation speed 1 and effects pacing 1, in ms. */
 export const REGENERATION_TURN_MS = 220;
 /** Visible gap between the card's edge and the ring stroke, in px. */
 export const REGENERATION_RING_GAP_PX = 7;
@@ -79,17 +79,25 @@ function begin(record: RingRecord): void {
  * Starts one ring per regenerated object after its batch's board commits.
  * The cue is tracked in `presentationTail`: an undo, a new game, a skipped
  * presentation or a hidden tab cancels it with the rest of that board's tail.
- * A card that was untapped before the batch starts after its 220 ms tap turn;
- * one already tapped starts at once. Speed 0 and hidden tabs show nothing.
+ * A card that was untapped before the batch starts after its tap turn, timed
+ * like PermanentCard's (animation speed times effects pacing); one already
+ * tapped, one that does not turn (reduced motion, effects pacing 0) starts at
+ * once. Speed 0 and hidden tabs show nothing.
  * Returns synchronously; nothing in dispatch waits for the effect.
  */
 export function startRegenerationRings(starts: readonly RegenerationRingStart[], snapshotSeq: number): void {
   if (starts.length === 0 || (typeof document !== "undefined" && document.hidden === true)) return;
-  const speed = usePreferencesStore.getState().animationSpeedMultiplier;
+  const preferences = usePreferencesStore.getState();
+  const speed = preferences.animationSpeedMultiplier;
   if (!(speed > 0)) return;
+  const turnPace = speed * preferences.pacingMultipliers.effects;
+  // PermanentCard turns a tap only when it is not reduced motion and the
+  // effects pace is positive; otherwise the card is already at rest.
+  const turns = turnPace > 0
+    && !(typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true);
   const durationMs = REGENERATION_RING_MS * speed;
   for (const start of starts) {
-    const delayMs = start.tappedBefore ? 0 : REGENERATION_TURN_MS * speed;
+    const delayMs = start.tappedBefore || !turns ? 0 : REGENERATION_TURN_MS * turnPace;
     const prior = records.get(start.objectId);
     if (prior) remove(prior);
     let record!: RingRecord;

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { defaultPacingMultipliers } from "../../adapter/types.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { cancelPresentationTails } from "../presentationTail.ts";
 import {
@@ -20,13 +21,14 @@ function reset(): void {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   reset();
-  usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1, pacingMultipliers: defaultPacingMultipliers() });
 });
 
 afterEach(() => {
   reset();
   vi.clearAllTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -69,6 +71,35 @@ describe("regeneration ring cues", () => {
     expect(getRegenerationRingsSnapshot()).toEqual([]);
     vi.advanceTimersByTime(1);
     expect(getRegenerationRingsSnapshot()).toHaveLength(1);
+  });
+
+  it("times an untapped card's turn by effects pacing, not the ring's life", () => {
+    usePreferencesStore.setState({
+      pacingMultipliers: { ...defaultPacingMultipliers(), effects: 2 },
+    });
+    startRegenerationRings([{ objectId: BOA, tappedBefore: false }], 1);
+
+    vi.advanceTimersByTime(REGENERATION_TURN_MS * 2 - 1);
+    expect(getRegenerationRingsSnapshot()).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(getRegenerationRingsSnapshot()).toEqual([
+      expect.objectContaining({ objectId: BOA, durationMs: REGENERATION_RING_MS }),
+    ]);
+  });
+
+  it("starts at once under reduced motion, when the card does not turn", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+    }));
+    startRegenerationRings([{ objectId: BOA, tappedBefore: false }], 1);
+
+    expect(getRegenerationRingsSnapshot()).toEqual([
+      expect.objectContaining({ objectId: BOA, durationMs: REGENERATION_RING_MS }),
+    ]);
+    vi.advanceTimersByTime(REGENERATION_RING_MS - 1);
+    expect(getRegenerationRingsSnapshot()).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(getRegenerationRingsSnapshot()).toEqual([]);
   });
 
   it("starts nothing at speed 0 or while the document is hidden", () => {
