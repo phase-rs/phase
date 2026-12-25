@@ -1,0 +1,105 @@
+# Throwaway timing run; never merge.
+name: Experiment - Rust test profile
+on:
+  push:
+    branches: [exp/rust-test-profile]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE_RUN: "51792884976"
+jobs:
+  per-test:
+    name: Per-test times (shard ${{ matrix.shard }}/5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 74ba1c66edf33d975aad24e407629c20f863360a
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          target: wasm32-unknown-unknown
+          cache: false
+      - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2.90.0
+        with:
+          tool: cargo-nextest
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nextest-archive
+          run-id: ${{ env.SOURCE_RUN }}
+          github-token: ${{ github.token }}
+      - run: mkdir -p target
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: test-runtime-binaries
+          path: target/debug
+          run-id: ${{ env.SOURCE_RUN }}
+          github-token: ${{ github.token }}
+      - run: |
+          chmod +x target/debug/probe-pin target/debug/ai-commander target/debug/ai-duel target/debug/ai-gate
+          nproc
+      - name: Run tests
+        env:
+          PROPTEST_CASES: "32"
+        run: |
+          printf '\n[profile.ci.junit]\npath = "junit.xml"\n' >> .config/nextest.toml
+          cargo-nextest nextest run --profile ci --partition count:${{ matrix.shard }}/5 --archive-file nextest-archive.tar.zst --extract-to target --status-level fail --final-status-level fail || true
+          find target -name junit.xml -exec cp {} junit-${{ matrix.shard }}.xml \;
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: junit-${{ matrix.shard }}
+          path: junit-*.xml
+          retention-days: 3
+
+  one-process:
+    name: Engine unit tests in one process
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 74ba1c66edf33d975aad24e407629c20f863360a
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          target: wasm32-unknown-unknown
+          cache: false
+      - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2.90.0
+        with:
+          tool: cargo-nextest
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nextest-archive
+          run-id: ${{ env.SOURCE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Extract and time
+        env:
+          PROPTEST_CASES: "32"
+        run: |
+          set +e
+          mkdir -p target out
+          cargo-nextest nextest list --profile ci --archive-file nextest-archive.tar.zst --extract-to target --list-type binaries-only --message-format json > out/bins.json
+          for id in $(jq -r '."rust-binaries" | keys[] | select(test("^(phase-engine|phase-parser)(::(integration|shard_.*))?$"))' out/bins.json); do
+            bin=$(jq -r --arg i "$id" '."rust-binaries"[$i]."binary-path"' out/bins.json)
+            case $id in phase-engine*) dir=crates/engine;; *) dir=crates/phase-parser;; esac
+            n=$(echo "$id" | tr ':' '_')
+            "$bin" --list 2>/dev/null | sed -n 's/: test$//p' > "out/$n.list"
+            first=$(head -n 1 "out/$n.list")
+            s=$(date +%s.%N)
+            for _ in $(seq 20); do (cd $dir && "$bin" --exact "$first" >/dev/null 2>&1); done
+            e=$(date +%s.%N)
+            echo "STARTUP $id tests=$(wc -l < "out/$n.list") size_mb=$(( $(stat -c %s "$bin") / 1048576 )) per_process_ms=$(echo "($e-$s)*50" | bc)"
+            s=$(date +%s)
+            (cd $dir && timeout 1500 "$bin" --test-threads "$(nproc)" -Z unstable-options --report-time) > "out/$n.log" 2>&1
+            echo "ONEPROC $id exit=$? wall_s=$(( $(date +%s) - s )) $(grep -a '^test result' "out/$n.log")"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: one-process
+          path: out
+          retention-days: 3
