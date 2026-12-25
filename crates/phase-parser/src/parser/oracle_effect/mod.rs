@@ -62139,12 +62139,12 @@ fn parse_effect_chain_ir_body(
         // ("any time they have priority"). The mana shape — every printed
         // card (the thirteen Licids) — is absorbed into
         // `Effect::GenericEffect.end_cost` by the `EndEffectCost`
-        // continuation and never reaches here. The single authority for the
-        // non-mana shape the narrow extractor rejects (a hypothetical "pay 2
-        // life to end this effect", printed by no card) is
-        // `oracle_effect/assembly.rs`, whose `is_pay_to_end_effect_termination`
-        // guards keep it a non-optional `PayCost`; that shape is not the
-        // CR 116.2c special action either way.
+        // continuation and never reaches here. A non-mana cost to end the
+        // effect later (a hypothetical "pay 2 life to end this effect", printed
+        // by no card) would also be a CR 116.2c special action, but the narrow
+        // extractor rejects it; `oracle_effect/assembly.rs` governs that
+        // fallback, and its `is_pay_to_end_effect_termination` guards keep it
+        // a non-optional `PayCost`.
         {
             false
         } else {
