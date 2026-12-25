@@ -390,3 +390,22 @@ test("a melded permanent and the Rancor on it are hit at the same points while i
   await expect(page.locator("[data-tile-landing]")).toHaveCount(0);
   expect(await hitsWhile(page, ""), "at rest").toMatchObject({ face: CARD, peek: RANCOR });
 });
+
+test("a mouse click picks the Rancor on its visible strip and its host in the middle, with the board at rest", async ({ page }) => {
+  // Nothing arrives after the join and the host's picture is answered; only the unused Township's is not.
+  const { picks } = await join(page, boardState([
+    permanent(CARD, "Hanweir Garrison", "Creature", ["Human", "Soldier"], [2, 3], {
+      color: ["Red"], base_color: ["Red"], power: 4, attachments: [RANCOR],
+    }), rancor,
+  ], true), TOWNSHIP);
+  // Both spots lie on the card they are meant for, so a wrong pick is not a matter of where the click lands.
+  const hits = await hitsWhile(page, "");
+  expect(hits).toMatchObject({ face: CARD, peek: RANCOR });
+
+  await page.mouse.click(...hits.at.face);
+  await expect.poll(picks, "the host's middle").toEqual([{ Object: CARD }]);
+  // The answer to this pick is in, so the next one is sent.
+  await page.waitForTimeout(250);
+  await page.mouse.click(...hits.at.peek);
+  await expect.poll(picks, "the Rancor's visible strip").toEqual([{ Object: CARD }, { Object: RANCOR }]);
+});
