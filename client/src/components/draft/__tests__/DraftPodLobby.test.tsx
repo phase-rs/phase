@@ -1,10 +1,15 @@
+import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DraftPlayerView, PackDistribution, SeatPublicView } from "../../../adapter/draft-adapter";
+import { P2PDraftGuest, type DraftGuestEvent } from "../../../adapter/p2p-draft-guest";
 import type { NativeDraftReadings, StartAdmission } from "../../../adapter/server-draft-adapter";
 import { useConnectivityStore } from "../../../stores/connectivityStore";
 import { DRAFT_OFFLINE_ERROR, DRAFT_START_SEATS_UNFILLED, type DraftTransport } from "../../../stores/multiplayerDraftStore";
-import { DRAFT_PROTOCOL_VERSION, validateDraftMessage } from "../../../network/draftProtocol";
+import { createDraftPeerSession } from "../../../network/draftPeerSession";
+import { DRAFT_PROTOCOL_VERSION, type DraftP2PMessage } from "../../../network/draftProtocol";
+import { FakeDataConnection } from "../../../network/__tests__/fakeDataConnection";
+import type { TransportConnection } from "../../../network/transport";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
@@ -106,6 +111,13 @@ vi.mock("../../../stores/draftPodStore", async (importOriginal) => {
   };
 });
 vi.mock("../../../services/copyText", () => ({ copyText: mocks.copyText }));
+
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../../../adapter/draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../adapter/draft-adapter")>(),
+  ...(await import("../../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 
 import { DraftPodLobby } from "../DraftPodLobby";
 
@@ -1057,6 +1069,7 @@ describe("DraftPodLobby authoritative guest banner", () => {
       distribution: "PickAndPass",
       pack_count: 3,
       pod_policy: "Competitive",
+      pick_clock: "Timed",
       post_draft_play: "TournamentPairings",
       tournament_format: "Swiss",
     });
@@ -1073,8 +1086,9 @@ describe("DraftPodLobby authoritative guest banner", () => {
       pod_policy: "UnknownPolicy" as never,
       tournament_format: "RoundRobin" as never,
       pack_set_codes: "not-an-array" as never,
-      source: undefined,
+      source: { type: "Set", data: { layout: { UniformByRound: { codes: ["TDM"] } } } },
       pack_count: 3,
+      pick_clock: "Timed",
       post_draft_play: "TournamentPairings",
     });
 
@@ -1165,59 +1179,166 @@ describe("DraftPodLobby clock classification and older P2P host compatibility (F
     };
   }
 
-  it.each([
-    ["draft_welcome", (view: unknown) => ({
-      type: "draft_welcome",
-      draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
-      draftToken: "tok-legacy",
-      seatIndex: 1,
-      view,
-      draftCode: "LEGACY",
-      workspaceState: null,
-    })],
-    ["draft_reconnect_ack", (view: unknown) => ({
-      type: "draft_reconnect_ack",
-      draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
-      seatIndex: 1,
-      view,
-      draftCode: "LEGACY",
-      workspaceState: null,
-    })],
-  ])("F1: omits misleading policy and timer badges for a merge-base %s while current hosts still show them", (_kind, wrap) => {
-    const legacyDecoded = validateDraftMessage(wrap(mergeBaseLobbyViewPayload()));
-    if (legacyDecoded.type !== "draft_welcome" && legacyDecoded.type !== "draft_reconnect_ack") {
-      throw new Error("expected welcome or reconnect ack");
+  class LinkedDraftConnection extends FakeDataConnection {
+    other?: LinkedDraftConnection;
+    override send(bytes: unknown) {
+      expect(bytes).toBeInstanceOf(Uint8Array);
+      void this.other?.simulateData(bytes);
     }
-    mocks.multiplayerState.view = legacyDecoded.view;
-    const { unmount } = render(<DraftPodLobby onLeave={vi.fn()} />);
+  }
 
-    expect(screen.getByText("Traditional Draft")).toBeInTheDocument();
-    expect(screen.getByText("3 packs")).toBeInTheDocument();
-    // Merge-base hosts hardcoded Competitive/Swiss even for Casual pods and never published pick_clock.
-    expect(screen.queryByText(/Competitive/)).toBeNull();
-    expect(screen.queryByText(/Timed picks/)).toBeNull();
-    expect(screen.queryByText(/Untimed picks/)).toBeNull();
-    expect(screen.queryByText("Swiss")).toBeNull();
-    unmount();
+  /**
+   * Drives a wire-encoded welcome or reconnect acknowledgement all the way
+   * through `P2PDraftGuest.initialize()` — protocol check, Draft27
+   * compatibility admission, recovery identity persistence, and `viewUpdated`
+   * publication — and returns the exact view published by the guest.
+   */
+  async function admitGuestViewThroughFirstContact(
+    contact: "welcome" | "reconnect",
+    rawView: unknown,
+  ): Promise<DraftPlayerView> {
+    const left = new LinkedDraftConnection();
+    const right = new LinkedDraftConnection();
+    left.other = right;
+    right.other = left;
+    const hostConn = left as unknown as TransportConnection;
+    const guestConn = right as unknown as TransportConnection;
 
-    // Current host publishes explicit policy, pick_clock, and post_draft_play -> badges render accurately.
-    const currentDecoded = validateDraftMessage(wrap({
-      ...mergeBaseLobbyViewPayload(),
-      pod_policy: "Casual",
-      pick_clock: "Untimed",
-      post_draft_play: "TournamentPairings",
-      tournament_format: "SingleElimination",
-    }));
-    if (currentDecoded.type !== "draft_welcome" && currentDecoded.type !== "draft_reconnect_ack") {
-      throw new Error("expected welcome or reconnect ack");
+    const hostSession = createDraftPeerSession(hostConn);
+    hostSession.onMessage((msg) => {
+      if (contact === "welcome" && msg.type === "draft_join") {
+        void hostSession.send({
+          type: "draft_welcome",
+          draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
+          draftToken: "tok-admitted",
+          seatIndex: 1,
+          view: rawView,
+          draftCode: "POD1",
+          workspaceState: null,
+        } as unknown as DraftP2PMessage);
+      } else if (contact === "reconnect" && msg.type === "draft_reconnect") {
+        void hostSession.send({
+          type: "draft_reconnect_ack",
+          draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
+          seatIndex: 1,
+          view: rawView,
+          draftCode: "POD1",
+          workspaceState: null,
+        } as unknown as DraftP2PMessage);
+      }
+    });
+
+    const guest = new P2PDraftGuest(
+      {} as never,
+      "phase2-ABCDE",
+      guestConn,
+      contact === "reconnect"
+        ? { kind: "reconnect", roomCode: "ABCDE", displayName: "Guest", draftToken: "tok-admitted" }
+        : { kind: "new", roomCode: "ABCDE", displayName: "Guest" },
+    );
+    const events: DraftGuestEvent[] = [];
+    guest.onEvent((event) => events.push(event));
+
+    await guest.initialize(undefined, 1);
+
+    const expectedAdmissionEvent = contact === "welcome" ? "joined" : "reconnected";
+    expect(events.some((event) => event.type === expectedAdmissionEvent)).toBe(true);
+    const viewEvent = events.find((event) => event.type === "viewUpdated");
+    expect(viewEvent).toBeDefined();
+    if (!viewEvent || viewEvent.type !== "viewUpdated") {
+      throw new Error("expected guest viewUpdated publication");
     }
-    mocks.multiplayerState.view = currentDecoded.view;
-    render(<DraftPodLobby onLeave={vi.fn()} />);
 
-    expect(screen.getByText("Casual")).toBeInTheDocument();
-    expect(screen.getByText("Untimed picks")).toBeInTheDocument();
-    expect(screen.getByText("Single Elimination")).toBeInTheDocument();
-  });
+    guest.dispose();
+    hostSession.close();
+    return viewEvent.view;
+  }
+
+  it.each(["welcome", "reconnect"] as const)(
+    "F3: admits a merge-base %s through P2PDraftGuest without misleading policy, clock, or count badges, while a current host renders them",
+    async (contact) => {
+      const legacyView = await admitGuestViewThroughFirstContact(contact, mergeBaseLobbyViewPayload());
+      mocks.multiplayerState.view = legacyView;
+      const { unmount } = render(<DraftPodLobby onLeave={vi.fn()} />);
+
+      expect(screen.getByText("Traditional Draft")).toBeInTheDocument();
+      // The merge-base host derived pack_count from the procedure (wrong for a
+      // Cube) and hardcoded Competitive/Swiss without publishing pick_clock, so
+      // every one of those fields is unverified and must not render.
+      expect(screen.queryByText("3 packs")).toBeNull();
+      expect(screen.queryByText(/Competitive/)).toBeNull();
+      expect(screen.queryByText(/Timed picks/)).toBeNull();
+      expect(screen.queryByText(/Untimed picks/)).toBeNull();
+      expect(screen.queryByText("Swiss")).toBeNull();
+      unmount();
+
+      // Current host publishes explicit source, policy, pick_clock, and post_draft_play -> badges render accurately.
+      const currentView = await admitGuestViewThroughFirstContact(contact, {
+        ...mergeBaseLobbyViewPayload(),
+        source: { type: "Set", data: { layout: { UniformByRound: { codes: ["TDM"] } } } },
+        pack_set_codes: ["TDM", "TDM", "TDM"],
+        pod_policy: "Casual",
+        pick_clock: "Untimed",
+        post_draft_play: "TournamentPairings",
+        tournament_format: "SingleElimination",
+      });
+      mocks.multiplayerState.view = currentView;
+      render(<DraftPodLobby onLeave={vi.fn()} />);
+
+      expect(screen.getByText("TDM — Traditional Draft")).toBeInTheDocument();
+      expect(screen.getByText("3 packs")).toBeInTheDocument();
+      expect(screen.getByText("Casual")).toBeInTheDocument();
+      expect(screen.getByText("Untimed picks")).toBeInTheDocument();
+      expect(screen.getByText("Single Elimination")).toBeInTheDocument();
+    },
+  );
+
+  it.each(["welcome", "reconnect"] as const)(
+    "F1: admits a legacy four-pack Cube %s with no unverified pack count, while a current four-pack Cube view displays 4 packs",
+    async (contact) => {
+      // Merge-base host published procedure.packs_per_player (3) even for a
+      // four-pack Traditional Cube pod and omitted source and pick_clock.
+      const legacyCubeView = await admitGuestViewThroughFirstContact(contact, {
+        ...mergeBaseLobbyViewPayload(),
+        kind: "Traditional",
+        pack_count: 3,
+      });
+      mocks.multiplayerState.view = legacyCubeView;
+      const { unmount } = render(<DraftPodLobby onLeave={vi.fn()} />);
+
+      expect(screen.getByText("Traditional Draft")).toBeInTheDocument();
+      expect(screen.queryByText("3 packs")).toBeNull();
+      expect(screen.queryByText("4 packs")).toBeNull();
+      expect(screen.queryByText(/Competitive/)).toBeNull();
+      expect(screen.queryByText(/Timed picks/)).toBeNull();
+      expect(screen.queryByText(/Untimed picks/)).toBeNull();
+      unmount();
+
+      // Current host publishes the four-pack Cube setting through the engine
+      // projection, so guest admission renders the real count and badges.
+      const currentCubeView = await admitGuestViewThroughFirstContact(contact, {
+        ...mergeBaseLobbyViewPayload(),
+        kind: "Traditional",
+        pack_count: 4,
+        pack_sizes: [15, 15, 15, 15],
+        pack_pick_steps: [0, 0, 0, 0],
+        source: { type: "Cube", data: { id: "custom-cube", name: "Vintage Cube" } },
+        pack_set_codes: ["custom-cube", "custom-cube", "custom-cube", "custom-cube"],
+        pod_policy: "Competitive",
+        pick_clock: "Timed",
+        post_draft_play: "TournamentPairings",
+        tournament_format: "Swiss",
+      });
+      mocks.multiplayerState.view = currentCubeView;
+      render(<DraftPodLobby onLeave={vi.fn()} />);
+
+      expect(screen.getByText("Vintage Cube — Traditional Draft")).toBeInTheDocument();
+      expect(screen.getByText("4 packs")).toBeInTheDocument();
+      expect(screen.getByText("Competitive")).toBeInTheDocument();
+      expect(screen.getByText("Timed picks")).toBeInTheDocument();
+      expect(screen.getByText("Swiss")).toBeInTheDocument();
+    },
+  );
 
   it("F3: translates published native pick_clock independently of pod_policy and omits clock when unknown", () => {
     mocks.multiplayerState.transport = "native";

@@ -1885,6 +1885,15 @@ export class P2PDraftHost {
   }
 
   /**
+   * Whether the engine-projected pick-clock classification for this pod is timed.
+   * Shared by the lobby banner and the live pick-timer scheduler so both obey
+   * one authority (`PickClockClassification::for_p2p`).
+   */
+  private isPickClockTimed(): boolean {
+    return this.lobbyMetadata?.pick_clock === "Timed";
+  }
+
+  /**
    * Load the WASM CARD_DB when — and only when — a shared-stack pod actually
    * seats a bot that will read card faces.
    *
@@ -2563,6 +2572,11 @@ export class P2PDraftHost {
     if (this.disconnectedSeats.size > 0) {
       throw new Error("Cannot start draft while a player is reconnecting");
     }
+    // Publish the lobby projection before the draft exists so the pick-clock
+    // eligibility below is the same engine value the banner will show, not a
+    // second client-side inference. Cached when the host was installed, which
+    // is the production path; this also covers a host started without one.
+    await this.ensureLobbyMetadata();
 
     const seed = hostDraftSeed();
     this.draftSeed = seed;
@@ -4304,7 +4318,12 @@ export class P2PDraftHost {
       this.requestHealContinuation();
     }
     if (this.resumeFrozenTimer()) return;
-    if (this.draftStarted && this.podPolicy === "Competitive") {
+    // Recovery must arm from the published classification, not from the pod
+    // policy: the banner and the live clock are one authority, and a restored
+    // pod may predate the current policy defaults while its procedure is the
+    // same. `restoreFromPersisted` awaits `ensureLobbyMetadata` before this
+    // runs; every other caller is an installed host with the projection cached.
+    if (this.draftStarted && this.isPickClockTimed()) {
       const epoch = this.engineEpoch;
       const continuation = (async () => {
         try {
@@ -4480,7 +4499,13 @@ export class P2PDraftHost {
 
   private startPickTimer(pickNumber?: number, durationOverride?: number): void {
     this.clearActiveTimer();
-    if (this.podPolicy !== "Competitive") return;
+    // The eligibility is the engine projection's classification, the same value
+    // published on the lobby banner. Asking `pod_policy` here would be a second
+    // authority: a pod policy or procedure change could leave the badge showing
+    // a clock the host does not arm, or arming one the badge hides. `null`
+    // means the projection has not been published (not an installed host), so
+    // refuse to arm rather than guess.
+    if (!this.isPickClockTimed()) return;
     this.timerContext = "pick";
     const duration = durationOverride ?? pickTimerDurationMs(pickNumber ?? 0);
     this.timerRemainingMs = duration;
@@ -6396,8 +6421,9 @@ export class P2PDraftHost {
       // for it (`refusal_for` refuses a decision from any other seat), and
       // `ReplaceSeatWithBot` on a seat that is already a bot changes nothing.
       // The pick clock recovers it — but `startPickTimer` returns immediately
-      // unless the pod is Competitive, so a CASUAL pod had no recovery at all
-      // and was simply stranded. Pause/Resume is a control the host always has.
+      // unless the published classification is Timed, so a CASUAL (or
+      // all-at-once) pod had no recovery at all and was simply stranded.
+      // Pause/Resume is a control the host always has.
       //
       // Contained, because a resume must not fail on the retry it is offering.
       const view = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
@@ -6948,6 +6974,10 @@ export class P2PDraftHost {
         await this.persistSessionStrict();
       }
 
+      // The restored pod may predate the current lobby projection; load it
+      // before the first pause reconciliation so the pick-clock decision below
+      // is the engine's, not a fallback to the saved pod policy.
+      await this.ensureLobbyMetadata();
       this.reconcileEffectivePause();
 
       const owes = committedStateOwes(view);
@@ -6992,7 +7022,7 @@ export class P2PDraftHost {
    * Nothing else recovers it. The reducer refuses a decision from a non-active
    * seat, so no human can move for the bot; `frozenTimer` is in-memory only and
    * is not persisted, so no clock is re-armed; and `startPickTimer` returns
-   * immediately for any pod that is not `Competitive`. The pod would sit there
+   * immediately unless the published classification is Timed. The pod would sit there
    * with no error, no timer and no legal move available to anybody.
    *
    * Gated on the ENGINE'S OWN discriminators, not on `kind`: `shared_stack` is

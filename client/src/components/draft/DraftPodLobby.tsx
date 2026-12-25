@@ -310,24 +310,31 @@ export function DraftPodLobby({ onLeave }: DraftPodLobbyProps) {
 
   // Derive the lobby header and summary exclusively from the authoritative
   // engine/session view (published for P2P hosts, P2P guests, and native pods).
-  // Compatible pre-metadata P2P hosts omit `pick_clock` and send hardcoded
-  // placeholder values for `pod_policy` ("Competitive") and `tournament_format`
-  // ("Swiss"), so suppress policy and clock badges when `pick_clock` is absent
-  // on a P2P lobby view rather than displaying a misleading claim.
-  const legacyPlaceholderP2PLobby =
+  // A pre-metadata P2P host omits `pick_clock` and sends hardcoded placeholder
+  // values for `pod_policy` ("Competitive") and `tournament_format` ("Swiss").
+  // It also derived `pack_count` from the procedure, which is the wrong value
+  // for a Cube pod (draft start uses the Cube setting, not
+  // `procedure.packs_per_player`). So when `pick_clock` is absent on a P2P lobby
+  // view, every one of those published fields is unverified and is suppressed
+  // rather than displayed as a confident claim. Native views publish the real
+  // clock and keep their policy; a current P2P view always publishes all of
+  // them through the engine projection.
+  const legacyP2PLobby =
     view !== null && !native && view.status === "Lobby" && view.pick_clock === undefined;
   const banner = view !== null
     ? formatLobbyBanner(
         {
           kind: isPodDraftKind(view.kind) ? view.kind : null,
           sourceLabel: sourceLabelFromView(view, t),
-          packCount: typeof view.pack_count === "number" && Number.isInteger(view.pack_count) && view.pack_count > 0
-            ? view.pack_count
-            : null,
-          podPolicy: legacyPlaceholderP2PLobby ? null : (view.pod_policy ?? null),
-          pickClock: legacyPlaceholderP2PLobby ? null : (view.pick_clock ?? null),
-          postDraftPlay: view.post_draft_play ?? null,
-          tournamentFormat: view.tournament_format ?? null,
+          packCount: legacyP2PLobby
+            ? null
+            : typeof view.pack_count === "number" && Number.isInteger(view.pack_count) && view.pack_count > 0
+              ? view.pack_count
+              : null,
+          podPolicy: legacyP2PLobby ? null : (view.pod_policy ?? null),
+          pickClock: legacyP2PLobby ? null : (view.pick_clock ?? null),
+          postDraftPlay: legacyP2PLobby ? null : (view.post_draft_play ?? null),
+          tournamentFormat: legacyP2PLobby ? null : (view.tournament_format ?? null),
         },
         t,
       )

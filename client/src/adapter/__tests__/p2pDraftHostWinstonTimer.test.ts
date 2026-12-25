@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { P2PDraftHost } from "../p2p-draft-host";
-import type { DraftPlayerView, SharedStackPileView, SharedStackView } from "../draft-adapter";
+import type { DraftPlayerView, PickClockClassification, SharedStackPileView, SharedStackView } from "../draft-adapter";
 import * as draftPersistence from "../../services/draftPersistence";
 import { draftLobbyMetadataFixture, draftProcedureFixture } from "./draftProcedureFixture";
 // draft-core's workspace operations cannot load under vitest; contract-faithful
@@ -110,11 +110,12 @@ describe("P2PDraftHost shared-stack pick timer", () => {
   }
 
   async function startedWinstonHost(sharedStack: SharedStackView,
-    // WHAT THE ENGINE ANSWERS. The host no longer scans `legality` for the
-    // first unrefused entry -- `shared_stack::forced_decision` chooses and the
-    // host only dispatches -- so the fixture supplies the engine's answer and
-    // the assertions pin that the host relays exactly it.
-    forcedDecision: "Take" | "Decline" | null = "Take") {
+    // WHAT THE ENGINE ANSWERS.
+    forcedDecision: "Take" | "Decline" | null = "Take",
+    // THE PUBLISHED PICK-CLOCK CLASSIFICATION, from the same projection the
+    // lobby banner reads. One authority.
+    pickClock: PickClockClassification = "Timed",
+    podPolicy: "Competitive" | "Casual" = "Competitive") {
     vi.useFakeTimers();
     const host = new P2PDraftHost(
       { id: "host" } as never,
@@ -124,9 +125,7 @@ describe("P2PDraftHost shared-stack pick timer", () => {
       2,
       "Host",
       "Swiss",
-      // The pod policy `startPickTimer` requires. It is also the DEFAULT the
-      // pod page ships, which is why this path is live rather than hypothetical.
-      "Competitive",
+      podPolicy,
     );
     const submitSharedStackDecisionForSeat = vi.fn(
       async (_seat: number, _pile: number, _decision: string) => winstonView(sharedStack),
@@ -135,11 +134,14 @@ describe("P2PDraftHost shared-stack pick timer", () => {
       timerInterval: ReturnType<typeof setInterval> | null;
       timerContext: string | null;
       mutationQueue: Promise<void>;
+      disconnectedSeats: Map<number, { timer: null }>;
+      reconcileEffectivePause: () => void;
+      startPickTimer: (pickNumber?: number, durationOverride?: number) => void;
     };
     const sharedStackForcedDecision = vi.fn(async (_seat: number) => forcedDecision);
     (host as unknown as { adapter: unknown }).adapter = {
       draftProcedure: vi.fn(async () => WINSTON_PROCEDURE),
-      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture({ pick_clock: pickClock })),
       createMultiplayerDraft: vi.fn(async () => {}),
       getViewForSeat: vi.fn(async () => winstonView(sharedStack)),
       allPicksSubmitted: vi.fn(async () => false),
@@ -149,7 +151,7 @@ describe("P2PDraftHost shared-stack pick timer", () => {
 
     await host.initialize();
     await host.startDraft(false);
-    return { host, privateHost, submitSharedStackDecisionForSeat, sharedStackForcedDecision };
+    return { host, privateHost, submitSharedStackDecisionForSeat, sharedStackForcedDecision, pickClock };
   }
 
   /** Runs the clock to zero and lets the detached expiry mutation settle. */
@@ -241,6 +243,162 @@ describe("P2PDraftHost shared-stack pick timer", () => {
     // The ACTIVE seat (1), the ENGINE's cursor (2), and the engine's own first
     // legal decision. Not seat 0, and not a pile chosen here.
     expect(submitSharedStackDecisionForSeat).toHaveBeenCalledWith(1, 2, "Take");
+  });
+
+  it("refuses to arm the pick clock for a Casual pod whose engine projection says Untimed, even though pod policy is Competitive", async () => {
+    const sharedStack: SharedStackView = {
+      main_stack_remaining: 11,
+      total_cards: 20,
+      active_seat: 1,
+      active_pile: 0,
+      piles: [pile(0, null, null), pile(1, "PileNotActive", "PileNotActive"), pile(2, "PileNotActive", "PileNotActive")],
+      decisions: 5,
+      history: [],
+      forced_draw: null,
+    };
+    const { privateHost } = await startedWinstonHost(sharedStack, "Take", "Untimed");
+
+    expect(privateHost.timerContext).toBeNull();
+    expect(privateHost.timerInterval).toBeNull();
+  });
+
+  it("refuses to arm the pick clock for an all-at-once pod whose projection says Inapplicable", async () => {
+    const sharedStack: SharedStackView = {
+      main_stack_remaining: 11,
+      total_cards: 20,
+      active_seat: 1,
+      active_pile: 0,
+      piles: [pile(0, null, null), pile(1, "PileNotActive", "PileNotActive"), pile(2, "PileNotActive", "PileNotActive")],
+      decisions: 5,
+      history: [],
+      forced_draw: null,
+    };
+    const { privateHost } = await startedWinstonHost(sharedStack, "Take", "Inapplicable");
+
+    expect(privateHost.timerContext).toBeNull();
+    expect(privateHost.timerInterval).toBeNull();
+  });
+
+  it("arms on start and re-arms across pause/resume strictly from the engine pick_clock classification, not podPolicy", async () => {
+    const sharedStack: SharedStackView = {
+      main_stack_remaining: 11,
+      total_cards: 20,
+      active_seat: 1,
+      active_pile: 0,
+      piles: [pile(0, null, null), pile(1, "PileNotActive", "PileNotActive"), pile(2, null, null)],
+      decisions: 5,
+      history: [],
+      forced_draw: null,
+    };
+
+    // Competitive pod whose engine projection says Untimed: pause -> resume
+    // transition must NOT re-arm the pick timer.
+    const untimed = await startedWinstonHost(sharedStack, "Take", "Untimed", "Competitive");
+    expect(untimed.privateHost.timerContext).toBeNull();
+    Reflect.set(untimed.privateHost, "paused", true);
+    Reflect.set(untimed.privateHost, "manualPause", false);
+    Reflect.set(untimed.privateHost, "frozenTimer", null);
+    untimed.privateHost.disconnectedSeats.clear();
+    untimed.privateHost.reconcileEffectivePause();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(untimed.privateHost.timerContext).toBeNull();
+    expect(untimed.privateHost.timerInterval).toBeNull();
+    await untimed.host.dispose();
+
+    // Casual pod whose engine projection says Timed: start arms the pick timer,
+    // and a pause -> resume transition with no frozen timer re-arms it from the
+    // engine projection rather than skipping because podPolicy is Casual.
+    const timed = await startedWinstonHost(sharedStack, "Take", "Timed", "Casual");
+    expect(timed.privateHost.timerContext).toBe("pick");
+    expect(timed.privateHost.timerInterval).not.toBeNull();
+    Reflect.set(timed.privateHost, "paused", true);
+    Reflect.set(timed.privateHost, "manualPause", false);
+    Reflect.set(timed.privateHost, "frozenTimer", null);
+    if (timed.privateHost.timerInterval) clearInterval(timed.privateHost.timerInterval);
+    timed.privateHost.timerInterval = null;
+    timed.privateHost.timerContext = null;
+    timed.privateHost.disconnectedSeats.clear();
+    timed.privateHost.reconcileEffectivePause();
+    await vi.waitFor(() => expect(timed.privateHost.timerContext).toBe("pick"));
+    expect(timed.privateHost.timerInterval).not.toBeNull();
+    await timed.host.dispose();
+  });
+
+  it("restoreFromPersisted loads the engine pick_clock projection and re-arms on recovery from it rather than podPolicy", async () => {
+    const sharedStack: SharedStackView = {
+      main_stack_remaining: 11,
+      total_cards: 20,
+      active_seat: 1,
+      active_pile: 0,
+      piles: [pile(0, null, null), pile(1, "PileNotActive", "PileNotActive"), pile(2, null, null)],
+      decisions: 5,
+      history: [],
+      forced_draw: null,
+    };
+
+    for (const scenario of [
+      { podPolicy: "Competitive" as const, pickClock: "Untimed" as const, expectArmed: false },
+      { podPolicy: "Casual" as const, pickClock: "Timed" as const, expectArmed: true },
+    ]) {
+      vi.useFakeTimers();
+      const host = new P2PDraftHost(
+        { id: "host-recover" } as never,
+        () => () => {},
+        { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+        "Winston",
+        2,
+        "Host",
+        "Swiss",
+        scenario.podPolicy,
+      );
+      const draftLobbyMetadata = vi.fn(async () => draftLobbyMetadataFixture({ pick_clock: scenario.pickClock }));
+      (host as unknown as { adapter: unknown }).adapter = {
+        draftProcedure: vi.fn(async () => WINSTON_PROCEDURE),
+        draftLobbyMetadata,
+        importSession: vi.fn(async () => winstonView(sharedStack)),
+        getViewForSeat: vi.fn(async () => winstonView(sharedStack)),
+        setSeatConnected: vi.fn(async () => winstonView(sharedStack)),
+        exportSession: vi.fn(async () => "{}"),
+      };
+      const privateHost = host as unknown as {
+        paused: boolean;
+        timerContext: string | null;
+        timerInterval: ReturnType<typeof setInterval> | null;
+        detachedContinuations: Set<Promise<void>>;
+      };
+      // Simulate resuming out of an effective pause with no frozen timer in memory.
+      privateHost.paused = true;
+
+      await host.restoreFromPersisted({
+        persistenceId: `recover-${scenario.pickClock}`,
+        roomCode: "ABCDE",
+        kind: "Winston",
+        podSize: 2,
+        hostDisplayName: "Host",
+        tournamentFormat: "Swiss",
+        podPolicy: scenario.podPolicy,
+        seatTokens: {},
+        seatNames: { 0: "Host" },
+        kickedTokens: [],
+        draftStarted: true,
+        draftCode: "REC1",
+        draftSessionJson: JSON.stringify({ status: "Drafting" }),
+        poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+      });
+      await Promise.allSettled([...privateHost.detachedContinuations]);
+
+      expect(draftLobbyMetadata).toHaveBeenCalledOnce();
+      if (scenario.expectArmed) {
+        expect(privateHost.timerContext).toBe("pick");
+        expect(privateHost.timerInterval).not.toBeNull();
+      } else {
+        expect(privateHost.timerContext).toBeNull();
+        expect(privateHost.timerInterval).toBeNull();
+      }
+      await host.dispose();
+      vi.useRealTimers();
+    }
   });
 
   /**

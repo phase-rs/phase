@@ -2381,6 +2381,7 @@ describe("P2PDraftHost persistence disposal", () => {
           createMultiplayerDraft: ReturnType<typeof vi.fn>;
           getViewForSeat: ReturnType<typeof vi.fn>;
           exportSession: ReturnType<typeof vi.fn>;
+          draftLobbyMetadata: ReturnType<typeof vi.fn>;
           draftProcedure: ReturnType<typeof vi.fn>;
           submitPickForSeat: ReturnType<typeof vi.fn>;
           setSeatConnected: ReturnType<typeof vi.fn>;
@@ -2426,10 +2427,12 @@ describe("P2PDraftHost persistence disposal", () => {
           "ABCDE",
         );
         const priv = host as unknown as TimerTestHost;
+        Reflect.set(priv, "lobbyMetadata", draftLobbyMetadataFixture({ pick_clock: "Timed" }));
         priv.adapter = {
           createMultiplayerDraft: vi.fn(async () => draftingView(1)),
           getViewForSeat: vi.fn(async () => draftingView(1)),
           exportSession: vi.fn(async () => "{\"status\":\"Drafting\"}"),
+          draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture({ pick_clock: "Timed" })),
           draftProcedure: vi.fn(async () => ({
             pod_size: 2,
             human_seats: 2,
@@ -3911,6 +3914,7 @@ describe("P2PDraftHost persistence disposal", () => {
         rebind: vi.fn(),
       });
       priv.draftStarted = true;
+      Reflect.set(priv, "lobbyMetadata", draftLobbyMetadataFixture({ pick_clock: "Timed" }));
       const events: DraftHostEvent[] = [];
       host.onEvent((event) => events.push(event));
 
@@ -4010,6 +4014,7 @@ describe("P2PDraftHost persistence disposal", () => {
       const priv = host as unknown as RetryHost;
       const reduced: number[] = [...(options.reducedAlready ?? [])];
       priv.draftStarted = true;
+      Reflect.set(priv, "lobbyMetadata", draftLobbyMetadataFixture({ pick_clock: "Timed" }));
       priv.activePodSize = options.podSize;
       const sends: Record<number, string[]> = {};
       for (let seat = 1; seat < options.podSize; seat++) {
@@ -4083,6 +4088,7 @@ describe("P2PDraftHost persistence disposal", () => {
       const events: string[] = [];
       host.onEvent((event) => { events.push(event.type); });
       priv.draftStarted = true;
+      Reflect.set(priv, "lobbyMetadata", draftLobbyMetadataFixture({ pick_clock: "Timed" }));
       priv.adapter = {
         getViewForSeat: vi.fn(async () => simpleDraftingView({
           status: reduced.length >= 1 ? "Deckbuilding" : "Drafting",
@@ -4339,6 +4345,7 @@ describe("P2PDraftHost persistence disposal", () => {
       const host = makePersistentPodHost({ podSize: 1, podPolicy: "Competitive" });
       const priv = host as unknown as RetryHost;
       priv.draftStarted = true;
+      Reflect.set(priv, "lobbyMetadata", draftLobbyMetadataFixture({ pick_clock: "Timed" }));
       priv.adapter = {
         getViewForSeat: vi.fn(async () => simpleDraftingView()),
         exportSession: vi.fn(async () => "{}"),
@@ -4653,6 +4660,13 @@ describe("P2PDraftHost persistence disposal", () => {
       host.onEvent((event) => { events.push(event); });
       const sessions = new Map<number, OwedSession>();
       priv.draftStarted = true;
+      Reflect.set(
+        priv,
+        "lobbyMetadata",
+        draftLobbyMetadataFixture({
+          pick_clock: (options.podPolicy ?? "Casual") === "Competitive" ? "Timed" : "Untimed",
+        }),
+      );
       priv.activePodSize = podSize;
       for (let seat = 1; seat < podSize; seat++) {
         const session = fakeSession();
@@ -4790,6 +4804,9 @@ describe("P2PDraftHost persistence disposal", () => {
         setSeatConnected: vi.fn(async () => view(0)),
         exportSession: vi.fn(async () => JSON.stringify({ log })),
         allPicksSubmitted: vi.fn(async () => false),
+        draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture({
+          pick_clock: podPolicy === "Competitive" ? "Timed" : "Untimed",
+        })),
         submitPickForSeat: vi.fn(async (seat: number) => {
           if (picked.has(seat)) throw new Error(`SeatAlreadyPickedThisRound ${seat}`);
           picked.add(seat);
@@ -8029,6 +8046,16 @@ describe("P2PDraftHost persistence disposal", () => {
           priv.seatNames.set(seat, `Guest ${seat}`);
         }
         priv.adapter = options.adapter;
+        // The pick-clock arm reads the published projection; give the pod the
+        // clock its policy implies so the timing tests exercise the same
+        // authority the banner uses.
+        Reflect.set(
+          priv,
+          "lobbyMetadata",
+          draftLobbyMetadataFixture({
+            pick_clock: options.podPolicy === "Competitive" ? "Timed" : "Untimed",
+          }),
+        );
         return { host, priv, events, sessions };
       }
 

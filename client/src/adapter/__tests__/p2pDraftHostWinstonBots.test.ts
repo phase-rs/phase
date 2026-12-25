@@ -949,7 +949,9 @@ describe("P2PDraftHost Winston heal continuation", () => {
     });
     const adapter: Record<string, ReturnType<typeof vi.fn>> = {
       draftProcedure: vi.fn(async () => WINSTON_PROCEDURE),
-      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture({
+        pick_clock: podPolicy === "Competitive" ? "Timed" : "Untimed",
+      })),
       createMultiplayerDraft: vi.fn(async () => {}),
       loadCardDatabase: vi.fn(async () => 0),
       exportSession: vi.fn(async () => "{}"),

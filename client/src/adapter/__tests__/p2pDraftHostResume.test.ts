@@ -21,6 +21,7 @@ import { EMPTY_DRAFT_POOL_GROUPS } from "../draft-adapter";
 import type { DraftPlayerView, PairingView } from "../draft-adapter";
 import type { DraftMatchBinding, DraftMatchLaunch, DraftRoomBinding } from "../../network/draftProtocol";
 import type { PersistedDraftHostSession } from "../../services/draftPersistence";
+import { draftLobbyMetadataFixture } from "./draftProcedureFixture";
 
 function pairing(round: number, table: number): PairingView {
   return {
@@ -120,6 +121,7 @@ function makeHost(restoredView: DraftPlayerView, kind: "Premier" | "Traditional"
   const adapter = (host as unknown as { adapter: Record<string, unknown> })
     .adapter;
   adapter.importSession = vi.fn(async () => restoredView);
+  adapter.draftLobbyMetadata = vi.fn(async () => draftLobbyMetadataFixture({ pick_clock: "Untimed" }));
   adapter.generatePairings = vi.fn(async () =>
     viewFor("MatchInProgress", restoredView.current_round + 1, [
       pairing(restoredView.current_round + 1, 0),
