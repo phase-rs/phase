@@ -26,8 +26,9 @@ const flown = new WeakSet<GameEvent>();
 /** When each copy that may fly was shown, on a visible page. */
 const shown = new WeakMap<GameEvent, number>();
 /**
- * The spells copied since a player last had priority. One effect can make its copies
- * over several updates, with a choice of targets after each: only the first of them flies.
+ * The spells copied since a player last had priority. For each original spell, only its
+ * first copy before players next receive priority is eligible to fly, even when target
+ * choices span several updates.
  */
 const beingCopied = new Set<ObjectId>();
 /** The boxes opened for flights in progress: how many flights need each, and its inline value before. */
