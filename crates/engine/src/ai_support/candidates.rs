@@ -5336,17 +5336,10 @@ fn priority_actions_with_probe_inner(
             .battlefield
             .iter()
             .copied()
-            .filter(|&cid| {
-                state.objects.get(&cid).is_some_and(|c| {
-                    c.controller == player
-                        && !c.tapped
-                        && c.card_types.core_types.contains(&CoreType::Creature)
-                })
-                // CR 701.26a + CR 508.1f: crew/saddle/station all tap the chosen
-                // creature, so a "can't become tapped" creature is never eligible
-                // (attacking, CR 508.1f, is the only exemption and is not a cost).
-                && !crate::game::restrictions::object_cant_tap(state, cid)
-            })
+            // CR 701.26a + CR 508.1f: crew/saddle/station all tap the chosen
+            // creature, so a "can't become tapped" creature is never eligible
+            // (attacking, CR 508.1f, is the only exemption and is not a cost).
+            .filter(|&cid| crate::game::engine::is_tappable_creature_for_cost(state, cid, player))
             .collect();
         // CR 702.122a: Crew additionally excludes creatures with a "can't crew"
         // static (card-identity authority `object_has_cant_crew`, which depends

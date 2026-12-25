@@ -9,7 +9,6 @@
 use crate::game::engine::{EngineError, PriorityAnnouncementFacadeAccess, PriorityPrincipal};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::static_abilities::object_crew_power_contribution;
-use crate::types::card_type::CoreType;
 use crate::types::game_state::GameState;
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
@@ -110,12 +109,7 @@ pub(in crate::game) fn priority_tap_payment_announcements(
 ) -> PriorityTapPaymentAnnouncements {
     let controller = principal.semantic_holder();
     let can_tap_creature = |object_id: ObjectId| {
-        state.objects.get(&object_id).is_some_and(|object| {
-            object.controller == controller
-                && !object.tapped
-                && object.card_types.core_types.contains(&CoreType::Creature)
-                && !super::restrictions::object_cant_tap(state, object_id)
-        })
+        super::engine::is_tappable_creature_for_cost(state, object_id, controller)
     };
     let sorcery_speed = super::restrictions::is_sorcery_speed_window(state, controller);
     let mut crew = Vec::new();

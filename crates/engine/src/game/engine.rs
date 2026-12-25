@@ -23924,7 +23924,7 @@ fn mana_unit_eligible_for_cost(
 
 const SPLIT_SECOND_ACTIVATION_REFUSAL: &str = "Split second prevents activating a non-mana ability";
 
-/// CR 602.5 + CR 702.61a: refuse a keyword activation of `source_id` that
+/// CR 602.5 + CR 702.61a + CR 702.26b: refuse a keyword activation of `source_id` that
 /// [`super::casting::non_mana_keyword_activation_block_reason`] prohibits.
 /// `keyword_rule` is the keyword's own rule number, quoted in the refusal.
 fn check_keyword_activation_allowed(
@@ -23948,6 +23948,11 @@ fn check_keyword_activation_allowed(
         Some(NonManaKeywordActivationBlock::CantActivateDuring) => {
             Err(EngineError::ActionNotAllowed(format!(
                 "Activated abilities of this permanent can't be activated at this time (CR 602.5 + {keyword_rule})"
+            )))
+        }
+        Some(NonManaKeywordActivationBlock::PhasedOut) => {
+            Err(EngineError::ActionNotAllowed(format!(
+                "Phased-out permanents cannot activate abilities (CR 702.26b + {keyword_rule})"
             )))
         }
     }
@@ -24135,8 +24140,8 @@ fn handle_equip_activation(
 /// cost right now?
 ///
 /// Composes the two halves the crew payment path enforces — the tappability rule
-/// in [`is_tappable_creature_for_cost`] (controlled, untapped, a creature, and
-/// not under a `CantTap` restriction) and the `CantCrew` static — into one
+/// in [`is_tappable_creature_for_cost`] (phased in, controlled, untapped, a creature,
+/// and not under a `CantTap` restriction) and the `CantCrew` static — into one
 /// named authority.
 ///
 /// `pub` so consumers outside this module (`phase-ai`'s
@@ -24149,9 +24154,17 @@ pub fn creature_can_pay_crew(state: &GameState, id: ObjectId, player: PlayerId) 
         && !super::static_abilities::object_has_cant_crew(state, id)
 }
 
-fn is_tappable_creature_for_cost(state: &GameState, id: ObjectId, player: PlayerId) -> bool {
+/// Whether `player` can tap this creature to pay for crew, saddle or station
+/// (CR 702.122a, CR 702.171a, CR 702.184a). CR 702.26b: a phased-out creature is
+/// treated as though it does not exist, so it can't pay.
+pub(crate) fn is_tappable_creature_for_cost(
+    state: &GameState,
+    id: ObjectId,
+    player: PlayerId,
+) -> bool {
     state.objects.get(&id).is_some_and(|o| {
-        o.controller == player
+        o.is_phased_in_permanent()
+            && o.controller == player
             && !o.tapped
             && o.card_types
                 .core_types
@@ -24481,7 +24494,8 @@ fn handle_crew_announcement(
             .objects
             .get(&cid)
             .ok_or_else(|| EngineError::InvalidAction("Creature no longer exists".to_string()))?;
-        if obj.zone != Zone::Battlefield || obj.tapped {
+        // CR 702.26b: a phased-out creature can't pay.
+        if !obj.is_phased_in_permanent() || obj.tapped {
             return Err(EngineError::InvalidAction(
                 "Creature is no longer eligible for crewing".to_string(),
             ));
@@ -24648,7 +24662,8 @@ fn handle_station_announcement(
         .objects
         .get(&creature_id)
         .ok_or_else(|| EngineError::InvalidAction("Creature no longer exists".to_string()))?;
-    if creature.zone != Zone::Battlefield
+    // CR 702.26b: a phased-out creature can't pay.
+    if !creature.is_phased_in_permanent()
         || creature.controller != player
         || creature.tapped
         || !creature
@@ -24830,7 +24845,8 @@ fn handle_saddle_announcement(
             .objects
             .get(&cid)
             .ok_or_else(|| EngineError::InvalidAction("Creature no longer exists".to_string()))?;
-        if obj.zone != Zone::Battlefield || obj.tapped {
+        // CR 702.26b: a phased-out creature can't pay.
+        if !obj.is_phased_in_permanent() || obj.tapped {
             return Err(EngineError::InvalidAction(
                 "Creature is no longer eligible for saddling".to_string(),
             ));
