@@ -1521,7 +1521,7 @@ fn untargeted_zone_pool(
     // "creature you control" needs "you" to resolve to the *target* player
     // (not the caster), we pass `filter_controller` explicitly. Include the
     // resolving ability so `Owned { ScopedPlayer }` reads `scoped_player`.
-    let eligible = resolution_zone_candidates(
+    let mut eligible = resolution_zone_candidates(
         state,
         ability,
         target_filter,
@@ -1529,10 +1529,69 @@ fn untargeted_zone_pool(
         &scan_zones,
         destination,
     );
+    withhold_unhostable_auras(state, ability, destination, &mut eligible);
     UntargetedZonePool {
         scan_zones,
         eligible,
     }
+}
+
+/// CR 303.4g + CR 608.2d: drop from a battlefield pick every Aura card nothing
+/// can host. It would stay in its zone, so choosing it is impossible (Vault 101:
+/// Birthday Party ruling: "If the Aura can't legally be attached to anything,
+/// you can't choose to put it onto the battlefield at all."). A pick whose
+/// effect names the host ([`untargeted_pick_attach_host`]) is CR 303.4i's and is
+/// left alone.
+fn withhold_unhostable_auras(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    destination: Zone,
+    eligible: &mut Vec<ObjectId>,
+) {
+    if destination != Zone::Battlefield || untargeted_pick_attach_host(state, ability).is_some() {
+        return;
+    }
+    let Effect::ChangeZone {
+        enters_under,
+        enter_transformed: transformed,
+        face_down_profile: face_down,
+        ..
+    } = &ability.effect
+    else {
+        return;
+    };
+    // CR 110.2a: the enchant ability is read for the player the Aura enters
+    // under. `resolve` reports an unresolvable reference itself.
+    let Ok(entering_controller) =
+        resolve_enters_under_player(state, ability, "ChangeZone", enters_under.as_ref())
+    else {
+        return;
+    };
+    // CR 611.2e + CR 614.12: judged with the effect the entry will carry.
+    let entry_effect = crate::game::effects::with_entry_effect(state, ability);
+    eligible.retain(|&id| {
+        let Some(from) = state.objects.get(&id).map(|object| object.zone) else {
+            return true;
+        };
+        if from == Zone::Battlefield {
+            return true;
+        }
+        let mut entry = ProposedEvent::zone_change(id, from, destination, Some(ability.source_id));
+        if let ProposedEvent::ZoneChange {
+            controller_override,
+            enter_transformed,
+            face_down_profile,
+            with_entry_effect,
+            ..
+        } = &mut entry
+        {
+            *controller_override = entering_controller;
+            *enter_transformed = *transformed;
+            *face_down_profile = face_down.clone().map(Box::new);
+            *with_entry_effect = entry_effect.clone();
+        }
+        !crate::game::zone_pipeline::aura_entry_lacks_legal_host(state, entry)
+    });
 }
 
 /// CR 118.12 + CR 118.3 + CR 608.2d: an optional move whose objects the player

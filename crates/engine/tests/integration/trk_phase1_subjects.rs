@@ -2115,6 +2115,100 @@ fn vault_101_second_chapter_puts_your_aura_on_a_legal_creature() {
     }
 }
 
+/// Vault 101's second chapter resolved up to its first choice, on a board `stage`
+/// sets up. Checks that the chapter ability was put on the stack.
+fn vault_second_chapter_on<T>(stage: impl FnOnce(&mut GameScenario) -> T) -> (GameRunner, T) {
+    let (mut scenario, saga) = next_chapter_scenario(VAULT_101_NAME, VAULT_101, 1);
+    let staged = stage(&mut scenario);
+    let mut runner = scenario.build();
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(
+        runner.state().objects[&saga]
+            .counters(Reader::Outside)
+            .get(&CounterType::Lore),
+        Some(&2)
+    );
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == saga),
+        "chapter II is on the stack"
+    );
+    runner.advance_until_stack_empty();
+    (runner, staged)
+}
+
+/// The put is not offered and P0's two Pacifisms stay where they are.
+fn assert_vault_withholds_pacifisms(runner: &GameRunner, (hand, graveyard): (ObjectId, ObjectId)) {
+    finished(runner);
+    assert_eq!(runner.state().objects[&hand].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&graveyard].zone, Zone::Graveyard);
+}
+
+// CR 303.4g + CR 608.2d: "If the Aura can't legally be attached to anything, you
+// can't choose to put it onto the battlefield at all." (Vault 101 ruling)
+#[test]
+fn vault_101_second_chapter_withholds_auras_nothing_can_host() {
+    let (runner, pacifisms) = vault_second_chapter_on(|scenario| vault_pacifisms(scenario, P0));
+    assert_vault_withholds_pacifisms(&runner, pacifisms);
+}
+
+// CR 702.16c: a creature that can't be enchanted by the Aura is no host for it.
+#[test]
+fn vault_101_second_chapter_withholds_auras_from_a_protected_creature() {
+    let (runner, pacifisms) = vault_second_chapter_on(|scenario| {
+        scenario
+            .add_creature(P0, "Black Knight", 2, 2)
+            .from_oracle_text_with_keywords(
+                &["First strike", "Protection"],
+                "First strike\nProtection from white",
+            );
+        vault_pacifisms(scenario, P0)
+    });
+    assert_vault_withholds_pacifisms(&runner, pacifisms);
+}
+
+// CR 303.4g + CR 608.2d: an Aura nothing can host is left out of the choice while
+// the Equipment beside it is offered.
+#[test]
+fn vault_101_second_chapter_offers_equipment_without_the_unhostable_aura() {
+    let (mut runner, (equipment, pacifisms)) = vault_second_chapter_on(|scenario| {
+        (vault_equipment(scenario, P0), vault_pacifisms(scenario, P0))
+    });
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    let WaitingFor::EffectZoneChoice { player, cards, .. } = &runner.state().waiting_for else {
+        panic!("expected a card choice: {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(cards.len(), 2, "only the Equipment: {cards:?}");
+    assert!(cards.contains(&equipment.0) && cards.contains(&equipment.1));
+    for aura in [pacifisms.0, pacifisms.1] {
+        assert!(runner
+            .act(GameAction::SelectCards { cards: vec![aura] })
+            .is_err());
+    }
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![equipment.1],
+        })
+        .unwrap();
+    assert_eq!(runner.state().objects[&equipment.1].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&pacifisms.0].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&pacifisms.1].zone, Zone::Graveyard);
+}
+
 // CR 608.2d: declining the put moves nothing and opens no attach option.
 #[test]
 fn vault_101_second_chapter_declines() {

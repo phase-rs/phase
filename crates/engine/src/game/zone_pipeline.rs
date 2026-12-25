@@ -10204,6 +10204,19 @@ pub(crate) fn consult_aura_host_post_replace(
     }
 }
 
+/// CR 303.4f + CR 303.4g + CR 608.2d: whether `event`, a proposed battlefield
+/// entry, would leave its Aura where it is because nothing can host it, read
+/// before a player is offered the card. Asks the consult delivery itself asks,
+/// so the offer and the entry can't disagree. An entrant that isn't an Aura as
+/// it would enter (including one entering face down, CR 708.2a) never answers
+/// `true`. Replacement effects that would alter the entry are not simulated.
+pub(crate) fn aura_entry_lacks_legal_host(state: &GameState, mut event: ProposedEvent) -> bool {
+    matches!(
+        consult_aura_host_post_replace(state, &mut event, None),
+        AuraHostPostReplaceOutcome::Remained | AuraHostPostReplaceOutcome::UnhostedOwnersGraveyard
+    )
+}
+
 /// One shared terminal for a replaced zone change that may surface an Aura
 /// host choice.
 pub(crate) enum AuraAwareZoneDelivery {
