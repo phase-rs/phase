@@ -176,7 +176,7 @@ fn white_mana_battery_adds_one_white_per_charge() {
     battery("White Mana Battery", ManaType::White);
 }
 
-// CR 118.12: the targeted spell's controller may pay the stated cost.
+// CR 118.12a: the targeted spell's controller may pay the stated cost.
 fn payment(r: &mut GameRunner, amount: u32, pay: bool) -> Vec<GameEvent> {
     let WaitingFor::UnlessPayment {
         player: P0,
@@ -669,7 +669,8 @@ fn smoldering_egg_counts_mana_spent_and_transforms_at_seven_or_more() {
         settled(&r);
         assert_eq!(count(&r, egg, marker("ember")), 0);
         for (total, spell) in draws {
-            // CR 601.2h: Baral discounts each three-mana sorcery to two.
+            // CR 601.2f + CR 601.2h: Baral reduces each sorcery's total cost to two
+            // mana, which the caster pays.
             let before = r.state().players[0].mana_pool.total();
             r.cast(spell).resolve().assert_hand_drawn(P0, 2);
             settled(&r);
