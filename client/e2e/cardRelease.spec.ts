@@ -835,13 +835,19 @@ test.describe("desktop, a second drop during the first flight", () => {
     await page.waitForTimeout(500);
     await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
 
+    /** The flying card's place at each stepped frame. */
+    const trail: number[] = [];
+    const step = async () => {
+      await page.clock.runFor(16);
+      trail.push(await faceX(flying));
+    };
     /** Let go, and step to the frame that shows the new order. The card's place one frame before it. */
     const drop = async (expected: number[]) => {
       await page.mouse.up();
       let before = await faceX(flying);
       for (let i = 0; i < 10 && (await shownHand(page)).join() !== expected.join(); i++) {
         before = await faceX(flying);
-        await page.clock.runFor(16);
+        await step();
       }
       expect(await shownHand(page)).toEqual(expected);
       return before;
@@ -854,19 +860,24 @@ test.describe("desktop, a second drop during the first flight", () => {
     await page.mouse.down();
     for (const part of [0.5, 1]) {
       await page.mouse.move(grab.x + (target - grab.x) * part, grab.y);
-      await page.clock.runFor(16);
+      await step();
     }
     const latest = [other, first, flying, second, third, ...between];
     const before = await drop(latest);
 
     const path = [await faceX(flying)];
-    expect(Math.abs(path[0] - before), "it starts from where it is painted").toBeLessThan(cardWidth / 8);
+    const earlier = trail.slice(-4);
     for (let i = 0; i < 90; i++) {
       await page.clock.runFor(16);
       path.push(await faceX(flying));
     }
     const walked = path.slice(1).reduce((sum, x, i) => sum + Math.abs(x - path[i]), 0);
-    expect(walked - Math.abs(path[path.length - 1] - path[0]), "it turned round on its way").toBeLessThan(cardWidth / 25);
+    // The frame that takes the new order is an ordinary frame of the flight: no longer a step than its neighbours.
+    const frames = `before ${[...earlier, before].map(Math.round)}, after ${path.slice(0, 5).map(Math.round)}`;
+    const neighbour = Math.max(Math.abs(before - earlier[earlier.length - 2]), Math.abs(path[1] - path[0]));
+    expect.soft(Math.abs(path[0] - before), `it starts from where it is painted: ${frames}`)
+      .toBeLessThan(neighbour + cardWidth / 25);
+    expect.soft(walked - Math.abs(path[path.length - 1] - path[0]), `it turned round on its way: ${frames}`).toBeLessThan(cardWidth / 25);
     expect(Math.abs(path[path.length - 1] - thirdSlot), "it rests in its latest slot").toBeLessThan(2);
 
     // All of it before the engine answered the first drop. That answer changes nothing on screen.
