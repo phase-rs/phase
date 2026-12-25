@@ -55,15 +55,13 @@ export function DraftPickGuide({
       className={`rounded-lg border border-cyan-400/30 bg-slate-950/85 px-3 py-2 text-slate-100 shadow-lg backdrop-blur ${className}`}
     >
       <div className="flex flex-wrap items-center gap-2 text-[0.7rem] uppercase tracking-wider text-cyan-300/90">
-        <span>Draft pick suggestion</span>
-        <span className="rounded bg-cyan-400/15 px-1.5 py-0.5 font-semibold text-cyan-100">{top.grade}</span>
-        <span className="tabular-nums">{top.score.toFixed(1)}/10</span>
+        <span>Suggested pick</span>
       </div>
       <div className="mt-0.5 text-sm font-semibold text-white">{top.name}</div>
       <div className="text-xs text-slate-300">{top.reason}</div>
       {runnerUp && (
         <div className="mt-0.5 text-[0.7rem] text-slate-400">
-          Backup: {runnerUp.name} ({runnerUp.score.toFixed(1)})
+          Backup: {runnerUp.name} — {runnerUp.reason}
         </div>
       )}
       <div className="mt-1 text-[0.68rem] text-slate-500">

@@ -35,9 +35,9 @@ describe("DraftPickGuide", () => {
     const scorer = fakeScorer();
     render(<DraftPickGuide view={view} scorer={scorer} />);
     const panel = screen.getByTestId("draft-pick-guide");
+    expect(panel.textContent).toContain("Suggested pick");
     expect(panel.textContent).toContain("Rare Dragon");
-    expect(panel.textContent).toContain("A");
-    expect(panel.textContent).toContain("8.5/10");
+    expect(panel.textContent).not.toContain("/10");
     expect(panel.textContent).toContain("Rare power");
     expect(panel.textContent).toContain("Common Bear");
     expect(scorer).toHaveBeenCalledTimes(2);

@@ -2,6 +2,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod economy;
+pub mod enjoyment;
 pub mod ranked;
 pub mod share;
 
@@ -59,6 +60,24 @@ impl AppState {
         self.clock = Clock::fixed(ms);
         self
     }
+
+    pub fn curated_count(&self, format_id: &str) -> usize {
+        self.premades.curated_count(format_id)
+    }
+
+    /// A format is ready for Play Now / Spotlight only when it has at least
+    /// `MIN_CURATED_DECKS` real curated decks and is a queueable two-seat format.
+    pub fn format_ready(&self, fmt: &format_catalog::CatalogFormat) -> bool {
+        fmt.queueable && fmt.seats == 2 && self.curated_count(&fmt.id) >= config::MIN_CURATED_DECKS
+    }
+
+    /// Rotation catalog restricted to ready formats, so Spotlight never
+    /// promotes a format whose loaner decks would be a bare basic land pile.
+    pub fn rotation_catalog(&self) -> FormatCatalog {
+        let mut c = (*self.catalog).clone();
+        c.formats.retain(|f| self.format_ready(f));
+        c
+    }
 }
 
 pub fn router(state: AppState) -> Router {
@@ -78,6 +97,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/queue/join", post(queue_join))
         .route("/api/queue/poll", get(queue_poll))
         .route("/api/queue/leave", post(queue_leave))
+        .route("/api/quick-match", get(quick_match))
+        .route("/api/cards", get(cards_api))
+        .route(
+            "/api/enjoyment",
+            get(enjoyment::enjoyment_get).post(enjoyment::enjoyment_post),
+        )
+        .route("/api/heirloom", get(heirloom_rules))
         .route("/api/auth/signup", post(signup))
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
@@ -195,12 +221,24 @@ async fn catalog_api(State(state): State<AppState>, Query(q): Query<CatalogQuery
                 || f.description.to_ascii_lowercase().contains(&needle)
         })
         .collect();
+    let formats: Vec<Value> = formats
+        .into_iter()
+        .map(|f| {
+            let mut v = json!(f);
+            v["ready"] = json!(state.format_ready(f));
+            v["curated_decks"] = json!(state.curated_count(&f.id));
+            v
+        })
+        .collect();
     Json(json!({
         "version": state.catalog.version,
         "total": formats.len(),
         "catalog_total": state.catalog.formats.len(),
         "gatherling_count": state.catalog.gatherling_count,
         "static_queue_ids": state.catalog.static_queue_ids,
+        "rotation_pool_ids": state.catalog.rotation_pool_ids,
+        "house_format_id": state.catalog.house_format_id,
+        "min_curated_decks": config::MIN_CURATED_DECKS,
         "slots_per_week": state.catalog.slots_per_week,
         "season_weeks": state.catalog.season_weeks,
         "rotation_cycle_weeks": state.catalog.rotation_cycle_weeks,
@@ -348,6 +386,7 @@ async fn rotation_api(State(state): State<AppState>, Query(q): Query<RotationQue
     let weeks = q.weeks.unwrap_or(1).clamp(1, 12);
     let conn = db(&state);
     let mut cache: BTreeMap<i64, BTreeMap<String, u32>> = BTreeMap::new();
+    let rotation_catalog = state.rotation_catalog();
     let mut schedules = Vec::new();
     for offset in 0..weeks as u64 {
         let w = current_week + offset;
@@ -355,7 +394,7 @@ async fn rotation_api(State(state): State<AppState>, Query(q): Query<RotationQue
         let counts = cache
             .entry(season)
             .or_insert_with(|| season_counts(&conn, season));
-        let sched = schedule_week(&state.catalog, w, counts);
+        let sched = schedule_week(&rotation_catalog, w, counts);
         schedules.push(schedule_view(&state, &sched));
     }
     let current = schedules.first().cloned().unwrap_or(Value::Null);
@@ -367,6 +406,9 @@ async fn rotation_api(State(state): State<AppState>, Query(q): Query<RotationQue
         "season_weeks": state.catalog.season_weeks,
         "floor_opt_ins": state.catalog.floor_opt_ins,
         "static_queue_ids": state.catalog.static_queue_ids,
+        "house_format_id": state.catalog.house_format_id,
+        "house_interval_weeks": state.catalog.house_interval_weeks,
+        "heirloom_night": {"weekday": "Thursday", "time_utc": "19:00"},
         "current": current,
         "upcoming": schedules,
         "interest": cache.get(&((current_week / state.catalog.season_weeks.max(1)) as i64)).cloned().unwrap_or_default(),
@@ -381,39 +423,169 @@ struct PremadeQuery {
     format_id: Option<String>,
 }
 
-fn fallback_loaner(format_id: &str, format_name: &str) -> Value {
-    json!({
-        "id": "loaner-basic-mountains",
-        "name": "Instant Loaner — Basic Mountains",
-        "format_ids": [format_id],
-        "difficulty": "beginner",
-        "archetype": "loaner",
-        "plan": format!("{format_name} has no curated loaner yet. This 60-Mountain deck is legal in any 60-card constructed format — tap, attack, and swap to a curated loaner as soon as one lands."),
-        "main": [{"name": "Mountain", "count": 60}],
-        "sideboard": [],
-        "fallback": true,
-    })
-}
-
 async fn premade_api(State(state): State<AppState>, Query(q): Query<PremadeQuery>) -> Response {
     match q.format_id.as_deref() {
         Some(fid) => {
             let Some(fmt) = state.catalog.format(fid) else {
                 return err(StatusCode::BAD_REQUEST, "unknown format");
             };
-            let mut decks: Vec<Value> = state
+            let decks: Vec<Value> = state
                 .premades
                 .for_format(fid)
                 .into_iter()
                 .map(|d| json!(d))
                 .collect();
-            if decks.is_empty() && fmt.queueable && fmt.seats == 2 {
-                decks.push(fallback_loaner(fid, &fmt.name));
-            }
-            Json(json!({"format_id": fid, "decks": decks, "fallback_available": fmt.queueable && fmt.seats == 2})).into_response()
+            let ready = state.format_ready(fmt);
+            Json(json!({
+                "format_id": fid,
+                "decks": decks,
+                "curated_count": decks.len(),
+                "ready": ready,
+                "min_curated_decks": config::MIN_CURATED_DECKS,
+                "fallback_available": false,
+            }))
+            .into_response()
         }
-        None => Json(json!({"decks": state.premades.decks, "total": state.premades.decks.len()}))
-            .into_response(),
+        None => Json(json!({
+            "decks": state.premades.decks,
+            "total": state.premades.decks.len(),
+            "min_curated_decks": config::MIN_CURATED_DECKS,
+        }))
+        .into_response(),
+    }
+}
+
+async fn heirloom_rules() -> Response {
+    match serde_json::from_str::<Value>(config::HEIRLOOM_LEGALITY_JSON) {
+        Ok(mut v) => {
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("engine_price_enforcement".into(), json!(false));
+                obj.insert(
+                    "warning".into(),
+                    json!("Online Heirloom is not enabled until the engine enforces the price cap; practice vs AI uses Legacy rules."),
+                );
+            }
+            Json(v).into_response()
+        }
+        Err(_) => err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "heirloom rules unavailable",
+        ),
+    }
+}
+
+// ---------- free card library + quick match ----------
+
+async fn cards_api(State(state): State<AppState>) -> Response {
+    // Every card in the site pool is free to use. No account, packs, wildcards
+    // or crafting currency gate access.
+    let mut cards: BTreeMap<String, Value> = BTreeMap::new();
+    for (set_code, set) in &state.pool.sets {
+        for card in &set.cards {
+            let entry = cards.entry(card.name.clone()).or_insert_with(|| {
+                json!({
+                    "name": card.name,
+                    "rarity": card.rarity,
+                    "colors": card.colors,
+                    "sets": [],
+                    "free": true,
+                })
+            });
+            if let Some(sets) = entry["sets"].as_array_mut() {
+                if !sets.iter().any(|v| v.as_str() == Some(set_code.as_str())) {
+                    sets.push(json!(set_code));
+                }
+            }
+        }
+    }
+    let list: Vec<Value> = cards.into_values().collect();
+    Json(json!({
+        "total": list.len(),
+        "free": true,
+        "note": "All cards are available to everyone from the first minute; no packs, wildcards or crafting currency.",
+        "sets": state.pool.set_codes(),
+        "cards": list,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct QuickMatchQuery {
+    exclude: Option<String>,
+}
+
+async fn quick_match(State(state): State<AppState>, Query(q): Query<QuickMatchQuery>) -> Response {
+    let excluded: std::collections::BTreeSet<String> = q
+        .exclude
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let conn = db(&state);
+    let mut waiting: BTreeMap<String, i64> = BTreeMap::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT format_id, COUNT(*) FROM queue_entries WHERE status = 'waiting' GROUP BY format_id",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        {
+            for row in rows.flatten() {
+                waiting.insert(row.0, row.1);
+            }
+        }
+    }
+    let house = state.catalog.house_format_id.as_deref();
+    let mut candidates: Vec<(bool, bool, i64, usize, String, Value)> = Vec::new();
+    for f in &state.catalog.formats {
+        if excluded.contains(&f.id.to_ascii_lowercase()) || !state.format_ready(f) {
+            continue;
+        }
+        let w = waiting.get(&f.id).copied().unwrap_or(0);
+        let is_house = house == Some(f.id.as_str());
+        let featured = state.catalog.rotation_pool_ids.is_empty()
+            || state.catalog.rotation_pool_ids.iter().any(|id| id == &f.id);
+        let reason = if w > 0 {
+            format!("{w} player(s) already waiting")
+        } else if is_house {
+            "House favourite".to_string()
+        } else if featured {
+            "Featured rotation".to_string()
+        } else {
+            "Ready queue".to_string()
+        };
+        candidates.push((
+            w > 0,
+            is_house,
+            w,
+            if featured { 0 } else { 1 },
+            f.id.clone(),
+            json!({
+                "format_id": f.id,
+                "name": f.name,
+                "waiting": w,
+                "curated_count": state.curated_count(&f.id),
+                "reason": reason,
+            }),
+        ));
+    }
+    candidates.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.3.cmp(&b.3))
+            .then_with(|| a.4.cmp(&b.4))
+    });
+    match candidates.into_iter().next() {
+        Some((_, _, _, _, _, v)) => Json(json!({
+            "recommended": v,
+            "excluded": excluded,
+            "ready_formats": state.catalog.formats.iter().filter(|f| state.format_ready(f)).count(),
+        }))
+        .into_response(),
+        None => err(
+            StatusCode::NOT_FOUND,
+            "no ready formats left after exclusions (a format needs 4 curated decks)",
+        ),
     }
 }
 
@@ -470,11 +642,23 @@ async fn queue_join(
     if !fmt.queueable {
         return err(StatusCode::BAD_REQUEST, "format is not queueable yet");
     }
+    if !state.format_ready(fmt) {
+        let have = state.curated_count(&fmt.id);
+        return err(
+            StatusCode::CONFLICT,
+            &format!(
+                "format is not ready to queue: needs {} curated loaner decks, has {}",
+                config::MIN_CURATED_DECKS,
+                have
+            ),
+        );
+    }
     let user = session_user(&state, &headers);
     let (identity, cookie) = deck_identity_for_anon(&state, &headers, body.guest_id.as_deref());
     let ub = body.universes_beyond.unwrap_or(false);
-    // Resolve deck. No deck => curated premade for the format, else a legal
-    // basic-Mountain loaner for 2-seat queues. Creating a deck is never required.
+    // Resolve deck. No deck => the first curated loaner for this format.
+    // Readiness above guarantees at least MIN_CURATED_DECKS real decks; there
+    // is no basic-land fallback.
     let deck_choice = match body.deck {
         Some(c) => match c.normalized() {
             Ok(c) => c,
@@ -493,15 +677,6 @@ async fn queue_join(
                     main: None,
                     sideboard: None,
                 },
-                None if fmt.seats == 2 => ranked::DeckChoice {
-                    kind: "premade".into(),
-                    premade_id: Some("loaner-basic-mountains".into()),
-                    main: Some(vec![crate::config::DeckEntry {
-                        name: "Mountain".into(),
-                        count: 60,
-                    }]),
-                    sideboard: None,
-                },
                 None => return err(StatusCode::BAD_REQUEST, "this format needs a deck"),
             }
         }
@@ -509,21 +684,17 @@ async fn queue_join(
     let (deck_kind, premade_id, deck_json) = match deck_choice.kind.as_str() {
         "premade" => {
             let pid = deck_choice.premade_id.clone().unwrap_or_default();
-            if pid == "loaner-basic-mountains" {
-                ("loaner".to_string(), Some(pid), json!({"kind": "premade", "premade_id": "loaner-basic-mountains", "main": [{"name": "Mountain", "count": 60}]}).to_string())
-            } else {
-                match state.premades.by_id(&pid) {
-                    Some(p) if p.format_ids.iter().any(|f| f == &body.format_id) => {
-                        ("premade".to_string(), Some(pid), deck_choice.to_json())
-                    }
-                    Some(_) => {
-                        return err(
-                            StatusCode::BAD_REQUEST,
-                            "premade deck does not match format",
-                        )
-                    }
-                    None => return err(StatusCode::BAD_REQUEST, "unknown premade deck"),
+            match state.premades.by_id(&pid) {
+                Some(p) if p.format_ids.iter().any(|f| f == &body.format_id) => {
+                    ("premade".to_string(), Some(pid), deck_choice.to_json())
                 }
+                Some(_) => {
+                    return err(
+                        StatusCode::BAD_REQUEST,
+                        "premade deck does not match format",
+                    )
+                }
+                None => return err(StatusCode::BAD_REQUEST, "unknown premade deck"),
             }
         }
         _ => ("custom".to_string(), None, deck_choice.to_json()),
@@ -1168,6 +1339,7 @@ mod tests {
             .iter()
             .find(|f| {
                 f["rotatable"].as_bool() == Some(true)
+                    && f["ready"].as_bool() == Some(true)
                     && !base_ids.contains(&f["id"].as_str().unwrap().to_string())
             })
             .unwrap()["id"]
@@ -1240,7 +1412,7 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .find(|f| f["rotatable"].as_bool() == Some(true))
+            .find(|f| f["rotatable"].as_bool() == Some(true) && f["ready"].as_bool() == Some(true))
             .unwrap()["id"]
             .as_str()
             .unwrap()
@@ -1266,11 +1438,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn premades_exist_for_static_queues_and_all_queues_have_a_loaner() {
+    async fn premades_are_real_60_card_decks_and_ready_formats_have_at_least_four() {
         let app = app();
-        for fid in [
-            "standard", "pioneer", "modern", "legacy", "vintage", "pauper",
-        ] {
+        let (_, _, cat) = call(&app, "GET", "/api/catalog", None, None).await;
+        let ready: Vec<String> = cat["formats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["ready"].as_bool() == Some(true))
+            .map(|f| f["id"].as_str().unwrap().to_string())
+            .collect();
+        assert!(ready.contains(&"heirloom".to_string()));
+        assert!(ready.contains(&"pauper".to_string()));
+        assert!(ready.contains(&"premodern".to_string()));
+        for fid in ["heirloom", "pauper", "premodern"] {
             let (status, _, res) = call(
                 &app,
                 "GET",
@@ -1281,20 +1462,24 @@ mod tests {
             .await;
             assert_eq!(status, StatusCode::OK);
             let decks = res["decks"].as_array().unwrap();
-            assert!(!decks.is_empty(), "no premade deck for {fid}");
+            assert!(
+                decks.len() >= 4,
+                "{fid} is ready but has only {} curated decks",
+                decks.len()
+            );
+            assert_eq!(res["ready"], true, "{fid}");
             for d in decks {
-                if d["fallback"] != true {
-                    let count: u32 = d["main"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|e| e["count"].as_u64().unwrap() as u32)
-                        .sum();
-                    assert_eq!(count, 60, "premade {} main deck is not 60", d["id"]);
-                }
+                assert!(d.get("fallback").is_none(), "no fallback decks allowed");
+                let count: u32 = d["main"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|e| e["count"].as_u64().unwrap() as u32)
+                    .sum();
+                assert_eq!(count, 60, "premade {} main deck is not 60", d["id"]);
             }
         }
-        // Gatherling-only format gets the fallback loaner (no deck creation needed).
+        // A format without curated decks gets no generated basic-land pile.
         let (_, _, res) = call(
             &app,
             "GET",
@@ -1303,11 +1488,9 @@ mod tests {
             None,
         )
         .await;
-        let decks = res["decks"].as_array().unwrap();
-        assert!(
-            decks.iter().any(|d| d["fallback"] == true),
-            "no fallback loaner for classic-heirloom: {decks:?}"
-        );
+        assert_eq!(res["decks"].as_array().unwrap().len(), 0);
+        assert_eq!(res["ready"], false);
+        assert_eq!(res["fallback_available"], false);
         let (status, _, _) =
             call(&app, "GET", "/api/premade-decks?format_id=nope", None, None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -1320,7 +1503,7 @@ mod tests {
             &app,
             "POST",
             "/api/queue/join",
-            Some(json!({"format_id": "standard"})),
+            Some(json!({"format_id": "pauper"})),
             None,
         )
         .await;
@@ -1343,7 +1526,7 @@ mod tests {
             &app,
             "POST",
             "/api/queue/join",
-            Some(json!({"format_id": "standard"})),
+            Some(json!({"format_id": "pauper"})),
             None,
         )
         .await;
@@ -1354,7 +1537,7 @@ mod tests {
             &app,
             "POST",
             "/api/queue/join",
-            Some(json!({"format_id": "pioneer"})),
+            Some(json!({"format_id": "premodern"})),
             Some(&set_cookie),
         )
         .await;
@@ -1362,7 +1545,7 @@ mod tests {
             &app,
             "POST",
             "/api/queue/join",
-            Some(json!({"format_id": "pioneer"})),
+            Some(json!({"format_id": "premodern"})),
             Some(&set_cookie),
         )
         .await;
@@ -1387,14 +1570,32 @@ mod tests {
     #[tokio::test]
     async fn queue_does_not_match_across_universes_beyond_policy() {
         let app = app();
-        let (_, _, a) = call(&app, "POST", "/api/queue/join", Some(json!({"format_id": "standard", "universes_beyond": false, "guest_id": "guestAAA111"})), None).await;
+        let (_, _, a) = call(&app, "POST", "/api/queue/join", Some(json!({"format_id": "pauper", "universes_beyond": false, "guest_id": "guestAAA111"})), None).await;
         assert_eq!(a["status"], "waiting");
-        let (_, _, b) = call(&app, "POST", "/api/queue/join", Some(json!({"format_id": "standard", "universes_beyond": true, "guest_id": "guestBBB222"})), None).await;
+        let (_, _, b) = call(
+            &app,
+            "POST",
+            "/api/queue/join",
+            Some(
+                json!({"format_id": "pauper", "universes_beyond": true, "guest_id": "guestBBB222"}),
+            ),
+            None,
+        )
+        .await;
         assert_eq!(
             b["status"], "waiting",
             "different UB policies must not pair"
         );
-        let (_, _, c) = call(&app, "POST", "/api/queue/join", Some(json!({"format_id": "standard", "universes_beyond": true, "guest_id": "guestCCC333"})), None).await;
+        let (_, _, c) = call(
+            &app,
+            "POST",
+            "/api/queue/join",
+            Some(
+                json!({"format_id": "pauper", "universes_beyond": true, "guest_id": "guestCCC333"}),
+            ),
+            None,
+        )
+        .await;
         assert_eq!(c["status"], "matched", "same UB policy should pair");
     }
 
@@ -1405,7 +1606,7 @@ mod tests {
             &app,
             "POST",
             "/api/queue/join",
-            Some(json!({"format_id": "modern", "guest_id": "guestLEAVE111"})),
+            Some(json!({"format_id": "pauper", "guest_id": "guestLEAVE111"})),
             None,
         )
         .await;
@@ -1454,7 +1655,7 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
         // Custom premade mismatch.
-        let (s, _, _) = call(&app, "POST", "/api/queue/join", Some(json!({"format_id": "modern", "deck": {"kind": "premade", "premade_id": "pauper-burn"}})), None).await;
+        let (s, _, _) = call(&app, "POST", "/api/queue/join", Some(json!({"format_id": "pauper", "deck": {"kind": "premade", "premade_id": "modern-burn"}})), None).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
     }
 
@@ -2110,5 +2311,111 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(accepted["accepted"], true);
+    }
+
+    #[tokio::test]
+    async fn cards_api_is_free_ungated_and_searchable() {
+        let app = app();
+        let (status, _, cards) = call(&app, "GET", "/api/cards", None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(cards["free"], true);
+        let list = cards["cards"].as_array().unwrap();
+        assert!(!list.is_empty());
+        assert!(list.iter().all(|c| c["free"] == true));
+        let (_, _, h) = call(
+            &app,
+            "GET",
+            "/api/premade-decks?format_id=heirloom",
+            None,
+            None,
+        )
+        .await;
+        assert!(h["decks"].as_array().unwrap().len() >= 9);
+        let (status, _, rules) = call(&app, "GET", "/api/heirloom", None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(rules["caps"]["usd"], 1.0);
+        assert_eq!(rules["engine_price_enforcement"], false);
+        assert!(!rules["legal_cards"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn quick_match_prefers_waiting_then_house_and_honours_exclusions() {
+        let app = app();
+        let (status, _, joined) = call(
+            &app,
+            "POST",
+            "/api/queue/join",
+            Some(json!({"format_id": "pauper", "universes_beyond": false, "guest_id": "qmwait01"})),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(joined["status"], "waiting");
+        let (_, _, quick) = call(&app, "GET", "/api/quick-match", None, None).await;
+        assert_eq!(quick["recommended"]["format_id"], "pauper");
+        assert!(quick["recommended"]["waiting"].as_i64().unwrap() >= 1);
+        let (_, _, house) = call(&app, "GET", "/api/quick-match?exclude=pauper", None, None).await;
+        assert_eq!(house["recommended"]["format_id"], "heirloom");
+        assert_eq!(house["recommended"]["reason"], "House favourite");
+        let (status, _, none) = call(
+            &app,
+            "GET",
+            "/api/quick-match?exclude=heirloom,pauper,premodern,pre-modern,classic-pauper",
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(none["error"].as_str().unwrap().contains("no ready formats"));
+    }
+
+    #[tokio::test]
+    async fn enjoyment_weights_winner_and_loser_equally_and_dedupes() {
+        let app = app();
+        let (_, _, before) =
+            call(&app, "GET", "/api/enjoyment?format_id=heirloom", None, None).await;
+        assert_eq!(before["votes"], 0);
+        assert!((before["rotation_multiplier"].as_f64().unwrap() - 1.0).abs() < 1e-9);
+        // Winner: Yes. Loser: No. Combined should be exactly 0.5 before smoothing.
+        for (result, answer, guest) in [
+            ("win", "yes", "voter-win-1"),
+            ("loss", "no", "voter-loss-1"),
+            ("loss", "no", "voter-loss-1"),
+        ] {
+            let cookie = format!("site_vid={guest}");
+            let (s, _, _) = call(
+                &app,
+                "POST",
+                "/api/enjoyment",
+                Some(json!({
+                    "format_id": "heirloom",
+                    "match_id": "match-1",
+                    "result": result,
+                    "answer": answer,
+                })),
+                Some(&cookie),
+            )
+            .await;
+            assert_eq!(s, StatusCode::OK);
+        }
+        let (_, _, after) =
+            call(&app, "GET", "/api/enjoyment?format_id=heirloom", None, None).await;
+        assert_eq!(after["votes"], 2);
+        assert_eq!(after["winner_votes"], 1);
+        assert_eq!(after["loser_votes"], 1);
+        assert!((after["combined"].as_f64().unwrap() - 0.5).abs() < 1e-9);
+        assert!((after["rotation_multiplier"].as_f64().unwrap() - 1.0).abs() < 1e-9);
+        let (s, _, bad) = call(
+            &app,
+            "POST",
+            "/api/enjoyment",
+            Some(
+                json!({"format_id": "heirloom", "match_id": "m", "result": "win", "answer": "10"}),
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(bad["error"].as_str().unwrap().contains("answer"));
     }
 }

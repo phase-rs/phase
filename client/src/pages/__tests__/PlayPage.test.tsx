@@ -2,17 +2,20 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { PremadeDecksResponse, SiteCatalogResponse, SiteFormat, SiteRotation } from "../../services/siteClient";
+import type {
+  PremadeDecksResponse,
+  SiteCatalogResponse,
+  SiteFormatWithReadiness,
+  SiteRotation,
+} from "../../services/siteClient";
 
 const apiMock = vi.hoisted(() => ({
   me: vi.fn(),
-  economy: vi.fn(),
   catalog: vi.fn(),
   rotation: vi.fn(),
   premadeDecks: vi.fn(),
-  joinQueue: vi.fn(),
   interest: vi.fn(),
-  pollQueue: vi.fn(),
+  quickMatch: vi.fn(),
 }));
 
 vi.mock("../../services/siteClient", async (importOriginal) => {
@@ -20,9 +23,40 @@ vi.mock("../../services/siteClient", async (importOriginal) => {
   return { ...actual, siteApi: apiMock };
 });
 
+const queueState = vi.hoisted(() => ({
+  status: "idle" as "idle" | "queued",
+  format: null as string | null,
+  leave: vi.fn(),
+  join: vi.fn(),
+}));
+
+vi.mock("../../stores/queueStore", () => ({
+  useQueueStore: Object.assign(
+    (selector: (state: typeof queueState) => unknown) => selector(queueState),
+    { getState: () => queueState },
+  ),
+}));
+
+vi.mock("../../stores/multiplayerStore", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../stores/multiplayerStore")>();
+  return {
+    ...actual,
+    useMultiplayerStore: Object.assign(() => undefined, {
+      getState: () => ({ hostingServer: "http://game.test" }),
+    }),
+  };
+});
+
+const launchAiGame = vi.hoisted(() => vi.fn());
+vi.mock("../../services/aiGameLaunch", () => ({ launchAiGame }));
+
 import { PlayPage } from "../PlayPage";
 
-function fmt(id: string, name: string, extra: Partial<SiteFormat> = {}): SiteFormat {
+function fmt(
+  id: string,
+  name: string,
+  extra: Partial<SiteFormatWithReadiness> = {},
+): SiteFormatWithReadiness {
   return {
     id,
     name,
@@ -34,15 +68,24 @@ function fmt(id: string, name: string, extra: Partial<SiteFormat> = {}): SiteFor
     rotatable: false,
     status: "live",
     description: `${name} description`,
+    ready: true,
+    curated_decks: 4,
     ...extra,
   };
 }
 
-const FORMATS: SiteFormat[] = [
-  fmt("standard", "Standard"),
-  fmt("pioneer", "Pioneer"),
-  fmt("classic-heirloom", "Classic Heirloom", { source: "gatherling", sources: ["gatherling"], category: "constructed" }),
-  fmt("gatherling-modern", "Gatherling Modern", { source: "gatherling", sources: ["gatherling"] }),
+const FORMATS: SiteFormatWithReadiness[] = [
+  fmt("heirloom", "Classic Heirloom", { source: "gatherling", sources: ["gatherling"], curated_decks: 9 }),
+  fmt("pauper", "Pauper", { curated_decks: 4 }),
+  fmt("premodern", "Premodern", { curated_decks: 4 }),
+  fmt("standard", "Standard", { curated_decks: 2, queueable: false }),
+  fmt("classic-heirloom", "Classic Heirloom (old)", {
+    source: "gatherling",
+    sources: ["gatherling"],
+    ready: false,
+    curated_decks: 0,
+    queueable: false,
+  }),
 ];
 
 const catalog: SiteCatalogResponse = {
@@ -51,6 +94,9 @@ const catalog: SiteCatalogResponse = {
   catalog_total: FORMATS.length,
   gatherling_count: 2,
   static_queue_ids: ["standard"],
+  rotation_pool_ids: ["heirloom", "pauper", "premodern"],
+  house_format_id: "heirloom",
+  min_curated_decks: 4,
   slots_per_week: 3,
   season_weeks: 10,
   rotation_cycle_weeks: 60,
@@ -66,6 +112,9 @@ const rotation: SiteRotation = {
   season_weeks: 10,
   floor_opt_ins: 4,
   static_queue_ids: ["standard"],
+  house_format_id: "heirloom",
+  house_interval_weeks: 2,
+  heirloom_night: { weekday: "Thursday", time_utc: "19:00" },
   current: {
     week_index: 2570,
     week_start_unix: 1_797_811_200,
@@ -74,59 +123,77 @@ const rotation: SiteRotation = {
     cycle_index: 42,
     week_in_cycle: 50,
     slots: [
-      { format_id: "standard", format_name: "Standard", reason: "Static queue", interest: 0, floor: false, format: FORMATS[0] },
-      { format_id: "pioneer", format_name: "Pioneer", reason: "Rotation pick", interest: 2, floor: false, format: FORMATS[1] },
-      { format_id: "classic-heirloom", format_name: "Classic Heirloom", reason: "Community floor", interest: 4, floor: true, format: FORMATS[2] },
+      {
+        format_id: "heirloom",
+        format_name: "Classic Heirloom",
+        reason: "House favourite — featured every other week",
+        interest: 0,
+        floor: false,
+        format: FORMATS[0],
+      },
+      {
+        format_id: "pauper",
+        format_name: "Pauper",
+        reason: "Rotation pick",
+        interest: 2,
+        floor: false,
+        format: FORMATS[1],
+      },
+      {
+        format_id: "premodern",
+        format_name: "Premodern",
+        reason: "Community floor",
+        interest: 4,
+        floor: true,
+        format: FORMATS[2],
+      },
     ],
   },
   upcoming: [],
   interest: {},
 };
 
-const standardPremades: PremadeDecksResponse = {
-  format_id: "standard",
-  fallback_available: true,
-  decks: [
-    {
-      id: "standard-mono-red",
-      name: "Standard Mono-Red",
-      format_ids: ["standard"],
-      difficulty: "beginner",
-      archetype: "aggro",
-      plan: "Attack early.",
-      main: [{ name: "Mountain", count: 60 }],
-      sideboard: [],
-    },
-    {
-      id: "loaner-basic-mountains",
-      name: "Instant Loaner — Basic Mountains",
-      format_ids: ["standard"],
-      difficulty: "beginner",
-      archetype: "loaner",
-      plan: "Fallback loaner.",
-      main: [{ name: "Mountain", count: 60 }],
-      sideboard: [],
-      fallback: true,
-    },
-  ],
-};
+function deck(id: string, name: string, formatId: string) {
+  return {
+    id,
+    name,
+    format_ids: [formatId],
+    difficulty: "beginner",
+    archetype: "aggro",
+    plan: "Test plan.",
+    main: [
+      { name: "Lightning Bolt", count: 4 },
+      { name: "Mountain", count: 56 },
+    ],
+    sideboard: [],
+  };
+}
 
-const heirloomPremades: PremadeDecksResponse = {
-  format_id: "classic-heirloom",
-  fallback_available: true,
-  decks: [
-    {
-      id: "loaner-basic-mountains",
-      name: "Instant Loaner — Basic Mountains",
-      format_ids: ["classic-heirloom"],
-      difficulty: "beginner",
-      archetype: "loaner",
-      plan: "Fallback loaner.",
-      main: [{ name: "Mountain", count: 60 }],
-      sideboard: [],
-      fallback: true,
-    },
-  ],
+const premadesByFormat: Record<string, PremadeDecksResponse> = {
+  heirloom: {
+    format_id: "heirloom",
+    curated_count: 1,
+    ready: true,
+    min_curated_decks: 4,
+    fallback_available: false,
+    decks: [deck("heirloom-mono-red", "Heirloom Mono-Red", "heirloom")],
+  },
+  pauper: {
+    format_id: "pauper",
+    curated_count: 1,
+    ready: true,
+    min_curated_decks: 4,
+    fallback_available: false,
+    decks: [deck("pauper-burn", "Pauper Burn", "pauper")],
+  },
+  "classic-heirloom": {
+    format_id: "classic-heirloom",
+    curated_count: 0,
+    ready: false,
+    min_curated_decks: 4,
+    fallback_available: false,
+    decks: [],
+  },
 };
 
 beforeEach(() => {
@@ -135,29 +202,29 @@ beforeEach(() => {
   apiMock.catalog.mockResolvedValue(catalog);
   apiMock.rotation.mockResolvedValue(rotation);
   apiMock.premadeDecks.mockImplementation(async (formatId: string) =>
-    formatId === "classic-heirloom" ? heirloomPremades : standardPremades,
+    premadesByFormat[formatId] ?? {
+      format_id: formatId,
+      curated_count: 0,
+      ready: false,
+      min_curated_decks: 4,
+      fallback_available: false,
+      decks: [],
+    },
   );
-  apiMock.joinQueue.mockResolvedValue({
-    entry_id: "entry-1",
-    format_id: "standard",
-    universes_beyond: false,
-    status: "waiting",
-    match_token: null,
-    opponent: null,
-    deck_kind: "premade",
-    premade_id: "standard-mono-red",
+  apiMock.interest.mockResolvedValue({
+    format_id: "premodern",
+    season: 257,
+    count: 5,
+    floor_opt_ins: 4,
+    meets_floor: true,
   });
-  apiMock.interest.mockResolvedValue({ format_id: "classic-heirloom", season: 257, count: 5, floor_opt_ins: 4, meets_floor: true });
-  apiMock.pollQueue.mockResolvedValue({
-    entry_id: "entry-1",
-    format_id: "standard",
-    universes_beyond: false,
-    status: "waiting",
-    match_token: null,
-    opponent: null,
-    deck_kind: "premade",
-    premade_id: "standard-mono-red",
-  });
+  queueState.status = "idle";
+  queueState.format = null;
+  queueState.leave.mockReset();
+  queueState.join.mockReset();
+  queueState.join.mockResolvedValue(true);
+  launchAiGame.mockReset();
+  localStorage.clear();
 });
 
 afterEach(cleanup);
@@ -171,58 +238,106 @@ function renderPage() {
 }
 
 describe("PlayPage", () => {
-  it("shows the no-deck-required hero, Spotlight slots and the 150-format library", async () => {
+  it("opens on Heirloom with the house label, curated decks and library readiness", async () => {
     renderPage();
-    expect(await screen.findByRole("heading", { name: /No deck building required/i })).toBeTruthy();
-    expect((await screen.findAllByText(/Community floor/)).length).toBeGreaterThan(0);
-    expect(screen.getByRole("button", { name: /Play now — free loaner deck/i })).toBeTruthy();
+    expect(
+      await screen.findByRole("heading", { name: /Heirloom is the house format/i }),
+    ).toBeTruthy();
+    expect((await screen.findAllByText(/House favourite/)).length).toBeGreaterThan(0);
+    expect(screen.getByLabelText("Format")).toHaveProperty("value", "heirloom");
+    expect(
+      await screen.findByRole("heading", { name: /Ready-to-play decks for Classic Heirloom/i }),
+    ).toBeTruthy();
+    expect(screen.getByText("Heirloom Mono-Red")).toBeTruthy();
+    expect(screen.queryByText(/60-Mountain/i)).toBeNull();
+    expect(screen.getByText(/curated, legal loaner decks/)).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: /Gatherling \(150\)/i }));
     expect(screen.getByTestId("format-count").textContent).toBe("2 shown");
   });
 
-  it("Play now joins a queue with a premade loaner deck and no deck builder", async () => {
+  it("Heirloom Play now launches a local practice game and saves the loaner as active", async () => {
     renderPage();
-    const playButton = await screen.findByRole("button", { name: /Play now — free loaner deck/i });
-    await waitFor(() => expect((playButton as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(playButton);
-    await waitFor(() => expect(apiMock.joinQueue).toHaveBeenCalledTimes(1));
-    expect(apiMock.joinQueue).toHaveBeenCalledWith({
-      format_id: "standard",
-      universes_beyond: false,
-      deck: { kind: "premade", premade_id: "standard-mono-red" },
+    const button = await screen.findByRole("button", { name: /Play now — practice vs AI/i });
+    fireEvent.click(button);
+    await waitFor(() =>    expect(launchAiGame).toHaveBeenCalledTimes(1));
+    expect(queueState.join).not.toHaveBeenCalled();
+    expect(await screen.findByTestId("action-note")).toBeTruthy();
+    const call = launchAiGame.mock.calls[0];
+    expect(call[1].query).toContain("source=playpage");
+    expect(call[1].formatConfig.format).toBe("Legacy");
+  });
+
+  it("ready online format joins the game-server queue with the chosen loaner", async () => {
+    renderPage();
+    await screen.findAllByText(/House favourite/);
+    fireEvent.change(screen.getByLabelText("Format"), { target: { value: "pauper" } });
+    const button = await screen.findByRole("button", {
+      name: /Play online — free loaner deck/i,
     });
-    expect((await screen.findByTestId("queue-status")).textContent).toMatch(/Waiting for an opponent/);
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test"),
+    );
+    expect(localStorage.getItem("phase-active-deck")).toBe("Loaner — Pauper Burn");
+    expect(launchAiGame).not.toHaveBeenCalled();
   });
 
-  it("uses the server-generated loaner with no deck when a format has no curated deck", async () => {
+  it("library-only formats cannot start play and never get a placeholder deck", async () => {
     renderPage();
-    const select = await screen.findByLabelText("Format");
-    await waitFor(() => expect((screen.getByRole("button", { name: /Play now — free loaner deck/i }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.change(select, { target: { value: "classic-heirloom" } });
-    await screen.findByRole("heading", { name: /Ready-to-play decks for Classic Heirloom/i });
-    fireEvent.click(screen.getByRole("button", { name: /Play now — free loaner deck/i }));
-    await waitFor(() => expect(apiMock.joinQueue).toHaveBeenCalledTimes(1));
-    const body = apiMock.joinQueue.mock.calls[0][0] as Record<string, unknown>;
-    expect(body.format_id).toBe("classic-heirloom");
-    expect(body).not.toHaveProperty("deck");
+    await screen.findAllByText(/House favourite/);
+    fireEvent.change(screen.getByLabelText("Format"), {
+      target: { value: "classic-heirloom" },
+    });
+    await waitFor(() =>
+      expect(screen.getByText(/is in the library with 0\/4 curated decks/i)).toBeTruthy(),
+    );
+    expect(screen.queryByRole("button", { name: /Play online/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /practice vs AI/i })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /Ready-to-play decks/i })).toBeNull();
   });
 
-  it("votes for a format to lower the fairness floor", async () => {
+  it("votes for a format and reflects the floor result", async () => {
     renderPage();
-    const vote = await screen.findByRole("button", { name: /Vote for Classic Heirloom/i });
-    fireEvent.click(vote);
-    await waitFor(() => expect(apiMock.interest).toHaveBeenCalledWith("classic-heirloom"));
-    expect(await screen.findByText(/5\/4 votes/i)).toBeTruthy();
+    const vote = await screen.findAllByRole("button", { name: /^Vote$/ });
+    fireEvent.click(vote[0]);
+    await waitFor(() => expect(apiMock.interest).toHaveBeenCalledWith("heirloom"));
+    expect(await screen.findByTestId("action-note")).toBeTruthy();
   });
 
-  it("sends the Universes Beyond policy with the queue join", async () => {
+  it("Quick Match excludes formats the engine cannot launch online and joins the pick", async () => {
+    apiMock.quickMatch.mockResolvedValue({
+      recommended: {
+        format_id: "pauper",
+        name: "Pauper",
+        waiting: 1,
+        curated_count: 4,
+        reason: "1 player(s) already waiting",
+      },
+      excluded: [],
+      ready_formats: 3,
+    });
     renderPage();
-    await screen.findByRole("heading", { name: /No deck building required/i });
-    fireEvent.click(screen.getByLabelText(/Universes Beyond allowed/i));
-    const playButton = screen.getByRole("button", { name: /Play now — free loaner deck/i });
-    await waitFor(() => expect((playButton as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(playButton);
-    await waitFor(() => expect(apiMock.joinQueue).toHaveBeenCalledTimes(1));
-    expect(apiMock.joinQueue.mock.calls[0][0]).toMatchObject({ format_id: "standard", universes_beyond: true });
+    await screen.findAllByText(/House favourite/);
+    fireEvent.click(screen.getByRole("button", { name: /Quick Match/i }));
+    await waitFor(() => expect(apiMock.quickMatch).toHaveBeenCalledTimes(1));
+    const excluded = apiMock.quickMatch.mock.calls[0][0] as string[];
+    expect(excluded).toContain("heirloom");
+    expect(excluded).toContain("classic-heirloom");
+    await waitFor(() =>
+      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test"),
+    );
+    expect(await screen.findByTestId("action-note")).toBeTruthy();
+  });
+
+  it("shows the active queue with practice-while-waiting and leave controls", async () => {
+    queueState.status = "queued";
+    queueState.format = "Pauper";
+    renderPage();
+    expect(await screen.findByTestId("queue-status")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Practice vs AI while waiting/i }));
+    await waitFor(() => expect(launchAiGame).toHaveBeenCalledTimes(1));
+    expect(queueState.join).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Leave queue/i }));
+    expect(queueState.leave).toHaveBeenCalledTimes(1);
   });
 });

@@ -36,10 +36,17 @@ describe("draftPickScore", () => {
     expect(scoreDraftPick(offColor, greenPool).reason).toMatch(/Off-color/);
   });
 
-  it("ranks a rare above a common in a fresh pack", () => {
+  it("makes rarity a small factor: a cheap common can outrank an expensive rare", () => {
     const rare: DraftScoreCard = { name: "Rare Dragon", rarity: "rare", colors: ["R"], cmc: 4, type_line: "Creature — Dragon" };
     const common: DraftScoreCard = { name: "Common Bear", rarity: "common", colors: ["R"], cmc: 2, type_line: "Creature — Bear" };
-    expect(scoreDraftPick(rare, []).score).toBeGreaterThan(scoreDraftPick(common, []).score);
+    expect(scoreDraftPick(common, []).score).toBeGreaterThan(scoreDraftPick(rare, []).score);
+  });
+
+  it("prefers cheap interaction over a clunky expensive card", () => {
+    const removal: DraftScoreCard = { name: "Cheap Removal", rarity: "common", colors: ["B"], cmc: 2, type_line: "Instant" };
+    const rare: DraftScoreCard = { name: "Rare Dragon", rarity: "rare", colors: ["B"], cmc: 6, type_line: "Creature — Dragon" };
+    expect(scoreDraftPick(removal, []).score).toBeGreaterThan(scoreDraftPick(rare, []).score);
+    expect(scoreDraftPick(removal, []).reason).toMatch(/Cheap interaction/);
   });
 
   it("rewards a missing 2-drop curve slot over a clunky 5-drop", () => {

@@ -676,7 +676,7 @@ function MultiplayerPageContent({
             playerCount: action.type === "host" ? action.settings.formatConfig.max_players : undefined,
             universesBeyond: action.type === "host"
               ? (action.settings.formatConfig.universes_beyond ?? null)
-              : (action.universesBeyond ?? null),
+              : ("universesBeyond" in action ? (action.universesBeyond ?? null) : null),
           });
           return compat.selected_format_compatible === false
             ? (compat.selected_format_reasons[0] ?? t("page.deckNotLegal", { format }))

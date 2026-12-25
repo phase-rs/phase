@@ -96,24 +96,44 @@ Add the second form to cron (daily). Restore drill:
 
 ## Checks after deploy
 
-- `/play` loads with the **Play now — free loaner deck** button; pressing it with
-  an empty deck field yields `status: "waiting"` or `"matched"` from
-  `POST /api/queue/join` (never a "create a deck" error).
-- `/api/rotation?weeks=1` shows 3 slots with format names and reasons.
+- `/play` loads with **Classic Heirloom** selected and shows curated loaner
+  decks. Ready formats (`heirloom`, `pauper`, `premodern`, `classic-pauper`) have
+  at least 4 curated decks. `GET /api/premade-decks?format_id=classic-heirloom`
+  returns `decks: []`, `ready: false`, `fallback_available: false` (no generated
+  60-Mountain pile).
+- Pressing **Play online** on a ready format saves the loaner as the active deck
+  and joins the game-server queue; the global QueueMatchPrompt hands the match
+  to a PvP room. **Practice vs AI** launches `launchAiGame` immediately.
+- `/api/quick-match` returns a ready format; `/api/cards` returns `free: true`
+  and no gating; `/api/heirloom` returns the pinned price-cap snapshot with
+  `engine_price_enforcement: false`; `/api/enjoyment` returns votes and a
+  0.75–1.5× `rotation_multiplier`.
+- `/api/rotation?weeks=1` shows 3 slots with format names and reasons, with
+  Heirloom marked "House favourite — featured every other week".
 - `/tutorial` is HTML with `<h1>`; `SITE_ONBOARDING_DOC` points at the baked file.
-- `POST /api/auth/signup` + `/api/me/economy` shows 3 packs.
+- `POST /api/auth/signup` works for optional accounts; economy endpoints remain
+  for compatibility, but `/collection` is a free card library and the UI no
+  longer shows packs, wildcards or crafting.
 - `POST /api/share/result` gives an `r1.` URL; opening it shows `og:image` and the
   `/r/<token>/card.png` image returns `image/png`.
-- Draft pick guide shows on a quick draft pick screen; Settings → Play toggle
-  hides it; ranked draft code paths pass `ranked` and never render it.
+- Draft pick guide shows a Suggested pick and reason (no 0–10 score or grade);
+  Settings → Play toggle hides it; ranked draft code paths pass `ranked` and
+  never render it.
 
 ## Known limits before a public launch
 
-- The lobby WebSocket (`/ws`) is routed to `phase-server`; pairing the site
-  `match_token` with an actual game table still requires the broker integration
-  work in R5/R6 of `.hermes/plans/2026-12-25_224035-endstep-site.md`.
+- The lobby WebSocket (`/ws`) is routed to `phase-server`; the old site queue
+  `match_token` is no longer used by PlayPage (the game-server queue with claim
+  tokens hands off matches), but the phase-site queue endpoints remain for
+  compatibility and still lack a table handoff.
+- Online Heirloom is deliberately disabled until the engine enforces the flat
+  $1.00 / 0.10 tix price cap; practice uses Legacy rules and the UI says so.
+- The pinned Heirloom card list is a frozen curated-exemplar snapshot; a full
+  price sync from MTGO/Scryfall is still needed to enumerate every legal card.
 - Custom deck submissions are stored as JSON; engine-authoritative legality
   checking (`deck_check`) is not wired into the site queue yet, so only the
   curated premade/loaner decks are guaranteed legal.
+- Economy tables/endpoints (packs, wildcards, crafting, quests) are postponed
+  and hidden from the UI; `/collection` is free and ungated.
 - Richman Draft and 4-seat Commander queues are not queueable; keep them as
   catalog-only entries until their rules/engine support exists.

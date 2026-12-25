@@ -1,2349 +1,2365 @@
 {
- "version": 1,
- "slots_per_week": 3,
- "season_weeks": 6,
- "rotation_cycle_weeks": 60,
- "floor_opt_ins": 4,
- "static_queue_ids": [
-  "standard",
-  "pioneer",
-  "modern",
-  "legacy",
-  "vintage",
-  "pauper"
- ],
- "gatherling_count": 150,
- "formats": [
-  {
-   "id": "standard",
-   "name": "Standard",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Current Standard-legal sets; 60-card constructed."
-  },
-  {
-   "id": "pioneer",
-   "name": "Pioneer",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Return to Ravnica forward; 60-card constructed."
-  },
-  {
-   "id": "modern",
-   "name": "Modern",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Eighth Edition forward; 60-card constructed."
-  },
-  {
-   "id": "legacy",
-   "name": "Legacy",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "All sets; Legacy banlist; 60-card constructed."
-  },
-  {
-   "id": "vintage",
-   "name": "Vintage",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "All sets; restricted list; 60-card constructed."
-  },
-  {
-   "id": "pauper",
-   "name": "Pauper",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Commons only; 60-card constructed."
-  },
-  {
-   "id": "commander",
-   "name": "Commander",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "gatherling"
-   ],
-   "category": "commander",
-   "seats": 4,
-   "queueable": false,
-   "rotatable": false,
-   "status": "live",
-   "description": "100-card singleton with a commander; 4-player pods."
-  },
-  {
-   "id": "historic",
-   "name": "Historic",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Arena-era constructed format."
-  },
-  {
-   "id": "timeless",
-   "name": "Timeless",
-   "source": "usual",
-   "sources": [
-    "usual"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Arena format with older and digital cards."
-  },
-  {
-   "id": "explorer",
-   "name": "Explorer",
-   "source": "usual",
-   "sources": [
-    "usual"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Arena Pioneer-equivalent constructed."
-  },
-  {
-   "id": "historic-brawl",
-   "name": "Historic Brawl",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "gatherling"
-   ],
-   "category": "commander",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "1v1 Historic Brawl with a commander."
-  },
-  {
-   "id": "brawl",
-   "name": "Brawl",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "gatherling"
-   ],
-   "category": "commander",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Standard Brawl with a commander."
-  },
-  {
-   "id": "freeform",
-   "name": "Freeform",
-   "source": "usual",
-   "sources": [
-    "usual"
-   ],
-   "category": "casual",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Bring any legal deck; no format restrictions."
-  },
-  {
-   "id": "tiny-leaders",
-   "name": "Tiny Leaders",
-   "source": "usual",
-   "sources": [
-    "usual"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "60-card singleton, all cards CMC 3 or less, 50-card deck? Tiny Leaders uses 50-card decks and CMC<=3."
-  },
-  {
-   "id": "no-banlist-casual",
-   "name": "No-banlist Casual",
-   "source": "usual",
-   "sources": [
-    "usual"
-   ],
-   "category": "casual",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "All cards allowed, no banlist; casual play."
-  },
-  {
-   "id": "momir-basic",
-   "name": "Momir Basic",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "gatherling"
-   ],
-   "category": "casual",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "60 basic lands plus a Momir Vig emblem; random creatures each turn."
-  },
-  {
-   "id": "forgetful-fish",
-   "name": "Forgetful Fish",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "endstep"
-   ],
-   "category": "casual",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Shared 80-card Dandan deck, shared library; 2-player."
-  },
-  {
-   "id": "old-school-93-94",
-   "name": "Old School 93/94",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Cards from 1993-1994 only; 60-card constructed."
-  },
-  {
-   "id": "old-school-95",
-   "name": "Old School 95",
-   "source": "usual",
-   "sources": [
-    "usual"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Cards from 1993-1995; 60-card constructed."
-  },
-  {
-   "id": "pre-modern",
-   "name": "Pre-modern",
-   "source": "usual",
-   "sources": [
-    "usual"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Cards printed before Eighth Edition (2003); 60-card constructed."
-  },
-  {
-   "id": "artisan",
-   "name": "Artisan",
-   "source": "usual",
-   "sources": [
-    "usual"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Commons and uncommons only (no rares/mythics)."
-  },
-  {
-   "id": "penny-dreadful",
-   "name": "Penny Dreadful",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Cards costing 0.01 tix or less on MTGO; season snapshot."
-  },
-  {
-   "id": "heirloom",
-   "name": "Heirloom",
-   "source": "usual",
-   "sources": [
-    "usual"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Budget format: every card <= $1.00 paper and <= 0.10 tix online; basics exempt."
-  },
-  {
-   "id": "tribal-apocalypse",
-   "name": "Tribal Apocalypse",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "live",
-   "description": "Legacy pool with a shared-creature-type requirement (>= 33% of creatures share a type)."
-  },
-  {
-   "id": "winston-draft",
-   "name": "Winston Draft",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "endstep"
-   ],
-   "category": "limited",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "live",
-   "description": "Two-player improvised draft from a shared pile."
-  },
-  {
-   "id": "richman-draft",
-   "name": "Richman Draft",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "endstep"
-   ],
-   "category": "limited",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "live",
-   "description": "Community draft variant; ruleset pending."
-  },
-  {
-   "id": "cube-draft",
-   "name": "Cube Draft",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "endstep"
-   ],
-   "category": "limited",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "live",
-   "description": "Draft from a curated cube."
-  },
-  {
-   "id": "set-draft",
-   "name": "Set Draft",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "endstep"
-   ],
-   "category": "limited",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "live",
-   "description": "Draft from a set booster product."
-  },
-  {
-   "id": "sealed",
-   "name": "Sealed",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "endstep"
-   ],
-   "category": "limited",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "live",
-   "description": "Open six packs and build a 40-card deck."
-  },
-  {
-   "id": "draft",
-   "name": "Draft",
-   "source": "usual",
-   "sources": [
-    "usual",
-    "gatherling"
-   ],
-   "category": "limited",
-   "seats": 8,
-   "queueable": false,
-   "rotatable": false,
-   "status": "live",
-   "description": "Standard booster draft pod."
-  },
-  {
-   "id": "100-card-singleton",
-   "name": "100 Card Singleton",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling community format “100 Card Singleton”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "2015-legacy",
-   "name": "2015 Legacy",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “2015 Legacy”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "2015-modern",
-   "name": "2015 Modern",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “2015 Modern”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "2015-standard",
-   "name": "2015 Standard",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “2015 Standard”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "60-card-standard-heirloom-singleton",
-   "name": "60 Card Standard Heirloom Singleton",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling Heirloom variant “60 Card Standard Heirloom Singleton”: paper + MTGO price-capped budget format."
-  },
-  {
-   "id": "artisan-cube-draft",
-   "name": "Artisan Cube Draft",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "limited",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling limited event “Artisan Cube Draft”."
-  },
-  {
-   "id": "australian-highlander",
-   "name": "Australian Highlander",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling community format “Australian Highlander”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "australian-singleton",
-   "name": "Australian Singleton",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling community format “Australian Singleton”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "blippycustommodern",
-   "name": "BlippyCustomModern",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “BlippyCustomModern”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "can-lander",
-   "name": "can lander",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "casual",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "archive",
-   "description": "Gatherling community format “can lander”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "canadian-highlander",
-   "name": "Canadian Highlander",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling community format “Canadian Highlander”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "chainsaw-massacre-s100",
-   "name": "Chainsaw Massacre S100",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Chainsaw Massacre S100”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "classic",
-   "name": "Classic",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Classic”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "classic-heirloom",
-   "name": "Classic Heirloom",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Heirloom variant “Classic Heirloom”: paper + MTGO price-capped budget format."
-  },
-  {
-   "id": "classic-legacy",
-   "name": "Classic Legacy",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Classic Legacy”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "classic-legacy-incursion",
-   "name": "Classic Legacy Incursion",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Classic Legacy Incursion”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "classic-legacy-plus",
-   "name": "Classic Legacy Plus",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Classic Legacy Plus”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "classic-pauper",
-   "name": "Classic Pauper",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Pauper variant “Classic Pauper”: common-only deckbuilding."
-  },
-  {
-   "id": "classic-peasant",
-   "name": "Classic Peasant",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Classic Peasant”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "classic-tribal-wars",
-   "name": "Classic Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Classic Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "commander-tribal-wars",
-   "name": "Commander Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "commander",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Commander Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "commander-suncom",
-   "name": "Commander: SUNCOM",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "commander",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling community format “Commander: SUNCOM”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "community-modern-league",
-   "name": "Community Modern League",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Community Modern League”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "community-pioneer-league",
-   "name": "Community Pioneer League",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Community Pioneer League”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "cube",
-   "name": "Cube",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "limited",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling limited event “Cube”."
-  },
-  {
-   "id": "deckless",
-   "name": "Deckless",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "casual",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "archive",
-   "description": "Gatherling community format “Deckless”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "demonic-tribal-wars",
-   "name": "Demonic Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Demonic Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "duel-commander-challenge",
-   "name": "Duel Commander Challenge",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "commander",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling community format “Duel Commander Challenge”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "eternal-penny-dreadful",
-   "name": "Eternal Penny Dreadful",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Eternal Penny Dreadful”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "eternal-season-29",
-   "name": "Eternal Season 29",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Eternal Season 29”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "extended",
-   "name": "Extended",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Extended”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "fmm-modern-pauper",
-   "name": "FMM: Modern Pauper",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Pauper variant “FMM: Modern Pauper”: common-only deckbuilding."
-  },
-  {
-   "id": "frontier",
-   "name": "Frontier",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Frontier”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "gladiator",
-   "name": "Gladiator",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Gladiator”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "grinder-s-classic-format",
-   "name": "Grinder's Classic Format",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Grinder's Classic Format”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "halloween-tribal-wars",
-   "name": "Halloween Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Halloween Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "heirloom-kaleidoscope",
-   "name": "Heirloom Kaleidoscope",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Heirloom variant “Heirloom Kaleidoscope”: paper + MTGO price-capped budget format."
-  },
-  {
-   "id": "heritage",
-   "name": "Heritage",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Heritage”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "historic-tribal-christmas",
-   "name": "Historic Tribal Christmas",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Historic Tribal Christmas”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "historic-tribal-wars",
-   "name": "Historic Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Historic Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "horizons",
-   "name": "Horizons",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Horizons”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "kaldheim-draft",
-   "name": "Kaldheim Draft",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "limited",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling limited event “Kaldheim Draft”."
-  },
-  {
-   "id": "kamigawa-tribal-wars",
-   "name": "Kamigawa Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Kamigawa Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "legacy-heirloom",
-   "name": "Legacy Heirloom",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Heirloom variant “Legacy Heirloom”: paper + MTGO price-capped budget format."
-  },
-  {
-   "id": "legacy-league",
-   "name": "Legacy League",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Legacy League”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "legacy-silverblack",
-   "name": "Legacy SilverBlack",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “Legacy SilverBlack”: commons and uncommons only."
-  },
-  {
-   "id": "legacy-silverblack-normal",
-   "name": "Legacy Silverblack Normal",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “Legacy Silverblack Normal”: commons and uncommons only."
-  },
-  {
-   "id": "legacy-silverblack-unleashed",
-   "name": "Legacy Silverblack Unleashed",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “Legacy Silverblack Unleashed”: commons and uncommons only."
-  },
-  {
-   "id": "legacy-tribal-wars",
-   "name": "Legacy Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Legacy Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "legacy-tribal-wars-all-creatures",
-   "name": "Legacy Tribal Wars: All Creatures",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Legacy Tribal Wars: All Creatures”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "legacy-tribal-wars-commander",
-   "name": "Legacy Tribal Wars: Commander",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "commander",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Legacy Tribal Wars: Commander”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "legacy-tribal-wars-dog-eat-underdog",
-   "name": "Legacy Tribal Wars: Dog-Eat-Underdog",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Legacy Tribal Wars: Dog-Eat-Underdog”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "legacy-tribal-wars-halloween",
-   "name": "Legacy Tribal Wars: Halloween!",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Legacy Tribal Wars: Halloween!”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "legacy-tribal-wars-kaleidoscope",
-   "name": "Legacy Tribal Wars: Kaleidoscope",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Legacy Tribal Wars: Kaleidoscope”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "legacy-tribal-wars-pure",
-   "name": "Legacy Tribal Wars: Pure",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Legacy Tribal Wars: Pure”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "legacy-tribal-wars-regular",
-   "name": "Legacy Tribal Wars: Regular",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Legacy Tribal Wars: Regular”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "legacy-tribal-wars-singleton",
-   "name": "Legacy Tribal Wars: Singleton",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Legacy Tribal Wars: Singleton”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "legacy-tribal-wars-top-10",
-   "name": "Legacy Tribal Wars: Top 10",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Legacy Tribal Wars: Top 10”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "legacy-tribal-wars-underdog",
-   "name": "Legacy Tribal Wars: Underdog",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Legacy Tribal Wars: Underdog”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "legacy-tuesdays-legacy",
-   "name": "Legacy Tuesdays Legacy",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Legacy Tuesdays Legacy”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "legacyswiss",
-   "name": "LegacySwiss",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “LegacySwiss”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "limitless",
-   "name": "limitless",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "casual",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “limitless”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "modern-commander",
-   "name": "Modern Commander",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "commander",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling community format “Modern Commander”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "modern-inquisition",
-   "name": "Modern Inquisition",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Modern Inquisition”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "modern-pauper",
-   "name": "Modern Pauper",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Pauper variant “Modern Pauper”: common-only deckbuilding."
-  },
-  {
-   "id": "modern-silverblack",
-   "name": "Modern SilverBlack",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “Modern SilverBlack”: commons and uncommons only."
-  },
-  {
-   "id": "modern-silverblack-commander",
-   "name": "Modern SilverBlack Commander",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "commander",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “Modern SilverBlack Commander”: commons and uncommons only."
-  },
-  {
-   "id": "modern-silverblack-thursdays",
-   "name": "Modern Silverblack Thursdays",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “Modern Silverblack Thursdays”: commons and uncommons only."
-  },
-  {
-   "id": "modern-silverblack-unleashed",
-   "name": "Modern Silverblack Unleashed",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “Modern Silverblack Unleashed”: commons and uncommons only."
-  },
-  {
-   "id": "modern-tribal-wars",
-   "name": "Modern Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Modern Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "mojhosto",
-   "name": "MoJhoSto",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "casual",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “MoJhoSto”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "mos-altlantic-os",
-   "name": "MOS ALTLANTIC OS",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “MOS ALTLANTIC OS”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "mtgoclassic",
-   "name": "MTGOClassic",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “MTGOClassic”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "nbl-modern",
-   "name": "NBL Modern",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “NBL Modern”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "noble",
-   "name": "Noble",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Noble”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "old-school-extended",
-   "name": "Old School Extended",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Old School Extended”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "os-sweden-rules",
-   "name": "OS Sweden rules",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “OS Sweden rules”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "pauper-dragon-highlander",
-   "name": "Pauper Dragon Highlander",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling Pauper variant “Pauper Dragon Highlander”: common-only deckbuilding."
-  },
-  {
-   "id": "pauper-tribal-wars",
-   "name": "Pauper Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Pauper Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "pauper-unlimited",
-   "name": "Pauper Unlimited",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Pauper variant “Pauper Unlimited”: common-only deckbuilding."
-  },
-  {
-   "id": "peasant",
-   "name": "Peasant",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Peasant”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "peasant-cube-draft",
-   "name": "Peasant Cube Draft",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "limited",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling limited event “Peasant Cube Draft”."
-  },
-  {
-   "id": "penny-dreadful-emergency",
-   "name": "Penny Dreadful Emergency",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Penny Dreadful Emergency”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "penny-dreadful-eternal",
-   "name": "Penny Dreadful Eternal",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Penny Dreadful Eternal”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "penny-dreadful-s15",
-   "name": "Penny Dreadful S15",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Penny Dreadful S15”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "penny-dreadful-season-1",
-   "name": "Penny Dreadful Season 1",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Penny Dreadful Season 1”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "penny-dreadful-season-13",
-   "name": "Penny Dreadful Season 13",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Penny Dreadful Season 13”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "penny-dreadful-season-18",
-   "name": "Penny Dreadful Season 18",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Penny Dreadful Season 18”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "penny-dreadful-season-20",
-   "name": "Penny Dreadful Season 20",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Penny Dreadful Season 20”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "penny-dreadful-season-3",
-   "name": "Penny Dreadful Season 3",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Penny Dreadful Season 3”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "penny-dreadful-season-7",
-   "name": "Penny Dreadful Season 7",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Penny Dreadful Season 7”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "penny-dreadful-singleton-100",
-   "name": "Penny Dreadful Singleton 100",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling community format “Penny Dreadful Singleton 100”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "penny-dreadful-tribal-wars",
-   "name": "Penny Dreadful Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Penny Dreadful Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "pennydreadful",
-   "name": "PennyDreadful",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “PennyDreadful”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "pioneer-tribal-wars",
-   "name": "Pioneer Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Pioneer Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "planeswalker-tribal-wars",
-   "name": "Planeswalker Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Planeswalker Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "pre-fire",
-   "name": "Pre-FIRE",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Pre-FIRE”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "pre-innistrad-legacy",
-   "name": "Pre-Innistrad Legacy",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Pre-Innistrad Legacy”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "premodern",
-   "name": "PreModern",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “PreModern”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "premodern-big-apple-highlander",
-   "name": "Premodern Big Apple Highlander",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling community format “Premodern Big Apple Highlander”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "premodern-with-portal-starter",
-   "name": "Premodern with Portal/Starter",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Premodern with Portal/Starter”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "prewar",
-   "name": "Prewar",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Prewar”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "quantum-leap",
-   "name": "Quantum Leap",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Quantum Leap”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "rotating-block-heirloom",
-   "name": "Rotating Block Heirloom",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Heirloom variant “Rotating Block Heirloom”: paper + MTGO price-capped budget format."
-  },
-  {
-   "id": "silverblack-100cs",
-   "name": "SilverBlack 100cs",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “SilverBlack 100cs”: commons and uncommons only."
-  },
-  {
-   "id": "silverblack-battle-of-wits",
-   "name": "SilverBlack Battle of Wits",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “SilverBlack Battle of Wits”: commons and uncommons only."
-  },
-  {
-   "id": "silverblack-block-wars",
-   "name": "SilverBlack Block Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “SilverBlack Block Wars”: commons and uncommons only."
-  },
-  {
-   "id": "silverblack-commander",
-   "name": "SilverBlack Commander",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "commander",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “SilverBlack Commander”: commons and uncommons only."
-  },
-  {
-   "id": "silverblack-coreset-constructed",
-   "name": "SilverBlack Coreset Constructed",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “SilverBlack Coreset Constructed”: commons and uncommons only."
-  },
-  {
-   "id": "silverblack-csc",
-   "name": "SilverBlack CSC",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “SilverBlack CSC”: commons and uncommons only."
-  },
-  {
-   "id": "silverblack-kscope-singleton",
-   "name": "SilverBlack Kscope Singleton",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “SilverBlack Kscope Singleton”: commons and uncommons only."
-  },
-  {
-   "id": "silverblack-odds-evens",
-   "name": "SilverBlack Odds-Evens",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “SilverBlack Odds-Evens”: commons and uncommons only."
-  },
-  {
-   "id": "silverblack-tribal",
-   "name": "SilverBlack Tribal",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “SilverBlack Tribal”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "silverblack-tribal-wars",
-   "name": "SilverBlack Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “SilverBlack Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "silverblack-unleashed",
-   "name": "SilverBlack Unleashed",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “SilverBlack Unleashed”: commons and uncommons only."
-  },
-  {
-   "id": "spring-tribal-wars",
-   "name": "Spring Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Spring Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "squire",
-   "name": "Squire",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Squire”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "standard-ond-rakdos-season",
-   "name": "Standard - OND - Rakdos Season",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Standard - OND - Rakdos Season”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "standard-one-buck-challenge",
-   "name": "Standard - One Buck Challenge",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “Standard - One Buck Challenge”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "standard-commander",
-   "name": "Standard Commander",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "commander",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling community format “Standard Commander”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "standard-heirloom",
-   "name": "Standard Heirloom",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Heirloom variant “Standard Heirloom”: paper + MTGO price-capped budget format."
-  },
-  {
-   "id": "standard-pauper",
-   "name": "Standard Pauper",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Pauper variant “Standard Pauper”: common-only deckbuilding."
-  },
-  {
-   "id": "standard-penny-dreadful",
-   "name": "standard penny dreadful",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “standard penny dreadful”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "standard-silverblack",
-   "name": "Standard SilverBlack",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “Standard SilverBlack”: commons and uncommons only."
-  },
-  {
-   "id": "standard-silverblack-wednesdays",
-   "name": "Standard Silverblack Wednesdays",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “Standard Silverblack Wednesdays”: commons and uncommons only."
-  },
-  {
-   "id": "standard-tribal-wars",
-   "name": "Standard Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Standard Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "std-silverblack-bow-alt-format",
-   "name": "Std SilverBlack BoW Alt Format",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling SilverBlack variant “Std SilverBlack BoW Alt Format”: commons and uncommons only."
-  },
-  {
-   "id": "strixhaven-draft",
-   "name": "Strixhaven Draft",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "limited",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling limited event “Strixhaven Draft”."
-  },
-  {
-   "id": "summer-tribal-wars",
-   "name": "Summer Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Summer Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "test",
-   "name": "test",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "casual",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "archive",
-   "description": "Gatherling community format “test”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "testingnewformat",
-   "name": "testingnewformat",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "casual",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "archive",
-   "description": "Gatherling community format “testingnewformat”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "vintage-tribal-wars",
-   "name": "Vintage Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Vintage Tribal Wars”: creature-type deckbuilding restriction."
-  },
-  {
-   "id": "vintagecubedraft",
-   "name": "VintageCubeDraft",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "limited",
-   "seats": 2,
-   "queueable": false,
-   "rotatable": false,
-   "status": "catalog",
-   "description": "Gatherling limited event “VintageCubeDraft”."
-  },
-  {
-   "id": "vintageswiss",
-   "name": "VintageSwiss",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling community format “VintageSwiss”. Community-maintained ruleset; exact banlist import pending — played in casual/custom rooms under the format organizer’s rules."
-  },
-  {
-   "id": "winter-tribal-wars",
-   "name": "Winter Tribal Wars",
-   "source": "gatherling",
-   "sources": [
-    "gatherling"
-   ],
-   "category": "constructed",
-   "seats": 2,
-   "queueable": true,
-   "rotatable": true,
-   "status": "catalog",
-   "description": "Gatherling Tribal variant “Winter Tribal Wars”: creature-type deckbuilding restriction."
-  }
- ]
+  "version": 1,
+  "slots_per_week": 3,
+  "season_weeks": 6,
+  "rotation_cycle_weeks": 60,
+  "floor_opt_ins": 4,
+  "static_queue_ids": [
+    "standard",
+    "pioneer",
+    "modern",
+    "legacy",
+    "vintage",
+    "pauper"
+  ],
+  "gatherling_count": 150,
+  "formats": [
+    {
+      "id": "standard",
+      "name": "Standard",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Current Standard-legal sets; 60-card constructed."
+    },
+    {
+      "id": "pioneer",
+      "name": "Pioneer",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Return to Ravnica forward; 60-card constructed."
+    },
+    {
+      "id": "modern",
+      "name": "Modern",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Eighth Edition forward; 60-card constructed."
+    },
+    {
+      "id": "legacy",
+      "name": "Legacy",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "All sets; Legacy banlist; 60-card constructed."
+    },
+    {
+      "id": "vintage",
+      "name": "Vintage",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "All sets; restricted list; 60-card constructed."
+    },
+    {
+      "id": "pauper",
+      "name": "Pauper",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Commons only; 60-card constructed."
+    },
+    {
+      "id": "commander",
+      "name": "Commander",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "gatherling"
+      ],
+      "category": "commander",
+      "seats": 4,
+      "queueable": false,
+      "rotatable": false,
+      "status": "live",
+      "description": "100-card singleton with a commander; 4-player pods."
+    },
+    {
+      "id": "historic",
+      "name": "Historic",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Arena-era constructed format."
+    },
+    {
+      "id": "timeless",
+      "name": "Timeless",
+      "source": "usual",
+      "sources": [
+        "usual"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Arena format with older and digital cards."
+    },
+    {
+      "id": "explorer",
+      "name": "Explorer",
+      "source": "usual",
+      "sources": [
+        "usual"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Arena Pioneer-equivalent constructed."
+    },
+    {
+      "id": "historic-brawl",
+      "name": "Historic Brawl",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "gatherling"
+      ],
+      "category": "commander",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "1v1 Historic Brawl with a commander."
+    },
+    {
+      "id": "brawl",
+      "name": "Brawl",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "gatherling"
+      ],
+      "category": "commander",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Standard Brawl with a commander."
+    },
+    {
+      "id": "freeform",
+      "name": "Freeform",
+      "source": "usual",
+      "sources": [
+        "usual"
+      ],
+      "category": "casual",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Bring any legal deck; no format restrictions."
+    },
+    {
+      "id": "tiny-leaders",
+      "name": "Tiny Leaders",
+      "source": "usual",
+      "sources": [
+        "usual"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "60-card singleton, all cards CMC 3 or less, 50-card deck? Tiny Leaders uses 50-card decks and CMC<=3."
+    },
+    {
+      "id": "no-banlist-casual",
+      "name": "No-banlist Casual",
+      "source": "usual",
+      "sources": [
+        "usual"
+      ],
+      "category": "casual",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "All cards allowed, no banlist; casual play."
+    },
+    {
+      "id": "momir-basic",
+      "name": "Momir Basic",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "gatherling"
+      ],
+      "category": "casual",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "60 basic lands plus a Momir Vig emblem; random creatures each turn."
+    },
+    {
+      "id": "forgetful-fish",
+      "name": "Forgetful Fish",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "endstep"
+      ],
+      "category": "casual",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Shared 80-card Dandan deck, shared library; 2-player."
+    },
+    {
+      "id": "old-school-93-94",
+      "name": "Old School 93/94",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Cards from 1993-1994 only; 60-card constructed."
+    },
+    {
+      "id": "old-school-95",
+      "name": "Old School 95",
+      "source": "usual",
+      "sources": [
+        "usual"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Cards from 1993-1995; 60-card constructed."
+    },
+    {
+      "id": "pre-modern",
+      "name": "Pre-modern",
+      "source": "usual",
+      "sources": [
+        "usual"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Cards printed before Eighth Edition (2003); 60-card constructed."
+    },
+    {
+      "id": "artisan",
+      "name": "Artisan",
+      "source": "usual",
+      "sources": [
+        "usual"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Commons and uncommons only (no rares/mythics)."
+    },
+    {
+      "id": "penny-dreadful",
+      "name": "Penny Dreadful",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Cards costing 0.01 tix or less on MTGO; season snapshot."
+    },
+    {
+      "id": "heirloom",
+      "name": "Heirloom",
+      "source": "usual",
+      "sources": [
+        "usual"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Budget format: every card <= $1.00 paper and <= 0.10 tix online; basics exempt."
+    },
+    {
+      "id": "tribal-apocalypse",
+      "name": "Tribal Apocalypse",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "live",
+      "description": "Legacy pool with a shared-creature-type requirement (>= 33% of creatures share a type)."
+    },
+    {
+      "id": "winston-draft",
+      "name": "Winston Draft",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "endstep"
+      ],
+      "category": "limited",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "live",
+      "description": "Two-player improvised draft from a shared pile."
+    },
+    {
+      "id": "richman-draft",
+      "name": "Richman Draft",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "endstep"
+      ],
+      "category": "limited",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "live",
+      "description": "Community draft variant; ruleset pending."
+    },
+    {
+      "id": "cube-draft",
+      "name": "Cube Draft",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "endstep"
+      ],
+      "category": "limited",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "live",
+      "description": "Draft from a curated cube."
+    },
+    {
+      "id": "set-draft",
+      "name": "Set Draft",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "endstep"
+      ],
+      "category": "limited",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "live",
+      "description": "Draft from a set booster product."
+    },
+    {
+      "id": "sealed",
+      "name": "Sealed",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "endstep"
+      ],
+      "category": "limited",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "live",
+      "description": "Open six packs and build a 40-card deck."
+    },
+    {
+      "id": "draft",
+      "name": "Draft",
+      "source": "usual",
+      "sources": [
+        "usual",
+        "gatherling"
+      ],
+      "category": "limited",
+      "seats": 8,
+      "queueable": false,
+      "rotatable": false,
+      "status": "live",
+      "description": "Standard booster draft pod."
+    },
+    {
+      "id": "100-card-singleton",
+      "name": "100 Card Singleton",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling community format \u201c100 Card Singleton\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "2015-legacy",
+      "name": "2015 Legacy",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201c2015 Legacy\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "2015-modern",
+      "name": "2015 Modern",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201c2015 Modern\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "2015-standard",
+      "name": "2015 Standard",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201c2015 Standard\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "60-card-standard-heirloom-singleton",
+      "name": "60 Card Standard Heirloom Singleton",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling Heirloom variant \u201c60 Card Standard Heirloom Singleton\u201d: paper + MTGO price-capped budget format."
+    },
+    {
+      "id": "artisan-cube-draft",
+      "name": "Artisan Cube Draft",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "limited",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling limited event \u201cArtisan Cube Draft\u201d."
+    },
+    {
+      "id": "australian-highlander",
+      "name": "Australian Highlander",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cAustralian Highlander\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "australian-singleton",
+      "name": "Australian Singleton",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cAustralian Singleton\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "blippycustommodern",
+      "name": "BlippyCustomModern",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cBlippyCustomModern\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "can-lander",
+      "name": "can lander",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "casual",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "archive",
+      "description": "Gatherling community format \u201ccan lander\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "canadian-highlander",
+      "name": "Canadian Highlander",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cCanadian Highlander\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "chainsaw-massacre-s100",
+      "name": "Chainsaw Massacre S100",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cChainsaw Massacre S100\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "classic",
+      "name": "Classic",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cClassic\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "classic-heirloom",
+      "name": "Classic Heirloom",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Heirloom variant \u201cClassic Heirloom\u201d: paper + MTGO price-capped budget format."
+    },
+    {
+      "id": "classic-legacy",
+      "name": "Classic Legacy",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cClassic Legacy\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "classic-legacy-incursion",
+      "name": "Classic Legacy Incursion",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cClassic Legacy Incursion\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "classic-legacy-plus",
+      "name": "Classic Legacy Plus",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cClassic Legacy Plus\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "classic-pauper",
+      "name": "Classic Pauper",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Pauper variant \u201cClassic Pauper\u201d: common-only deckbuilding."
+    },
+    {
+      "id": "classic-peasant",
+      "name": "Classic Peasant",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cClassic Peasant\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "classic-tribal-wars",
+      "name": "Classic Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cClassic Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "commander-tribal-wars",
+      "name": "Commander Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "commander",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cCommander Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "commander-suncom",
+      "name": "Commander: SUNCOM",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "commander",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cCommander: SUNCOM\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "community-modern-league",
+      "name": "Community Modern League",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cCommunity Modern League\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "community-pioneer-league",
+      "name": "Community Pioneer League",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cCommunity Pioneer League\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "cube",
+      "name": "Cube",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "limited",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling limited event \u201cCube\u201d."
+    },
+    {
+      "id": "deckless",
+      "name": "Deckless",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "casual",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "archive",
+      "description": "Gatherling community format \u201cDeckless\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "demonic-tribal-wars",
+      "name": "Demonic Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cDemonic Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "duel-commander-challenge",
+      "name": "Duel Commander Challenge",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "commander",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cDuel Commander Challenge\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "eternal-penny-dreadful",
+      "name": "Eternal Penny Dreadful",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cEternal Penny Dreadful\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "eternal-season-29",
+      "name": "Eternal Season 29",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cEternal Season 29\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "extended",
+      "name": "Extended",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cExtended\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "fmm-modern-pauper",
+      "name": "FMM: Modern Pauper",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Pauper variant \u201cFMM: Modern Pauper\u201d: common-only deckbuilding."
+    },
+    {
+      "id": "frontier",
+      "name": "Frontier",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cFrontier\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "gladiator",
+      "name": "Gladiator",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cGladiator\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "grinder-s-classic-format",
+      "name": "Grinder's Classic Format",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cGrinder's Classic Format\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "halloween-tribal-wars",
+      "name": "Halloween Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cHalloween Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "heirloom-kaleidoscope",
+      "name": "Heirloom Kaleidoscope",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Heirloom variant \u201cHeirloom Kaleidoscope\u201d: paper + MTGO price-capped budget format."
+    },
+    {
+      "id": "heritage",
+      "name": "Heritage",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cHeritage\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "historic-tribal-christmas",
+      "name": "Historic Tribal Christmas",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cHistoric Tribal Christmas\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "historic-tribal-wars",
+      "name": "Historic Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cHistoric Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "horizons",
+      "name": "Horizons",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cHorizons\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "kaldheim-draft",
+      "name": "Kaldheim Draft",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "limited",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling limited event \u201cKaldheim Draft\u201d."
+    },
+    {
+      "id": "kamigawa-tribal-wars",
+      "name": "Kamigawa Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cKamigawa Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "legacy-heirloom",
+      "name": "Legacy Heirloom",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Heirloom variant \u201cLegacy Heirloom\u201d: paper + MTGO price-capped budget format."
+    },
+    {
+      "id": "legacy-league",
+      "name": "Legacy League",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cLegacy League\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "legacy-silverblack",
+      "name": "Legacy SilverBlack",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cLegacy SilverBlack\u201d: commons and uncommons only."
+    },
+    {
+      "id": "legacy-silverblack-normal",
+      "name": "Legacy Silverblack Normal",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cLegacy Silverblack Normal\u201d: commons and uncommons only."
+    },
+    {
+      "id": "legacy-silverblack-unleashed",
+      "name": "Legacy Silverblack Unleashed",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cLegacy Silverblack Unleashed\u201d: commons and uncommons only."
+    },
+    {
+      "id": "legacy-tribal-wars",
+      "name": "Legacy Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cLegacy Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "legacy-tribal-wars-all-creatures",
+      "name": "Legacy Tribal Wars: All Creatures",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cLegacy Tribal Wars: All Creatures\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "legacy-tribal-wars-commander",
+      "name": "Legacy Tribal Wars: Commander",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "commander",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cLegacy Tribal Wars: Commander\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "legacy-tribal-wars-dog-eat-underdog",
+      "name": "Legacy Tribal Wars: Dog-Eat-Underdog",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cLegacy Tribal Wars: Dog-Eat-Underdog\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "legacy-tribal-wars-halloween",
+      "name": "Legacy Tribal Wars: Halloween!",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cLegacy Tribal Wars: Halloween!\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "legacy-tribal-wars-kaleidoscope",
+      "name": "Legacy Tribal Wars: Kaleidoscope",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cLegacy Tribal Wars: Kaleidoscope\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "legacy-tribal-wars-pure",
+      "name": "Legacy Tribal Wars: Pure",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cLegacy Tribal Wars: Pure\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "legacy-tribal-wars-regular",
+      "name": "Legacy Tribal Wars: Regular",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cLegacy Tribal Wars: Regular\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "legacy-tribal-wars-singleton",
+      "name": "Legacy Tribal Wars: Singleton",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cLegacy Tribal Wars: Singleton\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "legacy-tribal-wars-top-10",
+      "name": "Legacy Tribal Wars: Top 10",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cLegacy Tribal Wars: Top 10\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "legacy-tribal-wars-underdog",
+      "name": "Legacy Tribal Wars: Underdog",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cLegacy Tribal Wars: Underdog\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "legacy-tuesdays-legacy",
+      "name": "Legacy Tuesdays Legacy",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cLegacy Tuesdays Legacy\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "legacyswiss",
+      "name": "LegacySwiss",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cLegacySwiss\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "limitless",
+      "name": "limitless",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "casual",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201climitless\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "modern-commander",
+      "name": "Modern Commander",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "commander",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cModern Commander\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "modern-inquisition",
+      "name": "Modern Inquisition",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cModern Inquisition\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "modern-pauper",
+      "name": "Modern Pauper",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Pauper variant \u201cModern Pauper\u201d: common-only deckbuilding."
+    },
+    {
+      "id": "modern-silverblack",
+      "name": "Modern SilverBlack",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cModern SilverBlack\u201d: commons and uncommons only."
+    },
+    {
+      "id": "modern-silverblack-commander",
+      "name": "Modern SilverBlack Commander",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "commander",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cModern SilverBlack Commander\u201d: commons and uncommons only."
+    },
+    {
+      "id": "modern-silverblack-thursdays",
+      "name": "Modern Silverblack Thursdays",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cModern Silverblack Thursdays\u201d: commons and uncommons only."
+    },
+    {
+      "id": "modern-silverblack-unleashed",
+      "name": "Modern Silverblack Unleashed",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cModern Silverblack Unleashed\u201d: commons and uncommons only."
+    },
+    {
+      "id": "modern-tribal-wars",
+      "name": "Modern Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cModern Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "mojhosto",
+      "name": "MoJhoSto",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "casual",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cMoJhoSto\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "mos-altlantic-os",
+      "name": "MOS ALTLANTIC OS",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cMOS ALTLANTIC OS\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "mtgoclassic",
+      "name": "MTGOClassic",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cMTGOClassic\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "nbl-modern",
+      "name": "NBL Modern",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cNBL Modern\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "noble",
+      "name": "Noble",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cNoble\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "old-school-extended",
+      "name": "Old School Extended",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cOld School Extended\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "os-sweden-rules",
+      "name": "OS Sweden rules",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cOS Sweden rules\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "pauper-dragon-highlander",
+      "name": "Pauper Dragon Highlander",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling Pauper variant \u201cPauper Dragon Highlander\u201d: common-only deckbuilding."
+    },
+    {
+      "id": "pauper-tribal-wars",
+      "name": "Pauper Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cPauper Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "pauper-unlimited",
+      "name": "Pauper Unlimited",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Pauper variant \u201cPauper Unlimited\u201d: common-only deckbuilding."
+    },
+    {
+      "id": "peasant",
+      "name": "Peasant",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPeasant\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "peasant-cube-draft",
+      "name": "Peasant Cube Draft",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "limited",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling limited event \u201cPeasant Cube Draft\u201d."
+    },
+    {
+      "id": "penny-dreadful-emergency",
+      "name": "Penny Dreadful Emergency",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPenny Dreadful Emergency\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "penny-dreadful-eternal",
+      "name": "Penny Dreadful Eternal",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPenny Dreadful Eternal\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "penny-dreadful-s15",
+      "name": "Penny Dreadful S15",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPenny Dreadful S15\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "penny-dreadful-season-1",
+      "name": "Penny Dreadful Season 1",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPenny Dreadful Season 1\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "penny-dreadful-season-13",
+      "name": "Penny Dreadful Season 13",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPenny Dreadful Season 13\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "penny-dreadful-season-18",
+      "name": "Penny Dreadful Season 18",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPenny Dreadful Season 18\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "penny-dreadful-season-20",
+      "name": "Penny Dreadful Season 20",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPenny Dreadful Season 20\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "penny-dreadful-season-3",
+      "name": "Penny Dreadful Season 3",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPenny Dreadful Season 3\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "penny-dreadful-season-7",
+      "name": "Penny Dreadful Season 7",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPenny Dreadful Season 7\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "penny-dreadful-singleton-100",
+      "name": "Penny Dreadful Singleton 100",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPenny Dreadful Singleton 100\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "penny-dreadful-tribal-wars",
+      "name": "Penny Dreadful Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cPenny Dreadful Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "pennydreadful",
+      "name": "PennyDreadful",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPennyDreadful\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "pioneer-tribal-wars",
+      "name": "Pioneer Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cPioneer Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "planeswalker-tribal-wars",
+      "name": "Planeswalker Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cPlaneswalker Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "pre-fire",
+      "name": "Pre-FIRE",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPre-FIRE\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "pre-innistrad-legacy",
+      "name": "Pre-Innistrad Legacy",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPre-Innistrad Legacy\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "premodern",
+      "name": "PreModern",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPreModern\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "premodern-big-apple-highlander",
+      "name": "Premodern Big Apple Highlander",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPremodern Big Apple Highlander\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "premodern-with-portal-starter",
+      "name": "Premodern with Portal/Starter",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPremodern with Portal/Starter\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "prewar",
+      "name": "Prewar",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cPrewar\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "quantum-leap",
+      "name": "Quantum Leap",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cQuantum Leap\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "rotating-block-heirloom",
+      "name": "Rotating Block Heirloom",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Heirloom variant \u201cRotating Block Heirloom\u201d: paper + MTGO price-capped budget format."
+    },
+    {
+      "id": "silverblack-100cs",
+      "name": "SilverBlack 100cs",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cSilverBlack 100cs\u201d: commons and uncommons only."
+    },
+    {
+      "id": "silverblack-battle-of-wits",
+      "name": "SilverBlack Battle of Wits",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cSilverBlack Battle of Wits\u201d: commons and uncommons only."
+    },
+    {
+      "id": "silverblack-block-wars",
+      "name": "SilverBlack Block Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cSilverBlack Block Wars\u201d: commons and uncommons only."
+    },
+    {
+      "id": "silverblack-commander",
+      "name": "SilverBlack Commander",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "commander",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cSilverBlack Commander\u201d: commons and uncommons only."
+    },
+    {
+      "id": "silverblack-coreset-constructed",
+      "name": "SilverBlack Coreset Constructed",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cSilverBlack Coreset Constructed\u201d: commons and uncommons only."
+    },
+    {
+      "id": "silverblack-csc",
+      "name": "SilverBlack CSC",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cSilverBlack CSC\u201d: commons and uncommons only."
+    },
+    {
+      "id": "silverblack-kscope-singleton",
+      "name": "SilverBlack Kscope Singleton",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cSilverBlack Kscope Singleton\u201d: commons and uncommons only."
+    },
+    {
+      "id": "silverblack-odds-evens",
+      "name": "SilverBlack Odds-Evens",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cSilverBlack Odds-Evens\u201d: commons and uncommons only."
+    },
+    {
+      "id": "silverblack-tribal",
+      "name": "SilverBlack Tribal",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cSilverBlack Tribal\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "silverblack-tribal-wars",
+      "name": "SilverBlack Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cSilverBlack Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "silverblack-unleashed",
+      "name": "SilverBlack Unleashed",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cSilverBlack Unleashed\u201d: commons and uncommons only."
+    },
+    {
+      "id": "spring-tribal-wars",
+      "name": "Spring Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cSpring Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "squire",
+      "name": "Squire",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cSquire\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "standard-ond-rakdos-season",
+      "name": "Standard - OND - Rakdos Season",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cStandard - OND - Rakdos Season\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "standard-one-buck-challenge",
+      "name": "Standard - One Buck Challenge",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cStandard - One Buck Challenge\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "standard-commander",
+      "name": "Standard Commander",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "commander",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cStandard Commander\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "standard-heirloom",
+      "name": "Standard Heirloom",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Heirloom variant \u201cStandard Heirloom\u201d: paper + MTGO price-capped budget format."
+    },
+    {
+      "id": "standard-pauper",
+      "name": "Standard Pauper",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Pauper variant \u201cStandard Pauper\u201d: common-only deckbuilding."
+    },
+    {
+      "id": "standard-penny-dreadful",
+      "name": "standard penny dreadful",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cstandard penny dreadful\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "standard-silverblack",
+      "name": "Standard SilverBlack",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cStandard SilverBlack\u201d: commons and uncommons only."
+    },
+    {
+      "id": "standard-silverblack-wednesdays",
+      "name": "Standard Silverblack Wednesdays",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cStandard Silverblack Wednesdays\u201d: commons and uncommons only."
+    },
+    {
+      "id": "standard-tribal-wars",
+      "name": "Standard Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cStandard Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "std-silverblack-bow-alt-format",
+      "name": "Std SilverBlack BoW Alt Format",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling SilverBlack variant \u201cStd SilverBlack BoW Alt Format\u201d: commons and uncommons only."
+    },
+    {
+      "id": "strixhaven-draft",
+      "name": "Strixhaven Draft",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "limited",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling limited event \u201cStrixhaven Draft\u201d."
+    },
+    {
+      "id": "summer-tribal-wars",
+      "name": "Summer Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cSummer Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "test",
+      "name": "test",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "casual",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "archive",
+      "description": "Gatherling community format \u201ctest\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "testingnewformat",
+      "name": "testingnewformat",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "casual",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "archive",
+      "description": "Gatherling community format \u201ctestingnewformat\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "vintage-tribal-wars",
+      "name": "Vintage Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cVintage Tribal Wars\u201d: creature-type deckbuilding restriction."
+    },
+    {
+      "id": "vintagecubedraft",
+      "name": "VintageCubeDraft",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "limited",
+      "seats": 2,
+      "queueable": false,
+      "rotatable": false,
+      "status": "catalog",
+      "description": "Gatherling limited event \u201cVintageCubeDraft\u201d."
+    },
+    {
+      "id": "vintageswiss",
+      "name": "VintageSwiss",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling community format \u201cVintageSwiss\u201d. Community-maintained ruleset; exact banlist import pending \u2014 played in casual/custom rooms under the format organizer\u2019s rules."
+    },
+    {
+      "id": "winter-tribal-wars",
+      "name": "Winter Tribal Wars",
+      "source": "gatherling",
+      "sources": [
+        "gatherling"
+      ],
+      "category": "constructed",
+      "seats": 2,
+      "queueable": true,
+      "rotatable": true,
+      "status": "catalog",
+      "description": "Gatherling Tribal variant \u201cWinter Tribal Wars\u201d: creature-type deckbuilding restriction."
+    }
+  ],
+  "rotation_pool_ids": [
+    "heirloom",
+    "pauper",
+    "premodern",
+    "classic-pauper",
+    "pioneer",
+    "modern",
+    "legacy",
+    "vintage",
+    "penny-dreadful",
+    "artisan",
+    "tribal-apocalypse",
+    "old-school-93-94"
+  ],
+  "house_format_id": "heirloom",
+  "house_interval_weeks": 2
 }

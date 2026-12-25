@@ -26,12 +26,12 @@ export interface DraftPickScore {
 }
 
 const RARITY_BASE: Record<string, number> = {
-  mythic: 8.4,
-  rare: 7.5,
-  special: 5.8,
-  uncommon: 5.6,
-  common: 4.6,
-  basic: 4.0,
+  mythic: 6.2,
+  rare: 5.8,
+  special: 5.0,
+  uncommon: 5.0,
+  common: 4.8,
+  basic: 3.5,
 };
 
 const COLOR_ORDER = ["W", "U", "B", "R", "G"];
@@ -108,8 +108,15 @@ export function scoreDraftPick(card: DraftScoreCard, picked: readonly DraftScore
     reasons.push({ weight: 0.8, text: "Basic land — low pick value" });
   } else if (typeLine.includes("land")) {
     score -= 0.3;
+  } else if (typeLine.includes("creature") && cmc <= 2) {
+    score += 0.8;
+    reasons.push({ weight: 0.8, text: `Cheap ${cmc}-drop creature — early board presence` });
   } else if (typeLine.includes("creature") && cmc <= 3) {
     score += 0.3;
+  }
+  if ((typeLine.includes("instant") || typeLine.includes("sorcery")) && cmc <= 3) {
+    score += 1.2;
+    reasons.push({ weight: 1.2, text: "Cheap interaction — removal or trick" });
   }
   if (typeLine.includes("planeswalker") && cmc <= 5) {
     score += 0.4;

@@ -29,6 +29,9 @@ export interface SiteRotation {
   season_weeks: number;
   floor_opt_ins: number;
   static_queue_ids: string[];
+  house_format_id?: string | null;
+  house_interval_weeks?: number;
+  heirloom_night?: { weekday: string; time_utc: string };
   current: SiteWeekSchedule;
   upcoming: SiteWeekSchedule[];
   interest: Record<string, number>;
@@ -40,11 +43,19 @@ export interface SiteCatalogResponse {
   catalog_total: number;
   gatherling_count: number;
   static_queue_ids: string[];
+  rotation_pool_ids?: string[];
+  house_format_id?: string | null;
+  min_curated_decks?: number;
   slots_per_week: number;
   season_weeks: number;
   rotation_cycle_weeks: number;
   floor_opt_ins: number;
-  formats: SiteFormat[];
+  formats: SiteFormatWithReadiness[];
+}
+
+export interface SiteFormatWithReadiness extends SiteFormat {
+  ready?: boolean;
+  curated_decks?: number;
 }
 
 export interface PremadeDeckEntry {
@@ -67,7 +78,53 @@ export interface PremadeDeck {
 export interface PremadeDecksResponse {
   format_id: string;
   decks: PremadeDeck[];
+  curated_count?: number;
+  ready?: boolean;
+  min_curated_decks?: number;
   fallback_available: boolean;
+}
+
+export interface SiteCard {
+  name: string;
+  rarity: string;
+  colors: string[];
+  sets: string[];
+  free: boolean;
+}
+
+export interface SiteCardsResponse {
+  total: number;
+  free: boolean;
+  note: string;
+  sets: string[];
+  cards: SiteCard[];
+}
+
+export interface SiteQuickMatch {
+  recommended: {
+    format_id: string;
+    name: string;
+    waiting: number;
+    curated_count: number;
+    reason: string;
+  };
+  excluded: string[];
+  ready_formats: number;
+}
+
+export interface SiteEnjoyment {
+  format_id: string;
+  votes: number;
+  winner_votes: number;
+  loser_votes: number;
+  draw_votes: number;
+  winner_avg: number | null;
+  loser_avg: number | null;
+  combined: number;
+  smoothed: number;
+  score_100: number;
+  rotation_multiplier: number;
+  prior_weight: number;
 }
 
 export interface SiteUser {
@@ -249,6 +306,19 @@ export const siteApi = {
     request<PremadeDecksResponse>(`/api/premade-decks?format_id=${encodeURIComponent(formatId)}`),
   joinQueue: (body: { format_id: string; universes_beyond?: boolean; deck?: SiteDeckChoice }) =>
     post<QueueEntry>("/api/queue/join", body),
+  quickMatch: (exclude: string[] = []) =>
+    request<SiteQuickMatch>(
+      `/api/quick-match${exclude.length ? `?exclude=${encodeURIComponent(exclude.join(","))}` : ""}`,
+    ),
+  cards: () => request<SiteCardsResponse>("/api/cards"),
+  enjoyment: (formatId: string) =>
+    request<SiteEnjoyment>(`/api/enjoyment?format_id=${encodeURIComponent(formatId)}`),
+  postEnjoyment: (body: {
+    format_id: string;
+    match_id: string;
+    result: "win" | "loss" | "draw";
+    answer: "yes" | "maybe" | "no";
+  }) => post<{ ok: boolean; recorded: boolean; already_recorded: boolean }>("/api/enjoyment", body),
   pollQueue: (entryId: string) => request<QueueEntry>(`/api/queue/poll?entry_id=${encodeURIComponent(entryId)}`),
   leaveQueue: (entryId: string) => post<{ entry_id: string; cancelled: boolean }>("/api/queue/leave", { entry_id: entryId }),
   signup: (body: { handle: string; password: string; display_name?: string }) =>

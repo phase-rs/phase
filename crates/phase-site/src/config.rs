@@ -136,6 +136,7 @@ pub struct PremadeDecks {
 }
 
 pub const PREMADE_JSON: &str = include_str!("../../../data/premade-decks.json");
+pub const HEIRLOOM_LEGALITY_JSON: &str = include_str!("../../../data/site/heirloom-legality.json");
 
 impl PremadeDecks {
     pub fn load() -> Result<Self, serde_json::Error> {
@@ -152,7 +153,16 @@ impl PremadeDecks {
     pub fn by_id(&self, id: &str) -> Option<&PremadeDeck> {
         self.decks.iter().find(|d| d.id == id)
     }
+
+    /// Curated decks for a format (no generated fallback exists any more).
+    pub fn curated_count(&self, format_id: &str) -> usize {
+        self.for_format(format_id).len()
+    }
 }
+
+/// A queue/Spotlight slot needs at least this many real curated decks.
+/// Formats below the threshold stay in the library and can collect votes.
+pub const MIN_CURATED_DECKS: usize = 4;
 
 /// Deterministic clock for tests; production leaves `fixed_ms` unset.
 #[derive(Debug, Default)]

@@ -15,6 +15,8 @@ import { AnimatePresence, motion } from "framer-motion";
 import { Trans, useTranslation } from "react-i18next";
 import type { ParseKeys, TFunction } from "i18next";
 
+import { EnjoymentPrompt, siteFormatIdFromGameFormatName } from "../components/site/EnjoymentPrompt";
+
 import type {
   ChallengeDeck,
   CompanionRevealChoice,
@@ -4266,6 +4268,18 @@ export function GameOverScreen({
           </motion.div>
         )}
       </AnimatePresence>
+
+      {buttonsVisible && (
+        <div className="relative z-10 mt-4 flex w-full max-w-[min(28rem,calc(100vw-2rem))] justify-center">
+          <EnjoymentPrompt
+            formatId={isDraft ? null : siteFormatIdFromGameFormatName(searchParams.get("format"))}
+            matchId={gameId}
+            result={isDraw ? "draw" : isVictory ? "win" : "loss"}
+            turnCount={turnCount}
+            skip={!seatKnown}
+          />
+        </div>
+      )}
 
       <AnimatePresence>
         {buttonsVisible && (

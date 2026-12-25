@@ -165,6 +165,16 @@ const MIGRATIONS: &[&str] = &[r#"
         expires_at_ms INTEGER NOT NULL,
         accepted_by INTEGER
     );
+    CREATE TABLE IF NOT EXISTS enjoyment_votes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        voter TEXT NOT NULL,
+        format_id TEXT NOT NULL,
+        match_id TEXT NOT NULL,
+        result TEXT NOT NULL,
+        answer TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        UNIQUE(format_id, match_id, voter)
+    );
     "#];
 
 pub fn open_memory() -> rusqlite::Result<Connection> {

@@ -20,8 +20,23 @@ pub struct FormatCatalog {
     pub floor_opt_ins: u32,
     #[serde(default)]
     pub static_queue_ids: Vec<String>,
+    /// Featured rotation pool. Empty means every rotatable format is eligible
+    /// (the old behavior); a non-empty list shrinks the weekly rotation while
+    /// keeping the rest of the catalog available for private games and votes.
+    #[serde(default)]
+    pub rotation_pool_ids: Vec<String>,
+    /// House format that gets a guaranteed slot every `house_interval_weeks`
+    /// weeks (default every other week).
+    #[serde(default)]
+    pub house_format_id: Option<String>,
+    #[serde(default = "default_house_interval_weeks")]
+    pub house_interval_weeks: u64,
     pub gatherling_count: usize,
     pub formats: Vec<CatalogFormat>,
+}
+
+fn default_house_interval_weeks() -> u64 {
+    2
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -66,7 +81,12 @@ impl FormatCatalog {
     pub fn rotatable_pool(&self) -> Vec<&CatalogFormat> {
         self.formats
             .iter()
-            .filter(|f| f.rotatable && f.queueable)
+            .filter(|f| {
+                f.rotatable
+                    && f.queueable
+                    && (self.rotation_pool_ids.is_empty()
+                        || self.rotation_pool_ids.iter().any(|id| id == &f.id))
+            })
             .collect()
     }
 
@@ -169,7 +189,31 @@ pub fn schedule_week(
 
     let mut slots: Vec<RotationSlot> = Vec::with_capacity(slots_n);
     let mut used: BTreeSet<String> = BTreeSet::new();
+
+    // House format: guaranteed a slot every `house_interval_weeks` weeks
+    // (default: every other week), independent of the cycle position.
+    if let Some(house_id) = &catalog.house_format_id {
+        let interval = catalog.house_interval_weeks.max(1);
+        if week_index % interval == 0 {
+            if let Some(f) = ordered.iter().find(|f| &f.id == house_id) {
+                let count = interest.get(&f.id).copied().unwrap_or(0);
+                if used.insert(f.id.clone()) {
+                    slots.push(RotationSlot {
+                        format_id: f.id.clone(),
+                        format_name: f.name.clone(),
+                        reason: "House favourite — featured every other week".to_string(),
+                        interest: count,
+                        floor: false,
+                    });
+                }
+            }
+        }
+    }
+
     for (f, count) in floor_formats.into_iter().take(slots_n) {
+        if slots.len() >= slots_n {
+            break;
+        }
         if used.insert(f.id.clone()) {
             slots.push(RotationSlot {
                 format_id: f.id.clone(),
@@ -192,10 +236,15 @@ pub fn schedule_week(
             if !used.insert(f.id.clone()) {
                 continue;
             }
+            let is_house = catalog.house_format_id.as_deref() == Some(f.id.as_str());
             slots.push(RotationSlot {
                 format_id: f.id.clone(),
                 format_name: f.name.clone(),
-                reason: "rotation cycle".to_string(),
+                reason: if is_house {
+                    "House favourite — featured every other week".to_string()
+                } else {
+                    "rotation cycle".to_string()
+                },
                 interest: interest.get(&f.id).copied().unwrap_or(0),
                 floor: false,
             });
@@ -361,8 +410,13 @@ mod tests {
 
     #[test]
     fn rotation_covers_every_format_in_one_cycle() {
-        let cat = FormatCatalog::load().unwrap();
+        let mut cat = FormatCatalog::load().unwrap();
+        // The shipped catalog shrinks its featured pool; coverage is a
+        // property of the scheduler itself, so test with the full pool.
+        cat.rotation_pool_ids.clear();
+        cat.house_format_id = None;
         let pool = cat.rotatable_pool();
+        assert!(pool.len() >= 129);
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let cycle_start = 9960; // aligned to rotation_cycle_weeks (60)
         assert_eq!(cycle_start % cat.rotation_cycle_weeks, 0);
@@ -375,6 +429,28 @@ mod tests {
         }
         for f in pool {
             assert!(seen.contains(&f.id), "{} never rotated into a slot", f.id);
+        }
+    }
+
+    #[test]
+    fn shipped_catalog_uses_small_pool_and_house_every_other_week() {
+        let cat = FormatCatalog::load().unwrap();
+        assert_eq!(cat.rotation_pool_ids.len(), 12);
+        assert_eq!(cat.house_format_id.as_deref(), Some("heirloom"));
+        assert_eq!(cat.house_interval_weeks, 2);
+        assert!(cat.rotatable_pool().len() <= 12);
+        for w in 0..6u64 {
+            let sched = schedule_week(&cat, w, &BTreeMap::new());
+            let has_house = sched.slots.iter().any(|s| s.format_id == "heirloom");
+            if w % 2 == 0 {
+                assert!(has_house, "house expected every other week: week {w}");
+                let h = sched
+                    .slots
+                    .iter()
+                    .find(|s| s.format_id == "heirloom")
+                    .unwrap();
+                assert_eq!(h.reason, "House favourite — featured every other week");
+            }
         }
     }
 
