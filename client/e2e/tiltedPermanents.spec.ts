@@ -2036,13 +2036,9 @@ test("1920x1080 to 375x812 mid wind-up: a lunge whose row wraps goes on and stri
 // eight-seat pane falls back to the pile and the expansion shows nothing).
 const pileFace = (page: Page) => page.getByTestId("player-area-1").locator('[data-battlefield-row="creatures"] [data-permanent-card]').first()
   .evaluate((card) => Math.round(card.getBoundingClientRect().width));
-const loadPileBoard = async (page: Page, seats: number, setup: Partial<Setup> = {}) => {
+const loadPileBoard = async (page: Page, seats: number) => {
   await page.setViewportSize({ width: 768, height: 1024 });
-  await loadBoard(page, {
-    seats, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none",
-    ...setup,
-    extras: { group: "staggered", commander: true, ...(setup.extras ?? {}) },
-  });
+  await loadBoard(page, { seats, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", extras: { group: "staggered", commander: true } });
   // The seat has taken its fitted size once two looks a second apart agree.
   let last = -1;
   await expect.poll(async () => {
@@ -2069,15 +2065,24 @@ test("768x1024 split, six seats: an expanded pile wraps at a readable size, and 
 // Red proof: the scroller's edge in freeAttackRoom (attackSlide.ts) for an opponent's own row that scrolls (BattlefieldRow's ordinary
 // row, once a pile is opened). Without it the attacker steps down past the row's bottom edge into the row below; with it, the row's
 // bottom edge holds it. The failure messages carry the row, seat and card numbers so a board whose layout differs is easy to fix.
-test("768x1024 split, six seats: an attacker in an opponent's opened scrolling row stops at the row's bottom edge", async ({ page }) => {
-  // Enough copies and creatures that the opened row overflows its band and scrolls itself.
-  await loadPileBoard(page, 6, { motion: true, attackingSeat: 1, creatures: 6, extras: { copies: 8 } });
+test("768x640 split, four seats: an attacker in an opponent's opened scrolling row stops at the row's bottom edge", async ({ page }) => {
+  // Every creature of seat 1 attacks, so that the opened row's last line holds attackers, with nothing below them but the row's edge.
+  const setup: Setup = { seats: 4, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 10, tapped: "none", motion: true, attackingSeat: 1, extras: { group: "staggered", copies: 12 } };
+  const state = boardState(setup);
+  const creatures = Object.values(state.objects).filter((object) => object.controller === 1 && object.zone === "Battlefield" && object.card_types.core_types.includes("Creature"));
+  for (const creature of creatures) Object.assign(creature, { tapped: creature.name !== "Serra Angel" });
+  Object.assign(state, { combat: { ...state.combat!, attackers: creatures.map((creature) => ({ object_id: creature.id, defending_player: 0, attack_target: { type: "Player", data: 0 }, band_id: null })) } });
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await loadBoard(page, setup, state);
   const pane = page.getByTestId("player-area-1");
   // Open the attackers' pile with its own control. A DOM click: the badge can sit under a neighbour in a narrow pane.
   const expand = pane.getByRole("button", { name: /^Expand .* group$/ }).first();
   await expect(expand, "seat 1's pile offers its expand control").toBeVisible();
   await expand.evaluate((button) => (button as HTMLElement).click());
   const row = pane.locator('[data-battlefield-row="creatures"]');
+  await expect(pane.getByRole("button", { name: /^Collapse .* group$/ }).first()).toBeVisible();
+  // The opened row stays in the row when the window gets shorter, and then no longer fits.
+  await page.setViewportSize({ width: 768, height: 640 });
   await expect.poll(() => row.evaluate((el) => getComputedStyle(el).overflowY), "the opened row scrolls itself (overflowY)").toBe("auto");
   const overflow = await row.evaluate((el) => ({ scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }));
   expect(overflow.scrollHeight, `the opened row overflows (scrollHeight ${overflow.scrollHeight}, clientHeight ${overflow.clientHeight})`)
