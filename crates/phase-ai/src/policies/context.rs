@@ -52,7 +52,7 @@ pub(crate) enum LandEntry {
 /// Derived ordering is the policy priority, from most to least significant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct LandKey {
-    pub(crate) enabled_now: usize,
+    pub(crate) enabled_now: Option<usize>,
     pub(crate) tapped_left_behind: std::cmp::Reverse<u8>,
     pub(crate) entry: LandEntry,
 }
@@ -109,8 +109,10 @@ impl<'a> PolicySweep<'a> {
     /// Candidate traces build a fresh sweep and show the old card-local verdict.
     /// On the last drop, rank at least two forecastable plays among two to
     /// seven issued hand lands. Prefer more castable hand or commander sources
-    /// (zero with the land's own trigger pending), then fewer forecastable taplands left,
-    /// then untapped entry. Plays changing active battlefield statics or player
+    /// (zero with the land's own trigger pending). If other triggers cannot settle
+    /// by passing alone for any ranked play, omit cast counts for all of them.
+    /// Next prefer fewer forecastable taplands left, then untapped entry.
+    /// Plays changing active battlefield statics or player
     /// designations and unsupported entries keep their local verdict and their
     /// ordinary draw, as does a land likely to leave play at once
     /// (`leaves_play_at_once`). If the root

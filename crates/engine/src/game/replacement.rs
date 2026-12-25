@@ -3147,7 +3147,12 @@ pub(crate) fn self_entry_tap_outlook(
                     result = EtbTapState::Tapped;
                 }
             }
-            _ => return None,
+            (
+                ReplacementMode::Mandatory
+                | ReplacementMode::Optional { .. }
+                | ReplacementMode::MayCost { .. },
+                _,
+            ) => return None,
         }
     }
     Some(result)

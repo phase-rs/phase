@@ -820,11 +820,11 @@ pub(crate) enum LandSelection {
 impl LandSelection {
     /// Whether `action` plays a land the preference ranked.
     pub(crate) fn ranks(&self, action: &GameAction) -> bool {
-        match (self, action) {
-            (Self::PreferHighest(ranked), GameAction::PlayLand { object_id, .. }) => {
-                ranked.contains(object_id)
+        match self {
+            Self::Ordinary => false,
+            Self::PreferHighest(ranked) => {
+                matches!(action, GameAction::PlayLand { object_id, .. } if ranked.contains(object_id))
             }
-            _ => false,
         }
     }
 }
@@ -31740,17 +31740,32 @@ mod land_root_tests {
                 reference.random::<f64>()
             })
             .unwrap();
-            let action =
-                select_safe_action_from_scores(&s, &scores, config.temperature, &mut rng).unwrap();
-            assert_eq!(action, scores[sampled].0);
-            if matches!(action,GameAction::PlayLand {object_id,..} if object_id == ids[0]) {
-                let receipt = crate::decision_receipt::ranked_receipt(
+            if matches!(scores[sampled].0, GameAction::PlayLand { object_id, .. } if object_id == ids[0])
+            {
+                let selection = select_from_worker_scores(
+                    &s,
+                    &AiSession::arc_from_game(&s),
                     &contract,
-                    &scores,
-                    Some(sampled),
+                    scores.clone(),
                     config.temperature,
-                    action,
+                    &mut rng,
+                    true,
                 );
+                assert_eq!(selection.action.as_ref(), Some(&scores[sampled].0));
+                let receipt = selection.receipt.unwrap();
+                assert_eq!(receipt.selected_action, scores[sampled].0);
+                assert_eq!(receipt.candidates.len(), scores.len());
+                let weights = scores
+                    .iter()
+                    .map(|(_, score)| ((score - gate) / config.temperature).exp())
+                    .collect::<Vec<_>>();
+                let total: f64 = weights.iter().sum();
+                for ((row, (action, _)), weight) in
+                    receipt.candidates.iter().zip(&scores).zip(weights)
+                {
+                    assert_eq!(&row.action, action);
+                    assert!((row.probability.unwrap() - weight / total).abs() < 1e-12);
+                }
                 let selected = &receipt.candidates[sampled];
                 assert!(selected.is_selected && !selected.is_top_ranked);
                 assert!(selected.probability.is_some_and(|p| p > 0.0));
@@ -31848,7 +31863,7 @@ mod land_root_tests {
     }
 
     const T: LandKey = LandKey {
-        enabled_now: 0,
+        enabled_now: Some(0),
         tapped_left_behind: std::cmp::Reverse(0),
         entry: LandEntry::Tapped,
     };
@@ -31861,7 +31876,7 @@ mod land_root_tests {
         ..U
     };
     const ENABLE: LandKey = LandKey {
-        enabled_now: 1,
+        enabled_now: Some(1),
         ..U
     };
     const ENABLE_LEFT: LandKey = LandKey {
@@ -31890,14 +31905,14 @@ mod land_root_tests {
             ("one key", &[], &["Island", "Blood Crypt"], &[], &[]),
             ("five", &[], &["Island", "Island", "Island", "Island", "Dimir Guildgate"], &[], &[LEFT, LEFT, LEFT, LEFT, T]),
             ("instant", &["Island"], &["Academy Ruins", "Forest"], &["Growth Spiral"], &[U, ENABLE]),
-            ("two sources", &["Forest", "Forest"], &["Forest", "Island"], &["Rampant Growth", "Divination"], &[ENABLE, LandKey { enabled_now: 2, ..U }]),
+            ("two sources", &["Forest", "Forest"], &["Forest", "Island"], &["Rampant Growth", "Divination"], &[ENABLE, LandKey { enabled_now: Some(2), ..U }]),
             ("threshold", &["Plains", "Forest"], &["Plains", "Razorverge Thicket"], &[], &[LEFT, U]),
             ("reveal", &["Mountain"; 3], &["Swamp", "Foreboding Ruins"], &["Goldspan Dragon"], &[LEFT, U]),
             ("gateway", &[], &["Forest", "Gateway Plaza"], &[], &[]),
             ("bounce first", &[], &["Forest", "Simic Growth Chamber"], &[], &[]),
             ("bounce later", &["Island"], &["Forest", "Simic Growth Chamber"], &[], &[LEFT, T]),
             ("modal", &["Island"], &["Island", "Dimir Guildgate", "Bala Ged Recovery"], &[], &[LEFT, T]),
-            ("landfall", &["Forest", "Forest", "Lotus Cobra"], &["Forest", "Simic Guildgate"], &["Cultivate"], &[ENABLE_LEFT, T]),
+            ("cobra choice", &["Forest", "Forest", "Lotus Cobra"], &["Forest", "Simic Guildgate"], &["Cultivate"], &[LandKey { enabled_now: None, ..LEFT }, LandKey { enabled_now: None, ..T }]),
             ("another drop", &["Forest", "Exploration"], &["Forest", "Simic Guildgate"], &[], &[]),
         ];
         let config = hard();

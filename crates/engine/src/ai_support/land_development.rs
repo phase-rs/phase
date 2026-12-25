@@ -3,7 +3,8 @@ use super::{activates_mana_ability, candidate_actions, CandidateAction};
 use crate::game::{
     casting::{can_cast_object_now_with_probe, PriorityCastProbe},
     engine::{
-        apply_interaction_for_simulation, land_face_played, modal_land_face_election_available,
+        apply_as_current_for_simulation, apply_interaction_for_simulation, land_face_played,
+        modal_land_face_election_available,
     },
     functioning_abilities::active_static_definitions_indexed,
     game_object::GameObject,
@@ -12,7 +13,6 @@ use crate::game::{
     turn_control,
 };
 use crate::types::{
-    ability::{AbilityCost, ReplacementMode},
     actions::GameAction,
     card_type::CoreType,
     game_state::{GameState, NamedChoiceSourceBinding, WaitingFor},
@@ -32,27 +32,9 @@ fn applying_statics(state: &GameState) -> impl Iterator<Item = (ObjectId, usize)
 }
 
 fn supports_entry(face: &GameObject) -> bool {
-    // CR 707.5: copying can change the entrant's abilities. CR 614.12a:
-    // leave optional life payments to the actual entry choice.
-    for definitions in [
-        face.base_replacement_definitions.as_slice(),
-        face.replacement_definitions.as_slice(),
-    ] {
-        if replacement::has_entry_copy(definitions)
-            || definitions.iter().any(|d| {
-                matches!(
-                    d.mode,
-                    ReplacementMode::MayCost {
-                        cost: AbilityCost::PayLife { .. },
-                        ..
-                    }
-                )
-            })
-        {
-            return false;
-        }
-    }
-    true
+    // CR 707.5: copying can change the entrant's abilities.
+    !replacement::has_entry_copy(&face.base_replacement_definitions)
+        && !replacement::has_entry_copy(face.replacement_definitions.as_slice())
 }
 
 /// CR 305.1: the successor of a simulated hand land play, including entry choices.
@@ -61,7 +43,8 @@ pub struct LandPlayFacts {
     pub land: ObjectId,
     pub entry: EtbTapState,
     /// Hand and command-zone sources castable at empty-stack priority.
-    pub enabled_now: Vec<ObjectId>,
+    /// None when other permanents’ triggers could not settle by passing alone.
+    pub enabled_now: Option<Vec<ObjectId>>,
     /// How many other forecastable hand lands would then enter tapped. None
     /// when the outlook after another forecast play can't tell how this land
     /// would enter.
@@ -239,13 +222,13 @@ pub fn analyze_land_plays_with_work(
                 replacement::self_entry_tap_outlook(&next, other, actor),
             ));
         }
-        // CR 603.3: the land's own trigger can change what it enables. For another
-        // permanent's trigger, forecast the priority after the stack empties.
+        // CR 603.3: keep the conservative zero for the land's own pending trigger.
         let enabled_now = if next.stack.iter().any(|entry| entry.source_id == land) {
-            Vec::new()
+            Some(Vec::new())
+        } else if scan.settle_for_casts(&mut next)? {
+            Some(scan.castable(&next)?)
         } else {
-            next.stack.clear();
-            scan.castable(&next)?
+            None
         };
         facts.push(Some((land, entry, enabled_now, outlook)));
     }
@@ -305,6 +288,39 @@ struct Forecast<'a> {
     sources: &'a [ObjectId],
 }
 impl Forecast<'_> {
+    /// CR 117.4 + CR 117.3b: successive passes resolve the top entry, then
+    /// the active player gets priority. Never pass on an empty stack.
+    fn settle_for_casts(&mut self, state: &mut GameState) -> Option<bool> {
+        let turn = state.turn_number;
+        let phase = state.phase;
+        let pass_limit = state
+            .players
+            .len()
+            .saturating_mul(state.stack.len())
+            .min(32);
+        for _ in 0..pass_limit {
+            if state.stack.is_empty()
+                || state.turn_number != turn
+                || state.phase != phase
+                || !matches!(state.waiting_for, WaitingFor::Priority { .. })
+            {
+                break;
+            }
+            count(self.deadline, &mut self.work.continuation_submissions)?;
+            if apply_as_current_for_simulation(state, GameAction::PassPriority).is_err() {
+                return Some(false);
+            }
+        }
+        Some(
+            state.stack.is_empty()
+                && state.turn_number == turn
+                && state.phase == phase
+                && state.active_player == self.actor
+                && state.priority_player == self.actor
+                && matches!(state.waiting_for, WaitingFor::Priority { player } if player == self.actor),
+        )
+    }
+
     fn castable(&mut self, state: &GameState) -> Option<Vec<ObjectId>> {
         count(self.deadline, &mut self.work.cast_probes)?;
         let probe = PriorityCastProbe::new(state, self.actor);

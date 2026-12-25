@@ -121,10 +121,13 @@ impl TacticalPolicy for LandSequencingPolicy {
             } else {
                 0.0
             };
+        let mut reason = PolicyReason::new("land_sequencing_ranked");
+        if let Some(enabled) = key.enabled_now {
+            reason = reason.with_fact("enabled_now", enabled as i64);
+        }
         PolicyVerdict::score(
             delta,
-            PolicyReason::new("land_sequencing_ranked")
-                .with_fact("enabled_now", key.enabled_now as i64)
+            reason
                 .with_fact("tapped_left_behind", i64::from(key.tapped_left_behind.0))
                 .with_fact("untapped", i64::from(key.entry == LandEntry::Untapped))
                 .with_fact("color_fixes", color_fixes as i64),
@@ -467,7 +470,7 @@ fn land_key(f: &engine::ai_support::LandPlayFacts) -> Option<LandKey> {
         EtbTapState::Unspecified => return None,
     };
     Some(LandKey {
-        enabled_now: f.enabled_now.len(),
+        enabled_now: f.enabled_now.as_ref().map(Vec::len),
         tapped_left_behind: std::cmp::Reverse(f.tapped_left_behind?),
         entry,
     })
@@ -496,7 +499,7 @@ pub(super) fn land_preference(
     player: PlayerId,
     analysis: &engine::ai_support::LandAnalysis,
 ) -> Option<LandPreference> {
-    let keys = analysis
+    let mut keys = analysis
         .lands
         .iter()
         .flatten()
@@ -505,6 +508,11 @@ pub(super) fn land_preference(
         .collect::<Vec<_>>();
     if keys.len() < 2 {
         return None;
+    }
+    if keys.iter().any(|(_, key)| key.enabled_now.is_none()) {
+        for (_, key) in &mut keys {
+            key.enabled_now = None;
+        }
     }
     let best = keys.iter().map(|&(_, key)| key).max()?;
     if analysis.other_root_action.is_some()
@@ -582,15 +590,15 @@ mod tests {
                         &land_face(&state.objects[&object_id]).unwrap(),
                     );
                     assert_eq!(reason.kind, "land_sequencing_ranked");
-                    assert_eq!(
-                        reason.facts,
-                        [
-                            ("enabled_now", key.enabled_now as i64),
-                            ("tapped_left_behind", key.tapped_left_behind.0.into()),
-                            ("untapped", (key.entry == LandEntry::Untapped).into()),
-                            ("color_fixes", colors as i64)
-                        ]
-                    );
+                    let mut expected = vec![
+                        ("tapped_left_behind", key.tapped_left_behind.0.into()),
+                        ("untapped", (key.entry == LandEntry::Untapped).into()),
+                        ("color_fixes", colors as i64),
+                    ];
+                    if let Some(enabled) = key.enabled_now {
+                        expected.insert(0, ("enabled_now", enabled as i64));
+                    }
+                    assert_eq!(reason.facts, expected);
                     let penalties = &config.policy_penalties;
                     assert_eq!(
                         delta,

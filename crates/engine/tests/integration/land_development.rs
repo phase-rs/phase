@@ -8,7 +8,8 @@ use engine::game::scenario::GameRunner;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{ManaChoice, WaitingFor};
+use engine::types::mana::ManaType;
 use engine::types::phase::Phase;
 use engine::types::{
     game_state::GameState, identifiers::ObjectId, player::PlayerId, zones::EtbTapState,
@@ -96,6 +97,7 @@ fn entry_candidates_and_real_play() {
                 ));
                 let facts = analyze(&root);
                 assert!(matches!(facts.lands.as_slice(), [None]));
+                assert_eq!(facts.work.entry_simulations, 1);
                 assert_eq!(facts.work.continuation_submissions, 0);
                 continue;
             }
@@ -555,8 +557,8 @@ fn pending_entry_trigger_skips_cast_probe() {
     let a = analyze(r.state());
     assert_eq!(a.work.cast_probes, 1);
     assert_eq!(fact(&a, ids[0]).entry, EtbTapState::Tapped);
-    assert!(fact(&a, ids[0]).enabled_now.is_empty());
-    assert_eq!(fact(&a, ids[1]).enabled_now, [ids[2]]);
+    assert!(fact(&a, ids[0]).enabled_now.as_ref().unwrap().is_empty());
+    assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![ids[2]]));
     play(&mut r, ids[0]);
     // CR 603.3: the entry trigger goes on the stack before priority.
     assert_eq!(r.state().stack.len(), 1);
@@ -568,16 +570,57 @@ fn pending_entry_trigger_skips_cast_probe() {
 }
 
 #[test]
-fn another_permanents_trigger_keeps_the_cast_forecast() {
+fn cobra_color_choice_leaves_castability_unknown() {
     let (mut r, ids) = position(
         &["Forest", "Forest", "Lotus Cobra"],
         &["Forest", "Simic Guildgate", "Cultivate"],
     );
     let a = analyze(r.state());
-    assert_eq!(fact(&a, ids[0]).enabled_now, [ids[2]]);
-    assert!(fact(&a, ids[1]).enabled_now.is_empty());
-    play(&mut r, ids[0]);
+    for &land in &ids[..2] {
+        assert_eq!(fact(&a, land).enabled_now, None);
+    }
+    assert_eq!(a.work.cast_probes, 0);
+    play(&mut r, ids[1]);
+    assert!(r.state().objects[&ids[1]].tapped);
     assert_eq!(r.state().stack.len(), 1);
+    // CR 117.4: pass around the table to resolve the landfall trigger.
+    for _ in 0..4 {
+        if !matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        r.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ChooseManaColor { player: P0, .. }
+    ));
+    r.act(GameAction::ChooseManaColor {
+        choice: ManaChoice::SingleColor(ManaType::Green),
+        count: 1,
+    })
+    .unwrap();
+    assert!(r.state().stack.is_empty());
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    // CR 106.4: the added mana is available immediately for Cultivate.
+    assert!(candidate_actions(r.state()).iter().any(
+        |c| matches!(c.action, GameAction::CastSpell { object_id, .. } if object_id == ids[2])
+    ));
+}
+
+#[test]
+fn automatic_landfall_settles_before_cast_probe() {
+    let (r, ids) = position(
+        &["Forest", "Forest", "Kazandu Nectarpot"],
+        &["Forest", "Simic Guildgate", "Cultivate"],
+    );
+    let a = analyze(r.state());
+    assert!(a.work.continuation_submissions >= 2);
+    assert_eq!(a.work.cast_probes, 2);
+    assert_eq!(fact(&a, ids[0]).enabled_now, Some(vec![ids[2]]));
+    assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![]));
 }
 
 #[test]
@@ -588,8 +631,8 @@ fn review_affinity_enabled() {
     );
     let a = analyze(r.state());
     // CR 702.41a: the tapped artifact still reduces the cost by one.
-    assert_eq!(fact(&a, ids[0]).enabled_now, ids[2..3]);
-    assert!(fact(&a, ids[1]).enabled_now.is_empty());
+    assert_eq!(fact(&a, ids[0]).enabled_now, Some(vec![ids[2]]));
+    assert!(fact(&a, ids[1]).enabled_now.as_ref().unwrap().is_empty());
 }
 
 #[test]
@@ -600,7 +643,7 @@ fn review_filter_work() {
     );
     let a = analyze(r.state());
     for id in &ids[..2] {
-        assert!(fact(&a, *id).enabled_now.is_empty());
+        assert!(fact(&a, *id).enabled_now.as_ref().unwrap().is_empty());
     }
     assert_eq!(
         a.work,
@@ -745,7 +788,14 @@ fn e6_new_casts() {
         let spell = s.add_real_card(P0, "Bedevil", Zone::Hand, db);
         let mut runner = s.build();
         let analysis = analyze(runner.state());
-        assert_eq!(fact(&analysis, ruins).enabled_now.contains(&spell), target);
+        assert_eq!(
+            fact(&analysis, ruins)
+                .enabled_now
+                .as_ref()
+                .unwrap()
+                .contains(&spell),
+            target
+        );
         play(&mut runner, ruins);
         assert!(
             matches!(&runner.state().waiting_for,WaitingFor::RevealChoice{player:P0,cards,..} if cards.contains(&mountain))
@@ -782,8 +832,8 @@ fn e6_new_casts() {
         let (mut r, ids) = position(&board, &hand);
         r.state_mut().players[0].life = 1;
         let a = analyze(r.state());
-        assert_eq!(fact(&a, ids[1]).enabled_now, [ids[2]]);
-        assert!(fact(&a, ids[0]).enabled_now.is_empty());
+        assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![ids[2]]));
+        assert!(fact(&a, ids[0]).enabled_now.as_ref().unwrap().is_empty());
     }
     let (r, ids) = position(
         &["Island", "Island"],
@@ -794,7 +844,7 @@ fn e6_new_casts() {
         matches!(a.other_root_action, Some(GameAction::CastSpell { object_id, .. }) if object_id == ids[2])
     );
     for id in &ids[..2] {
-        assert_eq!(fact(&a, *id).enabled_now, [ids[2]]);
+        assert_eq!(fact(&a, *id).enabled_now, Some(vec![ids[2]]));
     }
 }
 
@@ -826,7 +876,7 @@ fn e8_command_and_library_sources() {
         assert_eq!(a.work.cast_checks, if include { 2 } else { 1 });
         assert_eq!(
             fact(&a, forest).enabled_now,
-            own.into_iter().collect::<Vec<_>>()
+            Some(own.into_iter().collect::<Vec<_>>())
         );
     }
     for top in ["Island", "Ponder"] {
@@ -856,7 +906,7 @@ fn e8_command_and_library_sources() {
                 );
                 let analysis = analyze(r.state());
                 assert!(analysis.other_root_action.is_some());
-                assert_eq!(fact(&analysis, land).enabled_now, [hand]);
+                assert_eq!(fact(&analysis, land).enabled_now, Some(vec![hand]));
                 assert!(candidate_actions(r.state()).iter().any(
                     |c| matches!(c.action, GameAction::CastSpell {object_id,..} if object_id == library)
                 ));
@@ -894,12 +944,12 @@ fn e9_limits_and_work() {
     );
     let a = analyze(r.state());
     for id in [ids[1], ids[3]] {
-        assert_eq!(fact(&a, id).enabled_now, [ids[4]]);
+        assert_eq!(fact(&a, id).enabled_now, Some(vec![ids[4]]));
     }
     assert_eq!(
         a.work,
         LandAnalysisWork {
-            entry_simulations: 3,
+            entry_simulations: 4,
             continuation_submissions: 1,
             cast_probes: 2,
             cast_checks: 10,

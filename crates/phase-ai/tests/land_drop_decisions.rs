@@ -84,6 +84,7 @@ macro_rules! rows {
 }
 
 rows! {
+    cobra: &["Forest", "Forest", "Lotus Cobra"], &["Forest", "Simic Guildgate"], &["Cultivate"], Fix, &["Simic Guildgate"];
     r1: &["Swamp"], &["Spire Garden", "Rain-Slicked Copse"], &["Cultivate"], Fix, &["Rain-Slicked Copse"];
     r1b: &["Swamp"], &["Spire Garden", "Rain-Slicked Copse"], &["Cultivate", "Night's Whisper"], Fix, &["Spire Garden"];
     r2: &[], &["Island", "Temple of Enlightenment"], &["Gossip's Talent"], Fix, &["Temple of Enlightenment"];
@@ -437,7 +438,7 @@ fn run(row: &Row, report: bool) {
                 let better = match row.label {
                     Guard => "ordinary selection".to_owned(),
                     Control if row.best.is_empty() => "tie".to_owned(),
-                    _ => row.best.join(" or "),
+                    Fix | Control => row.best.join(" or "),
                 };
                 println!("| {} {:?} {board:?} life {} | {hand:?} | {seed} | {issued:?} | beam {scores:?} absent {absent:?} | {choice:?} | {outcome:?} spent {spent} placed by effect {placed:?} casts {cast_names:?} | {:?} | {} / {} / {} | {better} |", row.name,s.phase,s.players[0].life,row.label,usize::from(selected.is_some()),usize::from(selected.is_none()),usize::from(inferior));
             }
