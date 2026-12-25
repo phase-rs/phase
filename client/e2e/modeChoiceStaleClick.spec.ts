@@ -87,7 +87,7 @@ async function loadChoice(page: Page) {
 
 // PR #12123 review F2: ModeChoiceModal's jsdom exit assertion never sent a
 // pointer input. Only a browser can show whether the fading Cancel takes it.
-test("Boros Charm Cancel submits only while the mode choice is live", async ({ page }) => {
+test("Boros Charm Cancel submits only while the mode choice is live", { tag: "@smoke" }, async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await loadChoice(page);
   const dialog = page.getByRole("dialog", { name: "Choose 1", exact: true });
