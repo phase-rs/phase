@@ -63,6 +63,7 @@ mod ripple_reveal_choice_interaction;
 mod ripple_stolen_spell_controller;
 mod ripples_of_undeath_regression;
 mod riptide_gearhulk_5994;
+mod rise_fall;
 mod rite_of_consumption_damage;
 mod rite_of_the_serpent;
 mod roiling_vortex_upkeep_damage_2891;
