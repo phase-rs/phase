@@ -29,6 +29,7 @@ use engine::types::mana::{ManaColor, ManaCost};
 use serde::{Deserialize, Serialize};
 
 use crate::types::DraftCardInstance;
+pub use crate::types::DraftWorkspaceLandKind;
 use crate::validation::{
     drafted_copies_outside_deck, remaining_grant_copies, DraftedPoolCopy, BASIC_LAND_NAMES,
     STANDARD_BASIC_LANDS,
@@ -77,13 +78,10 @@ pub struct DraftWorkspacePolicyRequest {
     /// The names of the drafted copies in the Deck, one entry per copy.
     #[serde(default)]
     pub drafted_deck: Vec<String>,
-    /// CR 205.4c: the Deck's drafted and virtual names the installed card
-    /// database classifies as basic lands (Basic supertype + Land). This is the
-    /// engine's classification, not a printed-name list: an importable basic
-    /// such as Barry's Land is classified by its card data even though its name
-    /// is not a standard basic. The WASM entry point fills this from the
-    /// installed database; a peer without one leaves it empty and the
-    /// printed-name fallback below still applies.
+    /// CR 205.4c: the Deck's drafted names whose engine-owned `land_kind` is
+    /// `Basic`, forwarded from the drafted copies on the view so a P2P guest or
+    /// offline workspace recognizes importable basics (such as Barry's Land)
+    /// before loading the card database.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deck_basic_lands: Vec<String>,
 }
@@ -164,6 +162,35 @@ fn count_u32(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
+/// CR 205.4c: "Any land with the supertype 'basic' is a basic land."
+/// Single typed land classifier shared across drafted copies, workspace policy,
+/// deck analysis, and Premier Cube admission.
+pub fn land_kind_for_card_type(card_type: &CardType) -> DraftWorkspaceLandKind {
+    if !card_type.core_types.contains(&CoreType::Land) {
+        DraftWorkspaceLandKind::Nonland
+    } else if card_type.supertypes.contains(&Supertype::Basic) {
+        DraftWorkspaceLandKind::Basic
+    } else {
+        DraftWorkspaceLandKind::Nonbasic
+    }
+}
+
+/// CR 205.4c: whether `card_type` is a basic land.
+pub fn is_basic_land_type(card_type: &CardType) -> bool {
+    land_kind_for_card_type(card_type) == DraftWorkspaceLandKind::Basic
+}
+
+/// CR 205.4c + CR 712.8a: whether `name`'s off-stack card type in `db` is a
+/// basic land, read through `DeckEntry::from_resolved_face` so double-faced and
+/// split cards use the same off-stack authority as deck analysis and cube import.
+pub fn is_basic_land_name(db: &CardDatabase, name: &str) -> bool {
+    let Some(face) = db.get_face_by_name(name) else {
+        return false;
+    };
+    let entry = DeckEntry::from_resolved_face(db, face, 1);
+    is_basic_land_type(entry.off_stack_card_type())
+}
+
 /// The workspace's addition capabilities and the repair a saved workspace
 /// needs, resolved together so capacity is measured on the repaired workspace.
 ///
@@ -171,6 +198,16 @@ fn count_u32(count: usize) -> u32 {
 /// grants and virtual copies come from a peer's view, so nothing here scans
 /// one list per item of another.
 pub fn resolve_workspace_policy(request: &DraftWorkspacePolicyRequest) -> DraftWorkspacePolicy {
+    resolve_workspace_policy_with_db(request, None)
+}
+
+/// Like [`resolve_workspace_policy`], also consulting an installed card
+/// database through [`is_basic_land_name`] (CR 205.4c + CR 712.8a) so policy
+/// and [`analyze_workspace_deck`] share one off-stack basic-land rule.
+pub fn resolve_workspace_policy_with_db(
+    request: &DraftWorkspacePolicyRequest,
+    db: Option<&CardDatabase>,
+) -> DraftWorkspacePolicy {
     let grants = grants_by_name(&request.grantable_commander_fillers);
     let removed = repair_removals(request, &grants);
     let retained: Vec<&DraftWorkspaceVirtualCopy> = request
@@ -230,6 +267,12 @@ pub fn resolve_workspace_policy(request: &DraftWorkspacePolicyRequest) -> DraftW
         *deck_counts.entry(name.as_str()).or_insert(0) += 1;
     }
 
+    let carried_basic_lands: HashSet<&str> = request
+        .deck_basic_lands
+        .iter()
+        .map(String::as_str)
+        .collect();
+
     DraftWorkspacePolicy {
         addable,
         remaining_materialization,
@@ -238,8 +281,9 @@ pub fn resolve_workspace_policy(request: &DraftWorkspacePolicyRequest) -> DraftW
             .map(|(name, count)| DraftWorkspaceDeckCount {
                 name: name.to_string(),
                 count,
-                land_kind: (BASIC_LAND_NAMES.contains(&name)
-                    || request.deck_basic_lands.iter().any(|basic| basic == name))
+                land_kind: (carried_basic_lands.contains(name)
+                    || db.is_some_and(|db| is_basic_land_name(db, name))
+                    || BASIC_LAND_NAMES.contains(&name))
                 .then_some(DraftWorkspaceLandKind::Basic),
             })
             .collect(),
@@ -674,15 +718,6 @@ pub enum DraftWorkspaceDeckSectionKind {
     Unresolved,
 }
 
-/// CR 205.4c: the land classification of a resolved card in the Deck listing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DraftWorkspaceLandKind {
-    Basic,
-    Nonbasic,
-    Nonland,
-}
-
 /// Every copy of one name in one section of the Deck.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftWorkspaceDeckRow {
@@ -794,7 +829,7 @@ impl ResolvedCard {
 
     /// CR 205.4c: "Any land with the supertype 'basic' is a basic land."
     fn is_basic_land(&self) -> bool {
-        self.is_land() && self.card_type.supertypes.contains(&Supertype::Basic)
+        is_basic_land_type(&self.card_type)
     }
 }
 
@@ -981,6 +1016,7 @@ pub fn analyze_workspace_deck(
                 cmc: u8::try_from(card.mana_value).unwrap_or(u8::MAX),
                 colors: card.colors.clone(),
                 type_line: crate::cube::type_line(&card.card_type),
+                land_kind: Some(land_kind_for_card_type(&card.card_type)),
                 rarity: String::new(),
                 set_code: String::new(),
                 collector_number: String::new(),
@@ -1048,15 +1084,7 @@ fn deck_sections<'a>(
                 count: 0,
                 mana_value: card.map(|card| card.mana_value),
                 colors: card.map(|card| card.colors.clone()).unwrap_or_default(),
-                land_kind: card.map(|card| {
-                    if !card.is_land() {
-                        DraftWorkspaceLandKind::Nonland
-                    } else if card.is_basic_land() {
-                        DraftWorkspaceLandKind::Basic
-                    } else {
-                        DraftWorkspaceLandKind::Nonbasic
-                    }
-                }),
+                land_kind: card.map(|card| land_kind_for_card_type(&card.card_type)),
                 mana_colors: card.map(|card| card.land_mana_colors),
             });
         row.instance_ids.push(instance_id.to_string());
@@ -1881,6 +1909,7 @@ mod tests {
             colors: Vec::new(),
             cmc: 0,
             type_line: type_line.to_string(),
+            land_kind: None,
             draft_effect: None,
         }
     }
@@ -2749,5 +2778,151 @@ mod tests {
         .expect("both lands resolved");
         assert_eq!(statistics.lands, 2);
         assert_eq!(statistics.color_sources, [0, 0, 0, 0, 1]);
+    }
+
+    /// CR 205.4c + CR 712.8a: policy (`resolve_workspace_policy_with_db`), deck
+    /// analysis (`analyze_workspace_deck`), and cube import (`cube::import_cube`)
+    /// all share the off-stack `land_kind_for_card_type` rule, agreeing on
+    /// Barry's Land, Snow-Covered Wastes, and Savannah. A P2P guest with no
+    /// local card database classifies drafted basics from the copies' carried
+    /// `land_kind` forwarded into `deck_basic_lands`.
+    #[test]
+    fn policy_analysis_and_cube_import_share_off_stack_basic_land_rule() {
+        use serde_json::json;
+
+        let card_json =
+            |name: &str, supertypes: &[&str], core_types: &[&str], subtypes: &[&str]| {
+                json!({
+                    "name": name,
+                    "mana_cost": { "type": "NoCost" },
+                    "card_type": {
+                        "supertypes": supertypes,
+                        "core_types": core_types,
+                        "subtypes": subtypes,
+                    },
+                    "power": null,
+                    "toughness": null,
+                    "loyalty": null,
+                    "defense": null,
+                    "oracle_text": null,
+                    "non_ability_text": null,
+                    "flavor_name": null,
+                    "keywords": [],
+                    "abilities": [],
+                    "triggers": [],
+                    "static_abilities": [],
+                    "replacements": [],
+                    "color_override": null,
+                    "legalities": {}
+                })
+            };
+        let cards = json!({
+            "barry's land": card_json("Barry's Land", &["Basic"], &["Land"], &["Cloud"]),
+            "snow-covered wastes": card_json("Snow-Covered Wastes", &["Basic", "Snow"], &["Land"], &[]),
+            "savannah": card_json("Savannah", &[], &["Land"], &["Forest", "Plains"]),
+            "grizzly bears": card_json("Grizzly Bears", &[], &["Creature"], &["Bear"]),
+        });
+        let db = CardDatabase::from_json_str(&cards.to_string()).expect("fixture db loads");
+
+        // 1. Cube import classifies each drafted copy via off-stack `land_kind_for_card_type`.
+        let list = "1 Barry's Land
+1 Snow-Covered Wastes
+1 Savannah
+1 Grizzly Bears";
+        let entries = crate::cube::parse_cube_list(list).expect("cube list parses");
+        let imported = crate::cube::cube_cards_from_entries(&entries, &db).expect("cube imports");
+        let imported_kind = |name: &str| {
+            imported
+                .iter()
+                .find(|card| card.name == name)
+                .expect(name)
+                .land_kind
+        };
+        assert_eq!(
+            imported_kind("Barry's Land"),
+            Some(DraftWorkspaceLandKind::Basic)
+        );
+        assert_eq!(
+            imported_kind("Snow-Covered Wastes"),
+            Some(DraftWorkspaceLandKind::Basic)
+        );
+        assert_eq!(imported_kind("Savannah"), Some(DraftWorkspaceLandKind::Nonbasic));
+        assert_eq!(imported_kind("Grizzly Bears"), Some(DraftWorkspaceLandKind::Nonland));
+
+        // 2. Policy with DB and deck analysis agree on every card.
+        let names = ["Barry's Land", "Snow-Covered Wastes", "Savannah"];
+        let policy_with_db = resolve_workspace_policy_with_db(
+            &DraftWorkspacePolicyRequest {
+                addable_cards: vec!["Island".into()],
+                drafted_deck: names.iter().map(|n| (*n).to_string()).collect(),
+                ..Default::default()
+            },
+            Some(&db),
+        );
+        let analysis = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                physical_deck: names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| physical(&format!("c-{i}"), n, ""))
+                    .collect(),
+                ..Default::default()
+            },
+        );
+        let policy_is_basic = |name: &str| {
+            policy_with_db
+                .deck_counts
+                .iter()
+                .find(|entry| entry.name == name)
+                .expect(name)
+                .land_kind
+                == Some(DraftWorkspaceLandKind::Basic)
+        };
+        let analysis_is_basic = |name: &str| {
+            analysis
+                .sections
+                .iter()
+                .flat_map(|section| section.rows.iter())
+                .find(|row| row.name == name)
+                .expect(name)
+                .land_kind
+                == Some(DraftWorkspaceLandKind::Basic)
+        };
+        for name in names {
+            assert_eq!(
+                policy_is_basic(name),
+                analysis_is_basic(name),
+                "policy and analysis must agree on {name}"
+            );
+        }
+        assert!(policy_is_basic("Barry's Land"));
+        assert!(policy_is_basic("Snow-Covered Wastes"));
+        assert!(!policy_is_basic("Savannah"));
+
+        // 3. Guest with NO local card database (`db = None`) classifies drafted basics
+        // solely from the copies' carried `land_kind` forwarded into `deck_basic_lands`.
+        let deck_basic_lands: Vec<String> = imported
+            .iter()
+            .filter(|card| card.land_kind == Some(DraftWorkspaceLandKind::Basic))
+            .map(|card| card.name.clone())
+            .collect();
+        let guest_policy = resolve_workspace_policy(&DraftWorkspacePolicyRequest {
+            addable_cards: vec!["Island".into()],
+            drafted_deck: imported.iter().map(|card| card.name.clone()).collect(),
+            deck_basic_lands,
+            ..Default::default()
+        });
+        let guest_kind = |name: &str| {
+            guest_policy
+                .deck_counts
+                .iter()
+                .find(|entry| entry.name == name)
+                .expect(name)
+                .land_kind
+        };
+        assert_eq!(guest_kind("Barry's Land"), Some(DraftWorkspaceLandKind::Basic));
+        assert_eq!(guest_kind("Snow-Covered Wastes"), Some(DraftWorkspaceLandKind::Basic));
+        assert_eq!(guest_kind("Savannah"), None);
     }
 }

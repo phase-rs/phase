@@ -3386,6 +3386,7 @@ mod tests {
                         colors: Vec::new(),
                         cmc: 0,
                         type_line: String::new(),
+                        land_kind: None,
                         draft_effect: None,
                     })
                     .collect(),
@@ -4099,6 +4100,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();
@@ -4139,6 +4141,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();
@@ -4202,6 +4205,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();
@@ -4245,6 +4249,7 @@ mod tests {
                     colors: Vec::new(),
                     cmc: 0,
                     type_line: String::new(),
+                    land_kind: None,
                     draft_effect: None,
                 })
                 .collect();
@@ -4334,6 +4339,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();
@@ -4442,6 +4448,7 @@ mod tests {
                     colors: Vec::new(),
                     cmc: 0,
                     type_line: String::new(),
+                    land_kind: None,
                     draft_effect: None,
                 })
                 .collect();
@@ -4542,6 +4549,7 @@ mod tests {
                     colors: Vec::new(),
                     cmc: 0,
                     type_line: String::new(),
+                    land_kind: None,
                     draft_effect: None,
                 })
                 .collect();
@@ -6264,6 +6272,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();
@@ -6594,6 +6603,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();

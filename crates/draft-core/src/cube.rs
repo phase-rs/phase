@@ -206,6 +206,9 @@ fn card_instance_from_entry(
         colors: card_colors(db, entry),
         cmc: u8::try_from(entry.off_stack_mana_value()).unwrap_or(u8::MAX),
         type_line: type_line(entry.off_stack_card_type()),
+        land_kind: Some(crate::workspace::land_kind_for_card_type(
+            entry.off_stack_card_type(),
+        )),
         draft_effect: face
             .oracle_text
             .as_deref()
@@ -424,6 +427,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();

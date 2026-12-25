@@ -46,6 +46,9 @@ export type DraftSeatDeckSubmission = DraftPlayerView & {
   } | null;
 };
 
+/** CR 205.4c: engine-owned land classification of a resolved card. */
+export type DraftWorkspaceLandKind = "basic" | "nonbasic" | "nonland";
+
 export interface DraftCardInstance {
   instance_id: string;
   name: string;
@@ -56,6 +59,8 @@ export interface DraftCardInstance {
   colors: string[];
   cmc: number;
   type_line: string;
+  /** CR 205.4c: engine-owned land classification carried on the drafted copy. */
+  land_kind?: DraftWorkspaceLandKind;
   draft_effect?: "additional_pick";
 }
 
@@ -1478,9 +1483,9 @@ export interface DraftWorkspacePolicyRequest {
   /** The names of the drafted copies in the Deck, one entry per copy. */
   drafted_deck: string[];
   /**
-   * CR 205.4c: the Deck names the installed card database classifies as basic
-   * lands. The client's stateless policy request omits it; the WASM entry point
-   * fills it from the installed database, and a peer without one sends none.
+   * CR 205.4c: the Deck's drafted names whose engine-owned `land_kind` is
+   * `"basic"`, forwarded from the drafted copies on the view so a P2P guest or
+   * offline workspace recognizes importable basics before loading card data.
    */
   deck_basic_lands?: string[];
 }
@@ -1495,10 +1500,10 @@ export interface DraftWorkspaceAdditionCapacity {
 export interface DraftWorkspaceDeckCount {
   name: string;
   count: number;
-  /** "basic" for any printed basic land name (including Snow-Covered Wastes);
-   *  otherwise `null`, since the policy reads no card database
-   *  (`DraftWorkspaceDeckRow.land_kind` classifies any remaining cards). */
-  land_kind: DraftWorkspaceDeckRow["land_kind"];
+  /** CR 205.4c: `"basic"` when classified by the drafted copy's `land_kind`,
+   *  the installed card database's off-stack card type, or the printed basic
+   *  fallback; otherwise `null`. */
+  land_kind: DraftWorkspaceLandKind | null;
 }
 
 /**

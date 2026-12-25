@@ -8,15 +8,14 @@ import { LimitedDeckBuilder as LiveLimitedDeckBuilder } from "../LimitedDeckBuil
 import { DraftAdapter, type DraftPlayerView } from "../../../adapter/draft-adapter";
 import {
   addWorkspaceAddition,
+  applyWorkspaceSuggestion,
   reconcileWorkspaceState,
   createDraftWorkspaceState,
-  workspacePolicyRequest,
 } from "../workspace/workspacePlacement";
 import i18next from "i18next";
 import { addVirtualBasic, removeVirtualBasic } from "../workspace/workspaceProjection";
 import {
   analyzeWorkspaceDeckFake,
-  planWorkspaceSuggestionFake,
   projectPoolListingFake,
   forgetFakeWorkspaceCards,
   registerFakeWorkspaceCards,
@@ -5820,50 +5819,60 @@ describe("implementation review round: picker queue, breakdown and card data", (
 
   // Capacity updates live while the picker is open: a slow Auto Lands starts
   // before the player opens the dialog, then finishes while it is open. The
-  // live count reflects the installed copies and incrementing disables as soon
-  // as capacity hits 0 (would fail if the open dialog kept the old capacity).
+  // Deck holds 24 drafted blue Wind Drakes and 984 authorized custom
+  // Relentless Rats (retained by AutoLands), so the real suggester yields a
+  // 16-Island plan that fills the remaining 16 slots and disables Add Island
+  // before any further picker click.
   it("updates live counts and disables increment when capacity shrinks while the picker is open", async () => {
-    const view = { ...TEST_VIEW, addable_cards: ["Plains", "Island"] };
-    // 984 retained nonbasics leave exactly 16 slots, so the suggester's 16-land
-    // plan fills the workspace and leaves Island at zero capacity. The plan is
-    // what the store's planner produces, not a hand-built pair of additions.
-    const initial = Array.from({ length: 984 }, (_, index) => ({
-      instanceId: `nonbasic-${index}`,
-      name: "Grizzly Bears",
+    registerFakeWorkspaceCards({
+      "Wind Drake": { core_types: ["Creature"], subtypes: ["Bird"], mana_value: 3, colors: ["U"], pips: [0, 1, 0, 0, 0] },
+      "Relentless Rats": { core_types: ["Creature"], subtypes: ["Rat"], mana_value: 3, colors: ["B"], pips: [0, 0, 2, 0, 0] },
+    });
+    const draftedDrakes = Array.from({ length: 24 }, (_, index) => ({
+      ...TEST_VIEW.pool[0],
+      instance_id: `drake-${index}`,
+      name: "Wind Drake",
+      colors: ["U"],
+      cmc: 3,
+      type_line: "Creature — Bird",
+    }));
+    const view: BuilderView = {
+      ...TEST_VIEW,
+      pool: draftedDrakes,
+      addable_cards: ["Plains", "Island", "Relentless Rats"],
+    };
+    const withDrakes: DraftWorkspaceState = {
+      ...createDraftWorkspaceState(),
+      placements: Object.fromEntries(draftedDrakes.map((card, index) => [card.instance_id, deckAtOrder(index)])),
+    };
+    // 983 retained authorized additions plus the 984th through the real add
+    // path prove the authority admits Relentless Rats and leaves 16 slots.
+    const with983 = Array.from({ length: 983 }, (_, index) => ({
+      instanceId: `rat-${index}`,
+      name: "Relentless Rats",
     })).reduce(
-      (workspace, basic) => addVirtualBasic(workspace, view.pool, basic),
-      createDraftWorkspaceState(),
+      (workspace, copy) => addVirtualBasic(workspace, view.pool, copy),
+      withDrakes,
     );
+    const initial = addWorkspaceAddition(with983, view, "Relentless Rats");
+    expect(initial).not.toBeNull();
     let finishSuggestLands!: () => void;
     const suggestLands = vi.fn(({ workspace, install }: ReviewInstall) => new Promise<void>((resolve) => {
       finishSuggestLands = () => {
-        const plan = planWorkspaceSuggestionFake({
-          policy: workspacePolicyRequest(workspace, view),
-          mode: "AutoLands",
-          requested: { Island: 16 },
-        });
-        let next = workspace;
-        for (const instanceId of plan.remove_virtual_ids) next = removeVirtualBasic(next, instanceId);
-        for (const addition of plan.additions) {
-          for (let index = 0; index < addition.count; index += 1) {
-            next = addVirtualBasic(next, view.pool, {
-              name: addition.name,
-              instanceId: `auto-${addition.name}-${index}`,
-            });
-          }
-        }
-        install(next);
+        const next = applyWorkspaceSuggestion(workspace, view, "AutoLands", { Island: 16 });
+        expect(next).not.toBeNull();
+        install(next!);
         resolve();
       };
     }));
-    render(<ReviewBuilder view={view} initial={initial} suggestLands={suggestLands} />);
+    render(<ReviewBuilder view={view} initial={initial!} suggestLands={suggestLands} />);
     await settleWorkspaceAnalysis();
 
     fireEvent.click(screen.getByRole("button", { name: "Auto Lands" }));
     expect(suggestLands).toHaveBeenCalledOnce();
 
-    fireEvent.click(screen.getByRole("button", { name: "Add Lands" }));
-    const picker = within(screen.getByRole("dialog", { name: "Add Lands" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Cards" }));
+    const picker = within(screen.getByRole("dialog", { name: "Add Cards" }));
     const island = () => picker.getByRole("button", { name: "Add Island" });
     expect(document.querySelector('[data-land-count="Island"]')).toHaveTextContent("0");
     expect(island()).toBeEnabled(); // 16 slots before the plan
@@ -5877,7 +5886,7 @@ describe("implementation review round: picker queue, breakdown and card data", (
     expect(document.querySelector('[data-land-count="Island"]')).toHaveTextContent("16");
     expect(island()).toBeDisabled();
     fireEvent.click(picker.getByRole("button", { name: "Done" }));
-    expect(screen.queryByRole("dialog", { name: "Add Lands" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Add Cards" })).toBeNull();
   }, 30_000);
 
   it("keeps the picker open with a refusal notice when the store refuses a live addition", async () => {
@@ -6190,11 +6199,23 @@ describe("issue #12343: live Lands dialog, top-level Auto Lands, Deck Stats Sour
     const row = document.querySelector<HTMLElement>('[data-land-row="Savannah"]')!;
     const pips = [...row.querySelectorAll<HTMLElement>("[data-land-pip]")];
     const draftT = i18next.getFixedT(null, "draft");
+    const visibleText = (el: HTMLElement) => [...el.childNodes]
+      .filter((node) => !(node instanceof HTMLElement && node.classList.contains("sr-only")))
+      .map((node) => node.textContent ?? "")
+      .join("");
+    const accessibleText = (el: HTMLElement) => [...el.childNodes]
+      .filter((node) => !(node instanceof HTMLElement && node.getAttribute("aria-hidden") === "true"))
+      .map((node) => node.textContent ?? "")
+      .join("");
     expect(pips.map((entry) => entry.getAttribute("data-land-pip"))).toEqual(["0", "4"]);
-    expect(pips[0].textContent).toBe("W1");
-    expect(pips[0].getAttribute("aria-label")).toBe(`${draftT("pool.groups.white")} 1`);
-    expect(pips[1].textContent).toBe("G2");
-    expect(pips[1].getAttribute("aria-label")).toBe(`${draftT("pool.groups.green")} 2`);
+    // Generic spans do not carry aria-label; screen readers read the sr-only
+    // localized color prefix + count while visual users see the mana symbol + count.
+    expect(pips[0].hasAttribute("aria-label")).toBe(false);
+    expect(pips[1].hasAttribute("aria-label")).toBe(false);
+    expect(visibleText(pips[0])).toBe("W1");
+    expect(accessibleText(pips[0])).toBe(`${draftT("pool.groups.white")} 1`);
+    expect(visibleText(pips[1])).toBe("G2");
+    expect(accessibleText(pips[1])).toBe(`${draftT("pool.groups.green")} 2`);
   });
 
   // CR 205.4c: a drafted Snow-Covered Wastes is recognized by the stateless
@@ -6236,45 +6257,81 @@ describe("issue #12343: live Lands dialog, top-level Auto Lands, Deck Stats Sour
     },
   );
 
-  // CR 205.4c: the policy classifies a drafted basic by the card database, so
-  // an importable basic that is not a printed basic name is listed while card
-  // details are held, with Add disabled and Remove returning the copy to Pool.
-  it("lists drafted Barry's Land and Snow-Covered Wastes for removal while card details are held", async () => {
-    registerFakeWorkspaceCards({
-      "Barry's Land": { core_types: ["Land"], supertypes: ["Basic"], subtypes: ["Cloud"] },
-      "Snow-Covered Wastes": { core_types: ["Land"], supertypes: ["Basic", "Snow"] },
-    });
-    analysisControl.mode = "hold";
-    const barry = { ...TEST_VIEW.pool[0], instance_id: "phys-barry", name: "Barry's Land", type_line: "" };
-    const wastes = { ...TEST_VIEW.pool[0], instance_id: "phys-wastes", name: "Snow-Covered Wastes", type_line: "" };
-    const view: BuilderView = { ...TEST_VIEW, pool: [barry, wastes], addable_cards: ["Island"] };
-    render(<ReviewBuilder view={view} initial={{
-      ...createDraftWorkspaceState(),
-      placements: { "phys-barry": deckAtOrder(0), "phys-wastes": deckAtOrder(1) },
-    }} />);
-    await settleWorkspaceAnalysis();
+  // CR 205.4c: a cube guest without a local card database receives each drafted
+  // copy's engine-owned `land_kind` from the host, so Barry's Land and
+  // Snow-Covered Wastes both appear with Add disabled and Remove returns each
+  // exact copy to Pool even while card details are held or failed (and Savannah
+  // stays omitted). No fake card database entry is registered for either card.
+  it.each(["hold", "fail"] as const)(
+    "lists drafted Barry's Land and Snow-Covered Wastes from carried land_kind without a card database (%s)",
+    async (mode) => {
+      analysisControl.mode = mode;
+      const barry = {
+        ...TEST_VIEW.pool[0],
+        instance_id: "phys-barry",
+        name: "Barry's Land",
+        type_line: "Basic Land — Cloud",
+        land_kind: "basic" as const,
+      };
+      const wastes = {
+        ...TEST_VIEW.pool[0],
+        instance_id: "phys-wastes",
+        name: "Snow-Covered Wastes",
+        type_line: "Basic Snow Land",
+        land_kind: "basic" as const,
+      };
+      const savannah = {
+        ...TEST_VIEW.pool[0],
+        instance_id: "phys-savannah",
+        name: "Savannah",
+        type_line: "Land — Forest Plains",
+        land_kind: "nonbasic" as const,
+      };
+      const view: BuilderView = {
+        ...TEST_VIEW,
+        pool: [barry, wastes, savannah],
+        addable_cards: ["Island"],
+      };
+      render(<ReviewBuilder view={view} initial={{
+        ...createDraftWorkspaceState(),
+        placements: {
+          "phys-barry": deckAtOrder(0),
+          "phys-wastes": deckAtOrder(1),
+          "phys-savannah": deckAtOrder(2),
+        },
+      }} />);
+      await settleWorkspaceAnalysis();
+      const inZone = (zone: "deck" | "sideboard", id: string) =>
+        document.querySelector(`[data-zone="${zone}"] [data-instance-id="${id}"]`);
 
-    fireEvent.click(screen.getByRole("button", { name: "Add Cards" }));
-    const count = (name: string) => document.querySelector(`[data-land-count="${name}"]`);
-    expect([...document.querySelectorAll("[data-land-row]")].map((row) => row.getAttribute("data-land-row")))
-      .toEqual(["Island", "Barry's Land", "Snow-Covered Wastes"]);
-    expect(count("Barry's Land")).toHaveTextContent("1");
-    expect(count("Snow-Covered Wastes")).toHaveTextContent("1");
-    expect(screen.getByRole("button", { name: "Add Barry's Land" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Remove Barry's Land" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Add Snow-Covered Wastes" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Remove Snow-Covered Wastes" })).toBeEnabled();
+      fireEvent.click(screen.getByRole("button", { name: "Add Cards" }));
+      const count = (name: string) => document.querySelector(`[data-land-count="${name}"]`);
+      expect([...document.querySelectorAll("[data-land-row]")].map((row) => row.getAttribute("data-land-row")))
+        .toEqual(["Island", "Barry's Land", "Snow-Covered Wastes"]);
+      expect(count("Barry's Land")).toHaveTextContent("1");
+      expect(count("Snow-Covered Wastes")).toHaveTextContent("1");
+      expect(screen.getByRole("button", { name: "Add Barry's Land" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Remove Barry's Land" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Add Snow-Covered Wastes" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Remove Snow-Covered Wastes" })).toBeEnabled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Remove Barry's Land" }));
-    await settleWorkspaceAnalysis();
-    expect(count("Barry's Land")).toBeNull();
-    expect(screen.getByRole("heading", { name: "Deck (1 card)" })).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "Remove Barry's Land" }));
+      await settleWorkspaceAnalysis();
+      expect(count("Barry's Land")).toBeNull();
+      expect(inZone("sideboard", "phys-barry")).not.toBeNull();
+      expect(inZone("deck", "phys-barry")).toBeNull();
+      expect(inZone("deck", "phys-wastes")).not.toBeNull();
+      expect(screen.getByRole("heading", { name: "Deck (2 cards)" })).toBeVisible();
 
-    fireEvent.click(screen.getByRole("button", { name: "Remove Snow-Covered Wastes" }));
-    await settleWorkspaceAnalysis();
-    expect(count("Snow-Covered Wastes")).toBeNull();
-    expect(screen.getByRole("heading", { name: "Deck (0 cards)" })).toBeVisible();
-  });
+      fireEvent.click(screen.getByRole("button", { name: "Remove Snow-Covered Wastes" }));
+      await settleWorkspaceAnalysis();
+      expect(count("Snow-Covered Wastes")).toBeNull();
+      expect(inZone("sideboard", "phys-wastes")).not.toBeNull();
+      expect(inZone("deck", "phys-wastes")).toBeNull();
+      expect(inZone("deck", "phys-savannah")).not.toBeNull();
+      expect(screen.getByRole("heading", { name: "Deck (1 card)" })).toBeVisible();
+    },
+  );
 
   // Pip totals sit beside live Deck counts, so holding back deck analysis after
   // adding or removing a spell withholds the old pip total, indicates loading,

@@ -58,6 +58,7 @@ const wasm = vi.hoisted(() => ({
   import_draft_session: vi.fn(),
   local_fifo_submit_deck: vi.fn(),
   local_fifo_suggest_deck: vi.fn(),
+  local_fifo_suggest_lands: vi.fn(),
   local_fifo_auto_select: vi.fn(),
   export_local_fifo_session: vi.fn(() => "fifo-export"),
   local_fifo_bot_deck: vi.fn(() => ({ main_deck: ["Opponent"], lands: {} })),
@@ -384,6 +385,82 @@ describe("DraftPage local deckbuilding wiring", () => {
     expect(useDraftStore.getState().workspaceState).toEqual(original);
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   });
+
+  // F4: through the real store boundary (`useDraftStore.suggestLands`), a
+  // reachable Auto Lands result (24 drafted blue Wind Drakes + 984 authorized
+  // Relentless Rats => `{ Island: 16 }`) held while the picker opens commits
+  // through `applyWorkspaceSuggestion` and disables Add Island immediately.
+  it("disables Add Island immediately when a held store Auto Lands result fills capacity while the picker is open", async () => {
+    captured.builder = (await vi.importActual<
+      typeof import("../../components/draft/LimitedDeckBuilder")
+    >("../../components/draft/LimitedDeckBuilder")).LimitedDeckBuilder;
+    let resolveLands!: (lands: Record<string, number>) => void;
+    wasm.local_fifo_suggest_lands.mockReturnValue(new Promise<Record<string, number>>((resolve) => {
+      resolveLands = resolve;
+    }));
+    const drakes: DraftCardInstance[] = Array.from({ length: 24 }, (_, index) => ({
+      ...card(`drake-${index}`, "Wind Drake"),
+      colors: ["U"],
+      cmc: 3,
+      type_line: "Creature — Bird",
+    }));
+    wasm.start_quick_draft.mockReturnValue(started({
+      status: "Deckbuilding",
+      pool: drakes,
+      addable_cards: ["Plains", "Island", "Relentless Rats"],
+    }));
+    await act(async () => { await useDraftStore.getState().startDraft("pool", "TST", "Test", 2); });
+    act(() => {
+      useDraftStore.setState({ phase: "deckbuilding" });
+      for (const [index, drake] of drakes.entries()) {
+        useDraftStore.getState().setWorkspacePlacement(drake.instance_id, {
+          zone: "deck", row: 0, column: 3, order: index,
+        });
+      }
+      const seeded = useDraftStore.getState().workspaceState!;
+      const rats = Array.from({ length: 983 }, (_, index) => ({
+        instanceId: `rat-${index}`,
+        name: "Relentless Rats",
+      }));
+      useDraftStore.setState({
+        workspaceState: {
+          ...seeded,
+          virtualBasics: rats,
+          placements: {
+            ...seeded.placements,
+            ...Object.fromEntries(rats.map((rat, index) => [
+              rat.instanceId,
+              { zone: "deck" as const, row: 0, column: 3, order: 24 + index },
+            ])),
+          },
+        },
+      });
+      // Confirm the real store addition path admits the 984th authorized copy.
+      expect(useDraftStore.getState().addBasicLand("Relentless Rats")).toBe(true);
+    });
+    render(<MemoryRouter><DraftPage /></MemoryRouter>);
+
+    fireEvent.click(screen.getByRole("button", { name: "Auto Lands" }));
+    await waitFor(() => expect(wasm.local_fifo_suggest_lands).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Cards" }));
+    const picker = within(screen.getByRole("dialog", { name: "Add Cards" }));
+    const addIsland = () => picker.getByRole("button", { name: "Add Island" });
+    expect(document.querySelector('[data-land-count="Island"]')).toHaveTextContent("0");
+    expect(addIsland()).toBeEnabled();
+
+    await act(async () => {
+      resolveLands({ Island: 16 });
+    });
+    await waitFor(() => {
+      expect(document.querySelector('[data-land-count="Island"]')).toHaveTextContent("16");
+      expect(addIsland()).toBeDisabled();
+    });
+    expect(projectWorkspaceLandCounts(useDraftStore.getState().workspaceState!)).toEqual({
+      "Relentless Rats": 984,
+      Island: 16,
+    });
+  }, 30_000);
 
   it("keeps the layout and saved order when a pending re-sort resolves during deck submission", async () => {
     const preferences = createDefaultDraftWorkspacePreferences();

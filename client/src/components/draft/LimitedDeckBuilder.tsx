@@ -161,9 +161,9 @@ function LandRow({
             <span
               key={index}
               data-land-pip={index}
-              aria-label={`${t(`pool.groups.${MANA_PIP_COLOR_KEYS[index]}`)} ${count}`}
               className="inline-flex items-baseline gap-0.5"
             >
+              <span className="sr-only">{`${t(`pool.groups.${MANA_PIP_COLOR_KEYS[index]}`)} `}</span>
               <span aria-hidden="true">{MANA_PIP_SYMBOLS[index]}</span>
               <span>{count}</span>
             </span>
@@ -1184,8 +1184,9 @@ function WorkspaceDeckBuilder({
   const additionsByName = new Map((displayedAnalysis?.additions ?? []).map((addition) => [addition.name, addition]));
   const landRows = displayedAnalysis?.sections.find((section) => section.kind === "lands")?.rows ?? [];
   const phoneBasicCounts = new Map(landRows.filter((row) => row.land_kind === "basic").map((row) => [row.name, row.count]));
-  // The live counts are the policy's, so they never wait on card data. It knows
-  // the printed basic lands by name (CR 205.4c); the card data adds any other basic.
+  // The live counts are the policy's, so they never wait on card data. It reads
+  // each drafted copy's engine-owned `land_kind` (CR 205.4c), the installed card
+  // database when loaded, and the printed-name fallback.
   const deckCounts = new Map((workspacePolicy?.deck_counts ?? []).map((entry) => [entry.name, entry]));
   const addableNames = [...new Set(view.addable_cards)];
   const pickerNames = [...new Set([

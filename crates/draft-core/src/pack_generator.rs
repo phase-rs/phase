@@ -508,6 +508,11 @@ impl PackSource for PackGenerator {
                 colors: card.colors.clone(),
                 cmc: card.cmc,
                 type_line: card.type_line.clone(),
+                land_kind: pool
+                    .basic_lands
+                    .iter()
+                    .any(|basic| basic == &card.name)
+                    .then_some(crate::types::DraftWorkspaceLandKind::Basic),
                 draft_effect: card.draft_effect,
             })
             .collect();

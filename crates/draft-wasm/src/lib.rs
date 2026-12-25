@@ -1295,45 +1295,12 @@ pub fn resolve_workspace_policy(request_json: &str) -> Result<JsValue, JsValue> 
 fn workspace_policy_inner(
     request_json: &str,
 ) -> Result<draft_core::workspace::DraftWorkspacePolicy, String> {
-    let mut request: draft_core::workspace::DraftWorkspacePolicyRequest =
+    let request: draft_core::workspace::DraftWorkspacePolicyRequest =
         serde_json::from_str(request_json)
             .map_err(|error| format!("Failed to parse workspace policy request: {error}"))?;
-    enrich_workspace_policy_request(&mut request);
-    Ok(draft_core::workspace::resolve_workspace_policy(&request))
-}
-
-/// CR 205.4c: fill the policy request's basic-land classification from the
-/// installed card database, so a drafted or virtual basic land is classified by
-/// its card data (Basic supertype + Land) rather than by a printed-name list
-/// that cannot know an importable basic such as Barry's Land. The policy itself
-/// stays a pure function of its request; this WASM entry point supplies the one
-/// piece of engine-owned context it cannot read itself. Without an installed
-/// database the list stays empty and the core's printed-name fallback applies.
-fn enrich_workspace_policy_request(
-    request: &mut draft_core::workspace::DraftWorkspacePolicyRequest,
-) {
-    if !request.deck_basic_lands.is_empty() {
-        return;
-    }
-    let mut names: Vec<&str> = request.drafted_deck.iter().map(String::as_str).collect();
-    names.extend(request.virtual_copies.iter().map(|copy| copy.name.as_str()));
-    names.sort_unstable();
-    names.dedup();
-    request.deck_basic_lands = names
-        .into_iter()
-        .filter(|name| {
-            CARD_DB.with(|cell| {
-                cell.borrow().as_ref().is_some_and(|db| {
-                    use engine::types::card_type::{CoreType, Supertype};
-                    db.get_face_by_name(name).is_some_and(|face| {
-                        face.card_type.supertypes.contains(&Supertype::Basic)
-                            && face.card_type.core_types.contains(&CoreType::Land)
-                    })
-                })
-            })
-        })
-        .map(String::from)
-        .collect();
+    Ok(CARD_DB.with(|cell| {
+        draft_core::workspace::resolve_workspace_policy_with_db(&request, cell.borrow().as_ref())
+    }))
 }
 
 /// The exact virtual-addition edit that applies a suggestion through the
@@ -2127,18 +2094,13 @@ fn check_exact_cube_additions(
     addable: &DeckAddableCards,
     db: Option<&CardDatabase>,
 ) -> Result<(), String> {
-    use engine::types::card_type::{CoreType, Supertype};
-    // CR 100.2b: exact Limited decks may add only basic lands to the opened pool.
+    // CR 100.2b + CR 205.4c: exact Limited decks may add only basic lands to the opened pool.
     for name in addable
         .custom
         .iter()
         .filter(|name| addable.is_addable(name))
     {
-        let face = db.and_then(|db| db.get_face_by_name(name));
-        if !face.is_some_and(|face| {
-            face.card_type.supertypes.contains(&Supertype::Basic)
-                && face.card_type.core_types.contains(&CoreType::Land)
-        }) {
+        if !db.is_some_and(|db| draft_core::workspace::is_basic_land_name(db, name)) {
             return Err("Premier Cube may only add basic lands".into());
         }
     }
@@ -5007,6 +4969,7 @@ mod llm_draft_resolution_tests {
                     colors: Vec::new(),
                     cmc: 1,
                     type_line: String::new(),
+                    land_kind: None,
                     draft_effect: None,
                 })
                 .collect();
@@ -5596,6 +5559,7 @@ mod create_multiplayer_draft_tests {
             colors: vec![color.to_string()],
             cmc: 1,
             type_line: "Creature".to_string(),
+            land_kind: None,
             draft_effect: None,
         }
     }
@@ -5789,6 +5753,7 @@ mod create_multiplayer_draft_tests {
                             (Some(_), true) => "Creature — Fixture".to_string(),
                             (Some(_), false) => "Instant".to_string(),
                         },
+                        land_kind: None,
                         draft_effect: None,
                     }
                 })
@@ -6840,7 +6805,6 @@ mod create_multiplayer_draft_tests {
                     supertypes: vec![Supertype::Basic],
                     core_types: vec![CoreType::Land],
                     subtypes: vec!["Cloud".into()],
-                    ..Default::default()
                 },
                 ..Default::default()
             },
@@ -6850,7 +6814,6 @@ mod create_multiplayer_draft_tests {
                     supertypes: vec![Supertype::Basic, Supertype::Snow],
                     core_types: vec![CoreType::Land],
                     subtypes: vec![],
-                    ..Default::default()
                 },
                 ..Default::default()
             },
@@ -6860,7 +6823,6 @@ mod create_multiplayer_draft_tests {
                     supertypes: vec![],
                     core_types: vec![CoreType::Land],
                     subtypes: vec!["Forest".into(), "Plains".into()],
-                    ..Default::default()
                 },
                 ..Default::default()
             },
@@ -6896,7 +6858,77 @@ mod create_multiplayer_draft_tests {
             Some(&None),
             "Savannah is not basic"
         );
+
+        let analysis = workspace_analysis_inner(
+            &serde_json::json!({
+                "physical_deck": [
+                    { "instance_id": "c1", "name": "Barry's Land", "set_code": "CUBE", "collector_number": "1", "rarity": "cube" },
+                    { "instance_id": "c2", "name": "Snow-Covered Wastes", "set_code": "CUBE", "collector_number": "2", "rarity": "cube" },
+                    { "instance_id": "c3", "name": "Savannah", "set_code": "CUBE", "collector_number": "3", "rarity": "cube" },
+                ],
+                "authorized_addition_names": ["Island"],
+            })
+            .to_string(),
+        )
+        .expect("workspace analysis resolves");
+        let analysis_by_name: HashMap<&str, Option<DraftWorkspaceLandKind>> = analysis
+            .sections
+            .iter()
+            .flat_map(|section| section.rows.iter())
+            .map(|row| (row.name.as_str(), row.land_kind))
+            .collect();
+        assert_eq!(
+            analysis_by_name.get("Barry's Land"),
+            Some(&Some(DraftWorkspaceLandKind::Basic))
+        );
+        assert_eq!(
+            analysis_by_name.get("Snow-Covered Wastes"),
+            Some(&Some(DraftWorkspaceLandKind::Basic))
+        );
+        assert_eq!(
+            analysis_by_name.get("Savannah"),
+            Some(&Some(DraftWorkspaceLandKind::Nonbasic))
+        );
+
+        // Now simulate a P2P guest with NO local card database: the host's
+        // imported cube copies carry `land_kind`, so forwarding them into
+        // `deck_basic_lands` classifies Barry's Land even with `CARD_DB = None`.
+        let imported = CARD_DB.with(|cell| {
+            let entries = draft_core::cube::parse_cube_list(
+                "1 Barry's Land\n1 Snow-Covered Wastes\n1 Savannah",
+            )
+            .expect("cube list parses");
+            draft_core::cube::cube_cards_from_entries(&entries, cell.borrow().as_ref().unwrap())
+                .expect("cube imports")
+        });
         clear_state();
+        let guest_policy = workspace_policy_inner(
+            &serde_json::json!({
+                "addable_cards": ["Island"],
+                "drafted_deck": imported.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+                "deck_basic_lands": imported
+                    .iter()
+                    .filter(|c| c.land_kind == Some(DraftWorkspaceLandKind::Basic))
+                    .map(|c| c.name.as_str())
+                    .collect::<Vec<_>>(),
+            })
+            .to_string(),
+        )
+        .expect("db-free guest workspace policy resolves");
+        let guest_by_name: HashMap<&str, Option<DraftWorkspaceLandKind>> = guest_policy
+            .deck_counts
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.land_kind))
+            .collect();
+        assert_eq!(
+            guest_by_name.get("Barry's Land"),
+            Some(&Some(DraftWorkspaceLandKind::Basic))
+        );
+        assert_eq!(
+            guest_by_name.get("Snow-Covered Wastes"),
+            Some(&Some(DraftWorkspaceLandKind::Basic))
+        );
+        assert_eq!(guest_by_name.get("Savannah"), Some(&None));
     }
 
     #[test]
@@ -8098,6 +8130,7 @@ mod create_multiplayer_draft_tests {
                     colors: Vec::new(),
                     cmc: 0,
                     type_line: String::new(),
+                    land_kind: None,
                     draft_effect: None,
                 })
                 .collect();
@@ -8710,6 +8743,7 @@ mod create_multiplayer_draft_tests {
                 _ => "Creature — Zombie",
             }
             .into(),
+            land_kind: None,
             draft_effect: None,
         };
         let ordinary = physical("ordinary", CORPSE, "ISD", "126");
@@ -8864,6 +8898,7 @@ mod create_multiplayer_draft_tests {
                 colors: vec![],
                 cmc: 5,
                 type_line: "Legendary Creature — Shapeshifter".into(),
+                land_kind: None,
                 draft_effect: None,
             });
         });
@@ -9316,6 +9351,7 @@ mod create_multiplayer_draft_tests {
                 } else {
                     "Creature — Human".to_string()
                 },
+                land_kind: None,
                 draft_effect: None,
             })
             .collect()
@@ -9507,6 +9543,7 @@ mod create_multiplayer_draft_tests {
                 colors: vec!["B".to_string()],
                 cmc: 1,
                 type_line: "Sorcery".to_string(),
+                land_kind: None,
                 draft_effect: None,
             },
         );
@@ -10309,6 +10346,7 @@ mod local_fifo_runtime_tests {
                     colors: Vec::new(),
                     cmc: 4,
                     type_line: "Artifact Creature — Construct".to_string(),
+                    land_kind: None,
                     draft_effect: Some(DraftEffect::AdditionalPick),
                 };
             }
@@ -11281,6 +11319,7 @@ mod local_fifo_runtime_tests {
                                 colors: vec!["B".into()],
                                 cmc: 2,
                                 type_line: "Creature — Zombie".into(),
+                                land_kind: None,
                                 draft_effect: None,
                             }
                         })
@@ -11491,6 +11530,7 @@ mod local_fifo_runtime_tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();

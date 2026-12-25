@@ -164,10 +164,15 @@ export function resolveWorkspacePolicyFake(request: DraftWorkspacePolicyRequest)
     ...(request.drafted_deck ?? []),
     ...retained.filter((copy) => copy.zone !== "pool").map((copy) => copy.name),
   ]) deckCounts.set(name, (deckCounts.get(name) ?? 0) + 1);
+  const carriedBasicLands = new Set(request.deck_basic_lands ?? []);
   return {
     deck_counts: [...deckCounts]
       .sort(([left], [right]) => (left < right ? -1 : 1))
-      .map(([name, count]) => ({ name, count, land_kind: fakeIsBasicLandName(name) ? "basic" : null })),
+      .map(([name, count]) => ({
+        name,
+        count,
+        land_kind: (carriedBasicLands.has(name) || fakeIsBasicLandName(name)) ? "basic" : null,
+      })),
     addable: names.map((name) => {
       const grant = grantFor(request, name);
       const perName = grant === undefined

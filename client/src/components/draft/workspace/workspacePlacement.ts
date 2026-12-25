@@ -79,6 +79,13 @@ export function workspacePolicyRequest(
   state: DraftWorkspaceState,
   view: WorkspacePolicyView,
 ): DraftWorkspacePolicyRequest {
+  const deckPoolCards = view.pool
+    .filter((card) => state.placements[card.instance_id]?.zone === "deck");
+  const deckBasicLands = [...new Set(
+    deckPoolCards
+      .filter((card) => card.land_kind === "basic")
+      .map((card) => card.name),
+  )];
   return {
     addable_cards: view.addable_cards,
     grantable_commander_fillers: view.grantable_commander_fillers ?? [],
@@ -87,9 +94,8 @@ export function workspacePolicyRequest(
       name: basic.name,
       zone: policyZone(state.placements[basic.instanceId]),
     })),
-    drafted_deck: view.pool
-      .filter((card) => state.placements[card.instance_id]?.zone === "deck")
-      .map((card) => card.name),
+    drafted_deck: deckPoolCards.map((card) => card.name),
+    ...(deckBasicLands.length > 0 ? { deck_basic_lands: deckBasicLands } : {}),
   };
 }
 

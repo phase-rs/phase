@@ -4334,6 +4334,7 @@ mod tests {
             colors: vec!["W".to_string()],
             cmc: 1,
             type_line: "Creature — Test".to_string(),
+            land_kind: None,
             draft_effect: None,
         };
         let second_pull = DraftCardInstance {
@@ -4349,6 +4350,7 @@ mod tests {
             colors: Vec::new(),
             cmc: 0,
             type_line: "Artifact".to_string(),
+            land_kind: None,
             draft_effect: None,
         };
         let pool = vec![first_pull.clone(), second_pull.clone()];

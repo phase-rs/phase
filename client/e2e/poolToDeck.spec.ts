@@ -886,8 +886,10 @@ test("the Lands picker counts a drafted Forest a cube does not let the player ad
   const picker = page.getByRole("dialog", { name: "Add Lands" });
   await expect(picker.locator("[data-land-row]")).toHaveCount(2);
   // Grizzly Bears costs {1}{G}: one green symbol, and no blue one.
-  await expect(picker.locator('[data-land-pips="Forest"]')).toHaveText("1");
-  await expect(picker.locator('[data-land-pips="Island"]')).toHaveText("0");
+  await expect(picker.locator('[data-land-pips="Forest"] [data-land-pip="4"]')).toHaveText("Green G1");
+  await expect(picker.locator('[data-land-pips="Forest"]')).toMatchAriaSnapshot("- text: Green 1");
+  await expect(picker.locator('[data-land-pips="Island"] [data-land-pip="1"]')).toHaveText("Blue U0");
+  await expect(picker.locator('[data-land-pips="Island"]')).toMatchAriaSnapshot("- text: Blue 0");
   await expect(picker.locator('[data-land-count="Forest"]')).toHaveText("1");
   await expect(picker.locator('[data-land-count="Island"]')).toHaveText("0");
   await expect(picker.getByRole("button", { name: "Add Forest", exact: true })).toBeDisabled();
