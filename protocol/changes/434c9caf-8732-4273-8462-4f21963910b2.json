@@ -3,5 +3,5 @@
     "draft",
     "full"
   ],
-  "reason": "DraftPlayerView gains optional draft_log carrying bounded per-seat pick history (viewer's own picks during play, all seats after draft completion) and referenced card metadata; older peers would silently omit the Draft Log."
+  "reason": "DraftPlayerView adds bounded pick history and referenced card metadata. The draft protocol bump requires matching P2P host and guest versions for joins and reconnects."
 }
