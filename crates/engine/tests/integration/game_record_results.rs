@@ -4656,6 +4656,84 @@ fn a_waiting_life_loss_keeps_its_source_to_itself() {
     );
 }
 
+/// P0 casts Chandra's Fury at P1, who controls a Hill Giant and a Winding Constrictor;
+/// Everlasting Torment makes the Fury's 1 damage to each of them wither, and Doubling Season with
+/// Winding Constrictor turns the `-1/-1` counters into a CR 616.1 order for P1.
+fn fury_counter_order(life: i32) -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = duel();
+    let fury = in_hand(&mut scenario, P0, "Chandra's Fury");
+    on_board(&mut scenario, P0, "Everlasting Torment");
+    let giant = on_board(&mut scenario, P1, "Hill Giant");
+    let doubling = on_board(&mut scenario, P1, "Doubling Season");
+    let constrictor = on_board(&mut scenario, P1, "Winding Constrictor");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], life);
+    ready(&mut runner, P0, &[RED; 5]);
+    runner.cast(fury).target_player(P1).commit();
+    (runner, fury, giant, doubling, constrictor)
+}
+
+/// P1 loses to Chandra's Fury's 4 damage while its 1 damage to each creature waits on the
+/// `-1/-1` counter order: nobody is named for the unfinished spell, and the same board's order is
+/// offered while P1 survives.
+#[test]
+fn a_player_out_while_a_counter_order_waits_names_nobody() {
+    let (mut runner, fury, giant, doubling, constrictor) = fury_counter_order(5);
+    play_until(&mut runner, "the counter order", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        )
+    });
+    let state = runner.state();
+    assert_eq!(runner.life(P1), 1, "reach guard: the 4 damage left 1 life");
+    assert_eq!(hit_amounts(state, fury, P1), [4]);
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &state.waiting_for
+    else {
+        unreachable!("reach guard stopped at the choice");
+    };
+    assert_eq!(*player, P1, "P1 orders the counters on their creature");
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.source_id == doubling),
+        "reach guard: Doubling Season is offered"
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.source_id == constrictor),
+        "reach guard: Winding Constrictor is offered"
+    );
+    let stash = state
+        .pending_damage_post_counter
+        .as_ref()
+        .expect("reach guard: the counters wait behind the damage");
+    assert!(
+        matches!(&stash.target, TargetRef::Object(id) if *id == giant || *id == constrictor),
+        "reach guard: a P1 creature's counters wait: {:?}",
+        stash.target
+    );
+
+    let (mut runner, fury, _, _, _) = fury_counter_order(4);
+    play_until(&mut runner, "the game over", |runner| {
+        matches!(runner.state().waiting_for, WaitingFor::GameOver { .. })
+    });
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, fury, P1), [4]);
+    assert_eq!(final_blow(state, P1), None);
+    for viewer in [None, Some(P0), Some(P1)] {
+        let wire = record_wire(&runner, viewer);
+        assert!(!wire.contains("final_blow"), "viewer {viewer:?}: {wire}");
+    }
+}
+
 /// Electrolyze takes its caster's last life and makes them draw from an empty library in one
 /// resolution: two reasons, so nobody is named. With a card in the library the damage alone is.
 #[test]
@@ -4892,6 +4970,82 @@ fn a_face_down_attacker_beside_a_public_one_names_nobody() {
         final_blow(state, P1),
         blow("Grizzly Bears", P0, BlowCause::Damage, 2, Some(P1))
     );
+}
+
+/// One source visible at one hit and face down at the next names nobody, even under a given
+/// name: an equipped creature with double strike hits P1 in the first-strike step, Cyber
+/// Conversion turns it face down between the steps, and its regular hit kills P1 from a hidden
+/// source that still carries the name Witness Protection gave it.
+#[test]
+fn a_public_hit_then_a_face_down_hit_names_nobody() {
+    let mut scenario = duel();
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let fireshrieker = on_board(&mut scenario, P0, "Fireshrieker");
+    let aura = in_hand(&mut scenario, P0, "Witness Protection");
+    let conversion = in_hand(&mut scenario, P0, "Cyber Conversion");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    cast_at(&mut runner, P0, aura, &[BLUE], TargetRef::Object(bears));
+    equip(&mut runner, fireshrieker, bears, &[RED; 2]);
+    declare_attack_on(&mut runner, &[bears], P1);
+    play_until(&mut runner, "the first strike", |runner| {
+        runner.between_combat_damage_steps()
+    });
+    let state = runner.state();
+    assert_eq!(runner.life(P1), 1, "reach guard: the visible hit left 1");
+    assert!(
+        !state.objects[&bears].face_down,
+        "reach guard: the source is still face up"
+    );
+    assert_eq!(
+        combat_hits_on(state, P1, bears),
+        [("Legitimate Businessperson", P0, 1)],
+        "reach guard: the visible hit landed"
+    );
+    assert_eq!(hit_amounts(state, bears, P1), [1]);
+
+    cast_at(
+        &mut runner,
+        P0,
+        conversion,
+        &[BLUE, BLUE],
+        TargetRef::Object(bears),
+    );
+    assert!(
+        runner.state().objects[&bears].face_down,
+        "reach guard: the source is face down"
+    );
+    assert_eq!(
+        runner.state().objects[&bears].name,
+        "Legitimate Businessperson",
+        "reach guard: the given name stays on the hidden source"
+    );
+    assert_eq!(
+        runner.state().objects[&fireshrieker].attached_to,
+        Some(AttachTarget::Object(bears)),
+        "reach guard: Fireshrieker still gives it double strike"
+    );
+
+    play_out_combat(&mut runner);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0), "1 more from 1 life");
+    assert_eq!(
+        combat_hits_on(state, P1, bears),
+        [
+            ("Legitimate Businessperson", P0, 1),
+            ("Legitimate Businessperson", P0, 1)
+        ],
+        "reach guard: one public hit and one face-down hit"
+    );
+    assert_eq!(hit_amounts(state, bears, P1), [1, 1]);
+    assert_eq!(final_blow(state, P1), None);
+    for viewer in [None, Some(P0), Some(P1)] {
+        let wire = record_wire(&runner, viewer);
+        assert!(!wire.contains("final_blow"), "viewer {viewer:?}: {wire}");
+    }
 }
 
 /// P0 is the archenemy. The Mountains in the libraries fit all three commanders.
