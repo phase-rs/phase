@@ -10085,12 +10085,17 @@ pub(crate) fn can_put_onto_battlefield(
     id: ObjectId,
     controller_override: Option<PlayerId>,
     enter_transformed: bool,
+    attach_to: Option<AttachTarget>,
 ) -> bool {
     let Some(from) = state.objects.get(&id).map(|obj| obj.zone) else {
         return false;
     };
     if !zones::can_enter_battlefield(state, id, enter_transformed) {
         return false;
+    }
+    // CR 303.4i: delivery judges an Aura put onto the battlefield attached to a specified host.
+    if attach_to.is_some() {
+        return true;
     }
     let mut event = ProposedEvent::zone_change(id, from, Zone::Battlefield, None);
     if let ProposedEvent::ZoneChange {

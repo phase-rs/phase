@@ -830,6 +830,7 @@ fn resolution_zone_candidates(
         }
         _ => None,
     };
+    let attach_to = untargeted_pick_attach_host(state, ability);
     state
         .objects
         .iter()
@@ -880,6 +881,7 @@ fn resolution_zone_candidates(
                     **id,
                     controller_override,
                     enters_transformed,
+                    attach_to,
                 )
         })
         .filter(|(id, object)| {

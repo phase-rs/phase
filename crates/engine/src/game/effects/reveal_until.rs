@@ -687,7 +687,9 @@ fn resolve_choose_any_number(
         .copied()
         .filter(|&id| {
             kept_destination != Zone::Battlefield
-                || crate::game::zone_pipeline::can_put_onto_battlefield(state, id, None, false)
+                || crate::game::zone_pipeline::can_put_onto_battlefield(
+                    state, id, None, false, None,
+                )
         })
         .collect();
     state.set_waiting_for(WaitingFor::DigChoice {

@@ -460,7 +460,9 @@ fn keep_options(
         .filter(|&id| {
             (matches!(filter, TargetFilter::Any) || matches_target_filter(state, id, filter, &ctx))
                 && (destination != Some(Zone::Battlefield)
-                    || crate::game::zone_pipeline::can_put_onto_battlefield(state, id, None, false))
+                    || crate::game::zone_pipeline::can_put_onto_battlefield(
+                        state, id, None, false, None,
+                    ))
         })
         .collect()
 }
