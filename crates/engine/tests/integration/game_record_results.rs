@@ -22,6 +22,7 @@ use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_fo
 use engine::game::zones::create_object;
 use engine::types::ability::{AbilityTag, Effect, ManaProduction, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
+use engine::types::card::PrintedCardRef;
 use engine::types::card_printing::CardPrinting;
 use engine::types::display_only::DisplayOnly;
 use engine::types::events::LossReason;
@@ -769,6 +770,49 @@ fn rows(cards: &[TopCard]) -> Vec<(PlayerId, &str, u32)> {
     cards.iter().map(row).collect()
 }
 
+/// The printed reference of the card face named `face`.
+fn printed_ref(face: &str) -> PrintedCardRef {
+    let printed = match face {
+        // Stored under its card's id, not under its name alone: found through its front.
+        "Vicious Verse" => {
+            db().get_other_face_by_printed_ref(&printed_ref("Stingerquill Voxmancer"))
+        }
+        _ => db().get_face_by_name(face),
+    };
+    engine::game::printed_cards::printed_ref_from_face(printed.expect("a printed face"))
+        .expect("a printed card reference")
+}
+
+/// Name, damage, card reference and printing of a published row.
+type Shown = (String, u32, Option<PrintedCardRef>, Option<CardPrinting>);
+
+/// P1 gives up: P0's top card and the headline as every player gets them.
+fn published(mut runner: GameRunner) -> [Option<Shown>; 2] {
+    concede(&mut runner, P1);
+    let result = only_result(&runner);
+    let of_p0 = result.top_cards.iter().find(|row| row.player == P0);
+    [of_p0, result.headline_card.as_ref()].map(|row| {
+        let row = row?;
+        Some((
+            row.card.name.clone(),
+            row.damage,
+            row.card.printed_ref.clone(),
+            row.card.printing.as_deref().cloned(),
+        ))
+    })
+}
+
+/// `name` in both result fields, with its own card reference.
+fn both_rows(name: &str, damage: u32, printing: Option<&str>) -> [Option<Shown>; 2] {
+    let row = Some((
+        name.to_owned(),
+        damage,
+        Some(printed_ref(name)),
+        printing.map(|number| CardPrinting::owner("tst", number)),
+    ));
+    [row.clone(), row]
+}
+
 /// The running count of the game on the board.
 fn tally(state: &GameState) -> &DamageTally {
     state.damage_tally.get().as_ref().expect("a running count")
@@ -1083,6 +1127,504 @@ fn a_row_keeps_the_printing_of_its_first_hit() {
         card.printing.as_deref(),
         Some(&CardPrinting::owner("tst", "1"))
     );
+    assert_eq!(published(runner), both_rows("Lightning Bolt", 6, Some("1")));
+}
+
+/// CR 707.10: a copy of a spell has no card, so the row it starts names none of its printings.
+#[test]
+fn a_twincast_bolt_hits_first_without_the_originals_printing() {
+    let mut scenario = duel();
+    let bolt = in_hand(&mut scenario, P0, "Lightning Bolt");
+    let twincast = in_hand(&mut scenario, P0, "Twincast");
+    let mut runner = scenario.build();
+    give_printing(&mut runner, bolt, "1");
+    give_printing(&mut runner, twincast, "2");
+    ready(&mut runner, P0, &[RED, BLUE, BLUE]);
+    runner.cast(bolt).target_player(P1).commit();
+    runner.cast(twincast).target_object(bolt).commit();
+    runner.pass_both_players();
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::CopyRetarget { .. }),
+        "reach guard: Twincast asks for the copy's targets, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::KeepAllCopyTargets)
+        .expect("keep the copy's target");
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "reach guard: the Bolt and its copy wait"
+    );
+    runner.resolve_top();
+    assert_eq!(runner.life(P1), 17, "reach guard: the copy hit");
+    assert_eq!(counted(runner.state()), [(P0, "Lightning Bolt", 3)]);
+    runner.resolve_top();
+    assert_eq!(runner.life(P1), 14, "reach guard: the original hit");
+    assert_eq!(counted(runner.state()), [(P0, "Lightning Bolt", 6)]);
+    assert_eq!(published(runner), both_rows("Lightning Bolt", 6, None));
+}
+
+/// CR 707.10: the printing is that of a card, so only a card that shows its own face has one in
+/// the result. Every card in these games has a printing.
+#[test]
+fn only_a_card_showing_its_own_face_has_its_printing() {
+    type Game = fn() -> GameRunner;
+    let games: [(&str, Game, &str, u32, Option<&str>); 13] = [
+        ("card", ordinary_attack_hit, "Grizzly Bears", 2, Some("1")),
+        (
+            "copied creature spell",
+            copied_permanent_spell_token_hit,
+            "Grizzly Bears",
+            2,
+            None,
+        ),
+        ("token copy", token_copy_hit, "Grizzly Bears", 2, None),
+        ("Clone", clone_hit, "Grizzly Bears", 2, None),
+        (
+            "copied activation",
+            copied_activated_ability_hit,
+            "Prodigal Sorcerer",
+            2,
+            Some("1"),
+        ),
+        (
+            "copied trigger",
+            copied_triggered_ability_hit,
+            "Guttersnipe",
+            4,
+            Some("1"),
+        ),
+        ("cast copy of a card", cast_card_copy_hit, "Shock", 2, None),
+        (
+            "back face",
+            transformed_back_face_hit,
+            "Stonewing Antagonizer",
+            4,
+            Some("1"),
+        ),
+        ("Adventure", adventure_spell_hit, "Stomp", 2, Some("1")),
+        (
+            "prepare spell",
+            prepared_spell_copy_hit,
+            "Vicious Verse",
+            1,
+            None,
+        ),
+        (
+            "melded",
+            melded_permanent_hit,
+            "Brisela, Voice of Nightmares",
+            9,
+            None,
+        ),
+        ("merged", merged_permanent_hit, "Gemrazer", 4, None),
+        (
+            "emblem of a copied planeswalker spell",
+            copied_planeswalker_token_emblem_hit,
+            "Chandra, Torch of Defiance",
+            5,
+            None,
+        ),
+    ];
+    // Every game reports, also after another one stopped.
+    let wrong: Vec<String> = games
+        .into_iter()
+        .filter_map(|(label, play, name, damage, printing)| {
+            match std::panic::catch_unwind(|| published(play())) {
+                Ok(found) if found == both_rows(name, damage, printing) => None,
+                Ok(found) => Some(format!("{label}: {found:?}")),
+                Err(_) => Some(format!("{label}: the game stopped, its panic is above")),
+            }
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Resolves the stack; copies keep their targets.
+fn resolve_with_copies(runner: &mut GameRunner) {
+    runner.advance_until_stack_empty();
+    while matches!(runner.state().waiting_for, WaitingFor::CopyRetarget { .. }) {
+        runner
+            .act(GameAction::KeepAllCopyTargets)
+            .expect("keep the copy's targets");
+        runner.advance_until_stack_empty();
+    }
+}
+
+/// P0 copies the stack entry `original` with the ability of `artifact` whose text has `text`.
+fn copy_with(runner: &mut GameRunner, artifact: ObjectId, text: &str, original: ObjectId) {
+    let ability_index = runner.state().objects[&artifact]
+        .abilities
+        .iter()
+        .position(|ability| {
+            matches!(*ability.effect, Effect::CopySpell { .. })
+                && ability
+                    .description
+                    .as_deref()
+                    .is_some_and(|description| description.contains(text))
+        })
+        .expect("reach guard: an ability that copies");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: artifact,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the artifact");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(original)],
+            })
+            .expect("target the original");
+    }
+    resolve_with_copies(runner);
+}
+
+fn token_named(runner: &GameRunner, name: &str) -> ObjectId {
+    let state = runner.state();
+    let mut tokens = state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| state.objects[id].is_token && state.objects[id].name == name);
+    let token = tokens.next().expect("reach guard: a token");
+    assert_eq!(tokens.next(), None, "reach guard: one token");
+    token
+}
+
+fn ordinary_attack_hit() -> GameRunner {
+    let mut scenario = duel();
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let mut runner = scenario.build();
+    give_printing(&mut runner, bears, "1");
+    attack(&mut runner, &[bears]);
+    assert_eq!(runner.life(P1), 18);
+    runner
+}
+
+/// CR 707.10f: a copied permanent spell becomes a token permanent.
+fn copied_permanent_spell_token_hit() -> GameRunner {
+    let mut scenario = duel();
+    let bears = in_hand(&mut scenario, P0, "Grizzly Bears");
+    let major = in_hand(&mut scenario, P0, "Double Major");
+    let mut runner = scenario.build();
+    give_printing(&mut runner, bears, "1");
+    give_printing(&mut runner, major, "2");
+    ready(&mut runner, P0, &[GREEN, GREEN]);
+    runner.cast(bears).commit();
+    ready(&mut runner, P0, &[GREEN, BLUE]);
+    runner.cast(major).target_object(bears).commit();
+    runner.advance_until_stack_empty();
+    let token = token_named(&runner, "Grizzly Bears");
+    next_turn_of(&mut runner, P1);
+    next_turn_of(&mut runner, P0);
+    attack(&mut runner, &[token]);
+    assert_eq!(runner.life(P1), 18);
+    runner
+}
+
+fn token_copy_hit() -> GameRunner {
+    let mut scenario = duel();
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let counterpart = in_hand(&mut scenario, P0, "Cackling Counterpart");
+    let mut runner = scenario.build();
+    give_printing(&mut runner, bears, "1");
+    give_printing(&mut runner, counterpart, "2");
+    cast_at(
+        &mut runner,
+        P0,
+        counterpart,
+        &[BLUE; 3],
+        TargetRef::Object(bears),
+    );
+    let token = token_named(&runner, "Grizzly Bears");
+    next_turn_of(&mut runner, P1);
+    next_turn_of(&mut runner, P0);
+    attack(&mut runner, &[token]);
+    assert_eq!(runner.life(P1), 18);
+    runner
+}
+
+fn clone_hit() -> GameRunner {
+    let mut scenario = duel();
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let clone = in_hand(&mut scenario, P0, "Clone");
+    let mut runner = scenario.build();
+    give_printing(&mut runner, bears, "1");
+    give_printing(&mut runner, clone, "2");
+    ready(&mut runner, P0, &[BLUE; 4]);
+    runner.cast(clone).commit();
+    runner.pass_both_players();
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("enter as a copy");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        })
+        .expect("copy Grizzly Bears");
+    next_turn_of(&mut runner, P1);
+    next_turn_of(&mut runner, P0);
+    attack(&mut runner, &[clone]);
+    assert_eq!(runner.life(P1), 18);
+    runner
+}
+
+/// CR 707.10b: a copied ability keeps the original ability's source.
+fn copied_activated_ability_hit() -> GameRunner {
+    let mut scenario = duel();
+    let sorcerer = on_board(&mut scenario, P0, "Prodigal Sorcerer");
+    let engine = on_board(&mut scenario, P0, "Lithoform Engine");
+    let mut runner = scenario.build();
+    give_printing(&mut runner, sorcerer, "1");
+    give_printing(&mut runner, engine, "2");
+    ready(&mut runner, P0, &[ManaType::Colorless, ManaType::Colorless]);
+    ping(&mut runner, sorcerer);
+    let ping_id = runner.state().stack.back().expect("the ping").id;
+    copy_with(&mut runner, engine, "activated or triggered", ping_id);
+    assert_eq!(runner.life(P1), 18, "reach guard: both pings hit");
+    runner
+}
+
+/// CR 707.10b: a copied ability keeps the original ability's source.
+fn copied_triggered_ability_hit() -> GameRunner {
+    let mut scenario = duel();
+    let snipe = on_board(&mut scenario, P0, "Guttersnipe");
+    let resonator = on_board(&mut scenario, P0, "Strionic Resonator");
+    let shock = in_hand(&mut scenario, P0, "Shock");
+    let mut runner = scenario.build();
+    give_printing(&mut runner, snipe, "1");
+    give_printing(&mut runner, resonator, "2");
+    give_printing(&mut runner, shock, "3");
+    ready(
+        &mut runner,
+        P0,
+        &[RED, ManaType::Colorless, ManaType::Colorless],
+    );
+    runner.cast(shock).target_player(P1).commit();
+    let trigger = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.source_id == snipe)
+        .expect("reach guard: Guttersnipe triggered")
+        .id;
+    copy_with(&mut runner, resonator, "triggered ability", trigger);
+    assert_eq!(
+        runner.life(P1),
+        14,
+        "reach guard: Shock and both triggers hit"
+    );
+    runner
+}
+
+/// CR 707.12: a copy of a card is created in its zone and then cast.
+fn cast_card_copy_hit() -> GameRunner {
+    let mut scenario = duel();
+    let shock = in_hand(&mut scenario, P0, "Shock");
+    let mastery = in_hand(&mut scenario, P0, "Mizzix's Mastery");
+    let bears = on_board(&mut scenario, P1, "Grizzly Bears");
+    let mut runner = scenario.build();
+    give_printing(&mut runner, shock, "1");
+    give_printing(&mut runner, mastery, "2");
+    give_printing(&mut runner, bears, "3");
+    cast_at(&mut runner, P0, shock, &[RED], TargetRef::Object(bears));
+    ready(&mut runner, P0, &[RED; 4]);
+    runner.cast(mastery).target_object(shock).commit();
+    for _ in 0..20 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => pass(&mut runner),
+            WaitingFor::OptionalEffectChoice { player, .. } => {
+                assert_eq!(player, P0);
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("cast the copy");
+            }
+            WaitingFor::ChooseFromZoneChoice { cards, .. } => {
+                assert!(cards.contains(&shock), "reach guard: Shock offered");
+                runner
+                    .act(GameAction::SelectCards { cards: vec![shock] })
+                    .expect("cast the copy");
+            }
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Player(P1)),
+                    })
+                    .expect("target P1 with the copy");
+            }
+            other => panic!("unexpected prompt: {other:?}"),
+        }
+    }
+    assert_eq!(runner.life(P1), 18, "reach guard: only the copy hit");
+    runner
+}
+
+fn transformed_back_face_hit() -> GameRunner {
+    let mut scenario = duel();
+    let gargoyle = on_board(&mut scenario, P0, "Thraben Gargoyle");
+    let mut runner = scenario.build();
+    give_printing(&mut runner, gargoyle, "1");
+    let transform = runner.state().objects[&gargoyle]
+        .abilities
+        .iter()
+        .position(|ability| matches!(*ability.effect, Effect::Transform { .. }))
+        .expect("reach guard: Thraben Gargoyle can transform");
+    ready(&mut runner, P0, &[ManaType::Colorless; 6]);
+    runner.activate(gargoyle, transform).resolve();
+    let object = &runner.state().objects[&gargoyle];
+    assert_eq!(object.name, "Stonewing Antagonizer");
+    assert!(object.transformed);
+    attack(&mut runner, &[gargoyle]);
+    assert_eq!(runner.life(P1), 16);
+    runner
+}
+
+fn adventure_spell_hit() -> GameRunner {
+    let mut scenario = duel();
+    let giant = in_hand(&mut scenario, P0, "Bonecrusher Giant");
+    let mut runner = scenario.build();
+    give_printing(&mut runner, giant, "1");
+    ready(&mut runner, P0, &[RED, RED]);
+    runner
+        .cast(giant)
+        .adventure_face(false)
+        .target_player(P1)
+        .resolve();
+    assert_eq!(runner.life(P1), 18);
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Exile);
+    runner
+}
+
+/// CR 722.3c: a prepared permanent's prepare spell is a copy in exile. Stingerquill Voxmancer
+/// becomes prepared at its controller's upkeep; its spell is Vicious Verse.
+fn prepared_spell_copy_hit() -> GameRunner {
+    let mut scenario = duel();
+    let voxmancer = on_board(&mut scenario, P0, "Stingerquill Voxmancer");
+    let mut runner = scenario.build();
+    give_printing(&mut runner, voxmancer, "1");
+    next_turn_of(&mut runner, P1);
+    next_turn_of(&mut runner, P0);
+    assert!(
+        runner.state().objects[&voxmancer].prepared.is_some(),
+        "reach guard: prepared"
+    );
+    ready(&mut runner, P0, &[BLACK]);
+    runner
+        .act(GameAction::CastPreparedCopy { source: voxmancer })
+        .expect("cast the prepared copy");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::SelectTargets {
+                targets: vec![TargetRef::Player(P1)],
+            })
+            .expect("target P1");
+    }
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.life(P1), 19, "reach guard: Vicious Verse hit");
+    runner
+}
+
+fn melded_permanent_hit() -> GameRunner {
+    let mut scenario = duel();
+    let gisela = on_board(&mut scenario, P0, "Gisela, the Broken Blade");
+    let bruna = on_board(&mut scenario, P0, "Bruna, the Fading Light");
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db());
+    give_printing(&mut runner, gisela, "1");
+    give_printing(&mut runner, bruna, "2");
+    play_until(&mut runner, "the meld", |runner| {
+        runner.state().objects[&gisela].name == "Brisela, Voice of Nightmares"
+    });
+    next_turn_of(&mut runner, P1);
+    next_turn_of(&mut runner, P0);
+    attack(&mut runner, &[gisela]);
+    assert_eq!(runner.life(P1), 11, "reach guard: Brisela hit for 9");
+    runner
+}
+
+fn merged_permanent_hit() -> GameRunner {
+    let mut scenario = duel();
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let gemrazer = in_hand(&mut scenario, P0, "Gemrazer");
+    let mut runner = scenario.build();
+    give_printing(&mut runner, bears, "1");
+    give_printing(&mut runner, gemrazer, "2");
+    mutate(&mut runner, gemrazer, bears);
+    attack(&mut runner, &[bears]);
+    assert_eq!(runner.life(P1), 16);
+    runner
+}
+
+fn copied_planeswalker_token_emblem_hit() -> GameRunner {
+    let mut scenario = duel();
+    let chandra = in_hand(&mut scenario, P0, "Chandra, Torch of Defiance");
+    let engine = on_board(&mut scenario, P0, "Lithoform Engine");
+    let shock = in_hand(&mut scenario, P0, "Shock");
+    let mut runner = scenario.build();
+    give_printing(&mut runner, chandra, "1");
+    give_printing(&mut runner, engine, "2");
+    give_printing(&mut runner, shock, "3");
+    ready(
+        &mut runner,
+        P0,
+        &[
+            RED,
+            RED,
+            RED,
+            RED,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ],
+    );
+    runner.cast(chandra).commit();
+    copy_with(&mut runner, engine, "permanent spell", chandra);
+    let token = match runner.state().waiting_for.clone() {
+        WaitingFor::ChooseLegend { candidates, .. } => *candidates
+            .iter()
+            .find(|&&id| runner.state().objects[&id].is_token)
+            .expect("reach guard: the copy made a token"),
+        other => panic!("expected the legend rule for two Chandras, got {other:?}"),
+    };
+    runner
+        .act(GameAction::ChooseLegend { keep: token })
+        .expect("keep the token copy");
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&token].loyalty(Reader::Outside),
+        Some(4),
+        "reach guard: the token entered with four loyalty"
+    );
+    let plus_two_red = two_red_mana_ability(&runner, token);
+    let ultimate = emblem_ability(&runner, token);
+    for _ in 0..4 {
+        ready(&mut runner, P0, &[]);
+        runner.activate(token, plus_two_red).resolve();
+        next_turn_of(&mut runner, P1);
+        next_turn_of(&mut runner, P0);
+    }
+    ready(&mut runner, P0, &[]);
+    runner.activate(token, ultimate).resolve();
+    // The maker is still there; the emblem of a token that left has no printing anyway.
+    assert!(runner.state().battlefield.contains(&token));
+    assert_eq!(
+        runner.state().objects[&token].loyalty(Reader::Outside),
+        Some(1)
+    );
+    cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P1));
+    assert_eq!(runner.life(P1), 13, "reach guard: emblem then Shock hit");
+    runner
 }
 
 /// CR 608.2h: a source that left is counted under the name it left with, and without its own
@@ -1157,6 +1699,33 @@ fn tokens_and_departed_sources_keep_their_names() {
     assert!(siege_ref.is_some());
     assert_eq!(cards[1].card.printed_ref, siege_ref);
     assert_eq!(cards[1].card.printing, None);
+}
+
+/// CR 608.2h: a token made and sacrificed in one turn counts, although its creation is recorded
+/// in that turn too.
+#[test]
+fn a_token_sacrificed_in_the_turn_it_was_made_counts() {
+    let mut scenario = duel();
+    let fanatic = on_board(&mut scenario, P0, "Mogg Fanatic");
+    let counterpart = in_hand(&mut scenario, P0, "Cackling Counterpart");
+    let mut runner = scenario.build();
+    give_printing(&mut runner, fanatic, "1");
+    cast_at(
+        &mut runner,
+        P0,
+        counterpart,
+        &[BLUE; 3],
+        TargetRef::Object(fanatic),
+    );
+    let token = token_named(&runner, "Mogg Fanatic");
+    ping(&mut runner, token);
+    assert!(
+        !runner.state().battlefield.contains(&token),
+        "reach guard: sacrificed"
+    );
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.life(P1), 19, "reach guard: it hit");
+    assert_eq!(published(runner), both_rows("Mogg Fanatic", 1, None));
 }
 
 /// CR 608.2h: a token that left is still counted with its own picture.
