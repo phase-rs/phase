@@ -106,6 +106,10 @@ vi.mock("../../stores/preferencesStore", () => ({
 vi.mock("../../hooks/useGameplayPreferencesSync", () => ({ useGameplayPreferencesSync: vi.fn() }));
 vi.mock("../../game/dispatch", () => ({ dispatchAction: vi.fn(), processRemoteUpdate: vi.fn(async () => {}) }));
 vi.mock("../../game/sessionCleanup", () => ({ clearPromptOverlayState: vi.fn() }));
+vi.mock("../../adapter/wasm-adapter", () => ({
+  WasmAdapter: class {},
+  getSharedAdapter: () => ({ openStateCodecSession: async () => null }),
+}));
 vi.mock("../../audio/AudioManager", () => ({ audioManager: { setContext: vi.fn() } }));
 vi.mock("../../pwa/updateMarker", () => ({ consumeRecentAutoUpdateMarker: vi.fn() }));
 vi.mock("../../services/playerAvatars", () => ({

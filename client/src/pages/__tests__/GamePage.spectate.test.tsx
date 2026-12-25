@@ -1,4 +1,5 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
+import { MotionGlobalConfig } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router";
 
@@ -29,6 +30,7 @@ vi.mock("../../game/dispatch.ts", () => ({
   currentSnapshot: new Map(),
 }));
 vi.mock("../../hooks/useCardImage.ts", () => ({
+  useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
   useCardImage: vi.fn(() => ({ src: null, isLoading: false, isRotated: false, isFlip: false })),
 }));
 vi.mock("../../hooks/useIsMobile.ts", () => ({
@@ -47,8 +49,6 @@ vi.mock("../../components/board/BattlefieldBackground.tsx", () => ({
   BattlefieldBackground: () => null,
 }));
 vi.mock("../../components/stack/StackDisplay.tsx", () => ({ StackDisplay: () => null }));
-vi.mock("../../components/debug/DebugPanel.tsx", () => ({ DebugPanel: () => null }));
-vi.mock("../../components/hud/HUD.tsx", () => ({ HUD: () => null }));
 vi.mock("../../components/board/GameBoard.tsx", () => ({ GameBoard: () => null }));
 vi.mock("../../components/modal/EngineLostModal.tsx", () => ({ EngineLostModal: () => null }));
 vi.mock("../../components/modal/CardDataMissingModal.tsx", () => ({
@@ -139,10 +139,20 @@ const PROMPTS: { name: string; waitingFor: WaitingFor; shows: RegExp }[] = [
     shows: /Put 1 card on the bottom/,
   },
   { name: "sideboarding between games", waitingFor: SIDEBOARDING, shows: /Sideboarding/ },
+  {
+    // Another cover over the whole board.
+    name: "the cover while another player chooses who starts",
+    waitingFor: { type: "ChooseStartingPlayer", data: { player: 1, candidates: [0, 1] } },
+    shows: /is choosing who plays first/,
+  },
 ];
 
 function showGame(route: "join" | "spectate", waitingFor: WaitingFor) {
-  const card = gameObjectFactory.creature().withId(7).named("Grizzly Bears").inHand().build();
+  const inHand = gameObjectFactory.creature().withId(7).named("Grizzly Bears").inHand().build();
+  // The server hides the hand from a watcher.
+  const card = route === "spectate"
+    ? { ...inHand, name: "Hidden Card", face_down: true, display_visible_to_viewer: false }
+    : inHand;
   const gameState = {
     ...gameStateFactory
       .withPlayers(playerFactory.withId(0).withHand(7).build(), 1)
@@ -177,6 +187,7 @@ function showGame(route: "join" | "spectate", waitingFor: WaitingFor) {
 
 describe("GamePage watching a game", () => {
   beforeEach(() => {
+    MotionGlobalConfig.skipAnimations = true;
     act(() => {
       usePreferencesStore.setState({
         multiplayerBoardLayout: "focused",
@@ -188,6 +199,7 @@ describe("GamePage watching a game", () => {
 
   afterEach(() => {
     cleanup();
+    MotionGlobalConfig.skipAnimations = false;
     act(() => {
       useGameStore.setState({ gameId: null, gameMode: null, gameState: null, waitingFor: null, adapter: null, legalActions: [] });
       useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false });

@@ -61,6 +61,7 @@ import {
   DRAWER_REORDER_BUTTON_BOX_CLASS,
   DRAWER_REORDER_STRIP_CLASS,
   drawerOrderIsEditable,
+  handOrganization,
 } from "./handFanPresentation.ts";
 
 // Stable empty lookup so an undefined `objects` (pre-game) never busts the
@@ -214,9 +215,10 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   }, [legalActionsByObject]);
 
   // The displayed indices only map to the engine hand while unsorted and unfiltered.
-  const handSort = usePreferencesStore((s) => s.handSort);
+  const ownSort = usePreferencesStore((s) => s.handSort);
   const setHandSort = usePreferencesStore((s) => s.setHandSort);
-  const handFilter = useUiStore((s) => s.handFilter);
+  const ownFilter = useUiStore((s) => s.handFilter);
+  const { sort: handSort, filter: handFilter } = handOrganization(ownSort, ownFilter, gameMode);
   const setHandFilter = useUiStore((s) => s.setHandFilter);
   const {
     hand: handCardIds, exile: exileCards, graveyard: graveyardCards, companion: companionCards,
@@ -370,16 +372,18 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                       {t("common:actions.close")}
                     </button>
                   </div>
-                  <CardOrganizerToolbar
-                    className="flex flex-wrap items-center gap-2 text-xs text-slate-300 pointer-coarse:[&_select]:min-h-11 pointer-coarse:[&_select]:min-w-11"
-                    sort={organizer.sort}
-                    onSortChange={organizer.setSort}
-                    filter={organizer.filter}
-                    onFilterChange={organizer.setFilter}
-                    showSort
-                    showFilter
-                    disabled={pendingObjectId != null}
-                  />
+                  {gameMode !== "spectate" && (
+                    <CardOrganizerToolbar
+                      className="flex flex-wrap items-center gap-2 text-xs text-slate-300 pointer-coarse:[&_select]:min-h-11 pointer-coarse:[&_select]:min-w-11"
+                      sort={organizer.sort}
+                      onSortChange={organizer.setSort}
+                      filter={organizer.filter}
+                      onFilterChange={organizer.setFilter}
+                      showSort
+                      showFilter
+                      disabled={pendingObjectId != null}
+                    />
+                  )}
                 </div>
 
                 <div

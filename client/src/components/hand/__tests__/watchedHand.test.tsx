@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SPECTATOR_PLAYER_ID } from "../../../constants/game.ts";
 import type { GameMode } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory, playerFactory } from "../../../test/factories/gameStateFactory.ts";
@@ -41,7 +42,10 @@ function setHands(gameMode: GameMode) {
 const handCard = (id: number) => document.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${id}"]`)!;
 const drawerCard = (id: number) => document.querySelector<HTMLElement>(`[data-drawer-card="${id}"]`)!;
 
-beforeEach(() => useUiStore.setState(useUiStore.getInitialState()));
+beforeEach(() => {
+  useUiStore.setState(useUiStore.getInitialState());
+  usePreferencesStore.setState({ handSort: "none" });
+});
 afterEach(() => {
   cleanup();
   useMultiplayerStore.setState(useMultiplayerStore.getInitialState());
@@ -69,9 +73,11 @@ describe("the hand of a player who is being watched", () => {
   it("opens no preview for a hidden card, and still one for a revealed card", () => {
     setHands("spectate");
     render(<PlayerHand />);
-    // The browser gives such a card no pointer at all.
+    // Neither the card nor the face inside it, which index.css gives the pointer back through this variable.
     expect(handCard(HIDDEN[0]).style.pointerEvents).toBe("none");
+    expect(handCard(HIDDEN[0]).style.getPropertyValue("--tap-through-events")).toBe("none");
     expect(handCard(REVEALED).style.pointerEvents).toBe("");
+    expect(handCard(REVEALED).style.getPropertyValue("--tap-through-events")).toBe("");
     act(() => { fireEvent.mouseEnter(handCard(REVEALED)); });
     expect(useUiStore.getState().inspectedObjectId).toBe(REVEALED);
   });
@@ -102,6 +108,28 @@ describe("the hand of a player who is being watched", () => {
     expect(screen.queryByRole("button", { name: /^Move / })).toBeNull();
   });
 
+  it("keeps every card in its player's order, whatever the watcher's own hand is sorted and filtered by", () => {
+    usePreferencesStore.setState({ handSort: "name" });
+    act(() => useUiStore.setState({ handFilter: "lands", mobileHandOpen: true }));
+    const ids = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)].map((card) => Number(card.dataset.objectId));
+
+    setHands("spectate");
+    const watched = render(<><PlayerHand /><MobileHandDrawer /></>);
+    expect(ids("[data-hand-card]")).toEqual([...HIDDEN, REVEALED]);
+    expect(ids("[data-drawer-card]")).toEqual([...HIDDEN, REVEALED]);
+    expect(document.querySelector("[data-hand-organizer]")).toBeNull();
+    expect(document.querySelector("select")).toBeNull();
+    watched.unmount();
+
+    // A seated player's own filter still works: no card here is a land.
+    setHands("online");
+    render(<><PlayerHand /><MobileHandDrawer /></>);
+    expect(ids("[data-hand-card]")).toEqual([]);
+    expect(ids("[data-drawer-card]")).toEqual([]);
+    expect(document.querySelector("[data-hand-organizer]")).not.toBeNull();
+    expect(document.querySelector("select")).not.toBeNull();
+  });
+
   it("changes nothing for a seated player, whatever the marks on their cards say", () => {
     setHands("online");
     act(() => useUiStore.getState().setMobileHandOpen(true));
@@ -110,6 +138,7 @@ describe("the hand of a player who is being watched", () => {
     for (const id of HIDDEN) {
       expect(handCard(id).querySelector("img")?.getAttribute("src")).toBe("Hidden Card.png");
       expect(handCard(id).style.pointerEvents).toBe("");
+      expect(handCard(id).style.getPropertyValue("--tap-through-events")).toBe("");
       expect(drawerCard(id).tagName).toBe("BUTTON");
     }
     expect(screen.getAllByRole("button", { name: /^Move / }).length).toBeGreaterThan(0);

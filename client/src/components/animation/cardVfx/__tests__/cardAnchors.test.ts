@@ -8,7 +8,7 @@ import { useUiStore } from "../../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers } from "../../../../test/factories/gameStateFactory.ts";
 import { objectAnchorSelector } from "../../../../utils/objectAnchorSelector.ts";
-import { SLIM_HAND_RAISE_PX } from "../../../hand/handFanPresentation.ts";
+import { DRAWER_REORDER_STRIP_CLASS, SLIM_HAND_RAISE_PX } from "../../../hand/handFanPresentation.ts";
 import {
   createDrawRaiseFollower,
   createHandSettleTracker,
@@ -62,9 +62,9 @@ function mount(attributes: Record<string, string>, box: Box | null = { left: 0, 
 }
 
 afterEach(() => {
-  useGameStore.setState({ gameState: null });
+  useGameStore.setState({ gameState: null, gameMode: null });
   useAnimationStore.getState().setAnimationNewState(null);
-  useUiStore.setState({ mobileHandOpen: false });
+  useUiStore.setState({ mobileHandOpen: false, handFilter: "none" });
   document.body.replaceChildren();
   vi.restoreAllMocks();
 });
@@ -397,6 +397,31 @@ describe("zone-scoped anchors", () => {
     container.replaceWith(gliding);
     gliding.append(container);
     expect(measureDrawHand(0).get(50)!.x).toBeCloseTo(pose!.x - 158, 2);
+  });
+
+  it.each([
+    { gameMode: "online", slots: 0 },
+    { gameMode: "spectate", slots: 2 },
+  ] as const)("lays the open drawer out as the drawer does, $slots cards in $gameMode", ({ gameMode, slots }) => {
+    const ids = [50, 51];
+    useAnimationStore.getState().setAnimationNewState(buildGameState({
+      objects: buildObjectMap(...ids.map((id) => buildGameObject({ id, owner: 0, zone: "Hand" }))),
+      players: buildPlayers([{ id: 0, hand: ids }, { id: 1 }]),
+    }));
+    useGameStore.setState({ gameMode });
+    // Neither card is a land. A watched hand ignores the watcher's own filter.
+    usePreferencesStore.setState({ handSort: "none" });
+    useUiStore.setState({ handFilter: "lands", mobileHandOpen: true });
+    const drawer = mount({ "data-draw-drawer-hand": "0" }, { left: 0, top: 100, width: 400, height: 300 });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 100, 170, 238));
+    const append = vi.spyOn(drawer, "append");
+
+    measureDrawHand(0);
+
+    const projected = append.mock.calls[0][0] as HTMLElement;
+    expect(projected.children).toHaveLength(slots);
+    // Nor does a watcher get the buttons that move a card, which would make each slot taller.
+    expect(projected.innerHTML).not.toContain(DRAWER_REORDER_STRIP_CLASS);
   });
 
   it("predicts an opponent's next hand slot in the fan, one pose per card and the new card last", () => {

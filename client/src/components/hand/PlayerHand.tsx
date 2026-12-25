@@ -67,6 +67,7 @@ import {
   handFanGeometry,
   handFanVerticalMetrics,
   handHoldPatchGeometry,
+  handOrganization,
   insideHandDropZone,
   playerHandFanSizingStyle,
   slimHandCardRotation,
@@ -227,9 +228,12 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   // `player.hand` or touches the engine — it only permutes/hides what is shown.
   // While a sort or filter is active the displayed order diverges from
   // `player.hand`, so drag-to-reorder (ReorderHand) is suppressed below.
-  const handSort = usePreferencesStore((s) => s.handSort);
+  const gameMode = useGameStore((s) => s.gameMode);
+  const isSpectating = gameMode === "spectate";
+  const ownSort = usePreferencesStore((s) => s.handSort);
   const setHandSort = usePreferencesStore((s) => s.setHandSort);
-  const handFilter = useUiStore((s) => s.handFilter);
+  const ownFilter = useUiStore((s) => s.handFilter);
+  const { sort: handSort, filter: handFilter } = handOrganization(ownSort, ownFilter, gameMode);
   const setHandFilter = useUiStore((s) => s.setHandFilter);
   // Customize Layout reaches the table seam grips the resting slim-bar hand strip lies over: there the strip takes no
   // presses (its cards still do). A board choice that disables the hand keeps it disabled.
@@ -281,8 +285,6 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   // `CompanionToHand` the engine flips `used` AND creates the real hand
   // GameObject, so a still-shown ghost would duplicate the real card.
   const canActivateCompanion = useCanActivateCompanion();
-  const gameMode = useGameStore((s) => s.gameMode);
-  const isSpectating = gameMode === "spectate";
 
   /** The card's available next step, shared by tap and release. */
   const planPlay = useCallback(
@@ -590,7 +592,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         source: "hand",
         offset,
         insideHand,
-        reorderAllowed: hand != null && !reorderLocked && !organizeActive,
+        reorderAllowed: hand != null && !isSpectating && !reorderLocked && !organizeActive,
         eligible: hasPriority && playableObjectIds.has(objectId),
         disabled: interactionDisabled,
       });
@@ -850,7 +852,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     ? slimHandRestingPose(fan, index, peekMetrics).restingY
     : verticalMetrics.restingY;
 
-  const organizerVisible = !isMobile && handCardIds.length > 0;
+  const organizerVisible = !isMobile && !isSpectating && handCardIds.length > 0;
 
   if (!player || !objects) return null;
 
@@ -1663,7 +1665,8 @@ const HandCard = memo(function HandCard({
         zIndex: slimBar ? undefined : zIndex,
         visibility: veil.invisible ? "hidden" : undefined,
         // On a phone a tap still passes through the card to open the drawer.
-        pointerEvents: showsBack && !isMobile ? "none" : undefined,
+        // The variable is for the face inside: index.css gives it the pointer back while cards carry.
+        ...(showsBack && !isMobile ? { pointerEvents: "none" as const, "--tap-through-events": "none" } : {}),
       }}
       {...(isMobile ? {
         // A tablet hold can outlive the layout switch. Only its own click
@@ -1757,7 +1760,7 @@ const HandCard = memo(function HandCard({
         {/* Outside the face: the warning stays when the face is handed to the zoom. */}
         {!showsBack && <UnimplementedMechanicsBadge mechanics={unimplementedMechanics} variant="overlay" />}
         {/* The storm count stays visible: the zoom does not draw it. */}
-        {stormCopyCount !== undefined && (
+        {!showsBack && stormCopyCount !== undefined && (
           <StormCopyBadge count={stormCopyCount} variant="fan" />
         )}
         {/* Inner-edge drop highlights. Always rendered, normally invisible; their

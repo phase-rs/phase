@@ -3111,7 +3111,7 @@ function GamePageContent({
               />
             )}
 
-          {waitingFor?.type === "ChooseStartingPlayer" &&
+          {!watching && waitingFor?.type === "ChooseStartingPlayer" &&
             !startingContestActive &&
             !canActForWaitingState && (
               <div className="fixed inset-0 z-50 flex items-center justify-center">
