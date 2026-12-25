@@ -114,7 +114,7 @@ function measureOwnLimits(el: HTMLElement | null): WidgetReleaseLimits | undefin
 }
 
 /** `measureOwnLimits` when the widget appears, when it or the board changes size (a window resize,
- *  the log opening, a pile filling), when focus enters it (its dock can move with nothing resizing)
+ *  the log opening, a pile filling), when keyboard focus enters it (its dock can move with nothing resizing)
  *  and at a drop, through the returned function. Never per frame. */
 function useOwnReleaseLimits(
   ref: React.RefObject<HTMLDivElement | null>, enabled: boolean, scale: number,
@@ -134,12 +134,14 @@ function useOwnReleaseLimits(
     const schedule = () => { frame ||= requestAnimationFrame(() => { frame = 0; measure(); }); };
     const observer = new ResizeObserver(schedule);
     for (const watched of [el, board, ...el.children]) observer.observe(watched);
-    el.addEventListener("focusin", schedule);
+    // Keyboard focus only: a press focuses too, and moving the widget under the pointer loses the click.
+    const onFocus = (event: FocusEvent) => { if ((event.target as Element).matches(":focus-visible")) schedule(); };
+    el.addEventListener("focusin", onFocus);
     // Before the first paint, so a place saved off the board is never drawn there.
     measure();
     return () => {
       observer.disconnect();
-      el.removeEventListener("focusin", schedule);
+      el.removeEventListener("focusin", onFocus);
       cancelAnimationFrame(frame);
     };
   }, [ref, enabled, scale, measure]);
