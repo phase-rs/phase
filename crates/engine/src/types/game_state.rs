@@ -58355,6 +58355,7 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         // oscillating designations that a loop body can drift on a stable object.
         && x.intensity == y.intensity // Alchemy Intensify accumulator
         && x.perpetual_mods == y.perpetual_mods // perpetual-edit accumulator
+        && x.perpetual_base_pt == y.perpetual_base_pt // CR 208.4b base power and toughness
         && x.stickers == y.stickers // CR 123.1 sticker accumulator
         && x.class_level == y.class_level // CR 716.3 level-up accumulator
         && x.contraption_sprocket == y.contraption_sprocket

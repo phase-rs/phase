@@ -5830,6 +5830,7 @@ fn redact_backing_card(obj: &mut crate::game::game_object::GameObject) {
         });
     obj.parse_warnings.clear();
     obj.back_face = None;
+    obj.stashed_perpetual_base_pt = None;
     // Redacted with `back_face`. Only a double-faced copy token carries it. Such a token can be in a
     // hidden zone only between a zone change and the state-based action that removes it (CR 111.7),
     // and it can't be turned face down (CR 712.16); the redaction covers that window.
@@ -15488,6 +15489,13 @@ mod tests {
                 core_types: vec![CoreType::Creature],
                 subtypes: vec![],
             };
+            obj.apply_perpetual_modification(
+                &crate::types::ability::PerpetualModification::SetBasePowerToughness {
+                    power: 5,
+                    toughness: 4,
+                },
+                &[],
+            );
         }
 
         let mut events = Vec::new();
@@ -15495,6 +15503,10 @@ mod tests {
 
         // Server-side, the face-down 2/2 carries its real identity in back_face.
         assert!(state.objects[&secret].face_down);
+        assert_eq!(
+            state.objects[&secret].stashed_perpetual_base_pt,
+            Some((5, 4))
+        );
         assert_eq!(state.objects[&secret].zone, Zone::Battlefield);
         let stored = state.objects[&secret].back_face.as_ref().unwrap();
         assert_eq!(stored.name, "Secret Manifest");
@@ -15524,6 +15536,7 @@ mod tests {
             opponent_obj.back_face.is_none(),
             "opponent must not see the manifested card's hidden identity"
         );
+        assert_eq!(opponent_obj.stashed_perpetual_base_pt, None);
         assert_eq!(opponent_obj.power(Reader::Outside), Some(2));
         assert_eq!(opponent_obj.toughness(Reader::Outside), Some(2));
     }

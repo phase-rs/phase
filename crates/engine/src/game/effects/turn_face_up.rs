@@ -1,4 +1,4 @@
-use crate::game::printed_cards::apply_back_face_to_object;
+use crate::game::printed_cards::restore_face_down_stash;
 use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter};
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
@@ -99,7 +99,7 @@ pub fn resolve(
             // The existing pile turn-up path does not turn individual components up.
             if obj.component_face_down != Some(true) || rules == CardIdentityRules::Lost {
                 if let Some(back) = obj.back_face.take() {
-                    apply_back_face_to_object(obj, back);
+                    restore_face_down_stash(obj, back);
                 }
             }
             let incarnation = Some(obj.incarnation);

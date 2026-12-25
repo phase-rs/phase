@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "GameObject gains perpetual_base_pt and stashed_perpetual_base_pt; an older peer drops them and counts the perpetual bonus as base power (Baird, Argivian Recruiter)."
+}

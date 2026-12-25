@@ -455,6 +455,15 @@ pub fn apply_back_face_to_object(obj: &mut GameObject, back_face: BackFaceData) 
     obj.restore_token_art_baseline();
 }
 
+/// CR 708.8 + CR 708.9: put back the real face stored while `obj` was face down,
+/// with the base power and toughness a perpetual effect had set on it.
+pub(crate) fn restore_face_down_stash(obj: &mut GameObject, back_face: BackFaceData) {
+    apply_back_face_to_object(obj, back_face);
+    // After the face: its base setters clear this field.
+    obj.perpetual_base_pt = obj.stashed_perpetual_base_pt.take();
+    obj.reset_layer_base_pt();
+}
+
 /// CR 400.7 + CR 712.8a (#7565): swap the object's live face with its stored
 /// back face, preserving the stored slot's `layout_kind`. The layout is a
 /// printed property of the CARD PAIR, not of whichever half happens to be
@@ -3388,6 +3397,61 @@ mod tests {
              (pass 1: {after_first}, pass 2: {after_second})"
         );
         assert_eq!(after_second, 1, "exactly one carried shield must survive");
+    }
+
+    /// CR 712.8e + CR 208.4b: the other face has its own base, whatever a perpetual
+    /// effect set on this one. No parsed card reaches this yet; the nearest is
+    /// Better Offer with X = 1 on Village Messenger // Moonrise Intruder.
+    #[test]
+    fn a_perpetual_base_setter_does_not_define_the_other_face() {
+        use crate::types::ability::PerpetualModification;
+
+        let mut state = GameState::new_two_player(42);
+        let id = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Village Messenger".to_string(),
+            Zone::Battlefield,
+        );
+        let obj = state.objects.get_mut(&id).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.base_card_types = obj.card_types.clone();
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.sync_missing_base_characteristics();
+        let mut back = snapshot_object_base_face(obj);
+        back.name = "Moonrise Intruder".to_string();
+        back.power = Some(2);
+        back.toughness = Some(2);
+        obj.back_face = Some(back);
+        for modification in [
+            PerpetualModification::SetBasePowerToughness {
+                power: 1,
+                toughness: 1,
+            },
+            PerpetualModification::ModifyPowerToughness {
+                power: QuantityExpr::Fixed { value: 1 },
+                toughness: QuantityExpr::Fixed { value: 1 },
+                keywords: vec![],
+            },
+        ] {
+            obj.apply_perpetual_modification(&modification, &[]);
+        }
+        let base = |state: &GameState| {
+            let obj = &state.objects[&id];
+            (
+                obj.effective_base_power(Reader::Outside),
+                obj.effective_base_toughness(Reader::Outside),
+            )
+        };
+        assert_eq!(base(&state), (Some(1), Some(1)), "the face it was set on");
+
+        swap_object_faces(state.objects.get_mut(&id).unwrap());
+        state.layers_dirty.mark_full();
+        crate::game::layers::evaluate_layers(&mut state);
+        assert_eq!(state.objects[&id].name, "Moonrise Intruder");
+        assert_eq!(base(&state), (Some(2), Some(2)));
     }
 
     /// CR 707.2 + CR 613.1 + CR 611.3a: `swap_object_faces` stores the face it

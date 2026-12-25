@@ -1465,6 +1465,18 @@ pub struct GameObject {
     // Base characteristics (for layer system)
     base_power: Option<i32>,
     base_toughness: Option<i32>,
+    /// Digital-only Alchemy (no CR entry): the base power and toughness a perpetual
+    /// setter gave the current persistent base, without the perpetual bonus baked
+    /// into `base_power` and `base_toughness`. `None` when something else defines
+    /// that base.
+    // ponytail: a face swap or flip away and back forgets it. Carry it on
+    // `BackFaceData` if a parsed card ever reaches that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) perpetual_base_pt: Option<(i32, i32)>,
+    /// `perpetual_base_pt` of the real face held in `back_face` while the card is
+    /// face down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) stashed_perpetual_base_pt: Option<(i32, i32)>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub base_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2449,6 +2461,9 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         specialized_color: _,
         base_power: _,
         base_toughness: _,
+        perpetual_base_pt: _,
+        // OMITTED: part of the stored face, like `back_face`.
+        stashed_perpetual_base_pt: _,
         base_name: _,
         base_loyalty: _,
         base_printed_loyalty: _,
@@ -2704,9 +2719,11 @@ impl GameObject {
         self.base_power
     }
 
+    /// A new base ends a perpetual setter's hold on the old one.
     #[inline]
     pub fn set_copiable_base_power(&mut self, power: Option<i32>) {
         self.base_power = power;
+        self.perpetual_base_pt = None;
     }
 
     /// CR 707.2: the copiable baseline each layer pass starts from.
@@ -2715,9 +2732,11 @@ impl GameObject {
         self.base_toughness
     }
 
+    /// A new base ends a perpetual setter's hold on the old one.
     #[inline]
     pub fn set_copiable_base_toughness(&mut self, toughness: Option<i32>) {
         self.base_toughness = toughness;
+        self.perpetual_base_pt = None;
     }
 
     #[inline]
@@ -3323,34 +3342,13 @@ impl GameObject {
         let (power_bonus, toughness_bonus) = self.perpetual_pt_bonus();
         self.base_power = Some(saturating_pt_add(power, power_bonus));
         self.base_toughness = Some(saturating_pt_add(toughness, toughness_bonus));
+        self.perpetual_base_pt = Some((power, toughness));
     }
 
     /// CR 208.4b: start current base power and toughness from the persistent base.
     /// Under a perpetual setter that is the value it set, without the baked bonus.
     pub(crate) fn reset_layer_base_pt(&mut self) {
-        use crate::types::ability::PerpetualModification;
-        let (power_bonus, toughness_bonus) = self.perpetual_pt_bonus();
-        let set = self
-            .perpetual_mods
-            .iter()
-            .rev()
-            .find_map(|modification| match modification {
-                PerpetualModification::SetBasePowerToughness { power, toughness }
-                | PerpetualModification::Become {
-                    power, toughness, ..
-                } => Some((*power, *toughness)),
-                PerpetualModification::ModifyPowerToughness { .. }
-                | PerpetualModification::GrantKeywords { .. }
-                | PerpetualModification::ModifyCost { .. }
-                | PerpetualModification::GrantAbility { .. } => None,
-            })
-            // Turning face down or transforming replaces the persistent base but
-            // keeps the record, so the setter counts only while it is still baked in.
-            .filter(|(power, toughness)| {
-                self.base_power == Some(saturating_pt_add(*power, power_bonus))
-                    && self.base_toughness == Some(saturating_pt_add(*toughness, toughness_bonus))
-            });
-        (self.layer_base_power, self.layer_base_toughness) = match set {
+        (self.layer_base_power, self.layer_base_toughness) = match self.perpetual_base_pt {
             Some((power, toughness)) => (Some(power), Some(toughness)),
             None => (self.base_power, self.base_toughness),
         };
@@ -4287,6 +4285,8 @@ impl GameObject {
             specialized_color: None,
             base_power: None,
             base_toughness: None,
+            perpetual_base_pt: None,
+            stashed_perpetual_base_pt: None,
             base_name: name.clone(),
             base_loyalty: None,
             base_printed_loyalty: None,

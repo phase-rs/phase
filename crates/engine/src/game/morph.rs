@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use super::casting_costs::CostMoveLedger;
 use super::engine::{EngineError, PriorityAnnouncementFacadeAccess, PriorityPrincipal};
-use super::printed_cards::apply_back_face_to_object;
+use super::printed_cards::restore_face_down_stash;
 
 /// CR 702.37a + CR 702.37e: The cost paid to turn a face-down permanent face up.
 /// Can be either a mana cost or a non-mana cost (e.g. Fathom Seer bounce).
@@ -1331,9 +1331,9 @@ pub fn turn_face_up(
     let obj = state.objects.get_mut(&object_id).unwrap();
     obj.clear_face_down_marks_record();
     obj.face_down = false;
-    apply_back_face_to_object(obj, back_face);
+    restore_face_down_stash(obj, back_face);
     obj.back_face = None;
-    // Written after `apply_back_face_to_object` so the back-face application
+    // Written after `restore_face_down_stash` so the back-face application
     // (which does not touch `timestamp`) cannot clobber the new stamp.
     obj.timestamp = ts;
 
@@ -1961,6 +1961,47 @@ mod tests {
             })));
         assert_eq!(obj.abilities.len(), 1);
         assert_eq!(obj.color, vec![ManaColor::Green]);
+    }
+
+    /// CR 708.8 + CR 208.4b: a card edited in hand keeps its perpetual base and its
+    /// perpetual bonus apart when it is played face down and turned face up.
+    #[test]
+    fn turn_face_up_restores_perpetual_base_and_bonus() {
+        use crate::types::ability::{PerpetualModification, QuantityExpr};
+
+        let mut state = GameState::new_two_player(42);
+        let player = PlayerId(0);
+        let id = setup_morph_creature(&mut state, player);
+        for modification in [
+            PerpetualModification::SetBasePowerToughness {
+                power: 1,
+                toughness: 1,
+            },
+            PerpetualModification::ModifyPowerToughness {
+                power: QuantityExpr::Fixed { value: 1 },
+                toughness: QuantityExpr::Fixed { value: 1 },
+                keywords: vec![],
+            },
+        ] {
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.apply_perpetual_modification(&modification, &[]);
+        }
+        let mut events = Vec::new();
+
+        play_face_down(&mut state, player, id, &mut events).unwrap();
+        turn_face_up(&mut state, player, id, &mut events).unwrap();
+
+        let obj = &state.objects[&id];
+        assert_eq!(
+            (
+                obj.effective_base_power(Reader::Outside),
+                obj.effective_base_toughness(Reader::Outside),
+                obj.power(Reader::Outside),
+                obj.toughness(Reader::Outside),
+            ),
+            (Some(1), Some(1), Some(2), Some(2)),
+            "base, then live"
+        );
     }
 
     /// F1: turning a permanent face up issues a new timestamp (CR 613.7f). The

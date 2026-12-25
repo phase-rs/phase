@@ -29,7 +29,7 @@ use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 
 use super::game_object::GameObject;
-use super::printed_cards::{apply_back_face_to_object, swap_object_faces};
+use super::printed_cards::{restore_face_down_stash, swap_object_faces};
 
 /// CR 109.1 + CR 601.2a + CR 405.1: A spell is an object on the stack from
 /// announcement, even while this engine retains its origin-zone field until
@@ -717,7 +717,7 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
             obj_mut.face_down = false;
             obj_mut.forget_face_down_marks();
             if let Some(back_face) = obj_mut.back_face.take() {
-                apply_back_face_to_object(obj_mut, back_face);
+                restore_face_down_stash(obj_mut, back_face);
             }
         }
 
@@ -9172,6 +9172,62 @@ mod tests {
         );
         assert_eq!(obj.name, "Hidden Bear");
         assert!(obj.back_face.is_none());
+    }
+
+    /// CR 708.9: the revealed card has the base a perpetual effect gave it, not its
+    /// base plus the perpetual bonus.
+    #[test]
+    fn a_face_down_permanent_leaving_keeps_its_perpetual_base() {
+        use crate::game::object_reads::Reader;
+        use crate::types::ability::{PerpetualModification, QuantityExpr};
+        use crate::types::card_type::CoreType;
+
+        let mut state = setup();
+        let id = create_object(
+            &mut state,
+            CardId(3287),
+            PlayerId(0),
+            "Dina, Flesh Sower".to_string(),
+            Zone::Battlefield,
+        );
+        let obj = state.objects.get_mut(&id).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.sync_missing_base_characteristics();
+        for modification in [
+            PerpetualModification::SetBasePowerToughness {
+                power: 1,
+                toughness: 1,
+            },
+            PerpetualModification::ModifyPowerToughness {
+                power: QuantityExpr::Fixed { value: 1 },
+                toughness: QuantityExpr::Fixed { value: 1 },
+                keywords: vec![],
+            },
+        ] {
+            obj.apply_perpetual_modification(&modification, &[]);
+        }
+        let mut events = Vec::new();
+        crate::game::effects::turn_face_down::turn_permanent_face_down(
+            &mut state,
+            id,
+            &crate::types::ability::FaceDownProfile::vanilla_2_2(),
+            &mut events,
+        );
+        assert!(state.objects[&id].face_down);
+
+        move_to_zone(&mut state, id, Zone::Graveyard, &mut events);
+
+        let obj = &state.objects[&id];
+        assert_eq!(obj.name, "Dina, Flesh Sower");
+        assert_eq!(
+            (
+                obj.effective_base_power(Reader::Outside),
+                obj.effective_base_toughness(Reader::Outside),
+            ),
+            (Some(1), Some(1))
+        );
     }
 
     /// CR 708.4: A face-down spell that resolves to the battlefield becomes a

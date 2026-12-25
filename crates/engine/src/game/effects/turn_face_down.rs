@@ -110,6 +110,7 @@ pub(crate) fn turn_permanent_face_down(
     let keeps_own_face = obj.is_face_down_component() && rules == CardIdentityRules::Kept;
     if !(keeps_own_face || obj.flipped && obj.back_face.is_some()) {
         obj.back_face = Some(crate::game::printed_cards::snapshot_object_base_face(obj));
+        obj.stashed_perpetual_base_pt = obj.perpetual_base_pt;
     }
     obj.record_what_everyone_saw();
     // CR 708.2a + CR 205.1a: Apply the effect-specified (or default vanilla
@@ -459,6 +460,57 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, GameEvent::TurnedFaceDown { .. })),
             "no TurnedFaceDown event when zero targets were chosen"
+        );
+    }
+
+    /// CR 613.4b + CR 613.4c: a perpetual setter that reaches the face-down body
+    /// defines its base, and an earlier perpetual bonus applies on top (High Fae
+    /// Prankster's second mode, with Cyber Conversion in response).
+    #[test]
+    fn a_perpetual_setter_defines_the_base_of_a_face_down_body() {
+        use crate::types::ability::{PerpetualModification, QuantityExpr};
+
+        let mut state = GameState::new_two_player(42);
+        let id = setup_face_up_creature(&mut state);
+        state
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .apply_perpetual_modification(
+                &PerpetualModification::ModifyPowerToughness {
+                    power: QuantityExpr::Fixed { value: 1 },
+                    toughness: QuantityExpr::Fixed { value: 1 },
+                    keywords: vec![],
+                },
+                &[],
+            );
+        let ability = turn_face_down_ability(id, Some(cyberman_profile()));
+        resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+        let obj = state.objects.get_mut(&id).unwrap();
+        assert!(obj.face_down);
+        obj.apply_perpetual_modification(
+            &PerpetualModification::SetBasePowerToughness {
+                power: 4,
+                toughness: 1,
+            },
+            &[],
+        );
+        crate::game::layers::mark_layers_full(&mut state);
+        crate::game::layers::evaluate_layers(&mut state);
+
+        let obj = &state.objects[&id];
+        assert_eq!(
+            (
+                obj.effective_base_power(Reader::Outside),
+                obj.effective_base_toughness(Reader::Outside),
+            ),
+            (Some(4), Some(1)),
+            "base"
+        );
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(5), Some(2)),
+            "live"
         );
     }
 }

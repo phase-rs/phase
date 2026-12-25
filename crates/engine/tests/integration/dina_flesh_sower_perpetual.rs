@@ -7,14 +7,16 @@
 //! + CR 608.2d), and the dead source's power is last known information (CR 113.7a
 //! + CR 608.2h).
 
-use engine::game::scenario::{GameRunner, GameScenario, P0};
-use engine::types::ability::{PerpetualModification, QuantityExpr};
+use engine::game::combat::AttackTarget;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::{PerpetualModification, QuantityExpr, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use engine::types::game_state::WaitingFor;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use engine::types::ObjectId;
 
@@ -32,6 +34,11 @@ const ANGRY_MOB: &str = "Trample\nDuring your turn, Angry Mob's power and toughn
 const BLITZ_AUTOMATON: &str = "Prototype {2}{R} — 3/2 (You may cast this spell with different mana cost, color, and size. It keeps its abilities and types.)\nHaste";
 const SECOND_LITTLE_PIG: &str = "{2}{W/B}{W/B}: This creature perpetually becomes a Boar Spirit with base power and toughness 4/4 and gains flying. Activate only if this creature isn't a Spirit.";
 const HIGH_FAE_PRANKSTER: &str = "Flying, Deathtouch\nWhen this creature enters, choose up to one —\n• Perpetually exchange target creature's base power with another target creature's base power.\n• This creature perpetually has base power and toughness 4/1.";
+const THREE_TREE_BATTALION: &str = "Look at the top six cards of your library. You may put a creature card with mana value 3 or less from among them onto the battlefield, then conjure a duplicate of that card onto the battlefield. The duplicate perpetually has base power and toughness 1/1. Put the rest on the bottom of your library in a random order.";
+const ILLITHID_HARVESTER: &str = "Ceremorphosis — When this creature enters, turn any number of target tapped nontoken creatures face down. They're 2/2 Horror creatures.";
+const BAIRD: &str = "At the beginning of your end step, if you control a creature with power greater than its base power, create a 1/1 white Soldier creature token.";
+const BATTERING_CRAGHORN: &str = "First strike\nMorph {1}{R}{R} (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)";
+const BREAK_OPEN: &str = "Turn target face-down creature an opponent controls face up.";
 
 fn add_dina(scenario: &mut GameScenario, plus_counters: u32) -> ObjectId {
     let mut dina = scenario.add_creature(P0, "Dina, Flesh Sower", 1, 1);
@@ -511,6 +518,50 @@ fn dina_bonus_stays_on_a_prototyped_creature() {
     assert!(has_trample(&runner, automaton));
 }
 
+/// CR 708.4 + CR 708.8: the bonus belongs to the card under the face-down spell, so
+/// the creature has it once it is turned face up.
+#[test]
+fn dina_bonus_survives_a_face_down_cast() {
+    let (mut runner, craghorn) = murder_dina_holding(|scenario| {
+        scenario.with_mana_pool(
+            P0,
+            (0..6)
+                .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        scenario
+            .add_creature_to_hand(P0, "Battering Craghorn", 3, 1)
+            .with_subtypes(vec!["Goat", "Beast"])
+            .from_oracle_text_with_keywords(&["First strike", "Morph"], BATTERING_CRAGHORN)
+            .with_mana_cost(ManaCost::generic(4))
+            .id()
+    });
+    choose_from_hand(&mut runner, &[craghorn], craghorn);
+    assert_eq!(
+        records(&runner, craghorn),
+        [frozen(1, 1, vec![Keyword::Trample])]
+    );
+
+    runner
+        .cast(craghorn)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .resolve();
+    assert_settled(&runner);
+    let object = &runner.state().objects[&craghorn];
+    assert_eq!(object.zone, Zone::Battlefield);
+    assert!(object.face_down);
+
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: craghorn,
+            x: Some(0),
+        })
+        .expect("pay the morph cost");
+    assert!(!runner.state().objects[&craghorn].face_down);
+    assert_eq!(power_toughness(&runner, craghorn), (Some(4), Some(2)));
+    assert!(has_trample(&runner, craghorn));
+}
+
 /// CR 613.4b + CR 613.4c: a perpetual base power and toughness is still a base, so
 /// the earlier bonus applies on top of it, and on top of a later setter.
 #[test]
@@ -577,6 +628,198 @@ fn dina_bonus_stays_on_a_perpetual_become() {
     assert_eq!(power_toughness(&runner, pig), (Some(5), Some(5)));
     assert_eq!(base_power_toughness(&runner, pig), (Some(4), Some(4)));
     assert!(has_trample(&runner, pig));
+}
+
+/// Passes priority, attacking and blocking with nothing, until `player` has the
+/// given step with an empty stack.
+fn advance_to(runner: &mut GameRunner, player: PlayerId, phase: Phase) {
+    for _ in 0..200 {
+        let state = runner.state();
+        match &state.waiting_for {
+            WaitingFor::Priority { .. }
+                if state.active_player == player
+                    && state.phase == phase
+                    && state.stack.is_empty() =>
+            {
+                return;
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).expect("no attack");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).expect("no block");
+            }
+            other => panic!("unexpected prompt before {player:?} {phase:?}: {other:?}"),
+        }
+    }
+    panic!("never reached {player:?} {phase:?}");
+}
+
+fn soldier_tokens(runner: &GameRunner) -> usize {
+    let state = runner.state();
+    state
+        .objects
+        .values()
+        .filter(|object| object.is_token && object.name == "Soldier")
+        .count()
+}
+
+/// Three Tree Battalion conjures a 1/1 duplicate of Dina, whose lifelink attack
+/// gives it a perpetual +1/+1. Illithid Harvester then turns it face down in the
+/// opponent's main phase. Returns the runner, the duplicate and a Break Open in
+/// the opponent's hand, with one Soldier already made by Baird.
+fn duplicate_turned_face_down() -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_creature_from_oracle(P0, "Baird, Argivian Recruiter", 2, 2, BAIRD)
+        .as_legendary()
+        .with_subtypes(vec!["Human", "Soldier"]);
+    let filler = ["Island"; 12];
+    scenario.with_library_top(P0, &filler);
+    scenario.with_library_top(P1, &filler);
+    let dina = {
+        let mut dina = scenario.add_creature_to_library_top(P0, "Dina, Flesh Sower", 1, 1);
+        dina.as_legendary()
+            .with_subtypes(vec!["Dryad", "Cleric"])
+            .from_oracle_text_with_keywords(&["Lifelink"], DINA);
+        dina.id()
+    };
+    let battalion = add_spell(
+        &mut scenario,
+        "Three Tree Battalion",
+        true,
+        THREE_TREE_BATTALION,
+    );
+    let harvester = scenario
+        .add_creature_to_hand_from_oracle(P1, "Illithid Harvester", 4, 4, ILLITHID_HARVESTER)
+        .with_subtypes(vec!["Horror"])
+        .id();
+    let break_open = scenario
+        .add_spell_to_hand_from_oracle(P1, "Break Open", true, BREAK_OPEN)
+        .id();
+    let mut runner = scenario.build();
+
+    runner.cast(battalion).resolve();
+    match &runner.state().waiting_for {
+        WaitingFor::DigChoice {
+            player,
+            selectable_cards,
+            ..
+        } => {
+            assert_eq!(*player, P0);
+            assert_eq!(*selectable_cards, [dina]);
+        }
+        other => panic!("expected DigChoice, got {other:?}"),
+    }
+    runner
+        .act(GameAction::SelectCards { cards: vec![dina] })
+        .expect("put Dina onto the battlefield");
+    // Battalion's last sentence is a known misparse: it asks for one card to put on
+    // the bottom instead of moving the rest there. Any answer will do.
+    if let WaitingFor::EffectZoneChoice { cards, .. } = &runner.state().waiting_for {
+        let cards = vec![cards[0]];
+        runner
+            .act(GameAction::SelectCards { cards })
+            .expect("put a card on the bottom");
+    }
+    let candidates = match &runner.state().waiting_for {
+        WaitingFor::ChooseLegend { candidates, .. } => candidates.clone(),
+        other => panic!("expected ChooseLegend, got {other:?}"),
+    };
+    assert_eq!(candidates.len(), 2, "Dina and her duplicate");
+    let set_to_one = PerpetualModification::SetBasePowerToughness {
+        power: 1,
+        toughness: 1,
+    };
+    let duplicate = *candidates
+        .iter()
+        .find(|id| records(&runner, **id) == [set_to_one.clone()])
+        .expect("the duplicate has the perpetual 1/1");
+    assert_ne!(duplicate, dina);
+    runner
+        .act(GameAction::ChooseLegend { keep: duplicate })
+        .expect("keep the duplicate");
+
+    advance_to(&mut runner, P1, Phase::PreCombatMain);
+    assert_eq!(soldier_tokens(&runner), 0, "no boosted creature yet");
+    advance_to(&mut runner, P0, Phase::PreCombatMain);
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(duplicate, AttackTarget::Player(P1))])
+        .expect("the duplicate attacks");
+    advance_to(&mut runner, P0, Phase::PostCombatMain);
+    let object = &runner.state().objects[&duplicate];
+    assert!(object.tapped);
+    assert_eq!(
+        records(&runner, duplicate),
+        [set_to_one, frozen(1, 1, vec![])]
+    );
+    assert_eq!(base_power_toughness(&runner, duplicate), (Some(1), Some(1)));
+    assert_eq!(power_toughness(&runner, duplicate), (Some(2), Some(2)));
+
+    advance_to(&mut runner, P0, Phase::End);
+    assert_eq!(soldier_tokens(&runner), 1, "Baird sees power 2 over base 1");
+
+    advance_to(&mut runner, P1, Phase::PreCombatMain);
+    drop(runner.cast(harvester).commit());
+    runner.pass_both_players();
+    match &runner.state().waiting_for {
+        WaitingFor::TriggerTargetSelection {
+            player,
+            target_slots,
+            ..
+        } => {
+            assert_eq!(*player, P1);
+            assert!(target_slots[0]
+                .legal_targets
+                .contains(&TargetRef::Object(duplicate)));
+        }
+        other => panic!("expected TriggerTargetSelection, got {other:?}"),
+    }
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(duplicate)],
+        })
+        .expect("target the duplicate");
+    runner.pass_both_players();
+    assert_settled(&runner);
+    assert!(runner.state().objects[&duplicate].face_down);
+    assert_eq!(power_toughness(&runner, duplicate), (Some(2), Some(2)));
+    (runner, duplicate, break_open)
+}
+
+/// CR 708.2 + CR 208.4b: the face-down body is a 2/2 with base power 2, whatever a
+/// perpetual effect set on the face under it, so Baird makes no second Soldier.
+#[test]
+fn a_face_down_duplicate_has_the_base_of_its_face_down_body() {
+    let (mut runner, duplicate, _) = duplicate_turned_face_down();
+    let base = base_power_toughness(&runner, duplicate);
+    advance_to(&mut runner, P0, Phase::End);
+    assert_eq!(
+        (base, soldier_tokens(&runner)),
+        ((Some(2), Some(2)), 1),
+        "base power and toughness, Soldiers"
+    );
+}
+
+/// CR 708.8: turned face up, the duplicate has its perpetual 1/1 base again.
+#[test]
+fn turning_the_duplicate_face_up_restores_its_perpetual_base() {
+    let (mut runner, duplicate, break_open) = duplicate_turned_face_down();
+    runner.cast(break_open).target_object(duplicate).resolve();
+    assert_settled(&runner);
+    let object = &runner.state().objects[&duplicate];
+    assert!(!object.face_down);
+    assert_eq!(object.name, "Dina, Flesh Sower");
+    assert_eq!(base_power_toughness(&runner, duplicate), (Some(1), Some(1)));
+    assert_eq!(power_toughness(&runner, duplicate), (Some(2), Some(2)));
+
+    advance_to(&mut runner, P0, Phase::End);
+    assert_eq!(soldier_tokens(&runner), 2);
 }
 
 /// The parser drops the "wasn't chosen during your last combat" limit, so the

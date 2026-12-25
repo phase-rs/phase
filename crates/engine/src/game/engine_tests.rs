@@ -12149,6 +12149,78 @@ fn face_down_cast_cancel_at_mana_payment_restores_real_card() {
     );
 }
 
+/// CR 733.1 + CR 208.4b: a cancelled face-down cast restores the base a perpetual
+/// effect gave the card, not that base plus the perpetual bonus.
+#[test]
+fn a_cancelled_face_down_cast_keeps_the_perpetual_base() {
+    use crate::types::ability::{PerpetualModification, QuantityExpr};
+
+    let mut state = setup_game_at_main_phase();
+    let morph = add_face_down_castable_to_hand(
+        &mut state,
+        PlayerId(0),
+        crate::types::keywords::Keyword::morph(ManaCost::generic(4)),
+        ManaCost::generic(5),
+    );
+    let mut events = Vec::new();
+    crate::game::zones::move_to_zone(&mut state, morph, Zone::Battlefield, &mut events);
+    for modification in [
+        PerpetualModification::SetBasePowerToughness {
+            power: 1,
+            toughness: 1,
+        },
+        PerpetualModification::ModifyPowerToughness {
+            power: QuantityExpr::Fixed { value: 1 },
+            toughness: QuantityExpr::Fixed { value: 1 },
+            keywords: vec![],
+        },
+    ] {
+        state
+            .objects
+            .get_mut(&morph)
+            .unwrap()
+            .apply_perpetual_modification(&modification, &[]);
+    }
+    crate::game::zones::move_to_zone(&mut state, morph, Zone::Hand, &mut events);
+    let base_and_live = |state: &GameState| {
+        let obj = &state.objects[&morph];
+        (
+            obj.effective_base_power(Reader::Outside),
+            obj.effective_base_toughness(Reader::Outside),
+            obj.power(Reader::Outside),
+            obj.toughness(Reader::Outside),
+        )
+    };
+    let expected = (Some(1), Some(1), Some(2), Some(2));
+    assert_eq!(base_and_live(&state), expected, "back in hand");
+    add_mana(&mut state, PlayerId(0), ManaType::Colorless, 5);
+    let card_id = state.objects[&morph].card_id;
+    apply_as_current(
+        &mut state,
+        GameAction::CastSpell {
+            object_id: morph,
+            card_id,
+            targets: vec![],
+            payment_mode: crate::types::game_state::CastPaymentMode::Manual,
+        },
+    )
+    .expect("casting a morph creature must be accepted");
+    apply_as_current(
+        &mut state,
+        GameAction::ChooseAlternativeCast {
+            choice: crate::types::actions::AlternativeCastDecision::Alternative,
+        },
+    )
+    .expect("choosing face down must succeed");
+    assert!(state.objects[&morph].face_down);
+    apply_as_current(&mut state, GameAction::CancelCast).expect("cancel must be accepted");
+    assert_eq!(state.objects[&morph].name, "Secret Beast");
+    assert_eq!(state.objects[&morph].zone, Zone::Hand);
+    crate::game::zones::move_to_zone(&mut state, morph, Zone::Battlefield, &mut Vec::new());
+    crate::game::layers::evaluate_layers(&mut state);
+    assert_eq!(base_and_live(&state), expected);
+}
+
 /// Blocker C — CR 601.2f + CR 118.9a: a pending "cast the next spell without paying
 /// its mana cost" modifier (Omniscience-style one-shot) makes the FREE face-up
 /// normal cast legal even when the printed cost ({5}) is unpayable. That free

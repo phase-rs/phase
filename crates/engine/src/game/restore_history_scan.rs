@@ -237,6 +237,8 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         phase_status: _,
         is_horde_deck_token: _,
         horde_library_rarity: _,
+        perpetual_base_pt: _,
+        stashed_perpetual_base_pt: _,
         // ---- AST-bearing surfaces ----
         perpetual_mods,
         keywords,
