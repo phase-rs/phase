@@ -3082,7 +3082,7 @@ impl GraveyardExileX<'_> {
             .copied()
             .filter(|&x| x <= highest && payable(x));
         let least = values.next()?;
-        Some((least, values.last().unwrap_or(least)))
+        Some((least, values.next_back().unwrap_or(least)))
     }
 
     /// The highest candidate X whose mana `board` pays, and the board after that
@@ -3349,7 +3349,7 @@ fn graveyard_exile_x_range(
                     .is_some_and(|ceiling| query.is_ruled_out(x, ceiling, state)))
     });
     match offered.next() {
-        Some(least) => (least, offered.last().unwrap_or(least)),
+        Some(least) => (least, offered.next_back().unwrap_or(least)),
         None => floor_only,
     }
 }

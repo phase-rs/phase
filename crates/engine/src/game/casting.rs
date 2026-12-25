@@ -38357,6 +38357,10 @@ fn activate_mana_ability_in_place(
             },
             _ => ManaCost::NoCost,
         };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "color to try in a hypothetical payment"
+        )]
         let answer = witness_mana_choices(choice, &symbols)
             .into_iter()
             .min_by_key(|answer| match answer {
