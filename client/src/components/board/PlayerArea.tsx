@@ -23,6 +23,7 @@ import type { GroupedPermanent } from "../../viewmodel/battlefieldProps.ts";
 import { getSeatCount } from "../../viewmodel/seatCount.ts";
 import type { PlayerBattlefieldView } from "../../viewmodel/gameStateView.ts";
 import { BattlefieldRow } from "./BattlefieldRow.tsx";
+import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { BattlefieldZoneOverflow } from "./BattlefieldZoneOverflow.tsx";
 import { CompactStrip } from "./CompactStrip.tsx";
 import { CommandDock } from "../zone/CommandDock.tsx";
@@ -481,6 +482,10 @@ export function PlayerArea({
   const piles = [creatureOverride ?? battlefieldView?.creatures, battlefieldView?.lands, supportGroups, battlefieldView?.other]
     .map((row) => row?.map((group) => group.ids.join("+")).join(",")).join("/");
   useRailFootprintReserve(seatContentRef, mode === "full" && Boolean(gameState), playerId, `${seatIds}|${piles}`, cardSettings);
+  // A card of the board can be picked right now, for an attack, a block, a target or a cost.
+  const offered = useBoardInteractionState();
+  const choosing = [offered.validTargetObjectIds, offered.validAttackerIds, offered.blockableAttackerIds, offered.boardChoiceObjectIds,
+    offered.selectableSacrificeObjectIds, offered.selectableManaCostCreatureIds].some((ids) => ids.size > 0);
 
   if (!gameState) return null;
 
@@ -828,6 +833,8 @@ export function PlayerArea({
     >
       <div
         ref={seatContentRef}
+        // The rail's room is not sized late while a card is being chosen here (useRailFootprintReserve).
+        data-rail-wait={choosing ? "" : undefined}
         data-tap-through={mode === "full" ? "" : undefined}
         className={`flex min-w-0 flex-1 flex-col px-1 ${constrainOpponentRows ? "min-h-0 " : ""}${areaGap} ${verticalPlacement}`}
       >

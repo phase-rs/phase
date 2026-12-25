@@ -33,9 +33,11 @@ interface SeatProps {
   transform?: string;
   /** The row draws a pile whose wrapper steps. */
   pile?: boolean;
+  /** A card is being chosen on the board. */
+  choosing?: boolean;
 }
 
-function Seat({ permanents, settings = "medium", cards = "1,2", opened, rail = true, lower = false, held = false, transform, redraws = false, pile = false }: SeatProps) {
+function Seat({ permanents, settings = "medium", cards = "1,2", opened, rail = true, lower = false, held = false, transform, redraws = false, pile = false, choosing = false }: SeatProps) {
   const area = useRef<HTMLDivElement>(null);
   const line = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => addRailSolver(line.current!, (besideRail) => () => {
@@ -46,7 +48,7 @@ function Seat({ permanents, settings = "medium", cards = "1,2", opened, rail = t
   const [first, second] = cards.split(",");
   return (
     <>
-      <div ref={area} data-part="area" data-seat-held={held ? "" : undefined}>
+      <div ref={area} data-part="area" data-seat-held={held ? "" : undefined} data-rail-wait={choosing ? "" : undefined}>
         <div data-rail-yield="" data-part="row">
           <div ref={line} data-battlefield-row="" data-part="line" data-expanded-groups={opened}>
             <div data-permanent-card="" data-object-id={first} data-part="card" data-tap-angle={transform ? 8 : undefined} style={{ transform }} />
@@ -190,7 +192,71 @@ describe("useRailFootprintReserve", () => {
     expect(sized).toEqual([false, true]);
     rest();
     expect(padding()).toBe("");
-    expect(sized.at(-1)).toBe(false);
+  });
+
+  it("keeps the room, and sizes nothing, when something only leaves", () => {
+    const view = render(<Seat permanents="1" />);
+    look();
+    board = { ...board, card: rect(600, 450, 100, 90) };
+    view.rerender(<Seat permanents="1" cards="1," />);
+    look();
+    rest();
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true]);
+
+    // Its return counts as something coming.
+    view.rerender(<Seat permanents="1" cards="1,2" />);
+    look();
+    rest();
+    expect(padding()).toBe("");
+  });
+
+  it.each([
+    ["a press", () => element("card").dispatchEvent(new Event("pointerdown", { bubbles: true })), () => window.dispatchEvent(new Event("pointerup"))],
+    ["a press outside the seat", () => document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })), () => window.dispatchEvent(new Event("pointerup"))],
+  ])("sizes late only when %s is over", async (_, begin, end) => {
+    const view = render(<Seat permanents="1" />);
+    look();
+    board = { ...board, card: rect(600, 450, 100, 90) };
+    view.rerender(<Seat permanents="1" cards="1,3" />);
+    look();
+    begin();
+    rest();
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true]);
+    end();
+    await askedFor();
+    rest();
+    expect(padding()).toBe("");
+  });
+
+  it("sizes late only when nothing is being chosen", async () => {
+    const view = render(<Seat permanents="1" />);
+    look();
+    board = { ...board, card: rect(600, 450, 100, 90) };
+    view.rerender(<Seat permanents="1" cards="1,3" choosing />);
+    look();
+    rest();
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true]);
+
+    view.rerender(<Seat permanents="1" cards="1,3" />);
+    await askedFor();
+    rest();
+    expect(padding()).toBe("");
+  });
+
+  it("sizes once, after the last of a quick series", () => {
+    const view = render(<Seat permanents="1" />);
+    look();
+    for (const cards of ["1,3", "1,4", "1,5"]) {
+      view.rerender(<Seat permanents="1" cards={cards} />);
+      look();
+      vi.advanceTimersByTime(300);
+    }
+    expect(sized).toEqual([false, true]);
+    rest();
+    expect(sized).toEqual([false, true, false, true]);
   });
 
   it("answers a moved rail from the full-size cards: the room follows the parts, goes and comes back", () => {
@@ -272,10 +338,10 @@ describe("useRailFootprintReserve", () => {
     expect(padding()).toBe("208px");
   });
 
-  it("measures again a row padded while it was drawn taller, when its cards rise clear", () => {
+  it.each([false, true])("measures again a row padded while it was drawn taller, when its cards rise clear (redraws: %s)", (redraws) => {
     // The row stands taller for a frame, and only then does its card reach the rail's part.
     board = { ...board, rail: [rect(800, 545, 200, 40)], row: rect(0, 300, 1000, 267), card: rect(850, 470, 120, 90) };
-    render(<Seat permanents="1" />);
+    render(<Seat permanents="1" redraws={redraws} />);
     look();
     expect(padding()).toBe("208px");
 
