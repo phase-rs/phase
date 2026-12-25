@@ -133,14 +133,29 @@ fn void_winnower_restricts_opposing_blockers_by_mana_value_and_controller() {
         let mut runner = scenario.build();
         runner.advance_to_combat();
         // CR 508.1a: only Courser attacks, so the restriction cannot rely on Winnower attacking.
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::DeclareAttackers { player: P0, .. }
-        ));
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareAttackers { player: P0, .. }
+            ),
+            "expected P0 to declare attackers, got {:?}",
+            runner.state().waiting_for
+        );
         runner
             .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
-            .unwrap();
-        runner.advance_to_phase(Phase::DeclareBlockers);
+            .expect("Courser can attack P1 alone");
+        // CR 508.2 + CR 117.4: pass the post-attack priority window, starting
+        // with P0. Calling advance_to_phase here re-enters the attacker prompt.
+        for player in [P0, P1] {
+            assert_eq!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player },
+                "after Courser attacks, Winnower controlled by {controller:?}"
+            );
+            runner
+                .act(GameAction::PassPriority)
+                .expect("pass priority after declaring Courser");
+        }
         let WaitingFor::DeclareBlockers {
             player: P1,
             valid_block_targets,
@@ -149,7 +164,11 @@ fn void_winnower_restricts_opposing_blockers_by_mana_value_and_controller() {
             ..
         } = &runner.state().waiting_for
         else {
-            panic!("expected P1 to declare blockers");
+            panic!(
+                "expected P1 to declare blockers with Winnower controlled by {controller:?}, got {:?} in {:?}",
+                runner.state().waiting_for,
+                runner.state().phase
+            );
         };
 
         // CR 109.5 + CR 202.3: use current control and battlefield mana values, not ownership.
@@ -171,40 +190,47 @@ fn void_winnower_restricts_opposing_blockers_by_mana_value_and_controller() {
         // CR 509.1a + CR 509.1b: an opponent may block with Lions or decline.
         // Winnower's controller may block with the even Bears or Winnower itself.
         let choices = if controller == P0 {
-            assert_eq!(valid_block_targets[&lions], [attacker]);
+            assert_eq!(valid_block_targets.get(&lions), Some(&vec![attacker]));
             assert_eq!(valid_blocker_ids.as_slice(), &[lions]);
             for id in [memnite, bears] {
-                assert!(!valid_block_targets.contains_key(&id));
+                assert_eq!(valid_block_targets.get(&id), None, "even blocker {id:?}");
                 assert_eq!(
                     blocker_constraints.get(&id),
                     Some(&CombatRequirement::CantBlock {
                         sources: vec![source]
-                    })
+                    }),
+                    "Winnower must prohibit {id:?}"
                 );
             }
             // CR 509.1: illegal declarations leave P1 at the same choice, with no block committed.
+            let prompt = runner.state().waiting_for.clone();
             for id in [memnite, bears] {
-                let err = runner.declare_blockers(&[(id, attacker)]).unwrap_err();
-                assert!(
-                    matches!(err, EngineError::InvalidAction(reason) if reason.contains("can't block"))
-                );
-                assert!(matches!(
-                    runner.state().waiting_for,
-                    WaitingFor::DeclareBlockers { player: P1, .. }
-                ));
-                assert!(runner
-                    .state()
-                    .combat
-                    .as_ref()
-                    .unwrap()
-                    .blocker_assignments
-                    .is_empty());
+                let err = runner
+                    .declare_blockers(&[(id, attacker)])
+                    .expect_err("Winnower must prevent an opposing even blocker");
+                let EngineError::InvalidAction(reason) = err else {
+                    panic!("expected an illegal block by {id:?}, got {err:?}");
+                };
+                assert_eq!(reason, format!("{id:?} can't block"));
+                assert_eq!(runner.state().waiting_for, prompt, "after rejecting {id:?}");
+                let combat = runner.state().combat.as_ref().expect("still in combat");
+                assert!(combat.blockers_declared_by.is_empty());
+                assert!(combat.declared_block_pairs.is_empty());
+                assert!(combat.blocker_assignments.is_empty());
+                assert!(!combat.attackers[0].blocked);
             }
             [Some(lions), None]
         } else {
             for id in [bears, source] {
-                assert!(valid_blocker_ids.contains(&id));
-                assert_eq!(valid_block_targets[&id], [attacker]);
+                assert!(
+                    valid_blocker_ids.contains(&id),
+                    "missing legal blocker {id:?}"
+                );
+                assert_eq!(
+                    valid_block_targets.get(&id),
+                    Some(&vec![attacker]),
+                    "blocker {id:?}"
+                );
             }
             [Some(bears), Some(source)]
         };
@@ -213,23 +239,28 @@ fn void_winnower_restricts_opposing_blockers_by_mana_value_and_controller() {
         for blocker in choices {
             let mut branch = GameRunner::from_state(runner.state().clone());
             let pair = blocker.map(|id| (id, attacker));
-            branch.declare_blockers(pair.as_slice()).unwrap();
+            branch.declare_blockers(pair.as_slice()).unwrap_or_else(|err| {
+                panic!("P1's legal declaration {pair:?} failed with Winnower controlled by {controller:?}: {err:?}")
+            });
             // CR 509.1g + CR 509.1h: the chosen block determines whether Courser is blocked.
             let state = branch.state();
             let combat = state.combat.as_ref().unwrap();
             assert_eq!(combat.blockers_declared_by, [P1]);
+            assert_eq!(combat.declared_block_pairs.as_slice(), pair.as_slice());
             assert_eq!(combat.blocker_assignments.len(), blocker.as_slice().len());
             if let Some(id) = blocker {
-                assert_eq!(combat.blocker_assignments[&attacker], [id]);
+                assert_eq!(combat.blocker_assignments.get(&attacker), Some(&vec![id]));
             }
+            assert_eq!(combat.attackers.len(), 1);
             assert_eq!(combat.attackers[0].object_id, attacker);
             assert_eq!(combat.attackers[0].blocked, blocker.is_some());
             // CR 509.2: with no triggers, priority returns to the active player.
             assert!(state.stack.is_empty());
-            assert!(matches!(
+            assert_eq!(
                 state.waiting_for,
-                WaitingFor::Priority { player: P0 }
-            ));
+                WaitingFor::Priority { player: P0 },
+                "after P1 declared {pair:?}"
+            );
         }
     }
 }
