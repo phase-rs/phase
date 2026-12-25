@@ -1504,6 +1504,10 @@ it.each([
     const waiting = (await host.getState()).waiting_for;
     if (waiting.type !== "ChooseStartingPlayer") throw new Error("expected starting-player choice");
     const action: GameAction = { type: "ChooseStartingPlayer", data: { player: 0 } };
+    // The guest has to get the new state from the normal delivery: the redelivery sweep would heal a frame
+    // the host skipped within seconds, and the wait below is long enough for that.
+    vi.spyOn(host as unknown as { queueLaggingRedeliveries(): void }, "queueLaggingRedeliveries")
+      .mockImplementation(() => {});
     await (waiting.data.player === 0 ? host.submitAction(action, 0) : guest.submitAction(action, 1));
 
     const wasm = (host as unknown as { wasm: WasmAdapter }).wasm;
@@ -1535,7 +1539,8 @@ it.each([
       const state = await guest.getState();
       expect(state.waiting_for.type).toBe("MulliganDecision");
       assertHidden(state, ratIds[0]);
-    });
+    // A Sealed state holds two 1,000-card libraries, and on a busy host it takes more than the default second.
+    }, { timeout: 8_000 });
     if (kind === "Premier") {
       const failure = vi.fn();
       guest.onEvent(failure);
