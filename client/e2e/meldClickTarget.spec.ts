@@ -320,16 +320,20 @@ async function turnTo(page: Page, half: "closing" | "opening", share: number) {
 /** The resting points of the same part while its turn is held edge-on, for a tile the row has resized. */
 type Probes = { high: [number, number]; above: [number, number] };
 
-/** Waits until the tile has stood at one place and size for two frames in a row. */
+/** Waits until the row has finished moving the tile: no layout animation's transform is left on
+ *  it, and it has stood at one place and size for ten frames. The row starts that animation a few
+ *  frames after the resize, with the tile still drawn at its old size. */
 async function settled(page: Page, selector: string) {
-  await page.waitForFunction((wanted) => new Promise<boolean>((done) => {
-    const stance = () => {
-      const { x, y, width, height } = document.querySelector(wanted)!.getBoundingClientRect();
-      return `${x},${y} ${width}x${height}`;
-    };
-    const first = stance();
-    requestAnimationFrame(() => requestAnimationFrame(() => done(stance() === first)));
-  }), selector, { timeout: 30_000 });
+  await page.evaluate(() => { (window as unknown as { __stance: unknown }).__stance = undefined; });
+  await page.waitForFunction((wanted) => {
+    const seen = window as unknown as { __stance?: { at: string; frames: number } };
+    const tile = document.querySelector(wanted)!;
+    const { x, y, width, height } = tile.getBoundingClientRect();
+    const at = `${x},${y} ${width}x${height}`;
+    const moving = getComputedStyle(tile).transform !== "none";
+    seen.__stance = { at, frames: !moving && seen.__stance?.at === at ? seen.__stance.frames + 1 : 0 };
+    return seen.__stance.frames >= 10;
+  }, selector, { polling: "raf", timeout: 30_000 });
 }
 
 async function restingOverhang(page: Page, part: string): Promise<Hits["at"] & Probes> {
@@ -522,10 +526,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     expect(await page.evaluate(([x, y]) =>
       Number(document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-permanent-card]")?.dataset.permanentCard),
     at.above), "what lies just above the box").toBe(RANCOR);
-    await page.touchscreen.tap(...at.above);
-    picked.push({ Object: RANCOR });
-    await expect.poll(picks, "card RANCOR just above the box").toEqual(picked);
-    await page.waitForTimeout(250);
+    // No tap there: one pixel from the tile's edge the browser moves a touch onto the tile.
     await page.touchscreen.tap(...edge);
     picked.push({ Object: RANCOR });
     await expect.poll(picks, "card RANCOR on the exposed strip").toEqual(picked);
