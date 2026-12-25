@@ -1004,6 +1004,23 @@ fn exile_clause_of_a_nightbound_creature_ends_with_the_object() {
     assert_eq!(count(&runner, naturalist, is_exile_clause), (1, 1));
     assert_eq!(stored(&runner, naturalist, is_exile_clause), 0);
 
+    // A save taken before Cloudshift keeps the live clause on the back face that is up.
+    for (loads, mut game) in [
+        GameRunner::from_state(runner.state().clone()),
+        GameRunner::from_state(load(runner.state())),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            count(&game, naturalist, is_exile_clause),
+            (1, 1),
+            "{loads} loads"
+        );
+        cast(&mut game, murder, &[naturalist]);
+        assert_eq!(zone(&game, naturalist), Zone::Exile, "{loads} loads");
+    }
+
     cast(&mut runner, cloudshift, &[naturalist]);
     assert_eq!(zone(&runner, naturalist), Zone::Battlefield);
     assert_eq!(
