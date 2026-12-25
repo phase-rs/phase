@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Keyword } from "../../../adapter/types";
 import { KeywordMarker } from "../../board/KeywordMarker";
-import { KEYWORD_QUALITY_BASE_SHAPES, type KeywordQualityShape } from "../keywordQualityArt";
+import { KEYWORD_QUALITY_BASE_SHAPES } from "../keywordQualityArt";
 import { MARKER_ART } from "../markerArt";
 
 const redProtection: Keyword = { Protection: { Color: "Red" } };

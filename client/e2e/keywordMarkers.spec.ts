@@ -540,7 +540,8 @@ test.describe("a granted quality shield", () => {
         Object.assign(state, { next_timestamp: 3, ring_bearer: {} });
       },
     });
-    const trigger = keywordTrigger(page, bears);
+    // The attached Aura has its own strip inside the host, so the host's is picked by name.
+    const trigger = card(page, bears).getByRole("button", { name: "Keywords of Grizzly Bears", exact: true });
     const marker = trigger.locator('[data-marker-shape="diamond"]');
     await expect(marker).toBeVisible();
     await expectWholeInFrame(trigger, marker);
