@@ -43,7 +43,7 @@ import {
   computeReorderedHand,
   flankingHandIndices,
   isHandPermutation,
-  HAND_REORDER_SELECTOR,
+  cardsInRow,
 } from "./handInsertionSlot.ts";
 import { useCanActivateCompanion, useHandArea, type HandAreaSection } from "../../hooks/useHandArea.ts";
 import { pendingCastForSeat } from "../../viewmodel/pendingCast.ts";
@@ -109,11 +109,6 @@ const DROP_ARROW_PX = 28;
 // viewBox y=20/24. The arrow is anchored and pivots about this point so the tip
 // stays on the gap center for any fan tilt.
 const ARROW_TIP_FRAC = 20 / 24;
-
-/** The hand's cards, without the leaving ones: those are out of the row. */
-function cardsInRow(container: HTMLElement) {
-  return Array.from(container.querySelectorAll<HTMLElement>(HAND_REORDER_SELECTOR)).filter((el) => !el.closest("[inert]"));
-}
 
 function readHandRects(container: HTMLElement) {
   return cardsInRow(container).map((el) => {

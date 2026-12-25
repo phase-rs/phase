@@ -780,7 +780,7 @@ for (const [name, width, height, hasTouch] of [
   });
 }
 
-interface GapFrame { fading: boolean; places: string; own: { x: number; y: number; width: number; opacity: number } }
+interface GapFrame { fading: boolean; places: string; faces: number[]; own: { x: number; y: number; width: number; opacity: number } }
 
 /** Plays the Forest at `index` by a flick. Per frame: where the other cards' slots are, counted from the hand's middle, and
  *  where the played card's slot is while it is still shown. */
@@ -803,18 +803,22 @@ async function playForest(page: Page, index: number, height: number): Promise<Ga
     const frame = () => {
       const middle = place(hand).left + hand.offsetWidth / 2;
       const others: number[] = [];
+      const faces: number[] = [];
       let own = seen.at(-1)?.own ?? { x: 0, y: 0, width: 0, opacity: 1 };
       let fading = false;
       document.querySelectorAll<HTMLElement>("[data-hand-card]").forEach((card) => {
         if (card.dataset.objectId !== String(forest)) {
           others.push(Math.round(place(card).left - middle));
+          // Where it is painted, transforms included.
+          const face = card.querySelector("[data-hand-card-face]")!.getBoundingClientRect();
+          faces.push(face.left + face.width / 2 - hand.getBoundingClientRect().left);
           return;
         }
         fading = true;
         const { left, top } = place(card);
         own = { x: left - middle, y: top + card.offsetHeight, width: card.offsetWidth, opacity: Number(getComputedStyle(card).opacity) };
       });
-      seen.push({ fading, places: others.join(), own });
+      seen.push({ fading, places: others.join(), faces, own });
       requestAnimationFrame(frame);
     };
     frame();
@@ -836,7 +840,15 @@ for (const [name, width, height] of [["desktop", 1920, 1080], ["small window", 1
         const seen = await playForest(page, hand.indexOf("forest"), height);
         const last = seen.findLastIndex(({ fading }) => fading);
         expect(seen[last].own.opacity, "the played card was seen fading").toBeLessThan(0.9);
-        if (hand.length > 1) expect(seen[last].places, "the hand got new places").not.toBe(seen[0].places);
+        if (hand.length > 1) {
+          expect(seen[last].places, "the hand got new places").not.toBe(seen[0].places);
+          const travels = seen[0].faces.map((face, i) => seen.at(-1)!.faces[i] - face);
+          expect(Math.max(...travels.map(Math.abs)), "a painted card moved").toBeGreaterThan(5);
+          travels.forEach((travel, i) => {
+            if (Math.abs(travel) <= 5) return;
+            expect((seen[last].faces[i] - seen[0].faces[i]) / travel, "a painted card is well on its way before the played card is gone").toBeGreaterThan(0.5);
+          });
+        }
         const starts = seen.findIndex(({ own }) => own.opacity < 1);
         expect(new Set(seen.slice(starts, last + 1).map(({ places }) => places)).size, "all have their places when its fade starts").toBe(1);
         expect(new Set(seen.slice(last).map(({ places }) => places)).size, "no place changes once the played card is gone").toBe(1);
@@ -849,6 +861,43 @@ for (const [name, width, height] of [["desktop", 1920, 1080], ["small window", 1
     }
   });
 }
+
+test.describe("desktop, a drop while a played card still fades", () => {
+  test.use({ viewport: { width: 1920, height: 1080 } });
+
+  test("the new order stands, and the leaving card is neither measured nor moved", async ({ page }) => {
+    // Stepped frame by frame: a fade is shorter than a slow machine's drag.
+    await page.clock.install();
+    await loadHand(page, 2);
+    const order = await shownHand(page);
+    const [first, forest, third] = order;
+    const land = await pointOn(page, forest);
+    const grab = await pointOn(page, third);
+    const target = (await restingBox(page, first)).x + 5;
+    await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
+    await mouseDrag(page, land, { x: land.x, y: land.y - 1080 * 0.45 });
+    const leaving = `[inert] [data-hand-card][data-object-id="${forest}"]`;
+    for (let i = 0; i < 40 && (await page.locator(leaving).count()) === 0; i++) await page.clock.runFor(16);
+    await page.evaluate((selector) => {
+      const card = document.querySelector<HTMLElement>(selector)!;
+      const offsetLeft = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetLeft")!.get!;
+      const seen = { measured: 0 };
+      Object.assign(window, { leavingCard: seen });
+      Object.defineProperty(card, "offsetLeft", { configurable: true, get() { seen.measured++; return offsetLeft.call(card); } });
+    }, leaving);
+    await page.mouse.move(grab.x, grab.y);
+    await page.mouse.down();
+    for (const part of [0.5, 1]) {
+      await page.mouse.move(grab.x + (target - grab.x) * part, grab.y);
+      await page.clock.runFor(16);
+    }
+    await expect(page.locator(leaving), "the played card still fades when the other is dropped").toHaveCount(1);
+    await page.mouse.up();
+    await page.clock.resume();
+    await expect.poll(() => shownHand(page)).toEqual([third, first, ...order.slice(3)]);
+    expect(await page.evaluate(() => (window as unknown as { leavingCard: { measured: number } }).leavingCard.measured)).toBe(0);
+  });
+});
 
 /** Keep the first new order of the hand from the engine until `releaseReorder` is called. */
 async function holdFirstReorder(page: Page) {
