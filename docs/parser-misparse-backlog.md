@@ -4426,7 +4426,6 @@ are outside the detector's class.
 - Incite Hysteria
 - Knollspine Dragon
 - Korvold and the Noble Thief
-- Mana Vapors
 - Martyr's Cause
 - Martyrdom
 - Molten Influence
