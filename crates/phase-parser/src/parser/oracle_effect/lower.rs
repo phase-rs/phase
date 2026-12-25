@@ -53,17 +53,17 @@ use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AggregateFunction,
     AttackSubject, CardTypeSetSource, CastCostModifier, CastFromZoneDriver,
-    CastPermissionConstraint, CastingPermission, ChoiceType, CoinFlipRun, CombatHistoryScope,
-    Comparator, ConjureSource, ContinuousEffectOnset, ContinuousModification, ControllerRef,
-    CountBinding, DamageChannel, DamageSource, DelayedTriggerCondition, Duration, Effect,
-    EffectScope, ExiledSpellRider, FilterProp, GameRestriction, LibraryInstructionActor,
-    LibraryPosition, LingeringCastBudget, MultiTargetSpec, NameStickerSet, ObjectProperty,
-    ObjectScope, PermissionGrantee, PlayerFilter, PlayerRelation, PreventionAmount,
-    PreventionScope, PropertyAggregate, PtValue, QuantityExpr, QuantityRef, RepeatForTiming,
-    ResolutionCastPool, RestrictionPlayerScope, RestrictionScope, RoundingMode,
-    SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition, SubAbilityLink,
-    TargetChoiceTiming, TargetFilter, TargetSelectionMode, TokenCreationMember, TypeFilter,
-    TypedFilter,
+    CastPermissionConstraint, CastingPermission, ChoiceType, CoinFlipFilter, CoinFlipResult,
+    CoinFlipRun, CombatHistoryScope, Comparator, ConjureSource, ContinuousEffectOnset,
+    ContinuousModification, ControllerRef, CountBinding, DamageChannel, DamageSource,
+    DelayedTriggerCondition, Duration, Effect, EffectScope, ExiledSpellRider, FilterProp,
+    GameRestriction, LibraryInstructionActor, LibraryPosition, LingeringCastBudget,
+    MultiTargetSpec, NameStickerSet, ObjectProperty, ObjectScope, PermissionGrantee, PlayerFilter,
+    PlayerRelation, PreventionAmount, PreventionScope, PropertyAggregate, PtValue, QuantityExpr,
+    QuantityRef, RepeatForTiming, ResolutionCastPool, RestrictionPlayerScope, RestrictionScope,
+    RoundingMode, SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition,
+    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetSelectionMode, TokenCreationMember,
+    TypeFilter, TypedFilter,
 };
 use crate::types::ability_visit::nodes_mut::visit_ability_def;
 use crate::types::ability_visit::DefinitionNodeMut;
@@ -6812,14 +6812,20 @@ pub(super) fn consolidate_die_and_coin_defs(defs: &mut Vec<AbilityDefinition>, _
         // `LastCreated` riders must join the per-head chain, rather than apply
         // only to the final token created by the loop. A single flip ("Flip a coin.
         // Draw a card.") must NOT absorb its following clause: that clause is a
-        // sibling instruction, not a per-heads branch.
+        // sibling instruction, not a per-heads branch. Neither must a run whose
+        // following clause counts its results ("For each flip you lose, Yusri
+        // deals 2 damage to you"): it follows the run once.
         let multi_flip_head = match &*defs[i].effect {
             Effect::FlipCoins {
                 flips: flips @ CoinFlipRun::Exactly { .. },
                 win_effect: None,
                 lose_effect: None,
                 flipper,
-            } if !flips.is_single_flip() && i + 1 < defs.len() => {
+            } if !flips.is_single_flip()
+                && defs
+                    .get(i + 1)
+                    .is_some_and(|next| !reads_coin_flip_count(next)) =>
+            {
                 Some((flips.clone(), flipper.clone()))
             }
             _ => None,
@@ -7173,7 +7179,7 @@ pub(crate) fn strip_redundant_flip_win_quantifier(text: &str) -> Option<String> 
     // form's `cut` offset is a valid boundary in the original casing.
     let lower = text.to_ascii_lowercase();
     if let Some(((), rest)) = nom_on_lower(text, &lower, |i| {
-        value((), terminated(parse_flip_win_quantifier, tag(", "))).parse(i)
+        value((), terminated(parse_won_flip_quantifier, tag(", "))).parse(i)
     }) {
         return Some(rest.to_string());
     }
@@ -7181,9 +7187,9 @@ pub(crate) fn strip_redundant_flip_win_quantifier(text: &str) -> Option<String> 
     // accept it only when nothing but terminal punctuation follows.
     let mut search = lower.as_str();
     while let Ok((at, _)) = take_until::<_, _, OracleError<'_>>(" for each ").parse(search) {
-        if let Ok((_, (_, (), period, _))) = (
+        if let Ok((_, (_, _, period, _))) = (
             tag::<_, _, OracleError<'_>>(" "),
-            parse_flip_win_quantifier,
+            parse_won_flip_quantifier,
             opt(tag(".")),
             eof,
         )
@@ -7197,13 +7203,69 @@ pub(crate) fn strip_redundant_flip_win_quantifier(text: &str) -> Option<String> 
     None
 }
 
-/// CR 705.2: `"for each flip(s) you won|win"` — the per-win quantifier noun.
-fn parse_flip_win_quantifier(input: &str) -> OracleResult<'_, ()> {
+/// CR 705.2: Split a leading `"for each flip you win|lose, "` off a clause and
+/// report which flips it counts (Yusri, Fortune's Flame).
+pub(super) fn strip_leading_flip_result_quantifier(text: &str) -> Option<(CoinFlipResult, &str)> {
+    let lower = text.to_ascii_lowercase();
+    nom_on_lower(text, &lower, |i| {
+        terminated(parse_flip_result_quantifier, tag(", ")).parse(i)
+    })
+}
+
+/// CR 705.2: `"for each flip(s) you won|win|lost|lose"` — the per-flip
+/// quantifier noun and the result it counts.
+fn parse_flip_result_quantifier(input: &str) -> OracleResult<'_, CoinFlipResult> {
     let (input, _) = tag("for each ").parse(input)?;
     let (input, _) = alt((tag("flips"), tag("flip"))).parse(input)?;
     let (input, _) = tag(" you ").parse(input)?;
-    let (input, _) = alt((tag("won"), tag("win"))).parse(input)?;
-    Ok((input, ()))
+    alt((
+        value(CoinFlipResult::Won, alt((tag("won"), tag("win")))),
+        value(CoinFlipResult::Lost, alt((tag("lost"), tag("lose")))),
+    ))
+    .parse(input)
+}
+
+/// CR 705.2: the per-win form only, which a flip run's win branch makes redundant.
+fn parse_won_flip_quantifier(input: &str) -> OracleResult<'_, CoinFlipResult> {
+    verify(parse_flip_result_quantifier, |result| {
+        *result == CoinFlipResult::Won
+    })
+    .parse(input)
+}
+
+/// CR 705.2: the count of this resolution's flips won ("for each flip you win").
+pub(super) fn is_won_flip_count(qty: &QuantityExpr) -> bool {
+    matches!(
+        qty,
+        QuantityExpr::Ref {
+            qty: QuantityRef::CoinFlipCount {
+                filter: CoinFlipFilter::Result(CoinFlipResult::Won)
+            }
+        }
+    )
+}
+
+/// CR 608.2c: whether `def` counts the flips of a finished coin-flip run. Such an
+/// instruction follows the run; it is not a branch of each flip.
+fn reads_coin_flip_count(def: &AbilityDefinition) -> bool {
+    let counts_flips = |qty: &QuantityRef| matches!(qty, QuantityRef::CoinFlipCount { .. });
+    let expr_reads = |expr: &QuantityExpr| expr.any_ref(&mut |qty| counts_flips(qty));
+    let mut effect_reads = false;
+    def.effect
+        .for_each_quantity_expr(&mut |expr| effect_reads |= expr_reads(expr));
+    effect_reads
+        || def.repeat_for.as_ref().is_some_and(expr_reads)
+        || def
+            .condition
+            .as_ref()
+            .is_some_and(|condition| condition.any_quantity_expr(&expr_reads))
+        // `assemble_effect_chain` moves a continuous grant's condition onto its statics.
+        || matches!(&*def.effect, Effect::GenericEffect { static_abilities, .. }
+            if static_abilities.iter().any(|s| {
+                s.condition
+                    .as_ref()
+                    .is_some_and(|condition| condition.any_quantity_ref(&mut |qty| counts_flips(qty)))
+            }))
 }
 
 /// CR 107.1: Parse an anchored `for each <clause>` multiplier for an effect's
@@ -8114,6 +8176,16 @@ fn strip_each_player_subject_fallback(
         return (Some(attr_scope), deconjugated);
     }
 
+    // CR 508.6: "attacking that player" restricts the opponents to those
+    // attacking the enchanted player (Curse of Bounty: "Each opponent attacking
+    // that player untaps all nonland permanents they control."). Dropping it
+    // would apply the effect to every opponent.
+    if let Some((attacking_scope, after_clause)) = strip_attacking_that_player_clause(&scope, rest)
+    {
+        let deconjugated = subject::deconjugate_verb(after_clause);
+        return (Some(attacking_scope), deconjugated);
+    }
+
     // CR 101.4 + CR 608.2d: "who [didn't] chose/choose the highest/lowest
     // number" restricts the player set to those whose secretly-chosen number
     // matches (or fails to match) the cross-player extremum — Wheel of
@@ -8990,6 +9062,28 @@ fn strip_player_attribute_clause(
         },
         verb_phrase.to_string(),
     ))
+}
+
+/// CR 508.6 + CR 102.2 + CR 102.3: "each opponent attacking that player
+/// <predicate>" (Curse of Bounty and the rest of the Commander 2017 curse cycle)
+/// narrows the set to opponents controlling a creature attacking the enchanted
+/// player. Returns the narrowed scope and the verb-phrase remainder.
+fn strip_attacking_that_player_clause<'a>(
+    base: &PlayerFilter,
+    rest: &'a str,
+) -> Option<(PlayerFilter, &'a str)> {
+    if !matches!(base, PlayerFilter::Opponent) {
+        return None;
+    }
+    let lower = rest.to_lowercase();
+    let ((), remainder) = nom_on_lower(rest, &lower, |i| {
+        value((), tag("attacking that player ")).parse(i)
+    })?;
+    let verb_phrase = remainder.trim_start();
+    if verb_phrase.is_empty() {
+        return None;
+    }
+    Some((PlayerFilter::OpponentAttackingEnchantedPlayer, verb_phrase))
 }
 
 /// CR 101.4 + CR 608.2d: a player-set restriction keyed on the number each
@@ -18193,6 +18287,26 @@ mod tests {
         assert_eq!(
             residual, "destroy up to one target creature that player controls",
             "residual must be the bare imperative"
+        );
+    }
+
+    // CR 508.6: "each opponent attacking that player <verb>" strips to the
+    // narrowed `OpponentAttackingEnchantedPlayer` scope and leaves the
+    // deconjugated imperative. The row is synthetic; its nearest printed text is
+    // Curse of Verbosity: "you draw a card. Each opponent attacking that player
+    // does the same."
+    #[test]
+    fn curse_opponent_attacking_that_player_strips_to_attacking_scope() {
+        use crate::types::ability::PlayerFilter;
+        assert_eq!(
+            super::strip_each_player_subject(
+                "each opponent attacking that player draws a card",
+                false,
+            ),
+            (
+                Some(PlayerFilter::OpponentAttackingEnchantedPlayer),
+                "draw a card".to_string()
+            )
         );
     }
 

@@ -141,29 +141,29 @@ use crate::types::ability::{
     AbilityTag, AggregateFunction, AttachCardinality, AttachSelection, AttackSubject,
     BounceSelection, CardPlayMode, CardTypeSetSource, CastFromZoneDriver, CastMechanism,
     CastPermissionConstraint, CastingPermission, ChoiceType, ChooseFromZoneConstraint,
-    ChooseOneOfKind, Chooser, ChosenGroupId, CoinFace, CoinFlipCall, CoinFlipResult, CoinFlipRun,
-    CombatDamageScope, CombatHistoryScope, Comparator, ConjureCard, ConjureSource,
-    ContinuousEffectOnset, ContinuousModification, ControlWindow, ControllerRef, CopyChooseScope,
-    CopyRetargetPermission, CopyScale, DamageModification, DamageSource, DelayedTriggerCondition,
-    DelayedTriggerLifetime, DelayedTriggerPlayerBinding, DieResultBranch, DigRestOrder, Duration,
-    EachDamageRecipient, Effect, EffectOutcomeSignal, EffectScope, ExtraPhaseRecipient, FilterProp,
-    GameRestriction, GuardReading, GuessSubject, InstructionJoin, IntensityScope,
-    IterationKindBinding, KeeperConstraint, KeeperCounterMark, LibraryPosition, LibraryShuffleMode,
-    LingeringCastBudget, ManaProduction, ManaSpendPermission, ManaTargetRole, MultiTargetSpec,
-    NameStickerSet, NumberDistinctness, ObjectProperty, ObjectScope, ObjectSelectionCardinality,
-    OriginConstraint, PerPlayerScope, PerpetualModification, PlayFromExileProvenance,
-    PlayPermissionInvalidation, PlayerChoiceDistinctness, PlayerFilter, PlayerRelation,
-    PlayerScope, PreventionAmount, PreventionScope, ProhibitedActivity, PropertyAggregate, PtValue,
-    QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole, RepeatForTiming, ReplacementCondition,
-    ReplacementDefinition, ReplacementRecipient, ResolutionCastWindow, RestrictionExpiry,
-    RestrictionPlayerScope, RevealUntilDisposition, RoundingMode, SharedQuality,
-    SharedQualityRelation, SiblingCondition, SkipScope, SpellStackToGraveyardReplacement,
-    SpellbookSelection, StaticCondition, StaticDefinition, StepSkipTarget, SubAbilityLink,
-    TapStateChange, TargetFilter, TargetReadOrigin, TargetSelectionMode, ThisWayCause,
-    TokenAttackDestination, TrackedAnaphorSource, TriggerCondition, TriggerDefinition, TurnGate,
-    TypeFilter, TypedFilter, UnlessPayModifier, UnloweredGuard, UntilCondition, VoteSubject,
-    WheneverEventExpiry, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneChoiceGatherRole,
-    ZoneOwner,
+    ChooseOneOfKind, Chooser, ChosenGroupId, CoinFace, CoinFlipCall, CoinFlipFilter,
+    CoinFlipResult, CoinFlipRun, CombatDamageScope, CombatHistoryScope, Comparator, ConjureCard,
+    ConjureSource, ContinuousEffectOnset, ContinuousModification, ControlWindow, ControllerRef,
+    CopyChooseScope, CopyRetargetPermission, CopyScale, DamageModification, DamageSource,
+    DelayedTriggerCondition, DelayedTriggerLifetime, DelayedTriggerPlayerBinding, DieResultBranch,
+    DigRestOrder, Duration, EachDamageRecipient, Effect, EffectOutcomeSignal, EffectScope,
+    ExtraPhaseRecipient, FilterProp, GameRestriction, GuardReading, GuessSubject, InstructionJoin,
+    IntensityScope, IterationKindBinding, KeeperConstraint, KeeperCounterMark, LibraryPosition,
+    LibraryShuffleMode, LingeringCastBudget, ManaProduction, ManaSpendPermission, ManaTargetRole,
+    MultiTargetSpec, NameStickerSet, NumberDistinctness, ObjectProperty, ObjectScope,
+    ObjectSelectionCardinality, OriginConstraint, PerPlayerScope, PerpetualModification,
+    PlayFromExileProvenance, PlayPermissionInvalidation, PlayerChoiceDistinctness, PlayerFilter,
+    PlayerRelation, PlayerScope, PreventionAmount, PreventionScope, ProhibitedActivity,
+    PropertyAggregate, PtValue, QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole,
+    RepeatForTiming, ReplacementCondition, ReplacementDefinition, ReplacementRecipient,
+    ResolutionCastWindow, RestrictionExpiry, RestrictionPlayerScope, RevealUntilDisposition,
+    RoundingMode, SharedQuality, SharedQualityRelation, SiblingCondition, SkipScope,
+    SpellStackToGraveyardReplacement, SpellbookSelection, StaticCondition, StaticDefinition,
+    StepSkipTarget, SubAbilityLink, TapStateChange, TargetFilter, TargetReadOrigin,
+    TargetSelectionMode, ThisWayCause, TokenAttackDestination, TrackedAnaphorSource,
+    TriggerCondition, TriggerDefinition, TurnGate, TypeFilter, TypedFilter, UnlessPayModifier,
+    UnloweredGuard, UntilCondition, VoteSubject, WheneverEventExpiry, ZoneChoiceCandidateSource,
+    ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
 };
 use crate::types::ability::{TurnOrderAnchor, TurnWindow};
 // Imported on its own line rather than folded into the block above: that block
@@ -2179,10 +2179,13 @@ fn reveal_this_way_gate_condition() -> AbilityCondition {
 /// selections, and peek-and-put-back forms are excluded: the count gate's
 /// population proof needs a fixed, unconditional reveal.
 fn is_plain_reveal_top_dig(effect: &Effect) -> bool {
-    matches!(
-        effect,
+    plain_reveal_top_player(effect) == Some(&TargetFilter::Controller)
+}
+
+fn plain_reveal_top_player(effect: &Effect) -> Option<&TargetFilter> {
+    match effect {
         Effect::Dig {
-            player: TargetFilter::Controller,
+            player,
             count: QuantityExpr::Fixed { .. },
             destination: None,
             keep_count: None,
@@ -2192,8 +2195,9 @@ fn is_plain_reveal_top_dig(effect: &Effect) -> bool {
             rest_destination: None,
             reveal: true,
             ..
-        }
-    )
+        } => Some(player),
+        _ => None,
+    }
 }
 
 /// CR 701.20a + CR 608.2c: the into-hand completion of a plain reveal-top
@@ -2287,11 +2291,21 @@ fn strip_reveal_top_count_gate(
 /// reveal-top is the chain's sole instruction, so the set holds only its
 /// revealed cards.
 fn reveal_top_gate_condition(filter: TargetFilter) -> AbilityCondition {
-    AbilityCondition::when_you_do_with_guard(revealed_set_contains(filter))
+    AbilityCondition::when_you_do_with_guard(revealed_set_contains(
+        filter,
+        conditions::ReferentPolarity::Affirmative,
+    ))
 }
 
 // CR 701.20a + CR 608.2c: test existence in the producer's disclosed set.
-fn revealed_set_contains(filter: TargetFilter) -> AbilityCondition {
+fn revealed_set_contains(
+    filter: TargetFilter,
+    polarity: conditions::ReferentPolarity,
+) -> AbilityCondition {
+    let (comparator, value) = match polarity {
+        conditions::ReferentPolarity::Affirmative => (Comparator::GE, 1),
+        conditions::ReferentPolarity::Negative => (Comparator::EQ, 0),
+    };
     AbilityCondition::QuantityCheck {
         lhs: QuantityExpr::Ref {
             qty: QuantityRef::FilteredTrackedSetSize {
@@ -2300,8 +2314,8 @@ fn revealed_set_contains(filter: TargetFilter) -> AbilityCondition {
                 destination: None,
             },
         },
-        comparator: Comparator::GE,
-        rhs: QuantityExpr::Fixed { value: 1 },
+        comparator,
+        rhs: QuantityExpr::Fixed { value },
     }
 }
 
@@ -9634,6 +9648,7 @@ fn try_parse_unless_player_have_deal_damage(
         return None;
     }
     clause.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost,
         payer: TargetFilter::AllPlayers,
     });
@@ -19134,6 +19149,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
@@ -19142,6 +19158,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -21616,6 +21633,21 @@ fn clause_is_additional_land_permission(clause: &ParsedEffectClause) -> bool {
             definition.mode,
             StaticMode::MayPlayAdditionalLand | StaticMode::AdditionalLandDrop { .. }
         ))
+    )
+}
+
+/// CR 601.3 + CR 118.9 + CR 608.2d: a granted permission to cast spells from the
+/// hand for free is used by a later cast, so its "may" is not a choice made at
+/// resolution.
+fn clause_is_free_hand_cast_permission(clause: &ParsedEffectClause) -> bool {
+    matches!(
+        &clause.effect,
+        Effect::GenericEffect {
+            static_abilities,
+            ..
+        } if static_abilities
+            .iter()
+            .any(|definition| matches!(definition.mode, StaticMode::CastFromHandFree { .. }))
     )
 }
 
@@ -28869,6 +28901,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::AdditionalCostPaymentCount
             | QuantityRef::AdditionalCostPaymentCountFor { .. }
             | QuantityRef::ConvokedCreatureCount
+            | QuantityRef::CrewHistoryCount { .. }
             | QuantityRef::TimesCostPaidThisResolution
             | QuantityRef::ManaSpentToCast { .. }
             | QuantityRef::ColorsInCommandersColorIdentity
@@ -28877,6 +28910,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::DistinctColorsAmong { .. }
             | QuantityRef::DistinctCounterKindsAmong { .. }
             | QuantityRef::DieResultCount { .. }
+            | QuantityRef::CoinFlipCount { .. }
             | QuantityRef::VoteCount { .. } => false,
         },
         QuantityExpr::DivideRounded { .. }
@@ -35720,7 +35754,7 @@ fn clause_names_another_player(clause: &ClauseIr, ctx: &ParseContext) -> bool {
     })
 }
 
-/// A bare choice repeated once per player or object ("For each opponent, choose a
+/// A bare choice repeated by the for-each prefix ("For each opponent, choose a
 /// creature you control.") keeps the timing it had before the bare-choice
 /// producer existed: no printed card repeats one, and the resolution-time
 /// prompt's resume through the repeat loop is not exercised. Only the bare
@@ -35730,6 +35764,8 @@ fn withhold_resolution_timing_from_repeated_choices(clauses: &mut [ClauseIr]) {
     for clause in clauses
         .iter_mut()
         .filter(|clause| clause.repeat_for.is_some())
+        // CR 608.2c + CR 608.2d: each repetition of a process announces its own choice.
+        .filter(|clause| clause.repeat_timing != RepeatForTiming::Sequential)
     {
         if matches!(clause.parsed.effect, Effect::TargetOnly { .. })
             && clause.parsed.sub_ability.is_none()
@@ -37348,9 +37384,12 @@ fn lower_subject_predicate_ast(
     {
         ctx.damage_recipient_binding = DamageRecipientBinding::PreferDeclaredSlot;
     }
-    let result =
+    let subject_may = subject.is_optional;
+    let mut result =
         lower_subject_predicate_ast_inner(subject, predicate, ctx, original_clause, damage_context);
     ctx.damage_recipient_binding = previous_binding;
+    // CR 608.2d: the subject's "may" offers its choice whichever predicate lowering claims the clause.
+    result.optional |= subject_may;
     result
 }
 
@@ -37597,7 +37636,6 @@ fn lower_targeted_opponent_causative(
     });
     clause.sub_ability = Some(Box::new(inner));
     clause.multi_target = subject.multi_target.clone();
-    clause.optional = subject.is_optional;
     carry_nested_clause_history(
         &mut clause.history,
         history,
@@ -37649,7 +37687,6 @@ fn lower_targeted_pool_chooser(
     });
     clause.sub_ability = Some(Box::new(inner));
     clause.multi_target = subject.multi_target.clone();
-    clause.optional = subject.is_optional;
     carry_nested_clause_history(
         &mut clause.history,
         history,
@@ -38032,7 +38069,6 @@ fn lower_subject_predicate_ast_body(
                             // CR 115.1d: the subject phrase's target count
                             // ("up to two target players") opens both slots.
                             clause.multi_target = multi_target.clone();
-                            clause.optional = subject.is_optional;
                             return clause;
                         }
                     }
@@ -38623,12 +38659,6 @@ fn lower_subject_predicate_ast_body(
             retarget_player_scoped_keyword_grant(&mut clause.effect, &affected);
             if clause.multi_target.is_none() {
                 clause.multi_target = subject.multi_target;
-            }
-            // CR 608.2c + CR 608.2d: Propagate the subject phrase's "may" modal
-            // so the lowered ability is marked optional (e.g., "its controller
-            // may search their library").
-            if subject.is_optional {
-                clause.optional = true;
             }
             clause
         }
@@ -41996,14 +42026,9 @@ fn exiled_cast_target_with_type_gate(rest: &str) -> TargetFilter {
     }
 }
 
-/// CR 701.17c + CR 601.3: a bare "from among them" cast after a same-chain
-/// producer names that producer's batch, wherever its cards went, gated by the
-/// clause's card type when one is printed.
-fn batch_cast_target_with_type_gate(rest: &str, cause: ThisWayCause) -> TargetFilter {
-    let filter = match parse_cast_type_gate(rest) {
-        Some(gate) => gate,
-        None => TargetFilter::Any,
-    };
+/// CR 400.7j + CR 701.17c: bind a cast to the instruction that moved the
+/// card or batch, retaining any printed card-type restriction (CR 601.3).
+fn produced_cast_target(cause: ThisWayCause, filter: TargetFilter) -> TargetFilter {
     TargetFilter::TrackedSetFiltered {
         id: TrackedSetId(0),
         filter: Box::new(filter),
@@ -43838,7 +43863,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
     // anaphor. The `OneOfBatch` arms live in the shared
     // `match_one_of_batch_anaphor` (tried first, same longer-first order);
     // every other arm is unchanged.
-    let anaphor_match: Option<(&str, CastAnaphor)> = match_one_of_linked_anaphor(rest)
+    let anaphor_match = match_one_of_linked_anaphor(rest)
         .or_else(|| match_one_of_batch_anaphor(rest))
         .or_else(|| {
             alt((
@@ -43856,8 +43881,17 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             ))
             .parse(rest)
             .ok()
+        })
+        .map(|(tail, kind)| (tail, (kind, None)))
+        .or_else(|| {
+            value(
+                (CastAnaphor::ThatCard, Some(ThisWayCause::Discarded)),
+                |input| super::oracle_target::parse_word_bounded(input, "the discarded card"),
+            )
+            .parse(rest)
+            .ok()
         });
-    if let Some((after_anaphor, matched_anaphor)) = anaphor_match {
+    if let Some((after_anaphor, (matched_anaphor, producer))) = anaphor_match {
         let linked_one_of_target = if matches!(matched_anaphor, CastAnaphor::OneOfLinked) {
             match ctx.plural_object_pronoun_ref.as_ref() {
                 Some(TargetFilter::ExiledBySource) => Some(TargetFilter::ExiledBySource),
@@ -44101,7 +44135,23 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             | CastAnaphor::ThatSpell => false,
             CastAnaphor::OneOfLinked => true,
         };
-        let target = if anchors_to_source_exile_ledger {
+        let target = if let Some(cause) = producer {
+            // CR 701.9a + CR 608.2g + CR 118.9: this singular reference
+            // authorizes only an immediate free cast of the discard.
+            if mode != CardPlayMode::Cast
+                || !one_cast_window
+                || ctx.stated_clause_duration.is_some()
+                || all_consuming(terminated(
+                    tag::<_, _, E>(" without paying its mana cost"),
+                    opt(tag(".")),
+                ))
+                .parse(after_anaphor)
+                .is_err()
+            {
+                return Some(Effect::unimplemented("unsupported_discard_cast", lower));
+            }
+            produced_cast_target(cause, TargetFilter::Any)
+        } else if anchors_to_source_exile_ledger {
             linked_one_of_target.unwrap_or_else(|| {
                 resolve_singular_exiled_card_target(
                     ctx.chain_prior_publishers,
@@ -44359,7 +44409,10 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             (
                 FromAmongBatchLowering::Driver(CastFromZoneDriver::ResolutionWindow { .. }),
                 Some(cause),
-            ) => batch_cast_target_with_type_gate(rest, cause),
+            ) => produced_cast_target(
+                cause,
+                parse_cast_type_gate(rest).unwrap_or(TargetFilter::Any),
+            ),
             _ => exiled_cast_target_with_type_gate(rest),
         };
         return Some(from_among_batch_cast_effect(
@@ -44699,6 +44752,12 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             cast_cost_modifier: None,
         };
         crate::parser::oracle_ir::ast::refuse_additional_cost_on_lingering_cast(&mut effect);
+        // CR 611.2a: "cast spells from your hand THIS TURN without paying their
+        // mana costs" (Yusri) prints the lifetime inside the clause, where no
+        // leading or trailing duration peel sees it.
+        if let Some(duration) = parse_hand_spells_free_cast_window(rest) {
+            crate::parser::oracle_ir::ast::apply_duration_to_effect(&mut effect, &duration);
+        }
         return Some(effect);
     }
 
@@ -44725,6 +44784,24 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         additional_cost: None,
         cast_cost_modifier: None,
     })
+}
+
+/// CR 611.2a + CR 118.9: the lifetime printed inside "[cast] … spells from your
+/// hand <duration> without paying their mana costs". The plural is required: "a
+/// spell" would bound the permission to one cast. "Up to three spells" never gets here
+/// (`try_parse_free_cast_from_zones` and `refuse_uncarryable_tail_branch_cast_cap` take
+/// it), and a type before "spells" stays in the effect's filter.
+fn parse_hand_spells_free_cast_window(rest: &str) -> Option<Duration> {
+    const POOL: &str = "spells from your hand ";
+    let (_, (_, _, duration, _)) = (
+        take_until::<_, _, OracleError<'_>>(POOL),
+        tag(POOL),
+        super::oracle_nom::duration::parse_duration,
+        all_consuming((tag(" without paying their mana costs"), opt(tag(".")))),
+    )
+        .parse(rest)
+        .ok()?;
+    Some(duration)
 }
 
 /// CR 601.2a: A "cast a <filter> from <zone>" clause is hand-origin when its
@@ -44981,10 +45058,12 @@ fn parse_beseech_mv_constraint(lower: &str) -> Option<CastPermissionConstraint> 
 /// Cosmic-Cube-family constraint: `... with mana value <comparator> <quantity> ...`.
 /// CR 202.3: mana value is the comparison subject. CR 601.2e: the ceiling gates
 /// cast legality (re-checked at finalization once the resulting MV is known).
-/// The comparator is a PRE-value prefix; the quantity may be a dynamic aggregate
-/// (e.g. "the greatest power among attacking creatures you control") whose
-/// combinator returns the trailing remainder ("... without paying its mana
-/// cost") for the caller to ignore — class-general, no card-specific delimiter.
+/// The comparator is a PRE-value prefix. The quantity is a leading reference or
+/// number (e.g. "the greatest power among attacking creatures you control"), whose
+/// trailing remainder is ignored, or a composite ("1 plus the greatest mana value
+/// among other permanents you control") that `parse_cda_quantity` reads whole up
+/// to the CR 118.9 "without paying" rider. CR 608.2h: the bound is determined
+/// once, when the cast instruction is applied.
 fn parse_with_mana_value_constraint(lower: &str) -> Option<CastPermissionConstraint> {
     type E<'a> = OracleError<'a>;
     // Skip any preamble up to the mana-value anchor, then consume the anchor.
@@ -45004,12 +45083,25 @@ fn parse_with_mana_value_constraint(lower: &str) -> Option<CastPermissionConstra
     ))
     .parse(after_anchor)
     .ok()?;
-    // Quantity: dynamic aggregate/ref first (remainder-returning), then fixed N / X.
     let (_, value) = alt((
-        map(nom_quantity::parse_quantity_ref, |qty| QuantityExpr::Ref {
-            qty,
-        }),
-        nom_quantity::parse_quantity_expr_number,
+        // CR 202.3: a leading reference or number is the whole threshold only
+        // when no arithmetic follows it. Stopping after the "1" of "1 plus the
+        // greatest mana value among ..." would cap the cast at mana value 1.
+        terminated(
+            alt((
+                map(nom_quantity::parse_quantity_ref, |qty| QuantityExpr::Ref {
+                    qty,
+                }),
+                nom_quantity::parse_quantity_expr_number,
+            )),
+            not(alt((tag::<_, _, E>(" plus "), tag(" minus ")))),
+        ),
+        // CR 118.9: the free-cast rider ends the threshold phrase, which must
+        // be read whole; an unread operand declines instead of truncating.
+        map_opt(
+            take_until::<_, _, E>(" without paying "),
+            crate::parser::oracle_quantity::parse_cda_quantity,
+        ),
     ))
     .parse(after_comparator)
     .ok()?;
@@ -45206,16 +45298,9 @@ fn parse_any_mana_word(input: &str) -> OracleResult<'_, ManaSpendPermission> {
 pub(crate) fn parse_typed_mana_spend_concession(
     input: &str,
 ) -> OracleResult<'_, crate::types::ability::ManaSpendConcession> {
-    use crate::types::mana::ManaType;
     let (input, _) = tag("spend ").parse(input)?;
-    let (input, input_type) = opt(terminated(
-        alt((
-            value(ManaType::Colorless, tag("colorless")),
-            map(nom_primitives::parse_color, ManaType::from),
-        )),
-        tag(" "),
-    ))
-    .parse(input)?;
+    let (input, input_type) =
+        opt(terminated(nom_primitives::parse_mana_type_word, tag(" "))).parse(input)?;
     let (input, _) = tag("mana as though it were mana of any ").parse(input)?;
     let (input, permission) = parse_any_mana_word(input)?;
     Ok((
@@ -46276,6 +46361,15 @@ fn parse_imperative_effect_inner(tp: TextPair, ctx: &mut ParseContext) -> Parsed
     // sub-grammar that rejected it, not by the clause's first word — the first word
     // reports only where the leftover text starts, not what failed.
     parsed_clause(gap_diagnosis::clause_gap_unimplemented(tp.original))
+}
+
+/// CR 702.171c + CR 115.10a: true when the filter is limited to creatures that saddled
+/// the source. "Choose a … that saddled it" has no word "target", so the choice is
+/// untargeted; "target creature that saddled it" (Giant Beaver) still targets.
+fn chooses_among_saddlers(target: &TargetFilter) -> bool {
+    crate::types::ability::filter_contains_filter_prop(target, &|prop| {
+        matches!(prop, FilterProp::SaddledSource)
+    })
 }
 
 /// Determines if text after "choose " is a targeting synonym rather than
@@ -49054,8 +49148,9 @@ fn fold_cast_copy_of_card_defs(defs: &mut Vec<AbilityDefinition>) {
     }
 }
 
-/// CR 608.2c + CR 607.2a: the cause-filtered sibling of
-/// [`rewrite_filter_parent_to_tracked_set`], used for the CAST anaphor only.
+/// CR 608.2c + CR 400.7j: binds a cast or counter continuation to the cards
+/// exiled by an earlier instruction in the same resolution. This is the
+/// cause-filtered sibling of [`rewrite_filter_parent_to_tracked_set`].
 ///
 /// `publish_tracked_set` EXTENDS the chain set rather than replacing it
 /// (`game/effects/mod.rs`), so any intervening publisher in the same chain
@@ -52080,10 +52175,11 @@ fn try_parse_repeat_until_stop_conditions(
 ///   q+1 times (CR 608.2c). No stop predicate — it is a plain count.
 /// - `CappedRepeat(q)` — an unconditional "once / twice / three times" cap
 ///   (Remorseless Punishment). `q` is the TOTAL run count, as for `FixedCount`, but
-///   it is only representable on a single-clause process: the runtime loops a
-///   `repeat_for` root together with its own unless-payment / player-scope gate,
-///   while a following sentence is an independent sibling that runs once after the
-///   loop. A multi-clause process therefore keeps the consume-only outcome.
+///   it is representable only when the first clause's link to what follows is a
+///   continuation (or there is no following clause): the runtime then re-runs the
+///   whole chain per repetition, while a following sentence is an independent
+///   sibling that runs once after the loop. Any other multi-clause process keeps the
+///   named `repeat_process_multi_clause` gap.
 /// - `Bare` — the unconditional, uncapped directive with no "if you do" and no
 ///   cap token ("If an Insect card was milled this way, put a loyalty counter on
 ///   Grist and repeat this process"). The chunk loop emits the structural
@@ -55125,10 +55221,17 @@ fn is_plain_effect_clause(clause: &ClauseIr) -> bool {
 
 // A possessive subject can carry its only instruction as a wrapped child.
 fn is_plain_clause_head(clause: &ClauseIr) -> bool {
+    clause.player_scope.is_none()
+        && clause.repeat_for.is_none()
+        && clause.condition.is_none()
+        && has_no_instruction_riders(clause)
+}
+
+// Scope, repetition and the leading condition are checked by the caller.
+fn has_no_instruction_riders(clause: &ClauseIr) -> bool {
     !clause.is_optional
         && !clause.parsed.optional
         && !clause.parsed.optional_targeting
-        && clause.condition.is_none()
         && clause.parsed.condition.is_none()
         && clause.parsed.unlowered_guard.is_none()
         && clause.unless_pay.is_none()
@@ -55136,9 +55239,7 @@ fn is_plain_clause_head(clause: &ClauseIr) -> bool {
         && clause.parsed.duration.is_none()
         && clause.delayed_condition.is_none()
         && clause.prefix_delayed_condition.is_none()
-        && clause.player_scope.is_none()
         && clause.opponent_may_scope.is_none()
-        && clause.repeat_for.is_none()
         && clause.multi_target.is_none()
         && clause.parsed.multi_target.is_none()
         && clause.parsed.distribute.is_none()
@@ -55333,7 +55434,7 @@ fn leading_reveal_guard(
 ) -> Result<Option<LeadingRevealGuard>, UnboundRevealGuard> {
     let adjacent = clauses.last().is_some_and(single_top_reveal);
     let guard = conditions::single_reveal_guard(text, |description| {
-        if let Some(gate) = conditions::chosen_name_reveal_condition(description) {
+        if let Some(gate) = conditions::named_reveal_condition(description) {
             Some(gate)
         } else if hand_or_search {
             None
@@ -55349,13 +55450,20 @@ fn leading_reveal_guard(
     let Some((gate, body)) = guard else {
         return Ok(None);
     };
-    let named_hand = matches!(gate, AbilityCondition::QuantityCheck { .. });
-    let bound = if named_hand {
-        named_hand_reveal(clauses)
-    } else if hand_or_search {
-        return Ok(None);
-    } else {
-        adjacent || matches!(gate, AbilityCondition::RevealedHasCardType { .. })
+    let (bound, named_hand) = match &gate {
+        AbilityCondition::QuantityCheck {
+            lhs:
+                QuantityExpr::Ref {
+                    qty: QuantityRef::FilteredTrackedSetSize { filter, .. },
+                },
+            ..
+        } if crate::types::ability::is_card_with_literal_name(filter) => {
+            (placed_library_reveal(clauses), false)
+        }
+        AbilityCondition::QuantityCheck { .. } => (named_hand_reveal(clauses), true),
+        _ if hand_or_search => return Ok(None),
+        AbilityCondition::RevealedHasCardType { .. } => (true, false),
+        _ => (adjacent, false),
     };
     if bound {
         Ok(Some(LeadingRevealGuard {
@@ -55412,26 +55520,111 @@ fn named_hand_reveal(clauses: &[ClauseIr]) -> bool {
     }
 }
 
-/// CR 701.20a + CR 608.2c: assembly turns an unpatched public Dig into
-/// RevealTop. Only its immediate child receives that reveal's object.
+// CR 701.20a: whose library a one-card public reveal shows. Assembly demotes
+// an unpatched public library Dig to RevealTop, so both shapes are the reveal.
+fn single_top_reveal_player(effect: &Effect) -> Option<&TargetFilter> {
+    match effect {
+        Effect::RevealTop { player, count: 1 } => Some(player),
+        Effect::Dig {
+            count: QuantityExpr::Fixed { value: 1 },
+            source,
+            ..
+        } if source.is_library() => plain_reveal_top_player(effect),
+        _ => None,
+    }
+}
+
+// CR 608.2c + CR 701.20a: one public disclosure per seat, then one copy
+// per matching card. The independent sibling must run even at zero copies.
+fn bind_revealed_copies(clauses: &mut [ClauseIr], filter: &TargetFilter) -> Option<()> {
+    let [reveal, copy, guard] = clauses else {
+        return None;
+    };
+    if ![&*reveal, &*copy, &*guard].iter().all(|c| {
+        c.disposition.is_plain_emit()
+            && has_no_instruction_riders(c)
+            && c.parsed.sub_ability.is_none()
+    }) || reveal.player_scope != Some(PlayerFilter::All)
+        || reveal.repeat_for.is_some()
+        || reveal.condition.is_some()
+        || single_top_reveal_player(&reveal.parsed.effect) != Some(&TargetFilter::ScopedPlayer)
+        || copy.incoming_link(reveal.boundary) != SubAbilityLink::SequentialSibling
+        || copy.player_scope.is_some()
+        || copy.condition.is_some()
+        || copy.repeat_timing != RepeatForTiming::SimultaneousInstances
+        || guard.incoming_link(copy.boundary) != SubAbilityLink::SequentialSibling
+        || guard.player_scope.is_some()
+        || guard.repeat_for.is_some()
+        || guard.condition
+            != Some(revealed_set_contains(
+                filter.clone(),
+                conditions::ReferentPolarity::Negative,
+            ))
+    {
+        return None;
+    }
+    let Some(AbilityCondition::QuantityCheck { lhs, .. }) = &guard.condition else {
+        return None;
+    };
+    if copy.repeat_for.as_ref() != Some(lhs) {
+        return None;
+    }
+    let Effect::CopyTokenOf {
+        target: target @ TargetFilter::ParentTarget,
+        source_filter: None,
+        owner: TargetFilter::Controller,
+        count: QuantityExpr::Fixed { value: 1 },
+        ..
+    } = &mut copy.parsed.effect
+    else {
+        return None;
+    };
+    *target = TargetFilter::TrackedSetFiltered {
+        id: TrackedSetId(0),
+        filter: Box::new(filter.clone()),
+        caused_by: None,
+    };
+    (copy.repeat_for, copy.repeat_timing) = RepeatCount::into_parts(None);
+    Some(())
+}
+
+/// CR 608.2c + CR 701.20a: bind a pile only across the placement of all
+/// its members. Before assembly a public library reveal can still be a Dig.
+fn placed_library_reveal(clauses: &[ClauseIr]) -> bool {
+    let [reveal, placement] = clauses else {
+        return false;
+    };
+    if !clauses
+        .iter()
+        .all(|c| c.disposition.is_plain_emit() && is_plain_effect_clause(c))
+        || !crate::types::ability::places_whole_tracked_set(&placement.parsed.effect)
+    {
+        return false;
+    }
+    match &reveal.parsed.effect {
+        Effect::RevealTop {
+            player: TargetFilter::Controller,
+            count,
+        } => *count > 1,
+        effect @ Effect::Dig {
+            count: QuantityExpr::Fixed { value },
+            source,
+            ..
+        } => *value > 1 && source.is_library() && is_plain_reveal_top_dig(effect),
+        _ => false,
+    }
+}
+
+/// CR 701.20a + CR 608.2c: only a single reveal's immediate child receives
+/// that reveal's object.
 fn single_top_reveal(clause: &ClauseIr) -> bool {
-    let effect = &clause.parsed.effect;
     clause.disposition.is_plain_emit()
         && clause.parsed.sub_ability.is_none()
         && clause.repeat_for.is_none()
         && clause.player_scope.is_none()
         && clause.delayed_condition.is_none()
         && clause.prefix_delayed_condition.is_none()
-        && (matches!(
-            effect,
-            Effect::RevealTop {
-                player: TargetFilter::Controller,
-                count: 1
-            }
-        ) || (is_plain_reveal_top_dig(effect)
-            && matches!(effect, Effect::Dig {
-                count: QuantityExpr::Fixed { value: 1 }, source, ..
-            } if source.is_library())))
+        && single_top_reveal_player(&clause.parsed.effect) == Some(&TargetFilter::Controller)
 }
 
 /// CR 701.20e + CR 608.2d: "revealed it" names the optional disclosure of
@@ -56182,6 +56375,7 @@ fn parse_effect_chain_ir_body(
     // the leading duration a later coordinated chunk of the sentence cannot see.
     let sentence_leading_duration = compute_sentence_leading_duration(&chunks);
     let mut builder = ClauseIrBuilder::new(full_text);
+    let mut plural_reveal_filter = None;
     let mut search_local_where_x = HashSet::new();
     let mut search_delivery_evidence = HashMap::new();
     let mut search_actor_carry = None;
@@ -57305,10 +57499,11 @@ fn parse_effect_chain_ir_body(
         // the acting controller to each iterated player (see `resolve_ability_chain`
         // in game/effects/mod.rs) — so cloning the antecedent effect and
         // stamping the recognized scope reuses the SAME machinery as the
-        // explicit-verb riders of this exact cycle ("each opponent attacking
-        // that player gains 2 life"), requiring no new engine variant, resolver,
-        // or scope. Placed before the targeted-opponent form so the scoped
-        // fan-out wins (the two subjects are disjoint: "each …" vs "target …").
+        // cycle's explicit-verb rider (Curse of Bounty: "Each opponent attacking
+        // that player untaps all nonland permanents they control."), requiring no
+        // new engine variant, resolver, or scope. Placed before the
+        // targeted-opponent form so the scoped fan-out wins (the two subjects are
+        // disjoint: "each …" vs "target …").
         if let Some(prev_effect) = builder
             .clauses()
             .iter()
@@ -57454,17 +57649,24 @@ fn parse_effect_chain_ir_body(
                         first.repeat_timing = RepeatForTiming::Sequential;
                     }
                 }
-                // CR 608.2c: only a single-clause process can carry the count on
-                // its root (see `RepeatProcessOutcome::CappedRepeat`).
-                // A multi-clause process cannot (the runtime repeats only the root
-                // instruction of a `repeat_for` chain), so surface a named gap
-                // rather than silently dropping the cap (Calamity, Galloping
-                // Inferno).
+                // CR 608.2c: the count lands on the root only when the first clause
+                // continues into the rest of the process (Calamity, Galloping
+                // Inferno: "choose … and create …"), the link the whole-chain
+                // driver re-runs; any other multi-clause process surfaces a named
+                // gap rather than repeating the wrong scope.
                 RepeatProcessOutcome::CappedRepeat(qty) => {
-                    if let [only] = builder.clauses_mut() {
-                        only.repeat_for = Some(qty);
+                    let clauses = builder.clauses_mut();
+                    let first_continues = clauses.first().is_some_and(|first| {
+                        first.parsed.sub_ability.as_ref().map_or_else(
+                            || sub_link_after_boundary(first.boundary),
+                            |sub| sub.sub_link,
+                        ) == SubAbilityLink::ContinuationStep
+                    });
+                    let repeats_whole_process = clauses.len() == 1 || first_continues;
+                    if let Some(first) = clauses.first_mut().filter(|_| repeats_whole_process) {
+                        first.repeat_for = Some(qty);
                         // CR 608.2c: the instructions are followed in the order written. A capped repeat is the same process, so each repetition is done separately (Torment of Hailfire's ruling (2017-07-14): "Each repetition through this process is done separately.").
-                        only.repeat_timing = RepeatForTiming::Sequential;
+                        first.repeat_timing = RepeatForTiming::Sequential;
                     } else {
                         builder
                             .clause(
@@ -58142,6 +58344,27 @@ fn parse_effect_chain_ir_body(
                 Some((cond, body)) => (Some(cond), body),
                 None => (None, text),
             }
+        } else {
+            (condition, text)
+        };
+        // CR 608.2c + CR 701.20a: reserve the plural route before hand and
+        // search fallback. Check the final sibling after clause construction.
+        let (condition, text) = if let Some((filter, body)) = conditions::plural_reveal_guard(&text)
+        {
+            if condition.is_some() || builder.clauses().len() != 2 || plural_reveal_filter.is_some()
+            {
+                unimplemented_clause(
+                    &mut builder,
+                    "reveal_outcome_unbound",
+                    normalized_text,
+                    chunk.boundary_after,
+                );
+                continue;
+            }
+            let gate =
+                revealed_set_contains(filter.clone(), conditions::ReferentPolarity::Negative);
+            plural_reveal_filter = Some(filter);
+            (Some(gate), body)
         } else {
             (condition, text)
         };
@@ -59117,6 +59340,25 @@ fn parse_effect_chain_ir_body(
             || is_object_exiler_play_grant(&text.to_lowercase())
         {
             (None, text, None, None, None)
+        } else if let Some((result, body)) = lower::strip_leading_flip_result_quantifier(&text)
+            .filter(|_| counts_a_finished_flip_run(builder.clauses()))
+        {
+            // CR 705.2 + CR 608.2c: "Flip that many coins. For each flip you
+            // lose, ~ deals 2 damage to you" (Yusri) counts the flips of the
+            // completed run. Whether the count folds into the effect, repeats it,
+            // or yields to the run's own per-win branch is decided at assembly,
+            // where the effect is known.
+            (
+                Some(RepeatCount::for_each_prefix(QuantityExpr::Ref {
+                    qty: QuantityRef::CoinFlipCount {
+                        filter: CoinFlipFilter::Result(result),
+                    },
+                })),
+                body.to_string(),
+                None,
+                None,
+                None,
+            )
         } else if let Some(stripped) = strip_redundant_flip_win_quantifier(&text) {
             // CR 705.2: "for each flip you won, <effect>" (Mirror March) — the flip
             // loop (`complete_run`) already runs the win effect once per win,
@@ -59638,7 +59880,12 @@ fn parse_effect_chain_ir_body(
                 _,
             ) => None,
             (true, Some(_), _) => Some(ControllerRef::Opponent),
-            (_, _, Some(PlayerFilter::Opponent)) => Some(ControllerRef::You),
+            // CR 109.5: the `player_scope` driver rebinds the controller to each
+            // iterated player, so the body's actor is "you". Narrowing the opponents
+            // to the attacking ones does not change how the body reads.
+            (_, _, Some(PlayerFilter::Opponent | PlayerFilter::OpponentAttackingEnchantedPlayer)) => {
+                Some(ControllerRef::You)
+            }
             (_, _, Some(PlayerFilter::Controller)) => Some(ControllerRef::You),
             _ => None,
         }
@@ -61962,6 +62209,9 @@ fn parse_effect_chain_ir_body(
         // "may" is that later cast, not a choice made at resolution (CR 608.2d).
         // So is a granted "as though they had flash" timing permission.
         //
+        // CR 601.3 + CR 118.9: so is a turn-long "you may cast spells from your
+        // hand this turn without paying their mana costs" (Yusri).
+        //
         // CR 606.3 + CR 101.1: the same holds for an extra loyalty-activation
         // grant ("you may activate ~'s loyalty ability two more times this turn"):
         // the "may" is the later activation, and the grant itself is mandatory
@@ -61985,6 +62235,7 @@ fn parse_effect_chain_ir_body(
             )
             || clause_is_additional_land_permission(&clause)
             || clause_is_timing_permission_grant(&clause)
+            || clause_is_free_hand_cast_permission(&clause)
             || clause_is_extra_loyalty_activation_grant(&clause)
             || clause_is_pay_to_end_effect_termination(normalized_text)
         {
@@ -62888,6 +63139,19 @@ fn parse_effect_chain_ir_body(
                 clause.effect =
                     Effect::unimplemented("choice_assignment_antecedent", normalized_text);
             }
+            // CR 608.2c + CR 707.3: only one sentence describes a swap. A second
+            // sentence, or a "then", is a later instruction that reads the values
+            // the first copy left behind.
+            if matches!(
+                followup_continuation,
+                Some(ContinuationAst::BecomeCopyExchange)
+            ) && builder
+                .clauses()
+                .last()
+                .is_none_or(|previous| previous.boundary != Some(ClauseBoundary::Comma))
+            {
+                followup_continuation = None;
+            }
             // CR 608.2c + CR 109.5: a clause that itself runs per player makes its own
             // reveal choice as that player. `AnyNumber` is representable only when the
             // hand owner is established by the player scope; an `any player may` offer
@@ -63699,6 +63963,13 @@ fn parse_effect_chain_ir_body(
     // anywhere in the chain is seen.
     let repeats_a_process = builder.repeats_a_process();
     demote_unproven_reveal_this_way_gates(builder.clauses_mut(), repeats_a_process);
+    if let Some(filter) = plural_reveal_filter {
+        if repeats_a_process || bind_revealed_copies(builder.clauses_mut(), &filter).is_none() {
+            if let Some(guard) = builder.clauses_mut().get_mut(2) {
+                guard.replace_with_gap("reveal_outcome_unbound");
+            }
+        }
+    }
 
     // CR 113.10 + chunk-splitter normalization: Bronzehide Lion's "and it loses
     // all other abilities" was pre-split by
@@ -63914,24 +64185,55 @@ fn try_fold_token_repeat_into_count(effect: &mut Effect, qty: &QuantityExpr) -> 
     true
 }
 
-/// CR 706.4 + CR 701.7a + CR 122.6 + CR 614.1a: "For each even/odd result,
-/// <create a token | put N counters on X>" is ONE creation / ONE counter
-/// placement of (N × matching results), not one event per result, so a
-/// replacement that modifies the event (Vorinclex's halving, Mystic
-/// Reflection's "the next time one or more creatures enter") applies once to
-/// the whole batch. A die-result iteration binds no per-iteration referent (no
-/// iterated object or player), so the fold is safe whatever siblings follow it
-/// — unlike the general `try_fold_token_repeat_into_count`, which stays
-/// single-clause because its iterations can bind referents.
+/// CR 705.2: whether the nearest earlier coin flip is a run of a fixed number of
+/// flips by the ability's controller ("Flip that many coins"), whose results
+/// "for each flip you win/lose" counts. A single flip and a flip-until-you-lose
+/// run keep their branches.
+fn counts_a_finished_flip_run(clauses: &[ClauseIr]) -> bool {
+    clauses
+        .iter()
+        .rev()
+        .find_map(|clause| match &clause.parsed.effect {
+            Effect::FlipCoins {
+                flips,
+                win_effect,
+                lose_effect,
+                flipper,
+            } => Some(
+                matches!(flips, CoinFlipRun::Exactly { .. })
+                    && !flips.is_single_flip()
+                    && win_effect.is_none()
+                    && lose_effect.is_none()
+                    && *flipper == TargetFilter::Controller,
+            ),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+/// CR 706.4 + CR 705.2 + CR 701.7a + CR 122.6 + CR 614.1a: "For each even/odd
+/// result, <create a token | put N counters on X>" and "for each flip you
+/// win/lose, <draw a card | ~ deals N damage to you>" are ONE instruction for
+/// (N × matching results), so a replacement that modifies the whole batch
+/// (Vorinclex's halving, Mystic Reflection's "the next time one or more
+/// creatures enter") applies once. Tokens, counters and damage are one event.
+/// CR 121.2 + CR 121.2a: draws are one instruction whose card draws are
+/// individual events: a replacement that refers to the number of cards drawn
+/// applies once to the instruction, before any single draw. A result iteration
+/// binds no per-iteration referent (no iterated object or player), so the fold
+/// is safe whatever siblings follow it — unlike the general
+/// `try_fold_token_repeat_into_count`, which stays single-clause because its
+/// iterations can bind referents.
 ///
 /// Returns false (the caller keeps the `repeat_for` loop) for any other
 /// quantity or effect shape: the effect match is a closed allow-list, so every
 /// other effect kind keeps its loop.
-fn try_fold_die_result_repeat_into_count(effect: &mut Effect, qty: &QuantityExpr) -> bool {
+fn try_fold_roll_result_repeat_into_count(effect: &mut Effect, qty: &QuantityExpr) -> bool {
     if !matches!(
         qty,
         QuantityExpr::Ref {
             qty: QuantityRef::DieResultCount { filter: _ }
+                | QuantityRef::CoinFlipCount { filter: _ }
         }
     ) {
         return false;
@@ -63946,7 +64248,9 @@ fn try_fold_die_result_repeat_into_count(effect: &mut Effect, qty: &QuantityExpr
             counter_type: _,
             count,
             target: _,
-        } => count,
+        }
+        | Effect::Draw { count, target: _ }
+        | Effect::DealDamage { amount: count, .. } => count,
         _ => return false,
     };
     let QuantityExpr::Fixed { value } = *count else {
@@ -64146,7 +64450,7 @@ fn parse_put_attached_to_iterated_member_tail(after_lower: &str) -> bool {
 /// CR 109.5 + CR 400.1: a possessive origin phrase inside a put target span
 /// ("a creature card with … from your hand") names the owner of the origin
 /// zone. When the type phrase stopped before that phrase (an interior property
-/// suffix — Bane, Lord of Darkness; Arni Metalbrow), bind the zone and its
+/// suffix — Arni Metalbrow), bind the zone and its
 /// possessor from the same span `infer_origin_zone` already read, exactly as a
 /// contiguous "creature card from your hand" would have (Elvish Piper).
 ///
@@ -64314,6 +64618,16 @@ fn try_parse_put_zone_change_parts(
                     if matches!(ctx.object_pronoun_ref, Some(TargetFilter::SelfRef)) {
                         target_ctx.object_pronoun_ref = Some(TargetFilter::SelfRef);
                     }
+                    // CR 608.2k + CR 608.2h: "a creature card with lesser power" names no
+                    // comparand; it is the object the trigger condition named (Shadowfax,
+                    // Lord of Horses; Bane, Lord of Darkness). Hand over the facts
+                    // `parse_power_suffix` decides that on, including an earlier declared
+                    // object target, which makes it decline.
+                    target_ctx.in_trigger = ctx.in_trigger;
+                    target_ctx.trigger_condition_objects = ctx.trigger_condition_objects;
+                    target_ctx
+                        .chain_declared_object_target
+                        .clone_from(&ctx.chain_declared_object_target);
                     let parsed = parse_target_with_ctx(target_text, &mut target_ctx).0;
                     // CR 608.2c: a definite plural subject ("the nonland cards
                     // revealed this way") restricts the anaphor's set to its named
@@ -64786,6 +65100,7 @@ pub(super) fn parse_battlefield_entry_qualifiers(tail_lower: &str) -> (bool, boo
 /// `effects/counter.rs` did.
 pub(super) fn counter_unless_pay_modifier(cost: AbilityCost) -> UnlessPayModifier {
     UnlessPayModifier {
+        kind: Default::default(),
         cost,
         payer: TargetFilter::ParentTargetController,
     }
@@ -65394,6 +65709,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
+                    kind: Default::default(),
                     cost: AbilityCost::say_phrase(phrase.trim().to_string()),
                     payer,
                 }),
@@ -65418,6 +65734,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
+                    kind: Default::default(),
                     cost,
                     payer: TargetFilter::AllPlayers,
                 }),
@@ -65464,7 +65781,14 @@ fn extract_resolution_unless_pay_modifier(
                 } else {
                     TargetFilter::Controller
                 };
-                return (cleaned, Some(UnlessPayModifier { cost, payer }));
+                return (
+                    cleaned,
+                    Some(UnlessPayModifier {
+                        kind: Default::default(),
+                        cost,
+                        payer,
+                    }),
+                );
             }
         }
         if let Some((cost, payer)) = parse_unless_have_deal_damage_cost(after_unless_lower) {
@@ -65475,7 +65799,14 @@ fn extract_resolution_unless_pay_modifier(
             // preceding word. The mask preserves byte length, so `.len()` indexes
             // the original text exactly.
             let cleaned = text[..before_unless.len()].trim().to_string();
-            return (cleaned, Some(UnlessPayModifier { cost, payer }));
+            return (
+                cleaned,
+                Some(UnlessPayModifier {
+                    kind: Default::default(),
+                    cost,
+                    payer,
+                }),
+            );
         }
         if let Some(cost) = parse_unless_have_you_draw_cost(after_unless_lower) {
             // Slice the ORIGINAL text at the (untrimmed) `unless` offset, then trim.
@@ -65488,6 +65819,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
+                    kind: Default::default(),
                     cost,
                     payer: TargetFilter::ParentTargetController,
                 }),
@@ -65529,6 +65861,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
+                    kind: Default::default(),
                     cost: alt_cost.cost,
                     payer,
                 }),
@@ -65569,7 +65902,14 @@ fn extract_resolution_unless_pay_modifier(
 
     // See the note above: slice original at the untrimmed offset (mask-safe).
     let cleaned = text[..before.len()].trim().to_string();
-    (cleaned, Some(UnlessPayModifier { cost, payer }))
+    (
+        cleaned,
+        Some(UnlessPayModifier {
+            kind: Default::default(),
+            cost,
+            payer,
+        }),
+    )
 }
 
 /// Un-card: the payer of an "unless <payer> says" clause, through the trailing
@@ -71462,7 +71802,7 @@ mod iteration_destination_rebinding_tests {
         use crate::types::ability::Parity;
         let odd = die_results(Parity::Odd);
         let mut token = token_naming(TokenAttackDestination::ControllerChooses);
-        assert!(try_fold_die_result_repeat_into_count(&mut token, &odd));
+        assert!(try_fold_roll_result_repeat_into_count(&mut token, &odd));
         let Effect::Token { count, .. } = &token else {
             panic!("expected a Token effect");
         };
@@ -71470,7 +71810,7 @@ mod iteration_destination_rebinding_tests {
 
         let even = die_results(Parity::Even);
         let mut counters = put_counters(QuantityExpr::Fixed { value: 2 });
-        assert!(try_fold_die_result_repeat_into_count(&mut counters, &even));
+        assert!(try_fold_roll_result_repeat_into_count(&mut counters, &even));
         assert_eq!(
             counters,
             put_counters(QuantityExpr::Multiply {
@@ -71498,7 +71838,7 @@ mod iteration_destination_rebinding_tests {
             },
         ] {
             let mut token = unchanged.clone();
-            assert!(!try_fold_die_result_repeat_into_count(&mut token, &qty));
+            assert!(!try_fold_roll_result_repeat_into_count(&mut token, &qty));
             assert_eq!(token, unchanged);
         }
 
@@ -71507,16 +71847,15 @@ mod iteration_destination_rebinding_tests {
             *attach_to = Some(TargetFilter::ParentTarget);
         }
         let attached_before = attached.clone();
-        assert!(!try_fold_die_result_repeat_into_count(&mut attached, &odd));
+        assert!(!try_fold_roll_result_repeat_into_count(&mut attached, &odd));
         assert_eq!(attached, attached_before);
 
-        let mut draw = Effect::Draw {
-            count: QuantityExpr::Fixed { value: 1 },
-            target: TargetFilter::Controller,
-        };
-        let draw_before = draw.clone();
-        assert!(!try_fold_die_result_repeat_into_count(&mut draw, &odd));
-        assert_eq!(draw, draw_before);
+        let mut investigate = Effect::Investigate;
+        assert!(!try_fold_roll_result_repeat_into_count(
+            &mut investigate,
+            &odd
+        ));
+        assert_eq!(investigate, Effect::Investigate);
 
         let x_counters = put_counters(QuantityExpr::Ref {
             qty: QuantityRef::Variable {
@@ -71524,7 +71863,7 @@ mod iteration_destination_rebinding_tests {
             },
         });
         let mut counters = x_counters.clone();
-        assert!(!try_fold_die_result_repeat_into_count(&mut counters, &odd));
+        assert!(!try_fold_roll_result_repeat_into_count(&mut counters, &odd));
         assert_eq!(counters, x_counters);
     }
 }
@@ -73293,5 +73632,58 @@ mod token_population_walk_tests {
         let self_host =
             try_parse_put_zone_change_parts(&self_lower, self_text, &ctx).expect("the put parses");
         assert_eq!(self_host.attach_host, None);
+    }
+
+    /// CR 608.2k: the put clause of Shadowfax, Lord of Horses reads "lesser
+    /// power" against the trigger's object, so it needs an enclosing trigger.
+    /// The case with an earlier declared object target is made up: it checks
+    /// that the parser declines the comparison there. The nearest printed card
+    /// is Kamiz, Obscura Oculus, whose "choose another attacking creature with
+    /// lesser power" follows a declared target.
+    #[test]
+    fn put_relative_power_limit_needs_the_trigger_object() {
+        let text = "put a creature card with lesser power from your hand onto the battlefield tapped and attacking";
+        let lower = text.to_lowercase();
+        let has_power_limit = |ctx: &ParseContext| {
+            let parts = try_parse_put_zone_change_parts(&lower, text, ctx).expect("the put parses");
+            let Effect::ChangeZone {
+                target: TargetFilter::Typed(typed),
+                ..
+            } = &parts.effect
+            else {
+                panic!("expected a typed ChangeZone, got {:?}", parts.effect);
+            };
+            typed.properties.iter().any(|property| {
+                matches!(
+                    property,
+                    FilterProp::PtComparison {
+                        stat: crate::types::ability::PtStat::Power,
+                        comparator: Comparator::LT,
+                        ..
+                    }
+                )
+            })
+        };
+        let in_trigger = ParseContext {
+            in_trigger: true,
+            ..ParseContext::default()
+        };
+        assert!(
+            has_power_limit(&in_trigger),
+            "the trigger's object is the comparand"
+        );
+        assert!(
+            !has_power_limit(&ParseContext::default()),
+            "no trigger, no comparand"
+        );
+        let after_declared_target = ParseContext {
+            in_trigger: true,
+            chain_declared_object_target: Some(TargetFilter::Typed(TypedFilter::creature())),
+            ..ParseContext::default()
+        };
+        assert!(
+            !has_power_limit(&after_declared_target),
+            "an earlier declared object target suppresses the comparison"
+        );
     }
 }

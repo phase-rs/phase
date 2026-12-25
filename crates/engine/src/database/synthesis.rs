@@ -1,4 +1,5 @@
 use std::str::FromStr;
+use std::sync::Arc;
 
 use crate::database::mtgjson::{parse_mtgjson_mana_cost, AtomicCard};
 use crate::game::printed_cards::derive_colors_from_mana_cost;
@@ -617,6 +618,36 @@ pub(crate) fn equip_ability_for_keyword(keyword: &Keyword) -> Option<AbilityDefi
     // the parser's `try_parse_equip` path).
     def.ability_tag = Some(AbilityTag::Equip);
     Some(def)
+}
+
+/// CR 707.9a + CR 702.6a: the equip ability that goes with an equip keyword a
+/// copy exception adds (The Miniaturizer: "Its equip cost is equal to its mana
+/// cost"). Card load synthesizes the ability for every printed equip keyword, so
+/// a copy exception must do the same: both are then copiable values, and a
+/// characteristic equip keyword always has its ability in the same set.
+///
+/// The mana cost is a copiable value set by the same copy, so the ability's cost
+/// is written out here rather than left as a `SelfManaCost` placeholder. CR
+/// 118.6: with no mana cost the equip cost is unpayable, so no ability is
+/// installed; a `ManaCost::NoCost` cost would be read as free.
+pub(crate) fn install_copy_exception_equip_ability(
+    keyword: &Keyword,
+    mana_cost: &ManaCost,
+    abilities: &mut Arc<Vec<AbilityDefinition>>,
+) {
+    let Keyword::Equip(cost) = keyword else {
+        return;
+    };
+    let cost = match (cost, mana_cost) {
+        (ManaCost::SelfManaCost, ManaCost::NoCost) => return,
+        (ManaCost::SelfManaCost, mana_cost) => mana_cost.clone(),
+        (cost, _) => cost.clone(),
+    };
+    if let Some(ability) = equip_ability_for_keyword(&Keyword::Equip(cost)) {
+        if !abilities.contains(&ability) {
+            Arc::make_mut(abilities).push(ability);
+        }
+    }
 }
 
 pub fn synthesize_equip(face: &mut CardFace) {
@@ -5789,6 +5820,7 @@ fn build_echo_trigger(cost: EchoCost) -> TriggerDefinition {
                 .to_string(),
         );
     trigger.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         // CR 702.30a: echo cost may be mana (errata/Urza-block) or non-mana
         // ("Echo—Discard a card"). Map both to the general AbilityCost the
         // unless-pay interceptor + handle_unless_payment already understand.
@@ -5886,6 +5918,7 @@ pub(crate) fn build_cumulative_upkeep_trigger(base_cost: AbilityCost) -> Trigger
         },
     );
     sacrifice_branch.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::PerCounter {
             counter: CounterType::Age,
             target: TargetFilter::SelfRef,
@@ -7162,6 +7195,7 @@ fn build_recover_trigger(cost: ManaCost) -> TriggerDefinition {
         build_recover_self_change_zone(Zone::Exile),
     )
     .unless_pay(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana { cost },
         // CR 702.59a: "you may pay" — the controller of the Recover card pays.
         payer: TargetFilter::Controller,
@@ -19248,6 +19282,7 @@ mod echo_synthesis_tests {
         assert!(matches!(
             trigger.unless_pay.as_ref(),
             Some(UnlessPayModifier {
+                kind: _,
                 cost: AbilityCost::Mana {
                     cost: ManaCost::Cost { generic: 3, .. },
                 },

@@ -289,7 +289,7 @@ const AMBIENT_SELECTOR = "[data-ambient-motion]";
 
 /** True for a mutation that moves no card or plate: an arrow overlay drawing itself, or
  *  an endless decoration's next frame. */
-function isOverlayMutation(record: MutationRecord): boolean {
+export function isOverlayMutation(record: MutationRecord): boolean {
   if (record.type === "attributes" && record.target instanceof Element && record.target.closest(AMBIENT_SELECTOR)) return true;
   if (record.target instanceof Element && record.target.closest(OVERLAY_SELECTOR)) {
     return true;

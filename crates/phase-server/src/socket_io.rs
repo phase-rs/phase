@@ -1882,6 +1882,7 @@ mod codec_tests {
             category: LogCategory::Game,
             segments: vec![LogSegment::Text("bounded presentation fixture".repeat(512))],
             presentation: Default::default(),
+            token_image_ref: None,
         }];
         update
     }

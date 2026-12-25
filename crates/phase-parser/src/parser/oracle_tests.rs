@@ -33602,14 +33602,15 @@ fn target_pt_threshold_reflexive_modal_guard_fails_closed() {
 }
 
 /// CR 508.6 + CR 608.2c: The Commander 2017 "whenever enchanted player is
-/// attacked" curse cycle carries the rider "Each opponent attacking that player
-/// does the same." — a player-scoped replication of the antecedent effect.
-/// Before the fix the rider was an `Effect::unimplemented("attacking", …)`
-/// residual; it must now lower to a `SequentialSibling` sub_ability that CLONES
-/// the antecedent effect and iterates it over `player_scope: Opponent` (the same
-/// AST the explicit-verb riders of the cycle already produce). Fail-on-revert:
-/// walks the parsed trigger and asserts the cloned effect + scope, and that the
-/// rider residual is gone.
+/// attacked" curse cycle carries a rider for "Each opponent attacking that
+/// player". Four of the five cards print "does the same", which lowers to a
+/// `SequentialSibling` sub_ability that CLONES the antecedent effect; Curse of
+/// Bounty prints its own verb phrase ("untaps all nonland permanents they
+/// control"). Both forms iterate over
+/// `player_scope: OpponentAttackingEnchantedPlayer`.
+///
+/// Parses `oracle` as a Curse Aura and returns the execute body of its "is
+/// attacked" trigger.
 fn parse_curse(name: &str, oracle: &str) -> AbilityDefinition {
     let parsed = parse_oracle_text(
         oracle,
@@ -33711,6 +33712,101 @@ fn curse_of_vitality_rider_clones_gain_life_across_attacking_opponents() {
         !has_unimplemented(&execute),
         "no Unimplemented residual may survive: {execute:#?}"
     );
+}
+
+/// CR 508.6 + CR 701.26b: Curse of Bounty's rider prints its own verb phrase.
+/// "they" is each attacking opponent, so the untap filter is controlled by the
+/// scoped player, and the scope is the opponents attacking the enchanted player.
+#[test]
+fn curse_of_bounty_rider_scopes_untap_to_attacking_opponents() {
+    let execute = parse_curse(
+        "Curse of Bounty",
+        "Enchant player\n\
+         Whenever enchanted player is attacked, untap all nonland permanents you \
+         control. Each opponent attacking that player untaps all nonland permanents \
+         they control.",
+    );
+    let untap_all_nonland = |controller: ControllerRef| Effect::SetTapState {
+        target: TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Permanent)
+                .with_type(TypeFilter::Non(Box::new(TypeFilter::Land)))
+                .controller(controller),
+        ),
+        scope: EffectScope::All,
+        state: TapStateChange::Untap,
+    };
+
+    assert_eq!(*execute.effect, untap_all_nonland(ControllerRef::You));
+    assert_eq!(execute.player_scope, None);
+
+    let rider = execute
+        .sub_ability
+        .as_deref()
+        .expect("the rider must lower to a sub_ability");
+    assert_eq!(
+        *rider.effect,
+        untap_all_nonland(ControllerRef::ScopedPlayer)
+    );
+    assert_eq!(
+        rider.player_scope,
+        Some(PlayerFilter::OpponentAttackingEnchantedPlayer)
+    );
+    assert_eq!(rider.sub_link, SubAbilityLink::SequentialSibling);
+    assert!(
+        !has_unimplemented(&execute),
+        "no Unimplemented residual may survive: {execute:#?}"
+    );
+}
+
+/// CR 508.6 + CR 109.5: "attacking that player" selects players only, so the
+/// rider's body is the one the same sentence gives without the qualifier.
+///
+/// The riders are synthetic. Nearest printed texts: Curse of Vitality ("you gain
+/// 2 life. Each opponent attacking that player does the same."), Curse of
+/// Verbosity ("you draw a card. Each opponent attacking that player does the
+/// same.") and Liliana's Triumph ("Each opponent sacrifices a creature of their
+/// choice.").
+#[test]
+fn curse_attacking_qualifier_narrows_scope_for_any_verb() {
+    for predicate in [
+        "gains 2 life",
+        "draws a card",
+        "sacrifices a creature of their choice",
+    ] {
+        let rider = |subject: &str| {
+            let execute = parse_curse(
+                "Synthetic Curse",
+                &format!(
+                    "Enchant player\nWhenever enchanted player is attacked, untap all \
+                     nonland permanents you control. {subject} {predicate}."
+                ),
+            );
+            assert!(
+                !has_unimplemented(&execute),
+                "{subject} {predicate}: {execute:#?}"
+            );
+            *execute
+                .sub_ability
+                .unwrap_or_else(|| panic!("{subject} {predicate}: no rider"))
+        };
+
+        let unqualified = rider("Each opponent");
+        assert_eq!(
+            unqualified.player_scope,
+            Some(PlayerFilter::Opponent),
+            "{predicate}"
+        );
+        let qualified = rider("Each opponent attacking that player");
+        assert_eq!(
+            qualified.player_scope,
+            Some(PlayerFilter::OpponentAttackingEnchantedPlayer),
+            "{predicate}"
+        );
+
+        let mut expected = unqualified;
+        expected.player_scope = qualified.player_scope.clone();
+        assert_eq!(qualified, expected, "{predicate}");
+    }
 }
 
 /// CR 122.1 + CR 614.1c: "enters with N additional +1/+1 counters on it" must
@@ -36278,6 +36374,7 @@ fn demote_net_reaches_every_ability_carrier() {
     }
     fn refused_unless_pay() -> crate::types::ability::UnlessPayModifier {
         crate::types::ability::UnlessPayModifier {
+            kind: Default::default(),
             cost: refused_cost(),
             payer: TargetFilter::Controller,
         }
@@ -46239,4 +46336,197 @@ fn printed_draw_requires_the_pre_peel_clause_witness() {
             .unwrap();
         assert!(capture(&clauses).is_none());
     }
+}
+
+fn parse_named_creature(text: &str, name: &str, keywords: &[&str]) -> ParsedAbilities {
+    let keywords: Vec<String> = keywords.iter().map(|k| k.to_string()).collect();
+    parse_oracle_text(text, name, &keywords, &["Creature".to_string()], &[])
+}
+
+/// CR 707.2 + CR 608.2d: Kallist Rhoka's cast trigger is one untargeted choice made
+/// on resolution, then one swap. The second "becomes a copy" clause is part of the
+/// swap, not a later copy that would read already-copied values (CR 707.3).
+#[test]
+fn kallist_rhoka_cast_trigger_is_a_resolution_choice_and_a_copy_exchange() {
+    let parsed = parse_named_creature(
+        "Prowess, deathtouch\nWhen you cast Kallist Rhoka, you may choose a creature or planeswalker on the battlefield. Kallist Rhoka becomes a copy of that creature or planeswalker, and that creature or planeswalker becomes a copy of Kallist Rhoka.",
+        "Kallist Rhoka",
+        &["prowess", "deathtouch"],
+    );
+    assert!(!parsed_has_unimplemented(&parsed), "{parsed:?}");
+    assert!(parsed.parse_warnings.is_empty(), "{parsed:?}");
+    let [trigger] = &parsed.triggers[..] else {
+        panic!("one trigger: {parsed:?}");
+    };
+    let choice = trigger.execute.as_deref().unwrap();
+    assert!(choice.optional);
+    assert_eq!(
+        choice.target_choice_timing,
+        crate::types::ability::TargetChoiceTiming::Resolution
+    );
+    assert_eq!(
+        *choice.effect,
+        Effect::TargetOnly {
+            target: TargetFilter::Or {
+                filters: vec![
+                    TargetFilter::Typed(TypedFilter::creature()),
+                    TargetFilter::Typed(TypedFilter::new(TypeFilter::Planeswalker)),
+                ],
+            },
+        }
+    );
+    let copy = choice.sub_ability.as_deref().unwrap();
+    assert_eq!(
+        *copy.effect,
+        Effect::BecomeCopy {
+            target: TargetFilter::ParentTarget,
+            recipient: CopyRecipient::Exchange,
+            duration: Some(Duration::Permanent),
+            mana_value_limit: None,
+            additional_modifications: vec![],
+        }
+    );
+    assert!(copy.sub_ability.is_none());
+}
+
+/// CR 608.2c + CR 707.3: only one sentence is a swap. A "then" makes the second copy
+/// a later instruction.
+/// Synthetic text: Kallist Rhoka is the only printed card of this shape.
+#[test]
+fn sequential_mutual_copies_are_not_a_copy_exchange() {
+    let copies = |text: &str| {
+        let parsed = parse_named_creature(text, "Kallist Rhoka", &[]);
+        let mut node = parsed.triggers[0].execute.as_deref();
+        let mut recipients = Vec::new();
+        while let Some(def) = node {
+            if let Effect::BecomeCopy { recipient, .. } = &*def.effect {
+                recipients.push(recipient.clone());
+            }
+            node = def.sub_ability.as_deref();
+        }
+        recipients
+    };
+    let head = "When you cast Kallist Rhoka, you may choose a creature on the battlefield. Kallist Rhoka becomes a copy of that creature";
+    for tail in [
+        ". Then that creature becomes a copy of Kallist Rhoka.",
+        ", then that creature becomes a copy of Kallist Rhoka.",
+        ". That creature becomes a copy of Kallist Rhoka.",
+    ] {
+        let recipients = copies(&format!("{head}{tail}"));
+        assert_eq!(recipients.len(), 2, "{tail}: {recipients:?}");
+        assert!(
+            !recipients.contains(&CopyRecipient::Exchange),
+            "{tail}: {recipients:?}"
+        );
+    }
+    assert_eq!(
+        copies(&format!(
+            "{head}, and that creature becomes a copy of Kallist Rhoka."
+        )),
+        vec![CopyRecipient::Exchange]
+    );
+}
+
+/// CR 115.10a: a chain that pairs the untargeted choice with an announced target
+/// has no representable copy recipient, so its choice stays an honest gap rather
+/// than reporting the card as supported.
+#[test]
+fn bare_choice_beside_an_announced_target_stays_unimplemented() {
+    for (name, text) in [
+        (
+            "Cytoshape",
+            "Choose a nonlegendary creature on the battlefield. Target creature becomes a copy of that creature until end of turn.",
+        ),
+        (
+            "Polymorphous Rush",
+            "Strive — This spell costs {1}{U} more to cast for each target beyond the first.\nChoose a creature on the battlefield. Any number of target creatures you control each become a copy of that creature until end of turn.",
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &["Instant".to_string()], &[]);
+        assert!(parsed_has_unimplemented(&parsed), "{name}: {parsed:?}");
+    }
+}
+
+/// The Miniaturizer: "soospect" is its reminder text (first strike and "can't
+/// block", no duration), and both sentences of the copy ability define the token.
+#[test]
+fn the_miniaturizer_parses_without_gaps() {
+    let parsed = parse_named_creature(
+        "When The Miniaturizer enters the battlefield, soospect up to one target creature. (It gains first strike and can't block. This is different than suspecting.)\n{4}{W}, Exile a creature card from your graveyard: Create a token that's a copy of the exiled card, except it's an Equipment artifact token instead of a creature. Its equip cost is equal to its mana cost, and it has \"Equipped creature gets +X/+X, where X is this card's power.\"",
+        "The Miniaturizer",
+        &[],
+    );
+    assert!(!parsed_has_unimplemented(&parsed), "{parsed:?}");
+    assert!(parsed.parse_warnings.is_empty(), "{parsed:?}");
+
+    let soospect = parsed.triggers[0].execute.as_deref().unwrap();
+    assert!(soospect.multi_target.is_some(), "up to one: {soospect:?}");
+    let Effect::GenericEffect {
+        static_abilities,
+        duration: Some(Duration::Permanent),
+        target: Some(TargetFilter::Typed(target)),
+        ..
+    } = &*soospect.effect
+    else {
+        panic!("soospect is a continuous effect: {soospect:?}");
+    };
+    assert_eq!(*target, TypedFilter::creature());
+    assert_eq!(
+        static_abilities[0].modifications,
+        vec![
+            ContinuousModification::AddKeyword {
+                keyword: Keyword::FirstStrike,
+            },
+            ContinuousModification::AddStaticMode {
+                mode: StaticMode::CantBlock,
+            },
+        ]
+    );
+
+    let [ability] = &parsed.abilities[..] else {
+        panic!("one activated ability: {parsed:?}");
+    };
+    assert!(ability.sub_ability.is_none(), "{ability:?}");
+    let Effect::CopyTokenOf {
+        target: TargetFilter::CostPaidObject,
+        extra_keywords,
+        additional_modifications,
+        ..
+    } = &*ability.effect
+    else {
+        panic!("a token copy of the exiled card: {ability:?}");
+    };
+    assert_eq!(
+        *extra_keywords,
+        vec![Keyword::Equip(crate::types::mana::ManaCost::SelfManaCost)]
+    );
+    let [ContinuousModification::RemoveAllSubtypes {
+        set: crate::types::card_type::SubtypeSet::Artifact,
+    }, ContinuousModification::SetCardTypes { core_types }, ContinuousModification::AddSubtype { subtype }, ContinuousModification::GrantStaticAbility { definition }] =
+        &additional_modifications[..]
+    else {
+        panic!("{additional_modifications:?}");
+    };
+    assert_eq!(*core_types, vec![CoreType::Artifact]);
+    assert_eq!(subtype, "Equipment");
+    let source_power = QuantityExpr::ClampMin {
+        inner: Box::new(QuantityExpr::Ref {
+            qty: QuantityRef::Power {
+                scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
+        }),
+        minimum: 0,
+    };
+    assert_eq!(
+        definition.modifications,
+        vec![
+            ContinuousModification::AddDynamicPower {
+                value: source_power.clone(),
+            },
+            ContinuousModification::AddDynamicToughness {
+                value: source_power,
+            },
+        ]
+    );
 }

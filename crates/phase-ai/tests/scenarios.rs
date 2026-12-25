@@ -5,9 +5,11 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io::Read;
 
+use engine::database::CardDatabase;
 use engine::game::combat::{AttackTarget, AttackerInfo, CombatState};
 use engine::game::engine::apply_as_current;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     ChoiceType, Effect, EffectKind, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
 };
@@ -24,6 +26,7 @@ use engine::types::log::{LogCategory, LogSegment};
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 use phase_ai::auto_play::{run_ai_actions, run_ai_actions_bounded, run_driver_loop, DriverExit};
 use phase_ai::choose_action;
 use phase_ai::config::{create_config, AiConfig, AiDifficulty, Platform};
@@ -2414,6 +2417,42 @@ fn ai_declines_a_propaganda_tax_that_outprices_the_attack() {
         "a declined tax must never open the prompt, got {:?}",
         runner.state().waiting_for
     );
+}
+
+/// CR 510.1a + CR 508.1h: the stake a taxed attack threatens is the damage it
+/// assigns. Under Felothar a 0/4 Wall of Omens assigns 4, which is worth
+/// Propaganda's {2}; Birds of Paradise assign 1 there, which is not.
+#[test]
+fn ai_prices_a_taxed_attack_by_the_damage_it_assigns() {
+    let db = CardDatabase::from_integration_fixture_cached().expect("integration card fixture");
+    for (card, attacks) in [("Wall of Omens", true), ("Birds of Paradise", false)] {
+        let mut scenario = GameScenario::new();
+        scenario.add_real_card(P0, "Propaganda", Zone::Battlefield, &db);
+        let felothar = scenario.add_real_card(P1, "Felothar the Steadfast", Zone::Battlefield, &db);
+        let attacker = scenario.add_real_card(P1, card, Zone::Battlefield, &db);
+        for _ in 0..6 {
+            scenario.add_basic_land(P1, ManaColor::Green);
+        }
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.objects.get_mut(&felothar).unwrap().tapped = true;
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.phase = Phase::DeclareAttackers;
+        state.turn_number = 2;
+        engine::game::layers::evaluate_layers(state);
+        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(state);
+        assert!(
+            engine::game::combat::attack_tax_is_affordable(
+                runner.state(),
+                &[(attacker, AttackTarget::Player(P0))],
+            ),
+            "premise: six lands cover the {{2}} tax on {card}"
+        );
+
+        let (_, declared) = ai_declared_attackers(&runner);
+        assert_eq!(declared == [attacker], attacks, "{card}: {declared:?}");
+    }
 }
 
 /// The taxed declare → pay round trip must TERMINATE under the host loop.

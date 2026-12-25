@@ -78,7 +78,7 @@ pub(super) fn admitted(r: &GameRunner, id: ObjectId) -> AdditionalCostInstanceKe
     key
 }
 
-fn sacrifice(
+pub(super) fn sacrifice(
     r: &mut GameRunner,
     key: AdditionalCostInstanceKey,
     eligible: &[ObjectId],
@@ -106,7 +106,9 @@ fn sacrifice(
             .context
             .additional_cost_payments
             .iter()
-            .filter(|p| p.origin == Origin::Bargain)
+            .filter(|p| p.origin == key.origin
+                && p.origin_ordinal == key.origin_ordinal
+                && p.grant_source == key.grant_source)
             .count(),
         1
     );
@@ -398,13 +400,19 @@ fn printed_22() {
 
 #[track_caller]
 fn reject(r: &GameRunner, edit: impl FnOnce(&mut GameState)) {
+    reject_family(r, &question(), edit)
+}
+#[track_caller]
+fn reject_family(r: &GameRunner, family: &Value, edit: impl FnOnce(&mut GameState)) {
     let before = checkpoint(r.state());
     let good = choice(r, P0);
-    assert_eq!(good["question"]["family"], question());
+    assert_eq!(&good["question"]["family"], family);
+    assert_binary_answers(r);
     let mut bad = r.state().clone();
     edit(&mut bad);
     assert_ne!(checkpoint(&bad), before);
     withheld(&bad);
+    assert_binary_answers(r);
     assert_eq!(choice(r, P0), good);
     assert_eq!(checkpoint(r.state()), before);
 }
@@ -628,12 +636,14 @@ fn conditional_land_boundary() {
 fn live_offer_and_announcement_identity() {
     let (r, id, bear) = mirror();
     admitted(&r, id);
-    let r = &r;
+    announcement_faults(&r, id, bear, &question());
+}
+pub(super) fn announcement_faults(r: &GameRunner, id: ObjectId, bear: ObjectId, family: &Value) {
     super::buyback::check_announcement(r, id, bear);
     let (s, k) = board("Pouncing Kavu", "CCCRR");
     let kr = start(s, k);
     for i in 0..15 {
-        reject(r, |s| {
+        reject_family(r, family, |s| {
             let WaitingFor::OptionalCostChoice {
                 player,
                 pending_cast: p,
@@ -665,7 +675,7 @@ fn live_offer_and_announcement_identity() {
         });
     }
     for i in 0..8 {
-        reject(r, |s| {
+        reject_family(r, family, |s| {
             let o = s.objects.get_mut(&id).unwrap();
             match i {
                 0 => o.is_copy = true,
@@ -688,7 +698,7 @@ fn live_offer_and_announcement_identity() {
     no_db.card_db = None;
     withheld(&no_db);
     for i in 0..6 {
-        reject(r, |s| {
+        reject_family(r, family, |s| {
             let WaitingFor::OptionalCostChoice {
                 origin,
                 times_kicked,
@@ -723,8 +733,10 @@ fn prior_records_and_no_other_obligation() {
     card(&mut s, P0, "Memnite", Zone::Battlefield);
     let r = start(s, id);
     admitted(&r, id);
-    let r = &r;
-    let edit = |f: fn(&mut PendingCast)| reject(r, |s| f(pending(s)));
+    debt_faults(&r, id, bear, &question());
+}
+pub(super) fn debt_faults(r: &GameRunner, id: ObjectId, bear: ObjectId, family: &Value) {
+    let edit = |f: fn(&mut PendingCast)| reject_family(r, family, |s| f(pending(s)));
     edit(|p| p.ability.context.additional_cost_paid = true);
     edit(|p| p.ability.context.additional_cost_payment_count = 1);
     edit(|p| {
@@ -739,14 +751,14 @@ fn prior_records_and_no_other_obligation() {
         Payment::new(Origin::Bargain, 0),
         Payment::new(Origin::Casualty, 1),
     ] {
-        reject(r, |s| {
+        reject_family(r, family, |s| {
             pending(s)
                 .ability
                 .context
                 .additional_cost_payments
                 .push(row.clone())
         });
-        reject(r, |s| {
+        reject_family(r, family, |s| {
             s.objects
                 .get_mut(&id)
                 .unwrap()
@@ -762,7 +774,7 @@ fn prior_records_and_no_other_obligation() {
     edit(|p| p.ability.context.chosen_modes.push(0));
     edit(|p| p.ability.context.gift_recipient = Some(P1));
     edit(|p| p.ability.context.alternative_mana_cost_paid = true);
-    reject(r, |s| {
+    reject_family(r, family, |s| {
         pending(s)
             .deferred_tapped_permanents
             .push(DeferredSpellTap {
@@ -771,11 +783,11 @@ fn prior_records_and_no_other_obligation() {
                 replicate_ordinal: None,
             })
     });
-    reject(r, |s| {
+    reject_family(r, family, |s| {
         pending(s).blight_in_flight = Some(ObjectIncarnationRef::of(bear, 0))
     });
-    reject(r, |s| pending(s).convoked_creatures.push(bear));
-    reject(r, |s| pending(s).delved_cards.push(bear));
+    reject_family(r, family, |s| pending(s).convoked_creatures.push(bear));
+    reject_family(r, family, |s| pending(s).delved_cards.push(bear));
     edit(|p| p.unpaid_replicate_energy = 1);
     edit(|p| p.ability.context.kickers_paid.push(First));
     edit(|p| p.additional_cost_decided = true);
@@ -795,12 +807,7 @@ fn prior_records_and_no_other_obligation() {
         })
     });
     edit(|p| p.cost_reduction_election = Some(Default::default()));
-    reject(r, |s| {
-        let bear = *s
-            .battlefield
-            .iter()
-            .find(|id| s.objects[id].controller == P0 && s.objects[id].name == "Memnite")
-            .unwrap();
+    reject_family(r, family, |s| {
         pending(s)
             .deferred_sacrificed_permanents
             .push(DeferredSpellSacrifice::Selected {
@@ -829,32 +836,32 @@ fn prior_records_and_no_other_obligation() {
     });
     let obj = &r.state().objects[&bear];
     let snap = CostPaidObjectSnapshot::capture(obj, obj.snapshot_for_mana_spent());
-    reject(r, |s| {
+    reject_family(r, family, |s| {
         pending(s).ability.cost_paid_object = Some(snap.clone())
     });
-    reject(r, |s| {
+    reject_family(r, family, |s| {
         pending(s)
             .ability
             .cost_paid_objects
             .push(CostPaidObjectRecord::Captured(snap.clone()))
     });
-    reject(r, |s| {
+    reject_family(r, family, |s| {
         s.objects.get_mut(&id).unwrap().cast_cost_paid_object = Some(snap)
     });
-    reject(r, |s| {
+    reject_family(r, family, |s| {
         s.objects
             .get_mut(&id)
             .unwrap()
             .additional_cost_payment_count = 2
     });
-    reject(r, |s| {
+    reject_family(r, family, |s| {
         s.objects.get_mut(&id).unwrap().additional_cost_payments =
             vec![Payment::new(Origin::Bargain, 1); 2]
     });
-    reject(r, |s| {
+    reject_family(r, family, |s| {
         s.objects.get_mut(&id).unwrap().kickers_paid.push(First)
     });
-    reject(r, |s| {
+    reject_family(r, family, |s| {
         s.objects.get_mut(&id).unwrap().gift_recipient = Some(P1)
     });
 }
@@ -1635,16 +1642,16 @@ fn hidden_bargain() {
     }
 }
 
+pub(super) fn capture(r: &GameRunner, seat: PlayerId) -> Value {
+    let mut frame = super::kicker::capture(r, seat);
+    let filtered = filter_state_for_viewer(r.state(), seat);
+    let interaction =
+        engine::game::interaction::derive_viewer_interaction(r.state(), &filtered, seat);
+    assert_eq!(interaction.opportunities.len(), 1);
+    frame["interaction"] = json!(interaction);
+    frame
+}
 pub(super) fn record_frames(frames: &mut Value) {
-    let capture = |r: &GameRunner, seat| {
-        let mut frame = super::kicker::capture(r, seat);
-        let filtered = filter_state_for_viewer(r.state(), seat);
-        let interaction =
-            engine::game::interaction::derive_viewer_interaction(r.state(), &filtered, seat);
-        assert_eq!(interaction.opportunities.len(), 1);
-        frame["interaction"] = json!(interaction);
-        frame
-    };
     let (mut r, id, _) = mirror();
     admitted(&r, id);
     frames["Bargain"] = capture(&r, P0);
@@ -1753,7 +1760,7 @@ fn overlapping_types() {
     }
 }
 
-fn grant_next(s: &mut GameState, source: ObjectId, keyword: Keyword) {
+pub(super) fn grant_next(s: &mut GameState, source: ObjectId, keyword: Keyword) {
     use engine::types::game_state::{NextSpellModifier, PendingNextSpellModifier};
     s.pending_next_spell_modifiers
         .push(PendingNextSpellModifier {

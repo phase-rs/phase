@@ -1308,6 +1308,8 @@ fn live_frames() -> Value {
     record_legacy_frames(&mut frames);
     super::repeatable::record_frames(&mut frames);
     super::bargain::record_frames(&mut frames);
+    super::casualty::record_frames(&mut frames);
+    super::teamwork::record_frames(&mut frames);
     frames
 }
 
@@ -1352,7 +1354,6 @@ fn record_legacy_frames(frames: &mut Value) {
     }
     for (label, name, budget) in [
         ("GiftTreasure", "Bilbo's Gambit", "CW"),
-        ("Casualty", "Make Disappear", "CU"),
         ("Force", "Force of Will", "CCCUU"),
     ] {
         let (mut r, _, shock, _) = response(name, budget);
@@ -1361,8 +1362,6 @@ fn record_legacy_frames(frames: &mut Value) {
         }
         record(label, &r);
     }
-    record("Teamwork", &super::kicker::teamwork_offer().0);
-    record("Conspire", &super::kicker::conspire_offer().0);
     record("Mandatory", &super::kicker::mandatory_offer().0);
     record("Behold", &behold().0);
 }
@@ -1398,6 +1397,22 @@ fn offspring_serde() {
             assert_eq!(serde_json::to_value(decoded).unwrap(), *view);
             let cost = &frame["wait"]["data"]["cost"]["data"]["cost"]["cost"];
             let family = match name.as_str() {
+                "TeamworkBeast" => super::teamwork::question(Some(1)),
+                "TeamworkCrossover" | "TeamworkDelegated" | "TeamworkOwner" | "TeamworkRecast" => {
+                    super::teamwork::question(Some(2))
+                }
+                "TeamworkHeroic" => super::teamwork::question(Some(3)),
+                "Teamwork" => super::teamwork::question(Some(4)),
+                "TeamworkHeroes" => super::teamwork::question(Some(5)),
+                "Conspire" | "ConspireDiscovery" | "ConspireOwner" | "ConspireDelegated"
+                | "ConspireRecast" => super::teamwork::question(None),
+                "Casualty" | "CasualtyChat" | "CasualtyOwner" | "CasualtyDelegated" => {
+                    super::casualty::question(1)
+                }
+                "CasualtyJoin" | "CasualtyLight" | "CasualtySwap" | "CasualtyRecast" => {
+                    super::casualty::question(2)
+                }
+                "CasualtyProfits" | "CasualtyShipment" => super::casualty::question(3),
                 "Bargain" | "BargainTorch" | "BargainIce" | "BargainNegotiator"
                 | "BargainDelegated" | "BargainRecast" => {
                     json!({"type":"Once","cost":{"type":"Bargain"}})

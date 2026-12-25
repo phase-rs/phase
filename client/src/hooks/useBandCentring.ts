@@ -1,9 +1,18 @@
 import { useLayoutEffect } from "react";
 
 import { screenScale } from "../utils/screenScale.ts";
+import { translateX } from "./boardColumnInsets.ts";
 
 /** Clear space kept between the band and the piles widget or the action rail. */
 const MIN_GAP_PX = 12;
+
+/** Where a card stands in its slot. A held card, or one on its way home, is painted elsewhere, and one
+ *  that just got a new slot still has the shift from its old one: neither makes the hand wider. */
+function slotBox(card: HTMLElement): { left: number; right: number } {
+  const { left, right } = card.getBoundingClientRect();
+  const shift = translateX(card);
+  return { left: left - shift, right: right - shift };
+}
 
 /**
  * Centres the hand's fan and the bar's strip together with equal gaps in the free room. Piles on the left
@@ -78,13 +87,13 @@ export function useBandCentring(active: boolean): void {
       const baseCentre = roomCentre + (padLeft - padRight) / 2;
       const boardBox = board?.getBoundingClientRect();
       const boardCentre = boardBox && boardBox.width > 0 ? boardBox.left + boardBox.width / 2 : roomCentre;
-      const slotBox = slot.getBoundingClientRect();
+      const barBox = slot.getBoundingClientRect();
       const handBox = hand?.getBoundingClientRect();
-      const bandTop = Math.min(slotBox.top, handBox?.top ?? slotBox.top);
-      const bandBottom = Math.max(slotBox.bottom, handBox?.bottom ?? slotBox.bottom);
+      const bandTop = Math.min(barBox.top, handBox?.top ?? barBox.top);
+      const bandBottom = Math.max(barBox.bottom, handBox?.bottom ?? barBox.bottom);
       // The hand's box is its fan plus 1rem each side, but the fan's end cards turn outward and their painted corners
       // reach past that box: the reach is the cards' own span. The strip is the row plus its even padding (14 per 30px of height).
-      const cards = hand ? Array.from(hand.querySelectorAll<HTMLElement>("[data-hand-card]"), (card) => card.getBoundingClientRect()) : [];
+      const cards = hand ? Array.from(hand.querySelectorAll<HTMLElement>("[data-hand-card]"), slotBox) : [];
       const reach = cards.length > 0 ? Math.max(...cards.map((box) => box.right)) - Math.min(...cards.map((box) => box.left)) : 0;
       const fan = Math.max(handBox?.width ?? 0, reach);
       const row = frame?.getBoundingClientRect();
