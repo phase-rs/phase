@@ -7553,8 +7553,9 @@ fn resolution_division_candidates(state: &GameState, ability: &ResolvedAbility) 
 ///
 /// Each arm mirrors `targeting::resolve_effect_player_ref` read-for-read with
 /// NO additional existence/phasing conjuncts; the living-vs-departed
-/// classification is the single trailing `is_alive` discriminator (a departed
-/// seat never survives the P2 filter, so it is the correct one).
+/// classification is the single trailing `is_alive` discriminator (a seat
+/// frozen into the turn's range snapshot can depart mid-turn, so `is_alive`
+/// is what distinguishes departed from living out-of-range).
 fn unfiltered_divider_seat(
     state: &GameState,
     ability: &ResolvedAbility,

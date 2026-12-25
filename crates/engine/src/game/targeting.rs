@@ -2737,6 +2737,24 @@ pub(crate) fn scoped_player_target_is_illegal(
     })
 }
 
+/// CR 801.5c (C3): read the declared-player seat ignoring stack target
+/// legality (`illegal_target_slots`), while still requiring the player to be
+/// alive. Used to distinguish a living out-of-range announced chooser (who
+/// substitutes to `closest_chooser_left`) from a departed/absent one.
+pub(crate) fn resolve_live_declared_player_ignoring_legality(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    group: crate::types::ability::ChosenGroupId,
+) -> Option<PlayerId> {
+    let root = resolving_root_ability(state, ability);
+    let Some(local) = super::ability_utils::declared_group_player_slot(root, group) else {
+        return carried_declared_player(state, root, group);
+    };
+    let (_slot, player) = local?;
+    super::players::is_alive(state, player).then_some(player)
+}
+}
+
 /// CR 608.2c + CR 608.2b + CR 800.4a: read the local group's announced players
 /// from the resolving root, omitting illegal targets and players who left the game.
 pub(crate) fn live_declared_group_players(

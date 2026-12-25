@@ -3348,14 +3348,52 @@ fn resolve_chooser(
             )
         }),
         // CR 608.2b: an announced player who is no longer a legal target names nobody.
+        // CR 801.5c (C3): under an active range snapshot, an announced player who is
+        // alive but outside the controller's range of influence cannot make the choice,
+        // so the closest opponent left of the controller makes it instead — mirroring
+        // the legacy targeted-opponent arm above, including stack-illegal slots whose
+        // target dropped out of range.
         ZoneChoiceChooser::DeclaredPlayer { group } => {
-            crate::game::targeting::resolve_live_declared_player(state, ability, group).ok_or_else(
-                || {
-                    EffectError::MissingParam(
-                        "ChooseFromZone declared-player chooser names no player".to_string(),
+            if let Some(player) =
+                crate::game::targeting::resolve_live_declared_player(state, ability, group)
+            {
+                if crate::game::range::player_in_range_opt(
+                    state.range_snapshot.as_ref(),
+                    ability.controller,
+                    player,
+                ) {
+                    return Ok(player);
+                }
+                return Ok(players::closest_chooser_left(
+                    state,
+                    ability.controller,
+                    crate::types::ability::PlayerRelation::Opponent,
+                )
+                .unwrap_or(ability.controller));
+            }
+            if state.range_snapshot.is_some() {
+                if let Some(raw) =
+                    crate::game::targeting::resolve_live_declared_player_ignoring_legality(
+                        state, ability, group,
                     )
-                },
-            )
+                {
+                    if !crate::game::range::player_in_range_opt(
+                        state.range_snapshot.as_ref(),
+                        ability.controller,
+                        raw,
+                    ) {
+                        return Ok(players::closest_chooser_left(
+                            state,
+                            ability.controller,
+                            crate::types::ability::PlayerRelation::Opponent,
+                        )
+                        .unwrap_or(ability.controller));
+                    }
+                }
+            }
+            Err(EffectError::MissingParam(
+                "ChooseFromZone declared-player chooser names no player".to_string(),
+            ))
         }
     }
 }

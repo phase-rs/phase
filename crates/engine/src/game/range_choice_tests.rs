@@ -44,12 +44,13 @@ use crate::game::scenario::{GameRunner, GameScenario};
 use crate::types::ability::ChoiceValue;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, CardSelectionMode, CastingPermission, ChoiceType,
-    Comparator, ContinuousModification, ControllerRef, CostRecipientSelection, DamageSource,
-    DistributedZoneChoice, Duration, Effect, GuessSubject, LibraryTopDisclosure, ModalChoice,
-    ObjectScope, PerPlayerScope, PileChooser, PileSeparator, PileSource, PlayerFilter, PlayerScope,
-    PowerTargetSlot, QuantityExpr, QuantityRef, ResolvedAbility, StaticDefinition, SubAbilityLink,
-    TargetFilter, TargetRef, TargetSelectionMode, TypedFilter, VoterScope,
-    ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner,
+    ChosenGroupId, Comparator, ContinuousModification, ControllerRef, CostRecipientSelection,
+    DamageSource, DistributedZoneChoice, Duration, Effect, EffectError, GuessSubject,
+    LibraryTopDisclosure, ModalChoice, ObjectScope, PerPlayerScope, PileChooser, PileSeparator,
+    PileSource, PlayerFilter, PlayerScope, PowerTargetSlot, QuantityExpr, QuantityRef,
+    ResolvedAbility, StaticDefinition, SubAbilityLink, TargetFilter, TargetRef,
+    TargetSelectionMode, TypedFilter, VoterScope, ZoneChoiceCandidateSource, ZoneChoiceChooser,
+    ZoneOwner,
 };
 use crate::types::actions::GameAction;
 use crate::types::card_type::CoreType;
@@ -57,9 +58,10 @@ use crate::types::counter::CounterType;
 use crate::types::events::{ClashResult, GameEvent, LossReason};
 use crate::types::format::{FormatConfig, RangeOfInfluenceConfig};
 use crate::types::game_state::{
-    CopyChoiceMode, DistributionScope, DistributionUnit, GameState, PileSide, WaitingFor,
+    CastingVariant, CopyChoiceMode, DistributionScope, DistributionUnit, GameState, PileSide,
+    StackEntry, StackEntryKind, WaitingFor,
 };
-use crate::types::identifiers::{ObjectId, TrackedSetId};
+use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
 use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use crate::types::phase::Phase;
 use crate::types::player::{PlayerId, PlayerStatus};
@@ -764,6 +766,194 @@ fn zone_choice_targeted_opponent_in_range_asked_directly() {
         other => panic!("expected P5's zone choice, got {other:?}"),
     }
     let _ = o1;
+}
+
+fn declared_player_zone_choice_root(
+    declared_target: PlayerId,
+    source: ObjectId,
+    controller: PlayerId,
+) -> (ResolvedAbility, ChosenGroupId) {
+    let group = ChosenGroupId::declared_player(0);
+    let mut inner = zone_choice_ability(
+        ZoneChoiceChooser::DeclaredPlayer { group },
+        ZoneOwner::AllOwners,
+        vec![],
+        source,
+        controller,
+    );
+    inner.kind = AbilityKind::Spell;
+    let mut root = ResolvedAbility::new(
+        Effect::TargetOnly {
+            target: TargetFilter::Opponent,
+        },
+        vec![TargetRef::Player(declared_target)],
+        source,
+        controller,
+    );
+    root.kind = AbilityKind::Spell;
+    root.declares_chosen_group = Some(group);
+    root.sub_ability = Some(Box::new(inner));
+    (root, group)
+}
+
+/// V-P3a-06 (DeclaredPlayer, stack-illegal): a declared opponent marked
+/// illegal by CR 608.2b/801.4 on the stack path still substitutes to the
+/// closest opponent left (CR 801.5c), with the dual-range pool.
+#[test]
+fn zone_choice_declared_player_out_of_range_stack_illegal_falls_back() {
+    let mut scenario = six_seat_range_one();
+    let source = scenario.add_land(p(0), "Source Land").id();
+    let o0 = scenario.add_vanilla(p(0), 2, 2);
+    let o1 = scenario.add_vanilla(p(1), 2, 2);
+    let mut runner = scenario.build();
+    begin_limited(&mut runner);
+
+    let (root, _group) = declared_player_zone_choice_root(p(3), source, p(0));
+    let mut stack_root = root.clone();
+    stack_root.illegal_target_slots = vec![0];
+    let inner = root.sub_ability.as_ref().unwrap().as_ref().clone();
+    runner.state_mut().stack.push_back(StackEntry {
+        id: ObjectId(999_001),
+        source_id: source,
+        controller: p(0),
+        kind: StackEntryKind::Spell {
+            card_id: CardId(0),
+            ability: Some(Box::new(stack_root)),
+            casting_variant: CastingVariant::Normal,
+            actual_mana_spent: 0,
+        },
+    });
+    let mut events = Vec::new();
+    crate::game::effects::resolve_ability_chain(runner.state_mut(), &inner, &mut events, 0)
+        .expect("out-of-range declared chooser must fall back, not MissingParam");
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseFromZoneChoice { player, cards, .. } => {
+            assert_eq!(*player, p(1), "out-of-range P3 replaced by fallback P1");
+            assert_eq!(
+                cards.iter().copied().collect::<BTreeSet<_>>(),
+                BTreeSet::from([o0, o1]),
+                "the fallback chooses over the dual pool"
+            );
+        }
+        other => panic!("expected fallback's zone choice, got {other:?}"),
+    }
+}
+
+/// V-P3a-06 (DeclaredPlayer, off-stack live): an out-of-range declared
+/// opponent on the live (unstamped) path also substitutes to the closest
+/// opponent left (CR 801.5c).
+#[test]
+fn zone_choice_declared_player_out_of_range_live_falls_back() {
+    let mut scenario = six_seat_range_one();
+    let source = scenario.add_land(p(0), "Source Land").id();
+    let o0 = scenario.add_vanilla(p(0), 2, 2);
+    let o1 = scenario.add_vanilla(p(1), 2, 2);
+    let mut runner = scenario.build();
+    begin_limited(&mut runner);
+
+    let (root, _group) = declared_player_zone_choice_root(p(3), source, p(0));
+    let inner = root.sub_ability.as_ref().unwrap().as_ref().clone();
+    runner.state_mut().stack.push_back(StackEntry {
+        id: ObjectId(999_003),
+        source_id: source,
+        controller: p(0),
+        kind: StackEntryKind::Spell {
+            card_id: CardId(0),
+            ability: Some(Box::new(root)),
+            casting_variant: CastingVariant::Normal,
+            actual_mana_spent: 0,
+        },
+    });
+    let mut events = Vec::new();
+    crate::game::effects::resolve_ability_chain(runner.state_mut(), &inner, &mut events, 0)
+        .expect("live out-of-range declared chooser must fall back");
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseFromZoneChoice { player, cards, .. } => {
+            assert_eq!(*player, p(1), "out-of-range P3 replaced by fallback P1");
+            assert_eq!(
+                cards.iter().copied().collect::<BTreeSet<_>>(),
+                BTreeSet::from([o0, o1]),
+                "the fallback chooses over the dual pool"
+            );
+        }
+        other => panic!("expected fallback's zone choice, got {other:?}"),
+    }
+}
+
+/// V-P3a-06 (DeclaredPlayer hostile): an in-range declared opponent is asked
+/// directly, never substituted.
+#[test]
+fn zone_choice_declared_player_in_range_asked_directly() {
+    let mut scenario = six_seat_range_one();
+    let source = scenario.add_land(p(0), "Source Land").id();
+    let o0 = scenario.add_vanilla(p(0), 2, 2);
+    let o1 = scenario.add_vanilla(p(1), 2, 2);
+    let o5 = scenario.add_vanilla(p(5), 2, 2);
+    let mut runner = scenario.build();
+    begin_limited(&mut runner);
+
+    let (root, _group) = declared_player_zone_choice_root(p(5), source, p(0));
+    let inner = root.sub_ability.as_ref().unwrap().as_ref().clone();
+    runner.state_mut().stack.push_back(StackEntry {
+        id: ObjectId(999_004),
+        source_id: source,
+        controller: p(0),
+        kind: StackEntryKind::Spell {
+            card_id: CardId(0),
+            ability: Some(Box::new(root)),
+            casting_variant: CastingVariant::Normal,
+            actual_mana_spent: 0,
+        },
+    });
+    let mut events = Vec::new();
+    crate::game::effects::resolve_ability_chain(runner.state_mut(), &inner, &mut events, 0)
+        .expect("in-range declared chooser must resolve directly");
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseFromZoneChoice { player, cards, .. } => {
+            assert_eq!(*player, p(5), "in-range P5 asked directly, no fallback");
+            assert_eq!(
+                cards.iter().copied().collect::<BTreeSet<_>>(),
+                BTreeSet::from([o0, o5]),
+                "P5's pool is P5-range ∩ P0-range"
+            );
+        }
+        other => panic!("expected P5's zone choice, got {other:?}"),
+    }
+    let _ = o1;
+}
+
+/// V-P3a-06 (DeclaredPlayer departed): a departed declared opponent still
+/// returns `MissingParam` (no substitution for CR 800.4a).
+#[test]
+fn zone_choice_declared_player_departed_returns_missing_param() {
+    let mut scenario = six_seat_range_one();
+    let source = scenario.add_land(p(0), "Source Land").id();
+    let _o0 = scenario.add_vanilla(p(0), 2, 2);
+    let mut runner = scenario.build();
+    begin_limited(&mut runner);
+    runner.state_mut().players[3].is_eliminated = true;
+
+    let (root, _group) = declared_player_zone_choice_root(p(3), source, p(0));
+    let mut stack_root = root.clone();
+    stack_root.illegal_target_slots = vec![0];
+    let inner = root.sub_ability.as_ref().unwrap().as_ref().clone();
+    runner.state_mut().stack.push_back(StackEntry {
+        id: ObjectId(999_002),
+        source_id: source,
+        controller: p(0),
+        kind: StackEntryKind::Spell {
+            card_id: CardId(0),
+            ability: Some(Box::new(stack_root)),
+            casting_variant: CastingVariant::Normal,
+            actual_mana_spent: 0,
+        },
+    });
+    let mut events = Vec::new();
+    let result = crate::game::effects::resolve_effect(runner.state_mut(), &inner, &mut events);
+    assert!(
+        matches!(result, Err(EffectError::MissingParam(_))),
+        "departed declared chooser must remain MissingParam, got {result:?}"
+    );
 }
 
 /// Attach `effects` (head-first) to a tapped-cost artifact ability, the
@@ -3151,6 +3341,18 @@ fn toymaker_zero_in_range_fallback_guesses_without_designation() {
         Zone::Battlefield,
         "a wrong guess must not sacrifice the enchantment"
     );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "wrong guess must settle cleanly to Priority with no second prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "wrong guess must drain cleanly"
+    );
+    assert_eq!(runner.state().players[0].hand.len(), p0_hand_before + 1);
+    assert_eq!(runner.state().objects[&trap].zone, Zone::Battlefield);
 }
 
 /// V-P3a-26: the 0-board fallback's CORRECT guess sacrifices (in-range
@@ -3170,6 +3372,18 @@ fn toymaker_zero_in_range_fallback_correct_guess_sacrifices() {
         Zone::Graveyard,
         "a right guess sacrifices the enchantment"
     );
+    assert_eq!(runner.state().players[0].hand.len(), p0_hand_before);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "right guess must settle cleanly to Priority with no second prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "right guess must drain cleanly"
+    );
+    assert_eq!(runner.state().objects[&trap].zone, Zone::Graveyard);
     assert_eq!(runner.state().players[0].hand.len(), p0_hand_before);
 }
 
