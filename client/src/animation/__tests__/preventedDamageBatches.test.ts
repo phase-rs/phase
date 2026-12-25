@@ -211,7 +211,7 @@ describe("prevented damage batches written by the engine", () => {
     ["passage_then_comeuppance", [["War Mammoth", "player", 0, [3]], ["Comeuppance", "War Mammoth", 0, [3]]]],
     ["comeuppance_mixed", [
       ["War Mammoth", "player", 0, [3]], ["Comeuppance", "War Mammoth", 3, []],
-      ["Grizzly Bears", "Hill Giant", 2, []], ["Hill Giant", "Grizzly Bears", 3, []],
+      ["Hill Giant", "Grizzly Bears", 3, []], ["Grizzly Bears", "Hill Giant", 2, []],
     ]],
   ])("%s: the attacker swings before Comeuppance deals back", (name, hits) => {
     expect(play(name)).toEqual([{ hits, shields: [] }]);
