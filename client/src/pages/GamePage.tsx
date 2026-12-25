@@ -236,12 +236,7 @@ import { useAnimationStore } from "../stores/animationStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { skipsDrawMotion } from "../animation/cardFlightTiming.ts";
-import {
-  absentSeat,
-  clearAbsenceOnReturn,
-  raiseSeatAbsence,
-  useClearEndedAbsences,
-} from "../game/seatAbsence.ts";
+import { applyAwaitedSeats, useClearEndedAbsences } from "../game/seatAbsence.ts";
 import { MULLIGAN_REVIEW_OVERLAP } from "../components/hand/handFanPresentation.ts";
 import {
   FORMAT_DEFAULTS,
@@ -522,7 +517,6 @@ export function GamePage() {
         retryRefusedPreviews();
         if (event.resolution === "approved") {
           useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
-          useMultiplayerStore.getState().doubtAbsences();
         }
         const toastKey = TAKEBACK_RESOLUTION_TOAST_KEYS[event.resolution];
         if (toastKey !== null) {
@@ -550,24 +544,17 @@ export function GamePage() {
       case "waitingForOpponent":
         setWaitingForOpponent(true);
         break;
-      case "opponentDisconnected": {
-        setOpponentDisconnected(true);
-        const seat = absentSeat(event.playerId, useMultiplayerStore.getState().activePlayerId);
-        raiseSeatAbsence(seat, event.newestSnapshot);
-        useMultiplayerStore.getState().showToast(
-          t("gamePage.toasts.playerDisconnected", { name: getPlayerDisplayName(seat) }),
-          {
-            countdownSeconds: event.graceSeconds,
-            key: playerToastKey(seat),
-          },
+      case "awaitedSeats":
+        setOpponentDisconnected(
+          applyAwaitedSeats(event.seats, (seat) =>
+            t("gamePage.toasts.playerDisconnected", { name: getPlayerDisplayName(seat) }),
+          ),
         );
         break;
-      }
-      case "opponentReconnected": {
-        const seat = absentSeat(event.playerId, useMultiplayerStore.getState().activePlayerId);
-        if (!clearAbsenceOnReturn(seat, event.newestSnapshot)) setOpponentDisconnected(false);
+      // The old notices stay for announcement cuts; AwaitedSeats is the only wait list.
+      case "opponentDisconnected":
+      case "opponentReconnected":
         break;
-      }
       case "reconnecting":
         setReconnectState({
           status: "reconnecting",
@@ -576,7 +563,6 @@ export function GamePage() {
         });
         break;
       case "reconnected":
-        useMultiplayerStore.getState().doubtAbsences();
         setReconnectState({ status: "idle" });
         break;
       case "reconnectFailed":

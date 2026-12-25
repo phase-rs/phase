@@ -1779,9 +1779,6 @@ interface MultiplayerState {
   compatibilityPlayerCount: number | null;
   // Per-player connection tracking (ephemeral — not persisted)
   disconnectedPlayers: Set<number>;
-  // What each server absence notice was raised against, by seat. A seat of
-  // `disconnectedPlayers` with no entry had no state to compare with.
-  absenceBaselines: Map<number, AbsenceBaseline>;
   // Action round-trip tracking (ephemeral — not persisted)
   actionPending: boolean;
   latencyMs: number | null;
@@ -1798,14 +1795,6 @@ interface MultiplayerState {
   // null before the first hello; updated when the hosting WS or the game WS
   // completes its handshake.
   serverInfo: ServerInfo | null;
-}
-
-/** What was known when a seat was announced away. */
-export interface AbsenceBaseline {
-  /** Whether the newest state received had the seat out of the game. */
-  alreadyOut: boolean;
-  /** Set by `doubtAbsences`: the message that ends this wait may never come. */
-  returnMayBeMissed?: boolean;
 }
 
 interface MultiplayerActions {
@@ -1857,11 +1846,8 @@ interface MultiplayerActions {
   setPlayerSlots: (slots: PlayerSlot[]) => void;
   setSpectators: (names: string[]) => void;
   setIsSpectator: (value: boolean) => void;
-  /** `baseline` replaces whatever an earlier notice for the seat recorded. */
-  setPlayerDisconnected: (playerId: number, baseline?: AbsenceBaseline) => void;
+  setPlayerDisconnected: (playerId: number) => void;
   setPlayerReconnected: (playerId: number) => void;
-  /** After this viewer's own reconnect, or a takeback: any wait may be over without a message. */
-  doubtAbsences: () => void;
   setActionPending: (pending: boolean) => void;
   setLatency: (ms: number | null) => void;
   setStateWithheld: (notice: StateWithheldNotice | null) => void;
@@ -3405,7 +3391,6 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
       playerAvatars: new Map(),
       compatibilityPlayerCount: null,
       disconnectedPlayers: new Set(),
-      absenceBaselines: new Map(),
       actionPending: false,
       latencyMs: null,
       stateWithheld: null,
@@ -3565,31 +3550,20 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
       setPlayerSlots: (slots) => set({ playerSlots: slots }),
       setSpectators: (names) => set({ spectators: names }),
       setIsSpectator: (value) => set({ isSpectator: value }),
-      setPlayerDisconnected: (pid, baseline) =>
+      setPlayerDisconnected: (pid) =>
         set((state) => {
+          if (state.disconnectedPlayers.has(pid)) return {};
           const next = new Set(state.disconnectedPlayers);
           next.add(pid);
-          const baselines = new Map(state.absenceBaselines);
-          if (baseline) baselines.set(pid, baseline);
-          else baselines.delete(pid);
-          return { disconnectedPlayers: next, absenceBaselines: baselines };
+          return { disconnectedPlayers: next };
         }),
       setPlayerReconnected: (pid) =>
         set((state) => {
+          if (!state.disconnectedPlayers.has(pid)) return {};
           const next = new Set(state.disconnectedPlayers);
           next.delete(pid);
-          const baselines = new Map(state.absenceBaselines);
-          baselines.delete(pid);
-          return { disconnectedPlayers: next, absenceBaselines: baselines };
+          return { disconnectedPlayers: next };
         }),
-      doubtAbsences: () =>
-        set((state) => ({
-          absenceBaselines: new Map(
-            [...state.absenceBaselines].map(
-              ([seat, raised]) => [seat, { ...raised, returnMayBeMissed: true }] as const,
-            ),
-          ),
-        })),
       setActionPending: (pending) => set({ actionPending: pending }),
       setLatency: (ms) => set({ latencyMs: ms }),
       setStateWithheld: (notice) => set({ stateWithheld: notice }),

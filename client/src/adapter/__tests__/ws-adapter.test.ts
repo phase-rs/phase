@@ -600,6 +600,17 @@ describe("WebSocketAdapter", () => {
       }),
     },
     {
+      label: "AwaitedSeats",
+      acceptedEvent: "awaitedSeats",
+      frame: (fullKey?: { game_code: string; generation: number }) => ({
+        type: "AwaitedSeats",
+        data: {
+          seats: [{ player: 1, grace_seconds: 30 }],
+          ...(fullKey ? { full_key: fullKey } : {}),
+        },
+      }),
+    },
+    {
       label: "OpponentDisconnected",
       acceptedEvent: "opponentDisconnected",
       frame: (fullKey?: { game_code: string; generation: number }) => ({
@@ -674,10 +685,7 @@ describe("WebSocketAdapter", () => {
     }
   });
 
-  it.each([
-    { type: "OpponentDisconnected", data: { grace_seconds: 30 }, event: "opponentDisconnected" },
-    { type: "OpponentReconnected", data: {}, event: "opponentReconnected" },
-  ])("passes on the seat $type names", ({ type, data, event }) => {
+  it("passes on each awaited seat with its grace seconds", () => {
     const full_key = { game_code: "GAME01", generation: 1 };
     ws.dispatchSynthetic(
       "message",
@@ -689,34 +697,20 @@ describe("WebSocketAdapter", () => {
     const listener = vi.fn();
     adapter.onEvent(listener);
 
-    ws.dispatchSynthetic("message", JSON.stringify({ type, data: { ...data, full_key, player: 3 } }));
-
-    expect(listener).toHaveBeenCalledWith(expect.objectContaining({ type: event, playerId: 3 }));
-  });
-
-  it.each([
-    { type: "OpponentDisconnected", data: { grace_seconds: 30, player: 1 }, event: "opponentDisconnected" },
-    { type: "OpponentReconnected", data: { player: 1 }, event: "opponentReconnected" },
-  ])("sends the newest received state with $type, an answer to this seat's action included", async ({ type, data, event }) => {
-    const listener = vi.fn();
-    adapter.onEvent(listener);
-    const answered = adapter.submitAction({ type: "PassPriority" }, 0);
-    await vi.waitFor(() => expect(submissionTypes(ws)).toHaveLength(1));
     ws.dispatchSynthetic("message", JSON.stringify({
-      type: "StateUpdate",
-      command_id: lastSubmissionCommandId(ws),
-      data: { state_revision: 2, state: { ...createMockState(), turn_number: 2 }, events: [] },
+      type: "AwaitedSeats",
+      data: { full_key, seats: [{ player: 2, grace_seconds: 57 }] },
     }));
-    await answered;
+    expect(listener).toHaveBeenCalledWith({
+      type: "awaitedSeats",
+      seats: [{ playerId: 2, graceSeconds: 57 }],
+    });
 
-    ws.dispatchSynthetic("message", JSON.stringify({ type, data }));
-
-    const newest = await adapter.getSnapshot();
-    expect(newest.state.turn_number).toBe(2);
-    expect(listener).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
-    expect(listener).toHaveBeenCalledWith(
-      expect.objectContaining({ type: event, newestSnapshot: newest }),
-    );
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "AwaitedSeats",
+      data: { full_key, seats: [] },
+    }));
+    expect(listener).toHaveBeenLastCalledWith({ type: "awaitedSeats", seats: [] });
   });
 
   it("stays silent on a late socket error after rejecting the session identity", () => {

@@ -92,7 +92,6 @@ const { mockMultiplayerState, mockUseMultiplayerStore } = vi.hoisted(() => {
     serverInfo: null,
     activePlayerId: null as number | null,
     disconnectedPlayers: new Set<number>(),
-    doubtAbsences: vi.fn(),
     playerNames: new Map<string, string>(),
     playerAvatars: new Map<string, string>(),
     connectionStatus: "disconnected",
