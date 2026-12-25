@@ -101,11 +101,9 @@ pub struct DraftWorkspaceAdditionCapacity {
 pub struct DraftWorkspaceDeckCount {
     pub name: String,
     pub count: usize,
-    /// CR 205.4c: `Basic` for any printed basic land name in
-    /// [`BASIC_LAND_NAMES`] (including `Snow-Covered Wastes`), separate from
-    /// what an event offers by default. The policy reads no card database, so
-    /// any other name is `None` here and [`DraftWorkspaceDeckRow::land_kind`]
-    /// classifies it once card details load.
+    /// CR 205.4c: `Basic` for a name classified by the installed card database or
+    /// recognized by the built-in fallback list ([`BASIC_LAND_NAMES`]). `None`
+    /// means the policy has no basic-land classification for the name.
     pub land_kind: Option<DraftWorkspaceLandKind>,
 }
 

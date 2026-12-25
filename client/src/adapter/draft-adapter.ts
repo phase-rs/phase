@@ -1741,9 +1741,9 @@ export function workspacePolicyPrepared(): boolean {
 }
 
 /**
- * The engine's workspace policy for `request`, or `null` while the draft engine
- * is not prepared. Stateless: it reads no session and no card database, so it
- * runs outside the operation queue.
+ * Resolve workspace policy synchronously. Returns `null` until draft WASM is
+ * prepared. Basic-land classification uses the installed card database when
+ * available.
  */
 export function resolveWorkspacePolicy(
   request: DraftWorkspacePolicyRequest,

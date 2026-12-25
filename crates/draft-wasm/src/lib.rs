@@ -1280,10 +1280,10 @@ fn companion_backed_inner(
     )
 }
 
-/// The deck workspace's addition capabilities and the repair a saved workspace
-/// needs (`draft_core::workspace::resolve_workspace_policy`). Stateless and
-/// database-free, so every route -- local, P2P host and guest, native server --
-/// asks it synchronously on its own view and workspace.
+/// Resolve workspace addition capacity, repairs, and Deck counts synchronously
+/// (`draft_core::workspace::resolve_workspace_policy`). The installed card
+/// database, when available, supplies basic-land classifications beyond the
+/// built-in name list.
 #[wasm_bindgen]
 pub fn resolve_workspace_policy(request_json: &str) -> Result<JsValue, JsValue> {
     workspace_policy_inner(request_json)
