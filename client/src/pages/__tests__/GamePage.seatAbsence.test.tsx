@@ -5,7 +5,7 @@
 import type { ReactNode } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { type NavigateFunction, MemoryRouter, Route, Routes, useNavigate } from "react-router";
 
 import { GamePage } from "../GamePage.tsx";
 import { EMPTY_LEGAL_ACTIONS } from "../../adapter/types.ts";
@@ -16,6 +16,12 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { gameStateFactory } from "../../test/factories/gameStateFactory.ts";
 
 let onWsEvent: ((event: WsAdapterEvent) => void) | undefined;
+let navigate: NavigateFunction | undefined;
+
+function CaptureNavigate() {
+  navigate = useNavigate();
+  return null;
+}
 
 vi.mock("../../providers/GameProvider.tsx", () => ({
   GameProvider: (props: { children: ReactNode; onWsEvent?: (event: WsAdapterEvent) => void }) => {
@@ -43,6 +49,8 @@ const game = useGameStore.getState();
 const multiplayer = useMultiplayerStore.getState();
 const preferences = usePreferencesStore.getState();
 const table = gameStateFactory.withPlayers(0, 1, 2, 3).priority(0).build();
+const duel = gameStateFactory.withPlayers(0, 1).priority(0).build();
+const five = gameStateFactory.withPlayers(0, 1, 2, 3, 4).priority(0).build();
 
 /** The board of a four-seat server game, committed at `seq`. */
 function showBoard(seq: number, eliminated: number[]) {
@@ -62,6 +70,8 @@ const running = {
   legalResult: EMPTY_LEGAL_ACTIONS,
   seq: 1,
 };
+/** The newest state of a five-seat game with `eliminated` out. */
+const seenOfFive = (eliminated: number[]) => ({ ...running, state: { ...five, eliminated_players: eliminated } });
 const leaves = (playerId: number) =>
   send({ type: "opponentDisconnected", graceSeconds: 120, playerId, newestSnapshot: running });
 const leavesBeforeTheStart = (playerId: number) =>
@@ -87,6 +97,7 @@ beforeEach(() => {
   });
   render(
     <MemoryRouter initialEntries={["/game/seats?mode=join"]}>
+      <CaptureNavigate />
       <Routes><Route path="/game/:id" element={<GamePage />} /></Routes>
     </MemoryRouter>,
   );
@@ -95,6 +106,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   onWsEvent = undefined;
+  navigate = undefined;
   act(() => {
     useGameStore.setState(game, true);
     useMultiplayerStore.setState(multiplayer, true);
@@ -181,15 +193,97 @@ describe("GamePage — absent seats of a server game", () => {
     { why: "the absent seat back in", before: [], after: [], returning: 3 },
   ])("takes the popup down at the next return after an approved takeback: $why", ({ before, after, returning }) => {
     // Five seats: with 0, 1 and 2 out, two AI seats play on.
-    const five = gameStateFactory.withPlayers(0, 1, 2, 3, 4).priority(0).build();
-    const seen = (eliminated: number[]) => ({ ...running, state: { ...five, eliminated_players: eliminated } });
-    send({ type: "opponentDisconnected", graceSeconds: 120, playerId: 2, newestSnapshot: seen(before) });
+    send({ type: "opponentDisconnected", graceSeconds: 120, playerId: 2, newestSnapshot: seenOfFive(before) });
     send({ type: "takebackResolved", resolution: "approved", resolvedBy: 1 });
     expect(popup()).toBeInTheDocument();
 
     // The server never reports seat 2: it settled it while the returning seat was away.
-    send({ type: "opponentReconnected", playerId: returning, newestSnapshot: seen(after) });
+    send({ type: "opponentReconnected", playerId: returning, newestSnapshot: seenOfFive(after) });
     expect(awaited()).toEqual([]);
+    expect(popup()).toBeNull();
+  });
+
+  it("keeps the popup after a declined takeback, which changes nobody's seat", () => {
+    leaves(2);
+    leaves(3);
+    send({ type: "takebackResolved", resolution: "declined", resolvedBy: 1 });
+
+    returns(3);
+    expect(awaited()).toEqual([2]);
+    expect(popup()).toBeInTheDocument();
+  });
+
+  it("keeps the popup for a seat that was already out when announced", () => {
+    // Only the AI seats, 2 and 4, play on.
+    const newestSnapshot = seenOfFive([0, 1, 3]);
+    send({ type: "opponentDisconnected", graceSeconds: 120, playerId: 1, newestSnapshot });
+    send({ type: "opponentDisconnected", graceSeconds: 120, playerId: 3, newestSnapshot });
+
+    send({ type: "opponentReconnected", playerId: 1, newestSnapshot });
+    expect(awaited()).toEqual([3]);
+    expect(popup()).toBeInTheDocument();
+  });
+
+  it("goes by the latest notice for a seat", () => {
+    send({ type: "opponentDisconnected", graceSeconds: 120, playerId: 1, newestSnapshot: seenOfFive([0, 1, 3]) });
+    send({ type: "opponentDisconnected", graceSeconds: 120, playerId: 3, newestSnapshot: seenOfFive([0, 1, 3]) });
+    send({ type: "opponentDisconnected", graceSeconds: 120, playerId: 3, newestSnapshot: seenOfFive([0]) });
+
+    send({ type: "opponentReconnected", playerId: 1, newestSnapshot: seenOfFive([0, 3]) });
+    expect(awaited()).toEqual([]);
+    expect(popup()).toBeNull();
+  });
+
+  it.each([
+    { viewer: 0, seat: 1 },
+    { viewer: 1, seat: 0 },
+  ])("waits for the other seat when a two-player server names none: viewer $viewer", ({ viewer, seat }) => {
+    act(() => {
+      useGameStore.setState({ gameState: duel, waitingFor: duel.waiting_for });
+      useMultiplayerStore.setState({ activePlayerId: viewer });
+    });
+    send({ type: "opponentDisconnected", graceSeconds: 120 });
+    expect(awaited()).toEqual([seat]);
+    expect(popup()).toBeInTheDocument();
+
+    send({ type: "opponentReconnected" });
+    expect(awaited()).toEqual([]);
+    expect(popup()).toBeNull();
+  });
+
+  it("waits for the named seat for a viewer without one", () => {
+    act(() => useMultiplayerStore.setState({ activePlayerId: null, isSpectator: true }));
+    leaves(3);
+    expect(awaited()).toEqual([3]);
+    expect(toast(3)).toContain("Cat");
+  });
+
+  it.each([
+    { seats: 4, state: table, seat: 3 },
+    { seats: 2, state: duel, seat: 1 },
+  ])("takes countdown and popup down when a game of $seats ends", ({ state, seat }) => {
+    act(() => useGameStore.setState({ gameState: state, waitingFor: state.waiting_for }));
+    send({
+      type: "opponentDisconnected",
+      graceSeconds: 120,
+      playerId: seat,
+      newestSnapshot: { ...running, state },
+    });
+    expect(popup()).toBeInTheDocument();
+
+    send({ type: "gameOver", winner: 0, reason: "disconnect" });
+    expect(awaited()).toEqual([]);
+    expect(toast(seat)).toBeUndefined();
+    expect(popup()).toBeNull();
+  });
+
+  it("takes countdown and popup down when the page moves to another game", async () => {
+    leaves(3);
+    expect(popup()).toBeInTheDocument();
+
+    await act(async () => navigate?.("/game/next?mode=join"));
+    expect(awaited()).toEqual([]);
+    expect(toast(3)).toBeUndefined();
     expect(popup()).toBeNull();
   });
 
