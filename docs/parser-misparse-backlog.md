@@ -616,7 +616,6 @@ per-player target announcement.
 - Scent of Brine
 - Scent of Cinder
 - Scent of Ivy
-- Scent of Jasmine
 - Scent of Nightshade
 - Scientist Supreme of A.I.M.
 - Scrap Welder
@@ -1297,7 +1296,6 @@ per-player target announcement.
 - Urborg Stalker
 - Urza's Miter
 - Vadrik, Astral Archmage
-- Valiant Emberkin
 - Vampire Socialite
 - Vantress Paladin
 - Venom's Hunger
@@ -1726,7 +1724,6 @@ per-player target announcement.
 - Wildcall
 - Will of the Abzan
 - Willow Satyr
-- Winged Temple of Orazca
 - Wolf's Quarry
 - Zurgo Bellstriker
 
@@ -2066,7 +2063,6 @@ per-player target announcement.
 - Turtles in Time
 - Unclaimed Blessing
 - Unclaimed Cat
-- Undead Alchemist
 - Underbridge Warlock
 - Undercover Operative
 - Undergrowth
@@ -2819,7 +2815,6 @@ per-player target announcement.
 - The Blue Spirit
 - The Five Doctors
 - The Moonbase
-- The Spot, Living Portal
 - The War in Heaven — Chapter III drops the requirement that targets be creature cards in your graveyard. The return instruction defaults to a battlefield origin.
 - Thought Dissector
 - Threats Undetected
@@ -3205,7 +3200,6 @@ per-player target announcement.
 - Seasons Past
 - Second Sight
 - Secret Rendezvous
-- Sentinel of the Eternal Watch
 - Song of Point Prime
 - Sothera, the Supervoid
 - Soul Shatter
