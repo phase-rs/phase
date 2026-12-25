@@ -1810,6 +1810,17 @@ pub(crate) fn eliminate_players(
             }
         }
 
+        // CR 800.4a + CR 800.4d + CR 800.4g: reconcile an open outside-game
+        // search or subset-choice prompt (`Stage 1`, `Stage 1.5` opponent
+        // election, or `Stage 2` revealed-subset pick) before the generic
+        // dead-actor repoint below: drop the prompt if the pool owner left,
+        // prune departed Stage 1.5 candidates (collapsing to Stage 2 on 1), or
+        // re-offer Stage 2 to a surviving opponent per CR 800.4g.
+        let outside_game_subset =
+            super::engine_resolution_choices::settle_outside_game_subset_after_departure(
+                state, events,
+            );
+
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             let preserve_copy = copy_recovery_unproved
                 && matches!(state.waiting_for, WaitingFor::CopyRetarget { .. });
@@ -1990,6 +2001,10 @@ pub(crate) fn eliminate_players(
                     token_unless_poll,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
+                && matches!(
+                    outside_game_subset,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
                 // CR 608.2m: a surviving player still owes a poll an answer.
                 && state.pending_player_scope_unless_punishment.is_none()
                 && state.pending_player_scope_unless_payment.is_none()
@@ -2052,6 +2067,7 @@ pub(crate) fn eliminate_players(
                 staged_batch_settlement,
                 scoped_unless_poll,
                 token_unless_poll,
+                outside_game_subset,
             ]
             .contains(&super::engine_resolution_choices::DepartureSettlement::Settled)
                 || super::engine::resolution_instructions_are_done(state)

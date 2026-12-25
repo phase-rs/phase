@@ -3,16 +3,16 @@ use std::collections::HashSet;
 use crate::game::deck_loading;
 use crate::game::effects::change_zone::{self, ZoneMoveResult};
 use crate::game::filter::{
-    face_effective_mana_value, face_shared_quality_values, matches_target_filter,
-    matches_target_filter_against_face, object_shared_quality_values_public,
-    quality_sets_have_common_value, FilterContext,
+    chosen_quality_sets_satisfy_relation, face_effective_mana_value, face_shared_quality_values,
+    matches_target_filter, matches_target_filter_against_face, object_shared_quality_values_public,
+    FilterContext,
 };
 use crate::game::printed_cards::apply_card_face_to_object;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::zones;
 use crate::types::ability::{
-    Effect, EffectError, EffectKind, LibraryShuffleMode, OutsideGameSourcePool, ResolvedAbility,
-    SearchSelectionConstraint, SharedQuality, SharedQualityRelation, TargetFilter,
+    Comparator, Effect, EffectError, EffectKind, LibraryShuffleMode, OutsideGameSourcePool,
+    ResolvedAbility, SearchSelectionConstraint, SharedQuality, SharedQualityRelation, TargetFilter,
 };
 use crate::types::actions::OutsideGameSelection;
 use crate::types::card_printing::DeckSection;
@@ -245,18 +245,7 @@ pub fn selection_satisfies_constraint(
                 };
                 sets.push(values);
             }
-            match relation {
-                // CR 201.2b: Cards have different names only if each has a name
-                // and no two objects in the group share a name.
-                SharedQualityRelation::DoesNotShare => {
-                    let mut seen: HashSet<&str> = HashSet::new();
-                    sets.iter().all(|set| {
-                        (*quality != SharedQuality::Name || !set.is_empty())
-                            && set.iter().all(|val| seen.insert(val.as_str()))
-                    })
-                }
-                SharedQualityRelation::Shares => quality_sets_have_common_value(&sets),
-            }
+            chosen_quality_sets_satisfy_relation(&sets, quality, *relation)
         }),
         // CR 202.3d + CR 709.4b: Combined off-stack mana value across selected cards.
         SearchSelectionConstraint::TotalManaValue { comparator, value } => {
@@ -311,6 +300,13 @@ pub fn has_legal_selection(
         return total >= count;
     }
 
+    if matches!(
+        constraint,
+        SearchSelectionConstraint::MatchEachFilter { filters } if count > filters.len()
+    ) {
+        return false;
+    }
+
     // General bounded backtracking over the expanded pool.
     let mut pool: Vec<OutsideGameSelection> = Vec::new();
     for choice in choices {
@@ -346,6 +342,49 @@ pub fn has_legal_selection(
         return false;
     }
 
+    fn partial_prefix_can_extend(
+        state: &GameState,
+        choices: &[OutsideGameChoiceEntry],
+        picked: &[OutsideGameSelection],
+        constraint: &SearchSelectionConstraint,
+    ) -> bool {
+        match constraint {
+            SearchSelectionConstraint::None => true,
+            SearchSelectionConstraint::SharesQualities { .. } => {
+                picked.len() < 2
+                    || selection_satisfies_constraint(state, choices, picked, constraint)
+            }
+            // Mana values are non-negative, so any prefix already exceeding an
+            // upper bound can never satisfy the constraint after adding cards.
+            SearchSelectionConstraint::TotalManaValue {
+                comparator: Comparator::LE | Comparator::LT | Comparator::EQ,
+                value,
+            } => {
+                let mut total: i32 = 0;
+                for sel in picked {
+                    let Some(entry) = find_choice_entry(choices, sel) else {
+                        return false;
+                    };
+                    let Some(mv) = entry_effective_mana_value(state, entry) else {
+                        return false;
+                    };
+                    total += mv as i32;
+                }
+                match constraint {
+                    SearchSelectionConstraint::TotalManaValue {
+                        comparator: Comparator::LT,
+                        ..
+                    } => total < *value,
+                    _ => total <= *value,
+                }
+            }
+            SearchSelectionConstraint::TotalManaValue { .. } => true,
+            SearchSelectionConstraint::MatchEachFilter { .. } => {
+                selection_satisfies_constraint(state, choices, picked, constraint)
+            }
+        }
+    }
+
     fn search(
         state: &GameState,
         choices: &[OutsideGameChoiceEntry],
@@ -363,8 +402,26 @@ pub fn has_legal_selection(
             return false;
         }
         for i in start..=(pool.len() - needed) {
+            // Identical sideboard copies are contiguous in `pool`; skip duplicate
+            // branches at the same recursion depth.
+            if i > start && pool[i] == pool[i - 1] {
+                continue;
+            }
+            if let SearchSelectionConstraint::MatchEachFilter { filters } = constraint {
+                let Some(entry) = find_choice_entry(choices, &pool[i]) else {
+                    continue;
+                };
+                if !filters
+                    .iter()
+                    .any(|filter| entry_matches_filter(state, entry, filter))
+                {
+                    continue;
+                }
+            }
             picked.push(pool[i].clone());
-            if search(state, choices, pool, count, constraint, i + 1, picked) {
+            let pruned = picked.len() < count
+                && !partial_prefix_can_extend(state, choices, picked, constraint);
+            if !pruned && search(state, choices, pool, count, constraint, i + 1, picked) {
                 return true;
             }
             picked.pop();
@@ -2023,5 +2080,251 @@ mod tests {
             "infeasible exact-2 pool must not open OutsideGameChoice, got {:?}",
             state.waiting_for
         );
+    }
+
+    /// Check 7a disclosure: No printed card currently reveals duplicate
+    /// sideboard copies for an opponent to choose two; nearest printed card is
+    /// `Extrapolate the Impossible`. This test covers the general two-stage
+    /// class "reveal three cards you own from outside the game. An opponent
+    /// chooses two of them. You put those cards into your hand."
+    ///
+    /// CR 400.11b + CR 701.20a + CR 608.2d: Stage 1 must coalesce repeated
+    /// `Sideboard { sideboard_index }` selections into one Stage 2 entry with
+    /// incremented `count`, preserve multiplicity in `CardsRevealed::card_names`,
+    /// and compute `effective_choose` from total revealed copies so Stage 2 can
+    /// pick two copies while leaving the third outside the game.
+    #[test]
+    fn stage1_coalesces_duplicate_sideboard_entries_for_multi_pick_stage2() {
+        let mut state = state_with_sideboard(vec![entry("Lightning Bolt", CoreType::Instant, 3)]);
+        let source = create_object(
+            &mut state,
+            CardId(101),
+            PlayerId(0),
+            "Synthetic Multi-Copy Wish".to_string(),
+            Zone::Stack,
+        );
+        let ability = ResolvedAbility::new(
+            Effect::SearchOutsideGame {
+                filter: TargetFilter::Any,
+                count: QuantityExpr::Fixed { value: 3 },
+                reveal: true,
+                destination: Zone::Hand,
+                source_pool: OutsideGameSourcePool::Sideboard,
+                selection_constraint: SearchSelectionConstraint::None,
+                opponent_choice: Some(crate::types::ability::OutsideGameOpponentChoice {
+                    chooser: crate::types::ability::Chooser::Opponent,
+                    count: 2,
+                }),
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        let mut events = Vec::new();
+        effects::resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
+
+        // Stage 1: controller reveals all 3 copies of sideboard slot 0.
+        let stage1 = crate::game::apply_as_current(
+            &mut state,
+            crate::types::actions::GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                ],
+            },
+        )
+        .expect("Stage 1 duplicate reveal should succeed");
+
+        assert!(
+            stage1.events.iter().any(|ev| matches!(
+                ev,
+                GameEvent::CardsRevealed { player, card_names, .. }
+                    if *player == PlayerId(0)
+                        && card_names
+                            == &[
+                                "Lightning Bolt".to_string(),
+                                "Lightning Bolt".to_string(),
+                                "Lightning Bolt".to_string(),
+                            ]
+            )),
+            "CR 701.20a: CardsRevealed must report all 3 revealed copies, got {:?}",
+            stage1.events
+        );
+
+        // Stage 2: single coalesced sideboard entry with count == 3 and choose count == 2.
+        match &state.waiting_for {
+            WaitingFor::OutsideGameChoice {
+                player,
+                choices,
+                count,
+                stage,
+                ..
+            } => {
+                assert_eq!(*player, PlayerId(1));
+                assert_eq!(*count, 2);
+                assert_eq!(
+                    *stage,
+                    OutsideGameChoiceStage::ChooseRevealedSubset { owner: PlayerId(0) }
+                );
+                assert_eq!(choices.len(), 1);
+                assert_eq!(choices[0].count, 3);
+                assert_eq!(choices[0].name, "Lightning Bolt");
+            }
+            other => panic!("expected coalesced Stage 2 OutsideGameChoice, got {other:?}"),
+        }
+
+        // Opponent picks 2 of the 3 copies -> 2 enter P0's hand, 1 stays outside the game.
+        crate::game::apply_as_current(
+            &mut state,
+            crate::types::actions::GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                ],
+            },
+        )
+        .expect("Stage 2 pick of 2 coalesced copies must succeed");
+
+        let p0_hand_bolts = state.players[0]
+            .hand
+            .iter()
+            .filter(|id| {
+                state
+                    .objects
+                    .get(id)
+                    .is_some_and(|o| o.name == "Lightning Bolt")
+            })
+            .count();
+        assert_eq!(p0_hand_bolts, 2);
+        assert_eq!(state.outside_game_cards_brought_in.len(), 1);
+        assert_eq!(state.outside_game_cards_brought_in[0].sideboard_index, 0);
+        assert_eq!(state.outside_game_cards_brought_in[0].count, 2);
+    }
+
+    /// Backtracking pruning check: 15-slot x 4-copy (60-card) infeasible pool
+    /// for a non-`Name` constraint (`DoesNotShare([CardType])`, `count = 4`)
+    /// must return `false` immediately via duplicate-copy skipping and
+    /// partial-prefix pruning, while adding 3 distinct card types flips it to `true`.
+    #[test]
+    fn has_legal_selection_prunes_60_card_infeasible_pool_for_non_name_constraint() {
+        let state = GameState::new_two_player(42);
+        let mut choices: Vec<OutsideGameChoiceEntry> = (0..15)
+            .map(|idx| {
+                let face = CardFace {
+                    name: format!("Bear {idx}"),
+                    card_type: CardType {
+                        core_types: vec![CoreType::Creature],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: idx,
+                        card: face,
+                    },
+                    count: 4,
+                    name: format!("Bear {idx}"),
+                }
+            })
+            .collect();
+        let constraint = SearchSelectionConstraint::SharesQualities {
+            qualities: vec![SharedQuality::CardType],
+            relation: SharedQualityRelation::DoesNotShare,
+        };
+        assert!(!has_legal_selection(&state, &choices, 4, &constraint));
+
+        // Paired positive reach-guard: swap 3 slots to distinct card types -> feasible.
+        for (slot, core_type) in [
+            (12, CoreType::Instant),
+            (13, CoreType::Sorcery),
+            (14, CoreType::Land),
+        ] {
+            if let OutsideGameChoiceSource::Sideboard { card, .. } = &mut choices[slot].source {
+                card.card_type.core_types = vec![core_type];
+            }
+        }
+        assert!(has_legal_selection(&state, &choices, 4, &constraint));
+    }
+
+    /// Check 7a disclosure: No printed card currently has an `up_to` two-stage
+    /// reveal-from-outside-the-game-for-opponent-choice ability; nearest printed
+    /// card is `Extrapolate the Impossible`. Tests the general `up_to` Stage 1
+    /// empty-selection seam.
+    ///
+    /// CR 701.20a: Declining an `up_to` Stage 1 reveal with `[]` must emit zero
+    /// `CardsRevealed` events, while revealing a card on the paired positive
+    /// branch emits `CardsRevealed`.
+    #[test]
+    fn stage1_up_to_empty_selection_emits_no_cards_revealed_event() {
+        let make_stage1 = || {
+            let mut state =
+                state_with_sideboard(vec![entry("Lightning Bolt", CoreType::Instant, 1)]);
+            let source = create_object(
+                &mut state,
+                CardId(102),
+                PlayerId(0),
+                "Synthetic Up-To Wish".to_string(),
+                Zone::Stack,
+            );
+            let ability = ResolvedAbility::new(
+                Effect::SearchOutsideGame {
+                    filter: TargetFilter::Any,
+                    count: QuantityExpr::UpTo {
+                        max: Box::new(QuantityExpr::Fixed { value: 2 }),
+                    },
+                    reveal: true,
+                    destination: Zone::Hand,
+                    source_pool: OutsideGameSourcePool::Sideboard,
+                    selection_constraint: SearchSelectionConstraint::None,
+                    opponent_choice: Some(crate::types::ability::OutsideGameOpponentChoice {
+                        chooser: crate::types::ability::Chooser::Opponent,
+                        count: 1,
+                    }),
+                },
+                vec![],
+                source,
+                PlayerId(0),
+            );
+            let mut events = Vec::new();
+            effects::resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
+            state
+        };
+
+        // Empty selection -> zero CardsRevealed events, returns directly to Priority.
+        let mut empty_state = make_stage1();
+        let empty_res = crate::game::apply_as_current(
+            &mut empty_state,
+            crate::types::actions::GameAction::ChooseOutsideGameCards { selections: vec![] },
+        )
+        .expect("up_to Stage 1 accepts empty selection");
+        assert!(
+            !empty_res
+                .events
+                .iter()
+                .any(|ev| matches!(ev, GameEvent::CardsRevealed { .. })),
+            "CR 701.20a: empty Stage 1 selection must not emit CardsRevealed, got {:?}",
+            empty_res.events
+        );
+        assert!(matches!(
+            empty_state.waiting_for,
+            WaitingFor::Priority { player } if player == PlayerId(0)
+        ));
+
+        // Paired positive reach-guard: selecting 1 card emits CardsRevealed.
+        let mut pos_state = make_stage1();
+        let pos_res = crate::game::apply_as_current(
+            &mut pos_state,
+            crate::types::actions::GameAction::ChooseOutsideGameCards {
+                selections: vec![OutsideGameSelection::Sideboard { sideboard_index: 0 }],
+            },
+        )
+        .expect("up_to Stage 1 accepts 1-card reveal");
+        assert!(pos_res.events.iter().any(|ev| matches!(
+            ev,
+            GameEvent::CardsRevealed { card_names, .. }
+                if card_names == &["Lightning Bolt".to_string()]
+        )));
     }
 }

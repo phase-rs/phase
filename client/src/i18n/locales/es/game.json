@@ -1709,7 +1709,8 @@
       "titleRevealed": "Elegir entre cartas reveladas",
       "subtitleExact": "Elige {{count}}",
       "subtitleUpTo": "Elige hasta {{count}}",
-      "subtitleDifferentNames": "Elige {{count}} con nombres diferentes"
+      "subtitleDifferentNames": "Elige {{count}} con nombres diferentes",
+      "subtitleUpToDifferentNames": "Elige hasta {{count}} con nombres diferentes"
     },
     "chooseFromZone": {
       "title": "Elegir cartas",

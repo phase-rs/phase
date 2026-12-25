@@ -1461,6 +1461,207 @@ pub(crate) fn settle_player_choice_after_departure(
     Ok(DepartureSettlement::Settled)
 }
 
+fn build_outside_game_subset_opponent_chooser(
+    owner: crate::types::player::PlayerId,
+    candidates: Vec<crate::types::player::PlayerId>,
+    subset: crate::types::game_state::PendingOutsideGameSubset,
+) -> WaitingFor {
+    WaitingFor::ChooseFromZoneOpponentChooser {
+        prior_choices: Default::default(),
+        player: owner,
+        candidates,
+        ability: Box::new(ResolvedAbility::new(
+            Effect::SearchOutsideGame {
+                filter: crate::types::ability::TargetFilter::Any,
+                count: crate::types::ability::QuantityExpr::Fixed {
+                    value: subset.count as i32,
+                },
+                reveal: false,
+                destination: subset.destination,
+                source_pool: crate::types::ability::OutsideGameSourcePool::Sideboard,
+                selection_constraint: crate::types::ability::SearchSelectionConstraint::None,
+                opponent_choice: None,
+            },
+            vec![],
+            subset.source_id,
+            owner,
+        )),
+        purpose: ZoneOpponentChooserPurpose::OutsideGameSubset,
+        outside_game_subset: Some(Box::new(subset)),
+    }
+}
+
+/// CR 800.4a + CR 800.4d + CR 800.4g: after a player leaves the game, reconcile
+/// an open outside-game search or subset-choice prompt (`Stage 1`, `Stage 1.5`
+/// `ChooseFromZoneOpponentChooser { purpose: OutsideGameSubset }`, or `Stage 2`
+/// `OutsideGameChoice { stage: ChooseRevealedSubset { owner } }`).
+///
+/// - If the pool owner has left the game (CR 800.4a + CR 800.4d), drop the
+///   prompt and clear any active ability continuation without bringing cards
+///   into the game for them, handing priority to `living_priority_seat(state)`.
+/// - If a `Stage 1.5` candidate opponent left while `owner` is alive, prune
+///   `candidates` to living players; collapse directly to `Stage 2` when one
+///   candidate remains, or finish the continuation when none remains.
+/// - If the `Stage 2` choosing opponent left while `owner` is alive (CR 800.4g),
+///   re-offer the revealed subset to `owner`'s surviving choosable opponents
+///   (directly to the sole opponent, via `Stage 1.5` when 2+ survive, or finish
+///   the continuation when none survives).
+pub(crate) fn settle_outside_game_subset_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> DepartureSettlement {
+    match state.waiting_for.clone() {
+        WaitingFor::ChooseFromZoneOpponentChooser {
+            player,
+            candidates,
+            purpose: ZoneOpponentChooserPurpose::OutsideGameSubset,
+            outside_game_subset,
+            prior_choices,
+            ability,
+        } => {
+            let owner = outside_game_subset
+                .as_ref()
+                .map(|subset| subset.owner)
+                .unwrap_or(player);
+            // CR 800.4a + CR 800.4d: if the spell/pool owner left the game, no
+            // card may be created for them; drop the prompt and continuation.
+            if !super::players::is_alive(state, owner) || !super::players::is_alive(state, player) {
+                let _ = state.clear_active_ability_continuation();
+                state.set_waiting_for(WaitingFor::Priority {
+                    player: super::engine::living_priority_seat(state),
+                });
+                return DepartureSettlement::NotSettled;
+            }
+            let Some(subset) = outside_game_subset else {
+                finish_with_continuation(state, owner, events);
+                return DepartureSettlement::Settled;
+            };
+            let orig_len = candidates.len();
+            let surviving: Vec<crate::types::player::PlayerId> = candidates
+                .into_iter()
+                .filter(|&p| super::players::is_alive(state, p))
+                .collect();
+            match surviving.as_slice() {
+                [] => {
+                    finish_with_continuation(state, owner, events);
+                    DepartureSettlement::Settled
+                }
+                [sole_opponent] => {
+                    state.set_waiting_for(WaitingFor::OutsideGameChoice {
+                        player: *sole_opponent,
+                        source_id: subset.source_id,
+                        choices: subset.choices,
+                        count: subset.count,
+                        reveal: false,
+                        up_to: false,
+                        destination: subset.destination,
+                        constraint: crate::types::ability::SearchSelectionConstraint::None,
+                        stage:
+                            crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset {
+                                owner: subset.owner,
+                            },
+                    });
+                    DepartureSettlement::NotSettled
+                }
+                _ => {
+                    if surviving.len() != orig_len {
+                        state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+                            prior_choices,
+                            player,
+                            candidates: surviving,
+                            ability,
+                            purpose: ZoneOpponentChooserPurpose::OutsideGameSubset,
+                            outside_game_subset: Some(subset),
+                        });
+                    }
+                    DepartureSettlement::NotSettled
+                }
+            }
+        }
+        WaitingFor::OutsideGameChoice {
+            player,
+            source_id,
+            choices,
+            count,
+            destination,
+            stage: crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset { owner },
+            ..
+        } => {
+            // CR 800.4a + CR 800.4d: if the spell/pool owner has left the game,
+            // do not allow any opponent to bring cards into the departed
+            // owner's zone; drop the prompt and active continuation.
+            if !super::players::is_alive(state, owner) {
+                let _ = state.clear_active_ability_continuation();
+                state.set_waiting_for(WaitingFor::Priority {
+                    player: super::engine::living_priority_seat(state),
+                });
+                return DepartureSettlement::NotSettled;
+            }
+            if super::players::is_alive(state, player) {
+                return DepartureSettlement::NotSettled;
+            }
+            // CR 800.4g: the choosing opponent left the game while the owner
+            // survives; the controller chooses another opponent if possible.
+            let surviving_opponents: Vec<crate::types::player::PlayerId> =
+                super::players::choosable_opponents(state, owner)
+                    .into_iter()
+                    .filter(|&p| super::players::is_alive(state, p))
+                    .collect();
+            match surviving_opponents.as_slice() {
+                [] => {
+                    finish_with_continuation(state, owner, events);
+                    DepartureSettlement::Settled
+                }
+                [sole_opponent] => {
+                    state.set_waiting_for(WaitingFor::OutsideGameChoice {
+                        player: *sole_opponent,
+                        source_id,
+                        choices,
+                        count,
+                        reveal: false,
+                        up_to: false,
+                        destination,
+                        constraint: crate::types::ability::SearchSelectionConstraint::None,
+                        stage:
+                            crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset {
+                                owner,
+                            },
+                    });
+                    DepartureSettlement::NotSettled
+                }
+                _ => {
+                    let subset = crate::types::game_state::PendingOutsideGameSubset {
+                        owner,
+                        source_id,
+                        choices,
+                        count,
+                        destination,
+                    };
+                    state.set_waiting_for(build_outside_game_subset_opponent_chooser(
+                        owner,
+                        surviving_opponents,
+                        subset,
+                    ));
+                    DepartureSettlement::NotSettled
+                }
+            }
+        }
+        WaitingFor::OutsideGameChoice { player, .. } => {
+            // CR 800.4a + CR 800.4d: Stage 1 (`RevealForSubsetChoice`) or
+            // `Direct` owner left the game; drop any parked continuation so
+            // resolution does not strand behind priority.
+            if !super::players::is_alive(state, player) {
+                let _ = state.clear_active_ability_continuation();
+                state.set_waiting_for(WaitingFor::Priority {
+                    player: super::engine::living_priority_seat(state),
+                });
+            }
+            DepartureSettlement::NotSettled
+        }
+        _ => DepartureSettlement::NotSettled,
+    }
+}
+
 /// CR 800.4a + CR 101.4 + CR 608.2m + CR 102.1: after a player leaves, settle
 /// the open "may" offer that player held as the ability's bound
 /// `scoped_player`: a seat leg of an "each player/opponent" instruction (Sail
@@ -7412,6 +7613,7 @@ pub(super) fn handle_resolution_choice(
             {
                 let mut revealed_entries: Vec<crate::types::game_state::OutsideGameChoiceEntry> =
                     Vec::with_capacity(selections.len());
+                let mut card_names: Vec<String> = Vec::with_capacity(selections.len());
                 for selection in &selections {
                     let Some(entry) =
                         choices
@@ -7442,6 +7644,24 @@ pub(super) fn handle_resolution_choice(
                             "Selected outside-game card missing from offered choices".to_string(),
                         ));
                     };
+                    card_names.push(entry.name.clone());
+                    if let OutsideGameChoiceSource::Sideboard {
+                        sideboard_index, ..
+                    } = entry.source
+                    {
+                        if let Some(existing) = revealed_entries.iter_mut().find(|existing| {
+                            matches!(
+                                existing.source,
+                                OutsideGameChoiceSource::Sideboard {
+                                    sideboard_index: idx,
+                                    ..
+                                } if idx == sideboard_index
+                            )
+                        }) {
+                            existing.count += 1;
+                            continue;
+                        }
+                    }
                     revealed_entries.push(crate::types::game_state::OutsideGameChoiceEntry {
                         source: entry.source.clone(),
                         count: 1,
@@ -7453,7 +7673,9 @@ pub(super) fn handle_resolution_choice(
                 // (empty `card_ids` for sideboard/companion, matching
                 // `open_booster_pack`, plus object IDs for any pre-M10 face-up
                 // exile cards). Cards remain outside the game (CR 701.20b).
-                if reveal {
+                // Guard non-empty so declining an `up_to` Stage 1 emits no
+                // spurious empty `CardsRevealed` event (CR 701.20a).
+                if reveal && !revealed_entries.is_empty() {
                     let revealed_ids: Vec<ObjectId> = revealed_entries
                         .iter()
                         .filter_map(|entry| match entry.source {
@@ -7468,10 +7690,6 @@ pub(super) fn handle_resolution_choice(
                         state.revealed_cards.insert(card_id);
                     }
                     let occurrences = state.disclosed_occurrences(&revealed_ids);
-                    let card_names: Vec<String> = revealed_entries
-                        .iter()
-                        .map(|entry| entry.name.clone())
-                        .collect();
                     events.push(GameEvent::CardsRevealed {
                         player,
                         occurrences,
@@ -7482,7 +7700,7 @@ pub(super) fn handle_resolution_choice(
                     state.last_revealed_ids.clear();
                 }
 
-                let effective_choose = choose_count.min(revealed_entries.len());
+                let effective_choose = choose_count.min(selections.len());
                 if effective_choose == 0 {
                     let wf = finish_with_continuation(state, player, events);
                     return Ok(action_result_outcome(events, wf));
@@ -7509,12 +7727,7 @@ pub(super) fn handle_resolution_choice(
                         let candidates: Vec<crate::types::player::PlayerId> =
                             super::players::choosable_opponents(state, player)
                                 .into_iter()
-                                .filter(|&p| {
-                                    state
-                                        .players
-                                        .iter()
-                                        .any(|pl| pl.id == p && !pl.is_eliminated)
-                                })
+                                .filter(|&p| super::players::is_alive(state, p))
                                 .collect();
                         match candidates.as_slice() {
                             [] => {
@@ -7538,38 +7751,16 @@ pub(super) fn handle_resolution_choice(
                                 });
                             }
                             _ => {
-                                state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
-                                    prior_choices: Default::default(),
-                                    player,
-                                    candidates,
-                                    ability: Box::new(ResolvedAbility::new(
-                                        Effect::SearchOutsideGame {
-                                            filter: crate::types::ability::TargetFilter::Any,
-                                            count: crate::types::ability::QuantityExpr::Fixed {
-                                                value: effective_choose as i32,
-                                            },
-                                            reveal: false,
-                                            destination,
-                                            source_pool: crate::types::ability::OutsideGameSourcePool::Sideboard,
-                                            selection_constraint:
-                                                crate::types::ability::SearchSelectionConstraint::None,
-                                            opponent_choice: None,
-                                        },
-                                        vec![],
-                                        source_id,
-                                        player,
-                                    )),
-                                    purpose: ZoneOpponentChooserPurpose::OutsideGameSubset,
-                                    outside_game_subset: Some(Box::new(
-                                        crate::types::game_state::PendingOutsideGameSubset {
-                                            owner: player,
-                                            source_id,
-                                            choices: revealed_entries,
-                                            count: effective_choose,
-                                            destination,
-                                        },
-                                    )),
-                                });
+                                let subset = crate::types::game_state::PendingOutsideGameSubset {
+                                    owner: player,
+                                    source_id,
+                                    choices: revealed_entries,
+                                    count: effective_choose,
+                                    destination,
+                                };
+                                state.set_waiting_for(build_outside_game_subset_opponent_chooser(
+                                    player, candidates, subset,
+                                ));
                             }
                         }
                     }

@@ -1069,9 +1069,13 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
       }
       subtitle={
         requiresDistinctNames
-          ? t("cardChoice.outsideGame.subtitleDifferentNames", {
-              count: data.count,
-            })
+          ? data.up_to
+            ? t("cardChoice.outsideGame.subtitleUpToDifferentNames", {
+                count: data.count,
+              })
+            : t("cardChoice.outsideGame.subtitleDifferentNames", {
+                count: data.count,
+              })
           : data.up_to
             ? t("cardChoice.outsideGame.subtitleUpTo", { count: data.count })
             : t("cardChoice.outsideGame.subtitleExact", { count: data.count })

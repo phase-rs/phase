@@ -296,4 +296,63 @@ describe("OutsideGameModal", () => {
       },
     });
   });
+
+  it("renders subtitleUpToDifferentNames when up_to is true with a distinct-names constraint", () => {
+    const waitingFor: WaitingFor = {
+      type: "OutsideGameChoice",
+      data: {
+        player: 0,
+        source_id: 1,
+        choices: [
+          {
+            source: {
+              type: "Sideboard",
+              data: { sideboard_index: 0, card: { name: "Pyroclasm" } },
+            },
+            count: 2,
+            name: "Pyroclasm",
+          },
+          {
+            source: {
+              type: "Sideboard",
+              data: { sideboard_index: 1, card: { name: "Dark Ritual" } },
+            },
+            count: 1,
+            name: "Dark Ritual",
+          },
+        ],
+        count: 2,
+        reveal: true,
+        up_to: true,
+        destination: "Hand",
+        constraint: {
+          type: "SharesQualities",
+          qualities: ["Name"],
+          relation: "DoesNotShare",
+        },
+      },
+    };
+    setWaitingFor(waitingFor);
+    render(<CardChoiceModal />);
+
+    expect(
+      screen.getByText("Choose up to 2 with different names"),
+    ).toBeInTheDocument();
+
+    // Up-to allows confirming 0 or 1 distinct card while capping per-entry at 1.
+    const confirmBtn = screen.getByRole("button", { name: "Confirm" });
+    expect(confirmBtn).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /Pyroclasm/ }));
+    expect(screen.getByText("1/x2")).toBeInTheDocument();
+    fireEvent.click(confirmBtn);
+
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    expect(dispatchMock).toHaveBeenCalledWith({
+      type: "ChooseOutsideGameCards",
+      data: {
+        selections: [{ type: "Sideboard", data: { sideboard_index: 0 } }],
+      },
+    });
+  });
 });

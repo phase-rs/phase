@@ -1007,3 +1007,245 @@ fn vm10_burning_wish_legacy_single_step_and_exile_on_decline() {
     assert!(runner.state().exile.contains(&wish));
     assert!(hand_names(&runner, P0).is_empty());
 }
+
+fn setup_extrapolate_n_player(n: u8) -> (GameRunner, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(n, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Extrapolate the Impossible", false, EXTRAPOLATE_ORACLE)
+        .with_mana_cost(extrapolate_mana_cost())
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().deck_pools = vec![PlayerDeckPool {
+        player: P0,
+        current_sideboard: Arc::new(vec![
+            sb_entry("Doom Blade", CoreType::Instant, 1),
+            sb_entry("Dark Ritual", CoreType::Instant, 1),
+        ]),
+        ..Default::default()
+    }];
+    add_mana_for_extrapolate(&mut runner, P0);
+    (runner, spell)
+}
+
+fn advance_to_stage1_5(runner: &mut GameRunner, spell: ObjectId) {
+    cast_and_accept_extrapolate(runner, spell);
+    runner
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                OutsideGameSelection::Sideboard { sideboard_index: 1 },
+            ],
+        })
+        .expect("Stage 1 reveal should open Stage 1.5 in 3P/4P");
+}
+
+/// CR 800.4a + CR 800.4g: Stage 1.5 candidate departure prunes dead candidates
+/// in 4P (staying open with surviving candidates) and collapses directly to
+/// Stage 2 when only 1 opponent remains in 3P.
+#[test]
+fn multiplayer_stage1_5_candidate_departure_prunes_and_collapses_to_stage2() {
+    let p2 = PlayerId(2);
+    let p3 = PlayerId(3);
+
+    // 4-player pruning: [P1, P2, P3] -> P3 concedes -> [P1, P2] stays open and rejects P3.
+    let (mut runner_4p, spell_4p) = setup_extrapolate_n_player(4);
+    advance_to_stage1_5(&mut runner_4p, spell_4p);
+    assert!(matches!(
+        &runner_4p.state().waiting_for,
+        WaitingFor::ChooseFromZoneOpponentChooser {
+            player,
+            candidates,
+            purpose: ZoneOpponentChooserPurpose::OutsideGameSubset,
+            ..
+        } if *player == P0 && candidates == &[P1, p2, p3]
+    ));
+
+    runner_4p
+        .act(GameAction::Concede { player_id: p3 })
+        .expect("P3 concession during 4P Stage 1.5 should succeed");
+    assert!(
+        matches!(
+            &runner_4p.state().waiting_for,
+            WaitingFor::ChooseFromZoneOpponentChooser {
+                player,
+                candidates,
+                purpose: ZoneOpponentChooserPurpose::OutsideGameSubset,
+                ..
+            } if *player == P0 && candidates == &[P1, p2]
+        ),
+        "4P Stage 1.5 must prune departed P3 and keep [P1, P2], got {:?}",
+        runner_4p.state().waiting_for
+    );
+    assert!(
+        runner_4p
+            .act(GameAction::ChooseZoneOpponentChooser { opponent: p3 })
+            .is_err(),
+        "departed P3 must no longer be selectable"
+    );
+
+    // 3-player collapse: [P1, P2] -> P2 concedes -> collapses directly to Stage 2 for P1.
+    let (mut runner_3p, spell_3p) = setup_extrapolate_n_player(3);
+    advance_to_stage1_5(&mut runner_3p, spell_3p);
+    runner_3p
+        .act(GameAction::Concede { player_id: p2 })
+        .expect("P2 concession during 3P Stage 1.5 should collapse to Stage 2");
+    assert!(
+        matches!(
+            &runner_3p.state().waiting_for,
+            WaitingFor::OutsideGameChoice {
+                player,
+                count: 1,
+                stage: OutsideGameChoiceStage::ChooseRevealedSubset { owner },
+                ..
+            } if *player == P1 && *owner == P0
+        ),
+        "3P Stage 1.5 must collapse directly to Stage 2 for surviving P1, got {:?}",
+        runner_3p.state().waiting_for
+    );
+
+    runner_3p
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![OutsideGameSelection::Sideboard { sideboard_index: 1 }],
+        })
+        .expect("sole surviving opponent P1 Stage 2 pick must succeed");
+    assert_eq!(hand_names(&runner_3p, P0), vec!["Dark Ritual".to_string()]);
+    assert!(matches!(
+        runner_3p.state().waiting_for,
+        WaitingFor::Priority { player } if player == P0
+    ));
+}
+
+/// CR 800.4g: Stage 2 choosing opponent concedes while another opponent lives
+/// -> re-offers Stage 2 to the surviving opponent (3P direct; 4P back to Stage 1.5).
+#[test]
+fn multiplayer_stage2_chooser_departure_reoffers_to_surviving_opponent() {
+    let p2 = PlayerId(2);
+    let (mut runner, spell) = setup_extrapolate_n_player(3);
+    advance_to_stage1_5(&mut runner, spell);
+    runner
+        .act(GameAction::ChooseZoneOpponentChooser { opponent: p2 })
+        .expect("P0 elects P2 for Stage 2");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OutsideGameChoice {
+            player,
+            stage: OutsideGameChoiceStage::ChooseRevealedSubset { owner },
+            ..
+        } if player == p2 && owner == P0
+    ));
+
+    // P2 concedes while P1 is alive -> CR 800.4g re-offers Stage 2 to P1.
+    runner
+        .act(GameAction::Concede { player_id: p2 })
+        .expect("P2 concession during Stage 2 should re-offer to P1");
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::OutsideGameChoice {
+                player,
+                count: 1,
+                choices,
+                stage: OutsideGameChoiceStage::ChooseRevealedSubset { owner },
+                ..
+            } if *player == P1 && *owner == P0 && choices.len() == 2
+        ),
+        "CR 800.4g: Stage 2 must re-offer revealed subset to surviving P1, got {:?}",
+        runner.state().waiting_for
+    );
+
+    runner
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![OutsideGameSelection::Sideboard { sideboard_index: 0 }],
+        })
+        .expect("P1 Stage 2 pick after CR 800.4g re-offer should succeed");
+    assert_eq!(hand_names(&runner, P0), vec!["Doom Blade".to_string()]);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P0
+    ));
+    assert!(runner.state().stack.is_empty());
+
+    // 4-player case: P2 concedes during Stage 2 while P1 and P3 survive ->
+    // CR 800.4g re-opens Stage 1.5 ChooseFromZoneOpponentChooser for P0 with [P1, P3].
+    let p3 = PlayerId(3);
+    let (mut runner_4p, spell_4p) = setup_extrapolate_n_player(4);
+    advance_to_stage1_5(&mut runner_4p, spell_4p);
+    runner_4p
+        .act(GameAction::ChooseZoneOpponentChooser { opponent: p2 })
+        .expect("P0 elects P2 for Stage 2 in 4P");
+    runner_4p
+        .act(GameAction::Concede { player_id: p2 })
+        .expect("P2 concession during 4P Stage 2 should re-open Stage 1.5");
+    assert!(
+        matches!(
+            &runner_4p.state().waiting_for,
+            WaitingFor::ChooseFromZoneOpponentChooser {
+                player,
+                candidates,
+                purpose: ZoneOpponentChooserPurpose::OutsideGameSubset,
+                ..
+            } if *player == P0 && candidates == &[P1, p3]
+        ),
+        "CR 800.4g: 4P Stage 2 chooser departure must re-open Stage 1.5 with [P1, P3], got {:?}",
+        runner_4p.state().waiting_for
+    );
+    runner_4p
+        .act(GameAction::ChooseZoneOpponentChooser { opponent: p3 })
+        .expect("P0 elects P3 after re-opened Stage 1.5");
+    runner_4p
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![OutsideGameSelection::Sideboard { sideboard_index: 1 }],
+        })
+        .expect("P3 Stage 2 pick should succeed");
+    assert_eq!(hand_names(&runner_4p, P0), vec!["Dark Ritual".to_string()]);
+}
+
+/// CR 800.4a + CR 800.4d: Stage 2 spell owner concedes while choosing opponent
+/// is alive -> Stage 2 tears down immediately without bringing any card into
+/// P0's hand, and priority advances cleanly to a living player (zero deadlock).
+#[test]
+fn multiplayer_stage2_owner_departure_tears_down_without_creating_card() {
+    let p2 = PlayerId(2);
+    let (mut runner, spell) = setup_extrapolate_n_player(3);
+    advance_to_stage1_5(&mut runner, spell);
+    runner
+        .act(GameAction::ChooseZoneOpponentChooser { opponent: p2 })
+        .expect("P0 elects P2 for Stage 2");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OutsideGameChoice {
+            player,
+            stage: OutsideGameChoiceStage::ChooseRevealedSubset { owner },
+            ..
+        } if player == p2 && owner == P0
+    ));
+
+    // P0 (spell/pool owner) concedes while P2 is deciding -> prompt must tear down.
+    runner
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("P0 concession during Stage 2 should tear down cleanly");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1 || player == p2
+        ),
+        "CR 800.4a + CR 800.4d: Stage 2 must tear down to living Priority when owner leaves, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        hand_names(&runner, P0).is_empty(),
+        "CR 800.4d: no card may be brought into departed owner's hand"
+    );
+    assert!(
+        runner.state().outside_game_cards_brought_in.is_empty(),
+        "no outside-game card may be consumed for departed owner"
+    );
+    assert!(runner.state().stack.is_empty());
+    assert!(runner.state().resolving_stack_entry.is_none());
+
+    // Confirm living player can pass priority cleanly (no deadlock).
+    runner
+        .act(GameAction::PassPriority)
+        .expect("living priority holder must be able to act cleanly after owner departure");
+}

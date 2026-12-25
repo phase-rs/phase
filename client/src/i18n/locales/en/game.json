@@ -1758,7 +1758,8 @@
       "titleRevealed": "Choose From Revealed Cards",
       "subtitleExact": "Choose {{count}}",
       "subtitleUpTo": "Choose up to {{count}}",
-      "subtitleDifferentNames": "Choose {{count}} with different names"
+      "subtitleDifferentNames": "Choose {{count}} with different names",
+      "subtitleUpToDifferentNames": "Choose up to {{count}} with different names"
     },
     "chooseFromZone": {
       "title": "Choose Cards",

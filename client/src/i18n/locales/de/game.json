@@ -1709,7 +1709,8 @@
       "titleRevealed": "Aus aufgedeckten Karten wählen",
       "subtitleExact": "Wähle {{count}}",
       "subtitleUpTo": "Wähle bis zu {{count}}",
-      "subtitleDifferentNames": "Wähle {{count}} mit unterschiedlichen Namen"
+      "subtitleDifferentNames": "Wähle {{count}} mit unterschiedlichen Namen",
+      "subtitleUpToDifferentNames": "Wähle bis zu {{count}} mit unterschiedlichen Namen"
     },
     "chooseFromZone": {
       "title": "Karten wählen",

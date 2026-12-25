@@ -1709,7 +1709,8 @@
       "titleRevealed": "Wybierz spośród ujawnionych kart",
       "subtitleExact": "Wybierz {{count}}",
       "subtitleUpTo": "Wybierz do {{count}}",
-      "subtitleDifferentNames": "Wybierz {{count}} o różnych nazwach"
+      "subtitleDifferentNames": "Wybierz {{count}} o różnych nazwach",
+      "subtitleUpToDifferentNames": "Wybierz do {{count}} o różnych nazwach"
     },
     "chooseFromZone": {
       "title": "Wybierz karty",

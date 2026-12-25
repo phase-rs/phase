@@ -1709,7 +1709,8 @@
       "titleRevealed": "Escolher entre Cartas Reveladas",
       "subtitleExact": "Escolha {{count}}",
       "subtitleUpTo": "Escolha até {{count}}",
-      "subtitleDifferentNames": "Escolha {{count}} com nomes diferentes"
+      "subtitleDifferentNames": "Escolha {{count}} com nomes diferentes",
+      "subtitleUpToDifferentNames": "Escolha até {{count}} com nomes diferentes"
     },
     "chooseFromZone": {
       "title": "Escolher Cartas",

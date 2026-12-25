@@ -864,6 +864,7 @@
       "subtitleDifferentNames": "选择{{count}}张不同牌名的牌",
       "subtitleExact": "选择{{count}}张",
       "subtitleUpTo": "至多选择{{count}}张",
+      "subtitleUpToDifferentNames": "至多选择{{count}}张不同牌名的牌",
       "title": "从备牌中选择",
       "titleRevealed": "从展示的牌中选择"
     },
