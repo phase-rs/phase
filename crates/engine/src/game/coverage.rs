@@ -2198,6 +2198,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
         }
         QuantityRef::VoteCount { choice_index } => format!("# of votes for choice {choice_index}"),
         QuantityRef::DieResultCount { filter } => format!("# of die results matching {filter:?}"),
+        QuantityRef::CoinFlipCount { filter } => format!("# of coin flips matching {filter:?}"),
         QuantityRef::InstructionResultAmount { producer } => {
             format!("instruction result amount {producer:?}")
         }
@@ -2452,12 +2453,11 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             "times the repeated optional cost was paid this resolution".into()
         }
         QuantityRef::ManaSpentToCast { scope, metric } => match metric {
-            // CR 106.3: the per-color leaf names a concrete color, so render it
-            // in words. The other three metrics keep their existing `{metric:?}`
-            // rendering byte-identically.
             crate::types::ability::CastManaSpentMetric::OfColor { color } => format!(
                 "mana spent to cast ({scope:?}, {} mana)",
-                fmt_mana_color_full(color)
+                crate::game::mana_sources::mana_type_to_color(*color)
+                    .as_ref()
+                    .map_or("Colorless", fmt_mana_color_full)
             ),
             crate::types::ability::CastManaSpentMetric::Total
             | crate::types::ability::CastManaSpentMetric::DistinctColors
@@ -12812,6 +12812,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => Handled,
     }
 }
@@ -13306,6 +13307,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::DistinctCounterKindsAmong { .. } => ("DistinctCounterKindsAmong", Handled),
         QuantityRef::VoteCount { .. } => ("VoteCount", Handled),
         QuantityRef::DieResultCount { .. } => ("DieResultCount", Handled),
+        QuantityRef::CoinFlipCount { .. } => ("CoinFlipCount", Handled),
         QuantityRef::PreviousEffectAmount { .. } => ("PreviousEffectAmount", Handled),
         QuantityRef::InstructionResultAmount { .. } => ("InstructionResultAmount", Handled),
         QuantityRef::PreviousEffectCount => ("PreviousEffectCount", Handled),
@@ -16874,6 +16876,36 @@ pub fn format_semantic_audit_markdown(summary: &SemanticAuditSummary) -> String 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn named_mana_spent_metric_round_trips_and_renders() {
+        use crate::types::ability::{CastManaObjectScope, CastManaSpentMetric};
+        use crate::types::mana::ManaType;
+
+        for (color, name) in [
+            (ManaType::White, "White"),
+            (ManaType::Blue, "Blue"),
+            (ManaType::Black, "Black"),
+            (ManaType::Red, "Red"),
+            (ManaType::Green, "Green"),
+            (ManaType::Colorless, "Colorless"),
+        ] {
+            let wire = serde_json::json!({"type": "OfColor", "color": name});
+            let metric = CastManaSpentMetric::OfColor { color };
+            assert_eq!(serde_json::to_value(&metric).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<CastManaSpentMetric>(wire).unwrap(),
+                metric
+            );
+            assert_eq!(
+                fmt_quantity_ref(&QuantityRef::ManaSpentToCast {
+                    scope: CastManaObjectScope::SelfObject,
+                    metric,
+                }),
+                format!("mana spent to cast (SelfObject, {name} mana)")
+            );
+        }
+    }
+
     #[test]
     fn library_arrangement_details_report_count_and_holder() {
         let details = effect_details(&Effect::ArrangeLibraryTop {

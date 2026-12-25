@@ -255,7 +255,15 @@ export function useCardCarry(
     }
     if (rotation === baseRotation.get()) return;
     // A released card may still be settling: only a held one follows at once.
-    if (session.current?.held || refan === 0) {
+    if (session.current?.held) {
+      // The hand holds it upright against its slot's tilt, so that follows along:
+      // the card must not turn because its slot changed under it.
+      straightening.jump(straightening.get() + baseRotation.get() - rotation);
+      baseRotation.jump(rotation);
+      springTo(straightening, -rotation, 700, 48);
+      return;
+    }
+    if (refan === 0) {
       baseRotation.jump(rotation);
       return;
     }
@@ -266,7 +274,7 @@ export function useCardCarry(
       delay: refanDelay * speed,
     });
     return () => controls.stop();
-  }, [baseRotation, enabled, refanDelay, refan, reset, rotation, speed]);
+  }, [baseRotation, enabled, refanDelay, refan, reset, rotation, speed, straightening]);
 
   useEffect(() => {
     const owner = settleOwner.current;

@@ -344,7 +344,7 @@ fn malignus_prevents_damage_prevention_only_for_its_own_incarnation() {
         assert_eq!(
             events.iter().any(|event| matches!(
                 event,
-                GameEvent::DamagePrevented { source_id, target: TargetRef::Player(player), amount: 2 }
+                GameEvent::DamagePrevented { source_id, target: TargetRef::Player(player), amount: 2, .. }
                     if *source_id == malignus && *player == P1
             )),
             blink
