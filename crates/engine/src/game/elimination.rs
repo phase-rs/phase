@@ -1810,12 +1810,16 @@ pub(crate) fn eliminate_players(
             }
         }
 
-        // CR 805.10b + CR 800.4a: staged shares die with their owners. Prune
-        // them on EVERY departure while the attack declaration is open — not
-        // only when the prompt holder leaves. A departed share's creatures
-        // left with it, so every later merged validation fails on them with
-        // no retry able to remove them.
+        // CR 805.10b + CR 800.4a: staged shares die with their owners, and
+        // surviving shares must still be valid on the post-departure board (a
+        // stolen creature leaves with its departed owner per CR 800.4a, and
+        // targets can depart too). Reconcile on EVERY departure while the
+        // attack declaration is open — not only when the prompt holder leaves —
+        // so later merged validation can never wedge on stale ids.
         if matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. }) {
+            // CR 613.1: flush layers first so ended control-changing effects
+            // are reflected before judging surviving shares.
+            super::layers::flush_layers(state);
             let departed: Vec<PlayerId> = state
                 .staged_attack_declarations
                 .keys()
@@ -1830,7 +1834,9 @@ pub(crate) fn eliminate_players(
                 .filter(|player| players::is_alive(state, *player))
                 .collect();
             let holder = state.waiting_for.acting_player();
-            if !living_team.is_empty()
+            if let Err(reason) = super::combat::validate_surviving_staged_shares(state) {
+                reopen_staged_attack_declaration(state, &living_team, reason);
+            } else if !living_team.is_empty()
                 && super::combat::next_attacking_player_to_declare_attackers(state).is_none()
             {
                 // Nobody still owes a share: complete the attack instead of
@@ -1846,19 +1852,7 @@ pub(crate) fn eliminate_players(
                             EngineError::InvalidAction(message) => message,
                             other => format!("{other:?}"),
                         };
-                        state.staged_attack_declarations.clear();
-                        let next = super::combat::next_attacking_player_to_declare_attackers(state)
-                            .expect("a living member remains after clearing");
-                        let mut waiting =
-                            super::combat::build_declare_attackers_waiting_for(state, next);
-                        if let WaitingFor::DeclareAttackers {
-                            reopened_reason: slot,
-                            ..
-                        } = &mut waiting
-                        {
-                            *slot = Some(reason);
-                        }
-                        state.set_waiting_for(waiting);
+                        reopen_staged_attack_declaration(state, &living_team, reason);
                     }
                 }
             } else {
@@ -2227,6 +2221,31 @@ pub(crate) fn eliminate_players(
         resume,
         looked_back,
     }
+}
+
+/// CR 800.4a + CR 805.10b: clear every staged share after a departure left
+/// them invalid or uncommittable, and re-park the declaration on the first
+/// living declarer with the failure reason attached when survivors remain.
+fn reopen_staged_attack_declaration(
+    state: &mut GameState,
+    living_team: &[PlayerId],
+    reason: String,
+) {
+    state.staged_attack_declarations.clear();
+    if living_team.is_empty() {
+        return;
+    }
+    let next = super::combat::next_attacking_player_to_declare_attackers(state)
+        .expect("a living member remains after clearing");
+    let mut waiting = super::combat::build_declare_attackers_waiting_for(state, next);
+    if let WaitingFor::DeclareAttackers {
+        reopened_reason: slot,
+        ..
+    } = &mut waiting
+    {
+        *slot = Some(reason);
+    }
+    state.set_waiting_for(waiting);
 }
 
 /// CR 800.4a + CR 613.1: a departure ends effects an open combat declaration was

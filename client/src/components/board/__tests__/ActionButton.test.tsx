@@ -757,47 +757,89 @@ describe("ActionButton", () => {
   // controlled turn the viewer (seat 0) controls none of the declarable
   // creatures, so the old filter selected nothing; the declarer (seat 1)
   // owns creature 101 and that is what gets selected and dispatched.
-  it("Attack with All selects the declaring player's creatures on a controlled turn", () => {
-    const target = { type: "Player", data: 1 } as const;
-    const wf: WaitingFor = {
+  it("Attack with All selects each controlled head's creatures across a Mindslaver handoff", () => {
+    const target = { type: "Player", data: 0 } as const;
+    const firstWf: WaitingFor = {
       type: "DeclareAttackers",
       data: {
         player: 1,
-        valid_attacker_ids: [100, 101],
+        valid_attacker_ids: [101, 102],
         declarer_valid_attacker_ids: [101],
-        valid_attacker_ids_by_owner: { "1": [101] },
+        valid_attacker_ids_by_owner: { "1": [101], "2": [102] },
         valid_attack_targets: [target],
-        valid_attack_targets_by_attacker: { "100": [target], "101": [target] },
+        valid_attack_targets_by_attacker: { "101": [target], "102": [target] },
       },
     };
+    const objects = buildObjectMap(
+      buildGameObject({ id: 100, controller: 0 }),
+      buildGameObject({ id: 101, controller: 1 }),
+      buildGameObject({ id: 102, controller: 2 }),
+    );
     useGameStore.setState({
       gameState: {
-        ...createGameState(wf),
+        ...createGameState(firstWf),
         phase: "DeclareAttackers",
         active_player: 1,
         turn_decision_controller: 0,
         auto_pass: {},
-        objects: buildObjectMap(
-          buildGameObject({ id: 100, controller: 0 }),
-          buildGameObject({ id: 101, controller: 1 }),
-        ),
+        objects,
         derived: {
-          declare_attackers_decision_bindings: [{ semantic_owner: 1, authorized_actor: 0 }],
+          declare_attackers_decision_bindings: [
+            { semantic_owner: 1, authorized_actor: 0 },
+            { semantic_owner: 2, authorized_actor: 0 },
+          ],
         },
       },
-      waitingFor: wf,
+      waitingFor: firstWf,
       legalActions: [],
     });
     useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
     useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
 
-    render(<ActionButton />);
+    const { rerender } = render(<ActionButton />);
     fireEvent.click(screen.getByRole("button", { name: "Attack with All" }));
-    const confirm = screen.getByRole("button", { name: "Confirm Attackers (1)" });
-    fireEvent.click(confirm);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }));
     expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
       type: "DeclareAttackers",
       data: { attacks: [[101, target]] },
+    });
+
+    vi.mocked(dispatchAction).mockClear();
+    const secondWf: WaitingFor = {
+      type: "DeclareAttackers",
+      data: {
+        player: 2,
+        valid_attacker_ids: [102],
+        declarer_valid_attacker_ids: [102],
+        valid_attacker_ids_by_owner: { "1": [], "2": [102] },
+        valid_attack_targets: [target],
+        valid_attack_targets_by_attacker: { "102": [target] },
+      },
+    };
+    act(() => {
+      useGameStore.setState({
+        gameState: {
+          ...createGameState(secondWf),
+          phase: "DeclareAttackers",
+          active_player: 1,
+          turn_decision_controller: 0,
+          auto_pass: {},
+          objects,
+          derived: {
+            declare_attackers_decision_bindings: [{ semantic_owner: 2, authorized_actor: 0 }],
+          },
+        },
+        waitingFor: secondWf,
+        legalActions: [],
+      });
+      useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    });
+    rerender(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Attack with All" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }));
+    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
+      type: "DeclareAttackers",
+      data: { attacks: [[102, target]] },
     });
   });
 

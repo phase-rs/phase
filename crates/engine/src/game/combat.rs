@@ -11073,6 +11073,59 @@ pub(crate) fn staged_share_stageable_with(
     Ok(())
 }
 
+/// CR 800.4a + CR 805.10b: verify that surviving staged attack shares remain
+/// individually valid against the post-departure board — every staged attacker
+/// is still on the battlefield, controlled by the attacking team, and able to
+/// attack its chosen target; band entries still name creatures in the share;
+/// and aggregate caps still hold. Reuses the same per-share battery as
+/// [`staged_share_stageable_with`] so departure recovery and submission agree.
+pub(super) fn validate_surviving_staged_shares(state: &GameState) -> Result<(), String> {
+    if state.staged_attack_declarations.is_empty() {
+        return Ok(());
+    }
+    let constraints = AttackDeclarationConstraints::build(state);
+    let gates = CombatStaticGates::compute(state);
+    let team = active_attacking_team(state);
+    let mut merged_attacks: Vec<(ObjectId, AttackTarget)> = Vec::new();
+    let mut merged_bands: Vec<&[ObjectId]> = Vec::new();
+    for player in &team {
+        let Some(share) = state.staged_attack_declarations.get(player) else {
+            continue;
+        };
+        let attacker_ids: Vec<ObjectId> = share.attacks.iter().map(|(id, _)| *id).collect();
+        validate_attackers_with_cap(state, &attacker_ids, None, false)?;
+        for (attacker_id, target) in &share.attacks {
+            if !attacker_can_attack_target(state, *attacker_id, *target, &gates, &team) {
+                return Err(format!(
+                    "{attacker_id:?} can't attack {target:?} (CR 508.1c/d attack restriction)"
+                ));
+            }
+        }
+        merged_attacks.extend(share.attacks.iter().copied());
+        merged_bands.extend(share.bands.iter().map(Vec::as_slice));
+    }
+    let merged_ids: Vec<ObjectId> = merged_attacks.iter().map(|(id, _)| *id).collect();
+    validate_attackers_with_cap(state, &merged_ids, constraints.global_cap, false)?;
+    validate_per_defender_attacker_caps_with(
+        &merged_attacks,
+        &constraints.per_defender_caps,
+        &constraints.per_permanent_defender_caps,
+    )?;
+    // Cross-share bands may name creatures staged by another survivor or still
+    // eligible for an unstaged teammate; reject only members that are neither.
+    for band in merged_bands {
+        if !band
+            .iter()
+            .all(|id| merged_ids.contains(id) || constraints.candidates.contains(id))
+        {
+            return Err(
+                "A staged attack band references a creature no longer able to attack".to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Stage one teammate's submission without committing it. CR 508.1a–c
 /// govern attacker and target legality. The full declaration checks
 /// requirements and bands under CR 508.1d–e and must be legal as a whole

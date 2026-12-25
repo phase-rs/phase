@@ -9507,61 +9507,29 @@ mod tests {
         );
     }
 
-    /// The global attack cap, parsed from printed Caverns of Despair — never
-    /// hand-built. Its Oracle text is "No more than two creatures can attack
-    /// each combat. No more than two creatures can block each combat." (a cap
-    /// on the whole combat, unlike Crawlspace's per-defender "attack you").
-    fn caverns_global_attack_cap(state: &mut GameState, owner: PlayerId) -> ObjectId {
-        let mut scenario = crate::game::scenario::GameScenario::new();
-        let caverns = scenario
-            .add_land_from_oracle(
-                owner,
-                "Caverns of Despair",
-                "No more than two creatures can attack each combat.\nNo more than two creatures can block each combat.",
-            )
-            .id();
-        let runner = scenario.build();
-        let parsed = runner
-            .state()
-            .objects
-            .get(&caverns)
-            .expect("printed Caverns of Despair parses")
-            .static_definitions
-            .iter_all()
-            .find(|definition| {
-                matches!(
-                    definition.mode,
-                    crate::types::statics::StaticMode::MaxAttackersEachCombat { .. }
-                )
-            })
-            .expect("printed Caverns of Despair yields the attack cap")
-            .clone();
-        let holder = staged_share_test_creature(state, owner, 4);
-        state
-            .objects
-            .get_mut(&holder)
-            .unwrap()
-            .static_definitions
-            .push(parsed);
-        holder
-    }
-
     /// CR 805.10b: when no proposal stages (a cap the combination would
     /// break), the candidate list still offers the empty share — which stages
     /// while the seat still owes one — instead of leaving the AI with no move.
     #[test]
     fn staged_candidates_fall_back_to_the_empty_share() {
-        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+
+        let db = crate::test_support::shared_card_db();
+        let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        let bear_one = sc.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, db);
+        let bear_two = sc.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, db);
+        let bear_three = sc.add_real_card(PlayerId(1), "Grizzly Bears", Zone::Battlefield, db);
+        sc.add_real_card(PlayerId(2), "Caverns of Despair", Zone::Battlefield, db);
+        let mut runner = sc.build();
+        let state = runner.state_mut();
+        state.turn_number = 2;
         state.active_player = PlayerId(0);
         state.phase = Phase::DeclareAttackers;
-        let bear_one = staged_share_test_creature(&mut state, PlayerId(0), 1);
-        let bear_two = staged_share_test_creature(&mut state, PlayerId(0), 2);
-        let bear_three = staged_share_test_creature(&mut state, PlayerId(1), 3);
-        caverns_global_attack_cap(&mut state, PlayerId(2));
         state.waiting_for =
-            crate::game::combat::build_declare_attackers_waiting_for(&state, PlayerId(0));
+            crate::game::combat::build_declare_attackers_waiting_for(state, PlayerId(0));
         crate::game::combat::stage_team_attack_declaration(
-            &mut state,
+            state,
             PlayerId(0),
             &[
                 (bear_one, AttackTarget::Player(PlayerId(2))),
@@ -9571,7 +9539,7 @@ mod tests {
         )
         .expect("the host fills the cap");
         let declared: Vec<Vec<(ObjectId, AttackTarget)>> = attacker_actions(
-            &state,
+            state,
             PlayerId(1),
             &[bear_three],
             &[AttackTarget::Player(PlayerId(2))],

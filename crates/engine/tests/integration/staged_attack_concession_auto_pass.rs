@@ -11,12 +11,17 @@
 use engine::game::combat::AttackTarget;
 use engine::game::engine::apply;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{AutoPassMode, TurnBoundary, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
@@ -283,9 +288,9 @@ fn sole_surviving_hero_inherits_the_parked_declaration() {
 /// attempt finds the must-attack requirement unmet and reopens around it.
 #[test]
 fn departed_hero_recovery_publishes_the_failure_reason() {
-    const JUGGERNAUT: &str = "Juggernaut attacks each combat if able.";
+    let db = shared_card_db().expect("curated printed cards");
     let mut sc = hero_board();
-    sc.add_creature_from_oracle(P1, "Juggernaut", 5, 3, JUGGERNAUT);
+    sc.add_real_card(P1, "Juggernaut", Zone::Battlefield, db);
     let bear_two = sc.add_creature(P2, "Bear Two", 2, 2).id();
     sc.add_creature(P3, "Bear Three", 2, 2);
     let mut runner = sc.build();
@@ -375,5 +380,174 @@ fn auto_pass_stages_only_its_own_empty_share() {
     assert!(
         !committed.iter().any(|(id, _)| *id == bear_two),
         "the auto-passing hero declined: {committed:?}"
+    );
+}
+
+/// CR 800.4a + CR 805.10b: when a departing hero owns a creature another hero
+/// controls (via Control Magic) and has already staged it, the creature leaves
+/// the game with its owner. Departure must reconcile surviving shares against
+/// the post-departure board and reopen the declaration instead of leaving the
+/// stale Bear locked inside the surviving hero's share where every remaining
+/// answer fails.
+#[test]
+fn stolen_bear_owner_concession_reopens_declaration_and_survivors_finish_combat() {
+    let db = shared_card_db().expect("curated printed cards");
+    let mut sc = hero_board();
+    let stolen_bear = sc.add_real_card(P3, "Grizzly Bears", Zone::Battlefield, db);
+    let bear_two = sc.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db);
+    let control_magic = sc.add_real_card(P1, "Control Magic", Zone::Hand, db);
+    for _ in 0..4 {
+        sc.add_basic_land(P1, ManaColor::Blue);
+    }
+    let mut runner = sc.build();
+    runner.state_mut().archenemy = Some(P0);
+    // Reach turn 3 (heroes' main phase), then cast Control Magic on P3's Bear.
+    advance_to_heroes_main(&mut runner);
+    let control_card_id = runner.state().objects[&control_magic].card_id;
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::CastSpell {
+            object_id: control_magic,
+            card_id: control_card_id,
+            targets: vec![],
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        },
+    )
+    .expect("P1 begins casting Control Magic");
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![engine::types::ability::TargetRef::Object(stolen_bear)],
+        })
+        .expect("P1 targets P3's Grizzly Bears with Control Magic");
+    // Pass through priority until Control Magic resolves and the stack empties.
+    for _ in 0..32 {
+        if runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        runner
+            .pass_holding_team()
+            .expect("pass to resolve Control Magic");
+    }
+    assert!(
+        runner.state().stack.is_empty(),
+        "Control Magic must resolve"
+    );
+    assert_eq!(
+        runner.state().objects[&stolen_bear].owner,
+        P3,
+        "CR 800.4a: P3 still owns the stolen Bear"
+    );
+    assert_eq!(
+        runner.state().objects[&stolen_bear].controller,
+        P1,
+        "Control Magic gives P1 control of P3's Bear"
+    );
+
+    // Advance to the next heroes' turn (turn 5) so P1 keeps control through
+    // the start of a later heroes' turn and the stolen Bear can attack.
+    for _ in 0..512 {
+        let state = runner.state();
+        if state.turn_number == 5
+            && state.active_player == P1
+            && state.phase == Phase::PreCombatMain
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("pass priority");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner
+                    .act(GameAction::DeclareAttackers {
+                        attacks: vec![],
+                        bands: vec![],
+                    })
+                    .expect("empty declaration");
+            }
+            WaitingFor::DiscardToHandSize {
+                ref cards, count, ..
+            } => {
+                let discards: Vec<ObjectId> = cards.iter().copied().take(*count).collect();
+                runner
+                    .act(GameAction::SelectCards { cards: discards })
+                    .expect("discard down");
+            }
+            WaitingFor::ChooseDrawStepOrder { ref candidates, .. } => {
+                runner
+                    .act(GameAction::ChooseDrawStepPlayer {
+                        player: candidates[0],
+                    })
+                    .expect("order the next hero's draw");
+            }
+            other => panic!("unexpected prompt while advancing to turn 5: {other:?}"),
+        }
+    }
+    assert_eq!(runner.state().turn_number, 5);
+    assert_eq!(runner.state().objects[&stolen_bear].controller, P1);
+
+    drive_to_heroes_declare_attackers(&mut runner);
+    // P1 stages an attack with P3's stolen Bear; P2 now holds DeclareAttackers.
+    declare(&mut runner, P1, &[(stolen_bear, AttackTarget::Player(P0))])
+        .expect("P1 stages the stolen Bear");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { player, .. } if player == P2
+        ),
+        "expected P2 to hold DeclareAttackers, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // P3 concedes while P2 holds DeclareAttackers; CR 800.4a removes P3's Bear,
+    // which must invalidate P1's surviving share and reopen the declaration.
+    apply(
+        runner.state_mut(),
+        P3,
+        GameAction::Concede { player_id: P3 },
+    )
+    .expect("P3 concedes");
+    assert!(
+        runner.state().staged_attack_declarations.is_empty(),
+        "invalidated surviving share must be cleared so stale ids cannot wedge combat"
+    );
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareAttackers {
+            player,
+            reopened_reason: Some(reason),
+            valid_attacker_ids,
+            ..
+        } => {
+            assert_eq!(*player, P1, "reopened declaration must start on P1");
+            assert!(
+                !valid_attacker_ids.contains(&stolen_bear),
+                "departed Bear must not be offered"
+            );
+            assert!(
+                reason.contains("not on the battlefield"),
+                "reopen reason should explain the departed attacker, got {reason:?}"
+            );
+        }
+        other => panic!("expected reopened DeclareAttackers with reason, got {other:?}"),
+    }
+
+    // Survivors finish combat cleanly without the departed Bear.
+    declare(&mut runner, P1, &[]).expect("P1 submits empty share after reopen");
+    declare(&mut runner, P2, &[(bear_two, AttackTarget::Player(P0))])
+        .expect("P2 completes combat with their own Bear");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "combat must advance past DeclareAttackers, got {:?}",
+        runner.state().waiting_for
+    );
+    let committed = attackers_of(&runner);
+    assert_eq!(
+        committed,
+        vec![(bear_two, AttackTarget::Player(P0))],
+        "only P2's Bear attacks without the departed Bear"
     );
 }

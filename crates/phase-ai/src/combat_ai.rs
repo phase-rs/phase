@@ -4623,38 +4623,6 @@ mod tests {
         );
     }
 
-    /// The global attack cap, parsed from printed Caverns of Despair — never
-    /// hand-built — so the fixture exercises the restriction it names. Its
-    /// Oracle text is "No more than two creatures can attack each combat.
-    /// No more than two creatures can block each combat." (a cap on the
-    /// whole combat, unlike Crawlspace's per-defender "attack you").
-    fn caverns_global_attack_cap() -> engine::types::ability::StaticDefinition {
-        let mut scenario = engine::game::scenario::GameScenario::new();
-        let caverns = scenario
-            .add_land_from_oracle(
-                PlayerId(2),
-                "Caverns of Despair",
-                "No more than two creatures can attack each combat.\nNo more than two creatures can block each combat.",
-            )
-            .id();
-        let runner = scenario.build();
-        runner
-            .state()
-            .objects
-            .get(&caverns)
-            .expect("printed Caverns of Despair parses")
-            .static_definitions
-            .iter_all()
-            .find(|definition| {
-                matches!(
-                    definition.mode,
-                    engine::types::statics::StaticMode::MaxAttackersEachCombat { .. }
-                )
-            })
-            .expect("printed Caverns of Despair yields the attack cap")
-            .clone()
-    }
-
     /// CR 805.10b + CR 508.1c: the combat fast-path gates its emission
     /// through the staged gate instead of stalling. Printed Caverns of
     /// Despair caps the whole combat at two attackers, the teammate stages
@@ -4665,40 +4633,41 @@ mod tests {
     /// declaration so the teammate can rebuild with room for Juggernaut.
     #[test]
     fn ai_teammate_falls_back_to_empty_over_a_filled_cap() {
-        let mut state = GameState::new(
+        let mut scenario = engine::game::scenario::GameScenario::new_with_format(
             engine::types::format::FormatConfig::two_headed_giant(),
             4,
             42,
         );
+        let bear_one = scenario
+            .add_creature(PlayerId(0), "Grizzly Bears", 2, 2)
+            .id();
+        let bear_two = scenario
+            .add_creature(PlayerId(0), "Grizzly Bears", 2, 2)
+            .id();
+        let juggernaut = scenario
+            .add_creature_from_oracle(
+                PlayerId(1),
+                "Juggernaut",
+                5,
+                3,
+                "This creature attacks each combat if able.\nThis creature can't be blocked by Walls.",
+            )
+            .id();
+        scenario.add_enchantment_from_oracle(
+            PlayerId(2),
+            "Caverns of Despair",
+            "No more than two creatures can attack each combat.\nNo more than two creatures can block each combat.",
+        );
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
         state.turn_number = 2;
         state.phase = engine::types::phase::Phase::DeclareAttackers;
         state.active_player = PlayerId(0);
-        let bear_one = add_creature(&mut state, PlayerId(0), "Bear One", 2, 2, vec![]);
-        let bear_two = add_creature(&mut state, PlayerId(0), "Bear Two", 2, 2, vec![]);
-        let juggernaut = add_creature(&mut state, PlayerId(1), "Juggernaut", 5, 3, vec![]);
-        state
-            .objects
-            .get_mut(&juggernaut)
-            .unwrap()
-            .static_definitions
-            .push(
-                engine::types::ability::StaticDefinition::new(
-                    engine::types::statics::StaticMode::MustAttack,
-                )
-                .affected(engine::types::ability::TargetFilter::SelfRef),
-            );
-        let caverns = add_creature(&mut state, PlayerId(2), "Caverns", 1, 4, vec![]);
-        state
-            .objects
-            .get_mut(&caverns)
-            .unwrap()
-            .static_definitions
-            .push(caverns_global_attack_cap());
         state.waiting_for =
-            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+            engine::game::combat::build_declare_attackers_waiting_for(state, state.active_player);
         // The teammate fills the cap; the declaration stays open for the AI.
         engine::game::engine::apply_as_current(
-            &mut state,
+            state,
             engine::types::actions::GameAction::DeclareAttackers {
                 attacks: vec![
                     (bear_one, AttackTarget::Player(PlayerId(2))),
@@ -4712,7 +4681,7 @@ mod tests {
         // back to the empty share — which stages instead of stalling.
         let config = create_config(AiDifficulty::Medium, Platform::Native);
         let mut rng = SmallRng::seed_from_u64(42);
-        let action = crate::search::choose_action(&state, PlayerId(1), &config, &mut rng)
+        let action = crate::search::choose_action(state, PlayerId(1), &config, &mut rng)
             .expect("the AI teammate must have a legal share");
         match &action {
             engine::types::actions::GameAction::DeclareAttackers { attacks, .. } => {
@@ -4723,7 +4692,7 @@ mod tests {
             }
             other => panic!("the AI must answer with a DeclareAttackers share, got {other:?}"),
         }
-        engine::game::engine::apply_as_current(&mut state, action)
+        engine::game::engine::apply_as_current(state, action)
             .expect("the fallback share must stage, not stall");
         // Completion fails the must-attack requirement with other shares
         // staged, so the whole declaration reopens for a rebuild.
@@ -4742,7 +4711,7 @@ mod tests {
         );
         // Rebuild with room: one Bear plus Juggernaut commits.
         engine::game::engine::apply_as_current(
-            &mut state,
+            state,
             engine::types::actions::GameAction::DeclareAttackers {
                 attacks: vec![(bear_one, AttackTarget::Player(PlayerId(2)))],
                 bands: vec![],
@@ -4750,7 +4719,7 @@ mod tests {
         )
         .expect("the rebuilt share must stage");
         engine::game::engine::apply_as_current(
-            &mut state,
+            state,
             engine::types::actions::GameAction::DeclareAttackers {
                 attacks: vec![(juggernaut, AttackTarget::Player(PlayerId(2)))],
                 bands: vec![],
@@ -4779,35 +4748,39 @@ mod tests {
     /// legal — instead of falling back to empty. Both attack exactly once.
     #[test]
     fn ai_teammate_completes_a_companion_it_holds_alone() {
-        fn flunkies(state: &mut GameState, owner: PlayerId) -> ObjectId {
-            let id = add_creature(state, owner, "Mogg Flunkies", 3, 3, vec![]);
-            state.objects.get_mut(&id).unwrap().static_definitions.push(
-                engine::types::ability::StaticDefinition::new(
-                    engine::types::statics::StaticMode::CombatAlone {
-                        action: engine::types::statics::CombatAloneAction::Attack,
-                        requirement: engine::types::statics::CombatAloneRequirement::NeedsCompanion,
-                    },
-                )
-                .affected(engine::types::ability::TargetFilter::SelfRef),
-            );
-            id
-        }
-
-        let mut state = GameState::new(
+        let mut scenario = engine::game::scenario::GameScenario::new_with_format(
             engine::types::format::FormatConfig::two_headed_giant(),
             4,
             42,
         );
+        let host_flunkies = scenario
+            .add_creature_from_oracle(
+                PlayerId(0),
+                "Mogg Flunkies",
+                3,
+                3,
+                "This creature can't attack or block alone.",
+            )
+            .id();
+        let ally_flunkies = scenario
+            .add_creature_from_oracle(
+                PlayerId(1),
+                "Mogg Flunkies",
+                3,
+                3,
+                "This creature can't attack or block alone.",
+            )
+            .id();
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
         state.turn_number = 2;
         state.phase = engine::types::phase::Phase::DeclareAttackers;
         state.active_player = PlayerId(0);
-        let host_flunkies = flunkies(&mut state, PlayerId(0));
-        let ally_flunkies = flunkies(&mut state, PlayerId(1));
         state.waiting_for =
-            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+            engine::game::combat::build_declare_attackers_waiting_for(state, state.active_player);
         // The human stages one Flunkies; the declaration stays open for the AI.
         engine::game::engine::apply_as_current(
-            &mut state,
+            state,
             engine::types::actions::GameAction::DeclareAttackers {
                 attacks: vec![(host_flunkies, AttackTarget::Player(PlayerId(2)))],
                 bands: vec![],
@@ -4818,7 +4791,7 @@ mod tests {
         // and the pair must commit together.
         let config = create_config(AiDifficulty::Medium, Platform::Native);
         let mut rng = SmallRng::seed_from_u64(42);
-        let action = crate::search::choose_action(&state, PlayerId(1), &config, &mut rng)
+        let action = crate::search::choose_action(state, PlayerId(1), &config, &mut rng)
             .expect("the AI teammate must have a legal share");
         match &action {
             engine::types::actions::GameAction::DeclareAttackers { attacks, .. } => {
@@ -4829,7 +4802,7 @@ mod tests {
             }
             other => panic!("the AI must answer with a DeclareAttackers share, got {other:?}"),
         }
-        engine::game::engine::apply_as_current(&mut state, action)
+        engine::game::engine::apply_as_current(state, action)
             .expect("the companion share must stage and commit");
         let attackers: Vec<(ObjectId, AttackTarget)> = state
             .combat

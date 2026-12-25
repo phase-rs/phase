@@ -1122,7 +1122,6 @@ fn illegal_band_reopens_the_whole_declaration() {
 /// Juggernaut to finish combat.
 #[test]
 fn two_auto_passes_hand_back_the_reopened_declaration() {
-    const JUGGERNAUT: &str = "Juggernaut attacks each combat if able.";
     fn pass_turn(runner: &mut GameRunner, actor: PlayerId) {
         game_engine::apply(
             runner.state_mut(),
@@ -1139,10 +1138,9 @@ fn two_auto_passes_hand_back_the_reopened_declaration() {
         });
     }
 
+    let db = shared_card_db().expect("printed fixture");
     let mut sc = team_board();
-    let juggernaut = sc
-        .add_creature_from_oracle(P1, "Juggernaut", 5, 3, JUGGERNAUT)
-        .id();
+    let juggernaut = sc.add_real_card(P1, "Juggernaut", Zone::Battlefield, db);
     let mut runner = sc.build();
     drive_to_declare_attackers(&mut runner);
 

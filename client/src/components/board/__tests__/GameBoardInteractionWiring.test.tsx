@@ -54,6 +54,8 @@ import { useBoardInteractionState } from "../BoardInteractionContext.tsx";
 const AURA_ID = 408;
 const LAND_ID = 500;
 
+const probeState = vi.hoisted(() => ({ playerId: 0 }));
+
 /** A child under the real provider — the consumer whose read is being proved. */
 function AffordanceProbe() {
   const { activatableObjectIds, manaTappableObjectIds, blockableAttackerIds, validAttackerIds } =
@@ -71,7 +73,11 @@ function AffordanceProbe() {
 
 vi.mock("../PlayerArea.tsx", () => ({
   PlayerArea: ({ playerId }: { playerId: number }) =>
-    playerId === 0 ? <AffordanceProbe /> : <div data-testid={`player-area-${playerId}`} />,
+    playerId === probeState.playerId ? (
+      <AffordanceProbe />
+    ) : (
+      <div data-testid={`player-area-${playerId}`} />
+    ),
 }));
 
 vi.mock("../ArchenemyPanel.tsx", () => ({ ArchenemyPanel: () => null }));
@@ -332,27 +338,100 @@ describe("GameBoard publishes the shared activation affordances to its consumers
     expect(screen.getByTestId("affordance-probe").getAttribute("data-valid-attackers")).toBe("101");
   });
 
-  it("clicks the controlled seat's creatures for a Mindslaver controller", () => {
-    const waitingFor = declareAttackersPrompt();
+  it("clicks each controlled head's creatures in turn with the perspective switch active", () => {
+    const target = { type: "Player", data: 0 } as const;
+    const hostBear = battlefieldObject({ id: 101, controller: 1, owner: 1 });
+    const allyBear = battlefieldObject({ id: 102, controller: 2, owner: 2 });
+
+    const firstPrompt: WaitingFor = {
+      type: "DeclareAttackers",
+      data: {
+        player: 1,
+        valid_attacker_ids: [101, 102],
+        declarer_valid_attacker_ids: [101],
+        valid_attacker_ids_by_owner: { "1": [101], "2": [102] },
+        valid_attack_targets: [target],
+        valid_attack_targets_by_attacker: { "101": [target], "102": [target] },
+      },
+    };
+    const baseState = buildGameState({
+      players: buildPlayers([0, 1, 2]),
+      objects: buildObjectMap(hostBear, allyBear),
+      battlefield: [101, 102],
+      exile: [],
+      stack: [],
+      seat_order: [0, 1, 2],
+      eliminated_players: [],
+      waiting_for: firstPrompt,
+    });
     useGameStore.setState({
       gameMode: "online",
       gameState: {
-        ...twoBearsState(waitingFor),
+        ...baseState,
+        phase: "DeclareAttackers",
+        active_player: 1,
+        turn_decision_controller: 0,
         derived: {
-          declare_attackers_decision_bindings: [{ semantic_owner: 1, authorized_actor: 0 }],
+          declare_attackers_decision_bindings: [
+            { semantic_owner: 1, authorized_actor: 0 },
+            { semantic_owner: 2, authorized_actor: 0 },
+          ],
         },
       },
-      waitingFor,
+      waitingFor: firstPrompt,
       legalActions: [],
     });
     useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
+    probeState.playerId = 1;
+    try {
+      const { rerender } = render(
+        <GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<div />} playerHud={<div />} />,
+      );
 
-    render(
-      <GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<div />} playerHud={<div />} />,
-    );
+      // With perspective switched to active_player (1) while the local actor is
+      // 0, the board must look up by the authenticated actor (0) and offer the
+      // first controlled head's Bear.
+      expect(screen.getByTestId("affordance-probe").getAttribute("data-valid-attackers")).toBe("101");
 
-    // Seat 0 controls nothing declarable, so the old controller filter would
-    // offer nothing; the owner-scoped list offers the controlled seat's Bear.
-    expect(screen.getByTestId("affordance-probe").getAttribute("data-valid-attackers")).toBe("101");
+      // After the first head submits, active_player stays 1 while the prompt and
+      // binding hand off to the second controlled head (2). Keeping decoy `101`
+      // in `valid_attacker_ids` and omitting `declarer_valid_attacker_ids`
+      // guarantees the lookup must use the authenticated local seat (0 -> owner
+      // 2) rather than perspective seat (1 -> null -> fallback `[101, 102]`).
+      const secondPrompt: WaitingFor = {
+        type: "DeclareAttackers",
+        data: {
+          player: 2,
+          valid_attacker_ids: [101, 102],
+          valid_attacker_ids_by_owner: { "1": [], "2": [102] },
+          valid_attack_targets: [target],
+          valid_attack_targets_by_attacker: { "101": [target], "102": [target] },
+        },
+      };
+      act(() => {
+        useGameStore.setState({
+          gameState: {
+            ...baseState,
+            phase: "DeclareAttackers",
+            active_player: 1,
+            turn_decision_controller: 0,
+            waiting_for: secondPrompt,
+            derived: {
+              declare_attackers_decision_bindings: [{ semantic_owner: 2, authorized_actor: 0 }],
+            },
+          },
+          waitingFor: secondPrompt,
+        });
+      });
+      rerender(
+        <GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<div />} playerHud={<div />} />,
+      );
+
+      // Omitting `declarer_valid_attacker_ids` here proves the lookup used the
+      // authenticated local seat (0 -> owner 2) rather than perspective seat (1).
+      expect(screen.getByTestId("affordance-probe").getAttribute("data-valid-attackers")).toBe("102");
+    } finally {
+      probeState.playerId = 0;
+    }
   });
 });
