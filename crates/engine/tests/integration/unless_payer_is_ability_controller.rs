@@ -7,8 +7,9 @@
 //! CR 707.10: a copy of an ability asks the player who put the copy on the stack
 //! (Rotting Giant's trigger copied by Return the Favor), and every other "you" of
 //! the copy is that player too (Springjack Shepherd's trigger).
-//! CR 113.8 + CR 702.59a: recover asks the player whose graveyard the card is in
-//! (Grim Harvest).
+//! CR 113.8 + CR 702.59a: recover asks the trigger's controller, who is the player
+//! whose graveyard the card is in (Grim Harvest). A copy asks its own controller, as
+//! above.
 //!
 //! Three stored payer values are involved:
 //! - `OriginalController`: "you", the ability's controller.
