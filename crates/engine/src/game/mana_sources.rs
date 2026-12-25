@@ -3326,9 +3326,14 @@ pub(super) fn usable_mana_coverage(
                     if matches!(produced, ManaProduction::AnyCombination { .. })
                         || !adds_fixed_amount(produced)
             );
-        // It can sacrifice Blood Pet before Gaea's Cradle counts creatures, or an artifact
-        // that Mox Opal's metalcraft needs.
+        // It can sacrifice Blood Pet before Gaea's Cradle or Leafkin Druid ("If you control
+        // four or more creatures, add {G}{G} instead.") counts creatures, or an artifact that
+        // Mox Opal's metalcraft needs.
         let loses_to_sacrifice = (!ability.activation_restrictions.is_empty()
+            || ability
+                .sub_ability
+                .as_ref()
+                .is_some_and(|part| part.condition.is_some())
             || matches!(
                 &*ability.effect,
                 Effect::Mana { produced, .. } if !adds_fixed_amount(produced)

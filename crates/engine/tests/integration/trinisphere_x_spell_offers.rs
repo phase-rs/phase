@@ -36,6 +36,8 @@ const BATTLE_AT_THE_BRIDGE: &str = "Improvise (Your artifacts can help cast this
 const DELVE_TOO_DEEP: &str = "Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)\nTarget creature gets -X/-X until end of turn. If X was 7 or greater, create a 7/7 black and red Demon creature token.";
 const THE_CROWD_GOES_WILD: &str = "Assist (Another player can pay up to {X} of this spell's cost. You choose the value of X.)\nSupport X. (Put a +1/+1 counter on each of up to X target creatures.)\nEach creature with a +1/+1 counter on it gains trample until end of turn.";
 const WORLDSOUL_COLOSSUS: &str = "Convoke (Your creatures can help cast this spell. Each creature you tap while casting this spell pays for {1} or one mana of that creature's color.)\nThis creature enters with X +1/+1 counters on it.";
+const LEAFKIN_DRUID: &str =
+    "{T}: Add {G}. If you control four or more creatures, add {G}{G} instead.";
 const ROSHEEN_MEANDERER: &str =
     "{T}: Add {C}{C}{C}{C}. Spend this mana only on costs that contain {X}.";
 
@@ -912,6 +914,21 @@ fn chalice_of_the_void_is_offered_with_three_tokens_for_hazel_of_the_rootbloom()
     for id in tokens {
         runner.state_mut().objects.get_mut(&id).unwrap().is_token = true;
     }
+    assert!(offered(&runner, chalice));
+}
+
+/// Leafkin Druid adds {G}{G} while Blood Pet, the fourth creature, is on the battlefield.
+#[test]
+fn chalice_of_the_void_is_offered_with_leafkin_druid_and_blood_pet() {
+    let (runner, chalice) = board(Untapped, 0, ManaColor::Green, |scenario| {
+        scenario
+            .add_creature(P0, "Leafkin Druid", 0, 3)
+            .from_oracle_text(LEAFKIN_DRUID);
+        real_card(scenario, P0, "Blood Pet", Zone::Battlefield);
+        scenario.add_vanilla(P0, 1, 1);
+        scenario.add_vanilla(P0, 1, 1);
+        real_card(scenario, P0, "Chalice of the Void", Zone::Hand)
+    });
     assert!(offered(&runner, chalice));
 }
 
