@@ -132,6 +132,7 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
   });
   // Ends a peel still waiting or flying.
   const stop = useRef(() => {});
+  const mounted = useRef(false);
   useLayoutEffect(() => {
     if (!(speed > 0)) stop.current();
   }, [speed]);
@@ -150,18 +151,31 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
       unwatch();
       dropArriving(copy.data.object_id);
     };
-    const end = () => {
+    const stopMotion = () => {
       cancelAnimationFrame(frame);
       card.removeAttribute(COPY_PEEL_ATTRIBUTE);
       undo();
+      unwatch();
+    };
+    const end = () => {
+      stopMotion();
       landed();
+    };
+    mounted.current = true;
+    const unmount = () => {
+      stopMotion();
+      mounted.current = false;
+      // Not at once: StrictMode takes the row out and puts it back in the same task.
+      queueMicrotask(() => {
+        if (!mounted.current) dropArriving(copy.data.object_id);
+      });
     };
     unwatch = watchCancel(end);
     stop.current = end;
     // A spell that copied itself, or was countered since, is leaving or gone: there is nothing to lift off.
     if (!spellOnStack(doc, copy.data.original_id)) {
       undo = arrive(card, pace, landed);
-      return end;
+      return unmount;
     }
     // Unseen until the resolving spell has left and the pile has come to rest.
     card.setAttribute(COPY_PEEL_ATTRIBUTE, "waiting");
@@ -183,7 +197,7 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
       undo = original && inSight(original) ? fly(card, original, pace, landed) : arrive(card, pace, landed);
     };
     frame = requestAnimationFrame(settle);
-    return end;
+    return unmount;
   }, [flight, ref]);
   return flight !== null;
 }

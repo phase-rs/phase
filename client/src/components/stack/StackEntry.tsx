@@ -503,8 +503,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const xValueFact = details?.paid?.find((fact) => fact.type === "XValue");
   const xValue = xValueFact?.type === "XValue" ? xValueFact.data.value : undefined;
   const manaSpentFact = details?.paid?.find((fact) => fact.type === "ManaSpent");
-  // "X=4 \u00B7 8 mana" needs about 160px of card width; narrower cards keep "8 mana" as its own chip.
-  const manaInXChip = xValue !== undefined && manaSpentFact !== undefined && cardSize.width >= 160;
+  // A card with others on it shows only its top strip, so the tag moves up there, into the name's row.
+  const copyTagInRow = isSpellCopy && !isTop;
+  // "X=4 \u00B7 8 mana" needs about 160px of card width, or 200 beside a copy's tag; narrower cards keep "8 mana" as its own chip.
+  const manaInXChip = xValue !== undefined && manaSpentFact !== undefined && cardSize.width >= (copyTagInRow ? 200 : 160);
   // On a narrower X spell the mana spent moves into the targets list, so the card keeps two rows.
   const manaInTargetsList = xValue !== undefined && manaSpentFact !== undefined && !manaInXChip
     && isSpell && (details?.targets?.length ?? 0) > 0;
@@ -515,8 +517,6 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     : manaInXChip && manaSpentFact
       ? t("stack.paidXValueWithMana", { x: formatPaidFact(xValueFact, t), mana: formatPaidFact(manaSpentFact, t) })
       : formatPaidFact(xValueFact, t);
-  // A card with others on it shows only its top strip, so the tag moves up there, into the name's row.
-  const copyTagInRow = isSpellCopy && !isTop;
   const paidLabels =
     details?.paid
       ?.filter((fact) => fact.type !== "XValue" && !(manaOffChipRow && fact.type === "ManaSpent"))
@@ -908,9 +908,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     </div>
   );
 
-  // A covered copy with an X chip draws the chip inside the controller button so
-  // the 44px target contains it; there the Copy badge gives up half its side padding.
-  const copyChipInRow = copyTagInRow && xValue !== undefined;
+  // On a narrow covered copy the row has no room for the X chip, a 44px button and the tag side
+  // by side: the chip goes into the button, and the tag gives up half its side padding.
+  const copyChipInRow = copyTagInRow && xValue !== undefined && cardSize.width < 160;
   // No card represents a copy: say so for as long as it is on the stack.
   const copyTag = isSpellCopy && (
     <span
@@ -963,7 +963,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       onBlur={() => setShowControllerName(false)}
       className={`group z-20 flex items-start bg-transparent p-0 outline-none ${copyChipInRow && inRow ? "gap-1" : ""} ${inRow ? `${held ? "pointer-events-none" : "pointer-events-auto"} relative min-w-0` : "absolute"}`}
       style={{
-        ...(inRow ? (isSpellCopy ? { maxWidth: stackNameTagMaxWidthInRowPx(cardSize.width, cardSize.height) } : {}) : {
+        ...(inRow ? (isSpellCopy && !copyChipInRow ? { maxWidth: stackNameTagMaxWidthInRowPx(cardSize.width, cardSize.height) } : {}) : {
           left: nameTagLeft,
           top: stackNameTagHitTopPx(cardSize.height),
           maxWidth: nameRowClearRight === STACK_NAME_TAG_LEFT_PX

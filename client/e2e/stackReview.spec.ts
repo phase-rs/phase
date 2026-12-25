@@ -1072,43 +1072,49 @@ test("a long player name leaves a covered copy's whole Copy tag in sight on the 
   expect(name.height).toBeGreaterThanOrEqual(43.99);
 });
 
+/** Garth's copy of Braingeyser with X paid, covered by Elder Deep-Fiend; `below` also puts Shock under it. */
+function braingeyserCopyState(x: number, below = true) {
+  const board = boardState(true, targetIds.length, true);
+  const card = database.braingeyser;
+  const copyId = 2;
+  const state = {
+    ...board,
+    objects: {
+      ...board.objects,
+      2: {
+        ...board.objects[2], id: copyId, card_id: 21, owner: 0, controller: 0,
+        name: "Braingeyser", mana_cost: card.mana_cost, color: ["Blue"], base_color: ["Blue"],
+        abilities: card.abilities, is_token: true,
+      },
+      5: { ...board.objects[2], id: 5, timestamp: 5 },
+    },
+    stack: [
+      {
+        ...board.stack[0], id: 5, source_id: 5, controller: 1, kind: { type: "Spell", data: {
+          card_id: 3, actual_mana_spent: 1,
+          ability: { source_id: 5, controller: 1, effect: shockEffect, targets: [{ Player: 1 }] },
+        } },
+      },
+      {
+        ...board.stack[0], id: copyId, source_id: copyId, controller: 0, kind: { type: "Spell", data: {
+          card_id: 21, actual_mana_spent: x + 2,
+          ability: { source_id: copyId, controller: 0, targets: [{ Player: 0 }] },
+        } },
+      },
+      ...board.stack.slice(1),
+    ],
+    // The engine's paid-fact snapshot for the copy: X is a paid fact of this cast.
+    stack_paid_facts: { [copyId]: { actual_mana_spent: x + 2, x_value: x } },
+  };
+  return { state: { ...state, stack: below ? state.stack : state.stack.slice(1) }, copyId };
+}
+
 // Braingeyser is "Target player draws X cards." A cast copy with X covered by the
 // spell above it keeps its whole Copy badge and X chip inside the 112px card.
 for (const x of [2, 10, 100]) {
   test(`a covered Braingeyser copy keeps its Copy badge and X=${x} chip on the smallest card and the controller button tappable`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 740 });
-    const board = boardState(true, targetIds.length, true);
-    const card = database.braingeyser;
-    const copyId = 2;
-    const state = {
-      ...board,
-      objects: {
-        ...board.objects,
-        2: {
-          ...board.objects[2], id: copyId, card_id: 21, owner: 0, controller: 0,
-          name: "Braingeyser", mana_cost: card.mana_cost, color: ["Blue"], base_color: ["Blue"],
-          abilities: card.abilities, is_token: true,
-        },
-        5: { ...board.objects[2], id: 5, timestamp: 5 },
-      },
-      stack: [
-        {
-          ...board.stack[0], id: 5, source_id: 5, controller: 1, kind: { type: "Spell", data: {
-            card_id: 3, actual_mana_spent: 1,
-            ability: { source_id: 5, controller: 1, effect: shockEffect, targets: [{ Player: 1 }] },
-          } },
-        },
-        {
-          ...board.stack[0], id: copyId, source_id: copyId, controller: 0, kind: { type: "Spell", data: {
-            card_id: 21, actual_mana_spent: x + 2,
-            ability: { source_id: copyId, controller: 0, targets: [{ Player: 0 }] },
-          } },
-        },
-        ...board.stack.slice(1),
-      ],
-      // The engine's paid-fact snapshot for the copy: X is a paid fact of this cast.
-      stack_paid_facts: { [copyId]: { actual_mana_spent: x + 2, x_value: x } },
-    };
+    const { state, copyId } = braingeyserCopyState(x);
     await loadBoard(page, { custom: { state, count: state.stack.length } });
     const copy = page.locator(`[data-stack-entry="${copyId}"]`);
     const cardBox = await rectangle(copy);
@@ -1145,6 +1151,30 @@ for (const x of [2, 10, 100]) {
     await tap(page, button);
     await expect(copy.getByRole("tooltip")).toHaveText("You");
     await expect(button).toBeFocused();
+  });
+}
+
+// Card sizes of a 1440 px window. The wider card has room for the mana beside X, the other hasn't.
+for (const { below, size, chipText } of [
+  { below: false, size: [204, 285], chipText: "X=2 \u00b7 4 mana" },
+  { below: true, size: [166, 232], chipText: "X=2" },
+]) {
+  test(`a covered Braingeyser copy keeps its X, its controller's name and its Copy badge on a ${size[0]}px card`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 820 });
+    const { state, copyId } = braingeyserCopyState(2, below);
+    await loadBoard(page, { custom: { state, count: state.stack.length }, scale: 1 });
+    const copy = page.locator(`[data-stack-entry="${copyId}"]`);
+    const card = await rectangle(copy);
+    expect([card.width, card.height].map(Math.round)).toEqual(size);
+    const chip = copy.getByTestId("stack-x-badge");
+    await expect(chip).toHaveText(chipText);
+    const pill = copy.getByTestId("stack-controller-name-pill");
+    await expect(pill).toHaveText("You");
+    expect(await pill.evaluate((element) => element.scrollWidth <= element.clientWidth), "the whole name shows").toBe(true);
+    const boxes = [await rectangle(chip), await rectangle(pill), await rectangle(copy.getByTestId("stack-copy-badge"))];
+    for (const [index, box] of boxes.entries()) {
+      expect(box.x + box.width).toBeLessThanOrEqual(boxes[index + 1]?.x ?? card.x + card.width);
+    }
   });
 }
 

@@ -1,5 +1,5 @@
 import type * as FramerMotion from "framer-motion";
-import type { ReactNode } from "react";
+import { StrictMode, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -194,11 +194,11 @@ const group = (representative: number, ...member_ids: number[]): StackDisplayGro
  * 21 arriving at the same target: the engine groups the two copies as
  * `[20, 21]` count 2.
  */
-async function secondCopyOnTheStack() {
+async function secondCopyOnTheStack(wrapper?: typeof StrictMode) {
   const bolt = spellEntry(BOLT, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
   const first = spellEntry(COPY, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
   await receive(gameState([bolt, first], [boltObject(BOLT), boltObject(COPY, { is_token: true })]));
-  const view = render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+  const view = render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />, { wrapper });
   expect(cardAt(COPY)).toBeInTheDocument();
 
   const boltObject21 = boltObject(SECOND_COPY, { is_token: true });
@@ -487,6 +487,48 @@ describe("a copy joining an existing group", () => {
 
     await landPeel(peelFlights[0]);
     await waitFor(() => expect(cardAt(SECOND_COPY)).not.toBeInTheDocument());
+  });
+
+  it("keeps its row in StrictMode, which takes every new row out and puts it back", async () => {
+    await secondCopyOnTheStack(StrictMode);
+    await waitFor(() => expect(peelFlights).toHaveLength(1));
+    expect(cardAt(SECOND_COPY)).toHaveAttribute("data-copy-peel", "flying");
+
+    await landPeel(peelFlights[0]);
+    await waitFor(() => expect(cardAt(SECOND_COPY)).not.toBeInTheDocument());
+  });
+
+  it("glides the panel to its new size when the copy joins", async () => {
+    await secondCopyOnTheStack();
+    await waitFor(() => expect(peelFlights).toHaveLength(1));
+    const sized = () => [...document.querySelectorAll<HTMLElement>("[style*='transition']")]
+      .filter((element) => element.style.transition.includes("height") && element.style.transition.includes("width"));
+    expect(sized()).toHaveLength(0);
+
+    await landPeel(peelFlights[0]);
+
+    expect(sized()).toHaveLength(1);
+  });
+
+  it("does not take the focus when a group split for a target choice folds again", async () => {
+    motionState.reduced = true;
+    const { bolt, first } = await secondCopyOnTheStack();
+    const second = spellEntry(SECOND_COPY, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
+    const objects = [boltObject(BOLT), boltObject(COPY, { is_token: true }), boltObject(SECOND_COPY, { is_token: true })];
+    const groups = [group(BOLT, BOLT), group(COPY, COPY, SECOND_COPY)];
+    const choice = { type: "TargetSelection", data: {
+      player: 0, target_slots: [{ legal_targets: [{ Object: COPY }, { Object: SECOND_COPY }], optional: false }],
+      selection: { current_slot: 0, current_legal_targets: [{ Object: COPY }, { Object: SECOND_COPY }] },
+    } } as unknown as GameState["waiting_for"];
+    await receive(gameState([bolt, first, second], objects, { waiting_for: choice }, groups));
+    act(() => cardAt(SECOND_COPY).focus());
+    expect(cardAt(SECOND_COPY)).toHaveFocus();
+
+    await receive(gameState([bolt, first, second], objects, {}, groups));
+
+    await waitFor(() => expect(cardAt(SECOND_COPY)).not.toBeInTheDocument());
+    expect(cardAt(COPY)).toHaveAttribute("data-grouped-ids", `${COPY} ${SECOND_COPY}`);
+    expect(cardAt(COPY)).not.toHaveFocus();
   });
 
   it("moves focus from the apart row to the group row when it joins", async () => {

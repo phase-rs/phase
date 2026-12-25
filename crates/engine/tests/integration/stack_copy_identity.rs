@@ -380,7 +380,7 @@ fn garths_disenchant_is_not_grouped_with_an_equally_paid_cast_one() {
                     found = Some(id);
                     break;
                 }
-                (WaitingFor::Priority { .. } | WaitingFor::ManaPayment { .. }, None) => {
+                (WaitingFor::Priority { .. }, None) | (WaitingFor::ManaPayment { .. }, _) => {
                     GameAction::PassPriority
                 }
                 (WaitingFor::OptionalEffectChoice { .. }, _) => {

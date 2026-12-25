@@ -541,7 +541,7 @@ export function StackDisplay({
   }
   const groupedStack: DisplayStackEntry[] = [];
   // Only where a copy may fly at all: not at speed 0, with reduced motion, or
-  // on a very deep stack (the same gate as StackEntry's useCopyPeel call).
+  // on a very deep stack.
   const copyFlights = !instant && !shouldReduceMotion
     && pressureMultiplier(effectiveStackPressure(stack.length)) > 0;
   if (groups.length > 0 && groups.some((g) => g.count > 1)) {
@@ -653,14 +653,16 @@ export function StackDisplay({
     const groups = next.derived?.stack_display_groups;
     const details = next.derived?.stack_entry_details ?? EMPTY_DETAILS;
     const choices = new Set(getWaitingForObjectChoiceIds(next.waiting_for));
+    const onBoard = new Set(useGameStore.getState().gameState?.stack.map((entry) => entry.id));
     const nextDepth = groups?.length ? groups.reduce((count, group) => {
       if (shouldSplitStackGroup(group, group.member_ids.filter((id) => choices.has(id)), details, showOwnerPrintings)) {
         return count + group.member_ids.length;
       }
-      const apart = copyFlights
-        ? group.member_ids.filter((id) => id !== group.representative && arrivingCopies.has(id)).length
-        : 0;
-      return count + 1 + apart;
+      if (!copyFlights) return count + 1;
+      const others = group.member_ids.filter((id) => id !== group.representative);
+      // A copy that joins a group already on the board gets its own row first, too.
+      const joins = onBoard.has(group.representative) && others.some((id) => !onBoard.has(id) && details[String(id)]?.is_copy);
+      return count + 1 + others.filter((id) => arrivingCopies.has(id)).length + (joins ? 1 : 0);
     }, 0) : next.stack.length;
     if (nextDepth < 1 || Math.sign(nextDepth - boardDepth) !== cue.delta) {
       noSlide();
@@ -690,29 +692,27 @@ export function StackDisplay({
     // A covered card that leaves while the pointer rests on it never takes the hover.
     if (hoverEnterEntry.current !== null && !ids.has(hoverEnterEntry.current)) cancelHoverEnter();
   }, [displayIdsKey, cancelHoverEnter]);
-  // A row that joined its group is gone: the hover, selection and focus it had pass to the
-  // group's row. A card that left the stack, or is held grey on it, keeps its own handling.
-  const displayedIds = new Set(displayIdsKey === "" ? [] : displayIdsKey.split(" ").map(Number));
-  const resolveDisplayedId = (entryId: ObjectId | null): ObjectId | null => {
-    if (entryId === null || displayedIds.has(entryId)) return entryId;
-    const representative = stackEntryRepresentatives.get(entryId);
-    return representative !== undefined && displayedIds.has(representative) ? representative : entryId;
-  };
+  // A copy's own row that joined its group is gone: the focus and selection it had pass to the
+  // group's row. (It takes no pointer, so it has no hover.) Any other row keeps its own handling.
+  const joiningIds = groupedStack.filter((entry) => entry.joinsGroup).map(({ entry }) => entry.id);
+  const joiningIdsKey = joiningIds.join(" ");
+  const joiningIdsRef = useRef<readonly ObjectId[]>([]);
   useLayoutEffect(() => {
-    setHoveredStackEntryId(resolveDisplayedId);
-    setPinnedStackEntryId(resolveDisplayedId);
-    setClaimedStackEntryId(resolveDisplayedId);
-    if (focusedStackEntryId !== null) {
-      const next = resolveDisplayedId(focusedStackEntryId);
-      if (next !== focusedStackEntryId) {
-        focusedEntryRef.current = next;
-        setFocusedStackEntryId(next);
-        if (next !== null) document.querySelector<HTMLElement>(`[data-stack-entry="${next}"]`)?.focus({ preventScroll: true });
-      }
-    }
-    // The rows it reads change only with the ids drawn.
+    const joined = new Map(joiningIdsRef.current.flatMap((id): [ObjectId, ObjectId][] => {
+      const row = stackEntryRepresentatives.get(id);
+      return row === undefined || row === id ? [] : [[id, row]];
+    }));
+    joiningIdsRef.current = joiningIds;
+    if (joined.size === 0) return;
+    const rowNow = (id: ObjectId | null) => id === null ? null : joined.get(id) ?? id;
+    setPinnedStackEntryId(rowNow);
+    setClaimedStackEntryId(rowNow);
+    // From this render: the row that left has given its focus to the panel by now.
+    const row = focusedStackEntryId === null ? undefined : joined.get(focusedStackEntryId);
+    if (row !== undefined) stackPanelRef.current?.querySelector<HTMLElement>(`[data-stack-entry="${row}"]`)?.focus({ preventScroll: true });
+    // The rest is read from the render in which those rows changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [displayIdsKey, focusedStackEntryId]);
+  }, [joiningIdsKey]);
   // A shut bubble's card that has left the stack is never asked for again: forget it. This
   // follows the stack itself, not the drawn entries: a member folded into its group (owner
   // printings turned off) is still on the stack, and keeps its dismissal for when it is drawn again.
@@ -924,7 +924,7 @@ export function StackDisplay({
   useLayoutEffect(() => {
     panelOpenRef.current = panelOpen;
     previousGeometryRef.current = {
-      held: holdingCards,
+      held: holdingCards || joiningIds.length > 0,
       depth: geometryDepth,
       cardDepth,
       width: panelWidth,
