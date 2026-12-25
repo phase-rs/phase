@@ -46,7 +46,7 @@ use crate::game::game_object::{
 use crate::game::players::{poison_loss_measure, PoisonLossScope};
 use crate::game::printed_cards::effective_case_state;
 use crate::game::stack::{
-    effective_stack_ability, stack_display_controller, stack_display_groups,
+    effective_stack_ability, is_spell_copy, stack_display_controller, stack_display_groups,
     stack_display_groups_revealing, stack_revealed_card_names, StackDisplayGroup,
 };
 use crate::game::token_presets::known_token_preset_by_id;
@@ -5616,12 +5616,8 @@ fn stack_entry_detail(state: &GameState, entry: &StackEntry) -> StackEntryDispla
             .map(|ability| ability.selected_mode_labels.clone())
             .unwrap_or_default(),
         is_pending: effective_ability.is_pending,
-        // CR 707.10 + CR 707.12: asked of spells only; an ability of a token is no copy.
-        is_copy: matches!(entry.kind, StackEntryKind::Spell { .. })
-            && state
-                .objects
-                .get(&entry.id)
-                .is_some_and(|object| !object.is_represented_by_a_card()),
+        // CR 707.10 + CR 707.12: the same identity the display group key reads.
+        is_copy: is_spell_copy(state, entry),
         targets: stack_entry_targets(state, entry),
         paid: stack_paid_facts(state.stack_paid_facts.get(&entry.id)),
         trigger_context: stack_trigger_context(state, entry),

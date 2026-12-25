@@ -12,7 +12,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::TargetRef;
-use engine::types::actions::GameAction;
+use engine::types::actions::{CastChoice, GameAction};
 use engine::types::game_state::{
     CastPaymentMode, ExileLink, ExileLinkKind, GameState, StackEntry, StackEntryKind, WaitingFor,
 };
@@ -307,6 +307,127 @@ fn a_cast_card_copy_is_a_copy_and_scepters_ability_is_not() {
         mastery_row(db).details.is_copy,
         "so is a copy that is no token"
     );
+}
+
+/// CR 707.10 + CR 707.12: a card cast from hand and Garth One-Eye's cast
+/// copy, equally paid and aimed at the same Sol Ring, agree on name, targets and
+/// paid facts. Only the copy identity tells them apart: the display groups must
+/// keep them in two rows of one, and only the copy carries `is_copy`.
+#[test]
+fn garths_disenchant_is_not_grouped_with_an_equally_paid_cast_one() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let disenchant = scenario.add_real_card(P0, "Disenchant", Zone::Hand, db);
+    let garth = scenario.add_real_card(P0, "Garth One-Eye", Zone::Battlefield, db);
+    let sol_ring = scenario.add_real_card(P1, "Sol Ring", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+    // {1}{W} twice, each paid with one white and one colorless.
+    for mana_type in [
+        ManaType::White,
+        ManaType::White,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ] {
+        let _ = runner
+            .state_mut()
+            .add_mana_to_pool(P0, ManaUnit::new(mana_type, ObjectId(0), false, vec![]));
+    }
+
+    runner.cast(disenchant).target_object(sol_ring).commit();
+    let cast_id = runner
+        .state()
+        .stack
+        .back()
+        .expect("the cast Disenchant is on the stack")
+        .id;
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: garth,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Garth's tap ability is activatable");
+    runner.resolve_top();
+    runner
+        .act(GameAction::ChooseOption {
+            choice: "Disenchant".to_string(),
+        })
+        .expect("Disenchant is one of Garth's printed names");
+
+    let copy_id = {
+        let mut found = None;
+        for _ in 0..24 {
+            let state = runner.state();
+            let copy = state
+                .stack
+                .iter()
+                .find(|entry| {
+                    entry.id != cast_id
+                        && matches!(entry.kind, StackEntryKind::Spell { .. })
+                        && state
+                            .objects
+                            .get(&entry.id)
+                            .is_some_and(|object| object.is_copy)
+                })
+                .map(|entry| entry.id);
+            let action = match (state.waiting_for.clone(), copy) {
+                (WaitingFor::Priority { .. }, Some(id)) => {
+                    found = Some(id);
+                    break;
+                }
+                (WaitingFor::Priority { .. } | WaitingFor::ManaPayment { .. }, None) => {
+                    GameAction::PassPriority
+                }
+                (WaitingFor::OptionalEffectChoice { .. }, _) => {
+                    GameAction::DecideOptionalEffect { accept: true }
+                }
+                (WaitingFor::CastOffer { .. }, _) => GameAction::GraveyardPaidCastChoice {
+                    choice: CastChoice::Cast,
+                },
+                (WaitingFor::TargetSelection { .. } | WaitingFor::CopyRetarget { .. }, _) => {
+                    GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(sol_ring)),
+                    }
+                }
+                (other, _) => panic!("unexpected prompt before Garth's copy was cast: {other:?}"),
+            };
+            runner.act(action).expect("the answer is legal");
+        }
+        found.expect("Garth's Disenchant copy reached the stack")
+    };
+
+    let card = row_of(runner.state(), P1, cast_id);
+    let copy = row_of(runner.state(), P1, copy_id);
+
+    // Everything the display groups on, apart from the identity, is identical.
+    assert_eq!(card.details.source_name, copy.details.source_name);
+    assert_eq!(card.details.targets, copy.details.targets);
+    assert_eq!(
+        runner.state().stack_paid_facts.get(&cast_id),
+        runner.state().stack_paid_facts.get(&copy_id),
+        "both Disenchants were paid with the same mix of mana"
+    );
+    assert_eq!(card.details.paid, copy.details.paid);
+
+    let filtered = filter_state_for_viewer(runner.state(), P1);
+    let views: DerivedViews = derive_filtered_views(runner.state(), &filtered, Some(P1));
+    assert_eq!(
+        views.stack_display_groups.len(),
+        2,
+        "the copied spell must not coalesce with the card: {:?}",
+        views.stack_display_groups
+    );
+    assert_eq!(views.stack_display_groups[0].member_ids, vec![cast_id]);
+    assert_eq!(views.stack_display_groups[0].count, 1);
+    assert_eq!(views.stack_display_groups[1].member_ids, vec![copy_id]);
+    assert_eq!(views.stack_display_groups[1].count, 1);
+    assert!(!views.stack_entry_details[&cast_id].is_copy);
+    assert!(views.stack_entry_details[&copy_id].is_copy);
 }
 
 /// Shared with the client via `fixtures/adapter-contract`. Set
