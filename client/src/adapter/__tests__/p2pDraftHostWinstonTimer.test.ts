@@ -245,7 +245,7 @@ describe("P2PDraftHost shared-stack pick timer", () => {
     expect(submitSharedStackDecisionForSeat).toHaveBeenCalledWith(1, 2, "Take");
   });
 
-  it("refuses to arm the pick clock for a Casual pod whose engine projection says Untimed, even though pod policy is Competitive", async () => {
+  it("does not arm the pick timer when the projection is Untimed and pod policy is Competitive", async () => {
     const sharedStack: SharedStackView = {
       main_stack_remaining: 11,
       total_cards: 20,
@@ -262,7 +262,7 @@ describe("P2PDraftHost shared-stack pick timer", () => {
     expect(privateHost.timerInterval).toBeNull();
   });
 
-  it("refuses to arm the pick clock for an all-at-once pod whose projection says Inapplicable", async () => {
+  it("does not arm the pick timer when the projection is Inapplicable", async () => {
     const sharedStack: SharedStackView = {
       main_stack_remaining: 11,
       total_cards: 20,
