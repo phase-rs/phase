@@ -528,7 +528,8 @@ for (const device of VIEWPORTS) {
         expect(boxOnScreen(ring.box, trace.viewport), "the ring is on screen").toBe(true);
       }
 
-      // A card with clear room for the word shows it.
+      // A card with clear room for the word shows it. A narrower card (a phone's, or a wider font) skips
+      // this; the unit tests cover when the word shows.
       if (shown[0].ring!.chip!.naturalWidth + 12 <= cardWidth) {
         expect(shown.some((frame) => frame.ring!.chip?.visible), "the word shows on a card with room for it").toBe(true);
       }
@@ -605,9 +606,13 @@ for (const device of VIEWPORTS) {
       await expect(page.locator(RING)).toHaveCount(1, { timeout: 8_000 });
       await expect(page.locator(RING)).toBeVisible();
       await expectRingAbove(page, card);
-      // A real click at the ring's middle reaches the card under it.
+      // A real click at the ring's middle reaches the card under it. It is stopped there, so that a
+      // phone opens no card preview over the drawer's controls.
       await page.locator(card).evaluate((node) =>
-        node.addEventListener("click", () => node.setAttribute("data-clicked-under-ring", ""), { capture: true }));
+        node.addEventListener("click", (event) => {
+          event.stopPropagation();
+          node.setAttribute("data-clicked-under-ring", "");
+        }, { capture: true }));
       const box = (await page.locator(RING).boundingBox())!;
       await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
       await expect(page.locator(`${card}[data-clicked-under-ring]`)).toHaveCount(1);
@@ -634,7 +639,8 @@ for (const device of VIEWPORTS) {
           { type: "DamageDealt", data: { source_id: BOLT, target: { Object: id }, amount: 3, is_combat: false } },
           { type: "Regenerated", data: { object_id: id } },
         ]));
-        await expect(page.locator(RING)).toHaveCount(1, { timeout: 8_000 });
+        // Each hit is its own slowed step, and the rings start after the last one.
+        await expect(page.locator(RING)).toHaveCount(1, { timeout: 20_000 });
         // Watched over several frames: a second ring would mount beside the first.
         await page.waitForTimeout(500);
         await expect(page.locator(RING)).toHaveCount(1);
