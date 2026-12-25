@@ -570,16 +570,121 @@ test("a rail saved inside the board stays where it was saved", async ({ page }) 
   await expect.poll(() => offsetOf(page, "actionRail")).toEqual({ dx: -300, dy: -200 });
 });
 
-test.describe("an enlarged rail on a phone held upright", () => {
-  test.use({ hasTouch: true, isMobile: true });
-  for (const dx of [0, -210]) test(`keeps End turn on the board when saved ${dx} px sideways`, async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await load(page, 7, 0, { flexLayout: { widgets: { actionRail: { dx, dy: 0 } }, scales: { actionRail: 2 } } });
-    expect(await tabToEndTurn(page)).toEqual(seen);
-    expect(await scrolledBoxes(page)).toEqual([]);
-    // A place that already shows it is left alone.
-    if (dx !== 0) expect((await offsetOf(page, "actionRail")).dx).toBe(dx);
+/** Each mobile action cluster's visible buttons, and any that are off the board or miss the pointer. */
+function railButtonFaults(page: Page) {
+  return page.evaluate(() => {
+    const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+    return ["[data-mobile-action-left]", "[data-mobile-action-right]"].map((selector) => {
+      const group = document.querySelector(selector);
+      const visible = (group ? Array.from(group.querySelectorAll<HTMLElement>("button")) : []).filter((button) => {
+        const box = button.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 && getComputedStyle(button).visibility !== "hidden";
+      });
+      const faults = visible.flatMap((button) => {
+        const box = button.getBoundingClientRect();
+        const name = (button.getAttribute("aria-label") ?? button.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
+        const inside = box.left >= column.left - 0.5 && box.right <= column.right + 0.5
+          && box.top >= column.top - 0.5 && box.bottom <= column.bottom + 0.5;
+        if (!inside) return [`${name}: off the board`];
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return hit && button.contains(hit) ? [] : [`${name}: misses the pointer`];
+      });
+      return { selector, count: visible.length, faults };
+    });
   });
+}
+
+async function expectRailButtonsOnBoard(page: Page, needed = ["[data-mobile-action-left]", "[data-mobile-action-right]"]) {
+  await expect.poll(async () => {
+    const groups = await railButtonFaults(page);
+    return {
+      missing: groups.filter((group) => needed.includes(group.selector) && group.count === 0).map((group) => group.selector),
+      faults: groups.flatMap((group) => group.faults.map((fault) => `${group.selector} ${fault}`)),
+    };
+  }).toEqual({ missing: [], faults: [] });
+}
+
+test.describe("an enlarged rail on a phone", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  for (const [width, height] of [[390, 844], [320, 700]] as const) {
+    for (const scale of [2, 1.5] as const) test(`scale ${scale} at ${width}x${height} keeps the rail on the board`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await load(page, 7, 0, { flexLayout: { scales: { actionRail: scale } } });
+      await expectRailButtonsOnBoard(page);
+      expect(await tabToEndTurn(page)).toEqual(seen);
+      expect(await scrolledBoxes(page)).toEqual([]);
+
+      await page.getByRole("button", { name: "Game menu", exact: true }).click();
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+      await settings.getByRole("button", { name: "Visual", exact: true }).click();
+      await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+      await expect(settings).toHaveCount(0);
+      // The rail's own left padding is clear of both groups; +300px stays inside even 320px wide.
+      const rail = (await page.locator("[data-flex-zone='actionRail']").boundingBox())!;
+      const start = { x: rail.x + 8, y: rail.y + rail.height / 2 };
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(start.x + 150, start.y, { steps: 6 });
+      await page.mouse.move(start.x + 300, start.y, { steps: 6 });
+      await page.mouse.up();
+      await page.getByRole("button", { name: "Done", exact: true }).click();
+      await expect(page.getByRole("button", { name: "Done", exact: true })).toHaveCount(0);
+
+      await expectRailButtonsOnBoard(page);
+      expect(await tabToEndTurn(page)).toEqual(seen);
+      expect(await scrolledBoxes(page)).toEqual([]);
+      const saved = await page.evaluate(() =>
+        JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.scales.actionRail);
+      expect(saved).toBe(scale);
+    });
+  }
+
+  test("scale 2 at 568x320 sideways keeps the rail buttons on the board", async ({ page }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    await load(page, 7, 0, { flexLayout: { scales: { actionRail: 2 } } });
+    await expectRailButtonsOnBoard(page, ["[data-mobile-action-right]"]);
+    expect(await scrolledBoxes(page)).toEqual([]);
+  });
+});
+
+test("a player's piles dragged past the bottom-left corner saves where it stands", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, 7, 0, {}, 2, 1);
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Visual", exact: true }).click();
+  await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+  await expect(settings).toHaveCount(0);
+
+  const piles = page.locator("[data-flex-zone='playerPiles']");
+  const button = (await piles.locator("button:enabled").first().boundingBox())!;
+  const from = { x: button.x + button.width / 2, y: button.y + button.height / 2 };
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x / 2, (from.y + 1079) / 2, { steps: 6 });
+  await page.mouse.move(0, 1079, { steps: 6 });
+  await page.mouse.up();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toHaveCount(0);
+
+  await expect.poll(async () => {
+    const stored = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.widgets.playerPiles as { dx: number; dy: number } | undefined);
+    if (!stored) return false;
+    const drawn = await offsetOf(page, "playerPiles");
+    return stored.dx === drawn.dx && stored.dy === drawn.dy;
+  }).toBe(true);
+  await expect.poll(() => piles.locator("button").evaluateAll((buttons) => {
+    const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+    return buttons.every((button) => {
+      const box = button.getBoundingClientRect();
+      if (!box.width || !box.height || getComputedStyle(button).visibility === "hidden") return true;
+      return box.left >= column.left - 0.5 && box.right <= column.right + 0.5
+        && box.top >= column.top - 0.5 && box.bottom <= column.bottom + 0.5;
+    });
+  })).toBe(true);
 });
 
 // The other widgets that can be moved and hold buttons. (The stack panel has limits of its own.)

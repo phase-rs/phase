@@ -1783,7 +1783,7 @@ function GamePageContent({
   // has no action buttons), so mobile geometry is unchanged.
   const reservesRail = !isMobile && !isSpectatorMode;
   // At every size, unlike the reserve: the column clips, so a rail outside it takes focus unseen.
-  const railDragBounds = useRailDragBounds(!isSpectatorMode);
+  const { limits: railDragBounds, fitScale: railFitScale } = useRailDragBounds(!isSpectatorMode);
   const playerHudBounds = usePlayerHudBounds(slimBar);
   // The docked log and the piles' scale change the room beside the bar: it refits in this commit, before paint.
   useLayoutEffect(() => { requestBarRefit(); }, [logPanelOpen, playerPilesScale]);
@@ -2427,7 +2427,7 @@ function GamePageContent({
         target={{ kind: "widget", key: "actionRail" }}
         flexZone="actionRail"
         scaleKey="actionRail"
-        maxScale={railMaxScale}
+        maxScale={Math.min(railMaxScale, railFitScale)}
         releaseLimits={railDragBounds}
         resizeCorner="bl"
         // The rail spans the middle of tablet boards. Only its actual controls
