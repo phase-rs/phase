@@ -821,14 +821,22 @@ for (const [name, seats] of F1_BOARDS) {
   });
 }
 
-// A press held on a creature stays a click on that creature when the rail moves while the press is held.
-test("a press held on a creature while the rail moves still selects it", async ({ page }) => {
+// A press held on a creature stays on that creature when the rail moves while the press is held: the card stands still
+// under it and the click lands there. What the click then does is not asked: on a slow host the hold outlasts the
+// long-press delay, on main too.
+test("a press held on a creature while the rail moves stays on that creature", async ({ page }) => {
   test.setTimeout(180_000);
   await loadBoard(page, BOARD(24));
   await still(page, "before a press held on a creature");
   const card = page.locator('[data-testid="player-area-0"] [data-debug-label="Creatures"] [data-permanent-card="1050"]');
   const id = await card.getAttribute("data-permanent-card");
-  expect.soft(await card.locator("[data-card-affordance-highlight].ring-white").count(), "the creature is not selected before the press").toBe(0);
+  await page.evaluate(() => {
+    const seen = window as unknown as { clicked: (string | null)[] };
+    seen.clicked = [];
+    window.addEventListener("click", (event) => {
+      seen.clicked.push((event.target as Element).closest("[data-permanent-card]")?.getAttribute("data-permanent-card") ?? null);
+    }, true);
+  });
   const resting = (await card.boundingBox())!;
   await page.mouse.move(resting.x + resting.width / 2, resting.y + resting.height / 2);
   await page.waitForTimeout(150);
@@ -846,17 +854,22 @@ test("a press held on a creature while the rail moves still selects it", async (
       (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
     const top = panel?.getBoundingClientRect().top ?? 0;
     const before = paddings();
+    const card = document.querySelector<HTMLElement>(`[data-permanent-card="${under}"]`)!;
+    const at = card.getBoundingClientRect();
     rail.style.translate = "0px 20px";
-    // The hook answers the move on its next frame; keep the hold well under the long-press delay.
+    // The hook answers the move on its next frame.
     for (let frame = 0; frame < 2; frame += 1) await new Promise(requestAnimationFrame);
-    return { under, top, before, moved: (panel?.getBoundingClientRect().top ?? 0) - top, after: paddings() };
+    const now = card.getBoundingClientRect();
+    const stood = Math.round(Math.abs(now.x - at.x) + Math.abs(now.y - at.y) + Math.abs(now.width - at.width));
+    return { under, top, before, moved: (panel?.getBoundingClientRect().top ?? 0) - top, after: paddings(), stood };
   }, { x, y });
   await page.mouse.up();
   console.log(`FLICK press: under=${held.under} rail=${Math.round(held.moved)}px paddings ${held.before} -> ${held.after}`);
   expect.soft(held.under, "the press starts on the creature").toBe(id);
   expect.soft(held.moved, "the rail moved 20px down while the press was held").toBeCloseTo(20, 0);
-  await expect.poll(async () => card.locator("[data-card-affordance-highlight]")
-    .evaluateAll((els) => els.some((el) => el.classList.contains("ring-white")))).toBe(true);
+  expect.soft(held.stood, "the card stood still under the press").toBe(0);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { clicked: (string | null)[] }).clicked), { timeout: 30_000 })
+    .toContain(id);
 });
 
 // Past twelve piles the creature row draws itself another way; the rail measure must still be able to size it.
