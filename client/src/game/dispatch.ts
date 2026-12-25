@@ -1,4 +1,4 @@
-import type { AiActionProposal, EngineAdapter, EngineSnapshot, GameAction, GameEvent, GameLogEntry, GameState, LocalCheckpoint, LocalGamePosition, LocalMutationResult, PersistedGameState, RewindOption, UndoOutcome, WaitingFor } from "../adapter/types";
+import type { AiActionProposal, EngineAdapter, EngineSnapshot, GameAction, GameEvent, GameLogEntry, GameState, LocalCheckpoint, LocalGamePosition, LocalMutationResult, ObjectId, PersistedGameState, RewindOption, UndoOutcome, WaitingFor } from "../adapter/types";
 import type {
   InteractionPreview,
   InteractionPreviewRequest,
@@ -8,7 +8,8 @@ import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallation
 import { clearAutomaticPassHolds, isAutomaticPassHeld } from "./automaticPassHold";
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
-import { normalizeEvents } from "../animation/eventNormalizer";
+import { normalizeEventsWithCollected, type CollectedEvent } from "../animation/eventNormalizer";
+import { startRegenerationRings, type RegenerationRingStart } from "../animation/regenerationRings";
 import { splitTrailingReports } from "../animation/choreography/targetsIllegal";
 import { announcedSince, arrivedNow, type EventArrival, type UpdateArrival } from "../animation/announcedEvents";
 import { endTargetsIllegalHolds, targetsIllegalClearCount } from "../animation/targetsIllegalCues";
@@ -323,6 +324,19 @@ const MAX_ANIMATED_BACKLOG = 4;
 /** True while the tab is in the background, where timers are throttled and nobody watches. */
 function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.hidden;
+}
+
+/** One ring per regenerated object in a batch, with whether its card turns. */
+function regenerationRingsFrom(
+  collected: readonly CollectedEvent[],
+  preState: GameState | null | undefined,
+): RegenerationRingStart[] {
+  const starts = new Map<ObjectId, boolean>();
+  for (const event of collected) {
+    if (event.type !== "Regenerated" || starts.has(event.data.object_id)) continue;
+    starts.set(event.data.object_id, preState?.objects[String(event.data.object_id)]?.tapped === true);
+  }
+  return [...starts].map(([objectId, tappedBefore]) => ({ objectId, tappedBefore }));
 }
 
 /**
@@ -894,7 +908,7 @@ async function runAction(
   let boardPresented = false;
   // Steps 5-7 for this dispatch's own board, at most once (`boardPresented`).
   // `committed`: the store already shows the board, so its beats sound at once, as at instant speed, and nothing moves.
-  const presentOwnBoard = async (events: GameEvent[], snapshot: EngineSnapshot, committed: boolean) => {
+  const presentOwnBoard = async (events: GameEvent[], snapshot: EngineSnapshot, committed: boolean): Promise<RegenerationRingStart[]> => {
     boardPresented = true;
     const newState = snapshot.state;
     const turnEvent = events.filter((e) => e.type === "TurnStarted").at(-1);
@@ -919,9 +933,9 @@ async function runAction(
 
     // 6. Normalize events into animation steps
     const pacingMultipliers = usePreferencesStore.getState().pacingMultipliers;
-    const steps = skipPresentation
-      ? []
-      : normalizeEvents(events, {
+    const normalized = skipPresentation
+      ? null
+      : normalizeEventsWithCollected(events, {
           pacingMultipliers,
           announcementState: newState,
           // `gameState` was read before the action was submitted: this is the pre-event state.
@@ -931,6 +945,11 @@ async function runAction(
           skipDrawMotion: skipsDrawMotion(),
           quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
         });
+    const steps = normalized?.steps ?? [];
+    // A board already in the store (`committed`) or a stale reply is not this dispatch's to show.
+    const pendingRegenerationRings = committed || !normalized || result.stale
+      ? []
+      : regenerationRingsFrom(normalized.collected, gameState);
 
     // 7. Play animations through the Director, which owns the one clock. It
     //    applies speed × stack pressure once (so the snapshot cannot commit
@@ -954,6 +973,7 @@ async function runAction(
       && targetsIllegalClearCount() === clears && lastSeq < snapshot.seq) {
       director.presentImmediately({ steps: reports, snapshotSeq: snapshot.seq, state: newState });
     }
+    return pendingRegenerationRings;
   };
   let publication: ReturnType<typeof watchLocalMutationPublication> | undefined;
   const finishTyped = async (completed: Extract<LocalMutationResult, { kind: "completed" }>, events: GameEvent[]): Promise<DispatchOutcome> => {
@@ -1207,7 +1227,7 @@ async function runAction(
   }
   if (!isDispatchContextCurrent(generation, session)) return lost();
 
-  await presentOwnBoard(events, snapshotResult, false);
+  const pendingRegenerationRings = await presentOwnBoard(events, snapshotResult, false);
 
   // 8. Commit the snapshot captured in step 3b — the pair, together.
   //
@@ -1221,12 +1241,15 @@ async function runAction(
   // (a remote update, an AI-loop advance),
   // THIS older pair is dropped rather than clobbering it.
   if (binding && receipt) {
+    const committedSeqBefore = useGameStore.getState().lastCommittedSeq;
     if (canPresentTyped()) {
       publishLocalMutation(binding, receipt, snapshotResult, turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
         result.delivery === undefined);
     }
     const outcome = await finishTyped(receipt, events);
-    if (outcome.status === "applied" && useGameStore.getState().lastCommittedSeq === snapshotResult.seq) {
+    if (outcome.status === "applied" && useGameStore.getState().lastCommittedSeq === snapshotResult.seq
+      && snapshotResult.seq > committedSeqBefore) {
+      startRegenerationRings(pendingRegenerationRings, snapshotResult.seq);
       commitPresentationTail(snapshotResult.seq);
     } else discardPresentationTail(snapshotResult.seq);
     return outcome;
@@ -1252,6 +1275,7 @@ async function runAction(
         : result.delivery === "advanced"
           ? { status: "superseded", cause: "later-board" }
           : { status: "applied" };
+    const committedSeqBefore = useGameStore.getState().lastCommittedSeq;
     // The disposition is recorded at the store's commit boundary, before any
     // subscriber hears of the new board, so work a subscriber starts on it
     // (even synchronously) cannot settle an accepted board as abandoned.
@@ -1275,8 +1299,12 @@ async function runAction(
       : decide({ status: "superseded", cause: "stale-commit" });
     // The legacy terminal audio follows the commit attempt, not its disposition.
     playGameOverStinger(events, newState);
-    if (committed) commitPresentationTail(snapshotResult.seq);
-    else discardPresentationTail(snapshotResult.seq);
+    if (committed) {
+      if (shown.status === "applied" && snapshotResult.seq > committedSeqBefore) {
+        startRegenerationRings(pendingRegenerationRings, snapshotResult.seq);
+      }
+      commitPresentationTail(snapshotResult.seq);
+    } else discardPresentationTail(snapshotResult.seq);
     return outcome;
   }
 }
@@ -1807,9 +1835,9 @@ async function processRemoteUpdateInner(
   // The store has not committed this update yet (step 5): its gameState is the
   // state before `events`, while `state` is the post-update snapshot.
   const { gameState: preEventState } = useGameStore.getState();
-  const steps = skipAnimation
-    ? []
-    : normalizeEvents(events, {
+  const normalized = skipAnimation
+    ? null
+    : normalizeEventsWithCollected(events, {
         pacingMultipliers,
         announcementState: state,
         preEventState,
@@ -1818,6 +1846,10 @@ async function processRemoteUpdateInner(
         skipBoardMotion: skipsDrawMotion(),
         quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
       });
+  const steps = normalized?.steps ?? [];
+  const pendingRegenerationRings = normalized
+    ? regenerationRingsFrom(normalized.collected, preEventState)
+    : [];
 
   // 4. Play animations through the Director (the one clock, paced by speed ×
   //    stack pressure on this remote path too). Trailing all-targets-illegal
@@ -1868,6 +1900,7 @@ async function processRemoteUpdateInner(
   }
   commitPresentationTail(snapshot.seq);
   if (!isCurrentDispatchGeneration(generation)) return;
+  if (snapshot.seq > committedSeqBefore) startRegenerationRings(pendingRegenerationRings, snapshot.seq);
 
   if (queued?.summonCues && !stale && !isDocumentHidden() && isCurrentDispatchGeneration(generation)) {
     for (const [cue, seq] of queued.summonCues) {

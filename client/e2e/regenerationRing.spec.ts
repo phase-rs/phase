@@ -1,0 +1,387 @@
+/// <reference lib="dom" />
+import { readdirSync, readFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+import type { GameEvent } from "../src/adapter/types";
+import { openOnlineFixture } from "./onlineGameFixture";
+
+// River Boa ("{G}: Regenerate this creature.") with a regeneration shield takes
+// Lightning Bolt ("Lightning Bolt deals 3 damage to any target."). The engine
+// reports DamageDealt and then Regenerated { object_id }; the board afterwards
+// shows the Boa tapped and undamaged. The effect being built presents that
+// regeneration after the new board arrives: a green ring round the Boa with a
+// chip reading "↻ Regenerated" for about 0.85 s, and nothing at animation
+// speed 0.
+//
+// Card text (MTGJSON fixtures):
+//   River Boa — "{G}: Regenerate this creature." (2/1 Snake)
+//   Lightning Bolt — "Lightning Bolt deals 3 damage to any target."
+
+type Json = Record<string, unknown>;
+
+const FIXTURES = new URL("../../crates/engine/tests/fixtures/integration_cards/", import.meta.url);
+const contract = (name: string): Json =>
+  JSON.parse(readFileSync(new URL(`../../fixtures/adapter-contract/${name}`, import.meta.url), "utf8")) as Json;
+const stateUpdate = contract("state_update.json");
+const native = (stateUpdate.data as Json).state as Json;
+const playerTemplate = (native.players as Json[])[0];
+const objectDefaults = contract("game_object.json");
+
+const BOA = 100;
+const BOLT = 101;
+const CHIP = "↻ Regenerated";
+const RING = "[data-regeneration-ring]";
+const DURATION_MS = 850;
+
+const VIEWPORTS = [
+  { name: "desktop", viewport: { width: 1280, height: 800 }, hasTouch: false, isMobile: false },
+  { name: "phone", viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
+] as const;
+
+const cards: Record<string, Json> = {};
+function fixtureCard(key: string): Json {
+  const cached = cards[key];
+  if (cached) return cached;
+  for (const file of readdirSync(FIXTURES)) {
+    if (!file.endsWith(".jsonl")) continue;
+    const line = readFileSync(new URL(file, FIXTURES), "utf8").split("\n")
+      .find((entry) => entry.startsWith(`{"key":${JSON.stringify(key)},`));
+    if (line) {
+      const parsed = JSON.parse(line) as { card: Json };
+      return (cards[key] = parsed.card);
+    }
+  }
+  throw new Error(`no fixture card ${key}`);
+}
+fixtureCard("river boa");
+fixtureCard("lightning bolt");
+
+const fixed = (value: unknown) => {
+  if (value == null) return null;
+  if (typeof value === "object") return (value as { value: number }).value;
+  return Number(value);
+};
+
+/** One game object from its fixture, in the adapter contract's state shape. */
+function gameObject(key: string, id: number, owner: number, zone: string, overrides: Json = {}): Json {
+  const card = fixtureCard(key);
+  const power = fixed(card.power);
+  const toughness = fixed(card.toughness);
+  const color = (card.color_identity as string[] | undefined) ?? [];
+  const keywords = (card.keywords as unknown[] | undefined) ?? [];
+  const abilities = (card.abilities as unknown[] | undefined) ?? [];
+  const triggers = (card.triggers as unknown[] | undefined) ?? [];
+  const statics = (card.static_abilities as unknown[] | undefined) ?? [];
+  const replacements = (card.replacements as unknown[] | undefined) ?? [];
+  return {
+    ...objectDefaults, id, card_id: id, owner, controller: owner, zone,
+    name: card.name, base_name: card.name,
+    card_types: card.card_type, base_card_types: card.card_type,
+    mana_cost: card.mana_cost, base_mana_cost: card.mana_cost,
+    power, base_power: power, toughness, base_toughness: toughness, loyalty: null, base_loyalty: null,
+    color, base_color: color,
+    keywords, base_keywords: keywords,
+    abilities, base_abilities: abilities,
+    trigger_definitions: triggers, base_trigger_definitions: triggers,
+    static_definitions: statics, base_static_definitions: statics,
+    replacement_definitions: replacements, base_replacement_definitions: replacements,
+    // Server-sent states mark each card the viewer may see; without it the card
+    // is hidden (onlinePiledBlocker.spec.ts:17).
+    display_visible_to_viewer: true,
+    counters: {}, timestamp: 1, entered_battlefield_turn: 0,
+    ...overrides,
+  };
+}
+
+/** Seat 0's main phase: River Boa on seat 0's side, intact or after regenerating. */
+function boardState(regenerated: boolean): Json {
+  const boa = gameObject("river boa", BOA, 0, "Battlefield", regenerated
+    ? { tapped: true, damage_marked: 0 }
+    : {});
+  // Lightning Bolt sits in the graveyard in both snapshots so the injected
+  // DamageDealt event can resolve its source name.
+  const bolt = gameObject("lightning bolt", BOLT, 0, "Graveyard");
+  const objects = [boa, bolt];
+  return {
+    ...native,
+    rng_seed: 1, turn_number: 3, active_player: 0, phase: "PreCombatMain",
+    format_config: { ...(native.format_config as Json), min_players: 2, max_players: 2 },
+    players: [0, 1].map((id) => ({
+      ...playerTemplate, id, life: 20,
+      library: [], hand: [], graveyard: id === 0 ? [BOLT] : [],
+    })),
+    seat_order: [0, 1],
+    objects: Object.fromEntries(objects.map((entry) => [entry.id as number, entry])),
+    battlefield: [BOA],
+    stack: [], exile: [], command_zone: [], next_object_id: 900,
+    priority_player: 0, priority_passes: [],
+    waiting_for: { type: "Priority", data: { player: 0 } },
+    priority_passing_modes: { 0: "FullControl" },
+  };
+}
+
+interface Box { x: number; y: number; width: number; height: number }
+interface ChipSnapshot { text: string; box: Box; visible: boolean; onScreen: boolean }
+interface RingSnapshot { box: Box; visible: boolean; green: boolean; chip: ChipSnapshot | null }
+interface ProbeFrame {
+  t: number;
+  tapped: boolean;
+  pt: string;
+  card: Box;
+  cardVisible: boolean;
+  ring: RingSnapshot | null;
+}
+interface ProbeTrace {
+  start: number;
+  viewport: { width: number; height: number };
+  mounts: number[];
+  frames: ProbeFrame[];
+}
+
+/** Samples the ring every frame and records every time a ring subtree mounts. */
+async function installProbe(page: Page): Promise<void> {
+  await page.evaluate(({ boa, chipText, ringSelector }) => {
+    const trace: ProbeTrace = {
+      start: performance.now(),
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      mounts: [],
+      frames: [],
+    };
+    let running = true;
+    const store = { trace, stop: () => { running = false; } };
+    (window as unknown as { __regenProbe?: typeof store }).__regenProbe = store;
+
+    const boxOf = (element: Element): Box => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return { x, y, width, height };
+    };
+    const visible = (element: Element): boolean => {
+      const box = boxOf(element);
+      const style = getComputedStyle(element);
+      return box.width > 0 && box.height > 0 && style.display !== "none"
+        && style.visibility !== "hidden" && Number(style.opacity) > 0;
+    };
+    const onScreen = (element: Element): boolean => {
+      const box = boxOf(element);
+      return box.x + box.width > 0 && box.y + box.height > 0
+        && box.x < window.innerWidth && box.y < window.innerHeight;
+    };
+    const normalize = (value: string | null | undefined): string =>
+      (value ?? "").replace(/\s+/g, " ").trim();
+
+    // Resolve any CSS colour token (rgb, oklch, color(srgb …), hex) to sRGB
+    // through a 2D canvas, so Tailwind v4's oklch palette is handled.
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    const paintIsGreen = (value: string): boolean => {
+      if (!ctx) return false;
+      for (const token of value.match(/(?:rgba?|oklch|oklab|color)\([^)]*\)|#[0-9a-f]{3,8}\b/gi) ?? []) {
+        ctx.fillStyle = "#010203";
+        ctx.fillStyle = token;
+        const resolved = String(ctx.fillStyle);
+        let r = 0, g = 0, b = 0, a = 1;
+        const hex = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(resolved);
+        const rgb = /^rgba?\(([^)]+)\)$/i.exec(resolved);
+        const srgb = /^color\(srgb\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)(?:\s*\/\s*([-\d.]+))?\)$/i.exec(resolved);
+        if (hex) {
+          const n = parseInt(hex[1], 16);
+          r = (n >> 16) & 255; g = (n >> 8) & 255; b = n & 255;
+          if (hex[2]) a = parseInt(hex[2], 16) / 255;
+        } else if (rgb) {
+          const parts = rgb[1].split(/[,\s/]+/).filter(Boolean).map(Number);
+          if (parts.length < 3 || parts.some((part) => Number.isNaN(part))) continue;
+          [r, g, b] = parts;
+          a = parts[3] ?? 1;
+        } else if (srgb) {
+          r = Number(srgb[1]) * 255; g = Number(srgb[2]) * 255; b = Number(srgb[3]) * 255;
+          a = srgb[4] === undefined ? 1 : Number(srgb[4]);
+        } else continue;
+        if (a > 0.1 && g > r + 24 && g > b + 12 && g > 100) return true;
+      }
+      return false;
+    };
+    const ringIsGreen = (ring: Element, chip: Element | null): boolean => {
+      const nodes = [ring, ...Array.from(ring.querySelectorAll("*"))]
+        .filter((node) => chip === null || (node !== chip && !chip.contains(node)));
+      for (const node of nodes) {
+        for (const pseudo of [null, "::before", "::after"] as const) {
+          const style = getComputedStyle(node, pseudo);
+          const paints = [style.boxShadow, style.backgroundImage];
+          if (style.borderTopWidth !== "0px") paints.push(style.borderTopColor);
+          if (style.borderRightWidth !== "0px") paints.push(style.borderRightColor);
+          if (style.borderBottomWidth !== "0px") paints.push(style.borderBottomColor);
+          if (style.borderLeftWidth !== "0px") paints.push(style.borderLeftColor);
+          if (style.outlineStyle !== "none" && style.outlineWidth !== "0px") paints.push(style.outlineColor);
+          if (style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.backgroundColor !== "transparent") paints.push(style.backgroundColor);
+          if (style.stroke !== "none" && style.stroke !== "") paints.push(style.stroke);
+          if (style.fill !== "none" && style.fill !== "") paints.push(style.fill);
+          if (paints.some((paint) => paint !== "none" && paintIsGreen(paint))) return true;
+        }
+      }
+      return false;
+    };
+
+    const ringIn = (node: Node): boolean => node instanceof Element
+      && (node.matches(ringSelector) || node.querySelector(ringSelector) !== null);
+    let attached = document.querySelector(ringSelector) !== null;
+    new MutationObserver((records) => {
+      const t = performance.now();
+      for (const record of records) {
+        for (const node of Array.from(record.addedNodes)) {
+          if (ringIn(node)) trace.mounts.push(t);
+        }
+      }
+      const now = document.querySelector(ringSelector) !== null;
+      if (now && !attached) trace.mounts.push(t);
+      attached = now;
+    }).observe(document.documentElement, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ["data-regeneration-ring"],
+    });
+
+    const sample = () => {
+      if (!running) return;
+      const t = performance.now();
+      const cardElement = document.querySelector<HTMLElement>(`[data-permanent-card="${boa}"]`);
+      const ptElement = cardElement?.querySelector("[data-permanent-pt]");
+      const ringElement = document.querySelector<HTMLElement>(ringSelector);
+      let ring: RingSnapshot | null = null;
+      if (ringElement && cardElement) {
+        const candidates = [ringElement, ...Array.from(ringElement.querySelectorAll<HTMLElement>("*"))];
+        const chipElement = candidates.filter((node) => normalize(node.textContent) === chipText).pop() ?? null;
+        ring = {
+          box: boxOf(ringElement),
+          visible: visible(ringElement),
+          green: ringIsGreen(ringElement, chipElement),
+          chip: chipElement ? {
+            text: normalize(chipElement.textContent),
+            box: boxOf(chipElement),
+            visible: visible(chipElement),
+            onScreen: onScreen(chipElement),
+          } : null,
+        };
+      }
+      trace.frames.push({
+        t,
+        tapped: cardElement?.hasAttribute("data-tap-angle") ?? false,
+        pt: normalize(ptElement?.textContent),
+        card: cardElement ? boxOf(cardElement) : { x: 0, y: 0, width: 0, height: 0 },
+        cardVisible: cardElement ? visible(cardElement) : false,
+        ring,
+      });
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  }, { boa: BOA, chipText: CHIP, ringSelector: RING });
+}
+
+async function readProbe(page: Page): Promise<ProbeTrace> {
+  return page.evaluate(() => {
+    const probe = (window as unknown as { __regenProbe?: { trace: ProbeTrace; stop: () => void } }).__regenProbe;
+    if (!probe) throw new Error("regeneration probe was not installed");
+    probe.stop();
+    return probe.trace;
+  });
+}
+
+const aroundBoa = (ring: Box, card: Box): boolean => {
+  const dx = Math.abs(ring.x + ring.width / 2 - (card.x + card.width / 2));
+  const dy = Math.abs(ring.y + ring.height / 2 - (card.y + card.height / 2));
+  return dx <= Math.max(10, card.width * 0.12)
+    && dy <= Math.max(10, card.height * 0.12)
+    && ring.width >= card.width * 0.8 && ring.width <= card.width * 2 + 32
+    && ring.height >= card.height * 0.8 && ring.height <= card.height * 2 + 48;
+};
+const boxOnScreen = (box: Box, viewport: { width: number; height: number }): boolean =>
+  box.x + box.width > 0 && box.y + box.height > 0
+  && box.x < viewport.width && box.y < viewport.height;
+
+interface Scenario { trace: ProbeTrace; page: Page }
+async function runScenario(page: Page, speed: number): Promise<Scenario> {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.route("https://cards.scryfall.io/**", (route) => route.abort());
+  const { deliver } = await openOnlineFixture(page, boardState(false), {
+    database: {}, playerCount: 2, preferences: { animationSpeedMultiplier: speed },
+  });
+  const boa = page.locator(`[data-permanent-card="${BOA}"]`);
+  await expect(boa).toBeVisible({ timeout: 20_000 });
+  await expect(boa.locator("[data-permanent-pt]")).toHaveText("2/1");
+  expect(await boa.getAttribute("data-tap-angle"), "the Boa starts untapped").toBeNull();
+  // Let the board's entrance settle before measuring.
+  await page.waitForTimeout(speed === 0 ? 200 : 1200);
+
+  await installProbe(page);
+  const events: GameEvent[] = [
+    { type: "DamageDealt", data: { source_id: BOLT, target: { Object: BOA }, amount: 3, is_combat: false } },
+    { type: "Regenerated", data: { object_id: BOA } },
+  ];
+  deliver(boardState(true), events);
+  await expect(boa).toHaveAttribute("data-tap-angle", /.+/);
+  await expect(boa.locator("[data-permanent-pt]")).toHaveText("2/1");
+  // Watch past the ring's full ~0.85 s life and the silence after it.
+  await page.waitForTimeout(1300);
+  return { trace: await readProbe(page), page };
+}
+
+const settledFirst = (trace: ProbeTrace): number =>
+  trace.frames.findIndex((frame) => frame.tapped && frame.pt === "2/1" && frame.cardVisible);
+
+for (const device of VIEWPORTS) {
+  test.describe(device.name, () => {
+    test.use({ ...device.viewport, hasTouch: device.hasTouch, isMobile: device.isMobile });
+
+    test("regenerated River Boa: green ring and chip hold about 0.85 s on the tapped, undamaged Boa", async ({ page }) => {
+      const { trace } = await runScenario(page, 1);
+      const settled = settledFirst(trace);
+      expect(settled, "the board shows the tapped, undamaged Boa").toBeGreaterThanOrEqual(0);
+      expect(trace.mounts.length, "the ring mounted").toBeGreaterThan(0);
+
+      const shown = trace.frames.filter((frame) => frame.ring?.visible === true);
+      expect(shown.length, "the ring was visible on at least one frame").toBeGreaterThan(0);
+      const first = shown[0];
+      const last = shown[shown.length - 1];
+      expect(trace.frames.indexOf(first), "the ring starts once the new board is shown").toBeGreaterThanOrEqual(settled);
+      const duration = last.t - first.t;
+      expect(duration, "the ring lasts about 0.85 s").toBeGreaterThanOrEqual(DURATION_MS - 200);
+      expect(duration, "the ring lasts about 0.85 s").toBeLessThanOrEqual(DURATION_MS + 200);
+      const tail = trace.frames.at(-1)!.t - last.t;
+      expect(tail, "the ring is gone before the trace ends").toBeGreaterThan(250);
+      expect(trace.frames.at(-1)?.ring ?? null, "the ring is removed, not left hidden").toBeNull();
+
+      for (const frame of shown) {
+        const ring = frame.ring!;
+        expect(frame.tapped, "the board is tapped under the ring").toBe(true);
+        expect(frame.pt, "the Boa is undamaged under the ring").toBe("2/1");
+        expect(frame.cardVisible, "the Boa is on screen under the ring").toBe(true);
+        expect(ring.green, "the ring paints green").toBe(true);
+        expect(ring.chip?.text, "the chip reads ↻ Regenerated").toBe(CHIP);
+        expect(ring.chip?.visible, "the chip is visible").toBe(true);
+        expect(ring.chip?.onScreen, "the chip is on screen").toBe(true);
+        expect(aroundBoa(ring.box, frame.card), "the ring is centred on the Boa").toBe(true);
+        expect(boxOnScreen(ring.box, trace.viewport), "the ring is on screen").toBe(true);
+      }
+
+      const boa = page.locator(`[data-permanent-card="${BOA}"]`);
+      await expect(boa).toHaveAttribute("data-tap-angle", /.+/);
+      await expect(boa.locator("[data-permanent-pt]")).toHaveText("2/1");
+      await expect(page.locator(RING)).toHaveCount(0);
+      await expect(page.getByText(CHIP, { exact: true })).toHaveCount(0);
+    });
+
+    test("animation speed 0: regeneration mounts no ring and shows no chip", async ({ page }) => {
+      const { trace } = await runScenario(page, 0);
+      const settled = settledFirst(trace);
+      expect(settled, "the board shows the tapped, undamaged Boa").toBeGreaterThanOrEqual(0);
+      expect(trace.mounts, "no ring ever mounts").toEqual([]);
+      expect(trace.frames.filter((frame) => frame.ring !== null), "no ring is present on any frame").toEqual([]);
+      const last = trace.frames.at(-1);
+      expect(last?.tapped, "the board is tapped afterwards").toBe(true);
+      expect(last?.pt, "the Boa is undamaged afterwards").toBe("2/1");
+      expect(last!.t - trace.frames[settled].t, "watched for longer than the 0.85 s ring").toBeGreaterThan(1100);
+
+      const boa = page.locator(`[data-permanent-card="${BOA}"]`);
+      await expect(boa).toHaveAttribute("data-tap-angle", /.+/);
+      await expect(boa.locator("[data-permanent-pt]")).toHaveText("2/1");
+      await expect(page.locator(RING)).toHaveCount(0);
+      await expect(page.getByText(CHIP, { exact: true })).toHaveCount(0);
+    });
+  });
+}
