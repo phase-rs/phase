@@ -27681,26 +27681,25 @@ fn prepared_at_lowest_x(
     Some((x, at_x))
 }
 
-/// CR 601.2g + CR 605.3a: whether the payment planner's "no" for `total`, the cost of
-/// `spell` at `x`, its lowest legal X, rules the cast out. Once X is announced the payment
+/// CR 601.2g + CR 605.3a: whether the payment planner's "no" for the cost of `spell` at
+/// `x`, its lowest legal X, rules the cast out. Once X is announced the payment
 /// opens without asking the planner again, so its player may pay by hand with mana the
 /// planner leaves out (a second Krark-Clan Ironworks sacrifice, Simian Spirit Guide in
 /// hand). A "no" that isn't final leaves the offer to the cost before its floor.
 ///
-/// Always final at a printed X floor and where no cost floor (Trinisphere) can apply.
+/// Always final at a printed X floor and where nothing modifies costs, so that no floor
+/// (Trinisphere) applies.
 pub(super) fn lowest_x_refusal_is_final(
     state: &GameState,
     player: PlayerId,
     spell: ObjectId,
     x: u32,
-    total: &ManaCost,
 ) -> bool {
     use super::mana_sources::{usable_mana_coverage, ManaCoverage};
 
     x > 0
         || !static_kind_present(state, StaticModeKind::ModifyCost)
-        || (usable_mana_coverage(state, player, spell, total) == ManaCoverage::Complete
-            && !reserved_assignment_payable(state, player, spell, total, &PaymentReservation::NONE))
+        || usable_mana_coverage(state, player, spell) == ManaCoverage::Complete
 }
 
 /// CR 118.3 + CR 601.2f: whether the mana of `prepared` can be paid at the lowest X its
@@ -27717,13 +27716,8 @@ fn prepared_mana_is_payable(
         return prepared_price_is_payable(state, player, prepared, probe);
     };
     prepared_price_is_payable(state, player, &at_lowest_x, probe)
-        || (!lowest_x_refusal_is_final(
-            state,
-            player,
-            prepared.object_id,
-            x,
-            &at_lowest_x.mana_cost,
-        ) && prepared_price_is_payable(state, player, prepared, probe))
+        || (!lowest_x_refusal_is_final(state, player, prepared.object_id, x)
+            && prepared_price_is_payable(state, player, prepared, probe))
 }
 
 /// [`prepared_mana_is_payable`] for the cost `prepared` carries. An {X} still in it counts

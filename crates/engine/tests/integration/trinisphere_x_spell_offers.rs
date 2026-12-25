@@ -668,6 +668,26 @@ fn x_spells_are_offered_when_repeated_or_hand_mana_abilities_pay_three() {
                 ("Molt Tender", Battlefield),
             ],
         ),
+        // Krark-Clan Ironworks pays {1} of {1}{B}{B}, and K'rrik lets its player pay 4 life.
+        (
+            "Torment of Hailfire",
+            (0, RED),
+            0,
+            &[
+                ("K'rrik, Son of Yawgmoth", Battlefield),
+                ("Krark-Clan Ironworks", Battlefield),
+            ],
+        ),
+        // The Island's {U} is spent as {R}, Krark-Clan Ironworks' {C}{C} as the rest.
+        (
+            "Blaze",
+            (1, ManaColor::Blue),
+            0,
+            &[
+                ("Mycosynth Lattice", Battlefield),
+                ("Krark-Clan Ironworks", Battlefield),
+            ],
+        ),
         // Mana Flare doubles the Forest's {G} and Skirk Prospector adds {R}.
         (
             chalice,
@@ -695,17 +715,12 @@ fn x_spells_are_not_offered_when_every_mana_ability_falls_short_of_three() {
     const RED: ManaColor = ManaColor::Red;
     const BLUE: ManaColor = ManaColor::Blue;
     let chalice = "Chalice of the Void";
-    let ironworks = ("Krark-Clan Ironworks", Battlefield);
     let rows: &[ManaBoard] = &[
-        (chalice, (0, RED), 0, &[ironworks]),
-        ("Emblazoned Golem", (0, RED), 0, &[ironworks]),
-        (chalice, (0, RED), 1, &[("Ashnod's Altar", Battlefield)]),
         (chalice, (0, RED), 0, &[("Ancient Tomb", Battlefield)]),
         (chalice, (1, BLUE), 0, &[("Shivan Reef", Battlefield)]),
         (chalice, (1, BLUE), 0, &[("Dimir Signet", Battlefield)]),
         (chalice, (1, BLUE), 0, &[("Lotus Petal", Battlefield)]),
         (chalice, (0, RED), 0, &[("City of Traitors", Battlefield)]),
-        (chalice, (0, RED), 1, &[("Phyrexian Tower", Battlefield)]),
         // It isn't an artifact, and P0 has none.
         (
             chalice,
@@ -713,8 +728,6 @@ fn x_spells_are_not_offered_when_every_mana_ability_falls_short_of_three() {
             0,
             &[("Urza, Lord High Artificer", Battlefield)],
         ),
-        // Vivi Ornitier's {0} ability adds mana equal to its power, 0.
-        (chalice, (2, BLUE), 0, &[("Vivi Ornitier", Battlefield)]),
         // Mishra's Workshop's mana can't pay for a sorcery.
         ("Blaze", (1, RED), 0, &[("Mishra's Workshop", Battlefield)]),
         // No red mana, however often a creature is sacrificed.

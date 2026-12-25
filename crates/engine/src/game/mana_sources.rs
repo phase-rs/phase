@@ -3218,11 +3218,16 @@ pub(super) fn reserved_offer_coverage(
     // delve and assist are counted in full on their own, and for a generic cost
     // beside sources like an Island. Skirk Prospector makes {R} and is then a
     // card for delve to exile.
-    let has_help = spell_has_payment_help(state, player, spell);
+    let has_help = super::casting::spell_tap_payment_mode(state, player, spell).is_some()
+        || super::casting::effective_spell_keywords(state, player, spell)
+            .contains(&Keyword::Assist);
     if has_help && !held.is_empty() {
         return ManaCoverage::MayFallShort;
     }
-    let symbols = cost_symbol_count(cost);
+    let symbols = match cost {
+        ManaCost::Cost { shards, .. } => shards.len(),
+        _ => 0,
+    };
     let complete = sources.iter().all(|(id, _, ability)| {
         // `mana_capacity` counts one ability per permanent, and not always the
         // larger one (Crystal Vein). A creature can also tap for mana and then
@@ -3237,7 +3242,9 @@ pub(super) fn reserved_offer_coverage(
         // It counts no cards in other zones (Simian Spirit Guide).
         state.objects[id].zone == Zone::Battlefield
             && activations.coverage == ManaCoverage::Complete
-            && !repeats_for_symbols(&activations, symbols)
+            // Colored symbols are planned with one activation of each ability, so
+            // Phyrexian Altar pays {B} but not {B}{B}.
+            && (symbols < 2 || activations.times == 1)
             && (taps_for_one_mana
                 || (!has_help && sources.iter().filter(|(other, ..)| other == id).count() == 1))
             && (!has_help || symbols == 0)
@@ -3250,137 +3257,80 @@ pub(super) fn reserved_offer_coverage(
     }
 }
 
-/// CR 601.2g + CR 605.3a: whether [`CapacityUse::ReservedOffer`], or the Auto payer
-/// alone, counts all the mana toward `spell`'s `cost` of each ability `player` can
-/// activate now. Unlike [`reserved_offer_coverage`], an ability that can't be activated
-/// now is asked about only where another ability can pay for it. A {T} source counts as
-/// complete when its whole cost is sized ([`tap_cost_is_sized`]) and its amount doesn't
-/// read what was paid: Ancient Tomb, but not Mage-Ring Network's "Remove any number of
-/// storage counters from this land".
+/// CR 601.2g + CR 605.3a: whether the payment planner counts all the mana `player` could
+/// make for `spell` with the abilities they can activate now. It doesn't once one of them
+/// is an ability the Auto payer leaves to the player: they can repeat it (Ashnod's Altar),
+/// pay for another ability with it, or use it beside improvise or life paid for {G/P}.
+/// Nor does it for a source outside the battlefield (Simian Spirit Guide) or an ability it
+/// plans for less than it can add (Mage-Ring Network's "Remove any number of storage
+/// counters from this land").
 pub(super) fn usable_mana_coverage(
     state: &GameState,
     player: PlayerId,
     spell: ObjectId,
-    cost: &ManaCost,
 ) -> ManaCoverage {
-    let spell_meta = super::casting::build_spell_meta(state, player, spell);
-    let payment_context = spell_meta.as_ref().map(PaymentContext::Spell);
-    let mut abilities = super::casting::witness_mana_ability_candidates(state, player);
-    abilities.retain(|(id, ..)| *id != spell);
-    let usable = |(id, index, ability): &(ObjectId, usize, AbilityDefinition)| {
-        mana_ability_usable_for_payment(
-            state,
-            player,
-            *id,
-            *index,
-            ability,
-            payment_context.as_ref(),
-        )
-    };
-    let has_manual = super::casting::has_manual_mana_ability_for_spell_payment(
-        state,
-        player,
-        spell,
-        ManualManaAbilityScope::AnyManual,
-    );
-    // Help, triggered mana (Mana Flare) and changed production aren't added in full to
-    // the mana of abilities the Auto payer can't activate itself (Skirk Prospector).
-    if has_manual
-        && (spell_has_payment_help(state, player, spell) || has_uncounted_mana_effect(state))
-    {
-        return ManaCoverage::MayFallShort;
-    }
-    // Grand Architect's mana can't pay for a sorcery, but it can for an artifact's ability.
-    let has_manual_for_costs = has_activatable_player_choice_mana_ability_for_payment(
+    // No payment context: Grand Architect's mana can't pay for a sorcery, but it can for
+    // an artifact's mana ability.
+    if has_activatable_player_choice_mana_ability_for_payment(
         state,
         player,
         Some(spell),
         None,
         ManualManaAbilityScope::AnyManual,
-    );
-    let sacrifices = abilities
-        .iter()
-        .any(|candidate| cost_includes_sacrifice(&candidate.2.cost) && usable(candidate));
-    let symbols = cost_symbol_count(cost);
-    let uncounted = |candidate: &(ObjectId, usize, AbilityDefinition)| {
-        let (id, index, ability) = candidate;
-        let object = &state.objects[id];
-        let taps = has_tap_component(&ability.cost);
-        if taps && object.tapped {
-            return false;
-        }
-        let mut others = abilities
-            .iter()
-            .filter(|other| other.0 == *id && other.1 != *index && usable(other));
-        // Ashnod's Altar's {C}{C} can pay for Izzet Signet, and Calciform Pools' own {C}
-        // for its second ability.
-        if costs_only_mana_to_activate(state, player, *id, *index, ability)
-            && (has_manual_for_costs || (!taps && others.next().is_some()))
-        {
-            return true;
-        }
-        // CR 404.1: a sacrificed card can then be exiled for Molt Tender's mana.
-        if sacrifices && spends_graveyard_cards(&ability.cost) {
-            return true;
-        }
-        if !usable(candidate) {
-            return false;
-        }
-        if object.zone != Zone::Battlefield
-            || can_sacrifice_static_ability(state, player, *id, ability, &[])
-        {
-            return true;
-        }
-        if taps || has_untap_component(&ability.cost) {
-            let mana = |ability| {
-                usable_mana_ability_net(
-                    state,
-                    *id,
-                    player,
-                    ability,
-                    CapacityUse::ReservedOffer,
-                    Some(spell),
-                )
-                .unwrap_or(0)
-            };
-            let adds = mana(ability);
-            let is_sized = ability.cost.as_ref().is_some_and(tap_cost_is_sized)
-                || (adds == 0 && has_no_counter_to_choose(object, &ability.cost));
-            // A sacrifice can raise an amount that reads the game.
-            let can_grow = has_manual
-                && sacrifices
-                && amount_reads(ability, |amount| {
-                    !matches!(amount, QuantityExpr::Fixed { .. })
-                });
-            // The Auto payer doesn't choose colors for Selvala, Heart of the Wilds'
-            // "{G}, {T}: Add X mana in any combination of colors", and of two {T}
-            // abilities it may plan the smaller one (Crystal Vein).
-            let auto_plans_less = (mana_abilities::mana_sub_cost_of(&ability.cost).is_some()
-                && matches!(
-                    &*ability.effect,
-                    Effect::Mana {
-                        produced: ManaProduction::AnyCombination { .. },
-                        ..
-                    }
-                ))
-                || (!has_manual && adds > 0 && others.any(|other| mana(&other.2) > adds));
-            return !is_sized
-                || can_grow
-                || auto_plans_less
-                || amount_reads(ability, QuantityExpr::references_cost_paid_object);
-        }
-        let activations = payment_activations(state, *id, player, ability);
-        // Vivi Ornitier's "only once each turn" is the one activation counted.
-        let counted_in_full = (activations.coverage == ManaCoverage::Complete
-            || ability
-                .activation_restrictions
-                .contains(&ActivationRestriction::OnlyOnceEachTurn))
-            && !repeats_for_symbols(&activations, symbols);
-        // One ability is counted per permanent: Blood Pet under Cryptolith Rite
-        // can tap for mana and then be sacrificed for more.
-        !counted_in_full || others.next().is_some()
+    ) {
+        return ManaCoverage::MayFallShort;
+    }
+    let spell_meta = super::casting::build_spell_meta(state, player, spell);
+    let payment_context = spell_meta.as_ref().map(PaymentContext::Spell);
+    let mut abilities = super::casting::witness_mana_ability_candidates(state, player);
+    abilities.retain(|(id, index, ability)| {
+        *id != spell
+            && (mana_ability_usable_for_payment(
+                state,
+                player,
+                *id,
+                *index,
+                ability,
+                payment_context.as_ref(),
+            ) || lacks_only_mana_to_activate(state, player, *id, *index, ability))
+    });
+    let adds = |id: ObjectId, ability: &AbilityDefinition| {
+        usable_mana_ability_net(
+            state,
+            id,
+            player,
+            ability,
+            CapacityUse::Castability,
+            Some(spell),
+        )
+        .unwrap_or(0)
     };
-    if abilities.iter().any(uncounted) {
+    let planned_for_less = |(id, index, ability): &(ObjectId, usize, AbilityDefinition)| {
+        let object = &state.objects[id];
+        let mana = adds(*id, ability);
+        let is_sized = ability.cost.as_ref().is_some_and(auto_cost_is_sized)
+            || (mana == 0 && has_no_counter_to_choose(object, &ability.cost));
+        // The Auto payer doesn't choose colors for Selvala, Heart of the Wilds'
+        // "{G}, {T}: Add X mana in any combination of colors".
+        let combines_colors = mana_abilities::mana_sub_cost_of(&ability.cost).is_some()
+            && matches!(
+                &*ability.effect,
+                Effect::Mana {
+                    produced: ManaProduction::AnyCombination { .. },
+                    ..
+                }
+            );
+        // Of two abilities of one permanent it plans one, and not always the larger one
+        // (Crystal Vein). Blood Pet under Cryptolith Rite can use both.
+        let is_second_ability = abilities.iter().any(|(other, other_index, second)| {
+            other == id
+                && other_index != index
+                && mana > 0
+                && (!has_tap_component(&second.cost) || adds(*id, second) > mana)
+        });
+        object.zone != Zone::Battlefield || !is_sized || combines_colors || is_second_ability
+    };
+    if abilities.iter().any(planned_for_less) {
         ManaCoverage::MayFallShort
     } else {
         ManaCoverage::Complete
@@ -3388,7 +3338,7 @@ pub(super) fn usable_mana_coverage(
 }
 
 /// Whether `ability` has a mana cost and could be activated now if that mana were there.
-fn costs_only_mana_to_activate(
+fn lacks_only_mana_to_activate(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
@@ -3405,25 +3355,6 @@ fn costs_only_mana_to_activate(
             ManaPayabilityMode::Planning,
             &mana_abilities::ManaActivationGates::compute(state),
         )
-}
-
-fn spends_graveyard_cards(cost: &Option<AbilityCost>) -> bool {
-    let mut found = false;
-    if let Some(cost) = cost {
-        cost.for_each_cost_node(&mut |node| {
-            found |= matches!(
-                node,
-                AbilityCost::Exile {
-                    zone: Some(Zone::Graveyard),
-                    ..
-                } | AbilityCost::ExileWithAggregate {
-                    zone: Zone::Graveyard,
-                    ..
-                } | AbilityCost::CollectEvidence { .. }
-            );
-        });
-    }
-    found
 }
 
 /// Whether a cost removes a chosen number of counters from its source, which has none.
@@ -3445,11 +3376,11 @@ fn has_no_counter_to_choose(
     })
 }
 
-/// CR 118.3 + CR 605.3a: whether the payment planner sizes all the mana one activation can
-/// add for a cost with {T} or {Q}: that cost beside mana, life, energy, a sacrifice, other
-/// permanents to tap or counters of its source, each in a fixed amount. An amount chosen on
-/// payment is sized as 0, and any other component isn't sized.
-fn tap_cost_is_sized(cost: &AbilityCost) -> bool {
+/// CR 118.3 + CR 605.3a: whether the payment planner sizes all the mana one activation for
+/// `cost` can add: {T}, {Q}, mana, life, energy, a sacrifice, other permanents to tap and
+/// counters of its source, each in a fixed amount. An amount chosen on payment is sized
+/// as 0, and any other component isn't sized.
+fn auto_cost_is_sized(cost: &AbilityCost) -> bool {
     match cost {
         AbilityCost::Tap | AbilityCost::Untap => true,
         AbilityCost::Mana { cost } => !super::casting_costs::cost_has_x(cost),
@@ -3467,7 +3398,7 @@ fn tap_cost_is_sized(cost: &AbilityCost) -> bool {
             target: None,
             ..
         } => !is_variable_remove_counter_cost_count(*count),
-        AbilityCost::Composite { costs } => costs.iter().all(tap_cost_is_sized),
+        AbilityCost::Composite { costs } => costs.iter().all(auto_cost_is_sized),
         AbilityCost::RemoveCounter {
             target: Some(_), ..
         }
@@ -3501,36 +3432,6 @@ fn tap_cost_is_sized(cost: &AbilityCost) -> bool {
         | AbilityCost::GetPlayerCounters { .. }
         | AbilityCost::Unimplemented { .. } => false,
     }
-}
-
-/// Whether a quantity of `ability`'s effect satisfies `pred`, such as reading the object its
-/// cost was paid with (CR 608.2k, Priest of Yawgmoth).
-fn amount_reads(ability: &AbilityDefinition, pred: impl Fn(&QuantityExpr) -> bool) -> bool {
-    let mut reads = false;
-    ability
-        .effect
-        .for_each_quantity_expr(&mut |quantity| reads |= pred(quantity));
-    reads
-}
-
-/// Colored symbols are planned with one activation of each ability, so Phyrexian Altar
-/// pays {B} but not {B}{B}.
-fn repeats_for_symbols(activations: &PaymentActivations, symbols: usize) -> bool {
-    symbols >= 2 && activations.times > 1
-}
-
-fn cost_symbol_count(cost: &ManaCost) -> usize {
-    match cost {
-        ManaCost::Cost { shards, .. } => shards.len(),
-        _ => 0,
-    }
-}
-
-/// Whether something other than mana can pay for `spell`: convoke, waterbend,
-/// improvise, delve (CR 702.66a) or another player's assist (CR 702.132a).
-fn spell_has_payment_help(state: &GameState, player: PlayerId, spell: ObjectId) -> bool {
-    super::casting::spell_tap_payment_mode(state, player, spell).is_some()
-        || super::casting::effective_spell_keywords(state, player, spell).contains(&Keyword::Assist)
 }
 
 /// Mana that no count of a permanent's own abilities includes: triggered mana
