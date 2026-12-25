@@ -78,7 +78,7 @@ afterEach(() => {
 describe("where the activation copy lands", () => {
   // Clone, entered as a copy of Bomat Courier, sacrifices itself for the Courier's ability: on the board it is
   // the Courier, and once it has left it is Clone again (CR 707.5, CR 400.7).
-  it("leaves as the Courier the board shows and lands as the picture the stack row shows", async () => {
+  it("leaves as the Courier the board shows and lands as the picture the stack row paints", async () => {
     let pending: FrameRequestCallback | undefined;
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => { pending = callback; return 1; });
     vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => { pending = undefined; });
@@ -112,19 +112,42 @@ describe("where the activation copy lands", () => {
     expect(departure.style.visibility).toBe("inherit");
     expect(arrival.style.visibility).toBe("hidden");
 
-    // Past the middle of the flight the two cross over: neither is switched in whole.
+    // Every frame to the end of the flight, then whatever it takes for the pictures to cross over.
+    for (let now = 10; now <= 270; now += 10) advance(now);
+    await act(async () => { await Promise.resolve(); });
+    for (let now = 280; now <= 600; now += 20) advance(now);
+    expect(arrival.style.visibility).toBe("inherit");
+    expect(departure.style.visibility).toBe("hidden");
+    expect(picture(arrival).getAttribute("src")).toBe(rowPicture);
+  });
+
+  it("fades from the leaving picture to the arriving one instead of switching", async () => {
+    let pending: FrameRequestCallback | undefined;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => { pending = callback; return 1; });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => { pending = undefined; });
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    const advance = (now: number) => act(() => { pending?.(now); });
+    const post = buildGameState({ objects: buildObjectMap(object("Clone", "Graveyard", 3)), stack: [stackEntry] });
+    present(buildGameState({ objects: buildObjectMap(object("Bomat Courier", "Battlefield", 2)), stack: [] }), post);
+    const [{ face, board }] = copies;
+    render(<CastArcAnimation snapshot={face} mode="activation-copy" onComplete={vi.fn()}
+      board={{ ...board, aim: () => ({ x: 600, y: 180, w: 112, h: 156, angleDeg: 0 }), holdLanding: () => false }} />);
+    const layers = Array.from(document.querySelector("[data-board-card-flight]")!.firstElementChild!.children) as HTMLElement[];
+    for (const layer of layers) {
+      const img = layer.querySelector("img")!;
+      Object.defineProperties(img, { complete: { value: true }, naturalWidth: { value: 488 } });
+      img.decode = () => Promise.resolve();
+    }
+    advance(0);
+    advance(0);
     for (let now = 10; now < 160; now += 10) advance(now);
     await act(async () => { await Promise.resolve(); });
     advance(170);
     advance(200);
+    const [arrival, departure] = layers;
     expect(arrival.style.visibility).toBe("inherit");
     expect(Number(departure.style.opacity)).toBeGreaterThan(0);
     expect(Number(departure.style.opacity)).toBeLessThan(1);
-
-    advance(280);
-    advance(500);
-    expect(departure.style.visibility).toBe("hidden");
-    expect(picture(arrival).getAttribute("src")).toBe(rowPicture);
   });
 
   it("covers the real stack row while its picture is loading, for at most 400 ms", () => {
