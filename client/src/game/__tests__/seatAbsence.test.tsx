@@ -14,10 +14,10 @@ import {
   useClearEndedAbsences,
 } from "../seatAbsence";
 
-/** The last state received before a notice: a table of four, `eliminated` out. */
-function received(eliminated: number[]): EngineSnapshot {
+/** The last state received before a notice: `seats` seats, `eliminated` of them out. */
+function received(eliminated: number[], seats = 4): EngineSnapshot {
   const base = gameStateFactory.build();
-  const players = Array.from({ length: 4 }, (_, id) => ({ ...base.players[0], id }));
+  const players = Array.from({ length: seats }, (_, id) => ({ ...base.players[0], id }));
   const state = { ...base, players, eliminated_players: eliminated };
   return { state, legalResult: EMPTY_LEGAL_ACTIONS, seq: 1 };
 }
@@ -120,18 +120,18 @@ describe("a seat that comes back", () => {
   });
 
   it("keeps the wait for a seat that was already out when announced", () => {
-    // Only an AI seat, 2, plays on.
-    away(1, received([0, 1, 3]));
-    away(3, received([0, 1, 3]));
-    expect(clearAbsenceOnReturn(1, received([0, 1, 3]))).toBe(true);
+    // Only the AI seats, 2 and 4, play on.
+    away(1, received([0, 1, 3], 5));
+    away(3, received([0, 1, 3], 5));
+    expect(clearAbsenceOnReturn(1, received([0, 1, 3], 5))).toBe(true);
     expect(awaited()).toEqual([3]);
   });
 
   it("goes by the latest notice for a seat, as after a takeback", () => {
-    away(1, received([0, 1, 3]));
-    away(3, received([0, 1, 3]));
-    away(3, received([0]));
-    expect(clearAbsenceOnReturn(1, received([0, 3]))).toBe(false);
+    away(1, received([0, 1, 3], 5));
+    away(3, received([0, 1, 3], 5));
+    away(3, received([0], 5));
+    expect(clearAbsenceOnReturn(1, received([0, 3], 5))).toBe(false);
   });
 
   it("trusts a wait again once the server repeats it after the reconnect", () => {
