@@ -893,7 +893,8 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
     await screen.findByText(/Offline card images/i);
-
+    // The radios appear once the backend has answered, after the heading.
+    await screen.findByRole("radio", { name: /deck library/i });
     chooseDeckLibrary();
     expect(await screen.findByRole("alert")).toHaveTextContent(/Scryfall catalog or image download failed/i);
     await pastCuratedDebounce();
