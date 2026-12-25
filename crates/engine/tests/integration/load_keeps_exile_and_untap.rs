@@ -895,6 +895,55 @@ fn lock_in_a_stored_face_ends_when_spider_woman_leaves() {
     assert_eq!(stored(&runner, delver, is_lock), 0);
 }
 
+/// CR 611.2b + CR 712.18: P1's Spider-Woman locks P0's Delver of Secrets, then Moonmist
+/// transforms it. P0 takes Spider-Woman with Act of Treason until end of turn, so the lock ends
+/// although it is stored in the face that isn't up. Control of Spider-Woman returns to P1 at
+/// cleanup, and in P1's turn P0 casts Moonmist again, turning Delver's front up. The lock stays gone with
+/// 0, 1 and 2 loads, and Delver untaps in P0's next untap step. Uninterrupted control is covered
+/// by `creature_locked_by_spider_woman_stays_tapped` and
+/// `double_faced_card_keeps_a_lock_on_its_back_face`.
+#[test]
+fn lock_in_a_stored_face_ends_when_control_of_spider_woman_lapses() {
+    let (mut runner, ids) = board(&[
+        (P0, "Delver of Secrets", Zone::Battlefield),
+        (P1, "Spider-Woman, Secret Agent", Zone::Hand),
+        (P0, "Moonmist", Zone::Hand),
+        (P0, "Act of Treason", Zone::Hand),
+        (P0, "Moonmist", Zone::Hand),
+    ]);
+    let [delver, spider_woman, first_moonmist, act_of_treason, second_moonmist] = ids[..] else {
+        panic!("five cards");
+    };
+    spider_woman_of_p1(&mut runner, spider_woman, delver);
+    cast(&mut runner, first_moonmist, &[]);
+    assert_eq!(runner.state().objects[&delver].name, "Insectile Aberration");
+    assert_eq!(stored(&runner, delver, is_lock), 1);
+
+    cast(&mut runner, act_of_treason, &[spider_woman]);
+    assert_eq!(stored(&runner, delver, is_lock), 0);
+
+    play_to_next_upkeep(&mut runner);
+    assert_eq!(runner.state().active_player, P1);
+    assert_eq!(runner.state().objects[&spider_woman].controller, P1);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    cast(&mut runner, second_moonmist, &[]);
+    assert_eq!(runner.state().objects[&delver].name, "Delver of Secrets");
+    assert!(tapped(&runner, delver));
+    assert_eq!(count(&runner, delver, is_lock), (0, 0));
+    assert_eq!(stored(&runner, delver, is_lock), 0);
+
+    for (loads, mut game) in with_loads(&runner) {
+        assert_eq!(game.state().objects[&delver].name, "Delver of Secrets");
+        assert!(tapped(&game, delver), "{loads} loads");
+        assert_eq!(count(&game, delver, is_lock), (0, 0), "{loads} loads");
+        assert_eq!(stored(&game, delver, is_lock), 0, "{loads} loads");
+
+        play_to_next_upkeep(&mut game);
+        assert_eq!(game.state().active_player, P0, "{loads} loads");
+        assert!(!tapped(&game, delver), "{loads} loads");
+    }
+}
+
 /// KNOWN LIMIT, written down as it is today. By CR 712.18 the clause of Gruesome Encore applies to
 /// the permanent whichever face is up. The engine keeps it with the face that was up: the back
 /// doesn't have it, with or without a load, and a load while the back is up removes it from the

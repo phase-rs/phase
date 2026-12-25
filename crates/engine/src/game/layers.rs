@@ -1382,7 +1382,11 @@ pub fn prune_affected_object_left_effects(state: &mut GameState, departed_id: Ob
 
 /// CR 611.2b + CR 613.1b: a control swap of the captured source ends the
 /// can't-untap continuous effect permanently; remove the gated def from
-/// base+live so a later swap-back cannot revive it. Runs inside
+/// base+live and from the stored face so a later swap-back cannot revive it
+/// (CR 611.2a; a transformed permanent is the same object, CR 712.18, so its
+/// lock can be in the face that is not up). A replay whose
+/// `StoredFaceCleanupRules` predates the stored-face format keeps the stored
+/// face as it was. Runs inside
 /// `evaluate_layers` after the Layer-2 control board is finalized.
 ///
 /// Read/mutate split: the read pass borrows `&state` to consult the shared gate
@@ -1395,6 +1399,7 @@ pub(crate) fn prune_lapsed_controller_controls_source(state: &mut GameState) {
 
     let mut lapsed: HashSet<(ObjectId, PlayerId)> = HashSet::new();
     let mut hosts: Vec<ObjectId> = Vec::new();
+    let stored_face_cleanup = state.stored_face_cleanup_rules;
 
     // READ pass.
     for (host_id, obj) in state.objects.iter() {
@@ -1413,6 +1418,13 @@ pub(crate) fn prune_lapsed_controller_controls_source(state: &mut GameState) {
         };
         obj.replacement_definitions.iter_all().for_each(&mut scan);
         obj.base_replacement_definitions.iter().for_each(&mut scan);
+        match (stored_face_cleanup, obj.back_face.as_ref()) {
+            (StoredFaceCleanupRules::EndsWithObject, Some(face)) => {
+                face.replacement_definitions.iter_all().for_each(&mut scan);
+            }
+            (StoredFaceCleanupRules::EndsWithObject, None)
+            | (StoredFaceCleanupRules::StaysInStoredFace, _) => {}
+        }
         if host_has_lapsed {
             hosts.push(*host_id);
         }
@@ -1435,6 +1447,14 @@ pub(crate) fn prune_lapsed_controller_controls_source(state: &mut GameState) {
             obj.replacement_definitions.retain(|d| !is_lapsed(d));
             std::sync::Arc::make_mut(&mut obj.base_replacement_definitions)
                 .retain(|d| !is_lapsed(d));
+            match stored_face_cleanup {
+                StoredFaceCleanupRules::EndsWithObject => {
+                    if let Some(face) = obj.back_face.as_mut() {
+                        face.replacement_definitions.retain(|d| !is_lapsed(d));
+                    }
+                }
+                StoredFaceCleanupRules::StaysInStoredFace => {}
+            }
         }
     }
 }
