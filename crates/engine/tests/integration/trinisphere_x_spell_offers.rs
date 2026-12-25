@@ -714,6 +714,13 @@ fn x_spells_are_offered_when_repeated_or_hand_mana_abilities_pay_three() {
                 ("Dimir Signet", Battlefield),
             ],
         ),
+        // Lotus Petal is sacrificed and then exiled for Molt Tender's mana.
+        (
+            chalice,
+            (1, RED),
+            0,
+            &[("Lotus Petal", Battlefield), ("Molt Tender", Battlefield)],
+        ),
         // The creature sacrificed for {B}{B} is exiled for Molt Tender's mana.
         (
             chalice,

@@ -3265,7 +3265,8 @@ pub(super) fn reserved_offer_coverage(
 /// for `spell`), a source outside the battlefield (Simian Spirit Guide), an ability that
 /// costs mana, a permanent that convoke or improvise can tap instead or whose sacrifice
 /// gives delve a card, or an ability it can plan for less than it adds (Mage-Ring Network's
-/// "Remove any number of storage counters from this land"). A cost that isn't sized
+/// "Remove any number of storage counters from this land"), or one that another ability may
+/// make usable (Lotus Petal's sacrifice, for a graveyard to exile from). A cost that isn't sized
 /// ([`auto_cost_is_sized`]), such as Millikin's "Mill a card", counts as one of these.
 pub(super) fn usable_mana_coverage(
     state: &GameState,
@@ -3295,19 +3296,36 @@ pub(super) fn usable_mana_coverage(
     {
         return ManaCoverage::MayFallShort;
     }
+    // A tapped permanent's {T} ability adds nothing more.
+    abilities.retain(|(id, _, ability)| {
+        *id != spell && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
+    });
+    let only_taps = |ability: &AbilityDefinition| {
+        matches!(ability.cost, Some(AbilityCost::Tap)) && ability.sub_ability.is_none()
+    };
     let spell_meta = super::casting::build_spell_meta(state, player, spell);
     let payment_context = spell_meta.as_ref().map(PaymentContext::Spell);
-    abilities.retain(|(id, index, ability)| {
-        *id != spell
-            && (mana_ability_usable_for_payment(
+    let (abilities, unusable): (Vec<_>, Vec<_>) =
+        abilities.into_iter().partition(|(id, index, ability)| {
+            mana_ability_usable_for_payment(
                 state,
                 player,
                 *id,
                 *index,
                 ability,
                 payment_context.as_ref(),
-            ) || lacks_only_mana_to_activate(state, player, *id, *index, ability))
-    });
+            ) || lacks_only_mana_to_activate(state, player, *id, *index, ability)
+        });
+    // A sacrificed Lotus Petal is a card for Molt Tender ("{T}, Exile a card from your
+    // graveyard: Add one mana of any color.") to exile.
+    if unusable.iter().any(|(id, ..)| {
+        abilities
+            .iter()
+            .chain(&unusable)
+            .any(|(other, _, second)| other != id && !only_taps(second))
+    }) {
+        return ManaCoverage::MayFallShort;
+    }
     let adds = |id: ObjectId, ability: &AbilityDefinition| {
         usable_mana_ability_net(
             state,
@@ -3338,11 +3356,9 @@ pub(super) fn usable_mana_coverage(
                 Effect::Mana { produced, .. } if !adds_fixed_amount(produced)
             );
         let is_misplanned_beside_another = amount_can_change
-            && abilities.iter().any(|(other, _, second)| {
-                let only_taps =
-                    matches!(second.cost, Some(AbilityCost::Tap)) && second.sub_ability.is_none();
-                other != id && !only_taps
-            });
+            && abilities
+                .iter()
+                .any(|(other, _, second)| other != id && !only_taps(second));
         // For Blaze's {R} it can plan Nyx Lotus at a devotion to red of one, whatever the
         // devotion to other colors, and leave Mana Confluence for the rest.
         let amount_reads_color = matches!(
