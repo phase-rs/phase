@@ -140,8 +140,10 @@ function rowKey(row: HTMLElement, box: DOMRect): string {
  */
 function keepScroll(row: HTMLElement): () => void {
   const scrollers = () => {
-    const found: Element[] = [row, ...row.querySelectorAll("[class*='overflow-'], [style*='overflow']")];
+    // Matched by place in this list: what is around the row comes first, as a redrawn row cannot shift it.
+    const found: Element[] = [row];
     for (let node = row.parentElement; node; node = node.parentElement) found.push(node);
+    found.push(...row.querySelectorAll("[class*='overflow-'], [style*='overflow']"));
     return found;
   };
   const was = scrollers().map((element) => [element.scrollTop, element.scrollLeft]);
@@ -265,12 +267,12 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         const next = Number.parseFloat(room.padding) || 0;
         if (now && next === now) return;
         if (busy()) return;
-        if (now && next > now) {
+        if (now && next) {
           takeRoom(row);
           place(row, room, known.cards);
           return;
         }
-        // Less room, none, or the other side: judged afresh, as a tap since may have turned the remembered cards.
+        // None, or the other side: judged afresh, as a tap since may have turned the remembered cards.
       } else if (!held && !roomNeeded(row, box, paintedAtRest(row, cards()), footprints).padding) {
         // A row without room has its cards at full size already.
         return;
@@ -368,7 +370,11 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       settle = window.setTimeout(schedule, SETTLE_MS);
     });
     arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "data-seat-held"] });
-    const press = (event: PointerEvent) => { pressed.add(event.pointerId); };
+    const press = (event: PointerEvent) => {
+      // A first finger down means no other is: forget any whose lifting never arrived.
+      if (event.isPrimary) pressed.clear();
+      pressed.add(event.pointerId);
+    };
     const lift = (event: PointerEvent) => {
       if (pressed.delete(event.pointerId) && !pressed.size) schedule();
     };
