@@ -180,9 +180,9 @@ pub fn is_basic_land_type(card_type: &CardType) -> bool {
     land_kind_for_card_type(card_type) == DraftWorkspaceLandKind::Basic
 }
 
-/// CR 205.4c + CR 712.8a: whether `name`'s off-stack card type in `db` is a
-/// basic land, read through `DeckEntry::from_resolved_face` so double-faced and
-/// split cards use the same off-stack authority as deck analysis and cube import.
+/// CR 205.4c + CR 712.8a + CR 709.4c: whether `name` resolves to a basic land.
+/// `DeckEntry::from_resolved_face` supplies the front-face type for double-faced
+/// cards and the combined type for split cards, as in deck analysis and cube import.
 pub fn is_basic_land_name(db: &CardDatabase, name: &str) -> bool {
     let Some(face) = db.get_face_by_name(name) else {
         return false;
