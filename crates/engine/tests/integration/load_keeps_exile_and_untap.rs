@@ -730,8 +730,8 @@ enum LoadAt {
     SecondReflectionEntered,
 }
 
-/// Plays on to the next first main phase of P0, with the draw step's lore counter and its chapter
-/// resolved. Nobody attacks, and chapter II ("You may discard up to two cards.") is declined.
+/// Plays to P0's next precombat main phase and resolves the chapter triggered by the lore
+/// counter placed as that phase begins (CR 714.3c). Nobody attacks, and chapter II is declined.
 fn play_to_next_main_of_p0(runner: &mut GameRunner) {
     let turn = runner.state().turn_number;
     for _ in 0..200 {
