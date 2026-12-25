@@ -2752,7 +2752,7 @@ export type ChoiceQuestion =
   | {
       type: "PayKeywordCost";
       family:
-        | { type: "Once"; cost: { type: "Buyback" | "Offspring"; cost: ManaCost } | { type: "Bargain" } }
+        | { type: "Once"; cost: { type: "Buyback" | "Offspring"; cost: ManaCost } | { type: "Bargain" } | { type: "Casualty"; power: number } | { type: "Teamwork"; power: number } | { type: "Conspire" } }
         | { type: "Repeatable"; cost: ManaCost; keyword: "Squad" | "Replicate"; declared: number; next_total: number };
     }
   | { type: "PayKicker"; cost: ManaCost; family: KickerFamily }
@@ -3414,6 +3414,12 @@ export interface PublicZoneChoice {
   chosen: { id: ObjectId; public_name: string | null } | null;
 }
 
+/** The paused instruction of an unless payment. Only the origin is displayed. */
+export interface PendingUnlessEffect {
+  /** CR 702.21a / CR 118.12a: what asks for the payment. Absent on older servers. */
+  payment_kind?: "ward" | "unless";
+}
+
 export type WaitingFor =
   | { type: "Priority"; data: { player: PlayerId } }
   | { type: "ResolveAllConsent"; data: { epoch: number; representative: PlayerId } }
@@ -3475,7 +3481,7 @@ export type WaitingFor =
   | { type: "DigBottomOrder"; data: { player: PlayerId; source_id: ObjectId; cards: ObjectId[] } }
   | { type: "ArrangePlanarDeckTopChoice"; data: { player: PlayerId; cards: ObjectId[]; keep_on_top: number } }
   | { type: "RedistributeLifeTotals"; data: { player: PlayerId; options: { assignment: [PlayerId, number][] }[] } }
-  | { type: "CoinFlipKeepChoice"; data: { player: PlayerId; results: boolean[]; keep_count: number } }
+  | { type: "CoinFlipKeepChoice"; data: { player: PlayerId; sets: ("Won" | "Lost")[][] } }
   | {
       type: "DieKeepChoice";
       data: {
@@ -3583,8 +3589,8 @@ export type WaitingFor =
   // to pay (or declines all). Drives Tergrid's Lantern and the broader
   // "unless they X or Y" punisher class.
   | { type: "UnlessPaymentChooseCost"; data: { player: PlayerId; costs: UnlessCost[]; pending_effect: unknown; trigger_event?: unknown; effect_description?: string; affected_object?: ObjectId } }
-  | { type: "WardDiscardChoice"; data: { player: PlayerId; cards: ObjectId[]; pending_effect: unknown; remaining: number; filter?: unknown; trigger_event?: unknown } }
-  | { type: "WardSacrificeChoice"; data: { player: PlayerId; permanents: ObjectId[]; pending_effect: unknown; remaining: number; min_total_power?: number | null; trigger_event?: unknown } }
+  | { type: "WardDiscardChoice"; data: { player: PlayerId; cards: ObjectId[]; pending_effect: PendingUnlessEffect; remaining: number; filter?: unknown; trigger_event?: unknown } }
+  | { type: "WardSacrificeChoice"; data: { player: PlayerId; permanents: ObjectId[]; pending_effect: PendingUnlessEffect; remaining: number; min_total_power?: number | null; trigger_event?: unknown } }
   | { type: "UnlessBounceChoice"; data: { player: PlayerId; permanents: ObjectId[]; pending_effect: unknown; remaining: number } }
   | { type: "UnlessBlightChoice"; data: { player: PlayerId; counters: number; creatures: ObjectId[]; pending_effect: unknown; cost: SerializedAbilityCost; trigger_event?: unknown; effect_description?: string | null; remaining: PlayerId[]; affected_object?: ObjectId | null } }
   | { type: "ChooseRingBearer"; data: { player: PlayerId; candidates: ObjectId[] } }
@@ -3938,6 +3944,8 @@ export interface GameLogEntry {
   segments: LogSegment[];
   /** Optional only while clients may restore payloads saved before log presentation metadata. */
   presentation?: LogPresentation;
+  /** Picture of the token this entry names first; absent when there is none to show. */
+  token_image_ref?: TokenImageRef;
 }
 
 // ── Action Result ────────────────────────────────────────────────────────

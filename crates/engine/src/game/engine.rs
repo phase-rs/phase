@@ -15739,6 +15739,215 @@ fn announcement_started_now_controller(
         })
 }
 
+/// CR 107.3a + CR 601.2b: announce the same X on the pending ability and
+/// its costs before continuing target selection or payment.
+pub(super) fn handle_choose_x(
+    state: &mut GameState,
+    player: PlayerId,
+    min: u32,
+    max: u32,
+    convoke_mode: Option<ConvokeMode>,
+    value: u32,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    if value < min {
+        return Err(EngineError::InvalidAction(format!(
+            "X={value} is below the minimum legal value of {min}",
+        )));
+    }
+    if value > max {
+        return Err(EngineError::InvalidAction(format!(
+            "X={value} exceeds the maximum legal value of {max}",
+        )));
+    }
+    if let Some(pending) = state.pending_cast.as_ref() {
+        // CR 701.68a + CR 701.68b: one creature must be able to receive the announced count.
+        let mut trial = pending.as_ref().clone();
+        if let Some(cost) = casting_costs::next_pending_required_cost(&trial) {
+            if casting_costs::bounded_blight_cost_max(state, player, trial.object_id, cost)
+                .is_some_and(|max| {
+                    value > max
+                        || !casting_costs::bounded_blight_x_can_be_paid(state, player, cost, value)
+                })
+            {
+                return Err(EngineError::InvalidAction(format!(
+                    "X={value} cannot pay the Blight cost"
+                )));
+            }
+        }
+        trial.ability.set_chosen_x_recursive(value);
+        trial.cost.concretize_x(value);
+        if trial.activation_ability_index.is_some()
+            && trial.activation_cost.as_ref().is_some_and(|cost| {
+                !casting_costs::activation_cost_is_payable_after_x_choice(
+                    state,
+                    player,
+                    trial.object_id,
+                    cost,
+                    &trial.ability,
+                )
+            })
+        {
+            return Err(EngineError::InvalidAction(format!(
+                "X={value} cannot pay the activation cost"
+            )));
+        }
+        // CR 601.6 + CR 601.2b + CR 202.3e: X is announced as part of
+        // the spell's proposal, and the announced spell must still be
+        // one its caster may cast. The proposal check let the cast
+        // begin because some X could evade a quality prohibition
+        // (CR 601.3a — Void Winnower and an even mana value); an X that
+        // gives the spell the prohibited quality is not a legal
+        // announcement.
+        if trial.activation_ability_index.is_none()
+            && casting::announced_spell_is_prohibited(
+                state,
+                player,
+                trial.object_id,
+                value,
+                trial.casting_variant == CastingVariant::Fuse,
+            )
+        {
+            return Err(EngineError::InvalidAction(format!(
+                "X={value} gives this spell a quality a static ability prevents you from casting"
+            )));
+        }
+        if pending.deferred_target_selection {
+            // CR 601.2c: A chosen X that determines target count must
+            // have a legal target assignment before it is locked into
+            // the pending cast.
+            // CR 601.2f: The same X value then determines the total cost.
+            let mut target_slots = build_target_slots(state, &trial.ability)?;
+            // CR 601.2c + CR 601.2d: clamp a divided spell's slots to the
+            // (now-known) pool so the legal-assignment probe matches what
+            // the controller will actually be offered (issue #2856).
+            cap_distribution_target_slots(
+                state,
+                &trial.ability,
+                trial.distribute.as_ref(),
+                &mut target_slots,
+            );
+            if !target_slots.is_empty()
+                && !has_legal_target_assignment_for_ability(
+                    state,
+                    &trial.ability,
+                    &target_slots,
+                    &trial.target_constraints,
+                )
+            {
+                return Err(EngineError::InvalidAction(format!(
+                    "X={value} has no legal target assignment"
+                )));
+            }
+        }
+    }
+    let pending = state
+        .pending_cast
+        .as_mut()
+        .ok_or_else(|| EngineError::InvalidAction("No pending cast awaiting X".to_string()))?;
+    // CR 601.2b + CR 601.2f + CR 601.2h: Concretize {X} into generic mana in the cost structure.
+    // Payment restrictions ("Spend only [colors] mana on X") are carried as payment-allocation
+    // metadata in SpellMeta and enforced during mana payment.
+    pending.ability.set_chosen_x_recursive(value);
+    pending.cost.concretize_x(value);
+    if pending.activation_ability_index.is_some() {
+        pending.activation_cost = pending
+            .activation_cost
+            .as_ref()
+            .map(|cost| casting_costs::bind_activation_tap_count(cost, value));
+    }
+    let object_id = pending.object_id;
+    events.push(GameEvent::XValueChosen {
+        player,
+        object_id,
+        value,
+    });
+    // CR 118.13a + CR 601.2b: a manually paid activation announces how
+    // it will pay its printed Phyrexian symbols after X and before its
+    // targets and the lock that waited for X; nothing is paid.
+    let whole_cost = state
+        .pending_cast
+        .as_deref()
+        .map(casting::activation_x_whole_cost)
+        .filter(|whole_cost| {
+            state.pending_cast.as_deref().is_some_and(|pending| {
+                casting::manual_activation_awaits_native_announcement(pending, whole_cost)
+            })
+        });
+    // CR 601.2b + CR 601.2f + CR 602.2b: an activation whose mana `{X}`
+    // deferred its cost lock locks it now, against the concrete cost —
+    // and may raise the reduction-order election here. The activation is
+    // accepted where its cost locks, so a lock that completes here (no
+    // election) runs the acceptance authority; an election accepts on
+    // its resume instead.
+    let x_lock_acceptance = state.pending_cast.as_deref().is_some_and(|pending| {
+        pending.activation_ability_index.is_some()
+            && matches!(
+                pending
+                    .activation_cost_snapshot
+                    .as_deref()
+                    .map(|snapshot| &snapshot.lock),
+                Some(crate::types::casting_costs::ActivationCostLock::Open {
+                    point: crate::types::casting_costs::ActivationCostLockPoint::XAnnounced,
+                })
+            )
+    });
+    let prompt = if let Some(whole_cost) = whole_cost {
+        let root = *state
+            .pending_cast
+            .take()
+            .expect("checked pending cast presence");
+        casting::native_phyrexian_announcement_prompt(state, player, root, &whole_cost)
+    } else if let Some(prompt) = casting::lock_activation_cost_at_x(state, player, convoke_mode)? {
+        prompt
+    } else {
+        if x_lock_acceptance {
+            let _ = begin_non_mana_activation(state, player);
+        }
+        // CR 601.2b + CR 601.2f: X is now locked in. Re-derive the full
+        // concrete cost from the captured base — all reductions, target-
+        // dependent modifiers, and Strive re-applied, with floors
+        // (Trinisphere class) run LAST — against the now-concrete total,
+        // before payment is determined. (Legacy/in-flight pending casts
+        // without a captured base fall back to flooring the
+        // already-concretized cost.)
+        casting::apply_post_x_cost_modifiers(state, player, object_id);
+        casting_costs::enter_payment_step(state, player, convoke_mode, events)?
+    };
+    Ok(prompt)
+}
+
+/// CR 601.2c + CR 115.10a: choose the announcer for just the next group.
+/// The continuation asks again if another effect needs its own chooser.
+pub(super) fn handle_choose_announcing_opponent(
+    state: &mut GameState,
+    caster: PlayerId,
+    candidates: &[PlayerId],
+    pending: &crate::types::game_state::PendingCast,
+    resume_target_prefix: Option<Box<ability_utils::KeyedAnnouncingTargetReceipt>>,
+    opponent: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    if !candidates.contains(&opponent) {
+        return Err(EngineError::InvalidAction(format!(
+            "Player {opponent:?} is not an eligible announcing opponent"
+        )));
+    }
+    let mut pending = pending.clone();
+    if !casting_costs::assign_next_announcing_opponent(&mut pending.ability, opponent) {
+        return Err(EngineError::InvalidAction(
+            "No opponent-choice effect is awaiting an announcing opponent".to_string(),
+        ));
+    }
+    casting_costs::continue_deferred_target_selection(
+        state,
+        caster,
+        pending,
+        resume_target_prefix,
+        events,
+    )
+}
+
 fn apply_non_priority_pass_action(
     state: &mut GameState,
     actor: PlayerId,
@@ -18151,7 +18360,6 @@ fn apply_non_priority_pass_action(
                     .to_string(),
             ));
         }
-        // CR 107.1b + CR 601.2f: Commit the chosen X value, then advance to mana payment.
         (
             WaitingFor::ChooseXValue {
                 player,
@@ -18161,226 +18369,33 @@ fn apply_non_priority_pass_action(
                 ..
             },
             GameAction::ChooseX { value },
-        ) => {
-            if value < *min {
-                return Err(EngineError::InvalidAction(format!(
-                    "X={value} is below the minimum legal value of {min}",
-                    min = *min,
-                )));
-            }
-            if value > *max {
-                return Err(EngineError::InvalidAction(format!(
-                    "X={value} exceeds the maximum legal value of {max}",
-                    max = *max,
-                )));
-            }
-            let player = *player;
-            let convoke_mode = *convoke_mode;
-            if let Some(pending) = state.pending_cast.as_ref() {
-                // CR 602.2b + CR 601.2b/f/h: Concretize {X} into generic mana in the cost structure.
-                // Payment restrictions ("Spend only [colors] mana on X") are carried as payment-allocation
-                // metadata in SpellMeta and enforced during mana payment.
-                let mut trial = pending.as_ref().clone();
-                if let Some(cost) = casting_costs::next_pending_required_cost(&trial) {
-                    if casting_costs::bounded_blight_cost_max(state, player, trial.object_id, cost)
-                        .is_some_and(|max| {
-                            value > max
-                                || !casting_costs::bounded_blight_x_can_be_paid(
-                                    state, player, cost, value,
-                                )
-                        })
-                    {
-                        return Err(EngineError::InvalidAction(format!(
-                            "X={value} cannot pay the Blight cost"
-                        )));
-                    }
-                }
-                trial.ability.set_chosen_x_recursive(value);
-                trial.cost.concretize_x(value);
-                if trial.activation_ability_index.is_some()
-                    && trial.activation_cost.as_ref().is_some_and(|cost| {
-                        !casting_costs::activation_cost_is_payable_after_x_choice(
-                            state,
-                            player,
-                            trial.object_id,
-                            cost,
-                            &trial.ability,
-                        )
-                    })
-                {
-                    return Err(EngineError::InvalidAction(format!(
-                        "X={value} cannot pay the activation cost"
-                    )));
-                }
-                // CR 601.6 + CR 601.2b + CR 202.3e: X is announced as part of
-                // the spell's proposal, and the announced spell must still be
-                // one its caster may cast. The proposal check let the cast
-                // begin because some X could evade a quality prohibition
-                // (CR 601.3a — Void Winnower and an even mana value); an X that
-                // gives the spell the prohibited quality is not a legal
-                // announcement.
-                if trial.activation_ability_index.is_none()
-                    && casting::announced_spell_is_prohibited(
-                        state,
-                        player,
-                        trial.object_id,
-                        value,
-                        trial.casting_variant == CastingVariant::Fuse,
-                    )
-                {
-                    return Err(EngineError::InvalidAction(format!(
-                        "X={value} gives this spell a quality a static ability prevents you from casting"
-                    )));
-                }
-                if pending.deferred_target_selection {
-                    // CR 601.2c: A chosen X that determines target count must
-                    // have a legal target assignment before it is locked into
-                    // the pending cast.
-                    // CR 601.2f: The same X value then determines the total cost.
-                    let mut target_slots = build_target_slots(state, &trial.ability)?;
-                    // CR 601.2c + CR 601.2d: clamp a divided spell's slots to the
-                    // (now-known) pool so the legal-assignment probe matches what
-                    // the controller will actually be offered (issue #2856).
-                    cap_distribution_target_slots(
-                        state,
-                        &trial.ability,
-                        trial.distribute.as_ref(),
-                        &mut target_slots,
-                    );
-                    if !target_slots.is_empty()
-                        && !has_legal_target_assignment_for_ability(
-                            state,
-                            &trial.ability,
-                            &target_slots,
-                            &trial.target_constraints,
-                        )
-                    {
-                        return Err(EngineError::InvalidAction(format!(
-                            "X={value} has no legal target assignment"
-                        )));
-                    }
-                }
-            }
-            let pending = state.pending_cast.as_mut().ok_or_else(|| {
-                EngineError::InvalidAction("No pending cast awaiting X".to_string())
-            })?;
-            // CR 601.2b + CR 601.2f + CR 601.2h: Concretize {X} into generic mana in the cost structure.
-            // Payment restrictions ("Spend only [colors] mana on X") are carried as payment-allocation
-            // metadata in SpellMeta and enforced during mana payment.
-            pending.ability.set_chosen_x_recursive(value);
-            pending.cost.concretize_x(value);
-            if pending.activation_ability_index.is_some() {
-                pending.activation_cost = pending
-                    .activation_cost
-                    .as_ref()
-                    .map(|cost| casting_costs::bind_activation_tap_count(cost, value));
-            }
-            let object_id = pending.object_id;
-            events.push(GameEvent::XValueChosen {
-                player,
-                object_id,
-                value,
-            });
-            // CR 118.13a + CR 601.2b: a manually paid activation announces how
-            // it will pay its printed Phyrexian symbols after X and before its
-            // targets and the lock that waited for X; nothing is paid.
-            let whole_cost = state
-                .pending_cast
-                .as_deref()
-                .map(casting::activation_x_whole_cost)
-                .filter(|whole_cost| {
-                    state.pending_cast.as_deref().is_some_and(|pending| {
-                        casting::manual_activation_awaits_native_announcement(pending, whole_cost)
-                    })
-                });
-            // CR 601.2b + CR 601.2f + CR 602.2b: an activation whose mana `{X}`
-            // deferred its cost lock locks it now, against the concrete cost —
-            // and may raise the reduction-order election here. The activation is
-            // accepted where its cost locks, so a lock that completes here (no
-            // election) runs the acceptance authority; an election accepts on
-            // its resume instead.
-            let x_lock_acceptance = state
-                .pending_cast
-                .as_deref()
-                .filter(|pending| {
-                    pending.activation_cost_snapshot.as_deref().is_some_and(|snapshot| {
-                        matches!(
-                            snapshot.lock,
-                            crate::types::casting_costs::ActivationCostLock::Open {
-                                point: crate::types::casting_costs::ActivationCostLockPoint::XAnnounced,
-                            }
-                        )
-                    })
-                })
-                .and_then(|pending| pending.activation_ability_index);
-            if let Some(whole_cost) = whole_cost {
-                let root = *state
-                    .pending_cast
-                    .take()
-                    .expect("checked pending cast presence");
-                casting::native_phyrexian_announcement_prompt(state, player, root, &whole_cost)
-            } else if let Some(prompt) =
-                casting::lock_activation_cost_at_x(state, player, convoke_mode)?
-            {
-                prompt
-            } else {
-                if x_lock_acceptance.is_some() {
-                    let _ = begin_non_mana_activation(state, player);
-                }
-                // CR 601.2b + CR 601.2f: X is now locked in. Re-derive the full
-                // concrete cost from the captured base — all reductions, target-
-                // dependent modifiers, and Strive re-applied, with floors
-                // (Trinisphere class) run LAST — against the now-concrete total,
-                // before payment is determined. (Legacy/in-flight pending casts
-                // without a captured base fall back to flooring the
-                // already-concretized cost.)
-                casting::apply_post_x_cost_modifiers(state, player, object_id);
-                casting_costs::enter_payment_step(state, player, convoke_mode, &mut events)?
-            }
-        }
-        // CR 601.2c + CR 115.1: The spell controller chose which opponent announces
-        // an "of an opponent's choice" target slot. Record it on the in-flight cast
-        // and resume the (deferred) target declaration; `resolve_effect_player_ref`
-        // now routes that slot's chooser to the controller-selected opponent.
+        ) => handle_choose_x(
+            state,
+            *player,
+            *min,
+            *max,
+            *convoke_mode,
+            value,
+            &mut events,
+        )?,
         (
             WaitingFor::ChooseAnnouncingOpponent {
-                player, candidates, ..
-            },
-            GameAction::ChooseAnnouncingOpponent { opponent },
-        ) => {
-            if !candidates.contains(&opponent) {
-                return Err(EngineError::InvalidAction(format!(
-                    "Player {opponent:?} is not an eligible announcing opponent"
-                )));
-            }
-            let caster = *player;
-            let WaitingFor::ChooseAnnouncingOpponent {
+                player,
+                candidates,
                 pending_cast,
                 resume_target_prefix,
                 ..
-            } = input_wait.clone()
-            else {
-                unreachable!("matched the election above");
-            };
-            let mut pending = *pending_cast;
-            // CR 601.2c + CR 115.1: Record the announcer for the FIRST still-
-            // unassigned "of an opponent's choice" slot group only. Each such
-            // effect is decided independently; the continuation re-prompts for
-            // any remaining groups, so the controller may pick the
-            // same or different opponents per effect (Volcanic Offering).
-            if !casting_costs::assign_next_announcing_opponent(&mut pending.ability, opponent) {
-                return Err(EngineError::InvalidAction(
-                    "No opponent-choice effect is awaiting an announcing opponent".to_string(),
-                ));
-            }
-            casting_costs::continue_deferred_target_selection(
-                state,
-                caster,
-                pending,
-                resume_target_prefix,
-                &mut events,
-            )?
-        }
+            },
+            GameAction::ChooseAnnouncingOpponent { opponent },
+        ) => handle_choose_announcing_opponent(
+            state,
+            *player,
+            candidates,
+            pending_cast,
+            resume_target_prefix.clone(),
+            opponent,
+            &mut events,
+        )?,
         // CR 601.2 + CR 115.10a: caster chose the opponent for the prompt's purpose.
         (
             WaitingFor::ChooseGiftRecipient {
@@ -18478,23 +18493,7 @@ fn apply_non_priority_pass_action(
             }
             if generic > 0 {
                 use crate::types::mana::ManaCost;
-                // CR 702.132a: validate the helper can actually produce the committed
-                // generic (simulated auto-tap on a clone) before reducing the
-                // caster's cost. No real taps happen here — see `apply_committed_assist`.
-                let probe = ManaCost::Cost {
-                    shards: Vec::new(),
-                    generic,
-                };
-                let mut sim = state.clone();
-                let mut sink = Vec::new();
-                casting_costs::auto_tap_mana_sources(&mut sim, chosen, &probe, &mut sink, None);
-                let feasible = casting::mana_ability_cost_payment_is_paused(&sim)
-                    || sim
-                        .players
-                        .iter()
-                        .find(|p| p.id == chosen)
-                        .is_some_and(|p| mana_payment::can_pay(&p.mana_pool, &probe));
-                if !feasible {
+                if !casting::can_commit_assist_payment(state, chosen, generic) {
                     return Err(EngineError::InvalidAction(format!(
                         "Assisting player cannot produce {generic} generic mana"
                     )));
@@ -24250,6 +24249,27 @@ pub(crate) fn record_crew_payment(
     state.crew_history_this_turn.extend(pairs);
 }
 
+/// CR 702.171c + CR 400.7: records each creature tapped to pay the Mount's saddle cost at
+/// its current incarnation, at payment, so a countered activation still records its payers.
+pub(crate) fn record_saddle_payment(
+    state: &mut GameState,
+    mount_id: ObjectId,
+    paid_creature_ids: &[ObjectId],
+) {
+    let payers: Vec<_> = paid_creature_ids
+        .iter()
+        .filter_map(|id| state.objects.get(id).map(ObjectIncarnationRef::from_object))
+        .collect();
+    let Some(mount) = state.objects.get_mut(&mount_id) else {
+        return;
+    };
+    for payer in payers {
+        if !mount.saddled_by.contains(&payer) {
+            mount.saddled_by.push(payer);
+        }
+    }
+}
+
 fn handle_crew_activation(
     state: &mut GameState,
     player: PlayerId,
@@ -24823,6 +24843,7 @@ fn handle_saddle_announcement(
     for &cid in creature_ids {
         crate::game::restrictions::tap_permanent_for_cost(state, cid, events)?;
     }
+    record_saddle_payment(state, mount_id, creature_ids);
 
     Ok(push_keyword_action(
         state,
@@ -28422,6 +28443,10 @@ mod stage2_injector_tests {
     /// for display and finds the decided ability through the dispatcher's shared
     /// `optional_prompt_owner`. Its opponent-may arm is outside this census, so this adds
     /// one reader and leaves all four producer keys unchanged: `4 / 15 / 52`.
+    ///
+    /// In `game/casting_tests.rs`, `malcolm_blight_x::check_offer` checks the player
+    /// and source of Malcolm's offer before accepting it with Elvish Mystic available.
+    /// This test-only read brings the partition to `4 / 15 / 53`.
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_fifth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -28464,7 +28489,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            71,
+            72,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -28472,12 +28497,12 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 15, 52),
+            (4, 15, 53),
             "the partition, not just the total: four PRODUCTION producers (including scoped \
              search's offer_acceptance), 15 PRODUCTION \
              readers (including choice_presentation and acceptance_offer, the two optional-subject projection reads, the two \
              source-display-name projection reads and the two optional-payment \
-             mana-resumption sites), and 52 \
+             mana-resumption sites), and 53 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
              retained repeat/choice restore fixtures, and the `phase_out` suspension fixture \
              that parks a typed prompt on a clone, and the legacy-placement predicate fixture that \
@@ -28485,8 +28510,8 @@ mod stage2_injector_tests {
              plus the three `announcement_in_flight_recipient` accessor fixtures in \
              `types/game_state.rs`, the pending Ascension event fixture's prompt read, the \
              grouped-map gate test in `ai_support/mod.rs`, the prompt-owner gate test in \
-             `types/resolution.rs`, and the three source-display-name projection unit cases in \
-             `game/visibility.rs`.\n\
+             `types/resolution.rs`, the three source-display-name projection unit cases in \
+             `game/visibility.rs`, and the Malcolm offer read in `game/casting_tests.rs`.\n\
              producers={producers:#?}\nreaders={readers:#?}"
         );
         // The one delta against the first pin, named rather than counted away: the `phase_out`
@@ -28532,11 +28557,13 @@ mod stage2_injector_tests {
             .filter(|l| l.contains(&authority))
             .count();
         assert_eq!(
-            authority_code_hits, 4,
-            "one definition + three calls — the CR 603.5 gate's `let prompt_player = ..`, the \
-             repeated-payment offer, which asks the named player per iteration, and \
+            authority_code_hits, 5,
+            "one definition + four calls — the CR 603.5 gate's `let prompt_player = ..`, the \
+             repeated-payment offer, which asks the named player per iteration, \
              `optional_rider_chooser`, which only names who a combat prevention rider's \
-             \"may\" would ask so Phase D orders the choices in APNAP order. A fourth call \
+             \"may\" would ask so Phase D orders the choices in APNAP order, and the `Mill` \
+             arm of `optional_instruction_is_infeasible`, which only asks whether the chooser \
+             is the player who mills (CR 701.17b). A fifth call \
              inside `effects/mod.rs` means another producer started consulting the authority \
              and this row's partition needs re-deriving"
         );
@@ -29643,7 +29670,7 @@ mod bounded_offer_conjunct_tests {
                 3,
             ),
             (format!("is_repeated_optional{}payment(", '_'), 2),
-            (format!("optional_prompt{}player(", '_'), 4),
+            (format!("optional_prompt{}player(", '_'), 5),
             // The boolean wrapper and the reason-returning authority are ONE gate
             // family, counted in the same census: the wrapper is the authority's
             // `.is_some()`, and the decline route in `resolve_chain_body` reads the
@@ -29730,9 +29757,10 @@ mod bounded_offer_conjunct_tests {
              which only names who is asked a driver's per-iteration offer, and \
              `optional_rider_chooser`, which only names who a combat prevention rider's \
              \"may\" would ask so Phase D orders the choices in APNAP order (CR 101.4), \
-             and `direct_optional_sacrifice_is_admitted`, which only names the announced \
+             `direct_optional_sacrifice_is_admitted`, which only names the announced \
              chooser to prove ownership of the already-open direct sacrifice picker at \
-             departure. A NEW site is a decision to adjudicate here and not a number to \
+             departure, and the `Mill` arm of `optional_instruction_is_infeasible`, which only \
+             asks whether the chooser is the player who mills (CR 701.17b). A NEW site is a decision to adjudicate here and not a number to \
              move. Within the gate family \
              itself, moving a site between the wrapper spelling (`optional_effect_is_infeasible`) \
              and the reason spelling (`optional_effect_infeasibility`) is not a count change.\
