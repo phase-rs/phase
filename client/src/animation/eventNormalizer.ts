@@ -223,7 +223,7 @@ function findCombatPairMatch(
  * To add a new grouping behavior, register it here.
  */
 const GROUPING_STRATEGIES: Map<string, GroupingStrategy> = new Map([
-  // CR 615: what one effect prevented lands together, however many it protected.
+  // Group consecutive shield-only prevention reports in one presentation step.
   ["DamagePrevented", sameEventTypeGrouping],
   ["PowerToughnessChanged", sameEventTypeGrouping],
   ["CreatureDestroyed", sameTypeGrouping],

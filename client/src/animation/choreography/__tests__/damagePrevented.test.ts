@@ -43,7 +43,7 @@ describe("prevented damage", () => {
     expect(cues.map(({ amount, underBar }) => [amount, underBar])).toEqual([[3, false], [4, true]]);
   });
 
-  it("puts everything one effect prevented in one step, so the shields land together", () => {
+  it("groups consecutive shield-only prevention reports in one step", () => {
     const events = [prevented(1, { Object: 9 }, 3).event, prevented(2, { Player: 1 }, 5).event, prevented(3, { Player: 2 }, 1).event];
 
     expect(normalizeEvents(events)).toHaveLength(1);
