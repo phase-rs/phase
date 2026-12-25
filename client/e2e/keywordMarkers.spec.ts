@@ -501,8 +501,8 @@ async function expectWholeInFrame(trigger: Locator, marker: Locator) {
   }
 }
 
-/** White drawing pixels that sit beyond the outer edge of the gold diamond. */
-async function whitePixelsOutsideDiamond(marker: Locator) {
+/** How many white pixels the drawing paints, and which sit beyond the outer edge of the gold diamond. */
+async function whiteDrawingPixels(marker: Locator) {
   const drawing = marker.locator("[data-keyword-icon]");
   const shot = async (visibility: "hidden" | "visible") => {
     await drawing.evaluate((element, value) => { (element as SVGElement).style.visibility = value; }, visibility);
@@ -519,17 +519,19 @@ async function whitePixelsOutsideDiamond(marker: Locator) {
     const before = await pixels(frameOnly), after = await pixels(drawn);
     const { width, height } = before;
     const outside: [number, number][] = [];
+    let white = 0;
     for (let i = 0; i < before.data.length; i += 4) {
       const changed = [0, 1, 2].some((c) => Math.abs(before.data[i + c] - after.data[i + c]) > 24);
       // The drawing is white; the gold frame and dark field are not.
       if (!changed || Math.min(after.data[i], after.data[i + 1], after.data[i + 2]) < 200) continue;
+      white += 1;
       const x = (i / 4) % width, y = Math.floor(i / 4 / width);
       // The marker's 32-unit grid: a 2-unit stroke centred on |x - 16| + |y - 16| = 15
       // reaches sqrt(2) farther along both axes at its outer edge.
       const gridX = ((x + 0.5) / width) * 32, gridY = ((y + 0.5) / height) * 32;
       if (Math.abs(gridX - 16) + Math.abs(gridY - 16) > 15 + Math.SQRT2) outside.push([x, y]);
     }
-    return outside;
+    return { white, outside };
   }, shots);
 }
 
@@ -611,7 +613,10 @@ test.describe("a granted ordinary keyword", () => {
       await test.step(`${size}px marker`, async () => {
         await trigger.evaluate((element, px) => { (element as HTMLElement).style.fontSize = `${px}px`; }, size);
         await expect.poll(async () => Math.round((await marker.boundingBox())!.width)).toBe(Math.round(size));
-        expect(await whitePixelsOutsideDiamond(marker)).toEqual([]);
+        const drawn = await whiteDrawingPixels(marker);
+        // An invisible crown would leave nothing outside the diamond either.
+        expect(drawn.white).toBeGreaterThan(0);
+        expect(drawn.outside).toEqual([]);
       });
     }
   });
