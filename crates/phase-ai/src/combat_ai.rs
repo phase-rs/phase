@@ -6,7 +6,8 @@ use engine::ai_support::{adversarial_swarm_witness, SwarmWitnessResult};
 use engine::game::combat::{
     can_block_pair, can_block_pair_with_precomputed, collect_block_restriction_statics,
     collect_blocker_allowed_statics, collect_blocker_restriction_statics,
-    creatures_not_held_by_defender, AttackTarget, BlockRestrictions, CombatTaxPosture,
+    creatures_not_held_by_defender, get_valid_attacker_ids, AttackTarget, BlockRestrictions,
+    CombatTaxPosture,
 };
 use engine::game::combat_damage::combat_damage_amount;
 use engine::game::commander::commander_lethal_headroom;
@@ -3640,7 +3641,7 @@ fn can_attack(state: &GameState, obj_id: ObjectId) -> bool {
 
 /// Returns true when the AI can deal lethal damage this turn by attacking:
 /// - All opponent creatures are tapped (no blockers available)
-/// - The AI's total untapped attackable power >= the opponent's minimum life total
+/// - The damage assigned by the AI's creatures that can attack >= the opponents' minimum life total
 ///
 /// Used in the pre-combat main phase to discourage spending resources (mana from
 /// dorks, convoke creatures) before attacking when a winning attack is available.
@@ -3670,19 +3671,12 @@ pub fn is_lethal_attack_available(state: &GameState, ai_player: PlayerId) -> boo
     if any_untapped_blocker {
         return false;
     }
-    // Sum all AI creatures that could attack right now.
-    let attack_power: i32 = state
-        .battlefield
+    // CR 508.1a: the engine lists the attacking team's eligible creatures; sum the AI's own.
+    let attack_power: i32 = get_valid_attacker_ids(state)
         .iter()
-        .filter_map(|&id| {
-            if can_attack(state, id) {
-                let obj = state.objects.get(&id)?;
-                if obj.controller == ai_player {
-                    return Some(assigned_damage(obj));
-                }
-            }
-            None
-        })
+        .filter_map(|id| state.objects.get(id))
+        .filter(|obj| obj.controller == ai_player)
+        .map(assigned_damage)
         .sum();
     attack_power >= min_opp_life
 }
@@ -12900,22 +12894,32 @@ Whenever this creature attacks while you have the most life or are tied for most
     /// Real cards on the battlefield, able to attack, with the layer-written
     /// damage basis (CR 613.11) in place. Returns the ids in `cards` order.
     fn real_card_board(cards: &[(PlayerId, &str)]) -> (GameState, Vec<ObjectId>) {
+        real_card_board_with_hand(cards, &[])
+    }
+
+    /// `real_card_board` with P0 holding `hand`, whose ids follow the board's.
+    fn real_card_board_with_hand(
+        cards: &[(PlayerId, &str)],
+        hand: &[&str],
+    ) -> (GameState, Vec<ObjectId>) {
         let mut scenario = GameScenario::new();
         scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
         let ids: Vec<ObjectId> = cards
             .iter()
-            .map(|&(player, name)| {
+            .map(|&(player, name)| (player, name, Zone::Battlefield))
+            .chain(hand.iter().map(|&name| (PlayerId(0), name, Zone::Hand)))
+            .map(|(player, name, zone)| {
                 scenario.add_real_card(
                     player,
                     name,
-                    Zone::Battlefield,
+                    zone,
                     crate::test_support::shared_integration_card_db(),
                 )
             })
             .collect();
         let mut state = scenario.build().state().clone();
         state.turn_number = 2;
-        for id in &ids {
+        for id in &ids[..cards.len()] {
             state.objects.get_mut(id).unwrap().entered_battlefield_turn = Some(1);
         }
         engine::game::layers::evaluate_layers(&mut state);
@@ -13163,6 +13167,84 @@ Whenever this creature attacks while you have the most life or are tied for most
                 crackback_damage(&state, PlayerId(0), &[PlayerId(1)], &[], None),
                 damage,
                 "{card}"
+            );
+        }
+    }
+
+    /// P0's `enabler` and five ready Walls of Omens against an empty board at
+    /// 20 life, with two Forests, and Pacifism and Grizzly Bears in hand (the
+    /// last two ids). The enabler is tapped, so only the Walls can attack.
+    fn five_walls_board(enabler: &str) -> (GameState, Vec<ObjectId>) {
+        let mut cards = vec![(PlayerId(0), enabler)];
+        cards.extend([(PlayerId(0), "Wall of Omens"); 5]);
+        cards.extend([(PlayerId(0), "Forest"); 2]);
+        let (mut state, ids) = real_card_board_with_hand(&cards, &["Pacifism", "Grizzly Bears"]);
+        state.objects.get_mut(&ids[0]).unwrap().tapped = true;
+        (state, ids)
+    }
+
+    /// CR 702.3b + CR 510.1a: five Walls under Felothar assign 20, lethal only
+    /// if all five can attack. Felothar lifts defender alone: a tapped,
+    /// summoning-sick (CR 302.6) or pacified (CR 508.1c) Wall stays out. Under
+    /// Assault Formation the Walls assign 20 too, but defender holds them.
+    #[test]
+    fn lethal_attack_counts_walls_only_when_they_can_attack() {
+        let lethal = |enabler: &str, hinder: &dyn Fn(&mut GameState, &[ObjectId])| {
+            let (mut state, ids) = five_walls_board(enabler);
+            hinder(&mut state, &ids);
+            engine::game::layers::evaluate_layers(&mut state);
+            let walls: Vec<ObjectId> = ids[1..6].to_vec();
+            assert_eq!(sum_power(&state, &walls), 20, "{enabler}");
+            is_lethal_attack_available(&state, PlayerId(0))
+        };
+        let felothar = "Felothar the Steadfast";
+
+        assert!(lethal(felothar, &|_, _| {}), "five ready Walls");
+        assert!(!lethal("Assault Formation", &|_, _| {}), "held by defender");
+        assert!(
+            !lethal(felothar, &|state, ids| {
+                state.objects.get_mut(&ids[1]).unwrap().tapped = true;
+            }),
+            "one Wall tapped"
+        );
+        assert!(
+            !lethal(felothar, &|state, ids| {
+                let wall = state.objects.get_mut(&ids[1]).unwrap();
+                wall.summoning_sick = true;
+                wall.entered_battlefield_turn = Some(state.turn_number);
+            }),
+            "one Wall summoning sick"
+        );
+        assert!(
+            !lethal(felothar, &|state, ids| {
+                engine::game::zones::move_to_zone(
+                    state,
+                    ids[8],
+                    Zone::Battlefield,
+                    &mut Vec::new(),
+                );
+                engine::game::effects::attach::attach_to(state, ids[8], ids[1]);
+            }),
+            "one Wall pacified"
+        );
+
+        // Without Felothar the same Walls assign their power, 0.
+        let (state, _) = five_walls_board("Grizzly Bears");
+        assert!(!is_lethal_attack_available(&state, PlayerId(0)));
+    }
+
+    /// The lethal Walls attack comes before a precombat Grizzly Bears; with one
+    /// Wall tapped the attack isn't lethal and the Bears are cast.
+    #[test]
+    fn holds_a_precombat_spell_when_walls_have_lethal() {
+        for (wall_tapped, casts) in [(false, false), (true, true)] {
+            let (mut state, ids) = five_walls_board("Felothar the Steadfast");
+            state.objects.get_mut(&ids[1]).unwrap().tapped = wall_tapped;
+            let action = stable_combat_choice(&state, PlayerId(0));
+            assert_eq!(
+                matches!(action, GameAction::CastSpell { object_id, .. } if object_id == ids[9]),
+                casts,
+                "one Wall tapped: {wall_tapped}, got {action:?}"
             );
         }
     }
