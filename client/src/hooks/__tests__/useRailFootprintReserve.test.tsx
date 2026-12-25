@@ -668,6 +668,35 @@ describe("useRailFootprintReserve", () => {
     expect(sized).toEqual([false, true, false, false]);
   });
 
+  it("measures a much shorter fitted row only once the board is still, while its cards are clear", () => {
+    render(<Seat permanents="1" redraws />);
+    look();
+    look();
+    look();
+    expect(padding()).toBe("208px");
+    const before = sized.length;
+
+    board = { ...board, row: rect(0, 300, 1000, 200), card: rect(600, 400, 100, 90), second: rect(100, 400, 100, 90) };
+    look();
+    expect(sized.length).toBe(before);
+    expect(padding()).toBe("208px");
+    rest();
+    expect(sized.length).toBeGreaterThan(before);
+    expect(padding()).toBe("");
+  });
+
+  it("measures a much shorter fitted row at once while one of its cards is under the rail", () => {
+    render(<Seat permanents="1" redraws />);
+    look();
+    look();
+    look();
+    const before = sized.length;
+
+    board = { ...board, row: rect(0, 300, 1000, 200), card: rect(850, 430, 120, 90), second: rect(100, 400, 100, 90) };
+    look();
+    expect(sized.length).toBeGreaterThan(before);
+  });
+
   it("takes more room when a rail part grows taller into the row's band", () => {
     render(<Seat permanents="1" />);
     look();

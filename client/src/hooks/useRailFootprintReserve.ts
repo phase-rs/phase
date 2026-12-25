@@ -325,6 +325,15 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       // What is remembered speaks of the row only while it stands where it did, about as tall.
       const standing = held && memo?.place === `${settingsRef.current},${key.place}`
         && Math.abs(box.height - memo.height) <= SAME_HEIGHT_PX ? memo : undefined;
+      // A row whose cards a measure draws anew, now much shorter, as when the row below wraps onto more lines: while what
+      // is painted stays clear of the rail, the measure waits until the board is still, out of the frame that did it.
+      if (redraws && !standing && held && memo?.place === `${settingsRef.current},${key.place}` && box.height < memo.height
+        && (!still || busy() || area.dataset.railWait !== undefined)
+        && !roomNeeded(row, box, paintedAtRest(row, cards()), footprints).padding) {
+        // What blocks asks for a look when it ends.
+        if (!busy() && area.dataset.railWait === undefined) sizeLater();
+        return;
+      }
       // Something has come: the row is sized again once the board is still. What only left asks for nothing, and the
       // room stays until something else does. A row whose cards a change of size can draw anew is never sized for
       // what it holds, so that no card is redrawn for the sake of the measure.
