@@ -550,8 +550,8 @@ mod tests {
         }
     }
 
-    // CR 400.1: in the shared-library format the second seat's library is the
-    // one pile, which the first seat's record holds.
+    // Dandân's shared-zone rule stores both players' library cards in the first
+    // seat's pile.
     #[test]
     fn hand_or_top_reveal_reads_a_shared_library() {
         let mut state = GameState::new(FormatConfig::dandan(), 2, 42);
