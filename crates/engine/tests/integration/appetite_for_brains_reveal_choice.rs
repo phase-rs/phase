@@ -250,7 +250,7 @@ fn transgress_the_mind_offers_mana_value_three_or_greater() {
     );
 }
 
-/// CR 701.9b: the discarding player's opponent chooses the card, and it is discarded, not exiled.
+/// CR 701.9a + CR 701.9b: the caster chooses, and the chosen card moves from its owner's hand to their graveyard.
 #[test]
 fn pelakka_predation_discards_the_chosen_card() {
     let mut scenario = main_phase_scenario();

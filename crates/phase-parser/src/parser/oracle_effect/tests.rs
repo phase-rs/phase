@@ -42942,7 +42942,8 @@ fn parse_choose_filter_bare_article_restriction_qualifies_card() {
         ),
         // Coercion
         ("you choose a card from it", TargetFilter::Any),
-        // Break Expectations
+        // Break Expectations: digital only, and no printed card has this wording. The nearest
+        // printed card is Coercion, above.
         (
             "you choose a card from among those cards",
             TargetFilter::Typed(TypedFilter::card()),
