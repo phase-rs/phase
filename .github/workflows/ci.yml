@@ -295,6 +295,11 @@ jobs:
         with:
           target: wasm32-unknown-unknown
           cache-shared-key: rust-debug
+          # Tests build at opt-level 0, where every small accessor is a real call.
+          # Inlining in rustc's own IR runs the loop tests 22-24% faster for about
+          # 30 s more compiling; opt-level 1 takes 25 minutes more. This replaces
+          # the action's default, so `-D warnings` is repeated.
+          rustflags: "-D warnings -Zinline-mir=yes"
 
       - uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
 
