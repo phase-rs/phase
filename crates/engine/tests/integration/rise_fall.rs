@@ -7,7 +7,8 @@
 //!
 //! **Rise** (CR 601.2c + CR 608.2b): one "return" with two targets, a creature card in a
 //! graveyard and a creature on the battlefield. Each is checked on its own at resolution,
-//! each goes to its owner's hand (CR 400.3), and both leave at the same time (CR 608.2f).
+//! each goes to its owner's hand (CR 400.3), and a returned creature that watches its
+//! controller's graveyard still sees the card leave (CR 603.10a).
 
 use engine::database::card_db::CardDatabase;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -683,38 +684,49 @@ fn rise_returning_a_token_leaves_it_in_no_hand() {
     assert!(in_hand(&runner, P1, card));
 }
 
-/// P0 casts Rise at a creature card in `graveyard_owner`'s graveyard and at P1's Fuming
-/// Effigy ("Whenever one or more cards leave your graveyard, this creature deals 1 damage
-/// to each opponent"). Returns the damage the Effigy dealt and P0's life total.
-fn rise_with_a_returned_effigy(graveyard_owner: PlayerId) -> (Vec<(TargetRef, u32)>, i32) {
+/// P0 casts Rise at a creature card in `graveyard_owner`'s graveyard and at P1's
+/// `watcher_name`. Returns the damage the watcher dealt and P0's life total.
+fn rise_with_a_returned_watcher(
+    watcher_name: &str,
+    graveyard_owner: PlayerId,
+) -> (Vec<(TargetRef, u32)>, i32) {
     let mut scenario = main_phase(2, 42);
-    let effigy = scenario.add_real_card(P1, "Fuming Effigy", Zone::Battlefield, db());
+    let watcher = scenario.add_real_card(P1, watcher_name, Zone::Battlefield, db());
     let card = scenario
         .add_creature_to_graveyard(graveyard_owner, "Grizzly Bears", 2, 2)
         .id();
     let rise = add_sorcery(&mut scenario, "Rise", RISE);
     let mut runner = scenario.build();
 
-    let outcome = runner.cast(rise).target_objects(&[card, effigy]).resolve();
+    let outcome = runner.cast(rise).target_objects(&[card, watcher]).resolve();
 
     assert_resolved(&runner);
     assert!(
-        in_hand(&runner, graveyard_owner, card) && in_hand(&runner, P1, effigy),
-        "reach-guard: both targets were returned"
+        in_hand(&runner, graveyard_owner, card) && in_hand(&runner, P1, watcher),
+        "{watcher_name}: reach-guard: both targets were returned"
     );
-    (damage_by(outcome.events(), effigy), runner.life(P0))
+    (damage_by(outcome.events(), watcher), runner.life(P0))
 }
 
-/// R5. CR 608.2f + CR 603.10a: both returns are one instruction, so the Effigy is still
-/// on the battlefield as the card leaves its owner's graveyard, and its look-back trigger
-/// fires once. Control: a card leaving another player's graveyard does not trigger it.
+/// R5. CR 603.10a: a watcher returned together with the graveyard card still sees that
+/// card leave its owner's graveyard, once. Fuming Effigy triggers "whenever one or more
+/// cards leave your graveyard", Syr Konrad, the Grim whenever "a creature card leaves your
+/// graveyard"; each deals 1 damage to each opponent. Control: a card leaving another
+/// player's graveyard triggers neither.
 #[test]
 fn rise_returned_watcher_sees_the_graveyard_card_leave() {
-    assert_eq!(
-        rise_with_a_returned_effigy(P1),
-        (vec![(TargetRef::Player(P0), 1)], 19)
-    );
-    assert_eq!(rise_with_a_returned_effigy(P0), (vec![], 20));
+    for watcher_name in ["Fuming Effigy", "Syr Konrad, the Grim"] {
+        assert_eq!(
+            rise_with_a_returned_watcher(watcher_name, P1),
+            (vec![(TargetRef::Player(P0), 1)], 19),
+            "{watcher_name}: the card leaves its controller's graveyard"
+        );
+        assert_eq!(
+            rise_with_a_returned_watcher(watcher_name, P0),
+            (vec![], 20),
+            "{watcher_name}: the card leaves another player's graveyard"
+        );
+    }
 }
 
 // --- The printed split card -----------------------------------------------

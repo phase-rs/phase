@@ -2590,15 +2590,10 @@ impl InstructionNode {
 /// one counter-placement instruction lowered as `PutCounter` + `PutCounterAll`.
 /// `list_slot_start` compares the verbs of the closed sibling and the slot, so
 /// the relation is symmetric by construction; a further scope family is one arm.
-/// "Return target creature card from a graveyard and target creature on the
-/// battlefield to their owners' hands" (Rise) is one return lowered as
-/// `ChangeZone` + `Bounce`, so the bounced creature's departure continues the
-/// list and its look-back triggers see the card leave the graveyard (CR 603.10a).
 ///
-/// Only counter placement folds its single/mass scope forms here; `ChangeZone`/
-/// `Bounce` are two single-target lowerings of one printed "return" (Rise). The
-/// other single/mass pairs the list splitters mint map to themselves and fail
-/// closed, as on `main`: folding the departure pairs (`Destroy`/`DestroyAll`,
+/// Only counter placement folds its scope forms here. The other single/mass
+/// pairs the list splitters mint map to themselves and fail closed, as on
+/// `main`: folding the departure pairs (`Destroy`/`DestroyAll`,
 /// `ChangeZone`/`ChangeZoneAll`, `ChangeZone`/`ExileTop`, `Bounce`/`BounceAll`)
 /// changes which departures the departure window watches (CR 603.10a), a
 /// separate class (#11393 follow-up), which adds its arms here; `Tap`/`TapAll`
@@ -2610,7 +2605,6 @@ impl InstructionNode {
 fn list_slot_verb(kind: EffectKind) -> EffectKind {
     match kind {
         EffectKind::PutCounterAll => EffectKind::PutCounter,
-        EffectKind::Bounce => EffectKind::ChangeZone,
         // Every other kind is its own verb, listed one by one.
         kind @ (EffectKind::StartYourEngines
         | EffectKind::ChangeSpeed
@@ -2652,6 +2646,7 @@ fn list_slot_verb(kind: EffectKind) -> EffectKind {
         | EffectKind::UnattachAll
         | EffectKind::Surveil
         | EffectKind::Fight
+        | EffectKind::Bounce
         | EffectKind::BounceAll
         | EffectKind::Explore
         | EffectKind::ExploreAll
@@ -10791,12 +10786,11 @@ mod instruction_scope_tests {
 
     /// CR 608.2c: counter placement's single and mass forms are one verb, so a
     /// `ListSlot` continues across them in either direction ("put a +1/+1 counter
-    /// on Ich-Tekik and a +1/+1 counter on each Golem you control"). So are
-    /// `ChangeZone` and `Bounce`, the two lowerings of one printed "return" (Rise).
-    /// Every other pair fails closed: the single/mass departure pairs, removals and
-    /// unrelated verbs. The depth check still applies.
+    /// on Ich-Tekik and a +1/+1 counter on each Golem you control"). Every other
+    /// pair stays as it was: the departure pairs and removals fail closed, and
+    /// the depth check still applies.
     #[test]
-    fn a_list_slot_continues_across_forms_of_one_verb() {
+    fn a_counter_list_slot_continues_across_scope_forms() {
         let mut state = GameState::new_two_player(42);
         let continues = |state: &mut GameState,
                          closed_kind: EffectKind,
@@ -10872,25 +10866,6 @@ mod instruction_scope_tests {
                 1,
                 EffectKind::PutCounterAll
             ),
-            None
-        );
-        // (g) one "return" lowered as graveyard move + battlefield bounce, in either order.
-        assert_eq!(
-            continues(&mut state, EffectKind::ChangeZone, 0, EffectKind::Bounce),
-            continued
-        );
-        assert_eq!(
-            continues(&mut state, EffectKind::Bounce, 0, EffectKind::ChangeZone),
-            continued
-        );
-        // (h) Bounce / BounceAll stays closed.
-        assert_eq!(
-            continues(&mut state, EffectKind::Bounce, 0, EffectKind::BounceAll),
-            None
-        );
-        // (i) a destroy never continues into a return.
-        assert_eq!(
-            continues(&mut state, EffectKind::Destroy, 0, EffectKind::Bounce),
             None
         );
     }
