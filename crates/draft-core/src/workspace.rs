@@ -2846,8 +2846,14 @@ mod tests {
             imported_kind("Snow-Covered Wastes"),
             Some(DraftWorkspaceLandKind::Basic)
         );
-        assert_eq!(imported_kind("Savannah"), Some(DraftWorkspaceLandKind::Nonbasic));
-        assert_eq!(imported_kind("Grizzly Bears"), Some(DraftWorkspaceLandKind::Nonland));
+        assert_eq!(
+            imported_kind("Savannah"),
+            Some(DraftWorkspaceLandKind::Nonbasic)
+        );
+        assert_eq!(
+            imported_kind("Grizzly Bears"),
+            Some(DraftWorkspaceLandKind::Nonland)
+        );
 
         // 2. Policy with DB and deck analysis agree on every card.
         let names = ["Barry's Land", "Snow-Covered Wastes", "Savannah"];
@@ -2921,8 +2927,14 @@ mod tests {
                 .expect(name)
                 .land_kind
         };
-        assert_eq!(guest_kind("Barry's Land"), Some(DraftWorkspaceLandKind::Basic));
-        assert_eq!(guest_kind("Snow-Covered Wastes"), Some(DraftWorkspaceLandKind::Basic));
+        assert_eq!(
+            guest_kind("Barry's Land"),
+            Some(DraftWorkspaceLandKind::Basic)
+        );
+        assert_eq!(
+            guest_kind("Snow-Covered Wastes"),
+            Some(DraftWorkspaceLandKind::Basic)
+        );
         assert_eq!(guest_kind("Savannah"), None);
     }
 }
