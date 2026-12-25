@@ -57,21 +57,22 @@ describe("useWarmGrowPrintings", () => {
     expect(warm).not.toHaveBeenCalled();
   });
 
-  it("warms hand and stack cards again when the objects change", () => {
+  it("warms only the newly arrived cards when the objects change", () => {
     const hand = buildGameObject({ id: 1, zone: "Hand" });
     useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(hand) }) });
     renderHook(() => useWarmGrowPrintings());
     expect(warm.mock.calls.map(([id]) => id)).toEqual([1]);
 
     warm.mockClear();
+    const handAgain = buildGameObject({ id: 1, zone: "Hand" });
     const stack = buildGameObject({ id: 2, zone: "Stack" });
     const battlefield = buildGameObject({ id: 3, zone: "Battlefield" });
     act(() => {
       useGameStore.setState({
-        gameState: buildGameState({ objects: buildObjectMap(hand, stack, battlefield) }),
+        gameState: buildGameState({ objects: buildObjectMap(handAgain, stack, battlefield) }),
       });
     });
 
-    expect(warm.mock.calls.map(([id]) => id)).toEqual([1, 2]);
+    expect(warm.mock.calls.map(([id]) => id)).toEqual([2]);
   });
 });

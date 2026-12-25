@@ -98,6 +98,7 @@ interface TileOptions {
   artSrc?: string;
   artLoaded?: boolean;
   nameText?: string;
+  parentOpacity?: number;
 }
 
 function makeTile({
@@ -106,6 +107,7 @@ function makeTile({
   artSrc = ART_CROP_URL,
   artLoaded = true,
   nameText = "Llanowar Elves",
+  parentOpacity,
 }: TileOptions = {}) {
   const tile = document.createElement("div");
   const permanentId = grouped ? X + 100 : X;
@@ -148,7 +150,14 @@ function makeTile({
   icon.dataset.box = "7,7,10,10";
 
   tile.append(header, artWrap, pt, icon);
-  document.body.append(tile);
+  if (parentOpacity === undefined) {
+    document.body.append(tile);
+  } else {
+    const parent = document.createElement("div");
+    parent.style.opacity = String(parentOpacity);
+    parent.append(tile);
+    document.body.append(parent);
+  }
   return { tile, art, name, pt, icon };
 }
 
@@ -205,7 +214,8 @@ beforeEach(() => {
     artOverrides: {},
   });
   scryfallMock.resident.clear();
-  scryfallMock.getCardPrintings.mockClear();
+  scryfallMock.getCardPrintings.mockReset();
+  scryfallMock.getCardPrintings.mockResolvedValue([]);
   decodeMock.mockReset();
   decodeMock.mockImplementation(() => Promise.resolve());
   Object.defineProperty(HTMLImageElement.prototype, "decode", {
@@ -297,6 +307,22 @@ describe("createGrowTile", () => {
     expect(grow.poll()).toBe("today");
   });
 
+  it.each(["resolves empty", "rejects"] as const)(
+    "turns today when the printings read %s without a resident list",
+    async (outcome) => {
+      if (outcome === "rejects") scryfallMock.getCardPrintings.mockRejectedValueOnce(new Error("shard unavailable"));
+      placeCard(card(), null);
+      makeTile();
+      const grow = createGrowTile(X, makeFace());
+      if (!grow) throw new Error("expected the card to grow into its tile");
+      expect(grow.poll()).toBe("wait");
+      await settle();
+      expect(grow.poll()).toBe("today");
+      expect(grow.poll()).toBe("today");
+      expect(scryfallMock.getCardPrintings).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("turns today when the tile is not an art crop", () => {
     placeCard();
     makeTile({ artCropClass: false });
@@ -313,7 +339,17 @@ describe("createGrowTile", () => {
     expect(grow.poll()).toBe("today");
   });
 
-  it("waits for a missing tile and for an unloaded art image", async () => {
+  it("turns today after three polls with no tile in the DOM", () => {
+    placeCard();
+    const grow = createGrowTile(X, makeFace());
+    if (!grow) throw new Error("expected the card to grow into its tile");
+    expect(grow.poll()).toBe("wait");
+    expect(grow.poll()).toBe("wait");
+    expect(grow.poll()).toBe("today");
+    expect(grow.poll()).toBe("today");
+  });
+
+  it("waits for a missing tile that appears and for an unloaded art image", async () => {
     placeCard();
     const grow = createGrowTile(X, makeFace());
     if (!grow) throw new Error("expected the card to grow into its tile");
@@ -384,6 +420,22 @@ describe("createGrowTile", () => {
     expect(full.querySelector('[data-card-label="name"]')).not.toBeNull();
     expect(full.querySelector("[data-permanent-pt]")).not.toBeNull();
     expect(full.querySelector("img.object-cover")).not.toBeNull();
+  });
+
+  it("keeps the overlay solid until 0.88 in a dimmed area and takes its opacity at t = 1", async () => {
+    const { grow } = await readyGrowTile({ parentOpacity: 0.82 });
+    expect(grow.paint(growPose())).toBe(true);
+    let root = overlay();
+    if (!root) throw new Error("expected the grow overlay");
+    expect(Number(root.style.opacity)).toBe(1);
+    expect(grow.paint(growPose({ t: 0.88, progress: 0.88 ** 1.6 }))).toBe(true);
+    root = overlay();
+    if (!root) throw new Error("expected the grow overlay");
+    expect(Number(root.style.opacity)).toBe(1);
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe(true);
+    root = overlay();
+    if (!root) throw new Error("expected the grow overlay");
+    expect(Number(root.style.opacity)).toBeCloseTo(0.82, 6);
   });
 
   it("keeps the overlay while the tile is hidden and removes it once the tile is visible", async () => {

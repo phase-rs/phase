@@ -155,13 +155,14 @@ it("waits on wait and leaves once the grow tile says grow", () => {
   expect(fake.paints).toHaveLength(0);
   expect(harness.releases).toEqual([]);
 
-  harness.frame(100);
+  const waitMs = GROW_READY_MAX_MS / 2;
+  harness.frame(waitMs);
   expect(fake.paints).toHaveLength(0);
   fake.setPoll("grow");
-  harness.frame(116);
+  harness.frame(waitMs + 16);
   expect(fake.paints).toHaveLength(1);
   expect(fake.paints[0].t).toBe(0);
-  harness.frame(132);
+  harness.frame(waitMs + 32);
   expect(fake.paints).toHaveLength(2);
   expect(fake.paints[1].x).toBeGreaterThan(fake.paints[0].x);
   expect(fake.finish).not.toHaveBeenCalled();
