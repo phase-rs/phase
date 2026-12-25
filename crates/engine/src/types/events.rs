@@ -9,8 +9,8 @@ use crate::types::ability::AttackRelationReading;
 
 use super::ability::{
     AbilityCost, AbilityDefinition, AbilityTag, AttachmentKind, CoinFace, CoinFlipCall,
-    CoinFlipResult, CostPaidObjectSnapshot, EffectKind, FilterProp, TargetFilter, TargetRef,
-    ThisWayCause, TriggerDefinitionRef, TypeFilter, TypedFilter,
+    CoinFlipFilter, CoinFlipResult, CostPaidObjectSnapshot, EffectKind, FilterProp, TargetFilter,
+    TargetRef, ThisWayCause, TriggerDefinitionRef, TypeFilter, TypedFilter,
 };
 use super::card::PrintedCardRef;
 use super::card_printing::SharedPrinting;
@@ -1425,6 +1425,18 @@ pub enum CoinFlipReading {
 }
 
 impl CoinFlipReading {
+    /// CR 705.2 + CR 705.3: whether this flip is one that `filter` counts.
+    pub(crate) fn matches(self, filter: CoinFlipFilter) -> bool {
+        match (filter, self) {
+            (CoinFlipFilter::Result(wanted), Self::Called { result }) => result == wanted,
+            (CoinFlipFilter::Result(wanted), Self::FaceOnly { result, .. }) => {
+                result == Some(wanted)
+            }
+            (CoinFlipFilter::Face(wanted), Self::FaceOnly { face, .. }) => face == wanted,
+            (CoinFlipFilter::Face(_), Self::Called { .. }) => false,
+        }
+    }
+
     pub(crate) fn from_outcome(
         call: CoinFlipCall,
         won_or_heads: bool,
