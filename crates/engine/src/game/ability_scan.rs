@@ -4603,6 +4603,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
         }
         QuantityRef::VoteCount { choice_index: _ } => Axes::NONE,
         QuantityRef::DieResultCount { filter: _ } => Axes::NONE,
+        QuantityRef::CoinFlipCount { filter: _ } => Axes::NONE,
     }
 }
 
@@ -12572,7 +12573,7 @@ mod tests {
     use crate::types::events::ActivatedAbilityKind;
     use crate::types::identifiers::{ExtraPhaseId, ObjectId};
     use crate::types::keywords::CostBearingKeywordKind;
-    use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost};
+    use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost, ManaType};
     use crate::types::player::{PlayerCounterKind, PlayerId};
     use crate::types::replacements::ReplacementEvent;
     use crate::types::statics::StaticMode;
@@ -16445,7 +16446,7 @@ mod tests {
                 qty: QuantityRef::ManaSpentToCast {
                     scope: CastManaObjectScope::SelfObject,
                     metric: CastManaSpentMetric::OfColor {
-                        color: ManaColor::Red,
+                        color: ManaType::Red,
                     },
                 },
             },
