@@ -8894,10 +8894,10 @@ fn refuse_legacy_tracked_set_pick(state: &GameState) -> Result<(), String> {
     Ok(())
 }
 
-const LEGACY_TRACKED_SET_RETURN_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_TRACKED_SET_RETURN: This saved game was made by an earlier version of the game while a spell or ability was still going to return a group of cards to the battlefield. That version could include a card whose earlier return was replaced (for example, a card exiled instead of entering), so that card could come back when it should not. Load a save from before that spell or ability resolved or start a new game.";
+const LEGACY_TRACKED_SET_RETURN_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_TRACKED_SET_RETURN: This saved game was made by an earlier version of the game while a spell or ability was still going to move a group of cards. That version could include a card whose earlier return was replaced (for example, a card exiled instead of entering), so that card could come back when it should not. Load a save from before that spell or ability resolved or start a new game.";
 
 /// CR 614.6 + CR 406.7: an older writer kept a member whose return was replaced among "those cards", so a pending read of that set could return it.
-/// The refusal reads every pending ability carrier through [`GameState::for_each_loop_ability_carrier`], never one container.
+/// A pending return can sit in any ability carrier, so this reads them all through [`GameState::for_each_loop_ability_carrier`].
 fn refuse_legacy_tracked_set_return(state: &GameState) -> Result<(), String> {
     let holds_members = |set: TrackedSetId| {
         state
