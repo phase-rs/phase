@@ -37,7 +37,8 @@ pub fn resolve(
         let library = state.library_of(ability.controller);
         branches.retain(|branch| match *branch.effect {
             Effect::RevealTop { .. } => !library.is_empty(),
-            _ => !hand.is_empty(),
+            Effect::ChooseFromZone { .. } => !hand.is_empty(),
+            _ => true,
         });
         if branches.is_empty() {
             // CR 608.2c: nothing was revealed, so the next instruction must not
@@ -497,101 +498,12 @@ mod tests {
         PlayerScope, PtValue, QuantityExpr, QuantityRef, TargetFilter, ZoneOwner,
     };
     use crate::types::actions::GameAction;
-    use crate::types::card_type::CoreType;
     use crate::types::format::FormatConfig;
     use crate::types::game_state::WaitingFor;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::resolution::FrameKind;
     use crate::types::zones::Zone;
     use crate::types::PlayerId;
-
-    /// Eladamri, Korvecdal's printed instructions.
-    fn hand_or_top_reveal() -> ResolvedAbility {
-        let def = crate::parser::oracle_effect::parse_effect_chain(
-            "Reveal a card from your hand or the top card of your library. If you reveal a creature card this way, put it onto the battlefield.",
-            AbilityKind::Activated,
-        );
-        build_resolved_from_def(&def, ObjectId(1), PlayerId(0))
-    }
-
-    fn offered_branches(state: &GameState) -> usize {
-        match &state.waiting_for {
-            WaitingFor::ChooseOneOfBranch { branches, .. } => branches.len(),
-            _ => 0,
-        }
-    }
-
-    // CR 608.2d. The villainous version is synthetic: no printed card has it, and
-    // the nearest is Eladamri, Korvecdal.
-    #[test]
-    fn hand_or_top_reveal_offers_only_a_zone_with_a_card() {
-        for (choice_kind, zones, offered) in [
-            (
-                ChooseOneOfKind::Ordinary,
-                vec![Zone::Hand, Zone::Library],
-                2,
-            ),
-            (ChooseOneOfKind::Ordinary, vec![Zone::Hand], 1),
-            (ChooseOneOfKind::Ordinary, vec![Zone::Library], 1),
-            (ChooseOneOfKind::Ordinary, vec![], 0),
-            (ChooseOneOfKind::Villainous, vec![], 2),
-        ] {
-            let mut state = GameState::new_two_player(42);
-            for zone in zones {
-                create_object(&mut state, CardId(1), PlayerId(0), "Forest".into(), zone);
-            }
-            let mut ability = hand_or_top_reveal();
-            let Effect::ChooseOneOf { kind, .. } = &mut ability.effect else {
-                panic!("{ability:?}")
-            };
-            *kind = choice_kind;
-            resolve(&mut state, &ability, &mut vec![]).unwrap();
-            assert_eq!(offered_branches(&state), offered);
-        }
-    }
-
-    // Dandân's shared-zone rule stores both players' library cards in the first
-    // seat's pile.
-    #[test]
-    fn hand_or_top_reveal_reads_a_shared_library() {
-        let mut state = GameState::new(FormatConfig::dandan(), 2, 42);
-        create_object(
-            &mut state,
-            CardId(1),
-            PlayerId(0),
-            "Forest".into(),
-            Zone::Library,
-        );
-        let mut ability = hand_or_top_reveal();
-        ability.controller = PlayerId(1);
-        assert!(state.players[1].library.is_empty());
-        resolve(&mut state, &ability, &mut vec![]).unwrap();
-        assert_eq!(offered_branches(&state), 1);
-    }
-
-    // CR 608.2c. Synthetic: no printed card gives this choice an earlier target;
-    // the nearest is Eladamri, Korvecdal.
-    #[test]
-    fn an_impossible_reveal_does_not_move_an_earlier_target() {
-        let mut state = GameState::new_two_player(42);
-        let earlier = create_object(
-            &mut state,
-            CardId(1),
-            PlayerId(0),
-            "Grizzly Bears".into(),
-            Zone::Graveyard,
-        );
-        state
-            .objects
-            .get_mut(&earlier)
-            .unwrap()
-            .card_types
-            .core_types = vec![CoreType::Creature];
-        let mut ability = hand_or_top_reveal();
-        ability.set_unpinned_targets(vec![TargetRef::Object(earlier)]);
-        super::super::resolve_ability_chain(&mut state, &ability, &mut vec![], 0).unwrap();
-        assert_eq!(state.objects[&earlier].zone, Zone::Graveyard);
-    }
 
     #[test]
     fn empty_chooser_set_fails_loudly() {

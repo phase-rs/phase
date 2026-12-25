@@ -55648,6 +55648,23 @@ fn single_reveal_choice(clause: &ClauseIr) -> bool {
         && is_plain_effect_clause(clause)
 }
 
+/// CR 110.2a: the revealing player puts the card onto the battlefield.
+/// Explicit owner's control also lowers to None, so check the printed clause.
+#[inline(never)]
+fn bind_reveal_choice_entry(effect: &mut Effect, lower: &str) {
+    if let Effect::ChangeZone {
+        destination: Zone::Battlefield,
+        target: TargetFilter::ParentTarget,
+        enters_under,
+        ..
+    } = effect
+    {
+        if enters_under.is_none() && fold_control_clauses(lower).is_none() {
+            *enters_under = Some(ControllerRef::You);
+        }
+    }
+}
+
 /// CR 701.20e + CR 608.2d: "revealed it" names the optional disclosure of
 /// the single card just seen. No intervening instruction may change the top.
 fn optional_reveal_of_peek(clauses: &[ClauseIr]) -> bool {
@@ -58405,11 +58422,14 @@ fn parse_effect_chain_ir_body(
             Some(Effect::RevealHand { .. } | Effect::SearchLibrary { .. })
         );
         let mut named_hand_guard = false;
+        let mut reveal_choice_guard = false;
         let (condition, text) = if condition.is_none() {
             match leading_reveal_guard(&text, builder.clauses(), hand_or_search) {
                 Ok(None) => (None, text),
                 Ok(Some(guard)) => {
                     named_hand_guard = guard.named_hand;
+                    reveal_choice_guard =
+                        builder.clauses().last().is_some_and(single_reveal_choice);
                     (Some(guard.gate), guard.body)
                 }
                 Err(UnboundRevealGuard) => {
@@ -61939,6 +61959,9 @@ fn parse_effect_chain_ir_body(
             } else {
                 replace_target_with_parent(&mut clause.effect);
             }
+        }
+        if reveal_choice_guard {
+            bind_reveal_choice_entry(&mut clause.effect, &text_lower);
         }
         crate::parser::oracle_ir::history_provenance::capture_own_history(
             &mut clause,

@@ -3,17 +3,21 @@ use crate::support::{
     advance_until_stack_empty_and_collect_events, assert_complete, restore, save, shared_card_db,
 };
 use engine::ai_support::candidate_actions;
+use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::coverage::card_face_coverage;
+use engine::game::effects::resolve_ability_chain;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
-use engine::types::ability::EffectKind;
+use engine::types::ability::{ChooseOneOfKind, Effect, EffectKind, ResolvedAbility, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const SOURCE: &str = "Eladamri, Korvecdal";
@@ -24,6 +28,8 @@ const TOP: &str = "the top card of your library";
 
 struct Table {
     runner: GameRunner,
+    seat: PlayerId,
+    opponent: PlayerId,
     source: ObjectId,
     bolt: ObjectId,
     helpers: [ObjectId; 2],
@@ -33,29 +39,43 @@ struct Table {
 }
 
 fn table(hand: &[&str], library: &[&str]) -> Table {
+    table_for(GameScenario::new(), P0, hand, library)
+}
+
+fn table_for(mut s: GameScenario, seat: PlayerId, hand: &[&str], library: &[&str]) -> Table {
+    let opponent = if seat == P0 { P1 } else { P0 };
     let db = shared_card_db().unwrap();
     let coverage = card_face_coverage(db.get_face_by_name(SOURCE).unwrap());
     assert!(coverage.is_supported(), "{:?}", coverage.gaps);
-    let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
-    let source = s.add_real_card(P0, SOURCE, Zone::Battlefield, db);
-    let bolt = s.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
-    s.with_mana_pool(P1, vec![ManaUnit::new(ManaType::Red, bolt, false, vec![])]);
-    let helpers = [s.add_vanilla(P0, 1, 1), s.add_vanilla(P0, 2, 2)];
+    let source = s.add_real_card(seat, SOURCE, Zone::Battlefield, db);
+    let bolt = s.add_real_card(opponent, "Lightning Bolt", Zone::Hand, db);
     s.with_mana_pool(
-        P0,
+        opponent,
+        vec![ManaUnit::new(ManaType::Red, bolt, false, vec![])],
+    );
+    let helpers = std::array::from_fn(|_| s.add_real_card(seat, BEARS, Zone::Battlefield, db));
+    s.with_mana_pool(
+        seat,
         vec![ManaUnit::new(ManaType::Green, source, false, vec![])],
     );
     let hand = hand
         .iter()
-        .map(|name| s.add_real_card(P0, name, Zone::Hand, db))
+        .map(|name| s.add_real_card(seat, name, Zone::Hand, db))
         .collect();
     let library = library
         .iter()
         .map(|name| s.add_real_card(P0, name, Zone::Library, db))
         .collect();
+    let mut runner = s.build();
+    let state = runner.state_mut();
+    state.active_player = seat;
+    state.priority_player = seat;
+    state.waiting_for = WaitingFor::Priority { player: seat };
     Table {
-        runner: s.build(),
+        runner,
+        seat,
+        opponent,
         source,
         bolt,
         helpers,
@@ -92,7 +112,7 @@ impl Table {
     fn activate(&mut self) {
         self.act(self.activation());
         let WaitingFor::PayCost {
-            player: P0,
+            player,
             kind: PayCostKind::TapCreatures { .. },
             choices,
             count: 2,
@@ -102,6 +122,7 @@ impl Table {
         else {
             panic!("tap cost: {:?}", self.runner.state().waiting_for)
         };
+        assert_eq!(*player, self.seat);
         assert_eq!(choices.len(), 2);
         assert!(self.helpers.iter().all(|id| choices.contains(id)));
         self.reload();
@@ -111,7 +132,7 @@ impl Table {
             .is_err());
         self.act(select(&self.helpers));
         let state = self.runner.state();
-        assert!(state.players[0].mana_pool.is_empty());
+        assert!(state.players[self.seat.0 as usize].mana_pool.is_empty());
         assert!(self
             .helpers
             .iter()
@@ -140,7 +161,7 @@ impl Table {
             .events
             .iter()
             .any(|e| matches!(e, GameEvent::CardsRevealed { .. })));
-        let view = filter_state_for_viewer(self.runner.state(), P1);
+        let view = filter_state_for_viewer(self.runner.state(), self.opponent);
         for id in self.hand.iter().chain(&self.library) {
             assert_eq!(view.objects[id].name, "Hidden Card");
         }
@@ -153,13 +174,14 @@ impl Table {
         self.assert_private();
         let state = self.runner.state();
         let WaitingFor::ChooseOneOfBranch {
-            player: P0,
+            player,
             branch_descriptions,
             ..
         } = &state.waiting_for
         else {
             panic!("source choice: {:?}", state.waiting_for)
         };
+        assert_eq!(*player, self.seat);
         let mut offered = vec![];
         if !self.hand.is_empty() {
             offered.push(HAND);
@@ -190,7 +212,7 @@ impl Table {
         self.assert_private();
         let state = self.runner.state();
         let WaitingFor::ChooseFromZoneChoice {
-            player: P0,
+            player,
             count: 1,
             up_to: false,
             cards,
@@ -199,8 +221,9 @@ impl Table {
         else {
             panic!("hand choice: {:?}", state.waiting_for)
         };
+        assert_eq!(*player, self.seat);
         assert_eq!(cards, &self.hand);
-        let opponent = filter_state_for_viewer(state, P1);
+        let opponent = filter_state_for_viewer(state, self.opponent);
         assert!(
             matches!(opponent.waiting_for, WaitingFor::ChooseFromZoneChoice { cards, .. }
             if cards == vec![ObjectId(0); self.hand.len()])
@@ -224,7 +247,7 @@ impl Table {
         let state = self.runner.state();
         assert_complete(state);
         assert!(state.resolution_stack.is_empty());
-        let public = filter_events_for_viewer(&self.events, state, P1);
+        let public = filter_events_for_viewer(&self.events, state, self.opponent);
         for events in [&self.events, &public] {
             let reveals: Vec<_> = events
                 .iter()
@@ -238,7 +261,10 @@ impl Table {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(reveals, [(P0, &vec![disclosed], &vec![name.to_owned()])]);
+            assert_eq!(
+                reveals,
+                [(self.seat, &vec![disclosed], &vec![name.to_owned()])]
+            );
         }
         let moved = destination == Zone::Battlefield;
         let moves: Vec<_> = self
@@ -264,7 +290,7 @@ impl Table {
                 .collect::<Vec<_>>()
         );
         assert_eq!(state.objects[&disclosed].zone, destination);
-        assert_eq!(state.objects[&disclosed].controller, P0);
+        assert_eq!(state.objects[&disclosed].controller, self.seat);
         let remaining = |ids: &[ObjectId]| {
             ids.iter()
                 .copied()
@@ -272,14 +298,22 @@ impl Table {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            state.library_of(P0).iter().copied().collect::<Vec<_>>(),
+            state
+                .library_of(self.seat)
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
             remaining(&self.library)
         );
         assert_eq!(
-            state.players[0].hand.iter().copied().collect::<Vec<_>>(),
+            state.players[self.seat.0 as usize]
+                .hand
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
             remaining(&self.hand)
         );
-        let opponent = filter_state_for_viewer(state, P1);
+        let opponent = filter_state_for_viewer(state, self.opponent);
         for id in self
             .hand
             .iter()
@@ -289,6 +323,83 @@ impl Table {
             assert_eq!(opponent.objects[id].name, "Hidden Card");
         }
     }
+}
+
+// CR 110.2a: P1 puts the creature onto the battlefield even though P0 owns the pile.
+#[test]
+fn second_seat_controls_the_creature_revealed_from_the_shared_library() {
+    let scenario = GameScenario::new_with_format(FormatConfig::dandan(), 2, 11);
+    let mut t = table_for(scenario, P1, &[], &[BEARS, LAND, LAND]);
+    let top = t.library[0];
+    let state = t.runner.state();
+    assert!(state.players[1].library.is_empty());
+    assert!(state.library_of(P1).iter().eq(&t.library));
+    assert_eq!(state.objects[&top].owner, P0);
+    t.activate();
+    t.resolve();
+    t.choose_source(TOP);
+    t.check(top, BEARS, Zone::Library, Zone::Battlefield);
+    let state = t.runner.state();
+    assert_eq!(state.objects[&top].owner, P0);
+    assert_eq!(state.library_of(P0), state.library_of(P1));
+}
+
+#[test]
+fn second_seat_controls_the_creature_revealed_from_hand() {
+    let scenario = GameScenario::new_with_format(FormatConfig::dandan(), 2, 11);
+    let mut t = table_for(scenario, P1, &[LAND, BEARS], &[LAND]);
+    t.activate();
+    t.resolve();
+    t.choose_source(HAND);
+    t.choose_hand(1);
+    t.check(t.hand[1], BEARS, Zone::Hand, Zone::Battlefield);
+}
+
+// Synthetic variants of Eladamri's ability exercise the choice resolver.
+fn reveal_ability(source: ObjectId) -> ResolvedAbility {
+    let face = shared_card_db().unwrap().get_face_by_name(SOURCE).unwrap();
+    build_resolved_from_def(&face.abilities[0], source, P0)
+}
+
+// CR 608.2d: the hand-or-top restriction is specific to ordinary choices.
+#[test]
+fn villainous_choice_keeps_both_branches_with_empty_zones() {
+    let mut t = table(&[], &[]);
+    let mut ability = reveal_ability(t.source);
+    let Effect::ChooseOneOf { kind, .. } = &mut ability.effect else {
+        panic!("{ability:?}")
+    };
+    *kind = ChooseOneOfKind::Villainous;
+    let state = t.runner.state_mut();
+    resolve_ability_chain(state, &ability, &mut vec![], 0).unwrap();
+    let WaitingFor::ChooseOneOfBranch { branches, .. } = &state.waiting_for else {
+        panic!("source choice: {:?}", state.waiting_for)
+    };
+    assert_eq!(branches.len(), 2);
+}
+
+// CR 608.2c: an empty reveal cannot supply the earlier target to the move.
+#[test]
+fn an_impossible_reveal_does_not_move_an_earlier_target() {
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    let source = s.add_real_card(P0, SOURCE, Zone::Battlefield, db);
+    let earlier = s.add_real_card(P0, BEARS, Zone::Graveyard, db);
+    let mut ability = reveal_ability(source);
+    ability.set_unpinned_targets(vec![TargetRef::Object(earlier)]);
+    let mut runner = s.build();
+    let state = runner.state_mut();
+    let mut events = vec![];
+    resolve_ability_chain(state, &ability, &mut events, 0).unwrap();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::EffectResolved {
+            kind: EffectKind::ChooseOneOf,
+            ..
+        }
+    )));
+    assert_complete(state);
+    assert_eq!(state.objects[&earlier].zone, Zone::Graveyard);
 }
 
 #[test]

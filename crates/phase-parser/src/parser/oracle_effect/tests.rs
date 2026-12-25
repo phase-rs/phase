@@ -66843,11 +66843,31 @@ fn hand_or_top_reveal_binds_one_present_object_gate() {
             origin: None,
             destination: Zone::Battlefield,
             target: TargetFilter::ParentTarget,
+            enters_under: Some(ControllerRef::You),
             up_to: false,
             ..
         }
     ));
     assert!(!next.optional && next.multi_target.is_none() && next.sub_ability.is_none());
+}
+
+#[test]
+fn reveal_choice_preserves_explicit_owner_control_and_plain_top_reveals() {
+    for text in [
+        format!("{REVEAL_CHOICE} If you reveal a creature card this way, put it onto the battlefield under its owner's control."),
+        format!("Reveal the top card of your library. {REVEAL_MOVE}"),
+    ] {
+        let root = parse_effect_chain(&text, AbilityKind::Activated);
+        assert!(matches!(
+            *root.sub_ability.unwrap().effect,
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                target: TargetFilter::ParentTarget,
+                enters_under: None,
+                ..
+            }
+        ), "{text}");
+    }
 }
 
 // Synthetic: no printed card has these forms; the nearest is Eladamri,

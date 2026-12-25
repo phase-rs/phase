@@ -19339,28 +19339,6 @@ mod random_result_resolution_context_tests {
         )
     }
 
-    #[test]
-    fn reveal_then_move_keeps_the_chosen_card() {
-        let mut movement = move_between(Zone::Hand, Zone::Battlefield);
-        let Effect::ChangeZone { target, .. } = movement.effect.as_mut() else {
-            unreachable!()
-        };
-        *target = TargetFilter::ParentTarget;
-        let mut reveal = ResolvedAbility::new(
-            Effect::Reveal {
-                target: TargetFilter::ParentTarget,
-            },
-            vec![],
-            ObjectId(1),
-            P0,
-        );
-        assert!(continuation_forwards_unchosen_complement(&reveal));
-        reveal.sub_ability = Some(Box::new(
-            crate::game::ability_utils::build_resolved_from_def(&movement, ObjectId(1), P0),
-        ));
-        assert!(!continuation_forwards_unchosen_complement(&reveal));
-    }
-
     fn move_successor() -> AbilityDefinition {
         let mut branch = move_between(Zone::Graveyard, Zone::Battlefield);
         branch.sub_ability = Some(Box::new(move_between(Zone::Battlefield, Zone::Hand)));
