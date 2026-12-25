@@ -42331,9 +42331,10 @@ fn resolve_unless_payer(
         // Legacy stored payer. Card data and saved games written by earlier
         // versions hold `Controller` both for "unless you" and for the "that
         // player" of an upkeep trigger; the parser and keyword synthesis no
-        // longer write it for an unless payer. It keeps its earlier reading, the
-        // active player, so Blood Clock and Mogis in that data ask the player
-        // whose upkeep it is (CR 102.1 + CR 603.2b).
+        // longer write it for an unless payer. It asks the active seat. For Blood
+        // Clock and Mogis, that preserves the upkeep payer on individual turns
+        // (CR 102.1 + CR 603.2b). On shared team turns, it still asks the same
+        // seat for every firing.
         TargetFilter::Controller => Some(state.active_player),
         // CR 702.21a + CR 603.7c: Ward firing on `BecomesTarget` produces a
         // counter ability whose unless-payer is the controller of the

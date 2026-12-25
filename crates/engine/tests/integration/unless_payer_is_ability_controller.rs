@@ -11,8 +11,9 @@
 //! - `OriginalController`: "you", the ability's controller.
 //! - `TriggeringPlayer`: "that player" of an upkeep trigger.
 //! - `Controller`: written only by earlier versions, in card-data exports and in
-//!   saved games, for both of the above. It is read as the active player, so
-//!   Blood Clock and Mogis in that data ask the player whose upkeep it is.
+//!   saved games, for both of the above. It asks the active seat. For Blood Clock and
+//!   Mogis, that preserves the upkeep payer on individual turns. On shared team
+//!   turns, it still asks the same seat for every firing.
 //!
 //! Every card comes from the card fixture, so its Oracle text is the printed one:
 //! - Flash: "You may put a creature card from your hand onto the battlefield. If

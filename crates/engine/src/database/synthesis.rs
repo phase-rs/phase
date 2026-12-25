@@ -7161,8 +7161,8 @@ fn build_recover_self_change_zone(destination: Zone) -> Effect {
 /// `engine_payment_choices.rs`):
 ///   * The PRIMARY effect is the "otherwise exile this card" branch — it runs
 ///     when the controller declines or cannot pay (the unless-pay decline path).
-///   * The `unless_pay` modifier carries the Recover {cost}; the payer is the
-///     controller of the Recover card (`TargetFilter::OriginalController`).
+///   * The `unless_pay` modifier carries the Recover {cost} and asks the
+///     controller of the Recover trigger (`TargetFilter::OriginalController`).
 ///   * The pay-success ALTERNATIVE is a `sub_ability` gated on
 ///     `AbilityCondition::effect_performed()` (CR 608.2c "if you do"), which
 ///     returns this card from the graveyard to its owner's hand. On payment
@@ -7197,7 +7197,7 @@ fn build_recover_trigger(cost: ManaCost) -> TriggerDefinition {
     .unless_pay(UnlessPayModifier {
         kind: Default::default(),
         cost: AbilityCost::Mana { cost },
-        // CR 702.59a: "you may pay" — the controller of the Recover card pays.
+        // CR 702.59a: "you may pay" asks the controller of the trigger.
         payer: TargetFilter::OriginalController,
     })
     .sub_ability(return_to_hand)
