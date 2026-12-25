@@ -70,6 +70,7 @@ const cost = (generic: number, shards: string[] = []) => ({ type: "Cost", generi
 const permanent = { type: "Typed", type_filters: ["Permanent"], properties: [] };
 const tapEffect = { type: "SetTapState", target: permanent, scope: { type: "Single" }, state: { type: "Tap" } };
 const shockEffect = { type: "DealDamage", amount: { type: "Fixed", value: 2 }, target: { type: "Any" } };
+const braingeyserEffect = { type: "Draw", count: { type: "Ref", qty: { type: "Variable", name: "X" } }, target: { type: "Player" } };
 // Mystic Confluence's first mode (Scryfall Oracle text); the copy below chose it three times.
 const mysticCounterMode = "Counter target spell unless its controller pays {3}.";
 const emptyDefinitions = { abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [] };
@@ -1083,8 +1084,8 @@ function braingeyserCopyState(x: number, below = true) {
       ...board.objects,
       2: {
         ...board.objects[2], id: copyId, card_id: 21, owner: 0, controller: 0,
-        name: "Braingeyser", mana_cost: card.mana_cost, color: ["Blue"], base_color: ["Blue"],
-        abilities: card.abilities, is_token: true,
+        name: "Braingeyser", mana_cost: card.mana_cost, card_types: card.card_type,
+        color: ["Blue"], base_color: ["Blue"], abilities: card.abilities, is_token: true,
       },
       5: { ...board.objects[2], id: 5, timestamp: 5 },
     },
@@ -1098,7 +1099,7 @@ function braingeyserCopyState(x: number, below = true) {
       {
         ...board.stack[0], id: copyId, source_id: copyId, controller: 0, kind: { type: "Spell", data: {
           card_id: 21, actual_mana_spent: x + 2,
-          ability: { source_id: copyId, controller: 0, targets: [{ Player: 0 }] },
+          ability: { source_id: copyId, controller: 0, effect: braingeyserEffect, targets: [{ Player: 0 }], chosen_x: x },
         } },
       },
       ...board.stack.slice(1),

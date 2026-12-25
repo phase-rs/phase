@@ -36,10 +36,10 @@ const openNodes = new WeakMap<HTMLElement, { owners: number; was: string }>();
 
 /**
  * The copies that are drawn as a row of their own until they join their group, each with
- * the timer that lets it go when no row has started its flight while it was fresh. Once
- * one has, only the end of that flight does.
+ * its announcement and the timer that lets it go when no row has started its flight while
+ * it was fresh. Once one has, only the end of that flight does.
  */
-const arriving = new Map<ObjectId, ReturnType<typeof setTimeout>>();
+const arriving = new Map<ObjectId, { event: SpellCopied; timer: ReturnType<typeof setTimeout> }>();
 const arrivingListeners = new Set<() => void>();
 let arrivingSnapshot: ReadonlySet<ObjectId> = new Set();
 
@@ -49,13 +49,13 @@ function publishArriving() {
 }
 
 function dropArriving(objectId: ObjectId) {
-  clearTimeout(arriving.get(objectId));
+  clearTimeout(arriving.get(objectId)?.timer);
   if (!arriving.delete(objectId)) return;
   publishArriving();
 }
 
 function clearArriving() {
-  for (const timer of arriving.values()) clearTimeout(timer);
+  for (const { timer } of arriving.values()) clearTimeout(timer);
   if (arriving.size === 0) return;
   arriving.clear();
   publishArriving();
@@ -64,8 +64,18 @@ function clearArriving() {
 function addArriving(event: SpellCopied, shownAt: number) {
   if (arrivingListeners.size === 0 || arriving.has(event.data.object_id)) return;
   const objectId = event.data.object_id;
-  arriving.set(objectId, setTimeout(() => dropArriving(objectId), Math.max(0, shownAt + FRESH_MS - performance.now())));
+  arriving.set(objectId, {
+    event,
+    timer: setTimeout(() => dropArriving(objectId), Math.max(0, shownAt + FRESH_MS - performance.now())),
+  });
   publishArriving();
+}
+
+/** With the animations off, the copies that have arrived count as shown: none flies when they come on. */
+export function settleArrivingCopies() {
+  if (arriving.size === 0) return;
+  for (const { event } of arriving.values()) flown.add(event);
+  clearArriving();
 }
 
 function subscribeArriving(listener: () => void): () => void {
@@ -126,10 +136,16 @@ function newCopy(entryId: ObjectId): SpellCopied | null {
  */
 export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null>, speed: number): boolean {
   // Decided once, at the entry's first drawing: a later change of speed neither starts nor repeats a flight.
-  const [flight] = useState(() => {
-    const copy = speed > 0 ? newCopy(entryId) : null;
+  const [first] = useState(() => {
+    const copy = newCopy(entryId);
     return copy ? { copy, speed } : null;
   });
+  const flight = first && first.speed > 0 ? first : null;
+  // A copy first drawn without its flight will not fly when motion comes on later: its
+  // announcement is history. In an effect, since rendering must not write shared state.
+  useLayoutEffect(() => {
+    if (first && !(first.speed > 0)) flown.add(first.copy);
+  }, [first]);
   // Ends a peel still waiting or flying.
   const stop = useRef(() => {});
   const mounted = useRef(false);
@@ -142,7 +158,7 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
     const { copy, speed: pace } = flight;
     const doc = card.ownerDocument;
     flown.add(copy);
-    clearTimeout(arriving.get(copy.data.object_id));
+    clearTimeout(arriving.get(copy.data.object_id)?.timer);
     let frame = 0;
     let undo = () => {};
     let unwatch = () => {};
@@ -277,7 +293,19 @@ function fly(card: HTMLElement, original: HTMLElement, speed: number, landed: ()
     opened.push(node);
   }
   card.setAttribute(COPY_PEEL_ATTRIBUTE, "flying");
+  // The copy lets the mouse through so hover stays with the card under it; a click on
+  // what is drawn there must not reach the covered card.
+  const view = card.ownerDocument.defaultView;
+  const swallowClick = (event: MouseEvent) => {
+    if (event.detail === 0) return;
+    const box = card.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  view?.addEventListener("click", swallowClick, true);
   const close = () => {
+    view?.removeEventListener("click", swallowClick, true);
     card.removeAttribute(COPY_PEEL_ATTRIBUTE);
     for (const node of opened.splice(0)) {
       const open = openNodes.get(node)!;

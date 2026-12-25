@@ -367,6 +367,17 @@ describe("a copied spell lifts off the original", () => {
     expect(animate).toHaveBeenCalledTimes(1);
   });
 
+  it("does not fly late when drawn again after motion came on", async () => {
+    useGameStore.setState({ ...announce(copied(20)) });
+    const first = render(<><Entry id={12} /><Entry id={20} speed={0} /></>);
+    first.unmount();
+    const later = render(<><Entry id={12} /><Entry id={20} speed={1} /></>);
+    await someFrames();
+
+    expect(flies(later.container, 20)).toBe("false");
+    expect(animate).not.toHaveBeenCalled();
+  });
+
   it("does not fly late, when the card is first drawn long after the announcement", () => {
     const now = vi.spyOn(performance, "now").mockReturnValue(1000);
     useGameStore.setState({ ...announce(copied(20)) });
@@ -498,6 +509,14 @@ describe("a copy's card on the stack", () => {
     expect(animate).not.toHaveBeenCalled();
   });
 
+  it("keeps the chosen X announced on a covered copy", () => {
+    const copy = show({
+      isTop: false,
+      details: { ...copyDetails(true), paid: [{ type: "XValue", data: { value: 2 } }] } as StackEntryDisplay,
+    });
+    expect(copy).toHaveAccessibleName("Lightning Bolt, Copy, X=2");
+  });
+
   it("simply appears on a stack too deep for entrances", async () => {
     const copy = show({ pacingMultiplier: 0 });
     expect(copy).not.toHaveAttribute("data-copy-peel");
@@ -602,6 +621,21 @@ describe("the Copy tag", () => {
   it("is not on a cast spell", () => {
     render(card());
     expect(screen.queryByTestId("stack-copy-badge")).not.toBeInTheDocument();
+  });
+
+  it("names a copy apart from the spell it copies", () => {
+    useGameStore.setState({ gameState: bolt({ is_token: true }), ...announce(copied(20)) });
+    render(
+      <>
+        <StackEntry
+          entry={spellEntry(12)} index={0} isTop={false} calloutOpen={false} calloutSide="left"
+          cardSize={{ width: 120, height: 168 }} details={copyDetails(false)}
+        />
+        {card({ details: copyDetails(true) })}
+      </>,
+    );
+    expect(screen.getByRole("group", { name: "Lightning Bolt" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Lightning Bolt, Copy" })).toBeInTheDocument();
   });
 });
 

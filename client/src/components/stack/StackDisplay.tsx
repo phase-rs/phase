@@ -10,7 +10,7 @@ import { useAnimationStore } from "../../stores/animationStore.ts";
 import { stackCalloutFitsBeside } from "./stackCalloutArea.ts";
 import { deriveHeldStack, emptyHeldStackMemory, type DrawnStackItem, type HeldStackCard, type HeldStackMemory, type LiveStackItem } from "./heldStackEntries.ts";
 import { StackEntry } from "./StackEntry.tsx";
-import { useArrivingCopies } from "./useCopyPeel.ts";
+import { settleArrivingCopies, useArrivingCopies } from "./useCopyPeel.ts";
 import {
   STACK_STAGGER_X_PX, STACK_TOGGLE_ROOM_QUERY, stackCalloutToggleBox, stackCalloutToggleHitBox, stackFanStepPx, stackToggleHolesClipPath,
 } from "./stackLayout.ts";
@@ -544,18 +544,29 @@ export function StackDisplay({
   // on a very deep stack.
   const copyFlights = !instant && !shouldReduceMotion
     && pressureMultiplier(effectiveStackPressure(stack.length)) > 0;
+  // Copies that arrive while none may fly stay in their group, also when flights are allowed again.
+  useLayoutEffect(() => {
+    if (!copyFlights) settleArrivingCopies();
+  }, [copyFlights, arrivingCopies]);
   if (groups.length > 0 && groups.some((g) => g.count > 1)) {
     for (const group of groups) {
       const legalMemberIds = group.member_ids.filter((id) => choiceObjectIds.has(id));
       const split = shouldSplitStackGroup(group, legalMemberIds, stackEntryDetails, showOwnerPrintings);
-      // An arriving copy that is not the representative is drawn apart until
-      // its peel lands, so it has a row of its own to fly into. The
-      // representative itself is the group's row already.
+      // An arriving copy that joins a group already here has a row of its own to fly into until it lands.
       const apart = split || !copyFlights
         ? []
         : group.member_ids.filter((id) => id !== group.representative && arrivingCopies.has(id));
+      // Copies that arrive together: the representative flies alone, the rest stands beside it in
+      // a row of its own from the start and joins the representative's when that has landed.
+      const arrivesAlone = !split && copyFlights && group.member_ids.length > 1
+        && arrivingCopies.has(group.representative);
+      const rest = group.member_ids.filter((id) => id !== group.representative && !apart.includes(id));
+      const restEntry = arrivesAlone && rest.length > 0 ? entryById.get(rest[0]) : undefined;
       for (const memberId of group.member_ids) {
-        stackEntryRepresentatives.set(memberId, split || apart.includes(memberId) ? memberId : group.representative);
+        const row = split || apart.includes(memberId) || memberId === group.representative
+          ? memberId
+          : restEntry ? restEntry.id : group.representative;
+        stackEntryRepresentatives.set(memberId, row);
       }
       const representative = entryById.get(group.representative);
       if (!representative) continue;
@@ -564,6 +575,15 @@ export function StackDisplay({
           const entry = entryById.get(memberId);
           if (entry) groupedStack.push({ entry, groupCount: 1 });
         }
+      } else if (arrivesAlone && restEntry) {
+        groupedStack.push({ entry: representative, groupCount: 1 });
+        groupedStack.push({
+          entry: restEntry,
+          choiceObjectId: legalMemberIds.find((id) => rest.includes(id)),
+          groupedObjectIds: rest,
+          groupCount: rest.length,
+          joinsGroup: true,
+        });
       } else {
         const groupedIds = group.member_ids.filter((id) => !apart.includes(id));
         groupedStack.push({
@@ -572,6 +592,8 @@ export function StackDisplay({
           groupedObjectIds: groupedIds,
           groupCount: groupedIds.length,
         });
+      }
+      if (!split) {
         for (const memberId of apart) {
           const entry = entryById.get(memberId);
           if (entry) groupedStack.push({ entry, groupCount: 1, joinsGroup: true });
@@ -661,7 +683,7 @@ export function StackDisplay({
       if (!copyFlights) return count + 1;
       const others = group.member_ids.filter((id) => id !== group.representative);
       // A copy that joins a group already on the board gets its own row first, too.
-      const joins = onBoard.has(group.representative) && others.some((id) => !onBoard.has(id) && details[String(id)]?.is_copy);
+      const joins = cue.delta < 0 && onBoard.has(group.representative) && others.some((id) => !onBoard.has(id) && details[String(id)]?.is_copy);
       return count + 1 + others.filter((id) => arrivingCopies.has(id)).length + (joins ? 1 : 0);
     }, 0) : next.stack.length;
     if (nextDepth < 1 || Math.sign(nextDepth - boardDepth) !== cue.delta) {
@@ -692,8 +714,8 @@ export function StackDisplay({
     // A covered card that leaves while the pointer rests on it never takes the hover.
     if (hoverEnterEntry.current !== null && !ids.has(hoverEnterEntry.current)) cancelHoverEnter();
   }, [displayIdsKey, cancelHoverEnter]);
-  // A copy's own row that joined its group is gone: the focus and selection it had pass to the
-  // group's row. (It takes no pointer, so it has no hover.) Any other row keeps its own handling.
+  // A row that joined its group is gone: the focus and selection it had pass to the
+  // group's row. (Hover does not: the pointer finds the card now under it.) Any other row keeps its own handling.
   const joiningIds = groupedStack.filter((entry) => entry.joinsGroup).map(({ entry }) => entry.id);
   const joiningIdsKey = joiningIds.join(" ");
   const joiningIdsRef = useRef<readonly ObjectId[]>([]);

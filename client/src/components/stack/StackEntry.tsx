@@ -559,8 +559,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
 
   // A covered copy's X chip lives inside the controller button (aria-label names
   // only the controller), so its value is announced on the entry instead.
+  const copyLabel = isSpellCopy ? t("cardChoice.legend.identityCopy") : "";
   const accessibleEntryName =
-    [displaySourceName, isSpell ? "" : abilityLabel, copyTagInRow ? xChipText : ""].filter(Boolean).join(", ")
+    [displaySourceName, copyLabel, isSpell ? "" : abilityLabel, copyTagInRow ? xChipText : ""].filter(Boolean).join(", ")
     || t("stack.title");
   // `pointerType` is the input of the click that activated the card; keyboard activation has none.
   const performEntryAction = (pointerType?: string) => {

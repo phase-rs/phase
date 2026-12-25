@@ -19,6 +19,11 @@ vi.mock("framer-motion", async (importOriginal) => ({
   ...await importOriginal<typeof FramerMotion>(),
   useReducedMotion: () => motionState.reduced,
 }));
+const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchActionMock,
+}));
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: () => ({ src: "/test-card.png", isLoading: false }),
 }));
@@ -44,6 +49,9 @@ const BEARS = 150;
 const LIGHTNING_BOLT_CARD = 1;
 const REVERBERATE_CARD = 2;
 const GRAPESHOT_CARD = 3;
+const TRAIN_CARD = 4;
+const TRAIN = 40;
+const TRAIN_COPY = 41;
 
 const motionQuery = Object.assign(new EventTarget(), { matches: false });
 const happyDomAnimate = HTMLElement.prototype.animate ?? Element.prototype.animate;
@@ -61,6 +69,7 @@ const peelFlights: PeelCall[] = [];
 beforeEach(() => {
   cleanup();
   abandonPendingDispatches();
+  dispatchActionMock.mockClear();
   useAnimationStore.getState().clearQueue();
   useGameStore.getState().reset();
   resetStackThroughput();
@@ -120,6 +129,23 @@ const grapeshotObject = (id: number, extra: Partial<GameObject> = {}) =>
       abilities: [{ description: "Grapeshot deals 1 damage to any target. Storm" }],
       ...extra,
     }).build();
+
+const trainObject = (id: number, extra: Partial<GameObject> = {}) =>
+  gameObjectFactory.withId(id).named("Train of Thought").sorcery().withCost(["Blue"], 1).colored("Blue")
+    .params({
+      card_id: TRAIN_CARD,
+      zone: "Stack",
+      abilities: [{
+        description: "Draw a card.",
+      }],
+      ...extra,
+    }).build();
+
+const trainEntry = (id: number, manaSpent = 0): StackEntryType =>
+  buildStackEntry({
+    id, source_id: id, controller: 0,
+    kind: { type: "Spell", data: { card_id: TRAIN_CARD, actual_mana_spent: manaSpent } },
+  });
 
 const bears = gameObjectFactory.withId(BEARS).named("Grizzly Bears").creature(2, 2)
   .params({ display_visible_to_viewer: true }).build();
@@ -220,6 +246,29 @@ const landPeel = async (call: PeelCall) => {
     call.animation.onfinish?.({});
   });
 };
+
+/**
+ * Train of Thought cast with its replicate cost paid: the cast card stays and
+ * its copies arrive together in one update, grouped as the engine sends them.
+ */
+async function replicatedTrainOfThought(copies: number) {
+  const copyIds = Array.from({ length: copies }, (_, index) => TRAIN_COPY + index);
+  const train = trainEntry(TRAIN, 2);
+  await receive(gameState([train], [trainObject(TRAIN)]));
+  render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+  expect(cardAt(TRAIN)).toBeInTheDocument();
+
+  await receive(
+    gameState(
+      [train, ...copyIds.map((id) => trainEntry(id))],
+      [trainObject(TRAIN), ...copyIds.map((id) => trainObject(id, { is_token: true }))],
+      {},
+      [group(TRAIN, TRAIN), group(TRAIN_COPY, ...copyIds)],
+    ),
+    copyIds.map((id) => copied(id, TRAIN_CARD, TRAIN)),
+  );
+  return copyIds;
+}
 
 describe("a copied spell's card on the real stack", () => {
   it("flies copy 20 off Lightning Bolt 12, called on 20 and never on 12, and tags 20 alone", async () => {
@@ -541,5 +590,163 @@ describe("a copy joining an existing group", () => {
 
     await waitFor(() => expect(cardAt(SECOND_COPY)).not.toBeInTheDocument());
     await waitFor(() => expect(cardAt(COPY)).toHaveFocus());
+  });
+});
+
+describe("a flying copy swallows clicks on what it covers", () => {
+  const bothTargets = {
+    type: "TargetSelection",
+    data: {
+      player: 0,
+      target_slots: [{ legal_targets: [{ Object: BOLT }, { Object: COPY }], optional: false }],
+      selection: { current_slot: 0, current_legal_targets: [{ Object: BOLT }, { Object: COPY }] },
+    },
+  } as unknown as GameState["waiting_for"];
+
+  async function flyingCopy() {
+    const bolt = spellEntry(BOLT, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
+    const extra = { waiting_for: bothTargets, turn_decision_controller: 0 };
+    await receive(gameState([bolt], [boltObject(BOLT)], extra));
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    const original = cardAt(BOLT);
+    original.getBoundingClientRect = () => new DOMRect(0, 0, 60, 80);
+
+    const copy = spellEntry(COPY, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
+    await receive(
+      gameState([bolt, copy], [boltObject(BOLT), boltObject(COPY, { is_token: true })], extra),
+      [copied(COPY, LIGHTNING_BOLT_CARD, BOLT)],
+    );
+    const copyCard = cardAt(COPY);
+    await waitFor(() => expect(copyCard).toHaveAttribute("data-copy-peel", "flying"));
+    copyCard.getBoundingClientRect = () => new DOMRect(100, 100, 100, 100);
+    return { original, copyCard };
+  }
+
+  it("swallows a pointer click on the original under the copy and passes the rest", async () => {
+    const { original, copyCard } = await flyingCopy();
+
+    fireEvent.click(original, { clientX: 150, clientY: 150, detail: 1 });
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+
+    fireEvent.click(original, { clientX: 10, clientY: 10, detail: 1 });
+    expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith({ type: "ChooseTarget", data: { target: { Object: BOLT } } });
+
+    dispatchActionMock.mockClear();
+    // Keyboard activation has no pointer position and passes.
+    fireEvent.click(original, { clientX: 150, clientY: 150, detail: 0 });
+    expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith({ type: "ChooseTarget", data: { target: { Object: BOLT } } });
+
+    await landPeel(peelFlights[0]);
+    expect(copyCard).not.toHaveAttribute("data-copy-peel");
+    dispatchActionMock.mockClear();
+    fireEvent.click(copyCard, { clientX: 150, clientY: 150, detail: 1 });
+    expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith({ type: "ChooseTarget", data: { target: { Object: COPY } } });
+  });
+
+  it("leaves no listener after a cancelled flight", async () => {
+    const { original, copyCard } = await flyingCopy();
+    dispatchActionMock.mockClear();
+
+    act(() => useAnimationStore.getState().cancelPresentation());
+
+    expect(copyCard).not.toHaveAttribute("data-copy-peel");
+    fireEvent.click(original, { clientX: 150, clientY: 150, detail: 1 });
+    expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith({ type: "ChooseTarget", data: { target: { Object: BOLT } } });
+  });
+});
+
+describe("a copy arriving with the animations off", () => {
+  it("stays in its group when motion comes on just after", async () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    await secondCopyOnTheStack();
+    expect(cardAt(SECOND_COPY)).not.toBeInTheDocument();
+    expect(cardAt(COPY)).toHaveAttribute("data-grouped-ids", `${COPY} ${SECOND_COPY}`);
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+    await someFrames();
+
+    expect(cardAt(SECOND_COPY)).not.toBeInTheDocument();
+    expect(cardAt(COPY)).toHaveAttribute("data-grouped-ids", `${COPY} ${SECOND_COPY}`);
+    expect(within(cardAt(COPY)).getByText("×2")).toBeInTheDocument();
+    expect(peelFlights).toHaveLength(0);
+  });
+});
+
+describe("several copies of one spell arriving together", () => {
+  it("flies the representative copy alone and joins the rest once it lands", async () => {
+    const [copy, rest] = await replicatedTrainOfThought(2);
+
+    expect(cardAt(copy)).toHaveAttribute("data-copy-peel", "waiting");
+    expect(cardAt(rest)).toBeInTheDocument();
+    expect(cardAt(rest)).not.toHaveAttribute("data-copy-peel");
+    expect(cardAt(TRAIN).compareDocumentPosition(cardAt(copy)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(cardAt(copy).compareDocumentPosition(cardAt(rest)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await waitFor(() => expect(peelFlights.map(({ target }) => target)).toEqual([cardAt(copy)]));
+    expect(cardAt(copy)).toHaveAttribute("data-copy-peel", "flying");
+    await landPeel(peelFlights[0]);
+    await act(someFrames);
+
+    expect(cardAt(rest)).not.toBeInTheDocument();
+    expect(cardAt(TRAIN)).toBeInTheDocument();
+    expect(cardAt(copy)).toHaveAttribute("data-grouped-ids", `${copy} ${rest}`);
+    expect(within(cardAt(copy)).getByText("×2")).toBeInTheDocument();
+    expect(peelFlights).toHaveLength(1);
+  });
+
+  it("hands the rest row's focus to the flying copy's row when it joins", async () => {
+    const [copy, rest] = await replicatedTrainOfThought(2);
+    cardAt(rest).focus();
+    expect(cardAt(rest)).toHaveFocus();
+
+    await waitFor(() => expect(peelFlights).toHaveLength(1));
+    await landPeel(peelFlights[0]);
+
+    await waitFor(() => expect(cardAt(rest)).not.toBeInTheDocument());
+    await waitFor(() => expect(cardAt(copy)).toHaveFocus());
+  });
+
+  it("groups three copies: the rest shows x2, then the whole x3 after landing", async () => {
+    const [copy, rest, more] = await replicatedTrainOfThought(3);
+
+    expect(cardAt(rest)).toBeInTheDocument();
+    expect(cardAt(more)).not.toBeInTheDocument();
+    expect(cardAt(rest)).toHaveAttribute("data-grouped-ids", `${rest} ${more}`);
+    expect(within(cardAt(rest)).getByText("×2")).toBeInTheDocument();
+
+    await waitFor(() => expect(peelFlights).toHaveLength(1));
+    await landPeel(peelFlights[0]);
+    await act(someFrames);
+
+    expect(cardAt(rest)).not.toBeInTheDocument();
+    expect(cardAt(copy)).toHaveAttribute("data-grouped-ids", `${copy} ${rest} ${more}`);
+    expect(within(cardAt(copy)).getByText("×3")).toBeInTheDocument();
+  });
+
+  it("shows one x2 row at once with animations off", async () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const [copy, rest] = await replicatedTrainOfThought(2);
+
+    expect(cardAt(rest)).not.toBeInTheDocument();
+    expect(cardAt(copy)).toHaveAttribute("data-grouped-ids", `${copy} ${rest}`);
+    expect(within(cardAt(copy)).getByText("×2")).toBeInTheDocument();
+    await someFrames();
+    expect(peelFlights).toHaveLength(0);
+  });
+
+  it("joins the copies into one row when the game is undone during the flight", async () => {
+    const [copy, rest] = await replicatedTrainOfThought(2);
+    await waitFor(() => expect(peelFlights).toHaveLength(1));
+    expect(cardAt(rest)).toBeInTheDocument();
+
+    act(() => useGameStore.setState({ pendingUndoId: 1 }));
+
+    await waitFor(() => expect(cardAt(rest)).not.toBeInTheDocument());
+    expect(cardAt(TRAIN)).toBeInTheDocument();
+    expect(cardAt(copy)).toHaveAttribute("data-grouped-ids", `${copy} ${rest}`);
+    expect(within(cardAt(copy)).getByText("×2")).toBeInTheDocument();
   });
 });
