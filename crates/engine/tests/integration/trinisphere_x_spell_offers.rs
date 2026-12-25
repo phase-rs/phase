@@ -688,6 +688,45 @@ fn x_spells_are_offered_when_repeated_or_hand_mana_abilities_pay_three() {
                 ("Krark-Clan Ironworks", Battlefield),
             ],
         ),
+        // Two Islands pay for the {G} of each Prophetic Prism.
+        (
+            "Primordial Hydra",
+            (3, ManaColor::Blue),
+            0,
+            &[
+                ("Prophetic Prism", Battlefield),
+                ("Prophetic Prism", Battlefield),
+            ],
+        ),
+        // Cabal Coffers costs {2} and adds {B}; the other three make the mana.
+        (
+            chalice,
+            (1, BLACK),
+            0,
+            &[
+                ("Cabal Coffers", Battlefield),
+                ("Star Compass", Battlefield),
+                ("Coalition Relic", Battlefield),
+            ],
+        ),
+        // One of the three Islands pays for the {R}.
+        (
+            "Blaze",
+            (3, ManaColor::Blue),
+            0,
+            &[("Prophetic Prism", Battlefield)],
+        ),
+        // The third land's {C} can also pay for Study Hall's second ability, which adds no mana.
+        (
+            "Blaze",
+            (0, RED),
+            0,
+            &[
+                ("Shivan Reef", Battlefield),
+                ("Reflecting Pool", Battlefield),
+                ("Study Hall", Battlefield),
+            ],
+        ),
         // Mana Flare doubles the Forest's {G} and Skirk Prospector adds {R}.
         (
             chalice,
@@ -720,6 +759,7 @@ fn x_spells_are_not_offered_when_every_mana_ability_falls_short_of_three() {
         (chalice, (1, BLUE), 0, &[("Shivan Reef", Battlefield)]),
         (chalice, (1, BLUE), 0, &[("Dimir Signet", Battlefield)]),
         (chalice, (1, BLUE), 0, &[("Lotus Petal", Battlefield)]),
+        (chalice, (2, BLUE), 0, &[("Prophetic Prism", Battlefield)]),
         (chalice, (0, RED), 0, &[("City of Traitors", Battlefield)]),
         // It isn't an artifact, and P0 has none.
         (

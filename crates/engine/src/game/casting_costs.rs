@@ -1172,8 +1172,13 @@ fn declaration_offerable_with_payment_root(
     let payable = |probe: &GameState| {
         payment_planner_accepts(probe, player, &pending, &total, payment_mode)
             || unannounced.as_ref().is_some_and(|(x, unfloored)| {
-                !super::casting::lowest_x_refusal_is_final(probe, player, pending.object_id, *x)
-                    && payment_planner_accepts(probe, player, &pending, unfloored, payment_mode)
+                !super::casting::lowest_x_refusal_is_final(
+                    probe,
+                    player,
+                    pending.object_id,
+                    *x,
+                    &total,
+                ) && payment_planner_accepts(probe, player, &pending, unfloored, payment_mode)
             })
     };
     // CR 601.2f-h + CR 118.3: the additional cost's hand and graveyard cards

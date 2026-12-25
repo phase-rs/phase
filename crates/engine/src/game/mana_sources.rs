@@ -3258,16 +3258,17 @@ pub(super) fn reserved_offer_coverage(
 }
 
 /// CR 601.2g + CR 605.3a: whether the payment planner counts all the mana `player` could
-/// make for `spell` with the abilities they can activate now. It doesn't once one of them
-/// is an ability the Auto payer leaves to the player: they can repeat it (Ashnod's Altar),
-/// pay for another ability with it, or use it beside improvise or life paid for {G/P}.
-/// Nor does it for a source outside the battlefield (Simian Spirit Guide) or an ability it
-/// plans for less than it can add (Mage-Ring Network's "Remove any number of storage
-/// counters from this land").
+/// make for `total`, the cost of `spell`, with the abilities they can activate now. It
+/// doesn't once one of them is an ability the Auto payer leaves to the player: they can
+/// repeat it (Ashnod's Altar), pay for another ability with it, or use it beside improvise
+/// or life paid for {G/P}. Nor does it for a source outside the battlefield (Simian Spirit
+/// Guide) or an ability it plans for less than it can add (Mage-Ring Network's "Remove any
+/// number of storage counters from this land").
 pub(super) fn usable_mana_coverage(
     state: &GameState,
     player: PlayerId,
     spell: ObjectId,
+    total: &ManaCost,
 ) -> ManaCoverage {
     // No payment context: Grand Architect's mana can't pay for a sorcery, but it can for
     // an artifact's mana ability.
@@ -3305,20 +3306,23 @@ pub(super) fn usable_mana_coverage(
         )
         .unwrap_or(0)
     };
+    let costs_mana = |ability: &AbilityDefinition| {
+        mana_abilities::mana_sub_cost_of(&ability.cost).is_some_and(|cost| cost.mana_value() > 0)
+    };
     let planned_for_less = |(id, index, ability): &(ObjectId, usize, AbilityDefinition)| {
         let object = &state.objects[id];
         let mana = adds(*id, ability);
         let is_sized = ability.cost.as_ref().is_some_and(auto_cost_is_sized)
             || (mana == 0 && has_no_counter_to_choose(object, &ability.cost));
         // The Auto payer doesn't choose colors for Selvala, Heart of the Wilds'
-        // "{G}, {T}: Add X mana in any combination of colors".
-        let combines_colors = mana_abilities::mana_sub_cost_of(&ability.cost).is_some()
+        // "{G}, {T}: Add X mana in any combination of colors", and it can plan Cabal
+        // Coffers, whose amount it doesn't know, for less than the {2} it costs.
+        let costs_mana_for_unknown_amount = costs_mana(ability)
             && matches!(
                 &*ability.effect,
-                Effect::Mana {
-                    produced: ManaProduction::AnyCombination { .. },
-                    ..
-                }
+                Effect::Mana { produced, .. }
+                    if matches!(produced, ManaProduction::AnyCombination { .. })
+                        || !adds_fixed_amount(produced)
             );
         // Of two abilities of one permanent it plans one, and not always the larger one
         // (Crystal Vein). Blood Pet under Cryptolith Rite can use both.
@@ -3328,9 +3332,22 @@ pub(super) fn usable_mana_coverage(
                 && mana > 0
                 && (!has_tap_component(&second.cost) || adds(*id, second) > mana)
         });
-        object.zone != Zone::Battlefield || !is_sized || combines_colors || is_second_ability
+        object.zone != Zone::Battlefield
+            || !is_sized
+            || costs_mana_for_unknown_amount
+            || is_second_ability
     };
-    if abilities.iter().any(planned_for_less) {
+    // For {1}{G}{G} the Auto payer plans one Island beside two Prophetic Prisms ("{1}, {T}:
+    // Add one mana of any color."), without the {1} each Prism costs. One such source it
+    // plans right for a cost of generic mana only.
+    let has_colored_symbols = matches!(total, ManaCost::Cost { shards, .. } if !shards.is_empty());
+    let mut paid_sources = abilities
+        .iter()
+        .filter(|(_, _, ability)| costs_mana(ability));
+    let misplans_paid_sources = paid_sources
+        .next()
+        .is_some_and(|(first, ..)| has_colored_symbols || paid_sources.any(|(id, ..)| id != first));
+    if misplans_paid_sources || abilities.iter().any(planned_for_less) {
         ManaCoverage::MayFallShort
     } else {
         ManaCoverage::Complete
