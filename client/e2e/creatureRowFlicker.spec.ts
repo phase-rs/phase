@@ -995,7 +995,8 @@ async function followed(page: Page) {
 /** Applies a state with the debug panel already open, and leaves it open. */
 async function apply(page: Page, state: ReturnType<typeof boardState>) {
   await page.getByPlaceholder("Paste GameState JSON...").fill(JSON.stringify(state));
-  await page.getByRole("button", { name: "Restore", exact: true }).click();
+  // Dispatched: the panel's own notices move the button about when states follow each other.
+  await page.getByRole("button", { name: "Restore", exact: true }).dispatchEvent("click");
 }
 
 test("cards leaving move nothing by themselves, and room no longer needed goes when something comes", async ({ page }) => {
