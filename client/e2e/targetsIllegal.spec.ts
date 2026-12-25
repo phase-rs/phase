@@ -298,6 +298,9 @@ async function openMobileHand(page: Page, touch: boolean): Promise<void> {
   await expect(page.locator("[data-draw-drawer-hand]")).toBeVisible({ timeout: 15_000 });
 }
 
+/** Longer than two presses may lie apart to count as one double press (`DOUBLE_PRESS_MS`), whose second half never passes. */
+const NEXT_PRESS_MS = 300;
+
 async function pressSpace(page: Page): Promise<void> {
   await page.evaluate(() => {
     const active = document.activeElement;
@@ -643,7 +646,7 @@ test("1. nothing waits: Bolt resolves and a pass pressed during the hold takes e
   // Bolt's failed resolution commits while its grey card stays held: the board
   // is PreCombatMain with an empty stack and seat 0 holds priority, so the one
   // pass button offers "Go to Combat". Poll in the page each frame so the
-  // press lands immediately after the label changes.
+  // press lands soon after the label changes, as a second press of its own.
   const waitForMainLabel = (expected: string) =>
     page.waitForFunction((wanted: string) => {
       const main = document.querySelector<HTMLElement>('[data-action-button-panel] [data-corner-slot="main"]');
@@ -652,6 +655,7 @@ test("1. nothing waits: Bolt resolves and a pass pressed during the hold takes e
       return text === wanted;
     }, expected, { timeout: 30_000 });
   await waitForMainLabel("Go to Combat");
+  await page.waitForTimeout(NEXT_PRESS_MS);
   await pressSpace(page);
   // Consecutive passes end PreCombatMain, so the next pass offered is
   // BeginCombat -> DeclareAttackers: a phase change only this pass can cause.
@@ -785,6 +789,7 @@ test.describe("2. two items (touch)", () => {
         && Array.from(panel.querySelectorAll("[data-corner-label]"))
           .every((label) => label.getAnimations().every((animation) => animation.playState !== "running"));
     }, undefined, { timeout: 30_000 });
+    await page.waitForTimeout(NEXT_PRESS_MS);
     const main = await page.locator('[data-action-button-panel] [data-corner-slot="main"]').boundingBox();
     expect(main).not.toBeNull();
     await page.touchscreen.tap(main!.x + main!.width / 2, main!.y + main!.height / 2);
