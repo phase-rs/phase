@@ -20,6 +20,17 @@ const forest = {
 
 const LIBRARY = 10;
 
+interface Box { left: number; top: number; width: number; height: number }
+interface TrailPoint extends Box { at: number }
+interface Flight {
+  /** The last place the flight painted before it handed over to the hand card. */
+  parked: Box;
+  /** The slot the flight was last aiming at before the hand committed the card. */
+  aimed: Box;
+  /** Whether the hand's row was still gliding sideways when that slot was first predicted. */
+  gliding: boolean;
+}
+
 function drawState(handSize: number, active: number, seats: number, inGraveyard = 0, phase = "Upkeep") {
   const objects: Record<number, unknown> = {};
   let next = 1;
@@ -98,7 +109,7 @@ function flightSteps(trail: readonly TrailPoint[], toggleAt: number) {
 
 async function load(
   page: Page, handSize: number, active: number, preferences: Record<string, unknown> = {}, seats = 2, inGraveyard = 0,
-  phase = "Upkeep", state?: unknown,
+  phase = "Upkeep",
 ) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
