@@ -27210,8 +27210,7 @@ mod tests {
     use crate::types::actions::GameAction;
     use crate::types::card_type::CoreType;
     use crate::types::game_state::{
-        prevented_hits, prevented_shares, DamageKind, DamageRecord, GameState, LiminalEntry,
-        ManaSpentSourceSnapshot,
+        prevented_hits, DamageKind, DamageRecord, GameState, LiminalEntry, ManaSpentSourceSnapshot,
     };
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::keywords::Keyword;
@@ -38540,72 +38539,10 @@ mod tests {
             .collect()
     }
 
-    /// What one 5-damage hit from `ObjectId(50)` records under `apply`: once emitted on the
-    /// spot, once tallied in a batch.
-    fn shares_of_one_hit(
-        shield: Vec<ReplacementDefinition>,
-        apply: impl Fn(ProposedEvent, ReplacementId, &mut GameState, &mut Vec<GameEvent>),
-    ) -> [Vec<ShownHit>; 2] {
-        [false, true].map(|batched| {
-            let mut state = test_state_with_damage_repl(ObjectId(10), P0, shield.clone());
-            state.combat_prevention_tally = batched.then(Default::default);
-            let mut events = Vec::new();
-            let rid = ReplacementId {
-                source: ObjectId(10),
-                index: 0,
-            };
-            apply(damage_event(5), rid, &mut state, &mut events);
-            let shares = if batched {
-                let tally = state.combat_prevention_tally.unwrap();
-                assert_eq!((tally.len(), events.len()), (1, 0));
-                tally.into_values().next().unwrap().hits.get().clone()
-            } else {
-                let [GameEvent::DamagePrevented { hits, .. }] = &events[..] else {
-                    panic!("expected one prevention, got {events:?}");
-                };
-                prevented_shares(hits.get())
-            };
-            shown_hits(&shares)
-        })
-    }
-
-    /// CR 615.6: "all but 1" leaves 1 of the hit, so the shield did not end it.
-    #[test]
-    fn an_all_but_shield_reports_the_hit_as_not_ended() {
-        let shield =
-            make_repl(ReplacementEvent::DamageDone).prevention_shield(PreventionAmount::AllBut(1));
-        let got = shares_of_one_hit(vec![shield], |event, rid, state, events| {
-            damage_done_applier(event, rid, state, events);
-        });
-        let share = vec![(50, 4, Some(DamageKind::Noncombat), Some(0))];
-        assert_eq!(got, [share.clone(), share]);
-    }
-
-    /// CR 615.8: a one-shot shield prevents the whole instance.
-    #[test]
-    fn a_one_shot_shield_reports_the_hit_as_ended() {
-        let mut shield = make_repl(ReplacementEvent::DamageDone);
-        shield.shield_kind = ShieldKind::PreventionOneShot;
-        let got = shares_of_one_hit(vec![shield], |event, rid, state, events| {
-            damage_done_applier(event, rid, state, events);
-        });
-        let share = vec![(50, 5, Some(DamageKind::Noncombat), Some(1))];
-        assert_eq!(got, [share.clone(), share]);
-    }
-
-    /// CR 702.16e: protection prevents all of the hit.
-    #[test]
-    fn protection_reports_the_hit_as_ended() {
-        let quality = MatchedProtectionQuality::Color(ManaColor::Red);
-        let got = shares_of_one_hit(Vec::new(), |event, rid, state, events| {
-            assert!(apply_protection_replacement(state, event, rid, quality, events).is_err());
-        });
-        let share = vec![(50, 5, Some(DamageKind::Noncombat), Some(1))];
-        assert_eq!(got, [share.clone(), share]);
-    }
-
     /// CR 615.10: "prevent 3" over portions of 2 and 3 ends the first and leaves 2 of the
     /// second. Each portion counts by its own rest, not by what the group has left.
+    /// Built by hand: it takes a prevention larger than one portion, and the nearest printed
+    /// card, Urza's Armor ("prevent 1 of that damage"), can't reach into a second one.
     #[test]
     fn a_grouped_prevention_counts_each_portion_it_ended() {
         let (mut state, mut legs) =

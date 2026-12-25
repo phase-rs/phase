@@ -9,6 +9,7 @@ use engine::types::ability::{
     TargetRef, TypeFilter,
 };
 use engine::types::events::GameEvent;
+use engine::types::game_state::DamageKind;
 
 const TEMPLE_ALTISAUR: &str =
     "If a source would deal damage to another Dinosaur you control, prevent all but 1 of that damage.";
@@ -83,9 +84,10 @@ fn temple_altisaur_prevents_all_but_one_to_other_dinosaurs_you_control() {
     assert!(
         events.iter().any(|event| matches!(event,
             GameEvent::DamagePrevented { amount: 4, hits, is_combat, .. }
-                if hits.get().iter().map(|hit| (hit.source_id, hit.amount)).eq([(source, 4)])
+                if hits.get().iter().map(|hit| (hit.source_id, hit.amount, hit.kind, hit.ended))
+                    .eq([(source, 4, Some(DamageKind::Noncombat), Some(0))])
                     && *is_combat.get() == Some(false))),
-        "must prevent 4 of the 5 damage, all of it the source's"
+        "must prevent 4 of the 5 damage, all of it the source's, and leave the hit going"
     );
 
     let p0_life_before = runner.life(P0);

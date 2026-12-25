@@ -695,6 +695,20 @@ impl Board {
         .resolve();
     }
 
+    /// P0 casts the instant `name` in their main phase, at `target`.
+    fn p0_casts(&mut self, name: &str, target: TargetRef) {
+        let spell = self.id(name);
+        match target {
+            TargetRef::Object(object) => self.runner.cast(spell).target_object(object),
+            TargetRef::Player(player) => self.runner.cast(spell).target_player(player),
+        }
+        .commit();
+        for _ in 0..2 {
+            let response = respond(&mut self.runner, GameAction::PassPriority);
+            self.responses.push(response);
+        }
+    }
+
     fn fight(
         &mut self,
         attackers: &[&str],
@@ -1350,12 +1364,7 @@ fn a_rest_that_is_doubled_is_not_an_ended_hit() {
 fn shock_into(shield: &'static str) -> Board {
     let mut board = Board::new(&[(P0, "Shock", Zone::Hand), (P1, shield, Zone::Hand)]);
     board.p1_casts(shield, Some(TargetRef::Player(P1)));
-    let shock = board.id("Shock");
-    board.runner.cast(shock).target_player(P1).commit();
-    for _ in 0..2 {
-        let response = respond(&mut board.runner, GameAction::PassPriority);
-        board.responses.push(response);
-    }
+    board.p0_casts("Shock", TargetRef::Player(P1));
     board
 }
 
@@ -1386,6 +1395,154 @@ fn a_spell_hit_says_whether_the_shield_ended_it() {
             vec![(to_p1, 2, vec![ended(shock, 2, NONCOMBAT)], Some(false))]
         )]
     );
+}
+
+/// CR 615.1a: Temple Altisaur's "prevent all but 1" leaves 1 of P0's Lightning Bolt on
+/// P1's other Dinosaur.
+#[test]
+fn temple_altisaur_leaves_one_of_a_bolts_damage() {
+    let mut board = Board::new(&[
+        (P1, "Temple Altisaur", Zone::Battlefield),
+        (P1, "Colossal Dreadmaw", Zone::Battlefield),
+        (P0, "Lightning Bolt", Zone::Hand),
+    ]);
+    let [dreadmaw, bolt] = ["Colossal Dreadmaw", "Lightning Bolt"].map(|name| board.id(name));
+    let to_dreadmaw = TargetRef::Object(dreadmaw);
+    board.p0_casts("Lightning Bolt", to_dreadmaw.clone());
+
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![(bolt, to_dreadmaw.clone(), 1)],
+            vec![(
+                to_dreadmaw,
+                2,
+                vec![partial(bolt, 2, NONCOMBAT)],
+                Some(false)
+            )]
+        )]
+    );
+}
+
+/// CR 615.1a: in combat Temple Altisaur leaves 1 of Hill Giant's 3 damage on the
+/// blocking Colossal Dreadmaw; the Dreadmaw's own 6 are dealt.
+#[test]
+fn temple_altisaur_leaves_one_of_combat_damage_and_the_blocker_still_hits() {
+    let mut board = Board::new(&[
+        (P0, "Hill Giant", Zone::Battlefield),
+        (P1, "Temple Altisaur", Zone::Battlefield),
+        (P1, "Colossal Dreadmaw", Zone::Battlefield),
+    ]);
+    let [giant, dreadmaw] = ["Hill Giant", "Colossal Dreadmaw"].map(|name| board.id(name));
+    board.fight(
+        &["Hill Giant"],
+        &[("Colossal Dreadmaw", "Hill Giant")],
+        no_choice,
+    );
+
+    let [(dealt, reports)] = &board.outcomes()[..] else {
+        panic!("expected one combat damage response");
+    };
+    let mut dealt = dealt.clone();
+    dealt.sort();
+    let mut expected = vec![
+        (giant, TargetRef::Object(dreadmaw), 1),
+        (dreadmaw, TargetRef::Object(giant), 6),
+    ];
+    expected.sort();
+    assert_eq!(dealt, expected);
+    assert_eq!(
+        *reports,
+        vec![(
+            TargetRef::Object(dreadmaw),
+            2,
+            vec![partial(giant, 2, COMBAT)],
+            Some(true)
+        )]
+    );
+}
+
+/// CR 615.8: Awe Strike ends P0's unblocked Hill Giant's combat damage and gains P1
+/// that much life.
+#[test]
+fn awe_strike_ends_an_attackers_combat_damage_and_gains_that_much_life() {
+    let mut board = Board::new(&[
+        (P0, "Hill Giant", Zone::Battlefield),
+        (P1, "Awe Strike", Zone::Hand),
+    ]);
+    let giant = board.id("Hill Giant");
+    board.p1_casts("Awe Strike", Some(TargetRef::Object(giant)));
+    board.fight(&["Hill Giant"], &[], no_choice);
+
+    let to_p1 = TargetRef::Player(P1);
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![],
+            vec![(to_p1, 3, vec![ended(giant, 3, COMBAT)], Some(true))]
+        )]
+    );
+    assert_eq!([board.runner.life(P0), board.runner.life(P1)], [20, 23]);
+}
+
+/// CR 702.16e: White Knight's protection from black prevents the 2 combat damage of a
+/// Bloodletter that survived its first strike.
+#[test]
+fn protection_from_black_prevents_bloodletters_two_combat_damage() {
+    let mut board = Board::new(&[
+        (P0, "Bloodletter", Zone::Battlefield),
+        (P1, "White Knight", Zone::Battlefield),
+    ]);
+    let [bloodletter, knight] = ["Bloodletter", "White Knight"].map(|name| board.id(name));
+    board.fight(
+        &["Bloodletter"],
+        &[("White Knight", "Bloodletter")],
+        no_choice,
+    );
+
+    assert_eq!(
+        board.outcomes(),
+        vec![
+            (vec![(knight, TargetRef::Object(bloodletter), 2)], vec![]),
+            (
+                vec![],
+                vec![(
+                    TargetRef::Object(knight),
+                    2,
+                    vec![ended(bloodletter, 2, COMBAT)],
+                    Some(true)
+                )]
+            ),
+        ]
+    );
+}
+
+/// CR 615.10: Urza's Armor prevents 1 of each simultaneous hit, in one report: Grizzly
+/// Bears still deals 1, Llanowar Elves nothing.
+#[test]
+fn urzas_armor_prevents_one_of_each_unblocked_attackers_damage() {
+    let mut board = Board::new(&[
+        (P0, "Grizzly Bears", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P1, "Urza's Armor", Zone::Battlefield),
+    ]);
+    let [bears, elves] = ["Grizzly Bears", "Llanowar Elves"].map(|name| board.id(name));
+    board.fight(&["Grizzly Bears", "Llanowar Elves"], &[], no_choice);
+
+    let to_p1 = TargetRef::Player(P1);
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![(bears, to_p1.clone(), 1)],
+            vec![(
+                to_p1,
+                2,
+                vec![partial(bears, 1, COMBAT), ended(elves, 1, COMBAT)],
+                Some(true)
+            )]
+        )]
+    );
+    assert_eq!(board.runner.life(P1), 19);
 }
 
 /// The boards above as P1's client receives them. The client's animation tests read this
