@@ -31064,10 +31064,10 @@ mod tests {
         );
     }
 
-    /// CR 732.2a + CR 603.6a + CR 608.2c: beside Twinflame's token of Grizzly Bears, Dualcaster
-    /// Mage's "When this creature enters, copy target instant or sorcery spell." reads it only when
-    /// Dualcaster Mage was not already the same object on the battlefield, and Twinflame's "Exile
-    /// those tokens at the beginning of the next end step" never counts as reading it.
+    /// CR 603.6a: Dualcaster Mage's "When this creature enters, copy target instant or sorcery
+    /// spell" is a self-enter trigger. This comparison test checks that the conservative scanner
+    /// skips it for an unchanged Dualcaster Mage. Twinflame's "Exile those tokens at the beginning
+    /// of the next end step" names the tokens its resolution created (CR 608.2c, CR 603.7c).
     #[test]
     fn the_growth_reader_walk_skips_a_dormant_enters_trigger_and_a_read_of_its_own_tokens() {
         use crate::game::scenario::GameScenario;
@@ -31106,7 +31106,7 @@ mod tests {
         assert!(!read(&prior, &current));
         assert!(
             read(&frame_without(&prior, [&dualcaster]), &current),
-            "a Dualcaster Mage new to the pair reads the token"
+            "the scanner retains the enters trigger when Dualcaster Mage is absent from the prior frame"
         );
         assert!(!read(
             &frame_without(&prior, [&dualcaster]),
