@@ -562,7 +562,7 @@ for (const device of VIEWPORTS) {
     test("a Sol Ring in the open support drawer wears the ring, and the drawer still closes", async ({ page }) => {
       const solRing = (tapped: boolean) => gameObject("sol ring", SOL_RING, 0, "Battlefield", { tapped });
       const { deliver } = await openSlowed(page, boardWith(solRing(false)), { collapseSupport: "on" });
-      await page.locator("[data-zone-summary] > button").first().click({ timeout: 20_000 });
+      await page.getByTestId("player-area-0").locator("[data-zone-summary] > button").first().click({ timeout: 20_000 });
       const card = `[data-battlefield-drawer] [data-permanent-card="${SOL_RING}"]`;
       await expect(page.locator(card)).toBeVisible();
       await page.waitForTimeout(600);
@@ -570,6 +570,7 @@ for (const device of VIEWPORTS) {
       await expect(page.locator(RING)).toHaveCount(1, { timeout: 8_000 });
       await expect(page.locator(RING)).toBeVisible();
       await expectRingAbove(page, card);
+      await expect(page.locator(RING), "the ring is still up at the click").toHaveCount(1);
       await page.locator("[data-battlefield-drawer] button").first().click();
       await expect(page.locator("[data-battlefield-drawer]")).toHaveCount(0);
     });

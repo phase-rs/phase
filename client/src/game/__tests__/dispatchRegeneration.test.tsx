@@ -49,9 +49,17 @@ const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
 const PASS: GameAction = { type: "PassPriority" };
 const REGENERATED = (objectId: number): GameEvent => ({ type: "Regenerated", data: { object_id: objectId } });
 
+/** Each card's printed cost and stats. */
+const PRINTED = {
+  [BOA]: { name: "River Boa", power: 2, toughness: 1, mana_cost: { type: "Cost" as const, shards: ["Green" as const], generic: 1 } },
+  [BEAR]: { name: "Grizzly Bears", power: 2, toughness: 2, mana_cost: { type: "Cost" as const, shards: ["Green" as const], generic: 1 } },
+};
+
 function permanent(id: number, tapped: boolean) {
+  const printed = PRINTED[id === BOA ? BOA : BEAR];
   return buildGameObject({
-    id, card_id: id, name: id === BOA ? "River Boa" : "Grizzly Bears", zone: "Battlefield",
+    ...printed, base_power: printed.power, base_toughness: printed.toughness,
+    id, card_id: id, zone: "Battlefield",
     owner: 0, controller: 0, tapped, damage_marked: 0, display_visible_to_viewer: true,
   });
 }
@@ -328,12 +336,14 @@ describe("regeneration ring after a committed batch", () => {
     mountCard(BOA);
     render(<AnimationOverlay containerRef={containerRef} />);
 
-    await act(async () => { await dispatchActionWithOutcome(PASS, 0); });
+    let outcome: DispatchOutcome | undefined;
+    await act(async () => { outcome = await dispatchActionWithOutcome(PASS, 0); });
     await advanceFrames(64);
 
     if (name.endsWith("later action's board")) {
       // The later board is on screen, so only the superseded ring is missing.
       expect(useGameStore.getState().localPosition).toEqual(answered!.localPosition);
+      expect(outcome).toEqual({ status: "superseded", cause: "stale-commit" });
     }
     expect(getRegenerationRingsSnapshot()).toHaveLength(count);
     expect(rings()).toHaveLength(count);
@@ -451,6 +461,29 @@ describe("regeneration ring after a committed batch", () => {
     expect(useGameStore.getState().gameState).toBe(pre);
     expect(getRegenerationRingsSnapshot()).toEqual([]);
     expect(rings()).toEqual([]);
+  });
+
+  it("circles the card in an open drawer rather than its twin on the board, above the drawer", async () => {
+    useGameStore.setState({ gameState: board(true, BOA), waitingFor: buildGameState().waiting_for, lastCommittedSeq: 0 });
+    // The row keeps its card on the board while the drawer shows it again.
+    mountCard(BOA);
+    const drawer = document.createElement("div");
+    drawer.setAttribute("data-battlefield-drawer", "right");
+    document.body.appendChild(drawer);
+    drawer.appendChild(mountCard(BOA, 900, 200).card);
+    render(<AnimationOverlay containerRef={containerRef} />);
+
+    await deliver(board(true, BOA), [REGENERATED(BOA)]);
+    await advanceFrames(64);
+
+    expect(rings()).toHaveLength(1);
+    expect(Number.parseFloat(rings()[0].style.left)).toBeGreaterThan(800);
+    // Over the drawer (58), under the damage numbers (60).
+    expect(Number(rings()[0].style.zIndex)).toBe(59);
+    await act(async () => { drawer.remove(); });
+    await advanceFrames(32);
+    expect(Number.parseFloat(rings()[0].style.left)).toBeLessThan(500);
+    expect(Number(rings()[0].style.zIndex)).toBe(56);
   });
 
   // [case, card layout width, height, how the card stands, the word's display]
