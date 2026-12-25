@@ -45619,13 +45619,30 @@ fn granted_graveyard_permission_awaits_mana_spend_permission(effect: &Effect) ->
         })
 }
 
-/// CR 106.4 + CR 514.2: Recognise mana-retention riders that modify the mana
-/// produced by the previous clause rather than creating a standalone effect.
+/// CR 106.4 + CR 500.5a + CR 514.2: Recognise mana-retention riders that modify
+/// the mana produced by the previous clause rather than creating a standalone
+/// effect.
+///
+/// The two productions are deliberately not crossed. "Unspent mana" until end of
+/// combat is all of that mana, not "this mana", and belongs to
+/// `oracle_static::try_parse_retain_unspent_mana_static`. "As steps end" until
+/// end of turn says nothing about phase ends; until end of combat it is
+/// complete, because the only phase end in that window is the one that closes it.
 fn try_parse_mana_retention_rider(text: &str) -> Option<ManaExpiry> {
-    nom_on_lower(text, &text.to_lowercase(), |input| {
+    fn player_does_not_lose(input: &str) -> OracleResult<'_, ()> {
+        value(
+            (),
+            (
+                alt((tag("you "), tag("they "))),
+                alt((tag("don't lose "), tag("don\u{2019}t lose "))),
+            ),
+        )
+        .parse(input)
+    }
+
+    fn end_of_turn(input: &str) -> OracleResult<'_, ManaExpiry> {
         let (input, _) = tag::<_, _, OracleError<'_>>("until end of turn, ").parse(input)?;
-        let (input, _) = alt((tag("you "), tag("they "))).parse(input)?;
-        let (input, _) = alt((tag("don't lose "), tag("don\u{2019}t lose "))).parse(input)?;
+        let (input, ()) = player_does_not_lose(input)?;
         let (input, _) = alt((
             value((), tag("this mana")),
             value((), tag("unspent mana")),
@@ -45638,10 +45655,29 @@ fn try_parse_mana_retention_rider(text: &str) -> Option<ManaExpiry> {
             ),
         ))
         .parse(input)?;
-        let (input, _) = tag(" as steps and phases end").parse(input)?;
-        let (input, _) = nom::combinator::opt(tag(".")).parse(input)?;
-        nom::combinator::eof(input)?;
-        Ok((input, ManaExpiry::EndOfTurn))
+        value(ManaExpiry::EndOfTurn, tag(" as steps and phases end")).parse(input)
+    }
+
+    fn end_of_combat(input: &str) -> OracleResult<'_, ManaExpiry> {
+        let (input, _) = verify(
+            terminated(super::oracle_nom::duration::parse_duration, tag(", ")),
+            |duration: &Duration| *duration == Duration::UntilEndOfCombat,
+        )
+        .parse(input)?;
+        let (input, ()) = player_does_not_lose(input)?;
+        value(
+            ManaExpiry::EndOfCombat,
+            (
+                tag("this mana as steps"),
+                opt(tag(" and phases")),
+                tag(" end"),
+            ),
+        )
+        .parse(input)
+    }
+
+    nom_on_lower(text, &text.to_lowercase(), |input| {
+        terminated(alt((end_of_turn, end_of_combat)), (opt(tag(".")), eof)).parse(input)
     })
     .map(|(expiry, _)| expiry)
 }

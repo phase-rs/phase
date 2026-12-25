@@ -1324,8 +1324,9 @@ pub enum ManaExpiry {
     /// Mana persists through normal step/phase drains until the turn reaches cleanup.
     /// Used by "Until end of turn, you don't lose this mana as steps and phases end."
     EndOfTurn,
-    /// Mana persists through combat steps but drains at EndCombat → PostCombatMain.
-    /// Used by Firebending and similar "mana lasts within combat" mechanics.
+    /// CR 500.5a: Mana persists through the steps of one combat phase and drains when that
+    /// phase ends, including when another combat phase follows it (CR 500.8).
+    /// Used by Firebending and "Until end of combat, you don't lose this mana as steps end."
     EndOfCombat,
     /// Mana persists through the steps of whichever of CR 500.1's five phases is
     /// active, and drains only when the turn crosses into a different one.
