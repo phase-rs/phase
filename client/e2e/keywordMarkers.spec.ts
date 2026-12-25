@@ -468,14 +468,14 @@ async function markerPaint(marker: Locator) {
         left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y);
       }
     }
-    // What the drawing covers, as shares of the marker: a missing or clipped shield would not reach this far.
+    // What the drawing covers, as shares of the marker: a missing shield would not reach this far.
     return { gold, goldChanged, width: (right - left + 1) / width, height: (bottom - top + 1) / height };
   }, shots);
 }
 
 /** The marker at the floor and at the ceiling of its size clamp: no gold changes under the drawing. */
 async function expectWholeInFrame(trigger: Locator, marker: Locator) {
-  // The strip's marker is one em: 11px is the floor of its clamp, the ceiling is what this 4K board draws.
+  // The strip's marker is one em: 11px is the floor of its clamp; the other size is its ceiling at this scale.
   const ceiling = await trigger.evaluate((element) => {
     const root = getComputedStyle(document.documentElement);
     return 24 * (Number.parseFloat(getComputedStyle(element).getPropertyValue("--deco-scale") || root.getPropertyValue("--screen-scale")) || 1);
