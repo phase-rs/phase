@@ -489,6 +489,8 @@ fn runtime_granted_cycling_abilities(
 /// authoritative (AddKeyword grants land there); printed equip keywords are
 /// excluded because card-load synthesis already turned them into an
 /// `obj.abilities` entry, so re-synthesizing them would double-offer equip.
+/// CR 707.2: under a copy effect the "printed" keywords are the copied ones,
+/// whose abilities were copied with them.
 fn runtime_granted_equip_abilities(
     state: &GameState,
     source_id: ObjectId,
@@ -506,8 +508,11 @@ fn runtime_granted_equip_abilities(
     // OCCURRENCE (not value-wide membership): consume one printed instance per
     // matching live keyword, and synthesize the rest. This keeps a granted
     // Equip {1} offered even when the object also prints an identical Equip {1}.
-    let mut unconsumed_printed: Vec<&Keyword> = obj
-        .base_keywords
+    let characteristic_keywords = obj
+        .layer1_copy_effect
+        .and_then(|copy_effect| super::effects::become_copy::copy_effect_values(state, copy_effect))
+        .map_or(&obj.base_keywords, |values| &values.keywords);
+    let mut unconsumed_printed: Vec<&Keyword> = characteristic_keywords
         .iter()
         .filter(|keyword| matches!(keyword, Keyword::Equip(_)))
         .collect();

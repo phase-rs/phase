@@ -1893,6 +1893,8 @@ face = [
   { key = "stitcher geralf", class = "dropped_qualifier", clauses = ["Exile up to two creature cards put into graveyards this way."] },
   { key = "stolen uniform", class = "wrong_duration", clauses = ["When you lose control of that Equipment this turn, if it's attached to a creature you control, unattach it."] },
   { key = "stolen vitality", class = "missing_effect", clauses = ["Otherwise, it gains first strike until end of turn."] },
+  # Manual #12575: the revealed pile goes to the bottom without asking its controller for an order.
+  { key = "stomping slabs", class = "dropped_qualifier", clauses = ["then put those cards on the bottom of your library in any order."] },
   { key = "stone-tongue basilisk", class = "missing_effect", clauses = ["Threshold — As long as there are seven or more cards in your graveyard, all creatures able to block this creature do so."] },
   { key = "storage matrix", class = "missing_effect", clauses = ["As long as this artifact is untapped, each player chooses artifact, creature, or land during their untap step.", "That player can untap only permanents of the chosen type this step."] },
   { key = "storm fleet negotiator", class = "extra_effect", clauses = ["For each nonland card revealed this way, you create a Map token."] },
