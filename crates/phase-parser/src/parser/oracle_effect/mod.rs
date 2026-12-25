@@ -141,29 +141,29 @@ use crate::types::ability::{
     AbilityTag, AggregateFunction, AttachCardinality, AttachSelection, AttackSubject,
     BounceSelection, CardPlayMode, CardTypeSetSource, CastFromZoneDriver, CastMechanism,
     CastPermissionConstraint, CastingPermission, ChoiceType, ChooseFromZoneConstraint,
-    ChooseOneOfKind, Chooser, ChosenGroupId, CoinFace, CoinFlipCall, CoinFlipResult, CoinFlipRun,
-    CombatDamageScope, CombatHistoryScope, Comparator, ConjureCard, ConjureSource,
-    ContinuousEffectOnset, ContinuousModification, ControlWindow, ControllerRef, CopyChooseScope,
-    CopyRetargetPermission, CopyScale, DamageModification, DamageSource, DelayedTriggerCondition,
-    DelayedTriggerLifetime, DelayedTriggerPlayerBinding, DieResultBranch, DigRestOrder, Duration,
-    EachDamageRecipient, Effect, EffectOutcomeSignal, EffectScope, ExtraPhaseRecipient, FilterProp,
-    GameRestriction, GuardReading, GuessSubject, InstructionJoin, IntensityScope,
-    IterationKindBinding, KeeperConstraint, KeeperCounterMark, LibraryPosition, LibraryShuffleMode,
-    LingeringCastBudget, ManaProduction, ManaSpendPermission, ManaTargetRole, MultiTargetSpec,
-    NameStickerSet, NumberDistinctness, ObjectProperty, ObjectScope, ObjectSelectionCardinality,
-    OriginConstraint, PerPlayerScope, PerpetualModification, PlayFromExileProvenance,
-    PlayPermissionInvalidation, PlayerChoiceDistinctness, PlayerFilter, PlayerRelation,
-    PlayerScope, PreventionAmount, PreventionScope, ProhibitedActivity, PropertyAggregate, PtValue,
-    QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole, RepeatForTiming, ReplacementCondition,
-    ReplacementDefinition, ReplacementRecipient, ResolutionCastWindow, RestrictionExpiry,
-    RestrictionPlayerScope, RevealUntilDisposition, RoundingMode, SharedQuality,
-    SharedQualityRelation, SiblingCondition, SkipScope, SpellStackToGraveyardReplacement,
-    SpellbookSelection, StaticCondition, StaticDefinition, StepSkipTarget, SubAbilityLink,
-    TapStateChange, TargetFilter, TargetReadOrigin, TargetSelectionMode, ThisWayCause,
-    TokenAttackDestination, TrackedAnaphorSource, TriggerCondition, TriggerDefinition, TurnGate,
-    TypeFilter, TypedFilter, UnlessPayModifier, UnloweredGuard, UntilCondition, VoteSubject,
-    WheneverEventExpiry, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneChoiceGatherRole,
-    ZoneOwner,
+    ChooseOneOfKind, Chooser, ChosenGroupId, CoinFace, CoinFlipCall, CoinFlipFilter,
+    CoinFlipResult, CoinFlipRun, CombatDamageScope, CombatHistoryScope, Comparator, ConjureCard,
+    ConjureSource, ContinuousEffectOnset, ContinuousModification, ControlWindow, ControllerRef,
+    CopyChooseScope, CopyRetargetPermission, CopyScale, DamageModification, DamageSource,
+    DelayedTriggerCondition, DelayedTriggerLifetime, DelayedTriggerPlayerBinding, DieResultBranch,
+    DigRestOrder, Duration, EachDamageRecipient, Effect, EffectOutcomeSignal, EffectScope,
+    ExtraPhaseRecipient, FilterProp, GameRestriction, GuardReading, GuessSubject, InstructionJoin,
+    IntensityScope, IterationKindBinding, KeeperConstraint, KeeperCounterMark, LibraryPosition,
+    LibraryShuffleMode, LingeringCastBudget, ManaProduction, ManaSpendPermission, ManaTargetRole,
+    MultiTargetSpec, NameStickerSet, NumberDistinctness, ObjectProperty, ObjectScope,
+    ObjectSelectionCardinality, OriginConstraint, PerPlayerScope, PerpetualModification,
+    PlayFromExileProvenance, PlayPermissionInvalidation, PlayerChoiceDistinctness, PlayerFilter,
+    PlayerRelation, PlayerScope, PreventionAmount, PreventionScope, ProhibitedActivity,
+    PropertyAggregate, PtValue, QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole,
+    RepeatForTiming, ReplacementCondition, ReplacementDefinition, ReplacementRecipient,
+    ResolutionCastWindow, RestrictionExpiry, RestrictionPlayerScope, RevealUntilDisposition,
+    RoundingMode, SharedQuality, SharedQualityRelation, SiblingCondition, SkipScope,
+    SpellStackToGraveyardReplacement, SpellbookSelection, StaticCondition, StaticDefinition,
+    StepSkipTarget, SubAbilityLink, TapStateChange, TargetFilter, TargetReadOrigin,
+    TargetSelectionMode, ThisWayCause, TokenAttackDestination, TrackedAnaphorSource,
+    TriggerCondition, TriggerDefinition, TurnGate, TypeFilter, TypedFilter, UnlessPayModifier,
+    UnloweredGuard, UntilCondition, VoteSubject, WheneverEventExpiry, ZoneChoiceCandidateSource,
+    ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
 };
 use crate::types::ability::{TurnOrderAnchor, TurnWindow};
 // Imported on its own line rather than folded into the block above: that block
@@ -19144,6 +19144,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -21618,6 +21619,21 @@ fn clause_is_additional_land_permission(clause: &ParsedEffectClause) -> bool {
             definition.mode,
             StaticMode::MayPlayAdditionalLand | StaticMode::AdditionalLandDrop { .. }
         ))
+    )
+}
+
+/// CR 601.3 + CR 118.9 + CR 608.2d: a granted permission to cast spells from the
+/// hand for free is used by a later cast, so its "may" is not a choice made at
+/// resolution.
+fn clause_is_free_hand_cast_permission(clause: &ParsedEffectClause) -> bool {
+    matches!(
+        &clause.effect,
+        Effect::GenericEffect {
+            static_abilities,
+            ..
+        } if static_abilities
+            .iter()
+            .any(|definition| matches!(definition.mode, StaticMode::CastFromHandFree { .. }))
     )
 }
 
@@ -28880,6 +28896,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::DistinctColorsAmong { .. }
             | QuantityRef::DistinctCounterKindsAmong { .. }
             | QuantityRef::DieResultCount { .. }
+            | QuantityRef::CoinFlipCount { .. }
             | QuantityRef::VoteCount { .. } => false,
         },
         QuantityExpr::DivideRounded { .. }
@@ -44721,6 +44738,12 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             cast_cost_modifier: None,
         };
         crate::parser::oracle_ir::ast::refuse_additional_cost_on_lingering_cast(&mut effect);
+        // CR 611.2a: "cast spells from your hand THIS TURN without paying their
+        // mana costs" (Yusri) prints the lifetime inside the clause, where no
+        // leading or trailing duration peel sees it.
+        if let Some(duration) = parse_hand_spells_free_cast_window(rest) {
+            crate::parser::oracle_ir::ast::apply_duration_to_effect(&mut effect, &duration);
+        }
         return Some(effect);
     }
 
@@ -44747,6 +44770,24 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         additional_cost: None,
         cast_cost_modifier: None,
     })
+}
+
+/// CR 611.2a + CR 118.9: the lifetime printed inside "[cast] … spells from your
+/// hand <duration> without paying their mana costs". The plural is required: "a
+/// spell" would bound the permission to one cast. "Up to three spells" never gets here
+/// (`try_parse_free_cast_from_zones` and `refuse_uncarryable_tail_branch_cast_cap` take
+/// it), and a type before "spells" stays in the effect's filter.
+fn parse_hand_spells_free_cast_window(rest: &str) -> Option<Duration> {
+    const POOL: &str = "spells from your hand ";
+    let (_, (_, _, duration, _)) = (
+        take_until::<_, _, OracleError<'_>>(POOL),
+        tag(POOL),
+        super::oracle_nom::duration::parse_duration,
+        all_consuming((tag(" without paying their mana costs"), opt(tag(".")))),
+    )
+        .parse(rest)
+        .ok()?;
+    Some(duration)
 }
 
 /// CR 601.2a: A "cast a <filter> from <zone>" clause is hand-origin when its
@@ -59207,6 +59248,25 @@ fn parse_effect_chain_ir_body(
             || is_object_exiler_play_grant(&text.to_lowercase())
         {
             (None, text, None, None, None)
+        } else if let Some((result, body)) = lower::strip_leading_flip_result_quantifier(&text)
+            .filter(|_| counts_a_finished_flip_run(builder.clauses()))
+        {
+            // CR 705.2 + CR 608.2c: "Flip that many coins. For each flip you
+            // lose, ~ deals 2 damage to you" (Yusri) counts the flips of the
+            // completed run. Whether the count folds into the effect, repeats it,
+            // or yields to the run's own per-win branch is decided at assembly,
+            // where the effect is known.
+            (
+                Some(RepeatCount::for_each_prefix(QuantityExpr::Ref {
+                    qty: QuantityRef::CoinFlipCount {
+                        filter: CoinFlipFilter::Result(result),
+                    },
+                })),
+                body.to_string(),
+                None,
+                None,
+                None,
+            )
         } else if let Some(stripped) = strip_redundant_flip_win_quantifier(&text) {
             // CR 705.2: "for each flip you won, <effect>" (Mirror March) — the flip
             // loop (`complete_run`) already runs the win effect once per win,
@@ -62057,6 +62117,9 @@ fn parse_effect_chain_ir_body(
         // "may" is that later cast, not a choice made at resolution (CR 608.2d).
         // So is a granted "as though they had flash" timing permission.
         //
+        // CR 601.3 + CR 118.9: so is a turn-long "you may cast spells from your
+        // hand this turn without paying their mana costs" (Yusri).
+        //
         // CR 606.3 + CR 101.1: the same holds for an extra loyalty-activation
         // grant ("you may activate ~'s loyalty ability two more times this turn"):
         // the "may" is the later activation, and the grant itself is mandatory
@@ -62080,6 +62143,7 @@ fn parse_effect_chain_ir_body(
             )
             || clause_is_additional_land_permission(&clause)
             || clause_is_timing_permission_grant(&clause)
+            || clause_is_free_hand_cast_permission(&clause)
             || clause_is_extra_loyalty_activation_grant(&clause)
             || clause_is_pay_to_end_effect_termination(normalized_text)
         {
@@ -64022,24 +64086,55 @@ fn try_fold_token_repeat_into_count(effect: &mut Effect, qty: &QuantityExpr) -> 
     true
 }
 
-/// CR 706.4 + CR 701.7a + CR 122.6 + CR 614.1a: "For each even/odd result,
-/// <create a token | put N counters on X>" is ONE creation / ONE counter
-/// placement of (N × matching results), not one event per result, so a
-/// replacement that modifies the event (Vorinclex's halving, Mystic
-/// Reflection's "the next time one or more creatures enter") applies once to
-/// the whole batch. A die-result iteration binds no per-iteration referent (no
-/// iterated object or player), so the fold is safe whatever siblings follow it
-/// — unlike the general `try_fold_token_repeat_into_count`, which stays
-/// single-clause because its iterations can bind referents.
+/// CR 705.2: whether the nearest earlier coin flip is a run of a fixed number of
+/// flips by the ability's controller ("Flip that many coins"), whose results
+/// "for each flip you win/lose" counts. A single flip and a flip-until-you-lose
+/// run keep their branches.
+fn counts_a_finished_flip_run(clauses: &[ClauseIr]) -> bool {
+    clauses
+        .iter()
+        .rev()
+        .find_map(|clause| match &clause.parsed.effect {
+            Effect::FlipCoins {
+                flips,
+                win_effect,
+                lose_effect,
+                flipper,
+            } => Some(
+                matches!(flips, CoinFlipRun::Exactly { .. })
+                    && !flips.is_single_flip()
+                    && win_effect.is_none()
+                    && lose_effect.is_none()
+                    && *flipper == TargetFilter::Controller,
+            ),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+/// CR 706.4 + CR 705.2 + CR 701.7a + CR 122.6 + CR 614.1a: "For each even/odd
+/// result, <create a token | put N counters on X>" and "for each flip you
+/// win/lose, <draw a card | ~ deals N damage to you>" are ONE instruction for
+/// (N × matching results), so a replacement that modifies the whole batch
+/// (Vorinclex's halving, Mystic Reflection's "the next time one or more
+/// creatures enter") applies once. Tokens, counters and damage are one event.
+/// CR 121.2 + CR 121.2a: draws are one instruction whose card draws are
+/// individual events: a replacement that refers to the number of cards drawn
+/// applies once to the instruction, before any single draw. A result iteration
+/// binds no per-iteration referent (no iterated object or player), so the fold
+/// is safe whatever siblings follow it — unlike the general
+/// `try_fold_token_repeat_into_count`, which stays single-clause because its
+/// iterations can bind referents.
 ///
 /// Returns false (the caller keeps the `repeat_for` loop) for any other
 /// quantity or effect shape: the effect match is a closed allow-list, so every
 /// other effect kind keeps its loop.
-fn try_fold_die_result_repeat_into_count(effect: &mut Effect, qty: &QuantityExpr) -> bool {
+fn try_fold_roll_result_repeat_into_count(effect: &mut Effect, qty: &QuantityExpr) -> bool {
     if !matches!(
         qty,
         QuantityExpr::Ref {
             qty: QuantityRef::DieResultCount { filter: _ }
+                | QuantityRef::CoinFlipCount { filter: _ }
         }
     ) {
         return false;
@@ -64054,7 +64149,9 @@ fn try_fold_die_result_repeat_into_count(effect: &mut Effect, qty: &QuantityExpr
             counter_type: _,
             count,
             target: _,
-        } => count,
+        }
+        | Effect::Draw { count, target: _ }
+        | Effect::DealDamage { amount: count, .. } => count,
         _ => return false,
     };
     let QuantityExpr::Fixed { value } = *count else {
@@ -64254,7 +64351,7 @@ fn parse_put_attached_to_iterated_member_tail(after_lower: &str) -> bool {
 /// CR 109.5 + CR 400.1: a possessive origin phrase inside a put target span
 /// ("a creature card with … from your hand") names the owner of the origin
 /// zone. When the type phrase stopped before that phrase (an interior property
-/// suffix — Bane, Lord of Darkness; Arni Metalbrow), bind the zone and its
+/// suffix — Arni Metalbrow), bind the zone and its
 /// possessor from the same span `infer_origin_zone` already read, exactly as a
 /// contiguous "creature card from your hand" would have (Elvish Piper).
 ///
@@ -64422,6 +64519,16 @@ fn try_parse_put_zone_change_parts(
                     if matches!(ctx.object_pronoun_ref, Some(TargetFilter::SelfRef)) {
                         target_ctx.object_pronoun_ref = Some(TargetFilter::SelfRef);
                     }
+                    // CR 608.2k + CR 608.2h: "a creature card with lesser power" names no
+                    // comparand; it is the object the trigger condition named (Shadowfax,
+                    // Lord of Horses; Bane, Lord of Darkness). Hand over the facts
+                    // `parse_power_suffix` decides that on, including an earlier declared
+                    // object target, which makes it decline.
+                    target_ctx.in_trigger = ctx.in_trigger;
+                    target_ctx.trigger_condition_objects = ctx.trigger_condition_objects;
+                    target_ctx
+                        .chain_declared_object_target
+                        .clone_from(&ctx.chain_declared_object_target);
                     let parsed = parse_target_with_ctx(target_text, &mut target_ctx).0;
                     // CR 608.2c: a definite plural subject ("the nonland cards
                     // revealed this way") restricts the anaphor's set to its named
@@ -71596,7 +71703,7 @@ mod iteration_destination_rebinding_tests {
         use crate::types::ability::Parity;
         let odd = die_results(Parity::Odd);
         let mut token = token_naming(TokenAttackDestination::ControllerChooses);
-        assert!(try_fold_die_result_repeat_into_count(&mut token, &odd));
+        assert!(try_fold_roll_result_repeat_into_count(&mut token, &odd));
         let Effect::Token { count, .. } = &token else {
             panic!("expected a Token effect");
         };
@@ -71604,7 +71711,7 @@ mod iteration_destination_rebinding_tests {
 
         let even = die_results(Parity::Even);
         let mut counters = put_counters(QuantityExpr::Fixed { value: 2 });
-        assert!(try_fold_die_result_repeat_into_count(&mut counters, &even));
+        assert!(try_fold_roll_result_repeat_into_count(&mut counters, &even));
         assert_eq!(
             counters,
             put_counters(QuantityExpr::Multiply {
@@ -71632,7 +71739,7 @@ mod iteration_destination_rebinding_tests {
             },
         ] {
             let mut token = unchanged.clone();
-            assert!(!try_fold_die_result_repeat_into_count(&mut token, &qty));
+            assert!(!try_fold_roll_result_repeat_into_count(&mut token, &qty));
             assert_eq!(token, unchanged);
         }
 
@@ -71641,16 +71748,15 @@ mod iteration_destination_rebinding_tests {
             *attach_to = Some(TargetFilter::ParentTarget);
         }
         let attached_before = attached.clone();
-        assert!(!try_fold_die_result_repeat_into_count(&mut attached, &odd));
+        assert!(!try_fold_roll_result_repeat_into_count(&mut attached, &odd));
         assert_eq!(attached, attached_before);
 
-        let mut draw = Effect::Draw {
-            count: QuantityExpr::Fixed { value: 1 },
-            target: TargetFilter::Controller,
-        };
-        let draw_before = draw.clone();
-        assert!(!try_fold_die_result_repeat_into_count(&mut draw, &odd));
-        assert_eq!(draw, draw_before);
+        let mut investigate = Effect::Investigate;
+        assert!(!try_fold_roll_result_repeat_into_count(
+            &mut investigate,
+            &odd
+        ));
+        assert_eq!(investigate, Effect::Investigate);
 
         let x_counters = put_counters(QuantityExpr::Ref {
             qty: QuantityRef::Variable {
@@ -71658,7 +71764,7 @@ mod iteration_destination_rebinding_tests {
             },
         });
         let mut counters = x_counters.clone();
-        assert!(!try_fold_die_result_repeat_into_count(&mut counters, &odd));
+        assert!(!try_fold_roll_result_repeat_into_count(&mut counters, &odd));
         assert_eq!(counters, x_counters);
     }
 }
@@ -73427,5 +73533,58 @@ mod token_population_walk_tests {
         let self_host =
             try_parse_put_zone_change_parts(&self_lower, self_text, &ctx).expect("the put parses");
         assert_eq!(self_host.attach_host, None);
+    }
+
+    /// CR 608.2k: the put clause of Shadowfax, Lord of Horses reads "lesser
+    /// power" against the trigger's object, so it needs an enclosing trigger.
+    /// The case with an earlier declared object target is made up: it checks
+    /// that the parser declines the comparison there. The nearest printed card
+    /// is Kamiz, Obscura Oculus, whose "choose another attacking creature with
+    /// lesser power" follows a declared target.
+    #[test]
+    fn put_relative_power_limit_needs_the_trigger_object() {
+        let text = "put a creature card with lesser power from your hand onto the battlefield tapped and attacking";
+        let lower = text.to_lowercase();
+        let has_power_limit = |ctx: &ParseContext| {
+            let parts = try_parse_put_zone_change_parts(&lower, text, ctx).expect("the put parses");
+            let Effect::ChangeZone {
+                target: TargetFilter::Typed(typed),
+                ..
+            } = &parts.effect
+            else {
+                panic!("expected a typed ChangeZone, got {:?}", parts.effect);
+            };
+            typed.properties.iter().any(|property| {
+                matches!(
+                    property,
+                    FilterProp::PtComparison {
+                        stat: crate::types::ability::PtStat::Power,
+                        comparator: Comparator::LT,
+                        ..
+                    }
+                )
+            })
+        };
+        let in_trigger = ParseContext {
+            in_trigger: true,
+            ..ParseContext::default()
+        };
+        assert!(
+            has_power_limit(&in_trigger),
+            "the trigger's object is the comparand"
+        );
+        assert!(
+            !has_power_limit(&ParseContext::default()),
+            "no trigger, no comparand"
+        );
+        let after_declared_target = ParseContext {
+            in_trigger: true,
+            chain_declared_object_target: Some(TargetFilter::Typed(TypedFilter::creature())),
+            ..ParseContext::default()
+        };
+        assert!(
+            !has_power_limit(&after_declared_target),
+            "an earlier declared object target suppresses the comparison"
+        );
     }
 }

@@ -128,6 +128,7 @@ mod dredgers_insight_mill_from_among;
 mod drown_in_the_loch;
 mod druid_of_purification_destroy_chosen_4780;
 mod duggan_private_detective_punch;
+mod dune_chanter_deserts;
 mod duskmantle_seer_each_player_reveal;
 mod dwarven_armorer_counter_choice;
 mod dynamic_x_cost_reduction;
