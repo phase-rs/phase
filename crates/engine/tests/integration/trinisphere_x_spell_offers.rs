@@ -908,14 +908,22 @@ fn chalice_beside_counters(
 ) -> (GameRunner, (ObjectId, ObjectId)) {
     let (mut runner, placed) = board(Untapped, lands, ManaColor::White, |scenario| {
         let chalice = real_card(scenario, P0, "Chalice of the Void", Zone::Hand);
-        let source = real_card(scenario, P0, source, Zone::Battlefield);
-        scenario.with_counter(source, CounterType::Generic(kind.to_string()), count);
-        (chalice, source)
+        (chalice, real_card(scenario, P0, source, Zone::Battlefield))
     });
-    // Bottomless Vault enters tapped.
-    let source = runner.state_mut().objects.get_mut(&placed.1).unwrap();
-    source.tapped = false;
+    untap_with_counters(&mut runner, placed.1, kind, count);
     (runner, placed)
+}
+
+/// Untap `source` (Peat Bog enters tapped) and replace the counters it entered with by `count`
+/// of `kind`.
+fn untap_with_counters(runner: &mut GameRunner, source: ObjectId, kind: &str, count: u32) {
+    let source = runner.state_mut().objects.get_mut(&source).unwrap();
+    source.tapped = false;
+    let counters = source.counters_mut(Reader::Outside);
+    counters.clear();
+    if count > 0 {
+        counters.insert(CounterType::Generic(kind.to_string()), count);
+    }
 }
 
 /// How many counters are removed is chosen as the ability is activated. Mage-Ring Network adds {C}
@@ -981,6 +989,21 @@ fn chalice_of_the_void_is_offered_with_leafkin_druid_and_blood_pet() {
         real_card(scenario, P0, "Chalice of the Void", Zone::Hand)
     });
     assert!(offered(&runner, chalice));
+}
+
+/// Reflecting Pool adds {B} before Peat Bog loses its last counter and is sacrificed.
+#[test]
+fn black_suns_zenith_is_offered_with_reflecting_pool_and_peat_bog() {
+    let (mut runner, (zenith, bog)) = board(Untapped, 0, ManaColor::Black, |scenario| {
+        real_card(scenario, P0, "Reflecting Pool", Zone::Battlefield);
+        let bog = real_card(scenario, P0, "Peat Bog", Zone::Battlefield);
+        (
+            real_card(scenario, P0, "Black Sun's Zenith", Zone::Hand),
+            bog,
+        )
+    });
+    untap_with_counters(&mut runner, bog, "depletion", 1);
+    assert!(offered(&runner, zenith));
 }
 
 /// Mage-Ring Network's third ability pays {3} with three storage counters.

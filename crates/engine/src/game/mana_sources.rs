@@ -3326,9 +3326,9 @@ pub(super) fn usable_mana_coverage(
         let is_sized = ability.cost.as_ref().is_some_and(auto_cost_is_sized)
             || (mana == 0 && has_no_counter_to_choose(object, &ability.cost));
         // The Auto payer can sacrifice Blood Pet before Gaea's Cradle or Leafkin Druid ("If
-        // you control four or more creatures, add {G}{G} instead.") counts creatures, or an
-        // artifact that Mox Opal's metalcraft needs.
-        let loses_to_sacrifice = (!ability.activation_restrictions.is_empty()
+        // you control four or more creatures, add {G}{G} instead.") counts creatures, or tap
+        // Peat Bog for its last counter before Reflecting Pool reads it.
+        let amount_can_change = !ability.activation_restrictions.is_empty()
             || ability
                 .sub_ability
                 .as_ref()
@@ -3336,10 +3336,13 @@ pub(super) fn usable_mana_coverage(
             || matches!(
                 &*ability.effect,
                 Effect::Mana { produced, .. } if !adds_fixed_amount(produced)
-            ))
-            && abilities
-                .iter()
-                .any(|(other, _, second)| other != id && cost_includes_sacrifice(&second.cost));
+            );
+        let is_misplanned_beside_another = amount_can_change
+            && abilities.iter().any(|(other, _, second)| {
+                let only_taps =
+                    matches!(second.cost, Some(AbilityCost::Tap)) && second.sub_ability.is_none();
+                other != id && !only_taps
+            });
         // For Blaze's {R} it can plan Nyx Lotus at a devotion to red of one, whatever the
         // devotion to other colors, and leave Mana Confluence for the rest.
         let amount_reads_color = matches!(
@@ -3361,7 +3364,7 @@ pub(super) fn usable_mana_coverage(
         object.zone != Zone::Battlefield
             || is_tap_payment
             || !is_sized
-            || loses_to_sacrifice
+            || is_misplanned_beside_another
             || amount_reads_color
             || is_second_ability
     };
