@@ -1621,8 +1621,10 @@ mod tests {
         }
     }
 
-    /// A keyword whose kind is shared with other abilities has no exact
-    /// kind-level test, so its bare name must not match by kind.
+    /// A keyword whose kind is shared with other abilities, or that has a variant
+    /// with a kind of its own (CR 702.37b megamorph, CR 702.49d commander
+    /// ninjutsu), has no exact kind-level test, and enchant needs its parameter,
+    /// so none of them matches by kind.
     #[test]
     fn keywords_without_an_exact_kind_do_not_match_by_kind() {
         assert!(matches!(
@@ -1633,6 +1635,8 @@ mod tests {
             "level up",
             "emerge",
             "protection",
+            "morph",
+            "ninjutsu",
             "enchant",
             "enchant creature",
         ] {

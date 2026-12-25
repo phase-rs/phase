@@ -2750,11 +2750,16 @@ impl Keyword {
     /// its number or cost. Returns the kind that tests for exactly that, reading
     /// `name` through the same parameter table as `FromStr`.
     ///
-    /// `None` when `name` is not a parameterized keyword, or when no kind-level
-    /// test is exact for it (see [`Keyword::kind_identifies_ability`]).
+    /// `None` when the parameter table does not read `name` with an empty
+    /// parameter (not a parameterized keyword, or one such as awaken or enchant
+    /// that needs its parameter), or when no kind-level test is exact for it (see
+    /// [`Keyword::kind_identifies_ability`]). Morph and ninjutsu are also `None`:
+    /// megamorph (CR 702.37b) and commander ninjutsu (CR 702.49d) are variants of
+    /// them with a kind of their own, which a test for one kind would leave out.
     pub fn bare_parameterized_kind(name: &str) -> Option<KeywordKind> {
         let Ok(keyword) = Keyword::from_str(&format!("{name}:"));
-        keyword.kind_identifies_ability().then(|| keyword.kind())
+        let has_separate_variant = matches!(keyword, Keyword::Morph(_) | Keyword::Ninjutsu(_));
+        (keyword.kind_identifies_ability() && !has_separate_variant).then(|| keyword.kind())
     }
 
     /// CR 601.2f + CR 707.2: Keywords that only function while a player is
