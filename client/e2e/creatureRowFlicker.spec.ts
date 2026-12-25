@@ -214,6 +214,21 @@ async function restoreState(page: Page, state: ReturnType<typeof boardState>) {
   await expect(page.getByPlaceholder("Paste GameState JSON...")).toBeHidden();
 }
 
+/**
+ * A drag a frame can see. The drag library starts a drag on the frame after a move and drops one that is let go
+ * before that frame, which a slow machine does to a scripted drag made in one go.
+ */
+async function drag(page: Page, from: { x: number; y: number }, by: { x: number; y: number }) {
+  const frame = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  for (const part of [0.5, 1]) {
+    await page.mouse.move(from.x + by.x * part, from.y + by.y * part, { steps: 4 });
+    await frame();
+  }
+  await page.mouse.up();
+}
+
 for (const creatures of [20, 24]) {
   test(`${creatures + 4} creatures beside the rail hold still through resizes and creatures coming and going`, async ({ page }) => {
     test.setTimeout(420_000);
@@ -689,17 +704,12 @@ for (const { name: board, seats } of MOVE_BOARDS) {
     // and no card lies under the rail.
     const panel = page.locator("[data-mobile-action-right] .corner-action-panel");
     const from = (await panel.boundingBox())!;
-    // Premise: the player's drag moved the rail. A drag the layout editor was not ready for is made again.
-    await expect(async () => {
-      await page.keyboard.press("Control+Shift+L");
-      const at = (await panel.boundingBox())!;
-      await page.mouse.move(at.x + at.width / 2, at.y + 12);
-      await page.mouse.down();
-      await page.mouse.move(at.x + at.width / 2, at.y + 12 - 560, { steps: 12 });
-      await page.mouse.up();
-      await page.keyboard.press("Control+Shift+L");
-      await expect.poll(async () => (await panel.boundingBox())!.y, { timeout: 5000 }).toBeLessThan(from.y - 400);
-    }).toPass({ timeout: 60_000 });
+    // Premise: the player's drag moved the rail.
+    await page.keyboard.press("Control+Shift+L");
+    const at = (await panel.boundingBox())!;
+    await drag(page, { x: at.x + at.width / 2, y: at.y + 12 }, { x: 0, y: -560 });
+    await page.keyboard.press("Control+Shift+L");
+    await expect.poll(async () => (await panel.boundingBox())!.y, { timeout: 30_000 }).toBeLessThan(from.y - 400);
     await still(page, `${board} dragged away`);
     const away = await railRows(page);
     const afterDrag = await watch(page);
@@ -1105,18 +1115,12 @@ test("a widget moved and resized never sends the rows back", async ({ page }) =>
   for (const [step, grip, by] of [["moved", widget, { x: -200, y: -120 }], ["resized", handle, { x: 120, y: 120 }]] as const) {
     const before = (await widget.boundingBox())!;
     await follow(page);
-    // A drag the layout editor was not ready for is made again.
-    await expect(async () => {
-      const from = (await grip.boundingBox())!;
-      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
-      await page.mouse.down();
-      await page.mouse.move(from.x + from.width / 2 + by.x, from.y + from.height / 2 + by.y, { steps: 8 });
-      await page.mouse.up();
-      await page.waitForTimeout(1000);
+    const from = (await grip.boundingBox())!;
+    await drag(page, { x: from.x + from.width / 2, y: from.y + from.height / 2 }, by);
+    await expect.poll(async () => {
       const now = (await widget.boundingBox())!;
-      expect(Math.abs(now.x - before.x) + Math.abs(now.y - before.y) + Math.abs(now.width - before.width), `the widget was ${step}`)
-        .toBeGreaterThan(20);
-    }).toPass({ timeout: 60_000 });
+      return Math.abs(now.x - before.x) + Math.abs(now.y - before.y) + Math.abs(now.width - before.width);
+    }, { message: `the widget was ${step}`, timeout: 30_000 }).toBeGreaterThan(20);
     await page.waitForTimeout(3000);
     const after = (await widget.boundingBox())!;
     const seen = await followed(page);
