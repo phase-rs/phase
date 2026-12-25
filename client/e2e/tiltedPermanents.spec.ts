@@ -1811,8 +1811,9 @@ for (const [width, height] of [[1920, 1080], [1180, 820], [1440, 900]] as const)
 }
 
 /** A frame of `followLunge`: `seat`, `obstacle` and `reach` as its callers read them, and `clip` for its closest `[data-card-swing-clip]`
- * scroller: `top` is `scroller.top - box.top` and `bottom` is `box.bottom - scroller.bottom` (positive passes an edge; null in none). */
-type LungeFrame = { seat: number; obstacle: number; reach: number; clip: { top: number; bottom: number } | null };
+ * scroller: `top` is `scroller.top - box.top` and `bottom` is `box.bottom - scroller.bottom` (positive passes an edge) and `shown` is
+ * the share of the card's height between those edges (null in none). */
+type LungeFrame = { seat: number; obstacle: number; reach: number; clip: { top: number; bottom: number; shown: number } | null };
 
 /** Pick one of the viewer's creatures on a running declare-attackers board and follow its lunge, 40 ms at a time, on a controlled
  * clock. `pick` names which creature: one with nothing in front of it, one with a card of the next line over it, or the last one in
@@ -1873,7 +1874,10 @@ async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "l
       }));
       const reach = -matrix.m42 + (Math.hypot(matrix.a, matrix.b) - 1) * self.offsetHeight / 2;
       const scroller = self.closest<HTMLElement>("[data-card-swing-clip]")?.getBoundingClientRect() ?? null;
-      const clip = scroller ? { top: scroller.top - box.top, bottom: box.bottom - scroller.bottom } : null;
+      const clip = scroller ? {
+        top: scroller.top - box.top, bottom: box.bottom - scroller.bottom,
+        shown: (Math.min(box.bottom, scroller.bottom) - Math.max(box.top, scroller.top)) / box.height,
+      } : null;
       return { seat: area.getBoundingClientRect().top - box.top, obstacle, reach, clip };
     }, id!));
   }
@@ -2283,27 +2287,29 @@ for (const [width, height] of [[375, 812], [390, 844]] as const) {
 
 // Red proof: the same scroller's edge for a lunge picked in the viewer's scrolling creature grid (followLunge's `clip`). Without it
 // the picked attacker steps up out of the grid's top and is cut off there; with it, the lunge only pulls back and returns to its slot.
-// Both of the grid's edges are read on every sampled frame (every 40 ms).
-for (const [width, height] of [[375, 812], [390, 844]] as const) {
-  test(`${width}x${height} 4 seats split: a picked attacker's lunge in your scrolling creature grid stays inside its top`, async ({ page }) => {
+// Both of the grid's edges are read on every sampled frame (every 40 ms). The boards have a grid taller than a card while the attackers
+// are being chosen; on a phone it is a few px high then and shows no creature at all.
+for (const [width, height, creatures] of [[768, 1024, 40], [700, 900, 24]] as const) {
+  test(`${width}x${height} 4 seats split: a picked attacker's lunge in your scrolling creature grid stays inside it`, async ({ page }) => {
     await page.setViewportSize({ width, height });
-    const setup = { seats: 4, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 8, tapped: "none", motion: true } as const;
+    const setup = { seats: 4, layout: "split", display: "art_crop", tapRotation: "mtga", creatures, tapped: "none", motion: true } as const;
     const grid = page.getByTestId("player-area-0").locator('[data-pile-layout="scroll"] [data-card-swing-clip]');
     let inGrid = false;
     const frames = await followLunge(page, setup, "front", async (id) => {
       inGrid = await grid.evaluate((box, id) => box.contains(document.querySelector(`[data-testid="player-area-0"] [data-permanent-card="${id}"]`)), id);
     });
     expect(inGrid, "the picked attacker is in the scrolling grid").toBe(true);
-    await expect(grid, "the viewer's creatures sit in the scrolling grid").toBeVisible();
-    const scroll = await grid.evaluate((box) => ({ scrollHeight: box.scrollHeight, clientHeight: box.clientHeight }));
-    expect(scroll.scrollHeight, `the grid really scrolls (scrollHeight ${scroll.scrollHeight}, clientHeight ${scroll.clientHeight})`).toBeGreaterThan(scroll.clientHeight);
     expect(frames.every((frame) => frame.clip !== null), "the picked card is in the grid on every frame").toBe(true);
+    // Without this, edges read on a grid that shows nothing would say nothing.
+    expect(Math.min(...frames.map((frame) => frame.clip!.shown)), "at least half of the card's height is inside the grid on every frame").toBeGreaterThanOrEqual(0.5);
+    const scroll = await grid.evaluate((box) => ({ scrollHeight: box.scrollHeight, clientHeight: box.clientHeight, scrollTop: box.scrollTop }));
+    expect(scroll.scrollHeight, `the grid really scrolls (scrollHeight ${scroll.scrollHeight}, clientHeight ${scroll.clientHeight})`).toBeGreaterThan(scroll.clientHeight);
+    expect(scroll.scrollTop, "the grid is not scrolled").toBe(0);
     expect(Math.min(...frames.map((frame) => frame.reach)), "the lunge runs: it pulls back, the wind-up keeping its full length with no room").toBeLessThan(-3);
-    expect(await grid.evaluate((box) => box.scrollTop), "the grid is not scrolled").toBe(0);
-    expect(Math.abs(settled(frames)), "it comes back to its slot").toBeLessThan(3);
-    expect(Math.max(...frames.map((frame) => frame.clip!.bottom)), "px of the attacker below the grid's bottom edge").toBeLessThanOrEqual(1);
     const past = Math.max(...frames.map((frame) => frame.clip!.top));
     expect(past, `px of the attacker above the grid's top edge (per frame: ${frames.map((frame) => frame.clip!.top.toFixed(1)).join(", ")})`).toBeLessThanOrEqual(1);
+    expect(Math.max(...frames.map((frame) => frame.clip!.bottom)), "px of the attacker below the grid's bottom edge").toBeLessThanOrEqual(1);
+    expect(Math.abs(settled(frames)), "it comes back to its slot").toBeLessThan(3);
   });
 }
 
