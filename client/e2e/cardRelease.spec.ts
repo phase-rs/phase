@@ -888,12 +888,13 @@ test.describe("desktop, a drop while a played card still fades", () => {
       await page.clock.runFor(16);
       return page.locator(leaving).count();
     }, { intervals: [50] }).toBe(1);
-    // Take the points right before pressing, once the hand has stopped moving: the same places in two frames.
+    // Take the points right before pressing, once the cards have their places across: the same in two frames.
+    // Their height settles later than the played card's exit ends.
     let places = "";
     await expect.poll(async () => {
       await page.clock.runFor(16);
       const last = places;
-      places = await page.locator("[data-hand-card]:not([inert] *)").evaluateAll((cards) => JSON.stringify(cards.map((card) => card.getBoundingClientRect())));
+      places = await page.locator("[data-hand-card]:not([inert] *)").evaluateAll((cards) => cards.map((card) => Math.round(card.getBoundingClientRect().left)).join());
       return places === last;
     }, { intervals: [16] }).toBe(true);
     const grab = await pointOn(page, third);
