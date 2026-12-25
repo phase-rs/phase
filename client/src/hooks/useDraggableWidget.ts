@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { type MotionStyle, type MotionValue, type PanInfo, useMotionValue } from "framer-motion";
 
 import { useUiStore } from "../stores/uiStore.ts";
@@ -113,33 +113,37 @@ function measureOwnLimits(el: HTMLElement | null): WidgetReleaseLimits | undefin
   return { left, right, top, bottom };
 }
 
-/** `measureOwnLimits` when the widget appears and whenever it or the board changes size (a window
- *  resize, the log opening, a pile filling); a drop measures again itself. Never per frame. */
+/** `measureOwnLimits` when the widget appears, when it or the board changes size (a window resize,
+ *  the log opening, a pile filling), when focus enters it (its dock can move with nothing resizing)
+ *  and at a drop, through the returned function. Never per frame. */
 function useOwnReleaseLimits(
   ref: React.RefObject<HTMLDivElement | null>, enabled: boolean, scale: number,
-): WidgetReleaseLimits | undefined {
+): [WidgetReleaseLimits | undefined, () => WidgetReleaseLimits | undefined] {
   const [limits, setLimits] = useState<WidgetReleaseLimits>();
-  useEffect(() => {
+  const measure = useCallback(() => {
+    const next = measureOwnLimits(ref.current);
+    setLimits((prev) => (prev && next && prev.left === next.left && prev.right === next.right
+      && prev.top === next.top && prev.bottom === next.bottom ? prev : next));
+    return next;
+  }, [ref]);
+  useLayoutEffect(() => {
     const el = ref.current;
     const board = el?.closest<HTMLElement>("[data-game-board-column]");
     if (!enabled || !el || !board || typeof ResizeObserver === "undefined") return;
     let frame = 0;
-    const measure = () => {
-      frame = 0;
-      const next = measureOwnLimits(el);
-      setLimits((prev) => (prev && next && prev.left === next.left && prev.right === next.right
-        && prev.top === next.top && prev.bottom === next.bottom ? prev : next));
-    };
-    const schedule = () => { frame ||= requestAnimationFrame(measure); };
+    const schedule = () => { frame ||= requestAnimationFrame(() => { frame = 0; measure(); }); };
     const observer = new ResizeObserver(schedule);
     for (const watched of [el, board, ...el.children]) observer.observe(watched);
-    schedule();
+    el.addEventListener("focusin", schedule);
+    // Before the first paint, so a place saved off the board is never drawn there.
+    measure();
     return () => {
       observer.disconnect();
+      el.removeEventListener("focusin", schedule);
       cancelAnimationFrame(frame);
     };
-  }, [ref, enabled, scale]);
-  return enabled ? limits : undefined;
+  }, [ref, enabled, scale, measure]);
+  return [enabled ? limits : undefined, measure];
 }
 
 /** Widgets that support a whole-box `transform: scale()` (the ones with a scale
@@ -184,7 +188,7 @@ export function useDraggableWidget(
   } | null>(null);
   const { left, right, top, bottom } = offsetBounds ?? {};
   const measuresOwn = offsetBounds === undefined && releaseLimits === undefined;
-  const ownLimits = useOwnReleaseLimits(ref, measuresOwn, scale);
+  const [ownLimits, measureOwn] = useOwnReleaseLimits(ref, measuresOwn, scale);
   const limits = releaseLimits ?? ownLimits;
   const limitLeft = limits?.left;
   const limitRight = limits?.right;
@@ -315,7 +319,7 @@ export function useDraggableWidget(
       x.stop();
       y.stop();
     } else {
-      const fit = (measuresOwn ? measureOwnLimits(ref.current) : undefined)
+      const fit = (measuresOwn ? measureOwn() : undefined)
         ?? { left: limitLeft ?? -Infinity, right: limitRight ?? Infinity, top: limitTop ?? -Infinity, bottom: limitBottom ?? Infinity };
       // A drop past a limit lands at it; Framer's release animation must not restore the drop.
       const fittedX = Math.max(fit.left, Math.min(fit.right, dx));
@@ -335,7 +339,7 @@ export function useDraggableWidget(
     dragInProgress.current = false;
     fittedDragSample.current = null;
     setDragging(false);
-  }, [persist, x, y, measureAnchor, left, right, top, bottom, limitLeft, limitRight, limitTop, limitBottom, measuresOwn]);
+  }, [persist, x, y, measureAnchor, left, right, top, bottom, limitLeft, limitRight, limitTop, limitBottom, measuresOwn, measureOwn]);
 
   // In edit mode, a functional control (rail button, pile, stack/log) is
   // drag-only — swallow the click so a reposition tap can't also fire its action.

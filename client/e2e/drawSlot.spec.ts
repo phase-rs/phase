@@ -589,7 +589,7 @@ for (const widget of [
   { name: "the opponent's piles", zone: "opponentPiles", width: 1920, seats: 2, at: (offset: object) => ({ widgets: { opponentPiles: offset } }), off: { dx: 900, dy: 2000 }, within: { dx: -60, dy: 60 } },
   { name: "the opponent's HUD", zone: "opponentHud", width: 1920, seats: 2, at: (offset: object) => hudAt("oneVsOne", offset), off: { dx: 2500, dy: 0 }, within: { dx: 60, dy: 40 }, plate: true },
   { name: "the opponents' tabs", zone: "opponentHud", width: 1920, seats: 3, at: (offset: object) => hudAt("multiplayer", offset), off: { dx: 2500, dy: 1500 }, within: { dx: 0, dy: 40 } },
-  { name: "the stacked player HUD", zone: "playerHud", width: 900, seats: 2, at: (offset: object) => ({ widgets: { playerHud: offset } }), off: { dx: 2500, dy: 900 }, within: { dx: 0, dy: -40 } },
+  { name: "the stacked player HUD", zone: "playerHud", width: 900, seats: 2, at: (offset: object) => ({ widgets: { playerHud: offset } }), off: { dx: 2500, dy: 900 }, within: { dx: 0, dy: -40 }, dockMoves: "[data-player-hud-anchor]" },
 ]) {
   test.describe(widget.name, () => {
     const open = async (page: Page, preferences: Record<string, unknown>) => {
@@ -624,6 +624,16 @@ for (const widget of [
       }
       expect(reached).toBe(true);
       expect(await scrolledBoxes(page)).toEqual([]);
+      if (!widget.dockMoves) return;
+      // The HUD's row can move during play with nothing resizing: focus entering it fits it again.
+      await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+      await page.addStyleTag({ content: `${widget.dockMoves} { translate: 0 200px; }` });
+      reached = null;
+      for (let press = 0; press < 80 && reached === null; press++) {
+        await page.keyboard.press("Tab");
+        reached = await inZone() === null ? null : true;
+      }
+      await expect.poll(inZone).toBe(true);
     });
 
     test("saved on the board, stays exactly there", async ({ page }) => {
