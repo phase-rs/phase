@@ -99,7 +99,19 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// (CR 608.2c), and counts the flips of a finished run for the instructions after it
 /// (Yusri, Fortune's Flame). Earlier formats read another amount; `ReplayPlayer` rejects
 /// such a recording at the answer to that number choice.
-pub const REPLAY_FORMAT_VERSION: u32 = CHOSEN_NUMBER_COUNT_FORMAT_VERSION;
+/// Version 19 gives a spell the target player its leading "if target player has exactly N
+/// life" names, and checks that life total as the spell resolves (CR 601.2c, CR 608.2c;
+/// Hidetsugu's Second Rite). Earlier formats cast such a spell without a target, and it dealt
+/// its damage to its caster at any life total. `ReplayPlayer` rejects such a recording at the
+/// first action that needs the target already chosen: one the target prompt does not accept,
+/// or, when only one player is a legal target, the step that casts the spell. At the prompt a
+/// preference change, `CancelCast` and a concession that ends the game still replay; one that
+/// closes the prompt without ending the game is rejected. Not detected: an effect that must
+/// cast the spell while no player is a legal target no longer casts it.
+pub const REPLAY_FORMAT_VERSION: u32 = TARGET_LIFE_CHECK_FORMAT_VERSION;
+
+/// First format version in which "if target player has exactly N life" targets that player.
+pub const TARGET_LIFE_CHECK_FORMAT_VERSION: u32 = 19;
 
 /// First format version in which "that many" after a lone number choice is that number.
 pub const CHOSEN_NUMBER_COUNT_FORMAT_VERSION: u32 = 18;

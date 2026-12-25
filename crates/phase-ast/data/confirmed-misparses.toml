@@ -850,7 +850,6 @@ face = [
   { key = "hidden stag", class = "missing_effect", clauses = ["Whenever an opponent plays a land, if this permanent is an enchantment, it becomes a 3/2 Elk Beast creature.", "Whenever you play a land, if this permanent is a creature, it becomes an enchantment."] },
   { key = "hide in plain sight", class = "missing_effect", clauses = ["cloak two of them", "put the rest on the bottom of your library in a random order."] },
   { key = "hidetsugu's poison rite", class = "target_wrong", clauses = ["Target player with exactly seven poison counters loses the game."] },
-  { key = "hidetsugu's second rite", class = "condition_wrong", clauses = ["If target player has exactly 10 life, Hidetsugu's Second Rite deals 10 damage to that player."] },
   { key = "hidetsugu, devouring chaos", class = "wrong_object", clauses = ["When you exile a nonland card this way, Hidetsugu deals damage equal to the exiled card's mana value to any target."] },
   { key = "higher level zone monster", class = "missing_effect", clauses = ["and it's the colors of your choice in addition to its other colors."] },
   { key = "hinata, dawn-crowned", class = "wrong_count", clauses = ["Spells you cast cost {1} less to cast for each target.", "Spells your opponents cast cost {1} more to cast for each target."] },

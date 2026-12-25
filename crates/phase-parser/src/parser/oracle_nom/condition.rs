@@ -5588,17 +5588,22 @@ fn parse_life_predicate(rest: &str, player: PlayerScope) -> Option<(&str, Static
         }
     }
 
-    // CR 119 + CR 603.4: "N or less life" / "N or more life" → scalar
-    // comparison against the scoped player's life total. Ezio Auditore da
-    // Firenze canonical for the LE arm.
-    let (after_n, n) = parse_number(rest).ok()?;
-    if let Ok((rest, comparator)) = parse_life_threshold_suffix(after_n) {
-        return Some((
-            rest,
-            make_quantity_comparison(QuantityRef::LifeTotal { player }, comparator, n),
-        ));
-    }
-    None
+    // CR 119 + CR 603.4 + CR 608.2c: "exactly N life" / "N or less life" / "N or more life"
+    // → scalar comparison against the scoped player's life total. Hidetsugu's
+    // Second Rite is canonical for the EQ arm, Ezio Auditore da Firenze for LE.
+    let (rest, (n, comparator)) = alt((
+        map(
+            delimited(tag("exactly "), parse_number, tag(" life")),
+            |n| (n, Comparator::EQ),
+        ),
+        (parse_number, parse_life_threshold_suffix),
+    ))
+    .parse(rest)
+    .ok()?;
+    Some((
+        rest,
+        make_quantity_comparison(QuantityRef::LifeTotal { player }, comparator, n),
+    ))
 }
 
 /// CR 102.2 / CR 102.3 + CR 608.2c: Parse a relationship-qualified predicate
@@ -15631,6 +15636,34 @@ mod tests {
             }
             other => panic!("expected QuantityComparison, got {other:?}"),
         }
+    }
+
+    /// CR 119: "exactly N life" compares for equality, beside the "N or less" and
+    /// "N or more" tails. Hidetsugu's Second Rite prints the "target player" subject.
+    #[test]
+    fn target_player_life_predicate_reads_exact_and_threshold_totals() {
+        for (text, comparator) in [
+            ("if target player has exactly 10 life", Comparator::EQ),
+            ("if target player has 10 or less life", Comparator::LE),
+            ("if target player has 10 or more life", Comparator::GE),
+        ] {
+            assert_eq!(
+                parse_condition(text),
+                Ok((
+                    "",
+                    make_quantity_comparison(
+                        QuantityRef::LifeTotal {
+                            player: PlayerScope::Target,
+                        },
+                        comparator,
+                        10,
+                    )
+                )),
+                "{text}"
+            );
+        }
+        assert!(parse_condition("if target player has exactly 10 or less life").is_err());
+        assert!(parse_condition("if target player has 10 life").is_err());
     }
 
     /// CR 119 + CR 603.4: sibling for the GE arm of the life-predicate
