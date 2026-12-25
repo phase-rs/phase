@@ -6,7 +6,7 @@ import type { BoardArcRequest } from "../../../animation/presenters/types.ts";
 import { CastArcAnimation } from "../CastArcAnimation.tsx";
 
 vi.mock("../../card/CardBackFallback.tsx", () => ({ CardBackFallback: () => <span>Card back</span> }));
-vi.mock("../ResolvedAnimationImage.tsx", () => ({ ResolvedAnimationImage: ({ size, fallback }: { size: string; fallback: ReactNode }) => <span data-size={size}>Card face<span data-testid="fallback">{fallback}</span></span> }));
+vi.mock("../ResolvedAnimationImage.tsx", () => ({ ResolvedAnimationImage: ({ size, fallback }: { size: string; fallback: ReactNode }) => <span data-size={size}>Card face<img alt="" /><span data-testid="fallback">{fallback}</span></span> }));
 
 afterEach(() => {
   cleanup();
@@ -159,6 +159,56 @@ it("rests a landed copy on its entry until the entry can take over", () => {
   expect(document.querySelector<HTMLElement>("[data-board-card-flight]")!.style.transform).toContain("translate(205px, 37.5px)");
   holding = false;
   advance(416);
+  expect(onComplete).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the departure face past the midpoint until the arrival picture decodes, then swaps while holding", async () => {
+  const { advance } = frames();
+  const from = { x: 40, y: 270, w: 90, h: 64, angleDeg: 0 };
+  const face = { objectId: 7, cardName: "Shivan Dragon", faceIndex: 0, isToken: false };
+  let holding = true;
+  const onComplete = vi.fn();
+  render(<CastArcAnimation snapshot={face} mode="activation-copy" onComplete={onComplete} board={{
+    objectId: 7, snapshotSeq: 1, from, aim: () => ({ x: 250, y: 100, w: 90, h: 125, angleDeg: 0 }),
+    holdLanding: () => holding, accepts: () => true, stillThere: () => true, endFace: face,
+    imageSize: "art_crop", arrivalImageSize: "normal",
+  }} />);
+  const [arrival, departure] = Array.from(
+    document.querySelector<HTMLElement>("[data-board-card-flight]")!.firstElementChild!.children,
+  ) as HTMLElement[];
+  const picture = arrival.querySelector("img")!;
+  let loaded = false;
+  Object.defineProperties(picture, {
+    complete: { configurable: true, get: () => loaded },
+    naturalWidth: { configurable: true, get: () => (loaded ? 488 : 0) },
+  });
+  picture.decode = vi.fn(() => Promise.resolve());
+
+  advance(0);
+  advance(0);
+  advance(200);
+  // Past the midpoint, the board's crop is still the only picture to show.
+  expect(arrival.style.visibility).toBe("hidden");
+  expect(departure.style.visibility).toBe("inherit");
+  advance(264);
+  expect(onComplete).not.toHaveBeenCalled();
+  expect(arrival.style.visibility).toBe("hidden");
+  expect(departure.style.visibility).toBe("inherit");
+
+  loaded = true;
+  advance(280);
+  // Loaded is not decoded yet: this frame still shows the departure face.
+  expect(arrival.style.visibility).toBe("hidden");
+  expect(departure.style.visibility).toBe("inherit");
+  await Promise.resolve();
+  await Promise.resolve();
+  advance(296);
+  expect(arrival.style.visibility).toBe("inherit");
+  expect(departure.style.visibility).toBe("hidden");
+  expect(onComplete).not.toHaveBeenCalled();
+
+  holding = false;
+  advance(320);
   expect(onComplete).toHaveBeenCalledTimes(1);
 });
 

@@ -83,7 +83,8 @@ export function presentActivationCopy(effect: StepEffect, context: ChoreographyC
     startBack: back, endBack: back, endFace: face,
     // The board shows a token's full picture in both displays.
     imageSize: usePreferencesStore.getState().battlefieldCardDisplay === "art_crop" && !face?.isToken ? "art_crop" : "normal",
-    // The copy leaves as the board shows the permanent and lands as the stack entry's printed card.
+    // A face-up copy leaves as the board shows the permanent and lands as the stack entry's printed card.
+    // A face-down source's copy keeps the back or marker the board shows, not the entry's printed card.
     arrivalImageSize: "normal",
     accepts: (game, presentedEvents) => game === post && !!presentedEvents?.has(event) && stillThere(game),
     stillThere,

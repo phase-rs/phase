@@ -9,6 +9,7 @@ import type { BackPresentation } from "../../services/sleeves.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import type { BoardFlightLayer } from "../../animation/boardMotion.ts";
 import { CardBackFallback } from "../card/CardBackFallback.tsx";
+import { cardImageDecoded } from "../card/DecodedCardImage.tsx";
 import type { CardPose } from "./cardVfx/cardAnchors.ts";
 import { opponentRowStripProgress, useOpponentRowFlight } from "./opponentRowFlight.ts";
 
@@ -90,6 +91,8 @@ export function CastArcAnimation({
     const origin = board.from;
     const duration = boardFlightMs(mode) * timeScale;
     const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * timeScale : 0;
+    const departureSize = board.imageSize ?? "normal";
+    const waitsForArrival = (board.arrivalImageSize ?? departureSize) !== departureSize;
     let began = board.timing?.startedAtMs;
     // A flight with no given timing starts its clock on the tick after its first paint. A frame's
     // timestamp is when it began, which after a long task is well before anything was shown.
@@ -111,8 +114,12 @@ export function CastArcAnimation({
         const hue = wash.look === "water" ? amount * 160 : 0;
         node.style.filter = `grayscale(${amount * 0.8}) brightness(${1 + amount * 0.25}) sepia(${amount * 0.2}) hue-rotate(${hue}deg)`;
       }
-      if (arrivalRef.current) arrivalRef.current.style.visibility = t >= 0.5 ? "inherit" : "hidden";
-      if (departureRef.current) departureRef.current.style.visibility = t < 0.5 ? "inherit" : "hidden";
+      // A copy that asks for another picture size keeps the departure face until the arrival decodes.
+      const arrivalImage = waitsForArrival ? arrivalRef.current?.querySelector("img") : null;
+      const arrivalDecoded = arrivalImage ? cardImageDecoded(arrivalImage) : false;
+      const showArrival = t >= 0.5 && (!waitsForArrival || arrivalDecoded);
+      if (arrivalRef.current) arrivalRef.current.style.visibility = showArrival ? "inherit" : "hidden";
+      if (departureRef.current) departureRef.current.style.visibility = showArrival ? "hidden" : "inherit";
     };
     const tick = (now: number) => {
       if (board.signal?.aborted || !(duration > 0)) {
