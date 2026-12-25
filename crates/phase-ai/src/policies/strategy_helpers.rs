@@ -11,12 +11,14 @@ use engine::types::ability::{
     TargetFilter,
 };
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::game_state::GameState;
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::{Keyword, WardCost};
+use engine::types::keywords::{Keyword, KeywordKind, WardCost};
 use engine::types::mana::ManaSourceQuantity;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 
 use crate::ability_chain::collect_chain_effects;
@@ -28,6 +30,9 @@ use crate::eval::{
 
 use super::context::PolicyContext;
 use super::fetch_land_patience::cost_sacrifices_self;
+use super::stack_awareness::{
+    can_be_destroyed, has_pending_removal, removal_step, RemovalStep, StackForecast,
+};
 
 /// Registry score-unit contract (`registry.rs`): `delta = 1.0` is one card of
 /// expected value; drawing one card is worth exactly this. Shared by
@@ -169,6 +174,41 @@ pub(crate) fn removal_target_is_worthwhile(
     !core_types.contains(&CoreType::Land) && !object.is_token
 }
 
+/// Whether nothing visible stops `removal`, aimed at the legal target
+/// `object_id`, from being what gets rid of it. Ward counts as stopping it,
+/// because the payment isn't checked (CR 702.21a), and so does a pending effect
+/// that already harms the object.
+pub(crate) fn removal_takes_effect(
+    stack: &mut StackForecast<'_>,
+    removal: &Effect,
+    object_id: ObjectId,
+) -> bool {
+    let Some(object) = stack.state().objects.get(&object_id) else {
+        return false;
+    };
+    if removal_step(removal) == Some(RemovalStep::Destroy)
+        && (!can_be_destroyed(object) || destruction_is_replaced(object))
+    {
+        return false;
+    }
+    !object.has_keyword_kind(KeywordKind::Ward) && !has_pending_removal(stack, object_id)
+}
+
+/// CR 122.1c + CR 701.19a: whether a shield counter or a regeneration shield
+/// would keep `object` on the battlefield.
+fn destruction_is_replaced(object: &GameObject) -> bool {
+    object
+        .counters(Reader::Outside)
+        .get(&CounterType::Shield)
+        .is_some_and(|&count| count > 0)
+        || object
+            .replacement_definitions
+            .iter_unchecked()
+            .any(|replacement| {
+                replacement.event == ReplacementEvent::Destroy && !replacement.is_consumed
+            })
+}
+
 /// Whether `object_id` is an opponent's land that is fully read as doing no more
 /// than make one mana or sacrifice itself: a dual, a tapland, a fetchland.
 /// Anything not read (a trigger, a static ability, a keyword, a counter, an
@@ -222,22 +262,29 @@ fn activates_on_battlefield(ability: &AbilityDefinition) -> bool {
 }
 
 /// Whether `ability` makes its land better than a basic one: a repeatable
-/// ability other than mana, or more than one mana. A fixed amount behind a mana
-/// cost is a filter land, which adds nothing; a variable amount is not
-/// (Cabal Coffers, Nykthos).
+/// ability other than mana, or repeatably more than one mana. Sacrificing the
+/// land (Crystal Vein) or using up its counters (Peat Bog) is not repeatable. A
+/// fixed amount behind a mana cost is a filter land, which adds nothing; a
+/// variable amount is not (Cabal Coffers, Nykthos).
 fn improves_land(ability: &AbilityDefinition) -> bool {
-    if !activates_on_battlefield(ability) {
+    if !activates_on_battlefield(ability) || cost_sacrifices_self(ability.cost.as_ref()) {
         return false;
     }
     if !is_mana_ability(ability) {
-        return !cost_sacrifices_self(ability.cost.as_ref());
+        return true;
     }
     let Effect::Mana { produced, .. } = &*ability.effect else {
         return false;
     };
     match mana_yield(produced) {
         ManaSourceQuantity::Fixed(amount) => {
-            amount > 1 && !ability.cost_categories().contains(&CostCategory::ManaOnly)
+            amount > 1
+                && !ability.cost_categories().iter().any(|category| {
+                    matches!(
+                        category,
+                        CostCategory::ManaOnly | CostCategory::RemovesCounters
+                    )
+                })
         }
         ManaSourceQuantity::Variable => true,
     }
