@@ -17,10 +17,10 @@ const SOURCE = 100;
 const ENTRY = 70;
 
 /** A card's picture is told apart by the name it was looked up under; `loading` holds the lookup open. */
-const lookup = vi.hoisted(() => ({ loading: false }));
+const lookup = vi.hoisted(() => ({ loading: false, noPicture: "" }));
 vi.mock("../../../hooks/useCardImage.ts", () => ({
-  useCardImage: (cardName: string, options?: { tokenImageRef?: { face_name?: string } | null }) => lookup.loading
-    ? { src: null, isLoading: true }
+  useCardImage: (cardName: string, options?: { tokenImageRef?: { face_name?: string } | null }) => lookup.loading || cardName === lookup.noPicture
+    ? { src: null, isLoading: lookup.loading }
     : { src: `/art/${encodeURIComponent(options?.tokenImageRef?.face_name ?? cardName)}.png`, isLoading: false },
 }));
 vi.mock("../../../hooks/useEngineCardData.ts", () => ({
@@ -56,6 +56,7 @@ function present(pre: GameState, post: GameState): void {
 beforeEach(() => {
   copies = [];
   lookup.loading = false;
+  lookup.noPicture = "";
   useGameStore.getState().reset();
   usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
   const permanent = document.createElement("div");
@@ -190,5 +191,143 @@ describe("where the activation copy lands", () => {
     expect(board.holdLanding?.()).toBe(true);
     now.mockReturnValue(1_400);
     expect(board.holdLanding?.(), "a picture that never comes").toBe(false);
+  });
+});
+
+/** Which pictures have arrived, told apart by the URL an image paints. */
+const unloaded = new Map<string, Array<() => void>>();
+const paintedUrl = (image: HTMLImageElement) =>
+  Object.hasOwn(image, "currentSrc") ? image.currentSrc : image.getAttribute("src") ?? "";
+function arrives(url: string): void {
+  const waiting = unloaded.get(url) ?? [];
+  unloaded.delete(url);
+  for (const resolve of waiting) resolve();
+}
+
+/** What the flight shows: its upper layer while that can be seen, else the one under it. */
+function onScreenPicture(): string {
+  const flight = document.querySelector("[data-board-card-flight]")!;
+  const [under, over] = Array.from(flight.firstElementChild!.children) as HTMLElement[];
+  const layer = over.style.visibility !== "hidden" && over.style.opacity !== "0" ? over : under;
+  const hidden = (element: HTMLElement | null): boolean =>
+    element !== null && element !== flight && (element.style.visibility === "hidden" || hidden(element.parentElement));
+  const images = Array.from(layer.querySelectorAll("img")).filter((image) => !hidden(image) && image.getAttribute("src"));
+  return images.at(-1)?.getAttribute("src") ?? layer.textContent ?? "";
+}
+
+describe("the handover to the stack row", () => {
+  let clock = 0;
+  let pending: FrameRequestCallback | undefined;
+  beforeEach(() => {
+    clock = 0;
+    pending = undefined;
+    unloaded.clear();
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => { pending = callback; return 1; });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => { pending = undefined; });
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const loaded = (image: HTMLImageElement) => !!image.getAttribute("src") && !unloaded.has(paintedUrl(image));
+    vi.spyOn(HTMLImageElement.prototype, "complete", "get").mockImplementation(function (this: HTMLImageElement) { return loaded(this); });
+    vi.spyOn(HTMLImageElement.prototype, "naturalWidth", "get").mockImplementation(function (this: HTMLImageElement) { return loaded(this) ? 488 : 0; });
+    HTMLImageElement.prototype.decode = function (this: HTMLImageElement) {
+      const waiting = unloaded.get(paintedUrl(this));
+      return waiting ? new Promise<void>((resolve) => waiting.push(resolve)) : Promise.resolve();
+    };
+  });
+  afterEach(() => { Reflect.deleteProperty(HTMLImageElement.prototype, "decode"); });
+
+  /** Clone, on the board as Bomat Courier, activates the Courier's ability; its row is on the stack. */
+  function cloneActivates() {
+    const post = buildGameState({ objects: buildObjectMap(object("Clone", "Graveyard", 3)), stack: [stackEntry] });
+    present(buildGameState({ objects: buildObjectMap(object("Bomat Courier", "Battlefield", 2)), stack: [] }), post);
+    useGameStore.setState({ gameState: post });
+    const [copy] = copies;
+    const row = render(<StackEntry entry={stackEntry} index={0} isTop isPending={false} cardSize={{ width: 112, height: 156 }} />);
+    const element = row.container.querySelector<HTMLElement>("[data-stack-entry]")!;
+    element.getBoundingClientRect = () => new DOMRect(600, 100, 112, 156);
+    return { ...copy, element };
+  }
+
+  /** Runs the flight as the app does: it is gone as soon as it says it is done. */
+  async function fly({ face, board }: Copy, onFrame: () => void = () => {}) {
+    let doneAt: number | undefined;
+    let askedAt: number | undefined;
+    const flight = render(<CastArcAnimation snapshot={face} mode="activation-copy" onComplete={() => { doneAt ??= clock; }}
+      board={{ ...board, holdLanding: () => { askedAt ??= clock; return board.holdLanding!(); } }} />);
+    let shown = "";
+    for (; doneAt === undefined && clock <= 2_000; clock += 10) {
+      await act(async () => {
+        onFrame();
+        const frame = pending;
+        pending = undefined;
+        frame?.(clock);
+        await Promise.resolve();
+      });
+      if (doneAt === undefined) shown = onScreenPicture();
+      else break;
+    }
+    flight.unmount();
+    return { shown, doneAt, askedAt };
+  }
+
+  it("arrives with the row's small picture while the flight's own is still loading", async () => {
+    unloaded.set("/art/Clone.png", []);
+    const copy = cloneActivates();
+    Object.defineProperty(copy.element.querySelector("img")!, "currentSrc", { value: "/art/Clone-small.png" });
+    const { shown, doneAt } = await fly(copy);
+    expect(doneAt).toBeDefined();
+    expect(shown).toBe("/art/Clone-small.png");
+  });
+
+  it("ends the hold and a late fade at the same deadline", async () => {
+    unloaded.set("/art/Clone.png", []);
+    unloaded.set("/art/row.png", []);
+    const copy = cloneActivates();
+    Object.defineProperty(copy.element.querySelector("img")!, "currentSrc", { value: "/art/row.png" });
+    let asked: number | undefined;
+    const holdLanding = copy.board.holdLanding!;
+    copy.board.holdLanding = () => { asked ??= clock; return holdLanding(); };
+    const { doneAt, askedAt } = await fly(copy, () => {
+      if (asked !== undefined && clock >= asked + 380) arrives("/art/Clone.png");
+    });
+    expect(doneAt).toBeGreaterThanOrEqual(askedAt! + 390);
+    expect(doneAt).toBeLessThanOrEqual(askedAt! + 416);
+  });
+
+  it("crosses to Clone over a collapsed stack, which shows no row", async () => {
+    const copy = cloneActivates();
+    const tab = document.createElement("div");
+    tab.setAttribute("data-testid", "stack-collapsed-tab");
+    tab.getBoundingClientRect = () => new DOMRect(900, 200, 40, 90);
+    document.body.append(tab);
+    const { shown } = await fly(copy);
+    expect(shown).toBe("/art/Clone.png");
+  });
+
+  it("arrives as the name tile when the row has no picture", async () => {
+    lookup.noPicture = "Clone";
+    const { shown, doneAt } = await fly(cloneActivates());
+    expect(doneAt).toBeDefined();
+    expect(shown).toContain("Clone");
+  });
+
+  // The fitted creature row scrolls with these attributes and no other mark.
+  it("sends no copy from a creature the fitted row has scrolled out of sight", () => {
+    const row = document.createElement("div");
+    row.setAttribute("data-battlefield-row", "creatures");
+    row.style.overflowY = "auto";
+    row.getBoundingClientRect = () => new DOMRect(0, 250, 800, 100);
+    const permanent = document.querySelector<HTMLElement>("[data-permanent-card]")!;
+    row.append(permanent);
+    document.body.append(row);
+    const activate = () => present(
+      buildGameState({ objects: buildObjectMap(object("Giant Killer", "Battlefield", 2)), stack: [] }),
+      buildGameState({ objects: buildObjectMap(object("Giant Killer", "Battlefield", 2)), stack: [stackEntry] }),
+    );
+    permanent.getBoundingClientRect = () => new DOMRect(300, 380, 90, 64);
+    activate();
+    expect(copies).toHaveLength(0);
+    permanent.getBoundingClientRect = () => new DOMRect(300, 260, 90, 64);
+    activate();
+    expect(copies).toHaveLength(1);
   });
 });
