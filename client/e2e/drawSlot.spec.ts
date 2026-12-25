@@ -20,7 +20,7 @@ const forest = {
 
 const LIBRARY = 10;
 
-function drawState(handSize: number, active: number, seats: number) {
+function drawState(handSize: number, active: number, seats: number, inGraveyard = 0) {
   const objects: Record<number, unknown> = {};
   let next = 1;
   const add = (owner: number, zone: string) => {
@@ -40,7 +40,7 @@ function drawState(handSize: number, active: number, seats: number) {
     ...native.players[0], id,
     hand: Array.from({ length: id === active ? handSize : 2 }, () => add(id, "Hand")),
     library: Array.from({ length: LIBRARY }, () => add(id, "Library")),
-    graveyard: [],
+    graveyard: Array.from({ length: inGraveyard }, () => add(id, "Graveyard")),
   }));
   return {
     ...native, rng_seed: 1, turn_number: 3 + active, active_player: active, phase: "Upkeep",
@@ -108,7 +108,7 @@ function flightSteps(trail: readonly TrailPoint[], toggleAt: number) {
 }
 
 async function load(
-  page: Page, handSize: number, active: number, preferences: Record<string, unknown> = {}, seats = 2,
+  page: Page, handSize: number, active: number, preferences: Record<string, unknown> = {}, seats = 2, inGraveyard = 0,
 ) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -129,7 +129,7 @@ async function load(
   }, preferences);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(drawState(handSize, active, seats)));
+  await page.getByRole("textbox").fill(JSON.stringify(drawState(handSize, active, seats, inGraveyard)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await page.mouse.move(10, 10);
 }
@@ -505,10 +505,10 @@ async function tabToEndTurn(page: Page) {
   });
 }
 
-/** How far the action rail is drawn from its dock. */
-function railOffset(page: Page) {
-  return page.locator("[data-flex-zone='actionRail']").evaluate((rail) => {
-    const { transform } = getComputedStyle(rail);
+/** How far the widget in `zone` is drawn from its dock. */
+function offsetOf(page: Page, zone: string) {
+  return page.locator(`[data-flex-zone='${zone}']`).evaluate((widget) => {
+    const { transform } = getComputedStyle(widget);
     const matrix = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
     return { dx: Math.round(matrix.e), dy: Math.round(matrix.f) };
   });
@@ -538,7 +538,7 @@ test("a rail dragged to the bottom edge and saved keeps End turn on the board", 
   // The drag happened, and what was saved is where the rail stands.
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.widgets.actionRail);
   expect(saved.dy).toBeGreaterThan(0);
-  await expect.poll(() => railOffset(page)).toEqual(saved);
+  await expect.poll(() => offsetOf(page, "actionRail")).toEqual(saved);
 
   expect(await tabToEndTurn(page)).toEqual(seen);
   expect(await scrolledBoxes(page)).toEqual([]);
@@ -567,7 +567,7 @@ test("a rail saved inside the board stays where it was saved", async ({ page }) 
   await page.setViewportSize({ width: 1920, height: 1080 });
   await load(page, 7, 0, { flexLayout: { widgets: { actionRail: { dx: -300, dy: -200 } } } });
   await expect(page.getByRole("button", { name: /^End turn/ })).toBeEnabled();
-  await expect.poll(() => railOffset(page)).toEqual({ dx: -300, dy: -200 });
+  await expect.poll(() => offsetOf(page, "actionRail")).toEqual({ dx: -300, dy: -200 });
 });
 
 test.describe("an enlarged rail on a phone held upright", () => {
@@ -578,6 +578,52 @@ test.describe("an enlarged rail on a phone held upright", () => {
     expect(await tabToEndTurn(page)).toEqual(seen);
     expect(await scrolledBoxes(page)).toEqual([]);
     // A place that already shows it is left alone.
-    if (dx !== 0) expect((await railOffset(page)).dx).toBe(dx);
+    if (dx !== 0) expect((await offsetOf(page, "actionRail")).dx).toBe(dx);
   });
 });
+
+// The other widgets that can be moved and hold buttons. (The stack panel has limits of its own.)
+const hudAt = (table: "oneVsOne" | "multiplayer", offset: object) => ({ opponentHudByTableSize: { [table]: offset } });
+for (const widget of [
+  { name: "the player's piles", zone: "playerPiles", width: 1920, seats: 2, at: (offset: object) => ({ widgets: { playerPiles: offset } }), off: { dx: -900, dy: 900 }, within: { dx: 60, dy: -60 } },
+  { name: "the opponent's piles", zone: "opponentPiles", width: 1920, seats: 2, at: (offset: object) => ({ widgets: { opponentPiles: offset } }), off: { dx: 900, dy: 2000 }, within: { dx: -60, dy: 60 } },
+  { name: "the opponent's HUD", zone: "opponentHud", width: 1920, seats: 2, at: (offset: object) => hudAt("oneVsOne", offset), off: { dx: 2500, dy: 0 }, within: { dx: 60, dy: 40 } },
+  { name: "the opponents' tabs", zone: "opponentHud", width: 1920, seats: 3, at: (offset: object) => hudAt("multiplayer", offset), off: { dx: 2500, dy: 1500 }, within: { dx: 0, dy: 40 } },
+  { name: "the stacked player HUD", zone: "playerHud", width: 900, seats: 2, at: (offset: object) => ({ widgets: { playerHud: offset } }), off: { dx: 2500, dy: 900 }, within: { dx: 0, dy: -40 } },
+]) {
+  test.describe(widget.name, () => {
+    const open = async (page: Page, preferences: Record<string, unknown>) => {
+      await page.setViewportSize({ width: widget.width, height: widget.width === 900 ? 700 : 1080 });
+      await load(page, 7, 0, { multiplayerBoardLayout: "focused", ...preferences }, widget.seats, 1);
+      await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+    };
+
+    test("saved off the screen, has the button Tab reaches on the board", async ({ page }) => {
+      await open(page, { flexLayout: widget.at(widget.off) });
+      const inZone = () => page.evaluate((zone) => {
+        const focused = document.activeElement;
+        if (!focused?.closest(`[data-flex-zone='${zone}']`)) return null;
+        const box = focused.getBoundingClientRect();
+        const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+        return box.left >= column.left - 1 && box.right <= column.right + 1 && box.top >= column.top - 1 && box.bottom <= column.bottom + 1;
+      }, widget.zone);
+      let reached: boolean | null = null;
+      for (let press = 0; press < 80 && reached === null; press++) {
+        await page.keyboard.press("Tab");
+        reached = await inZone();
+      }
+      expect(reached).toBe(true);
+      expect(await scrolledBoxes(page)).toEqual([]);
+    });
+
+    test("saved on the board, stays exactly there", async ({ page }) => {
+      await open(page, { flexLayout: widget.at(widget.within) });
+      await expect.poll(() => offsetOf(page, widget.zone)).toEqual(widget.within);
+    });
+
+    test("never moved, stays docked", async ({ page }) => {
+      await open(page, {});
+      await expect.poll(() => offsetOf(page, widget.zone)).toEqual({ dx: 0, dy: 0 });
+    });
+  });
+}

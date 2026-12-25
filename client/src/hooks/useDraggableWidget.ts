@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type MotionStyle, type MotionValue, type PanInfo, useMotionValue } from "framer-motion";
 
 import { useUiStore } from "../stores/uiStore.ts";
@@ -70,6 +70,77 @@ function useTargetOffset(target: DraggableTarget): WidgetOffset | undefined {
   );
 }
 
+/** The offsets along one axis that keep the span `from`–`to` inside the board. The dock (0) is always
+ *  allowed; along an axis where the span is larger than the board, the dock is the only place. */
+function keptOffsets(from: number, to: number, boardFrom: number, boardTo: number): [number, number] {
+  if (to - from > boardTo - boardFrom) return [0, 0];
+  return [Math.min(0, Math.round(boardFrom - from)), Math.max(0, Math.round(boardTo - to))];
+}
+
+/**
+ * Release limits for a widget with none of its own: its buttons stay inside the board column, which
+ * clips, so that none can take focus unseen. Measured on the buttons, not the widget's box, which
+ * may span far more than it draws; a button scrolled out of a list inside the widget does not count.
+ */
+function measureOwnLimits(el: HTMLElement | null): WidgetReleaseLimits | undefined {
+  const board = el?.closest<HTMLElement>("[data-game-board-column]");
+  if (!el || !board) return undefined;
+  const boxes = Array.from(el.querySelectorAll<HTMLElement>("button, a[href], input, select, [tabindex]:not([tabindex='-1'])"))
+    .map((control) => {
+      let { left, right, top, bottom } = control.getBoundingClientRect();
+      for (let list = control.parentElement; list && list !== el; list = list.parentElement) {
+        const { overflowX, overflowY } = getComputedStyle(list);
+        const clip = list.getBoundingClientRect();
+        if (overflowX === "auto" || overflowX === "scroll") [left, right] = [Math.max(left, clip.left), Math.min(right, clip.right)];
+        if (overflowY === "auto" || overflowY === "scroll") [top, bottom] = [Math.max(top, clip.top), Math.min(bottom, clip.bottom)];
+      }
+      return { left, right, top, bottom };
+    })
+    .filter((box) => box.right > box.left && box.bottom > box.top);
+  if (!boxes.length) return undefined;
+  const room = board.getBoundingClientRect();
+  const { transform } = getComputedStyle(el);
+  const { e: dx, f: dy } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+  const [left, right] = keptOffsets(
+    Math.min(...boxes.map((box) => box.left)) - dx, Math.max(...boxes.map((box) => box.right)) - dx,
+    room.left, room.right,
+  );
+  const [top, bottom] = keptOffsets(
+    Math.min(...boxes.map((box) => box.top)) - dy, Math.max(...boxes.map((box) => box.bottom)) - dy,
+    room.top, room.bottom,
+  );
+  return { left, right, top, bottom };
+}
+
+/** `measureOwnLimits` when the widget appears and whenever it or the board changes size (a window
+ *  resize, the log opening, a pile filling); a drop measures again itself. Never per frame. */
+function useOwnReleaseLimits(
+  ref: React.RefObject<HTMLDivElement | null>, enabled: boolean, scale: number,
+): WidgetReleaseLimits | undefined {
+  const [limits, setLimits] = useState<WidgetReleaseLimits>();
+  useEffect(() => {
+    const el = ref.current;
+    const board = el?.closest<HTMLElement>("[data-game-board-column]");
+    if (!enabled || !el || !board || typeof ResizeObserver === "undefined") return;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const next = measureOwnLimits(el);
+      setLimits((prev) => (prev && next && prev.left === next.left && prev.right === next.right
+        && prev.top === next.top && prev.bottom === next.bottom ? prev : next));
+    };
+    const schedule = () => { frame ||= requestAnimationFrame(measure); };
+    const observer = new ResizeObserver(schedule);
+    for (const watched of [el, board, ...el.children]) observer.observe(watched);
+    schedule();
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [ref, enabled, scale]);
+  return enabled ? limits : undefined;
+}
+
 /** Widgets that support a whole-box `transform: scale()` (the ones with a scale
  *  stepper in the edit toolbar). Their keys are both `FlexWidgetKey` and
  *  `FlexScaleKey`, so the lookup below narrows safely. */
@@ -111,10 +182,13 @@ export function useDraggableWidget(
     screenX: number; screenY: number;
   } | null>(null);
   const { left, right, top, bottom } = offsetBounds ?? {};
-  const limitLeft = releaseLimits?.left;
-  const limitRight = releaseLimits?.right;
-  const limitTop = releaseLimits?.top;
-  const limitBottom = releaseLimits?.bottom;
+  const measuresOwn = offsetBounds === undefined && releaseLimits === undefined;
+  const ownLimits = useOwnReleaseLimits(ref, measuresOwn, scale);
+  const limits = releaseLimits ?? ownLimits;
+  const limitLeft = limits?.left;
+  const limitRight = limits?.right;
+  const limitTop = limits?.top;
+  const limitBottom = limits?.bottom;
   const bounded = offsetBounds !== undefined;
   const measureAnchor = useCallback(() => {
     const el = ref.current;
@@ -239,14 +313,16 @@ export function useDraggableWidget(
       // let it restore the pre-fit position after this drop takes ownership.
       x.stop();
       y.stop();
-    } else if (limitLeft !== undefined && limitRight !== undefined && limitTop !== undefined && limitBottom !== undefined) {
+    } else {
+      const fit = (measuresOwn ? measureOwnLimits(ref.current) : undefined)
+        ?? { left: limitLeft ?? -Infinity, right: limitRight ?? Infinity, top: limitTop ?? -Infinity, bottom: limitBottom ?? Infinity };
       // A drop past a limit lands at it; Framer's release animation must not restore the drop.
-      const fittedX = Math.max(limitLeft, Math.min(limitRight, dx));
+      const fittedX = Math.max(fit.left, Math.min(fit.right, dx));
       if (fittedX !== dx) {
         x.stop();
         dx = fittedX;
       }
-      const fittedY = Math.max(limitTop, Math.min(limitBottom, dy));
+      const fittedY = Math.max(fit.top, Math.min(fit.bottom, dy));
       if (fittedY !== dy) {
         y.stop();
         dy = fittedY;
@@ -258,7 +334,7 @@ export function useDraggableWidget(
     dragInProgress.current = false;
     fittedDragSample.current = null;
     setDragging(false);
-  }, [persist, x, y, measureAnchor, left, right, top, bottom, limitLeft, limitRight, limitTop, limitBottom]);
+  }, [persist, x, y, measureAnchor, left, right, top, bottom, limitLeft, limitRight, limitTop, limitBottom, measuresOwn]);
 
   // In edit mode, a functional control (rail button, pile, stack/log) is
   // drag-only — swallow the click so a reposition tap can't also fire its action.
