@@ -1598,6 +1598,26 @@ pub enum SeatStartingLife {
     NoLifeTotal,
 }
 
+/// Universes Beyond card policy for a game. `Allowed` (the default) is today's
+/// behaviour; `Banned` rejects any deck holding a card whose every printing is
+/// from an MTGJSON `isUniversesBeyond` set (see `CardDatabase::is_universes_beyond`).
+/// A host choice, not a CR axis — exempt from built-in/custom consistency checks
+/// exactly like `allow_debug_actions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UniversesBeyondPolicy {
+    #[default]
+    Allowed,
+    Banned,
+}
+
+impl UniversesBeyondPolicy {
+    /// Serde `skip_serializing_if` so the default omits the key on the wire.
+    pub fn is_allowed(&self) -> bool {
+        matches!(self, Self::Allowed)
+    }
+}
+
 /// Configuration for a game format, describing player counts, starting life, deck rules, etc.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
@@ -1684,6 +1704,10 @@ pub struct FormatConfig {
     /// Immutable for the life of the session.
     #[serde(default)]
     pub allow_debug_actions: bool,
+    /// Host choice (like `allow_debug_actions`): Universes Beyond cards allowed
+    /// or banned for every deck in this game. Absent in older configs = Allowed.
+    #[serde(default, skip_serializing_if = "UniversesBeyondPolicy::is_allowed")]
+    pub universes_beyond: UniversesBeyondPolicy,
     /// Present only for `GameFormat::Horde`: the per-deck Horde rules (which
     /// challenge deck, wave sizing, setup turns, life scaling, forced attackers).
     /// `None` for every other format. Mirrors the optional `archenemy_player`
@@ -2251,6 +2275,10 @@ fn built_in_axes_no_looser_than_rules(config: &FormatConfig) -> Result<(), Strin
     // allow_debug_actions: HostChoice — session capability, orthogonal to
     // format. Free.
 
+    // universes_beyond: HostChoice — card-pool policy chosen by the host,
+    // orthogonal to the format's CR axes (same class as allow_debug_actions).
+    // Free.
+
     // custom_rules: Locked (None) — the built-in arm is defined by
     // custom_rules == None; the biconditional is established upstream by
     // validate_custom_rules_consistency.
@@ -2330,6 +2358,9 @@ impl<'de> Deserialize<'de> for FormatConfig {
                 // orthogonal to format, chosen per game rather than declared
                 // by the ruleset. Every other field must match exactly.
                 expected.allow_debug_actions = config.allow_debug_actions;
+                // universes_beyond is the other host choice, not derived from
+                // the declared rules.
+                expected.universes_beyond = config.universes_beyond;
                 if config != expected {
                     // Reports the derived target values rather than dumping
                     // both whole structs: `custom_rules.legality`'s
@@ -4745,6 +4776,7 @@ impl FormatConfig {
 
     pub fn standard() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Standard,
             starting_life: 20,
             min_players: 2,
@@ -4770,6 +4802,7 @@ impl FormatConfig {
 
     pub fn commander() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Commander,
             starting_life: 40,
             min_players: 2,
@@ -4797,6 +4830,7 @@ impl FormatConfig {
     /// whose deck construction takes CR 903.13f's exceptions.
     pub fn commander_draft() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::CommanderDraft,
             // CR 903.7: each player sets their life total to 40.
             starting_life: 40,
@@ -4837,6 +4871,7 @@ impl FormatConfig {
 
     pub fn pioneer() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Pioneer,
             ..Self::standard()
         }
@@ -4845,6 +4880,7 @@ impl FormatConfig {
     /// Modern: non-rotating constructed from Mirrodin (2003) onward.
     pub fn modern() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Modern,
             ..Self::standard()
         }
@@ -4853,6 +4889,7 @@ impl FormatConfig {
     /// Premodern: community-maintained old-frame constructed through Scourge.
     pub fn premodern() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Premodern,
             ..Self::standard()
         }
@@ -4862,6 +4899,7 @@ impl FormatConfig {
     /// minus the Legacy banned list.
     pub fn legacy() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Legacy,
             ..Self::standard()
         }
@@ -4871,6 +4909,7 @@ impl FormatConfig {
     /// restricted rather than fully banned for Power Nine and similar.
     pub fn vintage() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Vintage,
             ..Self::standard()
         }
@@ -4879,6 +4918,7 @@ impl FormatConfig {
     /// Timeless: Arena's eternal non-rotating format, 60-card constructed.
     pub fn timeless() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Timeless,
             ..Self::standard()
         }
@@ -4889,6 +4929,7 @@ impl FormatConfig {
     /// Commander's structural rules (life, command zone, damage threshold).
     pub fn pauper_commander() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::PauperCommander,
             ..Self::commander()
         }
@@ -4898,6 +4939,7 @@ impl FormatConfig {
     /// life, strict duel cap, distinct banned list from regular Commander.
     pub fn duel_commander() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::DuelCommander,
             starting_life: 30,
             max_players: 2,
@@ -4909,6 +4951,7 @@ impl FormatConfig {
     /// no commander-damage loss threshold, and up to 10 sideboard cards.
     pub fn tiny_leaders() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::TinyLeaders,
             starting_life: 20,
             min_players: 2,
@@ -4938,6 +4981,7 @@ impl FormatConfig {
     /// no commander-damage threshold.
     pub fn oathbreaker() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Oathbreaker,
             starting_life: 20,
             min_players: 2,
@@ -4964,6 +5008,7 @@ impl FormatConfig {
     /// Historic: non-rotating constructed using the Arena Historic card pool.
     pub fn historic() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Historic,
             ..Self::standard()
         }
@@ -4971,6 +5016,7 @@ impl FormatConfig {
 
     pub fn pauper() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Pauper,
             ..Self::standard()
         }
@@ -4985,6 +5031,7 @@ impl FormatConfig {
     /// `GameFormat::Standard`'s own predicates.
     pub fn freeform() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Freeform,
             deck_size: DeckSizeRule::Minimum(0),
             sideboard_policy: GameFormat::Freeform.sideboard_policy(),
@@ -4998,6 +5045,7 @@ impl FormatConfig {
     /// declares as its default; the host adjusts it in the lobby.
     pub fn freeform_commander() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::FreeformCommander,
             // CR 903.7: each player sets their life total to 40.
             starting_life: 40,
@@ -5030,6 +5078,7 @@ impl FormatConfig {
     /// Uses Standard-legal card pool (CR 903 variant for Brawl).
     pub fn brawl() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Brawl,
             starting_life: 25,
             min_players: 2,
@@ -5059,6 +5108,7 @@ impl FormatConfig {
     /// Brawl" — distinct from 60-card Standard Brawl).
     pub fn historic_brawl() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::HistoricBrawl,
             deck_size: DeckSizeRule::Exactly(100),
             ..Self::brawl()
@@ -5067,6 +5117,7 @@ impl FormatConfig {
 
     pub fn free_for_all() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::FreeForAll,
             starting_life: 20,
             min_players: 2,
@@ -5094,6 +5145,7 @@ impl FormatConfig {
     /// no command zone. Used by all Draft variants.
     pub fn limited() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Limited,
             starting_life: 20,
             min_players: 2,
@@ -5157,6 +5209,7 @@ impl FormatConfig {
     /// the command-zone activation surface and pool rehydration are enabled.
     pub fn momir() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Momir,
             starting_life: 20,
             min_players: 2,
@@ -5185,6 +5238,7 @@ impl FormatConfig {
     /// and no command zone.
     pub fn dandan() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Dandan,
             starting_life: 20,
             min_players: 2,
@@ -5210,6 +5264,7 @@ impl FormatConfig {
 
     pub fn two_headed_giant() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::TwoHeadedGiant,
             starting_life: 30,
             min_players: 4,
@@ -5246,6 +5301,7 @@ impl FormatConfig {
     /// loses with it per CR 810.8a).
     pub fn two_headed_giant_commander() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::TwoHeadedGiantCommander,
             starting_life: 60,
             min_players: 4,
@@ -5275,6 +5331,7 @@ impl FormatConfig {
     /// separately against the actual player count.
     pub fn planechase() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Planechase,
             starting_life: 20,
             min_players: 2,
@@ -5305,6 +5362,7 @@ impl FormatConfig {
     /// die rolling unchanged.
     pub fn planechase_commander() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::PlanechaseCommander,
             starting_life: 40,
             min_players: 2,
@@ -5344,6 +5402,7 @@ impl FormatConfig {
     /// — so 1v1 is degenerate and 1v2 is the smallest legal table.
     pub fn archenemy_commander() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::ArchenemyCommander,
             starting_life: 60,
             min_players: 3,
@@ -5375,6 +5434,7 @@ impl FormatConfig {
     /// players (CR 800.1).
     pub fn archenemy() -> Self {
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Archenemy,
             starting_life: 20,
             min_players: 3,
@@ -5432,6 +5492,7 @@ impl FormatConfig {
                 ),
             };
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Horde,
             // Fallback only. The authoritative survivors' combined base life is
             // `HordeRuleset::combined_base_life` (per-deck: community 100, Theros
@@ -5629,6 +5690,7 @@ impl FormatConfig {
                 ),
             };
         FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Custom(rules.id),
             starting_life: structural.starting_life,
             min_players: structural.min_players,
@@ -5787,6 +5849,7 @@ mod tests {
     fn format_config_field_destructure_is_exhaustive() {
         let config = FormatConfig::standard();
         let FormatConfig {
+            universes_beyond: _,
             format: _,
             starting_life: _,
             min_players: _,
@@ -6372,6 +6435,36 @@ mod tests {
             let deserialized: FormatConfig = serde_json::from_str(&json).unwrap();
             assert_eq!(config, deserialized);
         }
+    }
+
+    #[test]
+    fn universes_beyond_policy_defaults_and_roundtrips() {
+        // Absent key decodes to Allowed and a default config omits the key.
+        let default_json = serde_json::to_value(FormatConfig::standard()).unwrap();
+        assert!(
+            default_json.get("universes_beyond").is_none(),
+            "Allowed policy must omit the key on the wire"
+        );
+        let config: FormatConfig = serde_json::from_value(default_json).unwrap();
+        assert_eq!(config.universes_beyond, UniversesBeyondPolicy::Allowed);
+
+        // Explicit "banned" is accepted for a built-in format (host choice).
+        let mut json = serde_json::to_value(FormatConfig::standard()).unwrap();
+        json["universes_beyond"] = serde_json::json!("banned");
+        let config: FormatConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(config.universes_beyond, UniversesBeyondPolicy::Banned);
+        let roundtrip: FormatConfig =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(roundtrip.universes_beyond, UniversesBeyondPolicy::Banned);
+
+        // A Custom config with a host-chosen policy still passes the
+        // rules-derivation equality check.
+        let rules = crate::types::custom_format::old_school_93_94().rules;
+        let mut custom = FormatConfig::for_custom_rules(&rules);
+        custom.universes_beyond = UniversesBeyondPolicy::Banned;
+        let serialized = serde_json::to_value(&custom).unwrap();
+        let decoded: FormatConfig = serde_json::from_value(serialized).unwrap();
+        assert_eq!(decoded.universes_beyond, UniversesBeyondPolicy::Banned);
     }
 
     #[test]
@@ -8121,6 +8214,7 @@ mod tests {
         assert_eq!(
             config,
             FormatConfig {
+                universes_beyond: Default::default(),
                 format: GameFormat::Dandan,
                 deck_size: DeckSizeRule::Exactly(80),
                 command_zone: false,

@@ -12108,6 +12108,7 @@ mod tests {
     #[test]
     fn selected_format_resolved_prefers_its_own_threaded_value() {
         let stricter = FormatConfig {
+            universes_beyond: Default::default(),
             default_deck_copy_limit: DeckCopyLimit::UpTo(1),
             ..FormatConfig::standard()
         };
@@ -12227,6 +12228,7 @@ mod tests {
     fn validate_name_deck_for_format_full_honors_a_stricter_resolved_copy_limit_on_standard() {
         let db = CardDatabase::from_json_str(&test_db_json()).unwrap();
         let stricter_config = FormatConfig {
+            universes_beyond: Default::default(),
             default_deck_copy_limit: DeckCopyLimit::UpTo(1),
             ..FormatConfig::standard()
         };
@@ -12270,6 +12272,7 @@ mod tests {
     fn validate_name_deck_for_format_full_honors_a_stricter_resolved_copy_limit_on_commander() {
         let db = CardDatabase::from_json_str(&test_db_json()).unwrap();
         let stricter_config = FormatConfig {
+            universes_beyond: Default::default(),
             default_deck_copy_limit: DeckCopyLimit::UpTo(0),
             ..FormatConfig::commander()
         };
@@ -12317,6 +12320,7 @@ mod tests {
         assert!(unthreaded.compatible, "reasons: {:?}", unthreaded.reasons);
 
         let stricter_rules = FormatConfig {
+            universes_beyond: Default::default(),
             default_deck_copy_limit: DeckCopyLimit::UpTo(1),
             ..FormatConfig::planechase()
         };
@@ -12365,6 +12369,7 @@ mod tests {
         );
 
         let stricter_rules = FormatConfig {
+            universes_beyond: Default::default(),
             default_deck_copy_limit: DeckCopyLimit::UpTo(1),
             ..FormatConfig::planechase()
         };
@@ -12401,6 +12406,7 @@ mod tests {
         assert!(unthreaded.compatible, "reasons: {:?}", unthreaded.reasons);
 
         let stricter_rules = FormatConfig {
+            universes_beyond: Default::default(),
             default_deck_copy_limit: DeckCopyLimit::UpTo(1),
             ..FormatConfig::archenemy()
         };
@@ -12454,6 +12460,7 @@ mod tests {
         // allows through — unlike `Unlimited`, which that gate would reject
         // outright as looser than the registry.
         let stricter_rules = FormatConfig {
+            universes_beyond: Default::default(),
             default_deck_copy_limit: DeckCopyLimit::UpTo(0),
             ..FormatConfig::tiny_leaders()
         };
@@ -12519,6 +12526,7 @@ mod tests {
         // unlike the `Unlimited` this test previously used, which
         // `built_in_axes_no_looser_than_rules` would reject outright.
         let stricter_rules = FormatConfig {
+            universes_beyond: Default::default(),
             default_deck_copy_limit: DeckCopyLimit::UpTo(0),
             ..FormatConfig::oathbreaker()
         };
@@ -14167,6 +14175,7 @@ mod tests {
         // but a trusted, non-deserialized `FormatConfig` can still construct
         // it directly.
         let config = FormatConfig {
+            universes_beyond: Default::default(),
             custom_rules: None,
             deck_size_origin: Default::default(),
             ..FormatConfig::for_custom_rules(&base_custom_rules(
@@ -14426,6 +14435,7 @@ mod tests {
         // `Deserialize`), but a trusted, non-deserialized `FormatConfig` can
         // still construct it directly, as this row does.
         let missing_config = FormatConfig {
+            universes_beyond: Default::default(),
             custom_rules: None,
             deck_size_origin: Default::default(),
             ..FormatConfig::for_custom_rules(&base_custom_rules(

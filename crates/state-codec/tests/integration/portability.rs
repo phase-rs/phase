@@ -207,6 +207,7 @@ fn produce_native_portability_corpus() {
         player_count: 2,
         first_player: Some(0),
         format_config: FormatConfig {
+            universes_beyond: Default::default(),
             allow_debug_actions: true,
             ..FormatConfig::free_for_all()
         },

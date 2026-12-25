@@ -1111,6 +1111,7 @@ const LARGEPOX: &str = "Each player discards a card, then loses 1 life, then sac
 
 fn threshold(t: u8) -> FormatConfig {
     FormatConfig {
+        universes_beyond: Default::default(),
         poison_counter_threshold: Some(t),
         ..FormatConfig::standard()
     }
@@ -1273,6 +1274,7 @@ fn clock_progress_divides_by_the_configured_threshold() {
 #[test]
 fn no_poison_loss_rule_means_no_clock() {
     let unbounded = || FormatConfig {
+        universes_beyond: Default::default(),
         poison_counter_threshold: None,
         ..FormatConfig::standard()
     };
