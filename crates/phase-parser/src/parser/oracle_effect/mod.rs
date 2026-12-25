@@ -45003,10 +45003,12 @@ fn parse_beseech_mv_constraint(lower: &str) -> Option<CastPermissionConstraint> 
 /// Cosmic-Cube-family constraint: `... with mana value <comparator> <quantity> ...`.
 /// CR 202.3: mana value is the comparison subject. CR 601.2e: the ceiling gates
 /// cast legality (re-checked at finalization once the resulting MV is known).
-/// The comparator is a PRE-value prefix; the quantity may be a dynamic aggregate
-/// (e.g. "the greatest power among attacking creatures you control") whose
-/// combinator returns the trailing remainder ("... without paying its mana
-/// cost") for the caller to ignore — class-general, no card-specific delimiter.
+/// The comparator is a PRE-value prefix. The quantity is a leading reference or
+/// number (e.g. "the greatest power among attacking creatures you control"), whose
+/// trailing remainder is ignored, or a composite ("1 plus the greatest mana value
+/// among other permanents you control") that `parse_cda_quantity` reads whole up
+/// to the CR 118.9 "without paying" rider. CR 608.2h: the bound is determined
+/// once, when the cast instruction is applied.
 fn parse_with_mana_value_constraint(lower: &str) -> Option<CastPermissionConstraint> {
     type E<'a> = OracleError<'a>;
     // Skip any preamble up to the mana-value anchor, then consume the anchor.
@@ -45026,12 +45028,25 @@ fn parse_with_mana_value_constraint(lower: &str) -> Option<CastPermissionConstra
     ))
     .parse(after_anchor)
     .ok()?;
-    // Quantity: dynamic aggregate/ref first (remainder-returning), then fixed N / X.
     let (_, value) = alt((
-        map(nom_quantity::parse_quantity_ref, |qty| QuantityExpr::Ref {
-            qty,
-        }),
-        nom_quantity::parse_quantity_expr_number,
+        // CR 202.3: a leading reference or number is the whole threshold only
+        // when no arithmetic follows it. Stopping after the "1" of "1 plus the
+        // greatest mana value among ..." would cap the cast at mana value 1.
+        terminated(
+            alt((
+                map(nom_quantity::parse_quantity_ref, |qty| QuantityExpr::Ref {
+                    qty,
+                }),
+                nom_quantity::parse_quantity_expr_number,
+            )),
+            not(alt((tag::<_, _, E>(" plus "), tag(" minus ")))),
+        ),
+        // CR 118.9: the free-cast rider ends the threshold phrase, which must
+        // be read whole; an unread operand declines instead of truncating.
+        map_opt(
+            take_until::<_, _, E>(" without paying "),
+            crate::parser::oracle_quantity::parse_cda_quantity,
+        ),
     ))
     .parse(after_comparator)
     .ok()?;
@@ -49085,8 +49100,9 @@ fn fold_cast_copy_of_card_defs(defs: &mut Vec<AbilityDefinition>) {
     }
 }
 
-/// CR 608.2c + CR 607.2a: the cause-filtered sibling of
-/// [`rewrite_filter_parent_to_tracked_set`], used for the CAST anaphor only.
+/// CR 608.2c + CR 400.7j: binds a cast or counter continuation to the cards
+/// exiled by an earlier instruction in the same resolution. This is the
+/// cause-filtered sibling of [`rewrite_filter_parent_to_tracked_set`].
 ///
 /// `publish_tracked_set` EXTENDS the chain set rather than replacing it
 /// (`game/effects/mod.rs`), so any intervening publisher in the same chain
@@ -55365,7 +55381,7 @@ fn leading_reveal_guard(
 ) -> Result<Option<LeadingRevealGuard>, UnboundRevealGuard> {
     let adjacent = clauses.last().is_some_and(single_top_reveal);
     let guard = conditions::single_reveal_guard(text, |description| {
-        if let Some(gate) = conditions::chosen_name_reveal_condition(description) {
+        if let Some(gate) = conditions::named_reveal_condition(description) {
             Some(gate)
         } else if hand_or_search {
             None
@@ -55381,13 +55397,20 @@ fn leading_reveal_guard(
     let Some((gate, body)) = guard else {
         return Ok(None);
     };
-    let named_hand = matches!(gate, AbilityCondition::QuantityCheck { .. });
-    let bound = if named_hand {
-        named_hand_reveal(clauses)
-    } else if hand_or_search {
-        return Ok(None);
-    } else {
-        adjacent || matches!(gate, AbilityCondition::RevealedHasCardType { .. })
+    let (bound, named_hand) = match &gate {
+        AbilityCondition::QuantityCheck {
+            lhs:
+                QuantityExpr::Ref {
+                    qty: QuantityRef::FilteredTrackedSetSize { filter, .. },
+                },
+            ..
+        } if crate::types::ability::is_card_with_literal_name(filter) => {
+            (placed_library_reveal(clauses), false)
+        }
+        AbilityCondition::QuantityCheck { .. } => (named_hand_reveal(clauses), true),
+        _ if hand_or_search => return Ok(None),
+        AbilityCondition::RevealedHasCardType { .. } => (true, false),
+        _ => (adjacent, false),
     };
     if bound {
         Ok(Some(LeadingRevealGuard {
@@ -55440,6 +55463,33 @@ fn named_hand_reveal(clauses: &[ClauseIr]) -> bool {
                     == Some(&TargetFilter::ParentTargetController)
         }
         (effect, None) => whole_hand_reveal_target(effect) == Some(&TargetFilter::TriggeringPlayer),
+        _ => false,
+    }
+}
+
+/// CR 608.2c + CR 701.20a: bind a pile only across the placement of all
+/// its members. Before assembly a public library reveal can still be a Dig.
+fn placed_library_reveal(clauses: &[ClauseIr]) -> bool {
+    let [reveal, placement] = clauses else {
+        return false;
+    };
+    if !clauses
+        .iter()
+        .all(|c| c.disposition.is_plain_emit() && is_plain_effect_clause(c))
+        || !crate::types::ability::places_whole_tracked_set(&placement.parsed.effect)
+    {
+        return false;
+    }
+    match &reveal.parsed.effect {
+        Effect::RevealTop {
+            player: TargetFilter::Controller,
+            count,
+        } => *count > 1,
+        effect @ Effect::Dig {
+            count: QuantityExpr::Fixed { value },
+            source,
+            ..
+        } => *value > 1 && source.is_library() && is_plain_reveal_top_dig(effect),
         _ => false,
     }
 }
@@ -62932,6 +62982,19 @@ fn parse_effect_chain_ir_body(
                 followup_continuation = None;
                 clause.effect =
                     Effect::unimplemented("choice_assignment_antecedent", normalized_text);
+            }
+            // CR 608.2c + CR 707.3: only one sentence describes a swap. A second
+            // sentence, or a "then", is a later instruction that reads the values
+            // the first copy left behind.
+            if matches!(
+                followup_continuation,
+                Some(ContinuationAst::BecomeCopyExchange)
+            ) && builder
+                .clauses()
+                .last()
+                .is_none_or(|previous| previous.boundary != Some(ClauseBoundary::Comma))
+            {
+                followup_continuation = None;
             }
             // CR 608.2c + CR 109.5: a clause that itself runs per player makes its own
             // reveal choice as that player. `AnyNumber` is representable only when the
