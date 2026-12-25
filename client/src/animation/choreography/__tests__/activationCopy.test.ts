@@ -14,7 +14,7 @@ import { normalizeEvents } from "../../eventNormalizer.ts";
 import type { BoardArcRequest, ChoreographyContext } from "../../presenters/types.ts";
 import { presentActivationCopy } from "../activationCopy.ts";
 
-const GRIST = 100;
+const SOURCE = 100;
 const ENTRY = 70;
 
 interface Copy { face: string | null; marker?: string | null; mode: string; pace: number; board: BoardArcRequest }
@@ -31,27 +31,38 @@ function context(overrides: Partial<ChoreographyContext> = {}): ChoreographyCont
   } as unknown as ChoreographyContext;
 }
 
-const grist = (zone: Zone = "Battlefield", extra: Partial<Pick<GameObject, "face_down" | "face_down_cause" | "incarnation" | "display_source">> = {}) =>
-  gameObjectFactory.withId(GRIST).named("Grist, the Hunger Tide")
-    .params({ zone, incarnation: 2, display_visible_to_viewer: true, ...extra }).build();
+type Occurrence = Partial<Pick<GameObject, "face_down" | "face_down_cause" | "incarnation" | "display_source">>;
+const card = (factory: typeof gameObjectFactory, zone: Zone, extra: Occurrence) =>
+  factory.params({ zone, incarnation: 2, display_visible_to_viewer: true, ...extra }).build();
+// Shivan Dragon: {4}{R}{R} 5/5 flying, "{R}: This creature gets +1/+0 until end of turn."
+const dragon = (zone: Zone = "Battlefield", extra: Occurrence = {}) =>
+  card(gameObjectFactory.withId(SOURCE).named("Shivan Dragon").creature(5, 5).withCost(["Red", "Red"], 4)
+    .params({ keywords: ["Flying"], base_keywords: ["Flying"] }), zone, extra);
+// Bomat Courier: {1} 1/1 haste, sacrifices itself to pay for its ability.
+const courier = (zone: Zone = "Battlefield", extra: Occurrence = {}) =>
+  card(gameObjectFactory.withId(SOURCE).named("Bomat Courier").creature(1, 1).withCost([], 1)
+    .params({ keywords: ["Haste"], base_keywords: ["Haste"], card_types: { core_types: ["Artifact", "Creature"] } }), zone, extra);
+// Censor: {1}{U} instant with cycling {U}, activated from hand.
+const censor = (zone: Zone = "Hand") =>
+  card(gameObjectFactory.withId(SOURCE).named("Censor").instant().withCost(["Blue"], 1), zone, {});
 const entry = (id: ObjectId = ENTRY, announced: number | undefined = 2) => buildStackEntry({
-  id, source_id: GRIST, controller: 0,
-  kind: { type: "ActivatedAbility", data: { source_id: GRIST, ability: { targets: [], announced_source_incarnation: announced } } },
+  id, source_id: SOURCE, controller: 0,
+  kind: { type: "ActivatedAbility", data: { source_id: SOURCE, ability: { targets: [], announced_source_incarnation: announced } } },
 });
 const activated = (data: Partial<Extract<GameEvent, { type: "AbilityActivated" }>["data"]> = {}): GameEvent =>
-  ({ type: "AbilityActivated", data: { player_id: 0, source_id: GRIST, kind: "Normal", stack_entry: ENTRY, ...data } });
+  ({ type: "AbilityActivated", data: { player_id: 0, source_id: SOURCE, kind: "Normal", stack_entry: ENTRY, ...data } });
 
 function present(event: GameEvent, pre: GameState, post: GameState, overrides?: Partial<ChoreographyContext>): void {
   useGameStore.setState({ gameState: pre });
   useAnimationStore.getState().setAnimationNewState(post);
   for (const effect of normalizeEvents([event]).flatMap((step) => step.effects)) presentActivationCopy(effect, context(overrides));
 }
-const state = (objects: ReturnType<typeof grist>[], stack: ReturnType<typeof entry>[] = []) =>
+const state = (objects: ReturnType<typeof dragon>[], stack: ReturnType<typeof entry>[] = []) =>
   buildGameState({ objects: buildObjectMap(...objects), stack });
 
 function placePermanent(rect = new DOMRect(300, 500, 90, 64)): HTMLElement {
   const el = document.createElement("div");
-  el.setAttribute("data-permanent-card", String(GRIST));
+  el.setAttribute("data-permanent-card", String(SOURCE));
   el.getBoundingClientRect = () => rect;
   Object.defineProperty(el, "offsetWidth", { value: rect.width });
   Object.defineProperty(el, "offsetHeight", { value: rect.height });
@@ -76,20 +87,20 @@ afterEach(() => {
 
 describe("activation copy", () => {
   it("sends the permanent's own picture to the ability's entry in 264 ms", () => {
-    const post = state([grist()], [entry()]);
+    const post = state([dragon()], [entry()]);
     const event = activated();
-    present(event, state([grist()]), post);
+    present(event, state([dragon()]), post);
 
     expect(copies).toHaveLength(1);
     const [{ face, mode, board }] = copies;
-    expect(face).toBe("Grist, the Hunger Tide");
+    expect(face).toBe("Shivan Dragon");
     expect(boardFlightMs(mode as "activation-copy")).toBe(ACTIVATION_COPY_MS);
     expect(ACTIVATION_COPY_MS).toBe(264);
     expect(board).toMatchObject({ objectId: ENTRY, from: { x: 345, y: 532, w: 90, h: 64 }, imageSize: "art_crop" });
     expect(board.accepts(post, new Set([event]))).toBe(true);
     expect(board.accepts({ ...post }, new Set([event]))).toBe(false);
     expect(board.accepts(post, new Set())).toBe(false);
-    expect(board.stillThere(state([grist()]))).toBe(false);
+    expect(board.stillThere(state([dragon()]))).toBe(false);
   });
 
   it("is still near its source a quarter of the way through its flight", () => {
@@ -100,19 +111,19 @@ describe("activation copy", () => {
   });
 
   it("follows a source that its own cost removes", () => {
-    present(activated(), state([grist()]), state([grist("Graveyard", { incarnation: 3 })], [entry()]));
+    present(activated(), state([courier()]), state([courier("Graveyard", { incarnation: 3 })], [entry()]));
     expect(copies).toHaveLength(1);
   });
 
   it("holds the automatic pass until the copy settles", () => {
-    present(activated(), state([grist()]), state([grist()], [entry()]));
+    present(activated(), state([dragon()]), state([dragon()], [entry()]));
     expect(isAutomaticPassHeld()).toBe(true);
     copies[0].board.onSettled?.();
     expect(isAutomaticPassHeld()).toBe(false);
   });
 
   it("covers its entry until the entry's picture can be painted, for at most 400 ms", async () => {
-    present(activated(), state([grist()]), state([grist()], [entry()]));
+    present(activated(), state([dragon()]), state([dragon()], [entry()]));
     const { holdLanding } = copies[0].board;
     expect(holdLanding?.(), "no entry to wait for").toBe(false);
 
@@ -147,7 +158,7 @@ describe("activation copy", () => {
   });
 
   it("stays over its entry while the stack is still sliding it into place, for at most 400 ms", () => {
-    present(activated(), state([grist()]), state([grist()], [entry()]));
+    present(activated(), state([dragon()]), state([dragon()], [entry()]));
     const { aim, holdLanding } = copies[0].board;
     const row = document.createElement("div");
     row.setAttribute("data-stack-entry", String(ENTRY));
@@ -172,7 +183,7 @@ describe("activation copy", () => {
   });
 
   it("aims at the live row, not at one that is leaving and still groups its entry", () => {
-    present(activated(), state([grist()]), state([grist()], [entry()]));
+    present(activated(), state([dragon()]), state([dragon()], [entry()]));
     const { aim, holdLanding } = copies[0].board;
     const row = (left: number, attributes: Record<string, string>) => {
       const element = document.createElement("div");
@@ -191,12 +202,12 @@ describe("activation copy", () => {
   });
 
   it("shows only the back of a face-down source, even to the player who may look at it", () => {
-    present(activated(), state([grist("Battlefield", { face_down: true })]), state([grist("Battlefield", { face_down: true })], [entry()]));
+    present(activated(), state([dragon("Battlefield", { face_down: true })]), state([dragon("Battlefield", { face_down: true })], [entry()]));
     expect(copies[0]).toMatchObject({ face: null, board: { endFace: null } });
   });
 
   it("shows the public marker the board shows for a manifested source, and never its name", () => {
-    const manifested = grist("Battlefield", { face_down: true, face_down_cause: "Manifest" });
+    const manifested = dragon("Battlefield", { face_down: true, face_down_cause: "Manifest" });
     present(activated(), state([manifested]), state([manifested], [entry()]));
     const marker = faceDownMarkerRef(true, "Manifest")?.face_name;
     expect(marker).toBeTruthy();
@@ -205,23 +216,23 @@ describe("activation copy", () => {
   });
 
   it("shows a token's full picture, as the board does", () => {
-    const token = grist("Battlefield", { display_source: "Token" });
+    const token = dragon("Battlefield", { display_source: "Token" });
     present(activated(), state([token]), state([token], [entry()]));
     expect(copies[0].board.imageSize).toBe("normal");
   });
 
   it("uses the full card where the board shows full cards", () => {
     usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
-    present(activated(), state([grist()]), state([grist()], [entry()]));
+    present(activated(), state([dragon()]), state([dragon()], [entry()]));
     expect(copies[0].board.imageSize).toBe("normal");
   });
 
   it.each<[string, GameEvent, GameState, GameState]>([
-    ["an ability activated from hand", activated(), state([grist("Hand")]), state([grist("Graveyard")], [entry()])],
-    ["a mana ability", activated({ kind: "Mana", stack_entry: undefined }), state([grist()]), state([grist()])],
-    ["an activation with no entry named", activated({ stack_entry: undefined }), state([grist()]), state([grist()], [entry()])],
-    ["an ability that already left the stack", activated(), state([grist()]), state([grist()])],
-    ["another occurrence of the source", activated(), state([grist("Battlefield", { incarnation: 1 })]), state([grist()], [entry()])],
+    ["an ability activated from hand", activated(), state([censor()]), state([censor("Graveyard")], [entry()])],
+    ["a mana ability", activated({ kind: "Mana", stack_entry: undefined }), state([dragon()]), state([dragon()])],
+    ["an activation with no entry named", activated({ stack_entry: undefined }), state([dragon()]), state([dragon()], [entry()])],
+    ["an ability that already left the stack", activated(), state([dragon()]), state([dragon()])],
+    ["another occurrence of the source", activated(), state([dragon("Battlefield", { incarnation: 1 })]), state([dragon()], [entry()])],
   ])("makes no copy for %s", (_, event, pre, post) => {
     present(event, pre, post);
     expect(copies).toEqual([]);
@@ -232,7 +243,7 @@ describe("activation copy", () => {
     ["minimal effects", { vfxQuality: "minimal" }],
     ["a stopped pace", { pace: 0 }],
   ])("makes no copy and holds no pass under %s", (_, overrides) => {
-    present(activated(), state([grist()]), state([grist()], [entry()]), overrides);
+    present(activated(), state([dragon()]), state([dragon()], [entry()]), overrides);
     expect(copies).toEqual([]);
     expect(isAutomaticPassHeld()).toBe(false);
   });
@@ -242,15 +253,15 @@ describe("activation copy", () => {
     drawer.setAttribute("role", "dialog");
     document.body.append(drawer);
     drawer.append(placePermanent(new DOMRect(900, 200, 90, 64)));
-    present(activated(), state([grist()]), state([grist()], [entry()]));
+    present(activated(), state([dragon()]), state([dragon()], [entry()]));
     expect(copies).toEqual([]);
     expect(isAutomaticPassHeld()).toBe(false);
   });
 
   it("gives each of two activations in one commit its own copy", () => {
-    const post = state([grist()], [entry(), entry(ENTRY + 1)]);
-    present(activated(), state([grist()]), post);
-    present(activated({ stack_entry: ENTRY + 1 }), state([grist()]), post);
+    const post = state([dragon()], [entry(), entry(ENTRY + 1)]);
+    present(activated(), state([dragon()]), post);
+    present(activated({ stack_entry: ENTRY + 1 }), state([dragon()]), post);
     expect(copies.map(({ board }) => board.objectId)).toEqual([ENTRY, ENTRY + 1]);
     copies[0].board.onSettled?.();
     expect(isAutomaticPassHeld()).toBe(true);
@@ -261,7 +272,7 @@ describe("activation copy", () => {
   it("makes no copy for a source scrolled off the screen", () => {
     document.body.replaceChildren();
     placePermanent(new DOMRect(-400, 500, 90, 64));
-    present(activated(), state([grist()]), state([grist()], [entry()]));
+    present(activated(), state([dragon()]), state([dragon()], [entry()]));
     expect(copies).toEqual([]);
   });
 
@@ -273,7 +284,7 @@ describe("activation copy", () => {
     seats.getBoundingClientRect = () => new DOMRect(0, 0, 1920, 520);
     seats.append(placePermanent());
     document.body.append(seats);
-    present(activated(), state([grist()]), state([grist()], [entry()]));
+    present(activated(), state([dragon()]), state([dragon()], [entry()]));
     expect(copies).toEqual([]);
   });
 });

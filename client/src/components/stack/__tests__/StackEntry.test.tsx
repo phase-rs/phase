@@ -74,7 +74,11 @@ describe("StackEntry", () => {
     });
     const show = (props: { groupedObjectIds?: number[]; failedIds?: ReadonlySet<number> } = {}) => {
       useGameStore.setState({
-        gameState: createGameState({ objects: buildObjectMap(buildGameObject({ id: 42, name: "Shivan Dragon" })), stack: [ability] }),
+        gameState: createGameState({ objects: buildObjectMap(buildGameObject({
+          id: 42, name: "Shivan Dragon", power: 5, toughness: 5, keywords: ["Flying"],
+          mana_cost: { type: "Cost", shards: ["Red", "Red"], generic: 4 },
+          card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Dragon"] },
+        })), stack: [ability] }),
       });
       return render(<StackEntry calloutOpen entry={ability} groupedObjectIds={[FIRST, SECOND]} groupCount={2}
         index={0} isTop={false} cardSize={{ width: 112, height: 156 }} {...props} />);

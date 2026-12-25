@@ -201,9 +201,12 @@ afterEach(() => {
 
 describe("activation copy", () => {
   const ENTRY = 70;
+  // Shivan Dragon: {4}{R}{R} 5/5 flying, "{R}: This creature gets +1/+0 until end of turn."
+  const dragon = gameObjectFactory.withId(X).named("Shivan Dragon").creature(5, 5).withCost(["Red", "Red"], 4)
+    .params({ keywords: ["Flying"], base_keywords: ["Flying"] });
   const activated: GameEvent = { type: "AbilityActivated", data: { player_id: 0, source_id: X, kind: "Normal", stack_entry: ENTRY } };
   const withStack = (onStack: boolean): GameState => ({
-    ...stateWith(elves.onBattlefield().build()),
+    ...stateWith(dragon.onBattlefield().build()),
     stack: onStack ? [buildStackEntry({
       id: ENTRY, source_id: X, controller: 0,
       kind: { type: "ActivatedAbility", data: { source_id: X, ability: { targets: [] } } },
