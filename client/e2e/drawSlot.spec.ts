@@ -585,7 +585,7 @@ test.describe("an enlarged rail on a phone held upright", () => {
 // The other widgets that can be moved and hold buttons. (The stack panel has limits of its own.)
 const hudAt = (table: "oneVsOne" | "multiplayer", offset: object) => ({ opponentHudByTableSize: { [table]: offset } });
 for (const widget of [
-  { name: "the player's piles", zone: "playerPiles", width: 1920, seats: 2, at: (offset: object) => ({ widgets: { playerPiles: offset } }), off: { dx: -900, dy: 900 }, within: { dx: 60, dy: -60 }, dockMoves: "[data-flex-zone='playerPiles']" },
+  { name: "the player's piles", zone: "playerPiles", width: 1920, seats: 2, at: (offset: object) => ({ widgets: { playerPiles: offset } }), off: { dx: -900, dy: -2000 }, within: { dx: 60, dy: -60 }, dockMoves: "[data-flex-zone='playerPiles']" },
   { name: "the opponent's piles", zone: "opponentPiles", width: 1920, seats: 2, at: (offset: object) => ({ widgets: { opponentPiles: offset } }), off: { dx: 900, dy: 2000 }, within: { dx: -60, dy: 60 } },
   { name: "the opponent's HUD", zone: "opponentHud", width: 1920, seats: 2, at: (offset: object) => hudAt("oneVsOne", offset), off: { dx: 2500, dy: 0 }, within: { dx: 60, dy: 40 }, plate: true },
   { name: "the opponents' tabs", zone: "opponentHud", width: 1920, seats: 3, at: (offset: object) => hudAt("multiplayer", offset), off: { dx: 2500, dy: 1500 }, within: { dx: 0, dy: 40 } },
@@ -627,7 +627,7 @@ for (const widget of [
       if (!widget.dockMoves) return;
       // A widget's dock can move during play with nothing resizing (a HUD's row): focus entering it fits it again.
       await page.evaluate(() => (document.activeElement as HTMLElement).blur());
-      await page.addStyleTag({ content: `${widget.dockMoves} { translate: 0 200px; }` });
+      await page.addStyleTag({ content: `${widget.dockMoves} { translate: 0 -200px; }` });
       reached = null;
       for (let press = 0; press < 80 && reached === null; press++) {
         await page.keyboard.press("Tab");
