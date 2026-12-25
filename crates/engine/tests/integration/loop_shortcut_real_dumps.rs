@@ -22,7 +22,7 @@ use engine::game::scenario::GameRunner;
 use engine::types::ability::TargetRef;
 use engine::types::actions::{GameAction, ResolveAllScope};
 use engine::types::events::GameEvent;
-use engine::types::game_record::TopCard;
+use engine::types::game_record::{DamageCount, TopCard};
 use engine::types::game_state::{AutoPassRequest, GameState, PriorityPassingMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
@@ -534,7 +534,11 @@ fn niv_take_batched_reaches_the_performed_take() {
             .collect::<Vec<_>>()
     );
     assert_eq!(game.headline_card.as_ref(), game.top_cards.first());
-    assert!(game.damage_partial, "the dump is older than the count");
+    assert_eq!(
+        game.damage_count,
+        DamageCount::Partial,
+        "the dump is older than the count"
+    );
 }
 
 /// Declares `template` (the published declaration's pins replaced by `schedule`, when given) at

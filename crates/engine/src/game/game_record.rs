@@ -13,12 +13,13 @@ use crate::types::card_type::CoreType;
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::LossReason;
 use crate::types::game_record::{
-    DamageTally, DepartedPlayer, FinishedGame, GameDeparture, GameRecord, GameStanding,
-    LethalCommander, ShownCard, TopCard,
+    DamageCount, DamageTally, DepartedPlayer, FinishedGame, GameDeparture, GameRecord,
+    GameStanding, LethalCommander, SeenCommanderHit, ShownCard, TopCard,
 };
 use crate::types::game_state::{
     DamageRecord, GameState, TriggerSourceContext, WaitingFor, ZoneChangeRecord,
 };
+use crate::types::identifiers::ObjectIncarnationRef;
 use crate::types::match_config::MatchPhase;
 use crate::types::object_data::DisplaySource;
 use crate::types::player::PlayerId;
@@ -86,8 +87,20 @@ fn lethal_commander(state: &GameState, player: PlayerId) -> Option<LethalCommand
     let hit = state.damage_dealt_this_turn.iter().rev().find(|hit| {
         hit.is_combat && hit.source_id == entry.commander && hit.target == TargetRef::Player(player)
     })?;
+    let seen = SeenCommanderHit {
+        commander: entry.commander,
+        player,
+    };
+    let seen_at_the_hit = state
+        .damage_tally
+        .get()
+        .as_ref()
+        .is_some_and(|tally| tally.seen_commander_hits.contains(&seen));
     // An effect can name a face-down commander, so its name alone doesn't show that it is one.
-    public_source(state, hit)?;
+    // Under that name it is shown once every player can see which card it is.
+    if !seen_at_the_hit {
+        public_source(state, hit)?;
+    }
     // CR 708.2a: it dealt the damage face down, even if it was turned face up since.
     if hit.source_name.is_empty() {
         return None;
@@ -113,7 +126,11 @@ pub(super) fn count_damage(state: &mut GameState, record: &DamageRecord) {
         return;
     };
     let player = record.source_controller;
-    if !game_is_running(state) || !topology::is_opponent(state, player, target) {
+    if !game_is_running(state) {
+        return;
+    }
+    note_commander_hit(state, record, target);
+    if !topology::is_opponent(state, player, target) {
         return;
     }
     let Some(source) = public_source(state, record) else {
@@ -133,29 +150,63 @@ pub(super) fn count_damage(state: &mut GameState, record: &DamageRecord) {
         card: Arc::new(shown_card(name, &source)),
         damage: 0,
     });
+    edit_tally(state, |tally| {
+        let cards = &mut tally.cards;
+        let index = known.unwrap_or(cards.len());
+        cards.extend(new_row);
+        cards[index].damage = cards[index].damage.saturating_add(record.amount);
+    });
+}
+
+/// CR 903.10a: keep whether every player could see the commander that dealt this combat damage,
+/// before it can be turned face down or leave.
+fn note_commander_hit(state: &mut GameState, record: &DamageRecord, player: PlayerId) {
+    let is_commander = state
+        .objects
+        .get(&record.source_id)
+        .is_some_and(|source| source.is_commander);
+    if !record.is_combat || !is_commander {
+        return;
+    }
+    let hit = SeenCommanderHit {
+        commander: record.source_id,
+        player,
+    };
+    let seen = public_source(state, record).is_some();
+    let known = state
+        .damage_tally
+        .get()
+        .as_ref()
+        .is_some_and(|tally| tally.seen_commander_hits.contains(&hit));
+    if seen == known {
+        return;
+    }
+    edit_tally(state, |tally| {
+        if seen {
+            tally.seen_commander_hits.push(hit);
+        } else {
+            tally.seen_commander_hits.retain(|earlier| *earlier != hit);
+        }
+    });
+}
+
+fn edit_tally(state: &mut GameState, edit: impl FnOnce(&mut DamageTally)) {
     let mut tally = std::mem::take(&mut state.damage_tally)
         .into_inner()
         // Only a game saved before this count existed has no tally.
         .unwrap_or_else(|| {
             Arc::new(DamageTally {
-                cards: Vec::new(),
-                partial: true,
+                count: DamageCount::Partial,
+                ..DamageTally::default()
             })
         });
-    let cards = &mut Arc::make_mut(&mut tally).cards;
-    let index = known.unwrap_or(cards.len());
-    cards.extend(new_row);
-    cards[index].damage = cards[index].damage.saturating_add(record.amount);
+    edit(Arc::make_mut(&mut tally));
     state.damage_tally = DisplayOnly::new(Some(tally));
 }
 
 /// Say that some damage of this game is missing from the count.
 pub(super) fn mark_damage_uncounted(state: &mut GameState) {
-    let mut tally = std::mem::take(&mut state.damage_tally)
-        .into_inner()
-        .unwrap_or_default();
-    Arc::make_mut(&mut tally).partial = true;
-    state.damage_tally = DisplayOnly::new(Some(tally));
+    edit_tally(state, |tally| tally.count = DamageCount::Partial);
 }
 
 /// A damage source that every player could see.
@@ -187,15 +238,8 @@ fn public_source<'a>(state: &'a GameState, record: &DamageRecord) -> Option<Publ
             ) => None,
         };
     }
-    let (departure, context) = state
-        .zone_changes_this_turn
-        .iter()
-        .rev()
-        .filter_map(|change| Some((change, change.trigger_source_context()?)))
-        .find(|(_, context)| {
-            let source = context.identity.reference;
-            source.object_id == record.source_id && source.incarnation == incarnation
-        })?;
+    let source = ObjectIncarnationRef::of(record.source_id, incarnation);
+    let (departure, context) = departure_of(state, source)?;
     // CR 708.9: departure reveals a face-down permanent. That reveal does not make its identity
     // public at the earlier hit.
     if departure.departed_face_down() || may_have_left_as_a_pile(state, departure, context) {
@@ -213,6 +257,20 @@ fn public_source<'a>(state: &'a GameState, record: &DamageRecord) -> Option<Publ
                     && visibility::unseated_identity(state, arrived.object_id).is_none()
             });
     was_public.then_some(PublicSource::Departed(context))
+}
+
+/// CR 608.2h: this turn's zone change in which `source` stopped being that object (CR 400.7), with
+/// what it was then.
+pub(super) fn departure_of(
+    state: &GameState,
+    source: ObjectIncarnationRef,
+) -> Option<(&ZoneChangeRecord, &TriggerSourceContext)> {
+    state
+        .zone_changes_this_turn
+        .iter()
+        .rev()
+        .filter_map(|change| Some((change, change.trigger_source_context()?)))
+        .find(|(_, context)| context.identity.reference == source)
 }
 
 /// CR 730.3: whether `departure` may be that of a merged permanent. The pile is taken apart
@@ -364,7 +422,7 @@ pub(super) fn record_result(state: &mut GameState, winner: Option<PlayerId>) {
             .cloned()
             .collect(),
         headline_card: best(rows.iter().filter(|row| winners.contains(&row.player))).cloned(),
-        damage_partial: tally.is_none_or(|tally| tally.partial),
+        damage_count: tally.map_or(DamageCount::Partial, |tally| tally.count),
         standings: standings(state, &winners, &departures),
         winners,
         turn: recorded_turn(state),

@@ -27,7 +27,7 @@ use engine::types::display_only::DisplayOnly;
 use engine::types::events::LossReason;
 use engine::types::format::{ChallengeDeck, FormatConfig};
 use engine::types::game_record::{
-    DamageTally, FinishedGame, GameDeparture, GameRecord, LethalCommander, TopCard,
+    DamageCount, DamageTally, FinishedGame, GameDeparture, GameRecord, LethalCommander, TopCard,
 };
 use engine::types::game_state::{
     CastPaymentMode, CastingVariant, FaceState, GameState, LoopDetectionMode, PersistedGameState,
@@ -809,7 +809,7 @@ fn the_top_card_is_the_name_with_the_most_damage() {
         result.headline_card.as_ref().map(row),
         Some((P0, "Lightning Bolt", 6))
     );
-    assert!(!result.damage_partial);
+    assert_eq!(result.damage_count, DamageCount::Complete);
 }
 
 #[test]
@@ -1611,9 +1611,13 @@ fn a_save_between_two_hits_keeps_the_count() {
     let mut ended = GameRunner::from_state(restore(older.clone()));
     concede(&mut ended, P1);
     let result = only_result(&ended);
-    assert!(result.top_cards.is_empty() && result.damage_partial);
+    assert!(result.top_cards.is_empty());
+    assert_eq!(result.damage_count, DamageCount::Partial);
 
-    for (saved, damage, partial) in [(saved, 2, false), (older, 1, true)] {
+    for (saved, damage, count) in [
+        (saved, 2, DamageCount::Complete),
+        (older, 1, DamageCount::Partial),
+    ] {
         let mut runner = GameRunner::from_state(restore(saved));
         play_until(&mut runner, "the end of combat", |runner| {
             runner.state().phase == Phase::PostCombatMain
@@ -1622,7 +1626,7 @@ fn a_save_between_two_hits_keeps_the_count() {
         concede(&mut runner, P1);
         let result = only_result(&runner);
         assert_eq!(rows(&result.top_cards), [(P0, "Fencing Ace", damage)]);
-        assert_eq!(result.damage_partial, partial);
+        assert_eq!(result.damage_count, count);
         assert_eq!(record(&restore(save(runner.state()))).finished, [result]);
     }
 }
@@ -1651,7 +1655,7 @@ fn the_next_game_of_a_match_counts_from_nothing() {
     start_the_next_game(&mut runner);
 
     assert!(tally(runner.state()).cards.is_empty());
-    assert!(!tally(runner.state()).partial);
+    assert_eq!(tally(runner.state()).count, DamageCount::Complete);
     let record = record(runner.state());
     assert_eq!(
         rows(&record.finished[0].top_cards),
@@ -1682,9 +1686,13 @@ fn a_finished_game_of_an_older_save_says_it_was_not_counted() {
             .expect("a key an older version did not write");
     }
 
-    for (saved, cards, partial) in [
-        (saved, vec![(P0, "Lightning Bolt", 3)], false),
-        (older, vec![], true),
+    for (saved, cards, count) in [
+        (
+            saved,
+            vec![(P0, "Lightning Bolt", 3)],
+            DamageCount::Complete,
+        ),
+        (older, vec![], DamageCount::Partial),
     ] {
         let mut runner = GameRunner::from_state(restore(saved));
         concede(&mut runner, P0);
@@ -1694,8 +1702,8 @@ fn a_finished_game_of_an_older_save_says_it_was_not_counted() {
         };
         assert_eq!(rows(&game_one.top_cards), cards);
         assert_eq!(
-            (game_one.damage_partial, game_two.damage_partial),
-            (partial, partial)
+            (game_one.damage_count, game_two.damage_count),
+            (count, count)
         );
     }
 }

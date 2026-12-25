@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::card::{PrintedCardRef, TokenArtDescriptor, TokenImageRef};
 use super::card_printing::SharedPrinting;
 use super::events::LossReason;
+use super::identifiers::ObjectId;
 use super::object_data::DisplaySource;
 use super::player::PlayerId;
 
@@ -85,14 +86,49 @@ pub struct FinishedGame {
     /// The winning side's best card. Absent in a draw, and when none of its cards has an entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headline_card: Option<TopCard>,
-    /// See [`DamageTally::partial`]. Always written: a version without the count left it out, so
-    /// a result that lacks it was not counted.
-    #[serde(default = "not_counted")]
-    pub damage_partial: bool,
+    /// Whether all of the game's damage was counted. Always written: a version without the count
+    /// left it out, so a result that lacks it was not counted.
+    #[serde(rename = "damage_partial", default = "DamageCount::not_counted")]
+    pub damage_count: DamageCount,
 }
 
-fn not_counted() -> bool {
-    true
+/// Whether a count of damage has all the damage of its game. A boolean on the wire, `true` for
+/// partial.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum DamageCount {
+    #[default]
+    Complete,
+    /// Some damage was not counted: the game began before this count existed, or the engine
+    /// ruled an endless loop won and skipped its repetitions.
+    Partial,
+}
+
+impl DamageCount {
+    fn is_complete(&self) -> bool {
+        *self == Self::Complete
+    }
+
+    /// The state of a result that says nothing about its count.
+    fn not_counted() -> Self {
+        Self::Partial
+    }
+}
+
+impl From<bool> for DamageCount {
+    fn from(partial: bool) -> Self {
+        if partial {
+            Self::Partial
+        } else {
+            Self::Complete
+        }
+    }
+}
+
+impl From<DamageCount> for bool {
+    fn from(count: DamageCount) -> Self {
+        count == DamageCount::Partial
+    }
 }
 
 /// What every player could see of a card at the moment it dealt damage.
@@ -130,10 +166,22 @@ pub struct DamageTally {
     /// In the order each card first dealt damage.
     #[serde(default)]
     pub cards: Vec<TopCard>,
-    /// Some damage of this game was not counted: it began before this count existed, or the
-    /// engine ruled an endless loop won and skipped its repetitions.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub partial: bool,
+    #[serde(
+        rename = "partial",
+        default,
+        skip_serializing_if = "DamageCount::is_complete"
+    )]
+    pub count: DamageCount,
+    /// Which commander's last combat damage to which player came from a source every player could
+    /// see at that moment. What happens to the commander afterwards doesn't change it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen_commander_hits: Vec<SeenCommanderHit>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenCommanderHit {
+    pub commander: ObjectId,
+    pub player: PlayerId,
 }
 
 /// One life total's place in a finished game.

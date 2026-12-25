@@ -41,7 +41,7 @@ use engine::types::ability::{ChosenAttribute, ResolvedAbility, TargetRef};
 use engine::types::actions::{GameAction, PriorityYieldOp, ReplacementAutoChoice};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_record::FinishedGame;
+use engine::types::game_record::{DamageCount, FinishedGame};
 use engine::types::game_state::{
     ActionResult, AutoMayChoice, AutoPassRequest, CastPaymentMode, GameEnd, GameRng, GameState,
     LoopDecision, LoopDetectionMode, MayTriggerAutoChoiceScope, PersistedGameState,
@@ -2491,7 +2491,11 @@ fn finished_game(state: &GameState) -> &FinishedGame {
 /// The winner's best card in `state`'s result, which counted every hit.
 fn complete_headline(state: &GameState) -> (PlayerId, &str, u32) {
     let game = finished_game(state);
-    assert!(!game.damage_partial, "every repetition was counted");
+    assert_eq!(
+        game.damage_count,
+        DamageCount::Complete,
+        "every repetition was counted"
+    );
     let card = game.headline_card.as_ref().expect("the winner's best card");
     (card.player, card.card.name.as_str(), card.damage)
 }
@@ -2519,8 +2523,9 @@ fn forced_winning_loop_is_won(drive: Drive) {
         [(P0, "Impact Tremors", dealt)],
         "{leg}"
     );
-    assert!(
-        finished_game(won.state()).damage_partial,
+    assert_eq!(
+        finished_game(won.state()).damage_count,
+        DamageCount::Partial,
         "{leg}: the repetitions that would have won were not played"
     );
     let Some(off) = run(board, LoopDetectionMode::Off, drive, 250) else {
@@ -7275,7 +7280,7 @@ fn a_take_counts_the_damage_of_a_source_that_returns_each_repetition() {
     let dealt = u32::try_from(20 - life(&take.taken)).expect("P1 gains no life");
     assert_eq!(damage_rows(&take.taken), [(P0, "Impact Tremors", dealt)]);
     let tally = take.taken.damage_tally.get().as_ref().expect("a tally");
-    assert!(!tally.partial);
+    assert_eq!(tally.count, DamageCount::Complete);
 }
 
 /// One take of a random loop from its offer, run batched and inside `PerformEveryRepetition`
