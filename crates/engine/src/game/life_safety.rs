@@ -426,6 +426,7 @@ fn spell_life_cost(state: &GameState, payer: PlayerId, id: ObjectId) -> Option<i
     };
     // CR 118.9: the card's own alternative cost (Acorn Harvest's flashback). The action
     // doesn't name the casting method, so each one that can cost life counts.
+    #[expect(clippy::disallowed_methods, reason = "bounds a life payment")]
     let own = [
         CastingVariant::Flashback,
         CastingVariant::Escape,
@@ -457,6 +458,7 @@ fn spell_life_cost(state: &GameState, payer: PlayerId, id: ObjectId) -> Option<i
 }
 
 /// The most life `payer`'s untapped mana sources take if each is used once.
+#[expect(clippy::disallowed_methods, reason = "bounds a life payment")]
 fn mana_source_life_cost(state: &GameState, payer: PlayerId) -> i64 {
     state
         .battlefield
