@@ -24,6 +24,12 @@ use crate::types::game_state::RandomDraw;
 use crate::types::game_state::{GameState, WaitingFor};
 use crate::types::player::{Player, PlayerId};
 
+/// CR 608.2c: Whether a chosen-counter effect's `target` can name a player: only
+/// the reference to the ability's own declared target can.
+pub(crate) fn referent_can_be_player(target: &TargetFilter) -> bool {
+    matches!(target, TargetFilter::ParentTarget)
+}
+
 /// CR 608.2c + CR 122.1: The player that "that permanent or player" names when
 /// the ability's declared target is a player still in the game. An ability that
 /// also carries an object keeps the object as its referent: the player there is
@@ -33,7 +39,7 @@ pub(super) fn player_referent<'a>(
     ability: &ResolvedAbility,
     target: &TargetFilter,
 ) -> Option<&'a Player> {
-    if !matches!(target, TargetFilter::ParentTarget)
+    if !referent_can_be_player(target)
         || crate::game::targeting::object_targets(&ability.targets)
             .next()
             .is_some()

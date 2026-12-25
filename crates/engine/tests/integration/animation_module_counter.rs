@@ -25,7 +25,6 @@ use engine::types::player::{PlayerCounterKind, PlayerId};
 
 const ANIMATION_MODULE: &str = "Whenever one or more +1/+1 counters are put on a permanent you control, you may pay {1}. If you do, create a 1/1 colorless Servo artifact creature token.\n{3}, {T}: Choose a counter on target permanent or player. Give that permanent or player another counter of that kind.";
 const VORINCLEX: &str = "Trample, haste\nIf you would put one or more counters on a permanent or player, put twice that many of each of those kinds of counters on that permanent or player instead.\nIf an opponent would put one or more counters on a permanent or player, they put half that many of each of those kinds of counters on that permanent or player instead, rounded down.";
-const LAEZEL: &str = "If you would put one or more counters on a creature or planeswalker you control or on yourself, put that many plus one of each of those kinds of counters on that permanent or player instead.\nChoose a Background (You can have a Background as a second commander.)";
 
 fn contains_unimplemented(def: &AbilityDefinition) -> bool {
     matches!(def.effect.as_ref(), Effect::Unimplemented { .. })
@@ -250,22 +249,28 @@ fn player_with_one_kind_gets_another_without_a_prompt() {
 #[test]
 fn player_with_several_kinds_grows_only_the_chosen_kind() {
     for (chosen, expected) in [
-        ("energy", (3, 1, 1)),
-        ("experience", (2, 2, 1)),
-        ("rad", (2, 1, 2)),
+        ("energy", (3, 1, 1, 1)),
+        ("experience", (2, 2, 1, 1)),
+        ("rad", (2, 1, 2, 1)),
+        ("ticket", (2, 1, 1, 2)),
     ] {
         let (scenario, module) = scenario(3);
         let mut runner = scenario.build();
         {
             let player = &mut runner.state_mut().players[0];
             player.energy = 2;
-            player.add_player_counters(&PlayerCounterKind::Experience, 1);
-            player.add_player_counters(&PlayerCounterKind::Rad, 1);
+            for kind in [
+                PlayerCounterKind::Experience,
+                PlayerCounterKind::Rad,
+                PlayerCounterKind::Ticket,
+            ] {
+                player.add_player_counters(&kind, 1);
+            }
         }
         let index = module_ability(&runner, module);
         let outcome = runner.activate(module, index).target_player(P0).resolve();
         let options = offered_kinds(&outcome);
-        assert_eq!(options.len(), 3, "{options:?}");
+        assert_eq!(options.len(), 4, "{options:?}");
         answer_kind(&mut runner, &options, chosen);
         assert_settled(&runner);
         assert_eq!(
@@ -273,6 +278,7 @@ fn player_with_several_kinds_grows_only_the_chosen_kind() {
                 runner.state().players[0].energy,
                 player_counters(&runner, P0, PlayerCounterKind::Experience),
                 player_counters(&runner, P0, PlayerCounterKind::Rad),
+                player_counters(&runner, P0, PlayerCounterKind::Ticket),
             ),
             expected,
             "chose {chosen}"
@@ -331,24 +337,23 @@ fn player_counter_is_doubled_by_vorinclex() {
     assert_eq!(player_counters(&runner, P1, PlayerCounterKind::Poison), 3);
 }
 
-/// CR 616.1 + CR 616.1f: with a doubler and a "plus one" both applying, the
-/// affected player orders them and the placement resumes with the result.
+/// CR 616.1 + CR 616.1f: P0's Vorinclex doubles the energy counter P0 gives P1,
+/// and P1's halves it. The affected player, not the ability's controller, orders
+/// them, and the placement resumes with the result.
 #[test]
-fn player_orders_two_replacements_of_the_given_counter() {
-    // One experience counter to start; plus one then double is (1 + 1) * 2 = 4
-    // more, double then plus one is 1 * 2 + 1 = 3 more.
-    for (laezel_first, expected) in [(true, 5), (false, 4)] {
+fn affected_player_orders_two_replacements_of_the_given_counter() {
+    // From one energy: doubled then halved adds one, halved (to zero) adds none.
+    for (first, expected) in [(P0, 2), (P1, 1)] {
         let (mut scenario, module) = scenario(3);
-        let vorinclex = scenario
-            .add_creature_from_oracle(P0, "Vorinclex, Monstrous Raider", 6, 6, VORINCLEX)
-            .id();
-        let laezel = scenario
-            .add_creature_from_oracle(P0, "Lae'zel, Vlaakith's Champion", 3, 3, LAEZEL)
-            .id();
+        let vorinclexes = [P0, P1].map(|player| {
+            scenario
+                .add_creature_from_oracle(player, "Vorinclex, Monstrous Raider", 6, 6, VORINCLEX)
+                .id()
+        });
         let mut runner = scenario.build();
-        runner.state_mut().players[0].add_player_counters(&PlayerCounterKind::Experience, 1);
+        runner.state_mut().players[1].energy = 1;
         let index = module_ability(&runner, module);
-        let outcome = runner.activate(module, index).target_player(P0).resolve();
+        let outcome = runner.activate(module, index).target_player(P1).resolve();
 
         let WaitingFor::ReplacementChoice {
             player, candidates, ..
@@ -359,21 +364,21 @@ fn player_orders_two_replacements_of_the_given_counter() {
                 outcome.final_waiting_for()
             );
         };
-        assert_eq!(*player, P0, "the affected player orders them");
+        assert_eq!(*player, P1, "the affected player orders them");
+        assert_eq!(candidates.len(), 2, "one clause of each: {candidates:?}");
         assert_eq!(
-            candidates.len(),
-            2,
-            "Vorinclex's opponent clause does not apply: {candidates:?}"
-        );
-        assert_eq!(
-            player_counters(&runner, P0, PlayerCounterKind::Experience),
+            runner.state().players[1].energy,
             1,
             "nothing lands before the choice"
         );
-        let first = if laezel_first { laezel } else { vorinclex };
+        assert_eq!(
+            placements_resolved(outcome.events()),
+            0,
+            "not resolved before the choice"
+        );
         let index = candidates
             .iter()
-            .position(|candidate| candidate.source_id == first)
+            .position(|candidate| candidate.source_id == vorinclexes[first.0 as usize])
             .expect("the chosen replacement is offered");
         let answer = runner
             .act(GameAction::ChooseReplacement { index })
@@ -381,24 +386,26 @@ fn player_orders_two_replacements_of_the_given_counter() {
 
         assert_settled(&runner);
         assert_eq!(
-            player_counters(&runner, P0, PlayerCounterKind::Experience),
+            runner.state().players[1].energy,
             expected,
-            "Lae'zel first: {laezel_first}"
+            "{first:?}'s Vorinclex first"
         );
-        let resolved = outcome
-            .events()
-            .iter()
-            .chain(&answer.events)
-            .filter(|event| {
-                matches!(
-                    event,
-                    GameEvent::EffectResolved {
-                        kind: EffectKind::PutChosenCounter,
-                        ..
-                    }
-                )
-            })
-            .count();
-        assert_eq!(resolved, 1, "the placement resolves exactly once");
+        assert_eq!(runner.state().players[0].energy, 0);
+        assert_eq!(placements_resolved(&answer.events), 1);
     }
+}
+
+fn placements_resolved(events: &[GameEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::PutChosenCounter,
+                    ..
+                }
+            )
+        })
+        .count()
 }
