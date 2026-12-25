@@ -4,8 +4,8 @@
 //! deals 10 damage to that player."
 //!
 //!   - CR 115.1a: "target player" makes the spell targeted, and "that player" is the target.
-//!   - CR 608.2c: the life total is an instruction of the spell, not a description of the
-//!     target, so any player is a legal target and the total is read as the spell resolves.
+//!   - CR 608.2c: Check the chosen player's life total as the spell resolves. A player's life
+//!     total does not affect whether they can be chosen as a target.
 //!   - CR 608.2b: an illegal target keeps the spell from resolving.
 //!
 //! Every spell is cast from hand and paid for with printed lands.
@@ -84,7 +84,7 @@ fn deals_ten_damage_only_at_exactly_ten_life() {
         assert_eq!(
             declared_targets(&runner, rite),
             [TargetRef::Player(P1)],
-            "{life} life: any player is a legal target"
+            "{life} life: the target's life total does not restrict targeting"
         );
 
         let events = advance_until_stack_empty_and_collect_events(&mut runner);
