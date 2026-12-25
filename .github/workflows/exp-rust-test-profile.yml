@@ -37,15 +37,15 @@ jobs:
           set +e
           mkdir -p target out
           sudo apt-get update -qq && sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" binutils > /dev/null
-          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 kernel.perf_event_max_stack=1024
           cargo-nextest nextest list --profile ci --archive-file nextest-archive.tar.zst --extract-to target --list-type binaries-only > /dev/null
           bin() { find "$PWD/target" -type f -perm -u+x -name "$1-*" ! -name '*.*' ! -path '*/state-codec/*' | head -n 1; }
           prof() {
             local tag=$1 b dir=$3 name=$4
             b=$(bin "$2")
-            (cd "$dir" && NEXTEST=1 perf record -q -e cpu-clock -F 199 --call-graph fp -o "/tmp/$tag.data" -- "$b" --exact "$name") > "out/$tag.run" 2>&1
+            (cd "$dir" && NEXTEST=1 perf record -q -e cpu-clock -F 49 --call-graph fp -o "/tmp/$tag.data" -- "$b" --exact "$name") > "out/$tag.run" 2>&1
             perf report -i "/tmp/$tag.data" --no-children -g none --percent-limit 0.3 --stdio 2>/dev/null > "out/$tag.self"
-            perf report -i "/tmp/$tag.data" --children -g none --percent-limit 1.5 --stdio 2>/dev/null > "out/$tag.incl"
+            perf report -i "/tmp/$tag.data" --max-stack 1024 --children -g none --percent-limit 0.7 --stdio 2>/dev/null > "out/$tag.incl"
             grep -q "1 passed" "out/$tag.run" || echo "::error::$tag did not run its test"; echo "$tag $b $(grep -a 'test result' "out/$tag.run")"
           }
           E=crates/engine; A=crates/phase-ai
@@ -57,10 +57,14 @@ jobs:
           prof exemplar integration $E mandatory_loop_draws::an_exemplar_of_light_whose_draw_is_spent_is_taken &
           prof overpay mana_payment_overpay $A sampled_cast_pays_exactly_what_it_needs_at_every_difficulty &
           wait
-          b=$(bin integration_3); t=$("$b" --list 2>/dev/null | sed -n 's/: test$//p' | grep -m1 searing_blood_reads_the_selected_creatures_controller_at_death)
-          (cd $E; "$b" --exact "$t" > /dev/null; s=$(date +%s%N); for _ in $(seq 20); do "$b" --exact "$t" >/dev/null; done; echo "small $t ms=$(( ($(date +%s%N)-s)/20000000 ))"
-           s=$(date +%s%N); for _ in $(seq 20); do "$b" --exact nothing_matches >/dev/null; done; echo "empty ms=$(( ($(date +%s%N)-s)/20000000 ))")
-          prof small integration_3 $E "$t"
+          prof kangaroo integration $E mandatory_loop_draws::a_mother_kangaroo_take_batches_by_roll &
+          prof psychic integration_4 $E psychic_vortex_cumulative_upkeep_draw::a_payment_at_a_work_slice_boundary_survives_a_checked_restore &
+          prof reveal phase_ai $A policies::tests::reveal_until_name_choice::commit_gate_vetoes_every_blocked_payoff_and_allows_every_live_one &
+          wait
+          prof scute integration_3 $E issue_11470_scute_scaling_yield_loop_shortcut::chatterfang_scute_loop_makes_a_squirrel_per_copy_of_the_offered_count &
+          prof fantastic integration $E fantastic_four_bounded_loop::e1_a_narrowed_offer_publishes_its_bound_beside_an_untouched_infinity_channel &
+          prof wire integration_3 $E game_object_wire_shape::wire_round_trip_is_a_fixpoint &
+          wait
           exit 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
