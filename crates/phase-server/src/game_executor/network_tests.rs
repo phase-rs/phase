@@ -9285,17 +9285,23 @@ fn reconnecting_after_a_concession_does_not_reveal_the_leavers_hidden_cards() {
             let mut leaver = table.connect(P1).await;
             oversized_publication::install(&table, state, &[]).await;
             send_test_message(&mut leaver, &ClientMessage::Concede, false).await;
-            loop {
+            let live_update = loop {
                 let frame = receive_command_frame(&mut remaining).await;
                 match frame["type"].as_str() {
                     Some("StateUpdate")
                         if frame["data"]["eliminated_players"] == serde_json::json!([P1]) =>
                     {
-                        break;
+                        break frame.to_string();
                     }
                     Some("ActionFailed" | "Error") => panic!("the concession failed: {frame}"),
                     _ => {}
                 }
+            };
+            for name in ["Shivan Dragon", "Serra Angel"] {
+                assert!(
+                    !live_update.contains(name),
+                    "P0 is sent {name} with the concession itself"
+                );
             }
             leaver.close(None).await.unwrap();
             remaining.close(None).await.unwrap();

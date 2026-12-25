@@ -12,7 +12,8 @@
 //!   forgets a card they already knew;
 //! * a watcher has no seat, so a watcher is on nobody's side and reads no hand.
 //!
-//! Every test plays real cards through real actions. A hidden card's name is looked for in the
+//! Every test plays real cards, and every cast, reveal and departure is a real action; some boards
+//! start with the turn already given to a player. A hidden card's name is looked for in the
 //! whole serialized projection, so a copy of it in a journal or a record counts too. Each test
 //! checks first that the game got to the point it is about, then what must stay visible, and
 //! last what must be hidden.
@@ -415,6 +416,27 @@ fn a_lost_games_hand_stays_hidden_until_the_next_game_starts() {
         assert_eq!(viewed_name(state, P0, id), HIDDEN);
     }
 
+    // Losing game two as well ends the match, and with it the reason to hide the hand.
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("conceding game two is legal");
+    let state = runner.state();
+    assert_eq!(state.match_phase, MatchPhase::Completed, "reach: 2 to 0");
+    let last_hand = hand_of(state, P1);
+    assert!(
+        !last_hand.is_empty(),
+        "reach: the loser still holds their last hand"
+    );
+    for id in last_hand {
+        for viewer in [P0, P1, WATCHER] {
+            assert_eq!(
+                viewed_name(state, viewer, id),
+                "Mountain",
+                "{viewer:?} reads the last hand of a finished match"
+            );
+        }
+    }
+
     assert_no_leaks(vec![leaks]);
 }
 
@@ -603,6 +625,41 @@ fn a_watcher_of_archenemy_commander_reads_no_hand() {
         &[P1, P2, P3],
         &[P0, P1, P2, P3],
     );
+}
+
+/// The archenemy concedes, so the heroes win. A finished match opens the hands of eliminated
+/// players alone, and the winners' hands stay hidden from the archenemy and a watcher
+/// (CR 402.3).
+#[test]
+fn the_end_of_an_archenemy_game_opens_no_heros_hand() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::archenemy(), 3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    stock_libraries(&mut scenario, &[P0, P1, P2]);
+    let held = [(P1, "Shivan Dragon"), (P2, "Serra Angel")]
+        .map(|(hero, name)| (scenario.add_real_card(hero, name, Zone::Hand, db()), name));
+    let mut runner = scenario.build();
+
+    let last = concede(&mut runner, P0);
+    assert!(
+        matches!(last.state.waiting_for, WaitingFor::GameOver { .. }),
+        "reach: the heroes won, got {:?}",
+        last.state.waiting_for
+    );
+    assert_eq!(last.state.match_phase, MatchPhase::Completed);
+    let mut leaks = Vec::new();
+    for (id, name) in held {
+        assert_eq!(
+            last.state.objects[&id].zone,
+            Zone::Hand,
+            "reach: a winner still holds {name}"
+        );
+        for hero in [P1, P2] {
+            assert_eq!(viewed_name(&last.state, hero, id), name);
+        }
+        leaks.push(last.leaks(id, &[P0, WATCHER]));
+        leaks.push(last.unseated_leaks(id));
+    }
+    assert_no_leaks(leaks);
 }
 
 /// The Horde plays from its library and has no hand, so only the survivors hold cards.
@@ -1447,6 +1504,38 @@ fn conceding_during_manifest_dread_reveals_neither_card() {
         departure.unseated_leaks(dragon),
         departure.unseated_leaks(angel),
     ]);
+}
+
+/// CR 708.9: a face-down permanent is revealed to everybody when its owner leaves the game. The
+/// card not chosen lies face up in the graveyard, for all to see.
+#[test]
+fn a_manifested_card_is_revealed_when_its_owner_leaves() {
+    let (mut runner, [dragon, angel]) = manifest_dread_choice();
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![dragon],
+        })
+        .expect("P0 may manifest either card");
+    let state = runner.state();
+    assert_eq!(state.objects[&dragon].zone, Zone::Battlefield);
+    assert!(
+        state.objects[&dragon].face_down,
+        "reach: the card is manifested"
+    );
+    assert_eq!(state.objects[&angel].zone, Zone::Graveyard);
+    for viewer in [P1, P2, WATCHER] {
+        assert!(
+            !state_json(state, viewer).contains("Shivan Dragon"),
+            "reach: {viewer:?} does not know the manifested card"
+        );
+    }
+
+    let departure = concede(&mut runner, P0);
+    departure.assert_left(P0, dragon, "Shivan Dragon", Zone::Battlefield);
+    departure.assert_left(P0, angel, "Serra Angel", Zone::Graveyard);
+    let everybody = [P0, P1, P2, WATCHER];
+    departure.assert_named_as_reported(dragon, &everybody);
+    departure.assert_named_as_reported(angel, &everybody);
 }
 
 /// CR 723.4 speaks of objects in the game, and a card that left with its owner is no longer one

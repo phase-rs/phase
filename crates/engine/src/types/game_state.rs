@@ -74182,7 +74182,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             &mut state,
             CardId(1),
             PlayerId(1),
-            "Shivan Dragon".to_string(),
+            "Departed Card".to_string(),
             Zone::Exile,
         );
         let mut marked = state.clone();
