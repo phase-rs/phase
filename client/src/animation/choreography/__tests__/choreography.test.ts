@@ -1,3 +1,7 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { act, createElement } from "react";
@@ -229,11 +233,84 @@ const flurry = effectFor({
   data: { player_id: 1, source_ids: [X], total_damage: 9, hit_count: 3 },
 });
 
-const damageSource = boardObject(X);
+type PreventedBatch = Record<string, {
+  viewer: number;
+  cards: Record<string, string>;
+  responses: { combat: GameState["combat"]; events: GameEvent[] }[];
+}>;
+
+const preventedBatches = JSON.parse(readFileSync(resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../../../../fixtures/adapter-contract/prevented_damage_batches.json",
+), "utf8")) as PreventedBatch;
+
+type ShockScenario = "shock_heal" | "shock_mending_hands";
+
+/** Shock with Heal or Mending Hands, on the stack above the scenario's other cards. */
+function fixtureState(scenario: ShockScenario): GameState {
+  const { cards } = preventedBatches[scenario]!;
+  const shockCard = buildGameObject({
+    id: 1,
+    name: "Shock",
+    zone: "Stack",
+    display_visible_to_viewer: true,
+    color: ["Red"],
+    card_types: { supertypes: [], core_types: ["Instant"], subtypes: [] },
+  });
+  const others = Object.entries(cards)
+    .filter(([id]) => id !== "1")
+    .map(([id, name]) => buildGameObject({ id: Number(id), name, display_visible_to_viewer: true }));
+  return buildGameState({
+    objects: buildObjectMap(shockCard, ...others),
+    stack: [buildStackEntry({ id: 1, source_id: 1 })],
+  });
+}
+
+/** The DamageDealt effect the fixture's events normalize to. */
+function fixtureHitEffect(scenario: ShockScenario): StepEffect {
+  const effect = normalizeEvents(preventedBatches[scenario]!.responses[0]!.events)
+    .flatMap((step) => step.effects)
+    .find(({ event }) => event.type === "DamageDealt");
+  if (!effect) throw new Error(`no DamageDealt effect in ${scenario}`);
+  return effect;
+}
+
+const damageSource = buildGameObject({
+  id: X,
+  name: "Grizzly Bears",
+  zone: "Battlefield",
+  display_visible_to_viewer: true,
+  power: 2,
+  toughness: 2,
+  base_power: 2,
+  base_toughness: 2,
+  card_types: { supertypes: [], core_types: ["Creature"], subtypes: [] },
+});
 const damageTarget = boardObject(Y);
+const lightningBolt = buildGameObject({
+  id: X,
+  name: "Lightning Bolt",
+  zone: "Stack",
+  display_visible_to_viewer: true,
+  color: ["Red"],
+  card_types: { supertypes: [], core_types: ["Instant"], subtypes: [] },
+});
+const shock = buildGameObject({
+  id: X,
+  name: "Shock",
+  zone: "Stack",
+  display_visible_to_viewer: true,
+  color: ["Red"],
+  card_types: { supertypes: [], core_types: ["Instant"], subtypes: [] },
+});
 const damageDealt = effectFor({
   type: "DamageDealt",
   data: { source_id: X, target: { Object: Y }, amount: 3, is_combat: false },
+});
+// Shock's 2 damage on a creature; the fixture covers the player.
+const shockAtCreature = effectFor({
+  type: "DamageDealt",
+  data: { source_id: X, target: { Object: Y }, amount: 2, is_combat: false },
 });
 const slamAtCreature = effectFor({
   type: "DamageDealt",
@@ -321,10 +398,10 @@ const cases: Case[] = [
     seed: () =>
       seed(
         buildGameState({
-          objects: buildObjectMap(damageSource, damageTarget),
-          stack: [buildStackEntry({ id: 30, source_id: X })],
+          objects: buildObjectMap(lightningBolt, damageTarget),
+          stack: [buildStackEntry({ id: X, source_id: X })],
         }),
-        gameState(damageSource, damageTarget),
+        gameState(damageTarget),
       ),
     specKinds: ["damage"],
     none: ["sfx:DamageDealt:1", "float:-3:#ef4444"],
@@ -898,18 +975,36 @@ describe("event choreographies under both presenters", () => {
     });
   }
 
-  it("presents a fully prevented damage cause as one caught strike and only its shield", () => {
-    const damageCause = cases.find((testCase) => testCase.name === "DamageDealt (damage cause)");
-    if (!damageCause) throw new Error("no damage cause case");
-    damageCause.seed?.();
+  it("presents a fully prevented damage cause on a player as one caught strike and only its shield", () => {
+    // Shock with Mending Hands, from the engine's legal actions: full prevention leaves only the shield.
+    seed(fixtureState("shock_mending_hands"), gameState());
     usePreventionCues.setState({ cues: [] });
 
-    const { calls, specs } = run(preventedHit(damageDealt, 3), "accept");
+    const { calls, specs } = run(fixtureHitEffect("shock_mending_hands"), "accept");
 
     expect(specs).toHaveLength(1);
-    expect(specs[0]).toMatchObject({ kind: "damage", amount: 3, caught: true });
+    expect(specs[0]).toMatchObject({ kind: "damage", amount: 2, caught: true });
     expect(calls).toEqual([]);
-    expect(usePreventionCues.getState().cues.map(({ amount, froms }) => [amount, froms.length])).toEqual([[3, 0]]);
+    expect(usePreventionCues.getState().cues.map(({ amount, froms }) => [amount, froms.length])).toEqual([[2, 0]]);
+  });
+
+  it("presents a fully prevented damage cause on a creature as one caught strike and only its shield", () => {
+    // The fixture covers the player; Shock deals 2.
+    seed(
+      buildGameState({
+        objects: buildObjectMap(shock, damageTarget),
+        stack: [buildStackEntry({ id: X, source_id: X })],
+      }),
+      gameState(damageTarget),
+    );
+    usePreventionCues.setState({ cues: [] });
+
+    const { calls, specs } = run(preventedHit(shockAtCreature, 2), "accept");
+
+    expect(specs).toHaveLength(1);
+    expect(specs[0]).toMatchObject({ kind: "damage", amount: 2, caught: true });
+    expect(calls).toEqual([]);
+    expect(usePreventionCues.getState().cues.map(({ amount, froms }) => [amount, froms.length])).toEqual([[2, 0]]);
   });
 
   it("does not knock back an attacker that is mid in-place swing", () => {
@@ -940,7 +1035,9 @@ describe("a hit on a face-down permanent that stays on the battlefield", () => {
   });
   const faceUp = (params: Partial<GameObject> = {}): GameObject => faceDown({ face_down: false, ...params });
   const knockbackFace = (pre: GameObject, hit: StepEffect, post = pre) => {
-    seed(gameState(damageSource, pre), gameState(damageSource, post));
+    // The 3-damage noncombat hit is Lightning Bolt; the fixture covers the player.
+    const source = hit.event.type === "DamageDealt" && !hit.event.data.is_combat ? lightningBolt : damageSource;
+    seed(gameState(source, pre), gameState(source, post));
     const { specs } = run(hit, "accept", { cardElement: boardObjectElement });
     const knockback = specs.find((spec) => spec.kind === "knockback");
     if (!knockback) throw new Error("the hit offered no knockback");
@@ -966,7 +1063,8 @@ describe("a hit on a face-down permanent that stays on the battlefield", () => {
     });
 
     it("lands once in the Classic style, which draws no face and rocks no card", () => {
-      seed(gameState(damageSource, faceDown()), gameState(damageSource, faceDown()));
+      const source = hit.event.type === "DamageDealt" && !hit.event.data.is_combat ? lightningBolt : damageSource;
+      seed(gameState(source, faceDown()), gameState(source, faceDown()));
       const { calls, knockbacks } = run(hit, "none", { cardElement: boardObjectElement });
       expect(calls.filter((call) => call.startsWith("landDamageHit:"))).toEqual(["landDamageHit:3:false"]);
       expect(knockbacks).toBe(0);
@@ -1258,9 +1356,9 @@ describe.each([["without card effects", "none"], ["when the card effects decline
   (_name, mode) => {
     beforeEach(() => usePreferencesStore.setState({ cardAnimationStyle: "webgl" }));
 
-    const onStack = () => {
+    const onStack = (id = X) => {
       const card = document.createElement("div");
-      card.setAttribute("data-stack-entry", String(X));
+      card.setAttribute("data-stack-entry", String(id));
       return card;
     };
     const hit = (target: { Object: number } | { Player: number }) => effectFor({
@@ -1272,14 +1370,14 @@ describe.each([["without card effects", "none"], ["when the card effects decline
       ["a second creature", { Object: TOKEN }, "landDamageHit:2:false", "particles.slamImpact"],
       ["a player", { Player: 1 }, "landDamageHit:2:true", "particles.playerDamage"],
     ] as const;
-    // The spell is on the stack, so a layer is offered its damage strike before the Classic hit.
+    // Shock is the instant on the stack; the other objects are its battlefield targets.
     const casting = (...objects: GameObject[]) => seed(
-      buildGameState({ objects: buildObjectMap(...objects), stack: [buildStackEntry({ id: X, source_id: X })] }),
-      gameState(damageSource),
+      buildGameState({ objects: buildObjectMap(shock, ...objects), stack: [buildStackEntry({ id: X, source_id: X })] }),
+      gameState(...objects),
     );
 
     it.each(targets)("leaves the card on the stack and still lands on %s", (_target, target, landed, burst) => {
-      casting(damageSource, damageTarget, boardObject(TOKEN));
+      casting(damageTarget, boardObject(TOKEN));
       vi.mocked(applyCardSlam).mockClear();
 
       const { calls, specs, knockbacks } = run(hit(target), mode, { cardElement: (id) => (id === X ? onStack() : boardObjectElement()) });
@@ -1294,7 +1392,7 @@ describe.each([["without card effects", "none"], ["when the card effects decline
     });
 
     it.each(targets)("lands on the swing's beat on %s", (_target, target, landed) => {
-      casting(damageSource, damageTarget, boardObject(TOKEN));
+      casting(damageTarget, boardObject(TOKEN));
       vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
       const calls: string[] = [];
       const delays: number[] = [];
@@ -1318,11 +1416,12 @@ describe.each([["without card effects", "none"], ["when the card effects decline
       expect(calls).toContain(landed);
     });
 
-    it.each(targets.flatMap(([name, target, , burst]) => [
+    // The fixture covers the player; creature hits stay hand-made, with Shock as their source.
+    it.each(targets.filter(([, target]) => "Object" in target).flatMap(([name, target, , burst]) => [
       { name, target, dealt: 0, how: "all", hurt: [] },
-      { name, target, dealt: 1, how: "part", hurt: [burst, `landDamageHit:1:${"Player" in target}`] },
+      { name, target, dealt: 1, how: "part", hurt: [burst, "landDamageHit:1:false"] },
     ]))("leaves the card on the stack when $how of the damage to $name is prevented, with the shield on the beat", ({ target, dealt, hurt }) => {
-      casting(damageSource, damageTarget, boardObject(TOKEN));
+      casting(damageTarget, boardObject(TOKEN));
       vi.mocked(applyCardSlam).mockClear();
       usePreventionCues.setState({ cues: [] });
       vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
@@ -1351,9 +1450,42 @@ describe.each([["without card effects", "none"], ["when the card effects decline
       if (dealt === 0) expect(layer.specs.map((spec) => spec.kind)).not.toContain("blow");
     });
 
+    // Shock with Heal (partial) and Mending Hands (full), from the engine's legal actions.
+    it.each([
+      { scenario: "shock_mending_hands", how: "all", dealt: 0, shield: 2, hurt: [] },
+      { scenario: "shock_heal", how: "part", dealt: 1, shield: 1, hurt: ["particles.playerDamage", "landDamageHit:1:true"] },
+    ] as const)("leaves the card on the stack when $how of the damage to a player is prevented, with the shield on the beat", ({ scenario, dealt, shield, hurt }) => {
+      seed(fixtureState(scenario), gameState());
+      vi.mocked(applyCardSlam).mockClear();
+      usePreventionCues.setState({ cues: [] });
+      vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+      const calls: string[] = [];
+      const layer = layerFor("decline");
+      const effect = fixtureHitEffect(scenario);
+
+      presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 500, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+        classic: {
+          ...recordingClassic(calls, (id) => (id === 1 ? onStack(1) : boardObjectElement())),
+          scheduleStepTimeout: (callback, delay) => { setTimeout(callback, delay); },
+        },
+        cardVfx: createCardVfxPresenter(() => (mode === "none" ? null : layer.handle)),
+      });
+
+      vi.advanceTimersByTime(199);
+      expect([usePreventionCues.getState().cues, calls]).toEqual([[], []]);
+      vi.advanceTimersByTime(1);
+      // One shield, with no streak: the card it comes from is in sight.
+      expect(usePreventionCues.getState().cues.map(({ amount, froms }) => [amount, froms.length])).toEqual([[shield, 0]]);
+      expect(calls).toEqual([...hurt]);
+      expect(applyCardSlam).not.toHaveBeenCalled();
+      if (dealt === 0) expect(layer.specs.map((spec) => spec.kind)).not.toContain("blow");
+      expect(effect.event).toMatchObject({ type: "DamageDealt", data: { amount: dealt, is_combat: false } });
+    });
+
     it.each(targets)("still swings the stack card for a player who picked Classic, at %s", (_target, target, landed) => {
       usePreferencesStore.setState({ cardAnimationStyle: "classic" });
-      casting(damageSource, damageTarget, boardObject(TOKEN));
+      casting(damageTarget, boardObject(TOKEN));
       vi.mocked(applyCardSlam).mockClear();
 
       const { calls } = run(hit(target), mode, { cardElement: (id) => (id === X ? onStack() : boardObjectElement()) });
@@ -1363,7 +1495,7 @@ describe.each([["without card effects", "none"], ["when the card effects decline
     });
 
     it.each(targets)("still swings a source on the battlefield at %s", (_target, target, landed) => {
-      casting(damageSource, damageTarget, boardObject(TOKEN));
+      casting(damageTarget, boardObject(TOKEN));
       vi.mocked(applyCardSlam).mockClear();
 
       const { calls } = run(hit(target), mode, { cardElement: boardObjectElement });
@@ -1381,8 +1513,8 @@ it.each([
 ] as const)("hands a stack card's blow on %s to the layer, on the swing's beat", (_target, target, kinds, landed) => {
   usePreferencesStore.setState({ cardAnimationStyle: "webgl" });
   seed(
-    buildGameState({ objects: buildObjectMap(damageSource, damageTarget), stack: [buildStackEntry({ id: X, source_id: X })] }),
-    gameState(damageSource),
+    buildGameState({ objects: buildObjectMap(shock, damageTarget), stack: [buildStackEntry({ id: X, source_id: X })] }),
+    gameState(damageTarget),
   );
   const card = document.createElement("div");
   card.setAttribute("data-stack-entry", String(X));
@@ -1418,7 +1550,7 @@ it("bursts on the life total itself when no card flies to it", () => {
   onTestFinished(() => { usePreferencesStore.setState({ cardAnimationStyle: style }); });
   const burstAt = (style: "webgl" | "classic") => {
     usePreferencesStore.setState({ cardAnimationStyle: style });
-    seed(gameState(damageSource), gameState(damageSource));
+    seed(gameState(shock), gameState());
     const card = document.createElement("div");
     card.setAttribute("data-stack-entry", String(X));
     const at: number[][] = [];
