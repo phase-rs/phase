@@ -5,6 +5,7 @@ import {
   BOARD_CAST_MS,
   BOARD_LAND_MS,
   BOARD_LAND_PRESS_PEAK_MS,
+  boardFlightMs,
 } from "../../../animation/boardMotion.ts";
 import type { BoardArcRequest } from "../../../animation/presenters/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -114,15 +115,16 @@ it("lands a permanent on t^1.6 with its mana value's press; a cast and a spell f
   expect(pressY).toBeCloseTo(0.93, 6);
   cleanup();
 
+  // One quarter of the way: smoothstep progress is 0.15625, not a linear 0.25.
   render(<CastArcAnimation snapshot={null} mode="cast" board={request()} onComplete={vi.fn()} />);
   advance(0);
-  advance(BOARD_CAST_MS / 2);
-  expect(translateX(shell("cast"))).toBeCloseTo(100 + 200 * 0.5 - 63 / 2, 3);
+  advance(boardFlightMs("cast") / 4);
+  expect(translateX(shell("cast"))).toBeCloseTo(100 + 200 * 0.15625 - 63 / 2, 3);
   cleanup();
 
   render(<CastArcAnimation snapshot={null} mode="resolve-spell" board={request()} onComplete={vi.fn()} />);
   advance(0);
-  advance(BOARD_CAST_MS / 2);
-  expect(translateX(shell("resolve-spell"))).toBeCloseTo(100 + 200 * 0.5 - 63 / 2, 3);
-  expect(shell("resolve-spell").style.opacity).toBe("0.5");
+  advance(boardFlightMs("resolve-spell") / 4);
+  expect(translateX(shell("resolve-spell"))).toBeCloseTo(100 + 200 * 0.15625 - 63 / 2, 3);
+  expect(shell("resolve-spell").style.opacity).toBe("0.84375");
 });
