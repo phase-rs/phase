@@ -37,6 +37,9 @@ const copied = (object_id: number, card_id = 1): GameEvent => ({
   data: { card_id, controller: 0, object_id, original_id: 12 },
 });
 
+/** The events of an update whose animations play. */
+const announce = (...events: GameEvent[]) => ({ announcedEvents: events, presentedEvents: new Set(events) });
+
 const motionQuery = Object.assign(new EventTarget(), { matches: false });
 /** The system's reduced motion setting turned on in mid-game. */
 const reduceMotion = () => {
@@ -78,7 +81,7 @@ afterEach(() => {
 
 describe("a copied spell lifts off the original", () => {
   it("flies from the original to its own place", async () => {
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const { container } = render(<><Entry id={12} /><Entry id={20} /></>);
     const original = container.querySelector<HTMLElement>('[data-stack-entry="12"]')!;
     const copy = container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
@@ -98,7 +101,7 @@ describe("a copied spell lifts off the original", () => {
   });
 
   it("arrives as any entry does when the original leaves while it waits", async () => {
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const view = render(<><Entry key={12} id={12} /><Entry key={20} id={20} /></>);
     view.rerender(<><Entry key={20} id={20} /></>);
 
@@ -109,14 +112,14 @@ describe("a copied spell lifts off the original", () => {
     ["is leaving", <div key={12} data-stack-entry={12} data-stack-departing="" />],
     ["was never on the stack", null],
   ])("arrives as any entry does when the original %s", (_, original) => {
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     render(<>{original}<Entry id={20} /></>);
 
     expect(motions()).toEqual(["arrives"]);
   });
 
   it("arrives as any entry does when the original is scrolled out of sight", async () => {
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const at = (top: number) => new DOMRect(0, top, 100, 100);
     const { container } = render(<><div data-testid="pile"><Entry id={12} /></div><Entry id={20} /></>);
     const pile = screen.getByTestId("pile");
@@ -128,7 +131,7 @@ describe("a copied spell lifts off the original", () => {
   });
 
   it("only shows itself when motion is switched off while it waits", async () => {
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const view = render(<><Entry id={12} /><Entry id={20} /></>);
     const copy = view.container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
     expect(copy).toHaveAttribute("data-copy-peel", "waiting");
@@ -148,7 +151,7 @@ describe("a copied spell lifts off the original", () => {
   ];
 
   it.each(cancellations)("shows itself at once and never flies on %s while it waits", async (_, cancel) => {
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const { container } = render(<><Entry id={12} /><Entry id={20} /></>);
     const copy = container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
 
@@ -165,7 +168,7 @@ describe("a copied spell lifts off the original", () => {
   ];
 
   it.each(inFlight)("ends its flight at once on %s", async (_, cancel) => {
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const view = render(<div style={{ overflow: "hidden" }}><Entry key={12} id={12} /><Entry key={20} id={20} /></div>);
     const panel = view.container.firstElementChild as HTMLElement;
     const copy = view.container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
@@ -180,7 +183,7 @@ describe("a copied spell lifts off the original", () => {
   });
 
   it.each(inFlight)("ends the ordinary arrival at once on %s", (_, cancel) => {
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const view = render(<div><Entry key={20} id={20} /></div>);
     expect(motions()).toEqual(["arrives"]);
 
@@ -193,7 +196,7 @@ describe("a copied spell lifts off the original", () => {
     ["it has flown", <Entry key={12} id={12} />],
     ["it has arrived", null],
   ])("stops listening for a cancel once %s", async (_, original) => {
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     render(<>{original}<Entry id={20} /></>);
     await waitFor(() => expect(animate).toHaveBeenCalledTimes(1));
     const motion = animate.mock.results[0].value as Animation;
@@ -206,7 +209,7 @@ describe("a copied spell lifts off the original", () => {
   });
 
   it("stops listening for a cancel when its card goes", async () => {
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const view = render(<><Entry id={12} /><Entry id={20} /></>);
     await waitFor(() => expect(animate).toHaveBeenCalledTimes(1));
     const motion = animate.mock.results[0].value as Animation;
@@ -224,7 +227,7 @@ describe("a copied spell lifts off the original", () => {
       return { overflowX: overflow, overflowY: overflow };
     });
     const other: GameEvent = { type: "SpellCopied", data: { card_id: 2, controller: 0, object_id: 30, original_id: 13 } };
-    useGameStore.setState({ announcedEvents: [copied(20), other] });
+    useGameStore.setState({ ...announce(copied(20), other) });
     const { container } = render(<div style={{ overflow: "clip" }}><Entry id={12} /><Entry id={13} /><Entry id={20} /><Entry id={30} /></div>);
     const panel = container.firstElementChild as HTMLElement;
     await waitFor(() => expect(animate).toHaveBeenCalledTimes(2));
@@ -241,7 +244,7 @@ describe("a copied spell lifts off the original", () => {
       const overflow = node.style.overflow || (node.dataset.scrolls ? "auto" : "hidden");
       return { overflowX: overflow, overflowY: overflow };
     });
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const { container } = render(<div><Entry id={12} /><Entry id={20} /></div>);
     const pile = container.firstElementChild as HTMLElement;
     await waitFor(() => expect(animate).toHaveBeenCalledTimes(1));
@@ -260,7 +263,7 @@ describe("a copied spell lifts off the original", () => {
       const overflow = node.style.overflow || (node.dataset.scrolls ? "auto" : "hidden");
       return { overflowX: overflow, overflowY: overflow };
     });
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const { container } = render(<div data-scrolls="yes"><Entry id={12} /><Entry id={20} /></div>);
     const pile = container.firstElementChild as HTMLElement;
     const original = container.querySelector<HTMLElement>('[data-stack-entry="12"]')!;
@@ -284,7 +287,7 @@ describe("a copied spell lifts off the original", () => {
     // framer-motion clears an inline `visibility` when the pile changes size, so the stylesheet does the hiding.
     const rule = /\[data-copy-peel="waiting"\] \{\s*visibility: hidden !important;/;
     expect(readFileSync("src/index.css", "utf8")).toMatch(rule);
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const { container } = render(<><Entry id={12} /><Entry id={20} /></>);
     const copy = container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
 
@@ -294,7 +297,7 @@ describe("a copied spell lifts off the original", () => {
 
   it("leaves the mouse alone until it has landed", async () => {
     expect(readFileSync("src/index.css", "utf8")).toMatch(/\[data-copy-peel\],\s*\[data-copy-peel\] \* \{\s*pointer-events: none !important;/);
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const { container } = render(<><Entry id={12} /><Entry id={20} /></>);
     const copy = container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
     await waitFor(() => expect(copy).toHaveAttribute("data-copy-peel", "flying"));
@@ -307,7 +310,7 @@ describe("a copied spell lifts off the original", () => {
 
   it("flies only the first of several copies of one spell", async () => {
     // Grapeshot's storm made copies 20 and 21 of the spell at 12.
-    useGameStore.setState({ announcedEvents: [copied(20, 3), copied(21, 3)] });
+    useGameStore.setState({ ...announce(copied(20, 3), copied(21, 3)) });
     const { container } = render(<><Entry id={12} /><Entry id={20} /><Entry id={21} /></>);
 
     expect(flies(container, 20)).toBe("true");
@@ -315,8 +318,33 @@ describe("a copied spell lifts off the original", () => {
     await waitFor(() => expect(animate).toHaveBeenCalledTimes(1));
   });
 
+  it("does not fly out of an update whose animations were skipped", async () => {
+    useGameStore.setState({ announcedEvents: [copied(20)], presentedEvents: null });
+    const { container } = render(<><Entry id={12} /><Entry id={20} /></>);
+
+    expect(flies(container, 20)).toBe("false");
+    await someFrames();
+    expect(animate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["an undo", { pendingUndoId: 7 }],
+    ["a rewind", { rewindCount: 1 }],
+    ["a new game", { gameSessionGeneration: -1 }],
+  ])("flies again after %s cut the copying effect short", (_, change) => {
+    const choosing = buildGameState({
+      waiting_for: { type: "CopyRetarget", data: { player: 0, copy_id: 20, target_slots: [] } },
+    });
+    useGameStore.setState({ gameState: choosing, ...announce(copied(20, 3)) });
+    useGameStore.setState(change);
+    useGameStore.setState(announce(copied(21, 3)));
+    const { container } = render(<><Entry id={12} /><Entry id={21} /></>);
+
+    expect(flies(container, 21)).toBe("true");
+  });
+
   it("does not fly again when the card is drawn again", async () => {
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const first = render(<><Entry id={12} /><Entry id={20} /></>);
     await waitFor(() => expect(animate).toHaveBeenCalledTimes(1));
     first.unmount();
@@ -327,7 +355,7 @@ describe("a copied spell lifts off the original", () => {
   });
 
   it("does not fly again when the speed changes", async () => {
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const view = render(<><Entry id={12} /><Entry id={20} /></>);
     await waitFor(() => expect(animate).toHaveBeenCalledTimes(1));
 
@@ -339,7 +367,7 @@ describe("a copied spell lifts off the original", () => {
 
   it("does not fly late, when the card is first drawn long after the announcement", () => {
     const now = vi.spyOn(performance, "now").mockReturnValue(1000);
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     now.mockReturnValue(10_000);
     const { container } = render(<><Entry id={12} /><Entry id={20} /></>);
 
@@ -348,14 +376,14 @@ describe("a copied spell lifts off the original", () => {
   });
 
   it("flies out of a group that holds the original", async () => {
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     render(<><div data-stack-entry={11} data-grouped-ids="11 12" /><Entry id={20} /></>);
 
     await waitFor(() => expect(motions()).toEqual(["lifts off"]));
   });
 
   it("plays nothing at animation speed 0", () => {
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const { container } = render(<><Entry id={12} /><Entry id={20} speed={0} /></>);
 
     expect(flies(container, 20)).toBe("false");
@@ -363,7 +391,7 @@ describe("a copied spell lifts off the original", () => {
   });
 
   it("waits while another card is leaving, then lifts off once it is gone", async () => {
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const departing = <div data-stack-entry={15} data-stack-departing="" />;
     const view = render(<><Entry id={12} /><Entry id={20} />{departing}</>);
     const copy = view.container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
@@ -378,7 +406,7 @@ describe("a copied spell lifts off the original", () => {
   });
 
   it("waits while its own box keeps moving, then lifts off once it holds still", async () => {
-    useGameStore.setState({ announcedEvents: [copied(20)] });
+    useGameStore.setState({ ...announce(copied(20)) });
     const { container } = render(<><Entry id={12} /><Entry id={20} /></>);
     const copy = container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
     let moving = true;
@@ -397,7 +425,7 @@ describe("a copied spell lifts off the original", () => {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);
     try {
-      useGameStore.setState({ announcedEvents: [copied(20)] });
+      useGameStore.setState({ ...announce(copied(20)) });
       const { container } = render(<><Entry id={12} /><Entry id={20} /><div data-stack-departing="" /></>);
       const copy = container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
       const frame = async () => {
@@ -442,7 +470,7 @@ const card = (props: Partial<Parameters<typeof StackEntry>[0]> = {}) => (
 
 describe("a copy's card on the stack", () => {
   const show = (props: Parameters<typeof card>[0] = {}) => {
-    useGameStore.setState({ gameState: bolt({ is_token: true }), announcedEvents: [copied(20)] });
+    useGameStore.setState({ gameState: bolt({ is_token: true }), ...announce(copied(20)) });
     const { container } = render(<><Entry id={12} />{card(props)}</>);
     return container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
   };
@@ -533,16 +561,31 @@ describe("the Copy tag", () => {
       useGameStore.setState({ gameState: bolt({ is_token: true }) });
       render(card({ isTop: false, cardSize: { width, height } }));
       const badge = screen.getByTestId("stack-copy-badge");
-      expect(badge.style.top).toBe(`${stackCopyTagTopPx(width, height)}px`);
-      expect(badge).toHaveClass("right-1");
+      const row = badge.parentElement!;
+      expect(parseFloat(row.style.top) + parseFloat(badge.style.marginTop)).toBeCloseTo(stackCopyTagTopPx(width, height));
+      // The row ends 4px from the card's edge, the tag at its end; the name beside it gives way.
+      expect(row.style.width).toContain(`${parseFloat(row.style.left) + 4}px`);
+      expect(row.lastElementChild).toBe(badge);
+      expect(badge).toHaveClass("ml-auto", "shrink-0");
+      expect(row).toContainElement(screen.getByTestId("stack-controller-name"));
     });
 
   it("sits at the bottom of the top card", () => {
     useGameStore.setState({ gameState: bolt({ is_token: true }) });
     render(card({ isTop: true }));
     const badge = screen.getByTestId("stack-copy-badge");
-    expect(badge.style.top).toBe("");
-    expect(badge).toHaveClass("bottom-1");
+    expect(badge.style.marginTop).toBe("");
+    expect(badge).toHaveClass("absolute", "bottom-1");
+  });
+
+  it("leaves the focus on the name when the cards over the copy leave", () => {
+    useGameStore.setState({ gameState: bolt({ is_token: true }) });
+    const { rerender } = render(card({ isTop: false }));
+    const name = screen.getByTestId("stack-controller-name");
+    act(() => name.focus());
+    rerender(card({ isTop: true }));
+    expect(screen.getByTestId("stack-controller-name")).toBe(name);
+    expect(name).toHaveFocus();
   });
 
   it("is not on a cast spell", () => {

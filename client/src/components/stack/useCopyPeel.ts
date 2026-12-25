@@ -33,7 +33,14 @@ const beingCopied = new Set<ObjectId>();
 /** The boxes opened for flights in progress: how many flights need each, and its inline value before. */
 const openNodes = new WeakMap<HTMLElement, { owners: number; was: string }>();
 
+type Game = ReturnType<typeof useGameStore.getState>;
+/** The game was undone, rewound or replaced. */
+const turnedBack = (next: Game, previous: Game) => next.pendingUndoId !== previous.pendingUndoId
+  || next.rewindCount !== previous.rewindCount
+  || next.gameSessionGeneration !== previous.gameSessionGeneration;
+
 useGameStore.subscribe((state, previous) => {
+  if (turnedBack(state, previous)) beingCopied.clear();
   if (state.announcedEvents !== previous.announcedEvents) {
     for (const event of state.announcedEvents ?? []) {
       if (event.type !== "SpellCopied" || beingCopied.has(event.data.original_id)) continue;
@@ -124,9 +131,7 @@ function watchCancel(cancel: () => void): () => void {
     if (next.presentationCancellationGeneration !== previous.presentationCancellationGeneration) cancel();
   });
   const game = useGameStore.subscribe((next, previous) => {
-    if (next.pendingUndoId !== previous.pendingUndoId
-        || next.rewindCount !== previous.rewindCount
-        || next.gameSessionGeneration !== previous.gameSessionGeneration) cancel();
+    if (turnedBack(next, previous)) cancel();
   });
   // Listened for here: `useReducedMotion` does not draw the entry again when the setting changes.
   const motion = drawMotionPreference();

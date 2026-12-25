@@ -998,6 +998,40 @@ test("review F4: covered Shock exposes a full 44px controller trigger without st
   expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toEqual([]);
 });
 
+// happy-dom has no layout, so the room the name leaves the tag is measured here.
+test("a long player name leaves a covered copy's whole Copy tag in sight on the smallest card", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  const board = boardState(true, targetIds.length, true);
+  // Shock 5 is the spell; Shock 2, above it, becomes its copy.
+  const shock = board.stack.find((entry) => entry.id === 2)!;
+  const state = {
+    ...board,
+    objects: { ...board.objects, 2: { ...board.objects[2], is_token: true }, 5: { ...board.objects[2], id: 5, timestamp: 5 } },
+    // A different target, so the two are not drawn as one group.
+    stack: [{ ...shock, id: 5, source_id: 5, kind: { type: "Spell", data: {
+      card_id: 3, actual_mana_spent: 1, ability: { source_id: 5, controller: 1, effect: shockEffect, targets: [{ Player: 1 }] },
+    } } }, ...board.stack],
+  };
+  await loadBoard(page, { custom: { state, count: state.stack.length } });
+  const copy = page.locator('[data-stack-entry="2"]');
+  const card = await rectangle(copy);
+  expect([card.width, card.height].map(Math.round)).toEqual([112, 156]);
+
+  const tag = copy.getByTestId("stack-copy-badge");
+  await expect(tag).toHaveText("Copy");
+  const pill = copy.getByTestId("stack-controller-name-pill");
+  await expect(pill).toHaveText(longControllerName);
+  expect(await pill.evaluate((element) => element.scrollWidth > element.clientWidth), "the name is cut short").toBe(true);
+  const [tagBox, pillBox] = [await rectangle(tag), await rectangle(pill)];
+  expect(pillBox.x + pillBox.width).toBeLessThanOrEqual(tagBox.x);
+  expect(tagBox.x + tagBox.width).toBeLessThanOrEqual(card.x + card.width);
+  expect(tagBox.y + tagBox.height).toBeLessThanOrEqual((await rectangle(page.locator('[data-stack-entry="1"]'))).y);
+
+  const name = await rectangle(copy.getByRole("button", { name: longControllerName, exact: true }));
+  expect(name.width).toBeGreaterThanOrEqual(43.99); // Subpixel layout noise.
+  expect(name.height).toBeGreaterThanOrEqual(43.99);
+});
+
 // Second and third review boards, before any spell is cast: player 0's main phase, empty stack,
 // printed cards in hand and untapped basic lands. The engine casts the spells through the game's
 // own controls (castFireball, castOptPair), so the stack and its paid facts are the engine's.

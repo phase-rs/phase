@@ -37,6 +37,7 @@ const BOLT = 12;
 const REVERBERATE = 15;
 const COPY = 20;
 const SECOND_COPY = 21;
+const LATER_COPY = 22;
 const BEARS = 150;
 // Card ids, shared by the objects of each spell and its copies.
 const LIGHTNING_BOLT_CARD = 1;
@@ -119,6 +120,12 @@ const grapeshotObject = (id: number, extra: Partial<GameObject> = {}) =>
 const bears = gameObjectFactory.withId(BEARS).named("Grizzly Bears").creature(2, 2)
   .params({ display_visible_to_viewer: true }).build();
 
+/** The choice of new targets that follows each of a storm's copies. */
+const choosingFor = (copyId: number): GameState["waiting_for"] => ({
+  type: "CopyRetarget",
+  data: { player: 0, copy_id: copyId, target_slots: [] },
+});
+
 const spellEntry = (id: number, cardId: number, target: TargetRef, manaSpent: number): StackEntryType =>
   buildStackEntry({
     id,
@@ -127,8 +134,8 @@ const spellEntry = (id: number, cardId: number, target: TargetRef, manaSpent: nu
     kind: { type: "Spell", data: { card_id: cardId, ability: { targets: [target] }, actual_mana_spent: manaSpent } },
   });
 
-const gameState = (stack: StackEntryType[], objects: GameObject[]): GameState =>
-  buildGameState({ stack, objects: buildObjectMap(...objects) });
+const gameState = (stack: StackEntryType[], objects: GameObject[], extra: Partial<GameState> = {}): GameState =>
+  buildGameState({ stack, objects: buildObjectMap(...objects), ...extra });
 
 const snapshot = (state: GameState) => ({
   state,
@@ -223,5 +230,76 @@ describe("a copied spell's card on the real stack", () => {
       expect(within(copyCard).getByTestId("stack-copy-badge")).toHaveTextContent("Copy");
     }
     expect(screen.getAllByTestId("stack-copy-badge")).toHaveLength(2);
+  });
+
+  it("flies one of Grapeshot's storm copies made over several updates, and the copy of a later effect", async () => {
+    const grapeshot = spellEntry(BOLT, GRAPESHOT_CARD, { Player: 1 }, 2);
+    const first = spellEntry(COPY, GRAPESHOT_CARD, { Player: 1 }, 2);
+    const second = spellEntry(SECOND_COPY, GRAPESHOT_CARD, { Object: BEARS }, 2);
+    const later = spellEntry(LATER_COPY, GRAPESHOT_CARD, { Player: 0 }, 2);
+    const objects = [grapeshotObject(BOLT), bears];
+    await receive(gameState([grapeshot], objects));
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+
+    objects.push(grapeshotObject(COPY, { is_token: true }));
+    await receive(
+      gameState([grapeshot, first], objects, { waiting_for: choosingFor(COPY) }),
+      [copied(COPY, GRAPESHOT_CARD, BOLT)],
+    );
+    await waitFor(() => expect(peelFlights.map(({ target }) => target)).toEqual([cardAt(COPY)]));
+
+    objects.push(grapeshotObject(SECOND_COPY, { is_token: true }));
+    await receive(
+      gameState([grapeshot, first, second], objects, { waiting_for: choosingFor(SECOND_COPY) }),
+      [copied(SECOND_COPY, GRAPESHOT_CARD, BOLT)],
+    );
+    expect(cardAt(SECOND_COPY)).not.toHaveAttribute("data-copy-peel");
+    await someFrames();
+    expect(peelFlights).toHaveLength(1);
+    for (const id of [COPY, SECOND_COPY]) {
+      expect(within(cardAt(id)).getByTestId("stack-copy-badge")).toHaveTextContent("Copy");
+    }
+
+    // The storm is done and players have priority; then another effect copies the same spell.
+    await receive(gameState([grapeshot, first, second], objects));
+    objects.push(grapeshotObject(LATER_COPY, { is_token: true }));
+    await receive(
+      gameState([grapeshot, first, second, later], objects),
+      [copied(LATER_COPY, GRAPESHOT_CARD, BOLT)],
+    );
+    await waitFor(() => expect(peelFlights.map(({ target }) => target)).toEqual([cardAt(COPY), cardAt(LATER_COPY)]));
+  });
+
+  it("does not fly a copy that came while the tab was hidden and is shown after the return", async () => {
+    const bolt = spellEntry(BOLT, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
+    const copy = spellEntry(COPY, LIGHTNING_BOLT_CARD, { Player: 0 }, 1);
+    const before = gameState([bolt], [boltObject(BOLT)]);
+    await receive(before);
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+
+    let hidden = false;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    try {
+      await act(async () => {
+        // The update before is still playing, so the copy's has to wait for it.
+        const playing = processRemoteUpdate(snapshot(before), [{ type: "LifeChanged", data: { player_id: 1, amount: -2 } }]);
+        hidden = true;
+        const waiting = processRemoteUpdate(
+          snapshot(gameState([bolt, copy], [boltObject(BOLT), boltObject(COPY, { is_token: true })])),
+          [copied(COPY, LIGHTNING_BOLT_CARD, BOLT)],
+        );
+        hidden = false;
+        expect(cardAt(COPY)).toBeNull();
+        await Promise.all([playing, waiting]);
+      });
+      await waitFor(() => expect(cardAt(COPY)).toBeInTheDocument());
+
+      expect(cardAt(COPY)).not.toHaveAttribute("data-copy-peel");
+      expect(within(cardAt(COPY)).getByTestId("stack-copy-badge")).toHaveTextContent("Copy");
+      await someFrames();
+      expect(peelFlights).toHaveLength(0);
+    } finally {
+      Reflect.deleteProperty(document, "hidden");
+    }
   });
 });
