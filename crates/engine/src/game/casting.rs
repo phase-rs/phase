@@ -31027,6 +31027,33 @@ pub(super) fn effect_payment_ceiling(
         .max(legacy)
 }
 
+/// CR 608.2g + CR 605.3a: whether `player` may make mana by hand, before paying
+/// for a resolving effect, that auto-tap doesn't: with an ability auto-tap can't
+/// activate or may not use in full, from any zone it functions in (CR 113.6m:
+/// Elvish Spirit Guide's from hand). Whether that mana is enough is not checked.
+/// Asked only once [`can_pay_effect_mana_cost_after_auto_tap`] has refused the cost.
+pub(super) fn has_manual_mana_ability_for_effect_payment(
+    state: &GameState,
+    player: PlayerId,
+) -> bool {
+    let context = Some(&PaymentContext::Effect);
+    witness_mana_ability_candidates(state, player)
+        .iter()
+        .any(|(object_id, index, ability)| {
+            super::mana_sources::player_choice_mana_ability_usable_for_payment(
+                state,
+                player,
+                *object_id,
+                *index,
+                ability,
+                context,
+                ManualManaAbilityScope::AnyManual,
+            ) || super::mana_sources::auto_tap_may_underuse_mana_ability(
+                state, player, *object_id, *index, ability, context,
+            )
+        })
+}
+
 /// Returns true if the player can pay a resolution-time mana cost after
 /// auto-tapping mana sources. This is distinct from spell-casting and
 /// activated-ability payments: CR 106.6 restrictions that name those categories
@@ -43029,6 +43056,7 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }

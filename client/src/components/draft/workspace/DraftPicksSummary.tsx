@@ -48,12 +48,12 @@ export function DraftPicksSummary({
     <section
       aria-label={t("workspace.picks.label")}
       data-draft-picks-summary
-      className="flex shrink-0 flex-wrap items-end gap-x-5 gap-y-2 rounded-card border border-hairline bg-black/18 px-3 py-2 text-fg"
+      className="flex shrink-0 flex-wrap items-end gap-x-3 gap-y-2 rounded-card border border-hairline bg-black/18 px-3 py-2 text-fg"
     >
-      <div className="flex flex-col gap-1.5">
+      <div className="flex min-w-min max-w-max grow-[999] basis-0 flex-col gap-1.5">
         <dl className="flex gap-3">
           {TYPE_COUNTS.map(({ kind, labelKey }) => (
-            <div key={kind} data-picks-type={kind} className="flex flex-col-reverse">
+            <div key={kind} data-picks-type={kind} className="flex flex-col-reverse justify-end">
               <dt className="text-[0.625rem] leading-tight text-fg-muted">{t(labelKey)}</dt>
               <dd className="text-sm font-semibold leading-tight tabular-nums">
                 {analysis === null ? "\u2014" : analysis.sections.find((section) => section.kind === kind)?.count ?? 0}
@@ -61,7 +61,7 @@ export function DraftPicksSummary({
             </div>
           ))}
         </dl>
-        <ul aria-label={t("workspace.filters.colors")} className="flex gap-2.5">
+        <ul aria-label={t("workspace.filters.colors")} className="flex flex-wrap gap-2.5">
           {COLOR_COUNTS.map(({ shard, color }) => (
             <li
               key={color}
@@ -75,8 +75,11 @@ export function DraftPicksSummary({
           ))}
         </ul>
       </div>
-      {/* As tall as the drawn curve, so the panel keeps its height while a reading is pending. */}
-      <div className="min-h-16 min-w-32 flex-1">
+      {/* As tall as the drawn curve with its title on two lines, so the panel keeps its height while
+          a reading is pending. It sits beside the counts, whose labels wrap to make room, because
+          under them it pushes the panel off a 1280x720 screen; only when the counts at their
+          narrowest leave no room for it, as with large text, does it wrap rather than be cut off. */}
+      <div className="min-h-[4.6rem] min-w-24 grow basis-24">
         <ManaCurve
           curve={analysis?.statistics.curve ?? null}
           unavailableLabel={t(reading.status === "pending" ? "workspace.picks.pending" : "workspace.picks.unavailable")}
