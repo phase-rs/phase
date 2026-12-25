@@ -8,6 +8,7 @@
 use std::sync::{Arc, LazyLock};
 
 use engine::database::card_db::CardDatabase;
+use engine::game::game_object::RoomDoor;
 use engine::game::printed_cards::{
     install_card_db, rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
 };
@@ -881,4 +882,74 @@ fn known_fault_second_fable_returns_with_the_lock_of_the_first() {
         ],
         "(first Reflection locked, second Reflection stays tapped)"
     );
+}
+
+/// CR 611.2b + CR 709.5: a Room that Opalescence makes a creature and Spider-Woman locks stays
+/// tapped through its controller's next untap step after loads, and both halves remain: Unholy
+/// Annex's end step trigger resolves, and Ritual Chamber still unlocks into a 6/6 Demon.
+#[test]
+fn room_creature_locked_by_spider_woman_keeps_its_lock_and_halves() {
+    let (mut runner, ids) = board(&[
+        (P0, "Unholy Annex", Zone::Hand),
+        (P0, "Opalescence", Zone::Battlefield),
+        (P1, "Spider-Woman, Secret Agent", Zone::Hand),
+    ]);
+    let [room, _, spider_woman] = ids[..] else {
+        panic!("three cards");
+    };
+    fund(&mut runner);
+    runner.cast(room).modal_back_face(false).resolve();
+    settle(&mut runner);
+
+    // Spider-Woman has flash: P1 casts her in P0's main phase.
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    for color in [ManaType::White, ManaType::Blue] {
+        for _ in 0..4 {
+            runner
+                .state_mut()
+                .add_mana_to_pool(P1, ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .expect("the mana is added");
+        }
+    }
+    runner.cast(spider_woman).target_object(room).resolve();
+    settle(&mut runner);
+    assert!(tapped(&runner, room));
+    assert_eq!(count(&runner, room, is_lock), (1, 1));
+
+    let demons = |game: &GameRunner| -> usize {
+        let state = game.state();
+        state
+            .battlefield
+            .iter()
+            .filter(|id| {
+                let types = &state.objects[id].card_types;
+                types.subtypes.iter().any(|subtype| subtype == "Demon")
+            })
+            .count()
+    };
+
+    for (loads, mut game) in with_loads(&runner) {
+        assert_eq!(count(&game, room, is_lock), (1, 1), "{loads} loads");
+        play_to_next_upkeep(&mut game);
+        play_to_next_upkeep(&mut game);
+        assert_eq!(game.state().active_player, P0, "{loads} loads");
+        assert!(tapped(&game, room), "{loads} loads");
+
+        // Unholy Annex's half still triggers: P0 drew a card and lost 2 life.
+        assert_eq!(game.state().players[0].hand.len(), 1, "{loads} loads");
+        assert_eq!(game.state().players[0].life, 18, "{loads} loads");
+
+        // Ritual Chamber's half still unlocks and creates its Demon.
+        game.advance_to_phase(Phase::PreCombatMain);
+        assert_eq!(game.state().phase, Phase::PreCombatMain, "{loads} loads");
+        assert_eq!(demons(&game), 0, "{loads} loads");
+        fund(&mut game);
+        game.act(GameAction::UnlockRoomDoor {
+            object_id: room,
+            door: RoomDoor::Right,
+        })
+        .expect("Ritual Chamber unlocks");
+        settle(&mut game);
+        assert_eq!(demons(&game), 1, "{loads} loads");
+    }
 }
