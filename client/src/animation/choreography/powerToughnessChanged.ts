@@ -1,6 +1,6 @@
 import { useGameStore } from "../../stores/gameStore.ts";
-import { PT_GLOW_MS, PT_GLOW_STEP_MS } from "../types.ts";
-import type { Choreography } from "../presenters/types.ts";
+import { PT_GLOW_MS, PT_GLOW_STEP_MS, type StepEffect } from "../types.ts";
+import type { ChoreographyContext } from "../presenters/types.ts";
 
 const WARM = "0 0 0 3px rgba(251,191,36,.95), 0 0 24px 10px rgba(251,191,36,.8)";
 const COLD = "0 0 0 3px rgba(100,116,139,.95), 0 0 24px 10px rgba(71,85,105,.8)";
@@ -123,7 +123,10 @@ function releaseWatch(): void {
 }
 
 /** Endpoint readings are immutable; only the supplied occurrence's lifetime is live. */
-export const presentPowerToughnessChanged: Choreography = (effect, context) => {
+export const presentPowerToughnessChanged = (
+  effect: StepEffect,
+  context: Pick<ChoreographyContext, "presentationLifetime" | "stepEffects" | "owningStepMs" | "pace" | "reduceMotion" | "vfxQuality">,
+): void => {
   if (effect.event.type !== "PowerToughnessChanged") return;
   const { object_id: id, incarnation, kind, power_delta, toughness_delta } = effect.event.data;
   const parent = context.presentationLifetime;

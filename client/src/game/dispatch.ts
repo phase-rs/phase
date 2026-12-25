@@ -14,6 +14,7 @@ import { announcedSince, arrivedNow, type EventArrival, type UpdateArrival } fro
 import { endTargetsIllegalHolds, targetsIllegalClearCount } from "../animation/targetsIllegalCues";
 import { director } from "../animation/director";
 import { skipsDrawMotion } from "../animation/cardFlightTiming";
+import { tileEffectPace } from "../animation/cardTurn";
 import { commitPresentationTail, discardPresentationTail } from "../animation/presentationTail";
 import { SPECTATOR_PLAYER_ID } from "../constants/game";
 import { getPlayerId } from "../hooks/usePlayerId";
@@ -929,6 +930,7 @@ async function runAction(
           skipBoardMotion: skipsDrawMotion() || result.delivery !== undefined,
           skipDrawMotion: skipsDrawMotion(),
           quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
+          attachmentsMove: tileEffectPace() !== null,
         });
 
     // 7. Play animations through the Director, which owns the one clock. It
@@ -1813,6 +1815,7 @@ async function processRemoteUpdateInner(
         postEventState: state,
         skipDrawMotion: skipsDrawMotion(),
         skipBoardMotion: skipsDrawMotion(),
+        attachmentsMove: tileEffectPace() !== null,
         quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
       });
 

@@ -5,6 +5,7 @@ import {
   type UncountedDraw,
 } from "./cardDrawFlights.ts";
 import { CLASSIC_DRAW_FLIGHT_MS } from "./cardFlightTiming.ts";
+import { attachReadings } from "./cardAttach.ts";
 import { BOARD_STACK_SLIDE_MS, isBoardFlightEvent, stackSlideCue } from "./boardMotion.ts";
 import { pendingCastObjectId } from "../viewmodel/pendingCast.ts";
 import { classifyQuietRemovals, pairBattlefieldDepartures, QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "./quietRemoval.ts";
@@ -147,6 +148,9 @@ interface NormalizeEventsOptions {
   postEventState?: GameState | null;
   skipDrawMotion?: boolean;
   quietRemovalPresentation?: CardAnimationStyle | "instant";
+  /** Attachments move once the update commits (AttachLayer), which then shows
+   *  what they do to their creatures' power and toughness: no step does. */
+  attachmentsMove?: boolean;
 }
 
 type AnnouncementState = Pick<GameState, "stack" | "has_pending_cast"> & Partial<Pick<GameState, "derived">>;
@@ -1280,6 +1284,10 @@ export function normalizeEvents(
   const skipIndices = meldPresentedZoneChanges(events, refuted);
   for (const index of [...forged, ...refuted]) skipIndices.add(index);
   const announcements = pausedSpellAnnouncements(events, options?.announcementState);
+  if (after && options?.attachmentsMove) {
+    const shownLater = new Set<GameEvent>([...attachReadings(events, after).values()].flat());
+    events.forEach((event, index) => { if (shownLater.has(event)) skipIndices.add(index); });
+  }
   const targetsIllegalReports: TargetsIllegalReport[] = [];
   for (const replacement of aggregateReplacements) {
     for (const index of replacement.skipIndices) skipIndices.add(index);

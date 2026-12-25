@@ -45,6 +45,39 @@ export function attachedHosts(events: readonly GameEvent[], after: GameState): M
   return hosts;
 }
 
+type PowerToughnessEvent = Extract<GameEvent, { type: "PowerToughnessChanged" }>;
+
+/**
+ * The creatures that this update's attachments go to, or leave for another one,
+ * each with the readings of its power and toughness. They are shown when the
+ * card arrives or lifts off, not when the update is presented.
+ */
+export function attachReadings(events: readonly GameEvent[], after: GameState): Map<ObjectId, PowerToughnessEvent[]> {
+  const readings = new Map<ObjectId, PowerToughnessEvent[]>();
+  const hosts = attachedHosts(events, after);
+  if (hosts.size === 0) return readings;
+  for (const id of [...hosts.values(), ...leftHosts(events, hosts).values()]) readings.set(id, []);
+  for (const event of events) {
+    if (event.type === "PowerToughnessChanged" && event.data.kind === "BoundaryPresentation") {
+      readings.get(event.data.object_id)?.push(event);
+    }
+  }
+  return readings;
+}
+
+/** The hosts that the attachments in `hosts` came from, by attachment. */
+export function leftHosts(
+  events: readonly GameEvent[], hosts: ReadonlyMap<ObjectId, ObjectId>,
+): Map<ObjectId, ObjectId> {
+  const left = new Map<ObjectId, ObjectId>();
+  for (const event of events) {
+    if (event.type !== "Unattached" || !("Object" in event.data.old_target)) continue;
+    const { attachment_id: id, old_target: { Object: hostId } } = event.data;
+    if (hosts.has(id) && hosts.get(id) !== hostId && !left.has(id)) left.set(id, hostId);
+  }
+  return left;
+}
+
 export function isAttachedTo(state: GameState, id: ObjectId, hostId: ObjectId): boolean {
   const object = state.objects[id];
   return object?.zone === "Battlefield" && state.objects[hostId]?.zone === "Battlefield"

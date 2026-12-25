@@ -15,6 +15,7 @@ import {
   buildPriorityWaitingFor,
   buildStackEntry,
 } from "../../test/factories/gameStateFactory";
+import { gameObjectFactory } from "../../test/factories/gameObjectFactory";
 import { resetStackThroughput } from "../../utils/stackThroughput";
 import { abandonPendingDispatches, processRemoteUpdate } from "../dispatch";
 
@@ -89,5 +90,43 @@ describe("commit waits for the presented steps under stack pressure", () => {
     expect(useGameStore.getState().gameState?.turn_number).toBe(9);
     expect(useAnimationStore.getState().activeStep).toBeNull();
     await running;
+  });
+
+  it.each([
+    ["at once when the attachment's own move shows them", false],
+    ["after their step with reduced motion", true],
+  ])("commits an attachment's change of power and toughness %s", async (_name, reduced) => {
+    const matchMedia = vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      media: query, matches: reduced && query.includes("reduced-motion"), onchange: null,
+      addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {},
+      dispatchEvent: () => false,
+    }) as unknown as MediaQueryList);
+    const bears = gameObjectFactory.creature(4, 2).onBattlefield().withId(7).named("Grizzly Bears").build();
+    const splitter = Object.assign(
+      gameObjectFactory.onBattlefield().withId(8).named("Bonesplitter").build(),
+      { attached_to: { type: "Object" as const, data: 7 } },
+    );
+    const snapshot: EngineSnapshot = {
+      state: buildGameState({
+        waiting_for: buildPriorityWaitingFor({ data: { player: 0 } }), turn_number: 9, objects: { 7: bears, 8: splitter },
+      }),
+      legalResult: buildLegalActionsResult({ actions: [PASS] }),
+      seq: nextSnapshotSeq(),
+    };
+    let running!: Promise<void>;
+    await act(async () => {
+      running = processRemoteUpdate(snapshot, [
+        { type: "Attached", data: { attachment_id: 8, target: { Object: 7 } } },
+        { type: "PowerToughnessChanged", data: {
+          object_id: 7, incarnation: 0, kind: "BoundaryPresentation", power: 4, toughness: 2, power_delta: 2, toughness_delta: 0,
+        } },
+      ], []);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(useGameStore.getState().gameState?.turn_number).toBe(reduced ? 1 : 9);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(useGameStore.getState().gameState?.turn_number).toBe(9);
+    await running;
+    matchMedia.mockRestore();
   });
 });

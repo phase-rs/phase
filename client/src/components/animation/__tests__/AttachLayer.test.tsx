@@ -173,6 +173,14 @@ const attached = (host: ObjectId, id: ObjectId = CARD): GameEvent =>
   ({ type: "Attached", data: { attachment_id: id, target: { Object: host } } });
 const unattached = (host: ObjectId): GameEvent =>
   ({ type: "Unattached", data: { attachment_id: CARD, old_target: { Object: host } } });
+/** The engine's report of what an attachment did to a creature. */
+const reading = (id: ObjectId, power: number, toughness: number): GameEvent => ({
+  type: "PowerToughnessChanged",
+  data: {
+    object_id: id, incarnation: 1, kind: "BoundaryPresentation",
+    power: 2 + power, toughness: 2 + toughness, power_delta: power, toughness_delta: toughness,
+  },
+});
 const entered = (from: Zone): GameEvent => ({ type: "ZoneChanged", data: { object_id: CARD, from, to: "Battlefield" } });
 
 const casting = (spell: Partial<GameObject> = {}) => table(card(CARD, STRENGTH, { zone: "Stack", ...spell }));
@@ -199,6 +207,7 @@ function Board({ shown, hidden, glide }: { shown: number } & Layout) {
         key={object.id}
         layoutId={glide ? `permanent-${object.id}` : undefined}
         data-permanent-card={object.id}
+        data-object-id={object.id}
         data-object-incarnation={object.incarnation ?? 0}
         data-tap-angle={object.tapped ? 90 : undefined}
         className={hidden && object.id === CARD ? "invisible" : undefined}
@@ -221,6 +230,10 @@ const copy = () => {
   return drawn()[0].querySelector<HTMLElement>(".card-attach-card")!;
 };
 const whole = () => document.querySelector<HTMLElement>(".card-attach-whole");
+/** What a creature's own power and toughness box says. */
+const box = (id: ObjectId) => [...tile(id).querySelectorAll<HTMLElement>("[data-permanent-pt]")].at(-1)?.textContent;
+const numbers = () => [...document.querySelectorAll("[data-pt-float]")].map(({ textContent }) => textContent);
+const halos = () => played.filter(({ keyframes }) => keyframes.some((frame) => "boxShadow" in frame)).map(({ element }) => element);
 const glows = () => document.querySelectorAll<HTMLElement>(".card-attach-glow");
 const seen = (id: ObjectId = CARD) => {
   for (let element: HTMLElement | null = tile(id); element; element = element.parentElement) {
@@ -308,6 +321,8 @@ function expectAtRest() {
   expect(glows()).toHaveLength(0);
   expect(document.querySelectorAll(`[data-attach-arriving], [data-permanent-card="${BEARS}"][data-tile-held]`)).toHaveLength(0);
   expect(flightVeilCovers(useAnimationStore.getState(), CARD, "Stack")).toBe(false);
+  expect(useAnimationStore.getState().heldPT.size).toBe(0);
+  expect(numbers()).toEqual([]);
 }
 
 let hidingRule: HTMLStyleElement;
@@ -876,6 +891,139 @@ describe("AttachLayer", () => {
       act(() => usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop" }));
 
       expectAtRest();
+    });
+  });
+
+  describe("the creature's power and toughness", () => {
+    it("change, with their number and glow, when an Equipment arrives", async () => {
+      await board(loose());
+      commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
+      await loadImages();
+      await pass(816);
+      expect(box(BEARS)).toBe("2/2");
+      expect(numbers()).toEqual([]);
+      expect(halos()).toEqual([]);
+      expect(useGameStore.getState().gameState!.objects[BEARS].power).toBe(4);
+
+      await pass(48);
+      expect(glows()).toHaveLength(1);
+      expect(box(BEARS)).toBe("4/2");
+      expect(numbers()).toEqual(["+2/+0"]);
+      expect(halos()).toEqual([tile(BEARS)]);
+    });
+
+    it("wait for an Aura that is still on the stack", async () => {
+      await board(casting());
+      stackEntry();
+      commit(enchanted(), [...RESOLVES, reading(BEARS, 1, 2)]);
+      await pass(500);
+      expect(box(BEARS)).toBe("2/2");
+      expect(numbers()).toEqual([]);
+
+      await loadImages();
+      await pass(900);
+      expect(box(BEARS)).toBe("3/4");
+      expect(numbers()).toEqual(["+1/+2"]);
+    });
+
+    it("change back on the old holder when the card lifts off, and on the new one when it arrives", async () => {
+      await board(equipped(GIANT));
+      commit(equipped(BEARS), [unattached(GIANT), attached(BEARS), reading(GIANT, -2, 0), reading(BEARS, 2, 0)]);
+      expect([box(GIANT), box(BEARS)]).toEqual(["5/3", "2/2"]);
+      expect(numbers()).toEqual([]);
+
+      await loadImages();
+      await pass(16);
+      expect(drawn()).toHaveLength(1);
+      expect([box(GIANT), box(BEARS)]).toEqual(["3/3", "2/2"]);
+      expect(numbers()).toEqual(["−2/+0"]);
+
+      await pass(850);
+      expect(box(BEARS)).toBe("4/2");
+      expect(numbers()).toEqual(["−2/+0", "+2/+0"]);
+    });
+
+    it("change once for two cards, with the last of them", async () => {
+      await board(table(card(CARD, SPLITTER), card(SECOND, "Vulshok Morningstar")), 2);
+      commit(
+        table(card(CARD, SPLITTER, on(BEARS)), card(SECOND, "Vulshok Morningstar", on(BEARS))),
+        [attached(BEARS), attached(BEARS, SECOND), reading(BEARS, 4, 2)],
+      );
+      await loadImages(tile(CARD));
+      await pass(900);
+      expect(seen(CARD)).toBe(true);
+      expect(box(BEARS)).toBe("2/2");
+      expect(numbers()).toEqual([]);
+
+      await loadImages();
+      await pass(48);
+      expect(box(BEARS)).toBe("6/4");
+      expect(numbers()).toEqual(["+4/+2"]);
+    });
+
+    it("change at once when no card moves", async () => {
+      const first = card(SECOND, STRENGTH, on(BEARS));
+      await board(table(first, card(CARD, SPLITTER)));
+      commit(table(first, card(CARD, SPLITTER, on(BEARS))), [attached(BEARS), reading(BEARS, 2, 0)]);
+      expect(box(BEARS)).toBe("5/4");
+      expect(numbers()).toEqual(["+2/+0"]);
+    });
+
+    it("change at once when the card turns over instead of moving", async () => {
+      await board(table(card(CARD, HEIRLOOM)));
+      commit(table(card(CARD, BLADE, on(BEARS))), [
+        attached(BEARS), { type: "Transformed", data: { object_id: CARD } }, reading(BEARS, 3, 3),
+      ]);
+      expect(numbers()).toEqual(["+3/+3"]);
+    });
+
+    it.each(interruptions)("wait for nothing after %s", async (_name, interrupt) => {
+      await board(loose());
+      commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
+      await loadImages();
+      await pass(100);
+      act(interrupt);
+
+      expect(useAnimationStore.getState().heldPT.size).toBe(0);
+      expect(numbers()).toEqual([]);
+      const bears = useGameStore.getState().gameState!.objects[BEARS];
+      if (bears.zone === "Battlefield") expect(box(BEARS)).toBe(`${bears.power}/${bears.toughness}`);
+    });
+
+    it("show another change to the creature at once", async () => {
+      await board(loose());
+      commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
+      await loadImages();
+      await pass(100);
+
+      const state = equipped();
+      commit({ ...state, objects: { ...state.objects, [BEARS]: { ...state.objects[BEARS], power: 7, toughness: 5 } } });
+      expect(box(BEARS)).toBe("7/5");
+      expect(drawn()).toHaveLength(1);
+    });
+
+    it("stay held through an update that leaves them alone", async () => {
+      await board(loose());
+      commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
+      await loadImages();
+      await pass(100);
+
+      commit(equipped());
+      expect(box(BEARS)).toBe("2/2");
+    });
+
+    it("take no step from the creatures the cards move between, and leave every other reading its step", () => {
+      const events = [unattached(GIANT), attached(BEARS), reading(GIANT, -2, 0), reading(BEARS, 2, 0), reading(SECOND, 1, 1)];
+      const shown = (attachmentsMove?: boolean) =>
+        normalizeEvents(events, { postEventState: equipped(), attachmentsMove }).flatMap(({ effects }) => effects.map(({ event }) => event));
+      expect(shown(true)).toEqual([events[4]]);
+      expect(shown()).toEqual(events.slice(2));
+    });
+
+    it("keep their step when a card only comes off", () => {
+      const events = [unattached(BEARS), reading(BEARS, -2, 0)];
+      const steps = normalizeEvents(events, { postEventState: loose(), attachmentsMove: true });
+      expect(steps.flatMap(({ effects }) => effects.map(({ event }) => event))).toEqual([events[1]]);
     });
   });
 

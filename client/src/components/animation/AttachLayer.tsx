@@ -13,8 +13,10 @@ import {
   ATTACH_NUDGE_MS,
   attachedHosts,
   attachFrame,
+  attachReadings,
   cutAround,
   isAttachedTo,
+  leftHosts,
   type AttachFrame,
 } from "../../animation/cardAttach.ts";
 import { subscribeDrawMotion } from "../../animation/cardFlightTiming.ts";
@@ -31,6 +33,7 @@ import {
   type DetachedTileCopy,
   type TurningObject,
 } from "../../animation/cardTurn.ts";
+import { presentPowerToughnessChanged } from "../../animation/choreography/powerToughnessChanged.ts";
 import { holdFlightVeil } from "../../animation/presenters/flightVeilHold.ts";
 import { stackCardPose } from "../../animation/stackAnchor.ts";
 import {
@@ -49,9 +52,12 @@ import {
   type Shape,
   type TilePart,
 } from "../../animation/tileShape.ts";
+import { PT_GLOW_STEP_MS, type StepEffect } from "../../animation/types.ts";
+import { useAnimationStore, type HeldPT } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { visibleRect } from "../../utils/visibleRect.ts";
+import { samePT } from "../../viewmodel/cardProps.ts";
 import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import { viewportCardPose, zoneSurface, type CardPose } from "./cardVfx/cardAnchors.ts";
 import {
@@ -90,10 +96,24 @@ interface Whole {
   overArt: boolean;
 }
 
+/** What this update does to a creature's power and toughness, shown once every
+ *  attachment in `waits` has arrived on it or lifted off it. */
+interface Payoff {
+  id: ObjectId;
+  effects: StepEffect[];
+  waits: Set<Move>;
+  pace: number;
+  hold?: HeldPT;
+  releaseHold?: () => void;
+}
+
 interface Move extends TileOwner {
   id: ObjectId;
   incarnation: number;
   host: TurningObject;
+  /** For the creature it leaves, at lift-off, and the one it arrives on. */
+  leaves?: Payoff;
+  arrives?: Payoff;
   /** Where the card visibly came from. Without it, it only rises at its host. */
   from: CardPose | null;
   /** The face the attached tile will paint. */
@@ -182,6 +202,8 @@ export function AttachLayer() {
   useLayoutEffect(() => {
     const ready = pictured.current;
     const moves = new Map<ObjectId, Move>();
+    const payoffs = new Map<ObjectId, Payoff>();
+    let numbers = new AbortController();
     let keys = 0;
 
     const sync = () => setWholes([...moves.values()].flatMap(({ whole }) => whole ?? []));
@@ -195,6 +217,23 @@ export function AttachLayer() {
       move.whole = undefined;
       sync();
     };
+    /** Shows the creature's new power and toughness, with their number and glow unless they are out of date. */
+    const pay = (payoff: Payoff, timely = true) => {
+      if (payoffs.get(payoff.id) !== payoff) return;
+      payoffs.delete(payoff.id);
+      payoff.releaseHold?.();
+      if (!timely) return;
+      for (const effect of payoff.effects) {
+        presentPowerToughnessChanged(effect, {
+          presentationLifetime: numbers.signal, stepEffects: payoff.effects, owningStepMs: PT_GLOW_STEP_MS,
+          pace: payoff.pace, reduceMotion: false, vfxQuality: usePreferencesStore.getState().vfxQuality,
+        });
+      }
+    };
+    const payFor = (move: Move, payoff: Payoff | undefined, timely = true) => {
+      if (!payoff?.waits.delete(move)) return;
+      if (payoff.waits.size === 0 || !timely) pay(payoff, timely);
+    };
     /** Takes the copy off the page and shows the real tile. */
     const reveal = (move: Move) => {
       move.behind.root.remove();
@@ -206,22 +245,29 @@ export function AttachLayer() {
       releaseTile(move);
       dropWhole(move);
     };
-    /** Ends a move, finished or not. */
-    const release = (move: Move) => {
+    /** Ends a move, finished or not. `timely`: the update it belongs to still stands. */
+    const release = (move: Move, timely = true) => {
       if (moves.get(move.id) !== move) return;
       moves.delete(move.id);
+      payFor(move, move.leaves, timely);
+      payFor(move, move.arrives, timely);
       if (move.frame !== undefined) cancelAnimationFrame(move.frame);
       for (const animation of move.animations) animation.cancel();
       move.glow?.remove();
       reveal(move);
     };
     const releaseAll = () => {
-      for (const move of [...moves.values()]) release(move);
+      for (const move of [...moves.values()]) release(move, false);
+      for (const payoff of [...payoffs.values()]) pay(payoff, false);
+      numbers.abort();
+      numbers = new AbortController();
     };
 
     /** The card is in place: its host glows once and gives a little. */
     const land = (move: Move, hostTile: HTMLElement) => {
       move.landed = true;
+      payFor(move, move.leaves);
+      payFor(move, move.arrives);
       reveal(move);
       // Another effect on the host, or another attachment's glow, is enough.
       if (typeof hostTile.animate !== "function" || !ownTile(move, hostTile, true)) {
@@ -362,6 +408,7 @@ export function AttachLayer() {
           move.from = null;
         }
         if (!move.from) move.clock = ATTACH_BELOW_MS;
+        payFor(move, move.leaves);
       }
       advance(move, now);
 
@@ -419,6 +466,8 @@ export function AttachLayer() {
         else if (!check(move)) continue;
         if (moves.get(move.id) === move) watch(move);
       }
+      // No card moves for these: its tile was busy, or it turns over instead.
+      for (const payoff of [...payoffs.values()]) if (payoff.waits.size === 0) pay(payoff);
     };
 
     /** Takes the card's place and look from the board as it was. */
@@ -455,6 +504,7 @@ export function AttachLayer() {
       moves.set(id, move);
       // The board's own arrival would fly the same card a second time.
       dropCardLanding(id);
+      return move;
     };
 
     const unsubscribeGame = useGameStore.subscribe((next, previous) => {
@@ -475,11 +525,22 @@ export function AttachLayer() {
           const object = after?.objects[move.id];
           if (!after || hosts.has(move.id) || !isAttachedTo(after, move.id, move.host.id)
             || (object?.incarnation ?? 0) !== move.incarnation || faceKey(object!) !== move.face
-            || (after.objects[move.host.id].incarnation ?? 0) !== move.host.incarnation) release(move);
+            || (after.objects[move.host.id].incarnation ?? 0) !== move.host.incarnation) release(move, false);
+        }
+        // Another change to the creature shows at once, so this one no longer waits.
+        for (const payoff of [...payoffs.values()]) {
+          const now = after?.objects[payoff.id];
+          if (payoff.hold && !(now && samePT(now, payoff.hold.committed))) pay(payoff);
         }
       }
       const pace = tileEffectPace();
       if (!before || !after || hosts.size === 0 || pace === null) return;
+      for (const [id, events] of attachReadings(next.events, after)) {
+        const earlier = payoffs.get(id);
+        if (earlier) pay(earlier);
+        payoffs.set(id, { id, effects: events.map((event) => ({ event, duration: PT_GLOW_STEP_MS })), waits: new Set(), pace });
+      }
+      const left = leftHosts(next.events, hosts);
       const changing = new Set(turningObjects(before, after, next.events).map(({ id }) => id));
       for (const event of next.events) {
         if (event.type === "Melded") changing.add(event.data.object_id);
@@ -493,7 +554,19 @@ export function AttachLayer() {
           if (tile) endTileHolder(tile);
           continue;
         }
-        capture(before, after, id, hostId, pace, next.events);
+        const move = capture(before, after, id, hostId, pace, next.events);
+        const from = left.get(id);
+        move.leaves = from === undefined ? undefined : payoffs.get(from);
+        move.arrives = payoffs.get(hostId);
+        move.leaves?.waits.add(move);
+        move.arrives?.waits.add(move);
+      }
+      for (const payoff of payoffs.values()) {
+        const [shown, committed] = [before.objects[payoff.id], after.objects[payoff.id]];
+        if (payoff.waits.size === 0 || payoff.hold || !shown || !committed || samePT(shown, committed)
+          || (shown.incarnation ?? 0) !== (committed.incarnation ?? 0)) continue;
+        payoff.hold = { shown, committed };
+        payoff.releaseHold = useAnimationStore.getState().holdPT(payoff.id, payoff.hold);
       }
       sync();
     });

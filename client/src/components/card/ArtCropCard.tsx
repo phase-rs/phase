@@ -8,12 +8,13 @@ import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useLocalizedCardName } from "../../hooks/useEngineCardData.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { usePTDisplay } from "../../hooks/usePTDisplay.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
 import { faceDownMarkerName, faceDownMarkerRef } from "./faceDownMarker.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { COUNTER_COLORS, computePTDisplay, hasOtherPrintedFace } from "../../viewmodel/cardProps.ts";
+import { COUNTER_COLORS, hasOtherPrintedFace } from "../../viewmodel/cardProps.ts";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { CardArtFallback } from "./CardArtFallback.tsx";
@@ -87,14 +88,14 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
     ownerPrinting: renderCardBack ? undefined : imageLookup.ownerPrinting,
   });
 
-  const { frameGradient, lightText, ptDisplay } = useMemo(() => {
-    if (!obj) return { frameGradient: "", lightText: false, ptDisplay: null };
+  const { display: ptDisplay } = usePTDisplay(obj);
+  const { frameGradient, lightText } = useMemo(() => {
+    if (!obj) return { frameGradient: "", lightText: false };
     const isLand = obj.card_types.core_types.includes("Land");
     const dc = getCardDisplayColors(obj.color, isLand, obj.card_types.subtypes, obj.available_mana_pips, controllerIdentity || undefined);
     return {
       frameGradient: getFrameGradient(dc),
       lightText: frameNeedsLightText(dc),
-      ptDisplay: computePTDisplay(obj),
     };
   }, [obj, controllerIdentity]);
 

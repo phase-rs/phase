@@ -24,6 +24,7 @@ import { ART_CROP_PT_INSET } from "../card/artCropGeometry.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { usePTDisplay } from "../../hooks/usePTDisplay.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
 import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { useLongPress } from "../../hooks/useLongPress.ts";
@@ -49,7 +50,7 @@ import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { ATTACK_MARK, ATTACK_RING, BLOCK_MARK, BLOCK_RING, TARGET_MARK } from "../../viewmodel/boardAffordance.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../../viewmodel/abilityBlockReason.ts";
 import { buildPTSources } from "../../viewmodel/attribution.ts";
-import { COUNTER_COLORS, computePTDisplay, counterIconClass, formatCounterType } from "../../viewmodel/cardProps.ts";
+import { COUNTER_COLORS, counterIconClass, formatCounterType } from "../../viewmodel/cardProps.ts";
 import { getKeywordRows } from "../../viewmodel/keywordRows.ts";
 import { getCardDisplayColors } from "../card/cardFrame.ts";
 import { ManaFontIcon } from "../icons/ManaFontIcon.tsx";
@@ -439,6 +440,7 @@ export const PermanentCard = memo(function PermanentCard({
   const transientContinuousEffects = useGameStore(
     (s) => objectAttribution ? s.gameState?.transient_continuous_effects : undefined,
   );
+  const { display: ptDisplay, held: ptHeld } = usePTDisplay(obj);
   const objId = obj?.id;
   const ptSources = useMemo(
     () =>
@@ -984,7 +986,6 @@ export const PermanentCard = memo(function PermanentCard({
   const renderCardBack = obj.face_down === true;
   const hasSummoningSickness = obj.has_summoning_sickness ?? false;
 
-  const ptDisplay = computePTDisplay(obj);
   const isSelected = selectedObjectId === objectId;
   // The viewer-scoped engine projection owns both the attachment relationship
   // and whether one is actionable for this interaction. The board must not
@@ -1487,7 +1488,7 @@ export const PermanentCard = memo(function PermanentCard({
             <PTBox
               ptDisplay={ptDisplay}
               position={obj.loyalty != null ? "left" : "right"}
-              ptSources={ptSources}
+              ptSources={ptHeld ? undefined : ptSources}
               basePower={obj.base_power}
               baseToughness={obj.base_toughness}
             />
