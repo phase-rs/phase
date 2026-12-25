@@ -10,6 +10,7 @@ pub mod custom_format;
 pub mod display_only;
 pub mod events;
 pub mod format;
+pub mod game_record;
 pub mod game_state;
 mod game_state_size;
 pub mod identifiers;

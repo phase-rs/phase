@@ -2450,6 +2450,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::Speed { .. }
         | QuantityRef::DieResultCount { filter: _ }
+        | QuantityRef::CoinFlipCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::ZoneCardCount { .. }
         | QuantityRef::EnteredThisTurn { .. }
@@ -6561,6 +6562,17 @@ fn rw_effect(
             if recipient.filter().is_some() {
                 p.merge(board_value_aggregate_read(target, StateKind::ObjectPt));
             }
+            // CR 707.2: in a swap (Kallist Rhoka) both objects are read as donors
+            // and both are written, the copied one above and the source here.
+            if matches!(recipient, crate::types::ability::CopyRecipient::Exchange) {
+                place_object_write(&mut p, StateKind::ObjectPt, WriteScope::SelfSource);
+                place_object_write(&mut p, StateKind::SetMembership, WriteScope::SelfSource);
+                p.merge(board_value_aggregate_read(target, StateKind::ObjectPt));
+                p.merge(board_value_aggregate_read(
+                    &TargetFilter::SelfRef,
+                    StateKind::ObjectPt,
+                ));
+            }
             (p, sc)
         }
         Effect::Animate {
@@ -7586,6 +7598,7 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         | QuantityRef::ConvokedCreatureCount
         | QuantityRef::CrewHistoryCount { relation: _ }
         | QuantityRef::DieResultCount { filter: _ }
+        | QuantityRef::CoinFlipCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::InstructionResultAmount { producer: _ } => {
             let mut p = RwProfile::empty();
@@ -11917,13 +11930,13 @@ mod tests {
     #[test]
     fn adamant_rider_generic_shape_is_more_conservative_than_legacy() {
         use crate::types::ability::{CastManaObjectScope, CastManaSpentMetric};
-        use crate::types::mana::ManaColor;
+        use crate::types::mana::{ManaColor, ManaType};
 
         let generic = AbilityCondition::QuantityCheck {
             lhs: qref(QuantityRef::ManaSpentToCast {
                 scope: CastManaObjectScope::SelfObject,
                 metric: CastManaSpentMetric::OfColor {
-                    color: ManaColor::Red,
+                    color: ManaType::Red,
                 },
             }),
             comparator: Comparator::GE,

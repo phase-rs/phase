@@ -1074,10 +1074,9 @@ fn assert_both_halves(board: &Board, room: ObjectId) {
     );
 }
 
-/// An older fault, not a wish: restoring the printed text at load gives a Room
-/// only the face its printed reference names, with or without a stuck save. When
-/// that is fixed, this has to become `assert_both_halves`.
-fn assert_load_lost_the_other_half(board: &Board, room: ObjectId) {
+/// Away from the battlefield, restoring the printed text at load gives a Room only
+/// the face its printed reference names, with or without a stuck save.
+fn assert_only_the_named_half(board: &Board, room: ObjectId) {
     let triggers = &board.state().objects[&room].base_trigger_definitions;
     assert_eq!(triggers.len(), 1);
     assert_eq!(triggers[0].mode, TriggerMode::UnlockDoor);
@@ -1097,7 +1096,7 @@ fn stuck_manifested_room_loads_and_dies() {
         assert_both_halves(game, room);
     }
     for game in assert_same_card(&board, &loaded, room) {
-        assert_load_lost_the_other_half(&game, room);
+        assert_only_the_named_half(&game, room);
     }
 }
 
@@ -1116,7 +1115,7 @@ fn stuck_manifested_room_loads_and_blinks() {
         assert_both_halves(game, room);
     }
     for game in assert_same_card(&board, &loaded, room) {
-        assert_load_lost_the_other_half(&game, room);
+        assert_both_halves(&game, room);
     }
 }
 

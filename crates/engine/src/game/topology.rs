@@ -180,9 +180,9 @@ pub(crate) fn team_id(state: &GameState, player: PlayerId) -> TeamId {
 
 /// Which seats an APNAP or team walk admits. Live rules walks admit only
 /// players still in the game (CR 800.4a); `IncludingDeparted` exists for
-/// restore-time reconstruction of a population fixed before players left, and
+/// restore-time reconstruction of a population fixed before players left,
 /// for the winning team of CR 104.2c, whose members win even after they left
-/// (see [`winning_side`]).
+/// (see [`winning_side`]), and for the hands a viewer's copy shows (CR 808.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SeatAdmission {
     Living,
@@ -256,7 +256,9 @@ pub(crate) fn side_takes_shared_turn(state: &GameState, player: PlayerId) -> boo
     side_of(state, player).is_some_and(|s| s.turn_structure == TurnStructure::SharedTeamTurns)
 }
 
-fn team_members_admitting(
+/// The members of `player`'s side, `player` among them, whom `admission` admits. An id without
+/// a seat, such as a spectator's, has no side and gets an empty list.
+pub(crate) fn team_members_admitting(
     state: &GameState,
     player: PlayerId,
     admission: SeatAdmission,
