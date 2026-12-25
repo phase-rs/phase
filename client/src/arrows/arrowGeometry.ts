@@ -165,10 +165,25 @@ function roomIn(shape: readonly Point[], smallest = SMALLEST_PART): { box: Box; 
   return { box: { ...centre, width: width * whole, height: height * whole, turn: 0 }, area: Math.abs(twice) / 2 };
 }
 
-/** Room in the largest part of `card`, as painted, that shows: inside `view` where a row or
- *  window edge cuts the card, and beside `cover`. Where `cover` leaves too little to point at,
- *  all that the view shows of it. */
+/** Room in the largest part of `card`, as painted, that shows: inside `view` where a row's
+ *  edge cuts the card, and beside `cover`. Where `cover` leaves too little to point at, all
+ *  that the view shows of it. */
 export function uncovered(card: Box, cover: LiveRect | null, view?: LiveRect): Box {
+  const room = roomOf(card, cover, view);
+  if (!view) return room;
+  // A card scrolled almost out of its row keeps an edge of it, which its arrows end on. They
+  // get there over the last pixels, not in one step when the last corner of the card is gone.
+  const share = Math.min(1, view.height / SMALLEST_PART);
+  if (share === 1) return room;
+  const edge = boxOf(view);
+  const between = (from: number, to: number) => from + (to - from) * share;
+  return {
+    x: between(edge.x, room.x), y: between(edge.y, room.y),
+    width: between(edge.width, room.width), height: between(edge.height, room.height), turn: 0,
+  };
+}
+
+function roomOf(card: Box, cover: LiveRect | null, view?: LiveRect): Box {
   let shape = cornersOf(card);
   if (view) {
     shape = cut(shape, "x", view.left, "above");

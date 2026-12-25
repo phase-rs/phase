@@ -24,7 +24,7 @@ export interface LiveRect {
    *  visible edge of a tapped (quarter-turned) card instead of its portrait
    *  box. Dropped when a scrolling ancestor clips the box. */
   outline?: LiveOutline;
-  /** A turned card that a row or window edge cuts: the whole card, with its
+  /** A turned card that a row's edge cuts: the whole card, with its
    *  outline. The box above is then only the upright part that shows. */
   painted?: LiveRect;
 }

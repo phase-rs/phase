@@ -671,7 +671,7 @@ describe("StackTargetArcs", () => {
     expect(Math.abs(dy * Math.cos(turn) - dx * Math.sin(turn)), "along the card").toBeLessThanOrEqual(70);
   });
 
-  it("lands on a tilted card that its row cuts and the panel covers", () => {
+  it.each(["a scrolling row", "a creature row"])("lands on a tilted card that %s cuts and the panel covers", (kind) => {
     anchor("data-stack-entry", "7", 500);
     const turn = 12 * Math.PI / 180;
     const [width, height] = [100 * Math.cos(turn) + 140 * Math.sin(turn), 100 * Math.sin(turn) + 140 * Math.cos(turn)];
@@ -682,7 +682,8 @@ describe("StackTargetArcs", () => {
     tapped.getBoundingClientRect = () => new DOMRect(200 - width / 2, 300 - height / 2, width, height);
     // Its row scrolls and ends 60px below the card's middle.
     const row = document.createElement("div");
-    row.style.overflowY = "auto";
+    if (kind === "a creature row") row.setAttribute("data-card-swing-clip", "");
+    else row.style.overflowY = "auto";
     row.getBoundingClientRect = () => new DOMRect(0, 100, 800, 260);
     tapped.replaceWith(row);
     row.append(tapped);

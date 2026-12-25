@@ -117,6 +117,21 @@ describe("uncovered", () => {
     });
   });
 
+  it("takes its tips to the row's edge without a jump as a tilted card scrolls out", () => {
+    const tilted: Box = { x: 200, y: 300, width: 100, height: 140, turn: 12 * Math.PI / 180 };
+    const width = 100 * Math.cos(tilted.turn) + 140 * Math.sin(tilted.turn);
+    const height = 100 * Math.sin(tilted.turn) + 140 * Math.cos(tilted.turn);
+    // One tip, and the outer one of three, as the row's edge rises past the card's top.
+    for (const place of [{ slot: 0, count: 1 }, { slot: 1, count: 3 }]) {
+      const tips = Array.from({ length: 61 }, (_, step) => {
+        const shown = (60 - step) / 2;
+        const view = { left: 200 - width / 2, top: 300 - height / 2, width, height: shown };
+        return cardTipPoint(uncovered(tilted, null, view), place, false, 0, 1);
+      });
+      for (let i = 1; i < tips.length; i++) expect(Math.abs(tips[i].x - tips[i - 1].x)).toBeLessThan(6);
+    }
+  });
+
   it("is the upright part where the card lies a quarter turned", () => {
     const view = { left: 130, top: 300, width: 140, height: 50 };
     expect(uncovered(card(200, 300, 90), null, view)).toEqual({ x: 200, y: 325, width: 120, height: 50, turn: 0 });
