@@ -2076,7 +2076,7 @@ fn bonus_round_copy_count_reads_the_casters_twinning_staff() {
     }
 }
 
-/// CR 707.10c: the additional copy is a copy of the original spell, not of the
+/// CR 707.10: the additional copy is a copy of the original spell, not of the
 /// first copy, whose target changed.
 #[test]
 fn twinning_staffs_added_copy_starts_from_the_original_targets() {
