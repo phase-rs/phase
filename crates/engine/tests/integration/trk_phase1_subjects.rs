@@ -2166,7 +2166,7 @@ fn vault_101_second_chapter_withholds_auras_from_a_protected_creature() {
             .add_creature(P0, "Black Knight", 2, 2)
             .from_oracle_text_with_keywords(
                 &["First strike", "Protection"],
-                "First strike\nProtection from white",
+                "First strike (This creature deals combat damage before creatures without first strike.)\nProtection from white (This creature can't be blocked, targeted, dealt damage, or enchanted by anything white.)",
             );
         vault_pacifisms(scenario, P0)
     });
@@ -2373,18 +2373,19 @@ fn vault_mixed_auras(scenario: &mut GameScenario) -> MixedAuras {
 // creature can't be enchanted by the white ones.
 #[test]
 fn vault_101_keeps_apart_auras_only_some_of_which_can_be_hosted() {
-    let (mut runner, (knight, auras, equipment), offer) =
-        counted_vault_second_chapter(|scenario| {
+    let (mut runner, (knight, auras, equipment), offer) = counted_vault_second_chapter(
+        |scenario| {
             let knight = scenario
                 .add_creature(P0, "Black Knight", 2, 2)
                 .from_oracle_text_with_keywords(
                     &["First strike", "Protection"],
-                    "First strike\nProtection from white",
+                    "First strike (This creature deals combat damage before creatures without first strike.)\nProtection from white (This creature can't be blocked, targeted, dealt damage, or enchanted by anything white.)",
                 )
                 .id();
             let auras = vault_mixed_auras(scenario);
             (knight, auras, vault_bonesplitter(scenario))
-        });
+        },
+    );
     assert_eq!(offer, 0);
     let (cards, list) = accept_vault_put(&mut runner);
     let mut expected = auras.black.clone();

@@ -25037,7 +25037,7 @@ mod aura_entry_host_judge_tests {
             .add_creature(P0, "Black Knight", 2, 2)
             .from_oracle_text_with_keywords(
                 &["First strike", "Protection"],
-                "First strike\nProtection from white",
+                "First strike (This creature deals combat damage before creatures without first strike.)\nProtection from white (This creature can't be blocked, targeted, dealt damage, or enchanted by anything white.)",
             )
             .id()
     }
@@ -25069,8 +25069,13 @@ mod aura_entry_host_judge_tests {
             .collect()
     }
 
-    // CR 702.16c: a Pacifism that is black can enchant Black Knight. The recolored
-    // card is synthetic: only its color differs from the other Pacifism.
+    // CR 702.16c: a Pacifism that is black can enchant Black Knight.
+    //
+    // Synthetic: the color is written onto one card, so that nothing else differs
+    // and the comparison of color is what separates the two. The nearest printed
+    // card is Prismatic Lace ("Target permanent becomes the color or colors of
+    // your choice."), which can't stage this: it changes a permanent, and that
+    // permanent is a new object once it leaves the battlefield (CR 400.7).
     #[test]
     fn cards_that_differ_only_in_color_are_not_shared() {
         let mut scenario = GameScenario::new();
@@ -25085,9 +25090,15 @@ mod aura_entry_host_judge_tests {
         assert_eq!(answers(state, &cards), [true, false]);
     }
 
-    // A continuous effect that names one card reaches only that card. The effect
-    // is synthetic. It names the card inside an `Or`, because one that affects a
-    // bare `SpecificObject` ends when the object moves (CR 400.7).
+    // A continuous effect that names one card reaches only that card, so equal
+    // cards are not enough to share an answer.
+    //
+    // Synthetic: this checks that the judge looks for a card's id inside an
+    // effect's filter, not a rules outcome. The nearest printed card is Prismatic
+    // Lace ("Target permanent becomes the color or colors of your choice."). Its
+    // effect names one permanent and does not follow it to another zone
+    // (CR 400.7), so it can't change how a card in hand enters. The `Or` keeps
+    // this effect in place while the entry is projected.
     #[test]
     fn card_named_by_a_continuous_effect_is_judged_alone() {
         let mut scenario = GameScenario::new();
@@ -25111,12 +25122,12 @@ mod aura_entry_host_judge_tests {
         assert_eq!(answers(state, &cards), [true, false]);
     }
 
-    /// CR 702.16p: Benevolent Blessing's protection from white lets the Pacifism
-    /// that was on the creature when it started be attached there. That record
-    /// outlives the Pacifism's stay on the battlefield, so it alone still finds a
-    /// host when both Pacifisms are back in hand on a later turn.
+    /// CR 702.16p: Benevolent Blessing records the Pacifism that was attached when
+    /// its protection started. The judge takes a recorded card out of its group.
+    /// That is only a decision not to share: both Pacifisms in hand are new
+    /// objects (CR 400.7), and Runeclaw Bear is a legal host for either.
     #[test]
-    fn aura_exempt_from_benevolent_blessing_is_judged_alone() {
+    fn aura_recorded_by_benevolent_blessing_is_not_shared() {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let blessed = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
@@ -25141,18 +25152,15 @@ mod aura_entry_host_judge_tests {
             .choose_option("White")
             .resolve();
         let state = runner.state_mut();
-        assert_eq!(
-            state.objects[&blessing].attached_to,
-            Some(AttachTarget::Object(blessed))
-        );
-        assert_eq!(
-            state.objects[&cards[0]].attached_to,
-            Some(AttachTarget::Object(blessed))
-        );
+        for (aura, host) in [(blessing, blessed), (cards[0], blessed), (cards[1], other)] {
+            assert_eq!(
+                state.objects[&aura].attached_to,
+                Some(AttachTarget::Object(host))
+            );
+        }
         for card in cards {
             zones::move_to_zone(state, card, Zone::Hand, &mut events);
         }
-        zones::move_to_zone(state, other, Zone::Graveyard, &mut events);
         // Turns pass.
         state.zone_changes_this_turn.clear();
         flush_layers(state);
@@ -25161,13 +25169,18 @@ mod aura_entry_host_judge_tests {
             keys_match(state, cards[0], cards[1]),
             "only Blessing's record tells them apart"
         );
-        assert_eq!(answers(state, &cards), [false, true]);
-        let [first, second] = cards;
-        assert_eq!(answers(state, &[second, first]), [true, false]);
+        let named = IndividuallyNamedCards::on(state);
+        assert_eq!(cards.map(|card| named.contains(card)), [true, false]);
+        assert_eq!(answers(state, &cards), [false, false]);
     }
 
     /// Each store that names one of two equal cards by its id takes that card out
-    /// of the group, or splits the group. The records are staged directly.
+    /// of the group, or splits the group.
+    ///
+    /// Synthetic: the records are staged directly, one store at a time, because a
+    /// printed effect writes several of them at once and would not show which one
+    /// separated the cards. Both cards have a legal host throughout; only the
+    /// number of projections changes.
     #[test]
     fn recorded_cards_are_not_shared() {
         type Stage = fn(&mut GameState, ObjectId, ObjectId);
