@@ -604,6 +604,15 @@ struct PriestCast {
 }
 
 fn priest_replaced_high_roll(creatures: &[&str], others: &[&str]) -> PriestCast {
+    priest_replaced_high_roll_saving_at_choices(creatures, others, false)
+}
+
+/// With `reload`, each `ReplacementChoice` is answered from a current-version save of the live game.
+fn priest_replaced_high_roll_saving_at_choices(
+    creatures: &[&str],
+    others: &[&str],
+    reload: bool,
+) -> PriestCast {
     let db = crate::support::shared_card_db().expect("integration card fixture loads");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -643,6 +652,12 @@ fn priest_replaced_high_roll(creatures: &[&str], others: &[&str]) -> PriestCast 
                 player, candidates, ..
             } => {
                 assert_eq!(player, P0);
+                if reload {
+                    let mut state = runner.state().clone();
+                    state.capture_rng_word_pos();
+                    let wire = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
+                    runner = GameRunner::from_state(restore(wire));
+                }
                 let index = candidates
                     .iter()
                     .position(|candidate| candidate.source_id == priest)
@@ -799,12 +814,17 @@ fn a_replaced_return_chosen_over_an_entry_replacement_stays_exiled_beside_a_repl
 
 #[test]
 fn a_lone_replaced_return_chosen_over_an_entry_replacement_stays_exiled() {
-    let mut cast =
-        priest_replaced_high_roll(&["Triskelion"], &["Hardened Scales", "Branching Evolution"]);
-    assert_priest_ordered_against_triskelion(&cast);
-    let triskelion = cast.creatures[0];
-    assert_eq!(moves(&cast.events, triskelion), REPLACED_RETURN);
-    kill_priest_and_fire(&mut cast, &[triskelion]);
+    for reload in [false, true] {
+        let mut cast = priest_replaced_high_roll_saving_at_choices(
+            &["Triskelion"],
+            &["Hardened Scales", "Branching Evolution"],
+            reload,
+        );
+        assert_priest_ordered_against_triskelion(&cast);
+        let triskelion = cast.creatures[0];
+        assert_eq!(moves(&cast.events, triskelion), REPLACED_RETURN);
+        kill_priest_and_fire(&mut cast, &[triskelion]);
+    }
 }
 
 fn restore_error(wire: serde_json::Value) -> String {
