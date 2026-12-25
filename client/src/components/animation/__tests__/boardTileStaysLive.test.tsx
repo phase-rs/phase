@@ -345,7 +345,7 @@ describe("a card on the board stays live", () => {
     // Neglected Heirloom: "When equipped creature transforms, transform this Equipment." It becomes Ashmouth Blade.
     const DELVER = 43;
     const HEIRLOOM = 44;
-    const delver = gameObjectFactory.creature(2, 2).onBattlefield().withId(DELVER).named("Delver of Secrets").colored("Blue")
+    const delver = gameObjectFactory.creature(1, 1).onBattlefield().withId(DELVER).named("Delver of Secrets").colored("Blue")
       .params({ incarnation: 1, attachments: [HEIRLOOM], display_visible_to_viewer: true, card_types: { subtypes: ["Human", "Wizard"] } });
     const heirloom = gameObjectFactory.artifact().onBattlefield().withId(HEIRLOOM).named("Neglected Heirloom").params({
       incarnation: 1, display_visible_to_viewer: true, attached_to: { type: "Object", data: DELVER }, card_types: { subtypes: ["Equipment"] },

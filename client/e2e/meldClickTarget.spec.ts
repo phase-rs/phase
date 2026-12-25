@@ -504,10 +504,16 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
   });
 
   test("a tap on the art-crop P/T box's overhang goes with a tile one more creature shrinks mid-turn", async ({ page }) => {
-    const companions = ["Grizzly Bears", "Hill Giant", "Grey Ogre", "Runeclaw Bear", "Balduvian Bears", "Bear Cub"]
-      .map((name, index) => permanent(400 + index, name, "Creature", ["Bear"], [2, 2], {
-        color: ["Green"], base_color: ["Green"],
-      }));
+    const companions = [
+      { name: "Grizzly Bears", subtypes: ["Bear"], color: "Green" },
+      { name: "Silvercoat Lion", subtypes: ["Cat"], color: "White" },
+      { name: "Grey Ogre", subtypes: ["Ogre"], color: "Red" },
+      { name: "Runeclaw Bear", subtypes: ["Bear"], color: "Green" },
+      { name: "Balduvian Bears", subtypes: ["Bear"], color: "Green" },
+      { name: "Bear Cub", subtypes: ["Bear"], color: "Green" },
+    ].map(({ name, subtypes, color }, index) => permanent(400 + index, name, "Creature", subtypes, [2, 2], {
+      color: [color], base_color: [color],
+    }));
     const newcomer = permanent(410, "Craw Wurm", "Creature", ["Wurm"], [6, 4], {
       color: ["Green"], base_color: ["Green"],
     });
