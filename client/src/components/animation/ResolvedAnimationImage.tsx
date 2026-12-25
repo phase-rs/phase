@@ -2,7 +2,7 @@ import { CardFoilImage } from "./cardVfx/CardFoilOverlay.tsx";
 import type { ImgHTMLAttributes, ReactNode } from "react";
 import { useEffect, useRef } from "react";
 
-import type { CardPrinting, GameObject, TokenImageRef } from "../../adapter/types.ts";
+import type { CardPrinting, GameObject, PrintedRef, TokenImageRef } from "../../adapter/types.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
 import type { TokenSearchFilters } from "../../services/scryfall.ts";
@@ -21,6 +21,8 @@ export interface AnimationImageSnapshot {
   faceDownMarker?: true;
   /** Captured visible carrier value; the viewer preference stays live in the facade. */
   ownerPrinting?: CardPrinting | null;
+  /** The identity that goes with that printing, as a stack row holds it. */
+  ownerPrintedRef?: PrintedRef | null;
 }
 
 export function visibleAnimationImageSnapshot(
@@ -95,6 +97,7 @@ export function ResolvedAnimationImage({
     oracleId: snapshot.oracleId,
     faceName: snapshot.faceName,
     ownerPrinting: snapshot.ownerPrinting,
+    ownerPrintedRef: snapshot.ownerPrintedRef,
   });
   const settledRef = useRef(false);
 

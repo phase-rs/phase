@@ -73,6 +73,9 @@ export function CastCardImage({ snapshot, sleeve, size = "normal" }: {
   );
 }
 
+/** How much of the flight's length the fade to another arriving picture takes. */
+const ARRIVAL_FADE_SHARE = 0.4;
+
 export function CastArcAnimation({
   snapshot,
   mode,
@@ -92,7 +95,13 @@ export function CastArcAnimation({
     const duration = boardFlightMs(mode) * timeScale;
     const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * timeScale : 0;
     const departureSize = board.imageSize ?? "normal";
-    const waitsForArrival = (board.arrivalImageSize ?? departureSize) !== departureSize;
+    // A flight that names its arriving picture's size may arrive as another picture: it keeps the face it
+    // left with until that one has decoded, and fades across to it.
+    const waitsForArrival = board.arrivalImageSize !== undefined
+      && (board.arrivalImageSize !== departureSize || board.endFace !== snapshot);
+    const fadeMs = duration * ARRIVAL_FADE_SHARE;
+    let fadeFrom: number | undefined;
+    let fading = false;
     let began = board.timing?.startedAtMs;
     // A flight with no given timing starts its clock on the tick after its first paint. A frame's
     // timestamp is when it began, which after a long task is well before anything was shown.
@@ -114,12 +123,17 @@ export function CastArcAnimation({
         const hue = wash.look === "water" ? amount * 160 : 0;
         node.style.filter = `grayscale(${amount * 0.8}) brightness(${1 + amount * 0.25}) sepia(${amount * 0.2}) hue-rotate(${hue}deg)`;
       }
-      // A copy that asks for another picture size keeps the departure face until the arrival decodes.
       const arrivalImage = waitsForArrival ? arrivalRef.current?.querySelector("img") : null;
       const arrivalDecoded = arrivalImage ? cardImageDecoded(arrivalImage) : false;
       const showArrival = t >= 0.5 && (!waitsForArrival || arrivalDecoded);
+      // The arriving face lies under the leaving one, so fading the upper one never shows the table through.
+      const faded = !showArrival ? 0 : !waitsForArrival ? 1 : Math.min(1, (now - (fadeFrom ??= now)) / fadeMs);
+      fading = showArrival && faded < 1;
       if (arrivalRef.current) arrivalRef.current.style.visibility = showArrival ? "inherit" : "hidden";
-      if (departureRef.current) departureRef.current.style.visibility = showArrival ? "hidden" : "inherit";
+      if (departureRef.current) {
+        departureRef.current.style.visibility = faded >= 1 ? "hidden" : "inherit";
+        departureRef.current.style.opacity = String(1 - faded);
+      }
     };
     const tick = (now: number) => {
       if (board.signal?.aborted || !(duration > 0)) {
@@ -153,7 +167,7 @@ export function CastArcAnimation({
       lastDestination = destination;
       const landed = elapsed >= duration + pressMs;
       // A self-timed flight stays one more frame after painting its landing, so that the landing is shown.
-      if (landed && (board.timing || landedShown) && board.holdLanding?.() !== true) onComplete();
+      if (landed && !fading && (board.timing || landedShown) && board.holdLanding?.() !== true) onComplete();
       else {
         landedShown = landed;
         frame = requestAnimationFrame(tick);
@@ -161,7 +175,7 @@ export function CastArcAnimation({
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [board, mode, onComplete, paintOpponentRow, timeScale]);
+  }, [board, mode, onComplete, paintOpponentRow, snapshot, timeScale]);
 
   const zIndex = boardFlightZIndex(board.layer);
   return createPortal(

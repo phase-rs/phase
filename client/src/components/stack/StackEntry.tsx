@@ -12,6 +12,7 @@ import type { TFunction } from "i18next";
 import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import { UnimplementedMechanicsBadge } from "../card/UnimplementedMechanicsBadge.tsx";
 import { useCardImage } from "../../hooks/useCardImage.ts";
+import { stackEntryPicture, stackEntrySourceName } from "./stackEntryPicture.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
@@ -21,7 +22,6 @@ import { CardTextReference } from "../card/CardTextReference.tsx";
 import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useSeatColor } from "../../hooks/useSeatColor.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
-import { objectImageProps } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getPlayerDisplayName, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -410,30 +410,23 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // nothing. The engine names those abilities now, so the invention has nothing
   // left to cover; if a name is ever missing again, an empty label is the honest
   // answer and the engine-side guard is what should fail.
-  const sourceName = details?.source_name || triggerSourceName || sourceObj?.name || "";
+  const sourceName = stackEntrySourceName(entry, sourceObj, details);
   const localized = useLocalizedCardContent(sourceName);
   const displaySourceName = localized?.name || sourceName;
-  const imageProps = sourceObj ? objectImageProps(sourceObj, sourceName) : null;
-  const sourceIsToken = sourceObj?.display_source === "Token" || Boolean(details?.token_image_ref);
-  const sourceTokenImageRef =
-    sourceObj?.display_source === "Token" ? sourceObj.token_image_ref : details?.token_image_ref;
-  const rowOwnerRef = details?.printed_ref ?? undefined;
+  const picture = stackEntryPicture(sourceObj, details, sourceName);
+  const { isToken: sourceIsToken, tokenImageRef: sourceTokenImageRef } = picture;
 
-  const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useCardImage(
-    imageProps?.cardName ?? sourceName,
-    {
+  const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useCardImage(picture.cardName, {
     size: "normal",
-    faceIndex: imageProps?.faceIndex ?? 0,
-    isToken: sourceIsToken,
-    tokenFilters: imageProps?.tokenFilters,
-    tokenImageRef: sourceTokenImageRef,
-    oracleId: imageProps?.oracleId,
-    faceName: imageProps?.faceName,
-    // A present row owns both printing and identity; never borrow a stale live identity.
-    ownerPrinting: details ? (rowOwnerRef ? details.printing : undefined) : imageProps?.ownerPrinting,
-    ownerPrintedRef: rowOwnerRef,
-    },
-  );
+    faceIndex: picture.faceIndex,
+    isToken: picture.isToken,
+    tokenFilters: picture.tokenFilters,
+    tokenImageRef: picture.tokenImageRef,
+    oracleId: picture.oracleId,
+    faceName: picture.faceName,
+    ownerPrinting: picture.ownerPrinting,
+    ownerPrintedRef: picture.ownerPrintedRef,
+  });
 
   const isSpell = entry.kind.type === "Spell";
   const displayManaCost =

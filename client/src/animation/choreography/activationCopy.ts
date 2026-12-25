@@ -1,8 +1,9 @@
-import type { GameEvent, GameObject, GameState } from "../../adapter/types.ts";
+import type { GameEvent, GameObject, GameState, StackEntry } from "../../adapter/types.ts";
 import { battlefieldSummary, type CardPose, drawerPermanentSurface, permanentSurface, shownCardPose } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { type AnimationImageSnapshot, visibleAnimationImageSnapshot } from "../../components/animation/ResolvedAnimationImage.tsx";
 import { faceDownMarkerRef } from "../../components/card/faceDownMarker.ts";
 import { holdAutomaticPass } from "../../game/automaticPassHold.ts";
+import { stackEntryPicture, stackEntrySourceName } from "../../components/stack/stackEntryPicture.ts";
 import { objectBack } from "../../services/sleeves.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -32,7 +33,7 @@ function activatedPermanent({ data }: AbilityActivated, pre: GameState | null, p
   if (source?.zone !== "Battlefield") return null;
   const incarnation = entry.kind.data.ability.announced_source_incarnation
     ?? post?.objects[data.source_id]?.incarnation ?? 0;
-  return (source.incarnation ?? 0) === incarnation ? { source, entryId: entry.id } : null;
+  return (source.incarnation ?? 0) === incarnation ? { source, entry } : null;
 }
 
 /** The picture the board shows for `source`. A face-down one shows its public marker, or its
@@ -41,6 +42,15 @@ function boardFace(source: GameObject): AnimationImageSnapshot | null {
   if (!source.face_down) return visibleAnimationImageSnapshot(source);
   const tokenImageRef = faceDownMarkerRef(true, source.face_down_cause);
   return tokenImageRef && { objectId: source.id, cardName: "", faceIndex: 0, isToken: true, tokenImageRef, faceDownMarker: true };
+}
+
+/** The picture the new stack row shows. It is the source as it is once the costs are paid, which
+ *  for a permanent that was a copy and has left is the card it really is (CR 400.7). */
+function stackFace(post: GameState, entry: StackEntry): AnimationImageSnapshot {
+  const source = post.objects[entry.source_id];
+  const details = post.derived?.stack_entry_details?.[String(entry.id)];
+  const { isToken, ...picture } = stackEntryPicture(source, details, stackEntrySourceName(entry, source, details));
+  return { objectId: entry.source_id, isToken, ...picture };
 }
 
 /** An activated permanent stays where it is and sends a copy of its picture to
@@ -53,8 +63,9 @@ export function presentActivationCopy(effect: StepEffect, context: ChoreographyC
   const pre = useGameStore.getState().gameState;
   const post = useAnimationStore.getState().animationNewState;
   const activated = activatedPermanent(event, pre, post);
-  if (!activated) return;
-  const { source, entryId } = activated;
+  if (!activated || !post) return;
+  const { source, entry } = activated;
+  const entryId = entry.id;
   // An open battlefield drawer covers the stack as well: a copy from it would land out of sight.
   if (drawerPermanentSurface(source.id)) return;
   const from = shownCardPose(permanentSurface(source.id) ?? battlefieldSummary(source.id));
@@ -80,11 +91,11 @@ export function presentActivationCopy(effect: StepEffect, context: ChoreographyC
     },
     waitForAim: () => performance.now() < (mountBy ??= performance.now() + ENTRY_MOUNT_MS),
     holdLanding: () => ((!!aimed && stillFrames < 2) || stackEntryPicturePending(entryId)) && performance.now() < (holdBy ??= performance.now() + LANDING_HOLD_MS),
-    startBack: back, endBack: back, endFace: face,
+    startBack: back, endBack: back, endFace: face && !source.face_down ? stackFace(post, entry) : face,
     // The board shows a token's full picture in both displays.
     imageSize: usePreferencesStore.getState().battlefieldCardDisplay === "art_crop" && !face?.isToken ? "art_crop" : "normal",
-    // A face-up copy leaves as the board shows the permanent and lands as the stack entry's printed card.
-    // A face-down source's copy keeps the back or marker the board shows, not the entry's printed card.
+    // A face-up copy leaves as the board shows the permanent and lands as the stack entry shows it.
+    // A face-down source's copy keeps the back or marker the board shows, not the entry's card.
     arrivalImageSize: "normal",
     accepts: (game, presentedEvents) => game === post && !!presentedEvents?.has(event) && stillThere(game),
     stillThere,
