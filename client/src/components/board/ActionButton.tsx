@@ -7,6 +7,7 @@ import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
 import {
   applyBlockClick,
   canSubmitBlockDraft,
+  declarationKey,
   useBindBlockOffer,
   useBlockDraft,
 } from "../../game/choiceDraft.ts";
@@ -314,8 +315,17 @@ export function ActionButton() {
   const validAttackTargetsByAttacker = getValidAttackTargetsByAttacker(gameState);
 
   // Reset skip-confirm when mode changes, or when the declaration decision it was armed
-  // on is replaced (a restored or re-minted blocker prompt keeps the mode but is a new
-  // decision, so the first tap must not carry over to it).
+  // on is replaced (a restored, re-minted, or handed-off attacker/blocker prompt keeps the
+  // mode but is a new decision, so the first tap must not carry over to it).
+  const viewerInteraction = useGameStore((s) => s.viewerInteraction);
+  const rewindCount = useGameStore((s) => s.rewindCount);
+  const attackOfferKey = useMemo(
+    () =>
+      waitingFor?.type === "DeclareAttackers"
+        ? declarationKey(waitingFor, gameSessionGeneration, viewerInteraction, rewindCount)
+        : null,
+    [waitingFor, gameSessionGeneration, viewerInteraction, rewindCount],
+  );
   const blockOfferKey = offer?.key ?? null;
   useEffect(() => {
     setSkipArmed(null);
@@ -323,7 +333,7 @@ export function ActionButton() {
       clearTimeout(skipTimerRef.current);
       skipTimerRef.current = null;
     }
-  }, [mode, blockOfferKey]);
+  }, [mode, blockOfferKey, attackOfferKey]);
 
   // Set combat mode and register click handlers
   useEffect(() => {

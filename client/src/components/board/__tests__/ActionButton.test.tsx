@@ -843,6 +843,97 @@ describe("ActionButton", () => {
     });
   });
 
+  // CR 805.8 + CR 723.5: arming "Attack with None" on the first controlled head
+  // must not carry over when the second head's same-mode prompt arrives within
+  // the 1.2s confirmation window — only two fresh presses submit the second
+  // head's empty share.
+  it("disarms Attack with None across a same-controller Mindslaver handoff", () => {
+    const target = { type: "Player", data: 0 } as const;
+    const firstWf: WaitingFor = {
+      type: "DeclareAttackers",
+      data: {
+        player: 1,
+        valid_attacker_ids: [101, 102],
+        declarer_valid_attacker_ids: [101],
+        valid_attacker_ids_by_owner: { "1": [101], "2": [102] },
+        valid_attack_targets: [target],
+        valid_attack_targets_by_attacker: { "101": [target], "102": [target] },
+      },
+    };
+    const objects = buildObjectMap(
+      buildGameObject({ id: 100, controller: 0 }),
+      buildGameObject({ id: 101, controller: 1 }),
+      buildGameObject({ id: 102, controller: 2 }),
+    );
+    useGameStore.setState({
+      gameState: {
+        ...createGameState(firstWf),
+        phase: "DeclareAttackers",
+        active_player: 1,
+        turn_decision_controller: 0,
+        auto_pass: {},
+        objects,
+        derived: {
+          declare_attackers_decision_bindings: [
+            { semantic_owner: 1, authorized_actor: 0 },
+            { semantic_owner: 2, authorized_actor: 0 },
+          ],
+        },
+      },
+      waitingFor: firstWf,
+      legalActions: [],
+    });
+    useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+
+    const { rerender } = render(<ActionButton />);
+    // Arm empty attack on head 1 (within the 1.2s window).
+    fireEvent.click(screen.getByRole("button", { name: "Attack with None" }));
+    expect(screen.getByRole("button", { name: "Tap Again: Attack with None" })).toBeInTheDocument();
+    expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+
+    // Head 2's prompt arrives immediately within the confirmation window.
+    const secondWf: WaitingFor = {
+      type: "DeclareAttackers",
+      data: {
+        player: 2,
+        valid_attacker_ids: [102],
+        declarer_valid_attacker_ids: [102],
+        valid_attacker_ids_by_owner: { "1": [], "2": [102] },
+        valid_attack_targets: [target],
+        valid_attack_targets_by_attacker: { "102": [target] },
+      },
+    };
+    act(() => {
+      useGameStore.setState({
+        gameState: {
+          ...createGameState(secondWf),
+          phase: "DeclareAttackers",
+          active_player: 1,
+          turn_decision_controller: 0,
+          auto_pass: {},
+          objects,
+          derived: {
+            declare_attackers_decision_bindings: [{ semantic_owner: 2, authorized_actor: 0 }],
+          },
+        },
+        waitingFor: secondWf,
+        legalActions: [],
+      });
+    });
+    rerender(<ActionButton />);
+
+    // Head 2 must start unarmed; one fresh press only arms, two submit.
+    const headTwoNone = screen.getByRole("button", { name: "Attack with None" });
+    fireEvent.click(headTwoNone);
+    expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Tap Again: Attack with None" }));
+    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
+      type: "DeclareAttackers",
+      data: { attacks: [] },
+    });
+  });
+
   // A failed multi-share completion re-parks with the merged failure reason
   // attached; the attackers panel surfaces it verbatim so the team knows
   // what to rebuild differently.

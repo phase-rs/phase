@@ -9507,9 +9507,11 @@ mod tests {
         );
     }
 
-    /// CR 805.10b: when no proposal stages (a cap the combination would
-    /// break), the candidate list still offers the empty share — which stages
-    /// while the seat still owes one — instead of leaving the AI with no move.
+    /// CR 805.10b + CR 508.1c + CR 508.1d: when no proposal stages (the AI
+    /// holds printed Juggernaut, which must attack, over a filled Caverns of
+    /// Despair cap), completion emits Juggernaut and the stageability filter
+    /// rejects it — so the candidate fallback emits the empty share instead of
+    /// leaving the AI with no move.
     #[test]
     fn staged_candidates_fall_back_to_the_empty_share() {
         use crate::game::scenario::GameScenario;
@@ -9519,7 +9521,7 @@ mod tests {
         let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
         let bear_one = sc.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, db);
         let bear_two = sc.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, db);
-        let bear_three = sc.add_real_card(PlayerId(1), "Grizzly Bears", Zone::Battlefield, db);
+        let juggernaut = sc.add_real_card(PlayerId(1), "Juggernaut", Zone::Battlefield, db);
         sc.add_real_card(PlayerId(2), "Caverns of Despair", Zone::Battlefield, db);
         let mut runner = sc.build();
         let state = runner.state_mut();
@@ -9541,7 +9543,7 @@ mod tests {
         let declared: Vec<Vec<(ObjectId, AttackTarget)>> = attacker_actions(
             state,
             PlayerId(1),
-            &[bear_three],
+            &[juggernaut],
             &[AttackTarget::Player(PlayerId(2))],
             None,
         )

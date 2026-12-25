@@ -10997,6 +10997,76 @@ pub(crate) fn staged_share_stageable(
     Ok(constraints)
 }
 
+/// Whether a partial declaration check is validating a live share submission
+/// (which preserves the existing `CR 508.1c/d attack restriction` error text)
+/// or surviving shares after a player departure (which cites `CR 508.1b/c`).
+enum PartialAttackContext {
+    Submission,
+    DepartureRecovery,
+}
+
+/// Shared partial-declaration legality check used by both live share
+/// submission and post-departure recovery. Validates attacker legality,
+/// per-pair target legality, uniqueness, and monotone aggregate caps;
+/// collective whole-declaration rules (CR 506.5, CR 508.1d–e) stay deferred
+/// (`false`). When `prior_attacks` is non-empty, `pairs` is checked without a
+/// cap first so individual creature errors surface before merged-cap errors.
+fn validate_partial_attack_declaration(
+    state: &GameState,
+    constraints: &AttackDeclarationConstraints,
+    team: &[PlayerId],
+    pairs: &[(ObjectId, AttackTarget)],
+    prior_attacks: &[(ObjectId, AttackTarget)],
+    context: PartialAttackContext,
+) -> Result<(), String> {
+    let pair_ids: Vec<ObjectId> = pairs.iter().map(|(id, _)| *id).collect();
+    let per_pair_cap = if prior_attacks.is_empty() {
+        constraints.global_cap
+    } else {
+        None
+    };
+    validate_attackers_with_cap(state, &pair_ids, per_pair_cap, false)?;
+
+    // Per-pair target legality against the same authority the map builder uses.
+    let gates = CombatStaticGates::compute(state);
+    let target_rule = match context {
+        PartialAttackContext::Submission => "CR 508.1c/d attack restriction",
+        PartialAttackContext::DepartureRecovery => "CR 508.1b/c",
+    };
+    for (attacker_id, target) in pairs {
+        if !attacker_can_attack_target(state, *attacker_id, *target, &gates, team) {
+            return Err(format!(
+                "{attacker_id:?} can't attack {target:?} ({target_rule})"
+            ));
+        }
+    }
+
+    if prior_attacks.is_empty() {
+        validate_per_defender_attacker_caps_with(
+            pairs,
+            &constraints.per_defender_caps,
+            &constraints.per_permanent_defender_caps,
+        )?;
+        return Ok(());
+    }
+
+    // Caps and uniqueness are monotone in the merged set: judge the previous
+    // shares plus this one, so a cap broken by the combination — or a
+    // creature a teammate already staged — rejects this submitter with the
+    // same messages a combined submission always produced.
+    let mut merged_ids: Vec<ObjectId> = prior_attacks.iter().map(|(id, _)| *id).collect();
+    merged_ids.extend(pair_ids);
+    validate_attackers_with_cap(state, &merged_ids, constraints.global_cap, false)?;
+    let mut merged_pairs: Vec<(ObjectId, AttackTarget)> = prior_attacks.to_vec();
+    merged_pairs.extend(pairs.iter().copied());
+    validate_per_defender_attacker_caps_with(
+        &merged_pairs,
+        &constraints.per_defender_caps,
+        &constraints.per_permanent_defender_caps,
+    )?;
+    Ok(())
+}
+
 /// [`staged_share_stageable`] against a PREBUILT model. The AI candidate
 /// filter judges many shares against one unchanged `state`, so it builds
 /// once and shares the model instead of re-sweeping per share.
@@ -11021,52 +11091,18 @@ pub(crate) fn staged_share_stageable_with(
         ));
     }
 
-    // Per-creature legality for the new pairs runs through the same battery a
-    // single combined submission always ran (battlefield, creature type,
-    // team, tapped, Defender, can't-attack, detained, summoning sickness),
-    // with its exact error contract — staging adds no stricter gate of its
-    // own. Collective whole-declaration properties (CR 506.5) are NOT judged
-    // per share: the cap is passed as `None`, and `collective` is `false`.
-    validate_attackers_with_cap(
-        state,
-        &attacks.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-        None,
-        false,
-    )?;
-
-    // Per-pair target legality against the same authority the map builder uses.
-    let gates = CombatStaticGates::compute(state);
-    for (attacker_id, target) in attacks {
-        if !attacker_can_attack_target(state, *attacker_id, *target, &gates, &team) {
-            return Err(format!(
-                "{attacker_id:?} can't attack {target:?} (CR 508.1c/d attack restriction)"
-            ));
-        }
-    }
-
-    // Caps and uniqueness are monotone in the merged set: judge the previous
-    // shares plus this one, so a cap broken by the combination — or a
-    // creature a teammate already staged — rejects this submitter with the
-    // same messages a combined submission always produced. Collective
-    // properties stay deferred (`false`): a partial merged set is not the
-    // whole declaration.
-    let mut merged_ids: Vec<ObjectId> = state
-        .staged_attack_declarations
-        .values()
-        .flat_map(|share| share.attacks.iter().map(|(id, _)| *id))
-        .collect();
-    merged_ids.extend(attacks.iter().map(|(id, _)| *id));
-    validate_attackers_with_cap(state, &merged_ids, constraints.global_cap, false)?;
-    let mut merged_pairs: Vec<(ObjectId, AttackTarget)> = state
+    let prior_attacks: Vec<(ObjectId, AttackTarget)> = state
         .staged_attack_declarations
         .values()
         .flat_map(|share| share.attacks.iter().copied())
         .collect();
-    merged_pairs.extend(attacks.iter().copied());
-    validate_per_defender_attacker_caps_with(
-        &merged_pairs,
-        &constraints.per_defender_caps,
-        &constraints.per_permanent_defender_caps,
+    validate_partial_attack_declaration(
+        state,
+        constraints,
+        &team,
+        attacks,
+        &prior_attacks,
+        PartialAttackContext::Submission,
     )?;
     let _ = bands;
 
@@ -11074,17 +11110,14 @@ pub(crate) fn staged_share_stageable_with(
 }
 
 /// CR 800.4a + CR 805.10b: verify that surviving staged attack shares remain
-/// individually valid against the post-departure board — every staged attacker
-/// is still on the battlefield, controlled by the attacking team, and able to
-/// attack its chosen target; band entries still name creatures in the share;
-/// and aggregate caps still hold. Reuses the same per-share battery as
-/// [`staged_share_stageable_with`] so departure recovery and submission agree.
+/// valid against the post-departure board by reusing
+/// [`validate_partial_attack_declaration`] plus the departure-specific band
+/// membership check.
 pub(super) fn validate_surviving_staged_shares(state: &GameState) -> Result<(), String> {
     if state.staged_attack_declarations.is_empty() {
         return Ok(());
     }
     let constraints = AttackDeclarationConstraints::build(state);
-    let gates = CombatStaticGates::compute(state);
     let team = active_attacking_team(state);
     let mut merged_attacks: Vec<(ObjectId, AttackTarget)> = Vec::new();
     let mut merged_bands: Vec<&[ObjectId]> = Vec::new();
@@ -11092,25 +11125,18 @@ pub(super) fn validate_surviving_staged_shares(state: &GameState) -> Result<(), 
         let Some(share) = state.staged_attack_declarations.get(player) else {
             continue;
         };
-        let attacker_ids: Vec<ObjectId> = share.attacks.iter().map(|(id, _)| *id).collect();
-        validate_attackers_with_cap(state, &attacker_ids, None, false)?;
-        for (attacker_id, target) in &share.attacks {
-            if !attacker_can_attack_target(state, *attacker_id, *target, &gates, &team) {
-                return Err(format!(
-                    "{attacker_id:?} can't attack {target:?} (CR 508.1b/c)"
-                ));
-            }
-        }
         merged_attacks.extend(share.attacks.iter().copied());
         merged_bands.extend(share.bands.iter().map(Vec::as_slice));
     }
-    let merged_ids: Vec<ObjectId> = merged_attacks.iter().map(|(id, _)| *id).collect();
-    validate_attackers_with_cap(state, &merged_ids, constraints.global_cap, false)?;
-    validate_per_defender_attacker_caps_with(
+    validate_partial_attack_declaration(
+        state,
+        &constraints,
+        &team,
         &merged_attacks,
-        &constraints.per_defender_caps,
-        &constraints.per_permanent_defender_caps,
+        &[],
+        PartialAttackContext::DepartureRecovery,
     )?;
+    let merged_ids: Vec<ObjectId> = merged_attacks.iter().map(|(id, _)| *id).collect();
     // Cross-share bands may name creatures staged by another survivor or still
     // eligible for an unstaged teammate; reject only members that are neither.
     for band in merged_bands {
