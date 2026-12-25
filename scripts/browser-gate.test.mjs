@@ -53,6 +53,17 @@ test("every script and action the browser jobs name runs browser tests when it c
   }
 });
 
+test("a push to main that touches a browser input starts a CI run", () => {
+  const filter = workflow.slice(workflow.indexOf("    paths:\n"), workflow.indexOf("  pull_request:\n"));
+  const globs = [...filter.matchAll(/^      - '(.+)'$/gm)].map((match) => match[1]);
+  assert.ok(globs.includes("client/**"));
+  // GitHub's globs, unlike path.matchesGlob, match dotfiles too.
+  const matches = (path, glob) => new RegExp(`^${glob.replaceAll(".", "\\.").replace(/\*\*|\*/g, (star) => (star === "**" ? ".*" : "[^/]*"))}$`).test(path);
+  const files = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 });
+  const inputs = files.split("\0").filter((path) => path && tierForPath(path) !== "none");
+  assert.deepEqual(inputs.filter((path) => !globs.some((glob) => matches(path, glob))), []);
+});
+
 test("each event plans its tier", async () => {
   const tier = (env, paths, runs) => plan(env, {
     diff: () => { if (!paths) throw new Error("no diff"); return paths; },

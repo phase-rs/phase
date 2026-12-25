@@ -11,6 +11,14 @@ on:
       - 'protocol/**'
       - 'Cargo.*'
       - '.cargo/**'
+      # The rest of what scripts/browser-gate.mjs runs browser tests for. A
+      # direct push that starts no run here would be invisible to its plan.
+      - 'data/**'
+      - 'data-files.json'
+      - 'fixtures/**'
+      - 'rust-toolchain*'
+      - '.gitattributes'
+      - '.nvmrc'
       - 'Dockerfile'
       - '.dockerignore'
       - 'docker/**'
