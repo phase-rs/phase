@@ -1,0 +1,46 @@
+# Throwaway test-overlap measurement; never merge.
+name: Experiment - loop test overlap
+on:
+  push:
+    branches: [exp/rust-test-overlap]
+permissions:
+  contents: read
+jobs:
+  overlap:
+    name: Overlap (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: b11, filter: "period_confirm_rows::(b11_|beside_b11_|f1_)" }
+          - { name: draws, filter: "mandatory_loop_draws::" }
+    env:
+      CARGO_BUILD_JOBS: "4"
+      PROPTEST_CASES: "32"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          cache: false
+          components: llvm-tools
+          rustflags: "-Cinstrument-coverage -Zcoverage-options=branch -Zinline-mir=no"
+      - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2.90.0
+        with:
+          tool: cargo-nextest
+      - run: mkdir -p /tmp/regions && sudo chmod 777 /mnt; df -h / /mnt
+      - name: Compile
+        env:
+          LLVM_PROFILE_FILE: /dev/null
+        run: cargo nextest run --no-run -p phase-engine --features proptest --test integration
+      - name: Run
+        env:
+          LLVM_PROFILE_FILE: /dev/null
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/.github/exp/runner.sh
+        run: cargo nextest run -p phase-engine --features proptest --test integration -E 'test(/^${{ matrix.filter }}/)' --status-level pass --success-output never
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: regions-${{ matrix.name }}
+          path: /tmp/regions
