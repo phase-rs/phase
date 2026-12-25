@@ -38,11 +38,11 @@ use crate::types::display_only::DisplayOnly;
 use crate::types::events::PreventedHit;
 use crate::types::events::{DamageResultSource, GameEvent};
 use crate::types::game_state::{
-    CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope, DrainStatus,
-    EventLosses, GameState, HeldBatchRider, PendingContinuation, PendingDamagePostCounter,
-    PendingLifelinkGain, PendingPlayerScopeSacrificeCompletion, PreventedDamageEntry,
-    ReplacementChoiceKind, ResidentDrainPolicy, RiderTiming, StackEntryKind, TriggerSourceRead,
-    WaitingFor,
+    prevented_shares, CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope,
+    DrainStatus, EventLosses, GameState, HeldBatchRider, PendingContinuation,
+    PendingDamagePostCounter, PendingLifelinkGain, PendingPlayerScopeSacrificeCompletion,
+    PreventedDamageEntry, ReplacementChoiceKind, ResidentDrainPolicy, RiderTiming, StackEntryKind,
+    TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::{DamageDeliveryOwnerId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, KeywordKind, MatchedProtectionQuality};
@@ -3315,7 +3315,7 @@ pub(crate) fn tally_map_from_record_entries(
             amount: entry.amount,
             damage_source: entry.damage_source,
             runtime_execute: entry.runtime_execute,
-            hits: entry.hits.clone(),
+            hits: DisplayOnly::new(prevented_shares(entry.hits.get())),
             is_combat: entry.is_combat,
         };
         match map.entry((entry.key, entry.recipient.clone())) {

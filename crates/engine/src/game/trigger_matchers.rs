@@ -6140,8 +6140,8 @@ pub(super) fn damage_received_filters_match(
 ///
 /// `trigger.damage_kind` and `trigger.valid_source` are consulted only as a
 /// refusal: `GameEvent::DamagePrevented` carries no combat flag a rule may
-/// read (`is_combat` and `hits` are display only) and its `source_id` names
-/// the shield host, so a kind qualifier or source filter
+/// read (`is_combat` and `hits` are display only) and its `source_id` can name
+/// the dealer, the shield host or a sentinel, so a kind qualifier or source filter
 /// cannot be honored on this event and the def stays silent. The parser
 /// refuses those phrasings rather than accepting the text and dropping the
 /// qualifier; this matcher extends the same honesty to typed defs.
@@ -6166,8 +6166,8 @@ pub(super) fn match_damage_prevented(
         return false;
     }
     // CR 615.13 (Matt M5): qualifier-bearing defs never fire — the event
-    // carries no rules-readable combat flag and names the shield host, not the damage
-    // source, so neither qualifier has a true reading. Shared authority
+    // carries no rules-readable combat flag and may name the shield host instead of
+    // the damage source, so neither qualifier has a true reading. Shared authority
     // with the three coverage gates (see `TriggerDefinition::
     // unsupported_damage_prevention_qualifiers`).
     if trigger.unsupported_damage_prevention_qualifiers() {
@@ -7924,8 +7924,8 @@ mod tests {
     }
 
     /// CR 615.13 (Matt M5): qualifier-bearing `DamagePreventedOnce` defs never
-    /// fire — the event names the shield host (or sentinel), not the damage
-    /// source, and carries no combat flag, so neither a kind qualifier nor a
+    /// fire — the event may name the shield host (or sentinel) instead of the damage
+    /// source, and carries no rules-readable combat flag, so neither a kind qualifier nor a
     /// source filter can be honored. The source filter below deliberately
     /// MATCHES the aggregate id: pre-fix this fires on shield-host identity.
     #[test]
@@ -7956,8 +7956,8 @@ mod tests {
             "unqualified prevention trigger must fire"
         );
 
-        // Combat/noncombat kind qualifiers cannot be honored: no flag on the
-        // event. Both stay silent on the same prevention.
+        // Combat/noncombat kind qualifiers cannot be honored: the event's flag is
+        // display only. Both stay silent on the same prevention.
         for kind in [
             DamageKindFilter::CombatOnly,
             DamageKindFilter::NoncombatOnly,

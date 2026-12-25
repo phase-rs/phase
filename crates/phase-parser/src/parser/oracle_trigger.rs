@@ -1,6 +1,6 @@
 use crate::parser::oracle_nom::error::OracleError;
 use nom::branch::alt;
-use nom::bytes::complete::{tag, take_until};
+use nom::bytes::complete::{tag, take_till, take_until};
 use nom::character::complete::{alpha1, anychar, digit1, multispace0, one_of, space0, space1};
 use nom::combinator::{
     all_consuming, consumed, eof, fail, map, map_opt, not, opt, peek, recognize, rest, value,
@@ -19347,7 +19347,7 @@ fn try_parse_event(
         let mut def = make_base();
         def.mode = TriggerMode::Shuffled;
         def.valid_target = Some(subject.clone());
-        attach_event_timing_tail(&mut def, tail);
+        attach_event_timing_tail(&mut def, tail)?;
         return Some((TriggerMode::Shuffled, def));
     }
 
@@ -20117,6 +20117,7 @@ fn try_parse_event(
                 def.valid_card = Some(subject.clone());
             }
             SimpleEvent::BecomesUntapped => {
+                attach_untap_window(&mut def, remaining.trim_start())?;
                 def.mode = TriggerMode::Untaps;
                 def.valid_card = Some(subject.clone());
             }
@@ -20323,7 +20324,7 @@ fn try_parse_event(
         // during their turn" — the trailing timing tail restricts the trigger
         // to the acting player's own turn. Composed with the shared typed
         // `parse_timing_tail` combinator rather than a bespoke strip.
-        attach_event_timing_tail(&mut def, tail);
+        attach_event_timing_tail(&mut def, tail)?;
         return Some((mode, def));
     }
 
@@ -20371,7 +20372,7 @@ fn try_parse_event(
         // CR 603.4 + CR 102.1: "draws a card during their turn" — the trailing
         // timing tail restricts the trigger to the acting player's own turn.
         // Composed with the shared typed `parse_timing_tail` combinator.
-        attach_event_timing_tail(&mut def, tail);
+        attach_event_timing_tail(&mut def, tail)?;
         // CR 121.1 + CR 504.1 + CR 603.4: Detect Orcish Bowmasters' "except the
         // first one [you|they] draw in each of [your|their] draw steps" clause
         // (shape-compatible with Alhammarret's Archive's replacement variant —
@@ -20547,7 +20548,7 @@ fn try_parse_named_trigger_mode(lower: &str) -> Option<(TriggerMode, TriggerDefi
     // arm cannot claim them.
     //
     // No damage-kind qualifier is admitted. `GameEvent::DamagePrevented` carries
-    // no `is_combat` flag, so a "combat damage ... is prevented" line cannot have
+    // no combat flag a rule may read (its `is_combat` is display only), so a "combat damage ... is prevented" line cannot have
     // its qualifier honored; it stays `TriggerMode::Unknown` (honestly red)
     // rather than being accepted with its semantics dropped. Zero cards are
     // printed in that shape today.
@@ -23731,10 +23732,13 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
     // source's controller. Without `valid_target = Controller`, `valid_player_matches`
     // accepts any player, so opponent life-gain incorrectly triggers (e.g. Vito,
     // Thorn of the Dusk Rose; Ajani's Pridemate; Heliod, Sun-Crowned).
-    if scan_contains(lower, "you gain life") {
+    if let Some((_, _, tail)) = scan_preceded(lower, |i| tag("you gain life").parse(i)) {
         let mut def = make_base();
         def.mode = TriggerMode::LifeGained;
         def.valid_target = Some(TargetFilter::Controller);
+        if attach_player_window(&mut def, tail.trim()).is_none() {
+            return Some(unknown_trigger_definition(lower));
+        }
         return Some((TriggerMode::LifeGained, def));
     }
     // CR 725.1: "Whenever you become the monarch" / "Whenever an opponent becomes
@@ -24242,11 +24246,14 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
     }
 
     // CR 107.14: "Whenever you get one or more {E}" — batched energy-counter trigger.
-    if scan_contains(lower, "you get one or more {e}") {
+    if let Some((_, _, tail)) = scan_preceded(lower, |i| tag("you get one or more {e}").parse(i)) {
         let mut def = make_base();
         def.mode = TriggerMode::CounterPlayerAddedAll;
         def.valid_target = Some(TargetFilter::Controller);
         def.batched = true;
+        if attach_player_window(&mut def, tail.trim()).is_none() {
+            return Some(unknown_trigger_definition(lower));
+        }
         return Some((TriggerMode::CounterPlayerAddedAll, def));
     }
 
@@ -24378,6 +24385,8 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         if let Some(constraint) = turn_constraint {
             def.constraint = Some(constraint);
         }
+        let (payload, window) = peel_trailing_event_window(payload);
+        attach_event_window(&mut def, window);
         let (payload, mana_source_gate) = peel_trailing_cast_mana_source(payload);
         attach_event_window(&mut def, mana_source_gate);
 
@@ -24533,6 +24542,8 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
             if let Some(constraint) = turn_constraint {
                 def.constraint = Some(constraint);
             }
+            let (spell_clause, window) = peel_trailing_window(spell_clause, parse_caster_window);
+            attach_event_window(&mut def, window);
             // CR 108.3 + CR 601.2a: the caster controls the spell independently
             // of who owns it.
             if spell_not_owned_by_caster {
@@ -24627,13 +24638,16 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         }
     }
 
-    if scan_contains(lower, "you draw a card") {
+    if let Some((_, _, tail)) = scan_preceded(lower, |i| tag("you draw a card").parse(i)) {
         // CR 121.1 + CR 603.2: "Whenever you draw a card" — scope to the trigger's
         // controller. Without this filter, `match_drawn` would fire for all players'
         // draws (Sheoldred's first trigger misfires on opponent draws).
         let mut def = make_base();
         def.mode = TriggerMode::Drawn;
         def.valid_target = Some(TargetFilter::Controller);
+        if attach_player_window(&mut def, tail.trim()).is_none() {
+            return Some(unknown_trigger_definition(lower));
+        }
         return Some((TriggerMode::Drawn, def));
     }
 
@@ -25344,23 +25358,71 @@ fn timing_condition(timing: NthEventTimingKind) -> Option<TriggerCondition> {
     }
 }
 
-/// CR 603.4 + CR 102.1: Attach a trailing timing tail (e.g. "during their
-/// turn") parsed off a draw / life-gain / life-loss trigger predicate to the
-/// produced `TriggerDefinition`. The tail is dispatched through the shared
-/// typed `parse_timing_tail` combinator; a recognized restricted tail becomes
-/// a `DuringPlayersTurn` intervening-if condition. An empty / unrecognized
-/// tail leaves the definition unrestricted. When the definition already
-/// carries a condition, the timing restriction is ANDed in.
-fn attach_event_timing_tail(def: &mut TriggerDefinition, tail: &str) {
-    let trimmed = tail.trim();
-    if trimmed.is_empty() {
-        return;
+/// CR 603.2 + CR 603.4: Attach a "during <window>" tail to a player-event head as
+/// an event-time condition. Returns `None` when the tail is a window we cannot type,
+/// so the caller declines the head instead of dropping the restriction.
+#[inline(never)]
+fn attach_player_window(def: &mut TriggerDefinition, tail: &str) -> Option<()> {
+    if let Ok((_, window)) = all_consuming(parse_event_window).parse(tail) {
+        attach_event_window(def, Some(window));
+    } else if has_untyped_event_window(tail) {
+        return None;
     }
+    Some(())
+}
+
+/// CR 603.2: `attach_player_window` for "becomes untapped", whose tail may still
+/// carry the effect text after the head's comma.
+#[inline(never)]
+fn attach_untap_window(def: &mut TriggerDefinition, tail: &str) -> Option<()> {
+    if let Ok((_, window)) = terminated(
+        parse_event_window,
+        alt((value((), eof), value((), peek(tag(","))))),
+    )
+    .parse(tail)
+    {
+        attach_event_window(def, Some(window));
+        return Some(());
+    }
+    let (_, head) = take_till::<_, _, OracleError<'_>>(|c| c == ',')
+        .parse(tail)
+        .ok()?;
+    (!has_untyped_event_window(head)).then_some(())
+}
+
+/// CR 603.2 + CR 102.1: An event window, or "during their turn" where "their" is the caster.
+#[inline(never)]
+fn parse_caster_window(input: &str) -> OracleResult<'_, TriggerCondition> {
+    alt((
+        parse_event_window,
+        verify(map_opt(parse_timing_tail, timing_condition), |condition| {
+            matches!(
+                condition,
+                TriggerCondition::DuringPlayersTurn {
+                    player: PlayerFilter::TriggeringPlayer
+                }
+            )
+        }),
+    ))
+    .parse(input)
+}
+
+/// CR 603.2 + CR 102.1: Attach a trailing timing tail (e.g. "during their
+/// turn") parsed off a draw / shuffle / life-gain / life-loss trigger predicate to the
+/// produced `TriggerDefinition`. The tail qualifies the trigger event. This
+/// legacy path stores a recognized restricted tail as a bare
+/// `DuringPlayersTurn` condition, which is also rechecked on resolution. An
+/// empty / unrecognized tail leaves the definition unrestricted, except that a
+/// window we cannot type returns `None` so the caller declines the head. When
+/// the definition already carries a condition, the timing restriction is ANDed
+/// in.
+fn attach_event_timing_tail(def: &mut TriggerDefinition, tail: &str) -> Option<()> {
+    let trimmed = tail.trim();
     let Ok((_, kind)) = parse_timing_tail(trimmed) else {
-        return;
+        return (!has_untyped_event_window(trimmed)).then_some(());
     };
     let Some(timing) = timing_condition(kind) else {
-        return;
+        return Some(());
     };
     def.condition = Some(match def.condition.take() {
         Some(existing) => TriggerCondition::And {
@@ -25368,6 +25430,7 @@ fn attach_event_timing_tail(def: &mut TriggerDefinition, tail: &str) {
         },
         None => timing,
     });
+    Some(())
 }
 
 /// Nom combinator for a complete timing-tail clause: matches unrestricted
@@ -28598,7 +28661,16 @@ pub(crate) fn parse_event_window(input: &str) -> OracleResult<'_, TriggerConditi
 /// head's tail ("s during combat" → ("s", Some(window))). Found at a word
 /// boundary; the window must consume the rest of the tail.
 fn peel_trailing_event_window(input: &str) -> (&str, Option<TriggerCondition>) {
-    match scan_preceded(input, |i| all_consuming(parse_event_window).parse(i)) {
+    peel_trailing_window(input, parse_event_window)
+}
+
+/// [`peel_trailing_event_window`] with the head's own window grammar.
+#[inline(never)]
+fn peel_trailing_window<'a>(
+    input: &'a str,
+    window: fn(&'a str) -> OracleResult<'a, TriggerCondition>,
+) -> (&'a str, Option<TriggerCondition>) {
+    match scan_preceded(input, |i| all_consuming(window).parse(i)) {
         Some((before, window, _)) => (before.trim_end(), Some(window)),
         None => (input, None),
     }

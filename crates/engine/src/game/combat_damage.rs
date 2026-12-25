@@ -22,8 +22,9 @@ use crate::types::ability::{
     DamageAssignmentBasis, DamageBatchOrigin, DamageContextSnapshot, ShieldKind, TargetRef,
 };
 use crate::types::counter::CounterType;
+use crate::types::display_only::DisplayOnly;
 use crate::types::events::{DamageResultSource, GameEvent};
-use crate::types::game_state::{combine_prevented_display, prevented_hits_less};
+use crate::types::game_state::{combine_prevented_display, prevented_hits, prevented_shares_less};
 use crate::types::game_state::{
     CombatDamageAssignmentMode, CombatDamageSplit, CombatDamageSubStep, CombatPreventionTally,
     DamageSlot, GameState, PendingCombatDamageEntry, PendingCombatDamageReplacement,
@@ -4023,7 +4024,7 @@ fn combat_prevention_entries(
             return false;
         }
         total.amount -= entry.amount;
-        total.hits = prevented_hits_less(&total.hits, &entry.hits);
+        total.hits = prevented_shares_less(&total.hits, &entry.hits);
         true
     });
     entries.extend(
@@ -4035,7 +4036,7 @@ fn combat_prevention_entries(
                 amount: prevented.amount,
                 damage_source: prevented.damage_source,
                 runtime_execute: prevented.runtime_execute,
-                hits: prevented.hits,
+                hits: DisplayOnly::new(prevented_hits(prevented.hits.get())),
                 is_combat: prevented.is_combat,
             }),
     );
@@ -4321,6 +4322,16 @@ fn push_prevented_events(
                 .iter()
                 .map(|row| (row.amount, &row.hits, &row.is_combat)),
         );
+        debug_assert!(
+            hits.is_empty()
+                || hits
+                    .get()
+                    .iter()
+                    .map(|hit| i64::from(hit.amount))
+                    .sum::<i64>()
+                    == i64::from(amount),
+            "the shares add up to the prevented amount"
+        );
         events.push(GameEvent::DamagePrevented {
             source_id,
             target: entry.recipient.clone(),
@@ -4360,7 +4371,6 @@ mod tests {
     use crate::types::actions::GameAction;
     use crate::types::card_type::CoreType;
     use crate::types::counter::CounterType;
-    use crate::types::display_only::DisplayOnly;
     use crate::types::events::PreventedHit;
     use crate::types::identifiers::{CardId, ObjectIncarnationRef, TrackedSetId};
     use crate::types::phase::Phase;
@@ -11508,6 +11518,75 @@ mod tests {
             ),
             (2, 2),
             "both returns (decided prefix) still land"
+        );
+    }
+
+    /// A batch parked by an older build has rows without the display fields. It loads,
+    /// resumes, and publishes the amount it held with no breakdown.
+    #[test]
+    fn a_parked_batch_without_the_display_fields_resumes_with_its_amount() {
+        use crate::types::keywords::{Keyword, ProtectionTarget};
+        use crate::types::mana::ManaColor;
+
+        let mut state = setup();
+        let red_attacker = create_creature(&mut state, PlayerId(0), "Red Attacker", 3, 3);
+        paint(&mut state, red_attacker, vec![ManaColor::Red]);
+        let guarded = create_creature(&mut state, PlayerId(1), "Guarded Bear", 2, 2);
+        state
+            .objects
+            .get_mut(&guarded)
+            .unwrap()
+            .keywords
+            .push(Keyword::Protection(ProtectionTarget::Color(ManaColor::Red)));
+        let rg_attacker = create_creature(&mut state, PlayerId(0), "RG Attacker", 3, 3);
+        paint(
+            &mut state,
+            rg_attacker,
+            vec![ManaColor::Red, ManaColor::Green],
+        );
+        let warded = create_creature(&mut state, PlayerId(1), "Warded Bear", 2, 2);
+        install_protection_overlap(
+            &mut state,
+            TargetRef::Object(warded),
+            ProtectionTarget::Color(ManaColor::Red),
+            ProtectionTarget::Color(ManaColor::Green),
+        );
+        setup_combat(
+            &mut state,
+            vec![red_attacker, rg_attacker],
+            vec![(red_attacker, vec![guarded]), (rg_attacker, vec![warded])],
+        );
+        let mut events = Vec::new();
+        let waiting = resolve_combat_damage(&mut state, &mut events).expect("the overlap pauses");
+
+        let record = state.pending_combat_lifelink.take().expect("parked batch");
+        let mut saved = serde_json::to_value(&record).unwrap();
+        let rows = saved["prevention_tally"].as_array_mut().unwrap();
+        assert_eq!(rows.len(), 1, "the guarded bear's row is parked");
+        let row = rows[0].as_object_mut().unwrap();
+        assert!(row.remove("hits").is_some() && row.remove("is_combat").is_some());
+        state.pending_combat_lifelink = serde_json::from_value(saved).unwrap();
+
+        state.waiting_for = waiting;
+        answer_replacement_choice(&mut state, &mut events, 0);
+        let published = |creature| {
+            events.iter().find_map(|event| match event {
+                GameEvent::DamagePrevented {
+                    target,
+                    amount,
+                    hits,
+                    is_combat,
+                    ..
+                } if *target == TargetRef::Object(creature) => {
+                    Some((*amount, shares(hits), *is_combat.get()))
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(published(guarded), Some((3, vec![], None)));
+        assert_eq!(
+            published(warded),
+            Some((3, vec![(rg_attacker.0, 3)], Some(true)))
         );
     }
 

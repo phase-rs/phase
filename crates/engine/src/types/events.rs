@@ -2019,7 +2019,8 @@ pub enum GameEvent {
         /// No rule reads it: `source_id` and `amount` stay what rules see.
         #[serde(default, skip_serializing_if = "DisplayOnly::is_empty")]
         hits: DisplayOnly<im::Vector<PreventedHit>>,
-        /// Display only: CR 510 combat damage or not. Absent when unknown.
+        /// Display only: CR 510 combat damage or not. Absent when unknown, and when one
+        /// event covers both kinds.
         #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
         is_combat: DisplayOnly<Option<bool>>,
     },
