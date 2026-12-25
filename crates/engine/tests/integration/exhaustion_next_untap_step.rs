@@ -99,7 +99,7 @@ fn to_next_upkeep_of(runner: &mut GameRunner, player: PlayerId) {
             WaitingFor::DeclareAttackers { .. } => {
                 runner.declare_attackers(&[]).unwrap();
             }
-            // CR 805.6a: a team orders its own simultaneous draws.
+            // CR 805.6a: teammates perform their draws in the order their team chooses.
             WaitingFor::ChooseDrawStepOrder { candidates, .. } => {
                 let player = candidates[0];
                 runner
