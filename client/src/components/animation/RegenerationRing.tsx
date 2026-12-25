@@ -86,7 +86,7 @@ function paintRing(
  * One regenerated permanent's ring and chip. The card is measured every frame
  * through `cardAnchors`, so the ring follows its tapped, tilted, scaled,
  * piled or sliding painted pose. Nothing is drawn while the card is absent,
- * off screen, or no longer on the battlefield. Never reads or names the card.
+ * veiled, off screen, or no longer on the battlefield. Never reads or names the card.
  */
 export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingCue; reduceMotion: boolean }) {
   const { t } = useTranslation("game");
@@ -116,7 +116,11 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
       }
       const card = permanentSurface(cue.objectId);
       const onBattlefield = useGameStore.getState().gameState?.battlefield.includes(cue.objectId) === true;
-      const pose = card && onBattlefield ? viewportCardPose(card) : null;
+      // A veiled card keeps its layout while an effect stands in for it; a ring there
+      // would circle nothing.
+      const pose = card && onBattlefield && getComputedStyle(card).visibility !== "hidden"
+        ? viewportCardPose(card)
+        : null;
       if (!pose) {
         if (shownRef.current) {
           shownRef.current = false;

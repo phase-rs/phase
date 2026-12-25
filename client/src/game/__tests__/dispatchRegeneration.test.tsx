@@ -2,7 +2,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import type { RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent, GameState } from "../../adapter/types.ts";
+import type { EngineAdapter, GameAction, GameEvent, GameState, LocalMutationResult } from "../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../adapter/types.ts";
 import { cancelPresentationTails } from "../../animation/presentationTail.ts";
 import {
@@ -13,10 +13,10 @@ import { AnimationOverlay } from "../../components/animation/AnimationOverlay.ts
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory.ts";
+import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory.ts";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildLegalActionsResult } from "../../test/factories/gameStateFactory.ts";
-import { dispatchAction, processRemoteUpdate } from "../dispatch.ts";
+import { dispatchAction, dispatchActionWithOutcome, processRemoteUpdate, type DispatchOutcome } from "../dispatch.ts";
 
 const motion = vi.hoisted(() => ({ reduced: false }));
 vi.mock("framer-motion", async (importOriginal) => ({
@@ -33,6 +33,14 @@ vi.mock("../../components/animation/ParticleCanvas.tsx", async () => {
   const { forwardRef } = await import("react");
   return { ParticleCanvas: forwardRef(() => null) };
 });
+vi.mock("../../services/gamePersistence", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../services/gamePersistence")>(),
+  loadCheckpoints: vi.fn().mockResolvedValue([]),
+  saveCheckpoints: vi.fn().mockResolvedValue(undefined),
+  saveOwnedLocalGame: vi.fn().mockResolvedValue(undefined),
+  saveAuthoritativeGame: vi.fn().mockResolvedValue(undefined),
+  saveAuthoritativeGameStrict: vi.fn().mockResolvedValue(undefined),
+}));
 
 const BOA = 100;
 const BEAR = 101;
@@ -80,14 +88,49 @@ function mountCard(id: number, left = 400, top = 200, width = 63, height = 88) {
   };
 }
 
-async function deliver(post: GameState, events: GameEvent[]): Promise<void> {
+async function deliver(post: GameState, events: GameEvent[], seq = nextSnapshotSeq()): Promise<void> {
   await act(async () => {
     await processRemoteUpdate({
       state: post,
       legalResult: buildLegalActionsResult(),
-      seq: nextSnapshotSeq(),
+      seq,
     }, events, []);
   });
+}
+
+/** An owned local game whose next `mutateLocal` completes with `events` and publishes the `post` board. */
+async function ownedLocalMutationGame(gameId: string, pre: GameState, post: GameState, events: GameEvent[]) {
+  useGameStore.getState().reset();
+  const before = mockLocalPosition(pre);
+  const after = mockLocalPosition(post);
+  const mutateLocal = vi.fn<NonNullable<EngineAdapter["mutateLocal"]>>();
+  const adapter = buildEngineAdapterMock(pre, {
+    mutateLocal,
+    captureLocalCheckpoint: vi.fn().mockResolvedValue({ kind: "captured", context: after, state: { state: post } }),
+    resumeLocalGame: vi.fn().mockImplementation(async () => ({
+      kind: "installed",
+      result: {
+        snapshot: await adapter.getSnapshot(),
+        presentation: { outcome: "noop", automatedResolutionCount: 0, omittedEventCount: 0, logEntries: [] },
+        eligible: [], persistence: { kind: "skipped" },
+      },
+    })),
+  });
+  useGameStore.setState({ gameMode: "ai" });
+  await expect(useGameStore.getState().resumeGame(gameId, adapter, { state: pre })).resolves.toBe("installed");
+  adapter.getState.mockResolvedValue(post);
+  const pair = await adapter.getSnapshot();
+  const receipt: LocalMutationResult = {
+    kind: "completed", before, after,
+    outcome: { status: "applied", result: { events, log_entries: [] } },
+    pair: { kind: "read", snapshot: pair },
+  };
+  mutateLocal.mockImplementationOnce(async (_request, admission) => {
+    admission.posted();
+    admission.settled(receipt);
+    return receipt;
+  });
+  return { adapter, pair };
 }
 
 async function advanceFrames(ms: number): Promise<void> {
@@ -193,6 +236,127 @@ describe("regeneration ring after a committed batch", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it("starts after the typed local mutation commits its board, not inside the commit", async () => {
+    const pre = board(true, BOA);
+    const post = { ...pre, turn_number: 2 };
+    const { pair } = await ownedLocalMutationGame("regen-local-mutation-applied", pre, post, [REGENERATED(BOA)]);
+    mountCard(BOA);
+    render(<AnimationOverlay containerRef={containerRef} />);
+    let atCommit: number | undefined;
+    const unsubscribe = useGameStore.subscribe((state) => {
+      if (state.gameState === pair.state) atCommit = getRegenerationRingsSnapshot().length;
+    });
+
+    try {
+      await act(async () => {
+        expect(await dispatchActionWithOutcome(PASS, 0)).toEqual({ status: "applied" });
+      });
+      unsubscribe();
+
+      expect(atCommit, "no ring starts inside the commit notification").toBe(0);
+      expect(getRegenerationRingsSnapshot().map((cue) => cue.objectId)).toEqual([BOA]);
+      await advanceFrames(64);
+      expect(rings()).toHaveLength(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("starts no ring when the typed local mutation's pair loses the revision gate", async () => {
+    const pre = board(true, BOA);
+    const post = { ...pre, turn_number: 2 };
+    const { adapter, pair } = await ownedLocalMutationGame("regen-local-mutation-stale", pre, post, [REGENERATED(BOA)]);
+    // The fallback read returns the same stale pair; no newer board waits behind it.
+    adapter.getSnapshot.mockResolvedValue(pair);
+    // A newer revision already owns the store when the action's board arrives.
+    useGameStore.getState().commitEngineSnapshot({
+      state: pre, localPosition: mockLocalPosition(pre), legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
+    });
+    const newerSeq = useGameStore.getState().lastCommittedSeq;
+    expect(newerSeq).toBeGreaterThan(pair.seq);
+    mountCard(BOA);
+    render(<AnimationOverlay containerRef={containerRef} />);
+
+    let outcome: DispatchOutcome | undefined;
+    await act(async () => {
+      outcome = await dispatchActionWithOutcome(PASS, 0);
+    });
+    await advanceFrames(64);
+
+    expect(outcome).toEqual({ status: "superseded", cause: "stale-commit" });
+    expect(useGameStore.getState().lastCommittedSeq).toBe(newerSeq);
+    expect(useGameStore.getState().gameState).toBe(pre);
+    expect(getRegenerationRingsSnapshot()).toEqual([]);
+    expect(rings()).toEqual([]);
+  });
+
+  it("draws nothing around a veiled card, and draws once it shows again", async () => {
+    const pre = board(true, BOA);
+    useGameStore.setState({ gameState: pre, waitingFor: pre.waiting_for });
+    mountCard(BOA);
+    const card = document.querySelector<HTMLElement>(`[data-permanent-card="${BOA}"]`)!;
+    card.style.visibility = "hidden";
+    render(<AnimationOverlay containerRef={containerRef} />);
+
+    await deliver(board(true, BOA), [REGENERATED(BOA)]);
+    await advanceFrames(64);
+    expect(rings()).toEqual([]);
+
+    card.style.visibility = "";
+    await advanceFrames(64);
+    expect(rings()).toHaveLength(1);
+  });
+
+  it("starts no ring when a remote snapshot loses the revision gate", async () => {
+    const pre = board(true, BOA);
+    const post = board(true, BOA);
+    const staleSeq = nextSnapshotSeq();
+    const newerSeq = nextSnapshotSeq();
+    useGameStore.setState({ gameState: pre, waitingFor: pre.waiting_for, lastCommittedSeq: staleSeq });
+    useGameStore.getState().commitEngineSnapshot({ state: pre, legalResult: buildLegalActionsResult(), seq: newerSeq });
+    mountCard(BOA);
+    render(<AnimationOverlay containerRef={containerRef} />);
+
+    await deliver(post, [REGENERATED(BOA)], staleSeq);
+    await advanceFrames(64);
+
+    expect(useGameStore.getState().lastCommittedSeq).toBe(newerSeq);
+    expect(useGameStore.getState().gameState).toBe(pre);
+    expect(getRegenerationRingsSnapshot()).toEqual([]);
+    expect(rings()).toEqual([]);
+  });
+
+  it("starts no ring when a submitted action's snapshot loses the revision gate", async () => {
+    const pre = board(true, BOA);
+    const post = board(true, BOA);
+    const staleSeq = nextSnapshotSeq();
+    const newerSeq = nextSnapshotSeq();
+    const adapter = buildEngineAdapterMock(pre, {
+      submitAction: vi.fn().mockResolvedValue({ events: [REGENERATED(BOA)] }),
+      getSnapshot: vi.fn().mockResolvedValue({
+        state: post, legalResult: buildLegalActionsResult(), seq: staleSeq,
+      }),
+    });
+    useGameStore.setState({
+      adapter, gameState: pre, waitingFor: pre.waiting_for, gameMode: "ai", aiSeatIds: [], lastCommittedSeq: staleSeq,
+    });
+    useGameStore.getState().commitEngineSnapshot({ state: pre, legalResult: buildLegalActionsResult(), seq: newerSeq });
+    mountCard(BOA);
+    render(<AnimationOverlay containerRef={containerRef} />);
+
+    let outcome: DispatchOutcome | undefined;
+    await act(async () => {
+      outcome = await dispatchActionWithOutcome(PASS, 0);
+    });
+    await advanceFrames(64);
+
+    expect(outcome).toEqual({ status: "superseded", cause: "stale-commit" });
+    expect(useGameStore.getState().lastCommittedSeq).toBe(newerSeq);
+    expect(useGameStore.getState().gameState).toBe(pre);
+    expect(getRegenerationRingsSnapshot()).toEqual([]);
+    expect(rings()).toEqual([]);
   });
 
   it("waits for the 220 ms card turn when the card was untapped before the batch", async () => {
