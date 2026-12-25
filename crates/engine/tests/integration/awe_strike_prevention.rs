@@ -24,7 +24,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{DamageKind, GameState, WaitingFor};
+use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 
@@ -89,10 +89,9 @@ fn awe_strike_prevents_first_source_damage_once_then_lets_second_through() {
     assert!(
         events.iter().any(|e| matches!(e,
             GameEvent::DamagePrevented { amount: 3, hits, is_combat, .. }
-                if hits.get().iter().map(|hit| (hit.source_id, hit.amount, hit.kind, hit.ended))
-                    .eq([(b1, 3, Some(DamageKind::Noncombat), Some(1))])
+                if hits.get().iter().map(|hit| (hit.source_id, hit.amount)).eq([(b1, 3)])
                     && *is_combat.get() == Some(false))),
-        "the first damage event must emit DamagePrevented(3), all of it b1's, ending the hit"
+        "the first damage event must emit DamagePrevented(3), all of it b1's"
     );
 
     // Second event: 3 damage from b1 to P0 → goes through (no shield left).

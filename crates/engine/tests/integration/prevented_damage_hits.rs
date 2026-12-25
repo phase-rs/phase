@@ -6,36 +6,25 @@ use std::collections::BTreeMap;
 
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::attach_to;
-use engine::game::morph::manifest_card;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
-use engine::types::ability::{FaceDownProfile, TargetRef};
+use engine::types::ability::{AbilityCost, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::display_only::rules_projection;
 use engine::types::events::{GameEvent, PreventedHit};
 use engine::types::game_state::{
-    CombatDamageAssignmentMode, DamageKind, ReplacementCandidateSummary, WaitingFor,
+    CastPaymentMode, CombatDamageAssignmentMode, DamageKind, ReplacementCandidateSummary,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 use crate::support::{prevent_point_action, restore, save, shared_card_db};
-
-// Verbatim Oracle text from data/mtgjson/AtomicCards.json.
-const FOG: &str = "Prevent all combat damage that would be dealt this turn.";
-const MENDING_HANDS: &str =
-    "Prevent the next 4 damage that would be dealt to any target this turn.";
-const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
-const SAFE_PASSAGE: &str =
-    "Prevent all damage that would be dealt to you and creatures you control this turn.";
-const COMEUPPANCE: &str =
-    "Prevent all damage that would be dealt to you and planeswalkers you control this turn by sources you don't control. If damage from a creature source is prevented this way, Comeuppance deals that much damage to that creature. If damage from a noncreature source is prevented this way, Comeuppance deals that much damage to the source's controller.";
 
 /// One source's share: source, amount, kind, and how many of its hits the shield ended.
 type Share = (ObjectId, u32, Option<DamageKind>, Option<u32>);
@@ -88,13 +77,6 @@ fn prevented(events: &[GameEvent]) -> Vec<Prevented> {
         .collect()
 }
 
-fn damage_dealt(events: &[GameEvent]) -> usize {
-    events
-        .iter()
-        .filter(|event| matches!(event, GameEvent::DamageDealt { .. }))
-        .count()
-}
-
 /// What one action brought.
 struct Response {
     /// The combat P1's client showed before the action.
@@ -116,41 +98,23 @@ fn respond(runner: &mut GameRunner, action: GameAction) -> Response {
     }
 }
 
-/// [`fight_answering`] for boards whose replacement choices don't matter, as one list.
-fn fight(
-    runner: &mut GameRunner,
-    attackers: &[ObjectId],
-    blocks: &[(ObjectId, ObjectId)],
-) -> Vec<GameEvent> {
-    fight_answering(runner, attackers, blocks, |_| {
-        GameAction::ChooseReplacement { index: 0 }
-    })
-    .into_iter()
-    .flat_map(|response| response.events)
-    .collect()
-}
-
-/// Attack with `attackers` into P1, block as given, and play out combat,
-/// returning every response from the attack declaration on. Where CR 510.1c lets
-/// the attacker's controller choose the division, this driver assigns lethal
-/// damage to each blocker when it can and the rest to P1; otherwise it chooses an
+/// Declare `attacks` and play out combat, blocking as given, returning every
+/// response from the attack declaration on. Where CR 510.1c lets the attacker's
+/// controller choose the division, this driver assigns lethal damage to each
+/// blocker when it can and the rest as trample damage; otherwise it chooses an
 /// even split, with the remainder on the last blocker.
 /// `answer` answers each replacement choice.
 fn fight_answering(
     runner: &mut GameRunner,
-    attackers: &[ObjectId],
+    attacks: &[(ObjectId, AttackTarget)],
     blocks: &[(ObjectId, ObjectId)],
     mut answer: impl FnMut(&mut GameRunner) -> GameAction,
 ) -> Vec<Response> {
     runner.advance_to_combat();
-    let attacks = attackers
-        .iter()
-        .map(|&id| (id, AttackTarget::Player(P1)))
-        .collect();
     let mut responses = vec![respond(
         runner,
         GameAction::DeclareAttackers {
-            attacks,
+            attacks: attacks.to_vec(),
             bands: vec![],
         },
     )];
@@ -208,242 +172,271 @@ fn fight_answering(
 
 #[test]
 fn fog_names_every_attacker_and_blocker_that_would_have_dealt_damage() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let open = scenario.add_creature(P0, "Open", 2, 2).id();
-    let other_open = scenario.add_creature(P0, "Other Open", 3, 3).id();
-    let blocked = scenario.add_creature(P0, "Blocked", 4, 4).id();
-    let blocker = scenario.add_creature(P1, "Blocker", 1, 5).id();
-    let fog = scenario
-        .add_spell_to_hand_from_oracle(P0, "Fog", true, FOG)
-        .id();
-    let mut runner = scenario.build();
-    runner.cast(fog).resolve();
-
-    let events = fight(
-        &mut runner,
-        &[open, other_open, blocked],
-        &[(blocker, blocked)],
+    let mut board = Board::new(&[
+        (P0, "Grizzly Bears", Zone::Battlefield),
+        (P0, "Hill Giant", Zone::Battlefield),
+        (P0, "Craw Wurm", Zone::Battlefield),
+        (P1, "Rhox Faithmender", Zone::Battlefield),
+        (P1, "Fog", Zone::Hand),
+    ]);
+    board.p1_casts("Fog", None);
+    board.fight(
+        &["Grizzly Bears", "Hill Giant", "Craw Wurm"],
+        &[("Rhox Faithmender", "Craw Wurm")],
+        no_choice,
     );
 
-    assert_eq!(damage_dealt(&events), 0);
-    let mut got = prevented(&events);
-    got.sort_by_key(|row| row.1);
-    let mut open_shares = vec![ended(open, 2, COMBAT), ended(other_open, 3, COMBAT)];
-    open_shares.sort();
+    let [bears, giant, wurm, rhox] = [
+        "Grizzly Bears",
+        "Hill Giant",
+        "Craw Wurm",
+        "Rhox Faithmender",
+    ]
+    .map(|name| board.id(name));
+    let [(dealt, reports)] = &board.outcomes()[..] else {
+        panic!("expected one combat damage response");
+    };
+    assert!(dealt.is_empty());
+    let mut reports = reports.clone();
+    reports.sort_by_key(|report| report.0.clone());
+    let mut open = vec![ended(bears, 2, COMBAT), ended(giant, 3, COMBAT)];
+    open.sort();
     assert_eq!(
-        got,
+        reports,
         vec![
             (
-                TargetRef::Object(blocked),
+                TargetRef::Object(wurm),
                 1,
-                vec![ended(blocker, 1, COMBAT)],
+                vec![ended(rhox, 1, COMBAT)],
                 Some(true)
             ),
             (
-                TargetRef::Object(blocker),
-                4,
-                vec![ended(blocked, 4, COMBAT)],
+                TargetRef::Object(rhox),
+                6,
+                vec![ended(wurm, 6, COMBAT)],
                 Some(true)
             ),
-            (TargetRef::Player(P1), 5, open_shares, Some(true)),
+            (TargetRef::Player(P1), 5, open, Some(true)),
         ]
     );
+    assert_eq!(board.runner.life(P1), 20);
 }
 
 /// A wide attack under Fog lists every attacker with its own share, by source id
 /// whatever the order of the attack.
 #[test]
 fn a_wide_attack_under_fog_lists_every_attacker_with_its_share() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let powers = (0..150).map(|i| 1 + i % 7);
-    let expected: Vec<Share> = powers
-        .map(|power| {
-            let id = scenario.add_creature(P0, "Attacker", power, 1).id();
-            ended(id, power as u32, COMBAT)
-        })
+    const ATTACKERS: [(&str, u32); 6] = [
+        ("Llanowar Elves", 1),
+        ("Grizzly Bears", 2),
+        ("Hill Giant", 3),
+        ("Serra Angel", 4),
+        ("Baneslayer Angel", 5),
+        ("Craw Wurm", 6),
+    ];
+    let mut cards: Vec<_> = (0..150)
+        .map(|index| (P0, ATTACKERS[index % ATTACKERS.len()].0, Zone::Battlefield))
         .collect();
-    let fog = scenario
-        .add_spell_to_hand_from_oracle(P0, "Fog", true, FOG)
-        .id();
-    let mut runner = scenario.build();
-    runner.cast(fog).resolve();
-    let attackers: Vec<_> = expected.iter().rev().map(|share| share.0).collect();
-
-    let events = fight(&mut runner, &attackers, &[]);
-
-    let listed: Vec<Vec<Share>> = events
+    cards.push((P1, "Fog", Zone::Hand));
+    let mut board = Board::new(&cards);
+    board.p1_casts("Fog", None);
+    let mut attackers: Vec<(ObjectId, AttackTarget)> = board
+        .cards
         .iter()
-        .filter_map(|event| match event {
-            GameEvent::DamagePrevented { amount, hits, .. } => {
-                assert_eq!(*amount, expected.iter().map(|share| share.1).sum::<u32>());
-                Some(
-                    hits.get()
-                        .iter()
-                        .map(|h| (h.source_id, h.amount, h.kind, h.ended))
-                        .collect(),
-                )
-            }
-            _ => None,
-        })
+        .filter(|(name, _)| *name != "Fog")
+        .map(|(_, id)| (*id, AttackTarget::Player(P1)))
         .collect();
-    assert_eq!(listed, vec![expected]);
-}
-
-#[test]
-fn a_partly_prevented_hit_lists_only_the_prevented_part() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let attacker = scenario.add_creature(P0, "Big", 6, 6).id();
-    let hands = scenario
-        .add_spell_to_hand_from_oracle(P0, "Mending Hands", true, MENDING_HANDS)
-        .id();
-    let mut runner = scenario.build();
-    runner.cast(hands).target_player(P1).resolve();
-
-    let events = fight(&mut runner, &[attacker], &[]);
-
-    assert_eq!(
-        prevented(&events),
-        vec![(
-            TargetRef::Player(P1),
-            4,
-            vec![partial(attacker, 4, COMBAT)],
-            Some(true)
-        )]
-    );
-    assert_eq!(damage_dealt(&events), 1);
-}
-
-/// CR 615.7: two attackers share one shield; the shares add up to what it stopped.
-#[test]
-fn attackers_sharing_one_shield_add_up_to_its_amount() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let one = scenario.add_creature(P0, "One", 3, 3).id();
-    let two = scenario.add_creature(P0, "Two", 3, 3).id();
-    let hands = scenario
-        .add_spell_to_hand_from_oracle(P0, "Mending Hands", true, MENDING_HANDS)
-        .id();
-    let mut runner = scenario.build();
-    runner.cast(hands).target_player(P1).resolve();
-
-    let events = fight(&mut runner, &[one, two], &[]);
-
-    let got = prevented(&events);
-    assert_eq!(got.len(), 1, "one prevention for one shield and recipient");
-    let (target, amount, shares, is_combat) = &got[0];
-    assert_eq!(
-        (target, *amount, *is_combat),
-        (&TargetRef::Player(P1), 4, Some(true))
-    );
-    assert_eq!(shares.iter().map(|share| share.1).sum::<u32>(), 4);
-    let sources: Vec<_> = shares.iter().map(|share| share.0).collect();
-    assert_eq!(sources, vec![one.min(two), one.max(two)]);
-    // Each attacker's 3 is its prevented share plus what it still dealt.
-    for (source, share, kind, ended) in shares {
-        let dealt: u32 = events
+    attackers.reverse();
+    let power = |name: &str| {
+        ATTACKERS
             .iter()
-            .filter_map(|event| match event {
-                GameEvent::DamageDealt {
-                    source_id, amount, ..
-                } if source_id == source => Some(*amount),
-                _ => None,
-            })
-            .sum();
-        assert_eq!(share + dealt, 3, "attacker {source:?}");
-        assert_eq!(
-            (*kind, *ended),
-            (COMBAT, Some(u32::from(dealt == 0))),
-            "attacker {source:?}"
-        );
+            .find(|(card, _)| *card == name)
+            .expect("a printed attacker")
+            .1
+    };
+    let (mut first_strike, mut regular) = (Vec::new(), Vec::new());
+    for &(name, id) in &board.cards {
+        if name == "Fog" {
+            continue;
+        }
+        let share = ended(id, power(name), COMBAT);
+        // Baneslayer Angel has first strike; it does not deal in the regular step.
+        if name == "Baneslayer Angel" {
+            first_strike.push(share);
+        } else {
+            regular.push(share);
+        }
     }
-}
-
-/// CR 122.1c: a shield counter prevents combat damage and names the attacker too.
-#[test]
-fn a_shield_counter_names_the_creature_it_stopped() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let attacker = scenario.add_creature(P0, "Attacker", 2, 2).id();
-    let blocker = scenario.add_creature(P1, "Blocker", 0, 4).id();
-    scenario.with_counter(blocker, CounterType::Shield, 1);
-    let mut runner = scenario.build();
-
-    let events = fight(&mut runner, &[attacker], &[(blocker, attacker)]);
+    board.fight_ids(&attackers, &[], no_choice);
 
     assert_eq!(
-        prevented(&events),
-        vec![(
-            TargetRef::Object(blocker),
-            2,
-            vec![ended(attacker, 2, COMBAT)],
-            Some(true)
-        )]
-    );
-}
-
-#[test]
-fn two_shields_each_report_their_own_share() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let attacker = scenario.add_creature(P0, "Huge", 10, 10).id();
-    let first = scenario
-        .add_spell_to_hand_from_oracle(P0, "Mending Hands", true, MENDING_HANDS)
-        .id();
-    let second = scenario
-        .add_spell_to_hand_from_oracle(P0, "Mending Hands", true, MENDING_HANDS)
-        .id();
-    let mut runner = scenario.build();
-    runner.cast(first).target_player(P1).resolve();
-    runner.cast(second).target_player(P1).resolve();
-
-    let events = fight(&mut runner, &[attacker], &[]);
-
-    assert_eq!(
-        prevented(&events),
+        board.outcomes(),
         vec![
             (
-                TargetRef::Player(P1),
-                4,
-                vec![partial(attacker, 4, COMBAT)],
-                Some(true)
+                vec![],
+                vec![(TargetRef::Player(P1), 125, first_strike, Some(true))]
             ),
             (
-                TargetRef::Player(P1),
-                4,
-                vec![partial(attacker, 4, COMBAT)],
-                Some(true)
+                vec![],
+                vec![(TargetRef::Player(P1), 400, regular, Some(true))]
             ),
         ]
     );
 }
 
 #[test]
-fn each_combat_damage_step_reports_only_its_own_hits() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let striker = scenario
-        .add_creature(P0, "Fencing Ace", 1, 1)
-        .with_keyword(Keyword::DoubleStrike)
-        .id();
-    let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
-    let fog = scenario
-        .add_spell_to_hand_from_oracle(P0, "Fog", true, FOG)
-        .id();
-    let mut runner = scenario.build();
-    runner.cast(fog).resolve();
+fn a_partly_prevented_hit_lists_only_the_prevented_part() {
+    let mut board = Board::new(&[
+        (P0, "Craw Wurm", Zone::Battlefield),
+        (P1, "Mending Hands", Zone::Hand),
+    ]);
+    board.p1_casts("Mending Hands", Some(TargetRef::Player(P1)));
+    board.fight(&["Craw Wurm"], &[], no_choice);
 
-    let events = fight(&mut runner, &[striker, giant], &[]);
-
-    // CR 510.4: only the double striker deals damage in the first step.
-    let step = |amount, hits| (TargetRef::Player(P1), amount, hits, Some(true));
+    let wurm = board.id("Craw Wurm");
+    let to_p1 = TargetRef::Player(P1);
     assert_eq!(
-        prevented(&events),
+        board.outcomes(),
+        vec![(
+            vec![(wurm, to_p1.clone(), 2)],
+            vec![(to_p1, 4, vec![partial(wurm, 4, COMBAT)], Some(true))]
+        )]
+    );
+    assert_eq!(board.runner.life(P1), 18);
+}
+
+/// CR 615.7: two attackers share one shield; the shares add up to what it stopped.
+#[test]
+fn attackers_sharing_one_shield_add_up_to_its_amount() {
+    let mut board = Board::new(&[
+        (P0, "Hill Giant", Zone::Battlefield),
+        (P0, "Hill Giant", Zone::Battlefield),
+        (P1, "Mending Hands", Zone::Hand),
+    ]);
+    let giants: Vec<_> = board.ids("Hill Giant").collect();
+    let [one, two] = [giants[0], giants[1]];
+    board.p1_casts("Mending Hands", Some(TargetRef::Player(P1)));
+    let mut points = 0;
+    board.fight(&["Hill Giant", "Hill Giant"], &[], |runner| {
+        points += 1;
+        prevent_point_action(
+            runner.state(),
+            P1,
+            None,
+            TargetRef::Player(P1),
+            &[one, two],
+            one,
+        )
+    });
+    assert_eq!(points, 3);
+
+    let to_p1 = TargetRef::Player(P1);
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![(two, to_p1.clone(), 2)],
+            vec![(
+                to_p1,
+                4,
+                vec![ended(one, 3, COMBAT), partial(two, 1, COMBAT)],
+                Some(true)
+            )]
+        )]
+    );
+    assert_eq!(board.runner.life(P1), 18);
+}
+
+/// CR 122.1c: a shield counter prevents combat damage and names the attacker too.
+#[test]
+fn a_shield_counter_names_the_creature_it_stopped() {
+    let mut board = Board::new(&[
+        (P0, "Grizzly Bears", Zone::Battlefield),
+        (P1, "Hill Giant", Zone::Battlefield),
+        (P1, "Boon of Safety", Zone::Hand),
+    ]);
+    let giant = board.id("Hill Giant");
+    board.p1_casts("Boon of Safety", Some(TargetRef::Object(giant)));
+    board.fight(
+        &["Grizzly Bears"],
+        &[("Hill Giant", "Grizzly Bears")],
+        no_choice,
+    );
+
+    let bears = board.id("Grizzly Bears");
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![(giant, TargetRef::Object(bears), 3)],
+            vec![(
+                TargetRef::Object(giant),
+                2,
+                vec![ended(bears, 2, COMBAT)],
+                Some(true)
+            )]
+        )]
+    );
+}
+
+#[test]
+fn two_shields_each_report_their_own_share() {
+    let mut board = Board::new(&[
+        (P0, "Ancient Brontodon", Zone::Battlefield),
+        (P1, "Mending Hands", Zone::Hand),
+        (P1, "Mending Hands", Zone::Hand),
+    ]);
+    let hands: Vec<_> = board.ids("Mending Hands").collect();
+    for hand in hands {
+        board.p1_casts_card(hand, Some(TargetRef::Player(P1)));
+    }
+    board.fight(&["Ancient Brontodon"], &[], |_| {
+        GameAction::ChooseReplacement { index: 0 }
+    });
+
+    let brontodon = board.id("Ancient Brontodon");
+    let to_p1 = TargetRef::Player(P1);
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![(brontodon, to_p1.clone(), 1)],
+            vec![
+                (
+                    to_p1.clone(),
+                    4,
+                    vec![partial(brontodon, 4, COMBAT)],
+                    Some(true)
+                ),
+                (to_p1, 4, vec![partial(brontodon, 4, COMBAT)], Some(true)),
+            ]
+        )]
+    );
+    assert_eq!(board.runner.life(P1), 19);
+}
+
+#[test]
+fn each_combat_damage_step_reports_only_its_own_hits() {
+    let mut board = Board::new(&[
+        (P0, "Fencing Ace", Zone::Battlefield),
+        (P0, "Hill Giant", Zone::Battlefield),
+        (P1, "Fog", Zone::Hand),
+    ]);
+    board.p1_casts("Fog", None);
+    board.fight(&["Fencing Ace", "Hill Giant"], &[], no_choice);
+
+    let [ace, giant] = ["Fencing Ace", "Hill Giant"].map(|name| board.id(name));
+    let to_p1 = TargetRef::Player(P1);
+    let report = |amount: u32, hits: Vec<Share>| (to_p1.clone(), amount, hits, Some(true));
+    // CR 510.4: only the double striker deals damage in the first step.
+    assert_eq!(
+        board.outcomes(),
         vec![
-            step(1, vec![ended(striker, 1, COMBAT)]),
-            step(4, vec![ended(striker, 1, COMBAT), ended(giant, 3, COMBAT)]),
+            (vec![], vec![report(1, vec![ended(ace, 1, COMBAT)])]),
+            (
+                vec![],
+                vec![report(
+                    4,
+                    vec![ended(ace, 1, COMBAT), ended(giant, 3, COMBAT)]
+                )]
+            ),
         ]
     );
 }
@@ -453,89 +446,85 @@ fn each_combat_damage_step_reports_only_its_own_hits() {
 /// event covers both kinds, so it names neither; each share names its own.
 #[test]
 fn a_shield_that_stops_combat_and_reflected_damage_names_both_and_no_kind() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let companion = scenario
-        .add_creature(P0, "Garruk's Companion", 3, 2)
-        .with_keyword(Keyword::Trample)
-        .id();
-    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
-    let passage = scenario
-        .add_spell_to_hand_from_oracle(P0, "Safe Passage", true, SAFE_PASSAGE)
-        .id();
-    let comeuppance = scenario
-        .add_spell_to_hand_from_oracle(P1, "Comeuppance", true, COMEUPPANCE)
-        .id();
-    let mut runner = scenario.build();
-    runner.cast(passage).resolve();
-    runner.act(GameAction::PassPriority).expect("P0 passes");
-    runner.cast(comeuppance).resolve();
+    let mut board = Board::new(&[
+        (P0, "War Mammoth", Zone::Battlefield),
+        (P1, "Grizzly Bears", Zone::Battlefield),
+        (P0, "Safe Passage", Zone::Hand),
+        (P1, "Comeuppance", Zone::Hand),
+    ]);
+    let passage = board.id("Safe Passage");
+    board.runner.cast(passage).resolve();
+    board.p1_casts("Comeuppance", None);
+    board.fight(
+        &["War Mammoth"],
+        &[("Grizzly Bears", "War Mammoth")],
+        no_choice,
+    );
 
-    let events = fight(&mut runner, &[companion], &[(bears, companion)]);
-
-    let mut got = prevented(&events);
-    got.sort_by_key(|row| row.1);
+    let [mammoth, bears, comeuppance] =
+        ["War Mammoth", "Grizzly Bears", "Comeuppance"].map(|name| board.id(name));
     let mut shares = vec![ended(bears, 2, COMBAT), ended(comeuppance, 1, NONCOMBAT)];
     shares.sort();
     assert_eq!(
-        got,
-        vec![
-            (
-                TargetRef::Player(P1),
-                1,
-                vec![ended(companion, 1, COMBAT)],
-                Some(true)
-            ),
-            (TargetRef::Object(companion), 3, shares, None),
-        ]
+        board.outcomes(),
+        vec![(
+            vec![(mammoth, TargetRef::Object(bears), 2)],
+            vec![
+                (TargetRef::Object(mammoth), 3, shares, None),
+                (
+                    TargetRef::Player(P1),
+                    1,
+                    vec![ended(mammoth, 1, COMBAT)],
+                    Some(true)
+                ),
+            ]
+        )]
     );
 }
 
 /// CR 122.1c: the same counter outside combat, where nothing is batched.
 #[test]
 fn a_shield_counter_names_the_spell_it_stopped() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let creature = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
-    scenario.with_counter(creature, CounterType::Shield, 1);
-    let bolt = scenario
-        .add_spell_to_hand_from_oracle(P0, "Lightning Bolt", true, LIGHTNING_BOLT)
-        .id();
-    let mut runner = scenario.build();
-    let outcome = runner.cast(bolt).target_objects(&[creature]).resolve();
+    let mut board = Board::new(&[
+        (P0, "Lightning Bolt", Zone::Hand),
+        (P1, "Hill Giant", Zone::Battlefield),
+        (P1, "Boon of Safety", Zone::Hand),
+    ]);
+    let giant = board.id("Hill Giant");
+    board.p1_casts("Boon of Safety", Some(TargetRef::Object(giant)));
+    board.p0_casts("Lightning Bolt", TargetRef::Object(giant));
 
+    let bolt = board.id("Lightning Bolt");
     assert_eq!(
-        prevented(outcome.events()),
+        board.outcomes(),
         vec![(
-            TargetRef::Object(creature),
-            3,
-            vec![ended(bolt, 3, NONCOMBAT)],
-            Some(false)
+            vec![],
+            vec![(
+                TargetRef::Object(giant),
+                3,
+                vec![ended(bolt, 3, NONCOMBAT)],
+                Some(false)
+            )]
         )]
     );
 }
 
 #[test]
 fn a_prevented_spell_reports_the_spell_and_no_combat() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let hands = scenario
-        .add_spell_to_hand_from_oracle(P0, "Mending Hands", true, MENDING_HANDS)
-        .id();
-    let bolt = scenario
-        .add_spell_to_hand_from_oracle(P0, "Lightning Bolt", true, LIGHTNING_BOLT)
-        .id();
-    let mut runner = scenario.build();
-    runner.cast(hands).target_player(P1).resolve();
-    let outcome = runner.cast(bolt).target_player(P1).resolve();
+    let mut board = Board::new(&[
+        (P0, "Lightning Bolt", Zone::Hand),
+        (P1, "Mending Hands", Zone::Hand),
+    ]);
+    board.p1_casts("Mending Hands", Some(TargetRef::Player(P1)));
+    board.p0_casts("Lightning Bolt", TargetRef::Player(P1));
 
+    let bolt = board.id("Lightning Bolt");
+    let to_p1 = TargetRef::Player(P1);
     assert_eq!(
-        prevented(outcome.events()),
+        board.outcomes(),
         vec![(
-            TargetRef::Player(P1),
-            3,
-            vec![ended(bolt, 3, NONCOMBAT)],
-            Some(false)
+            vec![],
+            vec![(to_p1, 3, vec![ended(bolt, 3, NONCOMBAT)], Some(false))]
         )]
     );
 }
@@ -594,32 +583,30 @@ fn the_display_fields_make_no_difference_to_rules_and_load_when_absent() {
 /// by id alone, and the opponent's state does not say which card that is.
 #[test]
 fn a_face_down_attacker_is_named_by_id_and_stays_hidden() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let attacker = scenario.add_card_to_library_top(P0, "Secret Attacker");
-    let fog = scenario
-        .add_spell_to_hand_from_oracle(P0, "Fog", true, FOG)
-        .id();
-    let mut runner = scenario.build();
-    manifest_card(
-        runner.state_mut(),
-        P0,
-        attacker,
-        attacker,
-        FaceDownProfile::vanilla_2_2(),
-        None,
-        &mut Vec::new(),
-    )
-    .expect("manifest");
-    runner
+    let mut board = Board::new(&[
+        (P0, "Soul Summons", Zone::Hand),
+        (P0, "Serra Angel", Zone::Library),
+        (P1, "Fog", Zone::Hand),
+    ]);
+    let summons = board.id("Soul Summons");
+    board.runner.cast(summons).resolve();
+    let attacker = board.id("Serra Angel");
+    // The manifested card entered this turn; clearing the flag only saves a turn cycle.
+    board
+        .runner
         .state_mut()
         .objects
         .get_mut(&attacker)
-        .unwrap()
+        .expect("the manifested card")
         .summoning_sick = false;
-    runner.cast(fog).resolve();
-    let events = fight(&mut runner, &[attacker], &[]);
+    board.p1_casts("Fog", None);
+    board.fight(&["Serra Angel"], &[], no_choice);
 
+    let events: Vec<GameEvent> = board
+        .responses
+        .iter()
+        .flat_map(|response| response.events.iter().cloned())
+        .collect();
     let expected = vec![(
         TargetRef::Player(P1),
         2,
@@ -627,15 +614,15 @@ fn a_face_down_attacker_is_named_by_id_and_stays_hidden() {
         Some(true),
     )];
     let card_as_seen_by = |viewer| {
-        let seen = filter_state_for_viewer(runner.state(), viewer);
+        let seen = filter_state_for_viewer(board.runner.state(), viewer);
         serde_json::to_string(&seen.objects[&attacker]).unwrap()
     };
     for viewer in [P0, P1] {
-        let seen = filter_events_for_viewer(&events, runner.state(), viewer);
+        let seen = filter_events_for_viewer(&events, board.runner.state(), viewer);
         assert_eq!(prevented(&seen), expected);
     }
-    assert!(card_as_seen_by(P0).contains("Secret Attacker"));
-    assert!(!card_as_seen_by(P1).contains("Secret Attacker"));
+    assert!(card_as_seen_by(P0).contains("Serra Angel"));
+    assert!(!card_as_seen_by(P1).contains("Serra Angel"));
 }
 
 /// A game of printed cards, played out to the end of the damage it is about.
@@ -648,20 +635,45 @@ struct Board {
 impl Board {
     /// Printed cards at P0's first main phase, with mana for the spells in hand.
     fn new(cards: &[(PlayerId, &'static str, Zone)]) -> Self {
+        Self::build(GameScenario::new(), 2, cards, |_, _| {})
+    }
+
+    /// The same in a game of `players` players.
+    fn new_n_player(players: u8, cards: &[(PlayerId, &'static str, Zone)]) -> Self {
+        Self::build(
+            GameScenario::new_n_player(players, 42),
+            players,
+            cards,
+            |_, _| {},
+        )
+    }
+
+    /// Cards and mana, with `setup` run on the staged state before the game starts.
+    fn build(
+        mut scenario: GameScenario,
+        players: u8,
+        cards: &[(PlayerId, &'static str, Zone)],
+        setup: impl FnOnce(&mut GameScenario, &[(&'static str, ObjectId)]),
+    ) -> Self {
         let db = shared_card_db().expect("the committed card fixture");
-        let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
-        for player in [P0, P1] {
+        for index in 0..players {
             let mut pool = vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 4];
-            for color in [ManaType::Green, ManaType::Red] {
+            for color in [
+                ManaType::Green,
+                ManaType::Green,
+                ManaType::Green,
+                ManaType::Red,
+            ] {
                 pool.push(ManaUnit::new(color, ObjectId(0), false, vec![]));
             }
-            scenario.with_mana_pool(player, pool);
+            scenario.with_mana_pool(PlayerId(index), pool);
         }
-        let cards = cards
+        let cards: Vec<_> = cards
             .iter()
             .map(|&(player, name, zone)| (name, scenario.add_real_card(player, name, zone, db)))
             .collect();
+        setup(&mut scenario, &cards);
         Self {
             runner: scenario.build(),
             cards,
@@ -681,12 +693,17 @@ impl Board {
             .map(|card| card.1)
     }
 
-    /// P1 casts the instant `name` in P0's main phase, at `target` if it has one.
+    /// P1 casts the first card of `name` in P0's main phase, at `target` if it has one.
     fn p1_casts(&mut self, name: &str, target: Option<TargetRef>) {
+        let spell = self.id(name);
+        self.p1_casts_card(spell, target);
+    }
+
+    /// P1 casts `spell` in P0's main phase, at `target` if it has one.
+    fn p1_casts_card(&mut self, spell: ObjectId, target: Option<TargetRef>) {
         self.runner
             .act(GameAction::PassPriority)
             .expect("P0 passes");
-        let spell = self.id(name);
         let cast = self.runner.cast(spell);
         match target {
             Some(TargetRef::Player(player)) => cast.target_player(player),
@@ -704,6 +721,28 @@ impl Board {
             TargetRef::Player(player) => self.runner.cast(spell).target_player(player),
         }
         .commit();
+        for _ in 0..2 {
+            let response = respond(&mut self.runner, GameAction::PassPriority);
+            self.responses.push(response);
+        }
+    }
+
+    /// P0 activates `source`'s `ability_index` at `target`, recording the responses.
+    fn p0_activates(&mut self, source: ObjectId, ability_index: usize, target: PlayerId) {
+        respond(
+            &mut self.runner,
+            GameAction::ActivateAbility {
+                source_id: source,
+                ability_index,
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+        respond(
+            &mut self.runner,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(target)),
+            },
+        );
         for _ in 0..2 {
             let response = respond(&mut self.runner, GameAction::PassPriority);
             self.responses.push(response);
@@ -729,10 +768,20 @@ impl Board {
             .enumerate()
             .map(|(index, block)| (nth(&blockers, index), self.id(block.1)))
             .collect();
-        let attackers: Vec<_> = (0..attackers.len())
-            .map(|index| nth(attackers, index))
+        let attacks: Vec<_> = (0..attackers.len())
+            .map(|index| (nth(attackers, index), AttackTarget::Player(P1)))
             .collect();
-        self.responses = fight_answering(&mut self.runner, &attackers, &blocks, answer);
+        self.fight_ids(&attacks, &blocks, answer);
+    }
+
+    /// Declare attacks by id and attack target; blocks as given.
+    fn fight_ids(
+        &mut self,
+        attacks: &[(ObjectId, AttackTarget)],
+        blocks: &[(ObjectId, ObjectId)],
+        answer: impl FnMut(&mut GameRunner) -> GameAction,
+    ) {
+        self.responses = fight_answering(&mut self.runner, attacks, blocks, answer);
     }
 
     /// The responses that dealt or prevented damage.
@@ -1427,19 +1476,24 @@ fn temple_altisaur_leaves_one_of_a_bolts_damage() {
 
 /// CR 615.1a: in combat Temple Altisaur leaves 1 of Hill Giant's 3 damage on the
 /// blocking Colossal Dreadmaw; the Dreadmaw's own 6 are dealt.
-#[test]
-fn temple_altisaur_leaves_one_of_combat_damage_and_the_blocker_still_hits() {
+fn altisaur_defends() -> Board {
     let mut board = Board::new(&[
         (P0, "Hill Giant", Zone::Battlefield),
         (P1, "Temple Altisaur", Zone::Battlefield),
         (P1, "Colossal Dreadmaw", Zone::Battlefield),
     ]);
-    let [giant, dreadmaw] = ["Hill Giant", "Colossal Dreadmaw"].map(|name| board.id(name));
     board.fight(
         &["Hill Giant"],
         &[("Colossal Dreadmaw", "Hill Giant")],
         no_choice,
     );
+    board
+}
+
+#[test]
+fn temple_altisaur_leaves_one_of_combat_damage_and_the_blocker_still_hits() {
+    let board = altisaur_defends();
+    let [giant, dreadmaw] = ["Hill Giant", "Colossal Dreadmaw"].map(|name| board.id(name));
 
     let [(dealt, reports)] = &board.outcomes()[..] else {
         panic!("expected one combat damage response");
@@ -1580,6 +1634,868 @@ fn a_shield_ends_one_of_several_hits_and_part_of_the_next() {
     );
 }
 
+/// CR 615.1a: Temple Altisaur leaves 1 of the blocker's 3 damage on an attacking
+/// Colossal Dreadmaw; the Dreadmaw's trample damage is dealt in full.
+fn altisaur_attacks() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Temple Altisaur", Zone::Battlefield),
+        (P0, "Colossal Dreadmaw", Zone::Battlefield),
+        (P1, "Hill Giant", Zone::Battlefield),
+    ]);
+    board.fight(
+        &["Colossal Dreadmaw"],
+        &[("Hill Giant", "Colossal Dreadmaw")],
+        no_choice,
+    );
+    board
+}
+
+#[test]
+fn temple_altisaur_leaves_one_of_the_blockers_damage_to_an_attacking_dreadmaw() {
+    let board = altisaur_attacks();
+    let [dreadmaw, giant] = ["Colossal Dreadmaw", "Hill Giant"].map(|name| board.id(name));
+    let dealt = vec![
+        (giant, TargetRef::Object(dreadmaw), 1),
+        (dreadmaw, TargetRef::Object(giant), 3),
+        (dreadmaw, TargetRef::Player(P1), 3),
+    ];
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            dealt,
+            vec![(
+                TargetRef::Object(dreadmaw),
+                2,
+                vec![partial(giant, 2, COMBAT)],
+                Some(true)
+            )]
+        )]
+    );
+    assert_eq!(board.runner.life(P1), 17);
+}
+
+/// Mirran Crusader faces two Urza's Armors in each of its two damage steps.
+fn crusader_armors() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Mirran Crusader", Zone::Battlefield),
+        (P1, "Urza's Armor", Zone::Battlefield),
+        (P1, "Urza's Armor", Zone::Battlefield),
+    ]);
+    board.fight(&["Mirran Crusader"], &[], no_choice);
+    board
+}
+
+#[test]
+fn two_armors_split_each_of_a_double_strikers_steps() {
+    let board = crusader_armors();
+    let crusader = board.id("Mirran Crusader");
+    let to_p1 = TargetRef::Player(P1);
+    let step: (Vec<Dealt>, Vec<Prevented>) = (
+        vec![],
+        vec![
+            (
+                to_p1.clone(),
+                1,
+                vec![ended(crusader, 1, COMBAT)],
+                Some(true),
+            ),
+            (
+                to_p1.clone(),
+                1,
+                vec![partial(crusader, 1, COMBAT)],
+                Some(true),
+            ),
+        ],
+    );
+    assert_eq!(board.outcomes(), vec![step.clone(), step]);
+    assert_eq!(board.runner.life(P1), 20);
+}
+
+/// Twelve Mirran Crusaders, enough for the client to show each step as one flurry.
+fn crusader_swarm() -> Board {
+    let mut cards = vec![(P0, "Mirran Crusader", Zone::Battlefield); 12];
+    cards.extend([(P1, "Urza's Armor", Zone::Battlefield); 2]);
+    let mut board = Board::new(&cards);
+    board.fight(&["Mirran Crusader"; 12], &[], no_choice);
+    board
+}
+
+#[test]
+fn two_armors_stop_both_steps_of_a_double_strike_swarm() {
+    let board = crusader_swarm();
+    let outcomes = board.outcomes();
+    assert_eq!(outcomes.len(), 2);
+    for (dealt, reports) in outcomes {
+        assert!(dealt.is_empty());
+        let amounts: Vec<_> = reports.iter().map(|report| report.1).collect();
+        assert_eq!(amounts, [12, 12]);
+    }
+    assert_eq!(board.runner.life(P1), 20);
+}
+
+/// Two Heals stop White Knight's first strike, point by point; Mending Hands then
+/// takes 4 of Craw Wurm's regular damage.
+fn knight_then_wurm() -> Board {
+    let mut board = Board::new(&[
+        (P0, "White Knight", Zone::Battlefield),
+        (P0, "Craw Wurm", Zone::Battlefield),
+        (P1, "Heal", Zone::Hand),
+        (P1, "Heal", Zone::Hand),
+        (P1, "Mending Hands", Zone::Hand),
+    ]);
+    let spells: Vec<_> = board
+        .ids("Heal")
+        .chain(board.ids("Mending Hands"))
+        .collect();
+    for spell in spells {
+        board.p1_casts_card(spell, Some(TargetRef::Player(P1)));
+    }
+    board.fight(&["White Knight", "Craw Wurm"], &[], |runner| {
+        let WaitingFor::ReplacementChoice {
+            player, candidates, ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected a choice, got {:?}", runner.state().waiting_for);
+        };
+        assert_eq!(*player, P1);
+        let index = candidates
+            .iter()
+            .position(|candidate| !is_mending_hands(candidate))
+            .expect("a Heal");
+        GameAction::ChooseReplacement { index }
+    });
+    board
+}
+
+#[test]
+fn heals_stop_the_first_striker_and_mending_hands_meets_the_wurm() {
+    let board = knight_then_wurm();
+    let [knight, wurm] = ["White Knight", "Craw Wurm"].map(|name| board.id(name));
+    let to_p1 = TargetRef::Player(P1);
+    let report = |amount, share| (to_p1.clone(), amount, vec![share], Some(true));
+    assert_eq!(
+        board.outcomes(),
+        vec![
+            (
+                vec![],
+                vec![
+                    report(1, partial(knight, 1, COMBAT)),
+                    report(1, ended(knight, 1, COMBAT)),
+                ]
+            ),
+            (
+                vec![(wurm, to_p1.clone(), 2)],
+                vec![report(4, partial(wurm, 4, COMBAT))]
+            ),
+        ]
+    );
+    assert_eq!(board.runner.life(P1), 18);
+}
+
+/// Five Llanowar Elves against one Urza's Armor.
+fn elves_armor() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P1, "Urza's Armor", Zone::Battlefield),
+    ]);
+    board.fight(&["Llanowar Elves"; 5], &[], no_choice);
+    board
+}
+
+#[test]
+fn one_armor_ends_each_of_five_elves_hits() {
+    let board = elves_armor();
+    let elves: Vec<_> = board
+        .ids("Llanowar Elves")
+        .map(|elf| ended(elf, 1, COMBAT))
+        .collect();
+    assert_eq!(
+        board.outcomes(),
+        vec![(vec![], vec![(TargetRef::Player(P1), 5, elves, Some(true))])]
+    );
+    assert_eq!(board.runner.life(P1), 20);
+}
+
+/// Three Grizzly Bears against two Urza's Armors.
+fn bears_armors() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Grizzly Bears", Zone::Battlefield),
+        (P0, "Grizzly Bears", Zone::Battlefield),
+        (P0, "Grizzly Bears", Zone::Battlefield),
+        (P1, "Urza's Armor", Zone::Battlefield),
+        (P1, "Urza's Armor", Zone::Battlefield),
+    ]);
+    board.fight(&["Grizzly Bears"; 3], &[], no_choice);
+    board
+}
+
+#[test]
+fn two_armors_end_each_of_three_bears_hits() {
+    let board = bears_armors();
+    let bears: Vec<_> = board.ids("Grizzly Bears").collect();
+    let to_p1 = TargetRef::Player(P1);
+    let first: Vec<Share> = bears.iter().map(|&bear| partial(bear, 1, COMBAT)).collect();
+    let second: Vec<Share> = bears.iter().map(|&bear| ended(bear, 1, COMBAT)).collect();
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![],
+            vec![
+                (to_p1.clone(), 3, first, Some(true)),
+                (to_p1, 3, second, Some(true)),
+            ]
+        )]
+    );
+    assert_eq!(board.runner.life(P1), 20);
+}
+
+/// CR 615.8: Awe Strike on the attacker stops its damage to the blocker.
+fn awe_strike_exchange() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Hill Giant", Zone::Battlefield),
+        (P1, "Grizzly Bears", Zone::Battlefield),
+        (P1, "Awe Strike", Zone::Hand),
+    ]);
+    let giant = board.id("Hill Giant");
+    board.p1_casts("Awe Strike", Some(TargetRef::Object(giant)));
+    board.fight(
+        &["Hill Giant"],
+        &[("Grizzly Bears", "Hill Giant")],
+        no_choice,
+    );
+    board
+}
+
+#[test]
+fn awe_strike_on_an_attacker_saves_the_blocker() {
+    let board = awe_strike_exchange();
+    let [giant, bears] = ["Hill Giant", "Grizzly Bears"].map(|name| board.id(name));
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![(bears, TargetRef::Object(giant), 2)],
+            vec![(
+                TargetRef::Object(bears),
+                3,
+                vec![ended(giant, 3, COMBAT)],
+                Some(true)
+            )]
+        )]
+    );
+    assert_eq!(board.runner.life(P1), 23);
+}
+
+/// Awe Strike on the blocker stops its damage, leaving the unblocked Elf's hit.
+fn awe_strike_blocker() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Hill Giant", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P1, "War Mammoth", Zone::Battlefield),
+        (P1, "Awe Strike", Zone::Hand),
+    ]);
+    let mammoth = board.id("War Mammoth");
+    board.p1_casts("Awe Strike", Some(TargetRef::Object(mammoth)));
+    board.fight(
+        &["Hill Giant", "Llanowar Elves"],
+        &[("War Mammoth", "Hill Giant")],
+        no_choice,
+    );
+    board
+}
+
+#[test]
+fn awe_strike_on_a_blocker_stops_its_damage_to_the_attacker() {
+    let board = awe_strike_blocker();
+    let [giant, elves, mammoth] =
+        ["Hill Giant", "Llanowar Elves", "War Mammoth"].map(|name| board.id(name));
+    let mut dealt = vec![
+        (giant, TargetRef::Object(mammoth), 3),
+        (elves, TargetRef::Player(P1), 1),
+    ];
+    dealt.sort();
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            dealt,
+            vec![(
+                TargetRef::Object(giant),
+                3,
+                vec![ended(mammoth, 3, COMBAT)],
+                Some(true)
+            )]
+        )]
+    );
+    assert_eq!(board.runner.life(P1), 22);
+}
+
+/// Awe Strike on a blocked War Mammoth stops both of its simultaneous portions.
+fn awe_strike_two_blockers() -> Board {
+    let mut board = Board::new(&[
+        (P0, "War Mammoth", Zone::Battlefield),
+        (P1, "Grizzly Bears", Zone::Battlefield),
+        (P1, "Grizzly Bears", Zone::Battlefield),
+        (P1, "Awe Strike", Zone::Hand),
+    ]);
+    let mammoth = board.id("War Mammoth");
+    board.p1_casts("Awe Strike", Some(TargetRef::Object(mammoth)));
+    board.fight(
+        &["War Mammoth"],
+        &[
+            ("Grizzly Bears", "War Mammoth"),
+            ("Grizzly Bears", "War Mammoth"),
+        ],
+        no_choice,
+    );
+    board
+}
+
+#[test]
+fn awe_strike_stops_both_shared_portions_of_a_blocked_attacker() {
+    let board = awe_strike_two_blockers();
+    let bears: Vec<_> = board.ids("Grizzly Bears").collect();
+    let [first, second] = [bears[0], bears[1]];
+    let mammoth = board.id("War Mammoth");
+    let mut dealt = vec![
+        (first, TargetRef::Object(mammoth), 2),
+        (second, TargetRef::Object(mammoth), 2),
+    ];
+    dealt.sort();
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            dealt,
+            vec![
+                (
+                    TargetRef::Object(first),
+                    1,
+                    vec![ended(mammoth, 1, COMBAT)],
+                    Some(true)
+                ),
+                (
+                    TargetRef::Object(second),
+                    2,
+                    vec![ended(mammoth, 2, COMBAT)],
+                    Some(true)
+                ),
+            ]
+        )]
+    );
+    assert_eq!(board.runner.life(P1), 23);
+}
+
+/// Awe Strike on a first striker stops its first-strike damage; the blocker's
+/// regular damage still gets through.
+fn awe_strike_first_striker() -> Board {
+    let mut board = Board::new(&[
+        (P0, "White Knight", Zone::Battlefield),
+        (P1, "Hill Giant", Zone::Battlefield),
+        (P1, "Awe Strike", Zone::Hand),
+    ]);
+    let knight = board.id("White Knight");
+    board.p1_casts("Awe Strike", Some(TargetRef::Object(knight)));
+    board.fight(
+        &["White Knight"],
+        &[("Hill Giant", "White Knight")],
+        no_choice,
+    );
+    board
+}
+
+#[test]
+fn awe_strike_stops_a_first_striker_and_not_the_blockers_damage() {
+    let board = awe_strike_first_striker();
+    let [knight, giant] = ["White Knight", "Hill Giant"].map(|name| board.id(name));
+    assert_eq!(
+        board.outcomes(),
+        vec![
+            (
+                vec![],
+                vec![(
+                    TargetRef::Object(giant),
+                    2,
+                    vec![ended(knight, 2, COMBAT)],
+                    Some(true)
+                )]
+            ),
+            (vec![(giant, TargetRef::Object(knight), 3)], vec![]),
+        ]
+    );
+    assert_eq!(board.runner.life(P1), 22);
+}
+
+/// Awe Strike on a double striker stops its first step only.
+fn awe_strike_crusader() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Mirran Crusader", Zone::Battlefield),
+        (P1, "Hill Giant", Zone::Battlefield),
+        (P1, "Awe Strike", Zone::Hand),
+    ]);
+    let crusader = board.id("Mirran Crusader");
+    board.p1_casts("Awe Strike", Some(TargetRef::Object(crusader)));
+    board.fight(
+        &["Mirran Crusader"],
+        &[("Hill Giant", "Mirran Crusader")],
+        no_choice,
+    );
+    board
+}
+
+#[test]
+fn awe_strike_stops_only_the_first_step_of_a_double_striker() {
+    let board = awe_strike_crusader();
+    let [crusader, giant] = ["Mirran Crusader", "Hill Giant"].map(|name| board.id(name));
+    let dealt = vec![
+        (giant, TargetRef::Object(crusader), 3),
+        (crusader, TargetRef::Object(giant), 2),
+    ];
+    assert_eq!(
+        board.outcomes(),
+        vec![
+            (
+                vec![],
+                vec![(
+                    TargetRef::Object(giant),
+                    2,
+                    vec![ended(crusader, 2, COMBAT)],
+                    Some(true)
+                )]
+            ),
+            (dealt, vec![]),
+        ]
+    );
+    assert_eq!(board.runner.life(P1), 22);
+}
+
+/// Hill Giant declared before Grizzly Bears, both under Fog.
+fn fog_two_attackers() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Grizzly Bears", Zone::Battlefield),
+        (P0, "Hill Giant", Zone::Battlefield),
+        (P1, "Fog", Zone::Hand),
+    ]);
+    board.p1_casts("Fog", None);
+    board.fight(&["Hill Giant", "Grizzly Bears"], &[], no_choice);
+    board
+}
+
+#[test]
+fn fog_reports_attackers_by_source_id_whatever_the_attack_order() {
+    let board = fog_two_attackers();
+    let [bears, giant] = ["Grizzly Bears", "Hill Giant"].map(|name| board.id(name));
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![],
+            vec![(
+                TargetRef::Player(P1),
+                5,
+                vec![ended(bears, 2, COMBAT), ended(giant, 3, COMBAT)],
+                Some(true)
+            )]
+        )]
+    );
+}
+
+/// Fog stops the unblocked Hill Giant, the blocked War Mammoth's two portions
+/// and the Grizzly Bears' hit on it, reported per recipient.
+fn fog_two_targets() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Hill Giant", Zone::Battlefield),
+        (P0, "War Mammoth", Zone::Battlefield),
+        (P1, "Grizzly Bears", Zone::Battlefield),
+        (P1, "Fog", Zone::Hand),
+    ]);
+    board.p1_casts("Fog", None);
+    board.fight(
+        &["Hill Giant", "War Mammoth"],
+        &[("Grizzly Bears", "War Mammoth")],
+        no_choice,
+    );
+    board
+}
+
+#[test]
+fn fog_reports_each_recipient_of_a_blocked_trampler() {
+    let board = fog_two_targets();
+    let [giant, mammoth, bears] =
+        ["Hill Giant", "War Mammoth", "Grizzly Bears"].map(|name| board.id(name));
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![],
+            vec![
+                (
+                    TargetRef::Object(mammoth),
+                    2,
+                    vec![ended(bears, 2, COMBAT)],
+                    Some(true)
+                ),
+                (
+                    TargetRef::Object(bears),
+                    2,
+                    vec![ended(mammoth, 2, COMBAT)],
+                    Some(true)
+                ),
+                (
+                    TargetRef::Player(P1),
+                    4,
+                    vec![ended(giant, 3, COMBAT), ended(mammoth, 1, COMBAT)],
+                    Some(true)
+                ),
+            ]
+        )]
+    );
+    assert_eq!(board.runner.life(P1), 20);
+}
+
+/// CR 615.7: Mending Hands on P1 spends one point on each of four Llanowar Elves.
+fn elves_mending_hands() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P0, "Llanowar Elves", Zone::Battlefield),
+        (P1, "Mending Hands", Zone::Hand),
+    ]);
+    board.p1_casts("Mending Hands", Some(TargetRef::Player(P1)));
+    let elves: Vec<_> = board.ids("Llanowar Elves").collect();
+    let mut remaining = elves.as_slice();
+    board.fight(&["Llanowar Elves"; 12], &[], |runner| {
+        let action = prevent_point_action(
+            runner.state(),
+            P1,
+            None,
+            TargetRef::Player(P1),
+            remaining,
+            remaining[0],
+        );
+        remaining = &remaining[1..];
+        action
+    });
+    assert_eq!(remaining.len(), 8);
+    board
+}
+
+#[test]
+fn mending_hands_spends_four_points_on_elves() {
+    let board = elves_mending_hands();
+    let elves: Vec<_> = board.ids("Llanowar Elves").collect();
+    let to_p1 = TargetRef::Player(P1);
+    let [(dealt, reports)] = &board.outcomes()[..] else {
+        panic!("expected one combat damage response");
+    };
+    let mut dealt = dealt.clone();
+    dealt.sort();
+    let mut expected: Vec<_> = elves[4..]
+        .iter()
+        .map(|&elf| (elf, to_p1.clone(), 1))
+        .collect();
+    expected.sort();
+    assert_eq!(dealt, expected);
+    let shares: Vec<_> = elves[..4]
+        .iter()
+        .map(|&elf| ended(elf, 1, COMBAT))
+        .collect();
+    assert_eq!(*reports, vec![(to_p1, 4, shares, Some(true))]);
+    assert_eq!(board.runner.life(P1), 12);
+}
+
+/// P1 orders Urza's Armor before Awe Strike on a Baneslayer Angel: armor 1,
+/// Awe Strike 4, P1 gains 4, and no damage is dealt so lifelink does nothing.
+fn armor_then_awe_strike() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Baneslayer Angel", Zone::Battlefield),
+        (P1, "Urza's Armor", Zone::Battlefield),
+        (P1, "Awe Strike", Zone::Hand),
+    ]);
+    let angel = board.id("Baneslayer Angel");
+    board.p1_casts("Awe Strike", Some(TargetRef::Object(angel)));
+    board.fight(&["Baneslayer Angel"], &[], |runner| {
+        apply_first(runner, P1, |effect| effect.source_name == "Urza's Armor")
+    });
+    board
+}
+
+#[test]
+fn armor_then_awe_strike_prevents_the_whole_angel() {
+    let board = armor_then_awe_strike();
+    let angel = board.id("Baneslayer Angel");
+    let to_p1 = TargetRef::Player(P1);
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![],
+            vec![
+                (
+                    to_p1.clone(),
+                    1,
+                    vec![partial(angel, 1, COMBAT)],
+                    Some(true)
+                ),
+                (to_p1, 4, vec![ended(angel, 4, COMBAT)], Some(true)),
+            ]
+        )]
+    );
+    assert_eq!([board.runner.life(P0), board.runner.life(P1)], [20, 24]);
+}
+
+/// CR 615.7: Mending Hands on Jace Beleren is spent like one on a player.
+fn jace_contested() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Hill Giant", Zone::Battlefield),
+        (P0, "Grizzly Bears", Zone::Battlefield),
+        (P1, "Jace Beleren", Zone::Battlefield),
+        (P1, "Mending Hands", Zone::Hand),
+    ]);
+    let jace = board.id("Jace Beleren");
+    board.p1_casts("Mending Hands", Some(TargetRef::Object(jace)));
+    let [giant, bears] = ["Hill Giant", "Grizzly Bears"].map(|name| board.id(name));
+    let mut points = 0;
+    board.fight_ids(
+        &[
+            (giant, AttackTarget::Planeswalker(jace)),
+            (bears, AttackTarget::Planeswalker(jace)),
+        ],
+        &[],
+        |runner| {
+            points += 1;
+            prevent_point_action(
+                runner.state(),
+                P1,
+                None,
+                TargetRef::Object(jace),
+                &[giant, bears],
+                giant,
+            )
+        },
+    );
+    assert_eq!(points, 3);
+    board
+}
+
+#[test]
+fn mending_hands_on_jace_is_spent_like_a_shield_on_a_player() {
+    let board = jace_contested();
+    let [giant, bears, jace] =
+        ["Hill Giant", "Grizzly Bears", "Jace Beleren"].map(|name| board.id(name));
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![(bears, TargetRef::Object(jace), 1)],
+            vec![(
+                TargetRef::Object(jace),
+                4,
+                vec![ended(giant, 3, COMBAT), partial(bears, 1, COMBAT)],
+                Some(true)
+            )]
+        )]
+    );
+    assert_eq!([board.runner.life(P0), board.runner.life(P1)], [20, 20]);
+}
+
+/// A three-player game: Hill Giant attacks P1 under Mending Hands, and Grizzly
+/// Bears attacks player 2, whose damage is dealt.
+fn three_players() -> Board {
+    let mut board = Board::new_n_player(
+        3,
+        &[
+            (P0, "Hill Giant", Zone::Battlefield),
+            (P0, "Grizzly Bears", Zone::Battlefield),
+            (P1, "Mending Hands", Zone::Hand),
+        ],
+    );
+    board.p1_casts("Mending Hands", Some(TargetRef::Player(P1)));
+    let [giant, bears] = ["Hill Giant", "Grizzly Bears"].map(|name| board.id(name));
+    board.fight_ids(
+        &[
+            (giant, AttackTarget::Player(P1)),
+            (bears, AttackTarget::Player(PlayerId(2))),
+        ],
+        &[],
+        no_choice,
+    );
+    board
+}
+
+#[test]
+fn mending_hands_on_one_defender_leaves_another_players_hit_alone() {
+    let board = three_players();
+    let [giant, bears] = ["Hill Giant", "Grizzly Bears"].map(|name| board.id(name));
+    let second = TargetRef::Player(PlayerId(2));
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![(bears, second, 2)],
+            vec![(
+                TargetRef::Player(P1),
+                3,
+                vec![ended(giant, 3, COMBAT)],
+                Some(true)
+            )]
+        )]
+    );
+    assert_eq!(
+        [board.runner.life(P1), board.runner.life(PlayerId(2))],
+        [20, 18]
+    );
+}
+
+/// P0's Walking Ballista, entered with three +1/+1 counters as X = 3, shoots P1
+/// twice after P1's Awe Strike.
+fn ballista_awe_strike() -> Board {
+    let mut board = Board::build(
+        GameScenario::new(),
+        2,
+        &[
+            (P0, "Walking Ballista", Zone::Battlefield),
+            (P1, "Awe Strike", Zone::Hand),
+        ],
+        |scenario, cards| {
+            let ballista = cards
+                .iter()
+                .find(|(name, _)| *name == "Walking Ballista")
+                .expect("the Ballista")
+                .1;
+            // A Walking Ballista cast for X = 3 enters with three +1/+1 counters.
+            scenario.with_counter(ballista, CounterType::Plus1Plus1, 3);
+        },
+    );
+    let ballista = board.id("Walking Ballista");
+    board.p1_casts("Awe Strike", Some(TargetRef::Object(ballista)));
+    let shoot = board.runner.state().objects[&ballista]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.cost, Some(AbilityCost::RemoveCounter { .. })))
+        .expect("the ability that removes a +1/+1 counter");
+    board.p0_activates(ballista, shoot, P1);
+    board.p0_activates(ballista, shoot, P1);
+    board
+}
+
+#[test]
+fn awe_strike_ends_only_the_first_of_a_ballistas_activations() {
+    let board = ballista_awe_strike();
+    let ballista = board.id("Walking Ballista");
+    let to_p1 = TargetRef::Player(P1);
+    assert_eq!(
+        board.outcomes(),
+        vec![
+            (
+                vec![],
+                vec![(
+                    to_p1.clone(),
+                    1,
+                    vec![ended(ballista, 1, NONCOMBAT)],
+                    Some(false)
+                )]
+            ),
+            (vec![(ballista, to_p1, 1)], vec![]),
+        ]
+    );
+    assert_eq!(board.runner.life(P1), 20);
+}
+
+/// Prey Upon under Awe Strike: Hill Giant's damage in the fight is prevented, Grizzly
+/// Bears' is not.
+fn fight_awe_strike() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Hill Giant", Zone::Battlefield),
+        (P0, "Prey Upon", Zone::Hand),
+        (P1, "Grizzly Bears", Zone::Battlefield),
+        (P1, "Awe Strike", Zone::Hand),
+    ]);
+    let [giant, bears, prey] =
+        ["Hill Giant", "Grizzly Bears", "Prey Upon"].map(|name| board.id(name));
+    board.p1_casts("Awe Strike", Some(TargetRef::Object(giant)));
+    board
+        .runner
+        .cast(prey)
+        .target_objects(&[giant, bears])
+        .commit();
+    for _ in 0..2 {
+        let response = respond(&mut board.runner, GameAction::PassPriority);
+        board.responses.push(response);
+    }
+    board
+}
+
+#[test]
+fn awe_strike_ends_one_side_of_a_fight() {
+    let board = fight_awe_strike();
+    let [giant, bears] = ["Hill Giant", "Grizzly Bears"].map(|name| board.id(name));
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![(bears, TargetRef::Object(giant), 2)],
+            vec![(
+                TargetRef::Object(bears),
+                3,
+                vec![ended(giant, 3, NONCOMBAT)],
+                Some(false)
+            )]
+        )]
+    );
+    assert_eq!(board.runner.life(P1), 23);
+}
+
+/// Kogla fights as it enters, and P1 answers its trigger with Awe Strike on it.
+fn kogla_awe_strike() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Kogla, the Titan Ape", Zone::Hand),
+        (P1, "Grizzly Bears", Zone::Battlefield),
+        (P1, "Awe Strike", Zone::Hand),
+    ]);
+    let [kogla, bears, awe_strike] =
+        ["Kogla, the Titan Ape", "Grizzly Bears", "Awe Strike"].map(|name| board.id(name));
+    board.runner.cast(kogla).commit();
+    let pass =
+        |board: &mut Board| [(); 2].map(|_| respond(&mut board.runner, GameAction::PassPriority));
+    pass(&mut board);
+    respond(
+        &mut board.runner,
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        },
+    );
+    respond(&mut board.runner, GameAction::PassPriority);
+    board.runner.cast(awe_strike).target_object(kogla).commit();
+    pass(&mut board);
+    let fight = pass(&mut board);
+    board.responses.extend(fight);
+    board
+}
+
+#[test]
+fn awe_strike_ends_koglas_side_of_the_fight_it_started() {
+    let board = kogla_awe_strike();
+    let [kogla, bears] = ["Kogla, the Titan Ape", "Grizzly Bears"].map(|name| board.id(name));
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![(bears, TargetRef::Object(kogla), 2)],
+            vec![(
+                TargetRef::Object(bears),
+                7,
+                vec![ended(kogla, 7, NONCOMBAT)],
+                Some(false)
+            )]
+        )]
+    );
+    assert_eq!(board.runner.life(P1), 27);
+}
+
 /// The boards above as P1's client receives them. The client's animation tests read this
 /// file.
 #[test]
@@ -1600,6 +2516,27 @@ fn prevented_damage_batches_match_the_adapter_fixture() {
         "doubled_rest": doubled_rest().wire(),
         "shock_heal": shock_into("Heal").wire(),
         "shock_mending_hands": shock_into("Mending Hands").wire(),
+        "altisaur_defends": altisaur_defends().wire(),
+        "altisaur_attacks": altisaur_attacks().wire(),
+        "crusader_armors": crusader_armors().wire(),
+        "crusader_swarm": crusader_swarm().wire(),
+        "knight_then_wurm": knight_then_wurm().wire(),
+        "elves_armor": elves_armor().wire(),
+        "bears_armors": bears_armors().wire(),
+        "awe_strike_exchange": awe_strike_exchange().wire(),
+        "awe_strike_blocker": awe_strike_blocker().wire(),
+        "awe_strike_two_blockers": awe_strike_two_blockers().wire(),
+        "awe_strike_first_striker": awe_strike_first_striker().wire(),
+        "awe_strike_crusader": awe_strike_crusader().wire(),
+        "fog_two_attackers": fog_two_attackers().wire(),
+        "fog_two_targets": fog_two_targets().wire(),
+        "elves_mending_hands": elves_mending_hands().wire(),
+        "armor_then_awe_strike": armor_then_awe_strike().wire(),
+        "jace_contested": jace_contested().wire(),
+        "three_players": three_players().wire(),
+        "ballista_awe_strike": ballista_awe_strike().wire(),
+        "fight_awe_strike": fight_awe_strike().wire(),
+        "kogla_awe_strike": kogla_awe_strike().wire(),
     });
 
     const PATH: &str = concat!(

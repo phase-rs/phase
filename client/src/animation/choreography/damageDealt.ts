@@ -15,6 +15,7 @@ import { paintedPreEventSnapshot } from "./snapshots.ts";
 import { FIXED_SLAM } from "../combatStrike.ts";
 import { touchPoint } from "../swingPath.ts";
 import { showPreventionShield } from "./preventionShield.ts";
+import { burstForPreventedLead } from "./replyBurst.ts";
 
 /** Radius of a burst's bright core and ring while the number it changes is new. */
 const BURST_REACH_PX = 56;
@@ -70,6 +71,7 @@ const presentCombatDamage: Choreography = (effect, context) => {
     if (landings.followsShake(lead)) { cue(); return; }
     shield();
     if (!hurts) return;
+    burstForPreventedLead(effect, lead, context);
     knockBack();
     const at = classic.damageTargetPosition(target, true);
     if (!at) { audioManager.playSfx("DamageDealt"); return; }

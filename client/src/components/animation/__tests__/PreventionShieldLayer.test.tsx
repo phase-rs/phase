@@ -49,6 +49,7 @@ describe("PreventionShieldLayer", () => {
     expect(screen.getByText("2")).toBeInTheDocument();
     expect(screen.getByText("3")).toBeInTheDocument();
     expect(shields()[1]!.style.opacity).toBe("0");
+    expect(shields().map((shield) => shield.style.visibility)).toEqual(["visible", "hidden"]);
 
     act(() => vi.advanceTimersByTime(holdMs - 1));
     expect(screen.getByText("2")).toBeInTheDocument();
@@ -58,6 +59,7 @@ describe("PreventionShieldLayer", () => {
     act(() => vi.advanceTimersByTime(1));
     expect(screen.queryByText("2")).not.toBeInTheDocument();
     expect(screen.getByText("3")).toBeInTheDocument();
+    expect(shields()[0]!.style.visibility).toBe("visible");
     expect(cues().map(({ id }) => id)).toEqual([second!.id]);
     expect(second!.stampsAt).toBeLessThanOrEqual(performance.now());
 

@@ -218,10 +218,10 @@ describe("ParticleCanvas damage flurry", () => {
   });
 
   it("bursts a partial flurry for what landed, with one shield for the rest", () => {
-    const { painted, cues } = presented(5, 7);
+    const { painted, cues } = presented(8, 4);
 
-    expect(cues).toEqual([7]);
-    expect(impact(painted)).toEqual(impact(flurry(5)));
+    expect(cues).toEqual([4]);
+    expect(impact(painted)).toEqual(impact(flurry(8)));
     expect(impact(painted)).not.toEqual(impact(flurry(HITS)));
   });
 });

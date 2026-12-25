@@ -1196,71 +1196,11 @@ describe("a combat pair's returning hit", () => {
     };
     beforeEach(() => usePreventionCues.setState({ cues: [] }));
 
-    it("still swings, and at contact shows only the shields", () => {
-      slams.knockbacks = 0;
-      const { calls, scheduled } = present(() => boardObjectElement(), [caught(strike(X, Y)), caught(strike(Y, X))]);
-
-      expect(slams.impact).not.toBeNull();
-      expect([shields(), scheduled]).toEqual([[], []]);
-      slams.impact!();
-      expect(shields()).toEqual([[3, 0], [3, 0]]);
-      expect(calls).toEqual([]);
-      expect(slams.knockbacks).toBe(0);
-    });
-
     it("hurts as usual with what got through, and shields the rest", () => {
       const { calls } = present(() => boardObjectElement(), [caught(slamAtPlayer, 2)]);
       slams.impact!();
       expect(shields()).toEqual([[3, 0]]);
       expect(calls).toEqual(["particles.playerDamage", "landDamageHit:2:true"]);
-    });
-
-    it("shows the number of the half of an exchange that got through, and shakes for it", () => {
-      const { calls } = present(() => boardObjectElement(), [caught(strike(X, Y)), strike(Y, X)]);
-      slams.impact!();
-      expect(shields()).toEqual([[3, 0]]);
-      expect(calls).toEqual(["landDamageHit:3:false"]);
-    });
-
-    it("shows the return's shield with only the landed hit's particle and number, and no -0", () => {
-      slams.knockbacks = 0;
-      const { calls } = present(() => boardObjectElement(), [strike(X, Y), caught(strike(Y, X))]);
-
-      expect(slams.impact).not.toBeNull();
-      expect(shields()).toEqual([]);
-      slams.impact!();
-      expect(shields()).toEqual([[3, 0]]);
-      expect(calls).toEqual(["particles.slamImpact", "landDamageHit:3:false"]);
-    });
-
-    it("lays a prevented combat swing under the layer with one shield at contact and no spec", () => {
-      seed(gameState(damageSource, damageTarget), gameState(damageSource, damageTarget));
-      const calls: string[] = [];
-      const layer = layerFor("accept");
-      const effect = preventedHit(slamAtCreature, 3);
-      slams.impact = null;
-      const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
-      try {
-        presentEffect(effect, {
-          stepEffects: [effect],
-          owningStepMs: 500,
-          snapshotSeq: 1,
-          pace: 1,
-          vfxQuality: "full",
-          reduceMotion: false,
-          classic: recordingClassic(calls, boardObjectElement),
-          cardVfx: createCardVfxPresenter(() => layer.handle),
-        });
-
-        expect(usePreventionCues.getState().cues).toEqual([]);
-        expect(slams.impact).not.toBeNull();
-        slams.impact!();
-        expect(layer.specs).toEqual([]);
-        expect(calls).toEqual([]);
-        expect(shields()).toEqual([[3, 0]]);
-      } finally {
-        sfx.mockRestore();
-      }
     });
 
     it("shields at once, with a streak, a spell that nothing shows on its way", () => {

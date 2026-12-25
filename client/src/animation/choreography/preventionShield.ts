@@ -10,6 +10,8 @@ const MAX_SIZE = 92;
 const PLAYER_SIZE = 76;
 /** How far below a card's centre its shield sits, by the card's height: two cards meet with their centres close. */
 const CARD_DROP = 0.18;
+/** The lowest a shield reaches below a card's centre, by the card's height: just above the power and toughness. */
+const CARD_FLOOR = 0.38;
 
 type ShieldContext = Pick<ChoreographyContext, "classic" | "pace" | "reduceMotion">;
 
@@ -46,6 +48,6 @@ export function showPreventionShield(
   const size = card ? Math.max(MIN_SIZE, Math.min(MAX_SIZE, Math.min(card.width, card.height * 1.6) / 2)) : PLAYER_SIZE;
   const holdMs = Math.min(PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE, shieldMs) * pace;
   prevented.filter((amount) => amount > 0).forEach((amount, index) => {
-    usePreventionCues.getState().show({ target, hit: shieldHit, holdMs, at, ...("Object" in target && { on: target.Object }), drop: card ? card.height * CARD_DROP : 0, underBar: "Player" in target, amount, froms: index === 0 ? froms : [], size, speed: pace });
+    usePreventionCues.getState().show({ target, hit: shieldHit, holdMs, at, ...("Object" in target && { on: target.Object }), drop: card ? Math.min(card.height * CARD_DROP, card.height * CARD_FLOOR - size * 0.54) : 0, underBar: "Player" in target, amount, froms: index === 0 ? froms : [], size, sideBySide: !card || card.width >= size * 2, speed: pace });
   });
 }

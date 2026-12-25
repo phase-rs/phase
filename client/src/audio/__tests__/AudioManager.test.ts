@@ -6,6 +6,7 @@ import { normalizeEvents } from "../../animation/eventNormalizer";
 import type { GameEvent } from "../../adapter/types";
 import { gameObjectFactory } from "../../test/factories/gameObjectFactory";
 import { buildGameState } from "../../test/factories/gameStateFactory";
+import { stepsOf } from "../../test/preventedDamageBatches.ts";
 
 // --- Web Audio API mocks ---
 
@@ -448,10 +449,10 @@ describe("AudioManager", () => {
     await audioManager.preloadSfx();
     mockCreateBufferSource.mockClear();
 
-    audioManager.playSfxForStep([
-      { event: { type: "DamageDealt", data: { source_id: 1, target: { Player: 0 }, amount: 0, is_combat: true } }, duration: 600, prevented: [3] },
-      { event: { type: "GroupedDamageFlurry", data: { player_id: 0, source_ids: [1], total_damage: 0, hit_count: 12 } }, duration: 600, prevented: [12] },
-    ]);
+    // Fog over a swarm with one blocked attacker: both halves of the exchange and the flurry.
+    const hits = stepsOf("fog_swarm").flat().flatMap(({ effects }) => effects).filter(({ prevented }) => prevented?.length);
+    expect(hits).toHaveLength(3);
+    audioManager.playSfxForStep(hits);
 
     expect(mockCreateBufferSource).not.toHaveBeenCalled();
   });

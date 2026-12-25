@@ -885,7 +885,7 @@ describe("cardVfxSpecFor damage", () => {
       pace: 1,
       owningStepMs: 500,
     });
-    expect(cardVfxSpecFor(hit, { ...context(pre, pre), prevented: [2, 5] })).toMatchObject({ amount: 5, caught: true });
+    expect(cardVfxSpecFor(hit, { ...context(pre, pre), prevented: [1, 2] })).toMatchObject({ amount: 2, caught: true });
     expect(cardVfxSpecFor(hit, { ...context(pre, pre), prevented: [] })).toMatchObject({ amount: 0 });
     expect(cardVfxSpecFor(hit, { ...context(pre, pre), prevented: [] })).not.toHaveProperty("caught");
   });

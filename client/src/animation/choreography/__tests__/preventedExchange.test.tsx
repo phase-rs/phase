@@ -1,0 +1,366 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { TargetRef } from "../../../adapter/types.ts";
+import { audioManager } from "../../../audio/AudioManager.ts";
+import type { CardVfxLayerHandle } from "../../../components/animation/cardVfx/CardVfxLayer.tsx";
+import type { CardVfxSpec } from "../../../components/animation/cardVfx/cardVfxSpecs.ts";
+import { useGameStore } from "../../../stores/gameStore.ts";
+import { buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
+import { batch, stateFor, stepsOf } from "../../../test/preventedDamageBatches.ts";
+import { usePreventionCues } from "../../preventionCues.ts";
+import { createCardVfxPresenter } from "../../presenters/cardVfx.ts";
+import type { ChoreographyContext, ClassicPresenter, Point } from "../../presenters/types.ts";
+import type { AnimationStep, StepEffect, VfxQuality } from "../../types.ts";
+import { presentEffect } from "../index.ts";
+
+const slams = vi.hoisted(() => ({ impacts: [] as (() => void)[] }));
+
+vi.mock("../../../components/animation/CardSlamAnimation.tsx", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../components/animation/CardSlamAnimation.tsx")>();
+  return {
+    ...actual,
+    applyCombatSlam: vi.fn((_element: HTMLElement, _objectId: number, _x: number, _y: number, _pace: number, _band: unknown, hit: () => void) => {
+      slams.impacts.push(hit);
+      return () => {};
+    }),
+    applyCombatKnockback: vi.fn(() => {}),
+    applyCardSlam: vi.fn((_element: HTMLElement, _targetX: number, _targetY: number, _pace: number, onImpact: () => void) => {
+      slams.impacts.push(onImpact);
+      return true;
+    }),
+    applyCardKnockback: vi.fn(() => true),
+  };
+});
+
+type Mode = "none" | "accept";
+type BlowSpec = Extract<CardVfxSpec, { kind: "blow" }>;
+
+interface Burst {
+  source: string;
+  target: string;
+  amount: number;
+  at: Point;
+}
+
+interface Outcome {
+  shields: [string, number][];
+  bursts: [string, string, number][];
+  numbers: string[];
+  burstAt: Point[];
+}
+
+interface Layer {
+  handle: CardVfxLayerHandle;
+  specs: CardVfxSpec[];
+  atImpact: () => void;
+}
+
+/** An accepting layer: it draws its blows at the impact, not when they are offered. */
+function acceptingLayer(): Layer {
+  const specs: CardVfxSpec[] = [];
+  let pending: CardVfxSpec[] = [];
+  const handle: CardVfxLayerHandle = {
+    present(spec, _classic, onImpact) {
+      if (spec.kind === "blow") pending.push(spec);
+      else specs.push(spec);
+      onImpact?.();
+    },
+  };
+  return {
+    handle,
+    specs,
+    atImpact: () => {
+      specs.push(...pending);
+      pending = [];
+    },
+  };
+}
+
+interface MountedCards {
+  elements: Map<number, HTMLElement>;
+  rects: Map<number, DOMRect>;
+}
+
+function mountCards(cards: Record<string, string>): MountedCards {
+  const elements = new Map<number, HTMLElement>();
+  const rects = new Map<number, DOMRect>();
+  Object.keys(cards).forEach((key, index) => {
+    const id = Number(key);
+    rects.set(id, new DOMRect(60 + index * 100, 100, 60, 80));
+    const element = document.createElement("div");
+    element.setAttribute("data-permanent-card", key);
+    element.getBoundingClientRect = () => rects.get(id)!;
+    document.body.append(element);
+    elements.set(id, element);
+  });
+  return { elements, rects };
+}
+
+function classicFor(
+  effect: StepEffect,
+  cards: Record<string, string>,
+  mount: MountedCards,
+  shared: { bursts: Burst[]; numbers: string[]; scheduled: (() => void)[] },
+): ClassicPresenter {
+  const nameOf = (id: number): string => cards[String(id)] ?? `object ${id}`;
+  const targetNameOf = (target: TargetRef): string => "Object" in target ? nameOf(target.Object) : "player";
+  const rectOf = (id: number): DOMRect => mount.rects.get(id) ?? new DOMRect(0, 0, 60, 80);
+  const centerOf = (id: number): Point => {
+    const rect = rectOf(id);
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  };
+  const positionOf = (target: TargetRef): Point => "Object" in target ? centerOf(target.Object) : { x: 900, y: 300 };
+  const sourceName = effect.event.type === "DamageDealt" ? nameOf(effect.event.data.source_id) : "";
+  const targetName = effect.event.type === "DamageDealt" ? targetNameOf(effect.event.data.target) : "";
+  return {
+    damageTargetPosition: (target: TargetRef) => positionOf(target),
+    objectPosition: (id: number) => centerOf(id),
+    objectRect: (id: number) => rectOf(id),
+    snapshotRect: () => undefined,
+    center: (rect: DOMRect) => ({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }),
+    cardElement: (id: number) => mount.elements.get(id) ?? null,
+    playerHudPosition: () => ({ x: 900, y: 300 }),
+    landDamageHit: (_position: Point, amount: number, isPlayerTarget: boolean) => {
+      shared.numbers.push(`landDamageHit:${amount}:${isPlayerTarget}`);
+    },
+    spawnFloat: (_position: Point, value: number, color: string) => {
+      if (color === "#ef4444") shared.numbers.push(`float:${value}:${color}`);
+    },
+    scheduleStepTimeout: (callback: () => void) => {
+      shared.scheduled.push(callback);
+    },
+    showVignette: () => {},
+    clearVignette: () => {},
+    screenShake: () => {},
+    particles: {
+      explosion: () => {},
+      playerDamage: () => {},
+      healEffect: () => {},
+      summonBurst: () => {},
+      slamImpact: (x: number, y: number, amount: number) => {
+        shared.bursts.push({ source: sourceName, target: targetName, amount, at: { x, y } });
+      },
+      forgeStrike: () => {},
+      forgeHeat: () => {},
+      damageFlurry: () => {},
+    },
+  } as unknown as ClassicPresenter;
+}
+
+interface StepResult {
+  before: Outcome;
+  after: Outcome;
+}
+
+function runStep(
+  name: string,
+  step: AnimationStep,
+  mode: Mode,
+  options: {
+    vfxQuality?: VfxQuality;
+    reduceMotion?: boolean;
+    runScheduled?: boolean;
+    beforeFire?: (mount: MountedCards) => void;
+  } = {},
+): StepResult {
+  const { cards } = batch(name);
+  const mount = mountCards(cards);
+  const shared = { bursts: [] as Burst[], numbers: [] as string[], scheduled: [] as (() => void)[] };
+  const layer = mode === "accept" ? acceptingLayer() : undefined;
+  slams.impacts = [];
+  usePreventionCues.setState({ cues: [] });
+  const targetNameOf = (target: TargetRef): string =>
+    "Object" in target ? (cards[String(target.Object)] ?? `object ${target.Object}`) : "player";
+  const outcome = (): Outcome => {
+    const shields = usePreventionCues.getState().cues.map(({ target, amount }): [string, number] =>
+      [targetNameOf(target), amount]);
+    if (mode === "accept" && layer) {
+      const specs = layer.specs.filter((spec): spec is BlowSpec => spec.kind === "blow");
+      return {
+        shields,
+        bursts: specs.map((spec): [string, string, number] => [
+          spec.sourceId === null ? "player" : (cards[String(spec.sourceId)] ?? `object ${spec.sourceId}`),
+          targetNameOf(spec.target),
+          spec.amount,
+        ]),
+        numbers: [...shared.numbers],
+        burstAt: specs.map((spec) => spec.impactPosition ?? { x: Number.NaN, y: Number.NaN }),
+      };
+    }
+    return {
+      shields,
+      bursts: shared.bursts.map(({ source, target, amount }): [string, string, number] => [source, target, amount]),
+      numbers: [...shared.numbers],
+      burstAt: shared.bursts.map(({ at }) => at),
+    };
+  };
+  try {
+    for (const effect of step.effects) {
+      const context: ChoreographyContext = {
+        stepEffects: step.effects,
+        owningStepMs: step.duration,
+        snapshotSeq: 1,
+        pace: 1,
+        vfxQuality: options.vfxQuality ?? "full",
+        reduceMotion: options.reduceMotion ?? false,
+        classic: classicFor(effect, cards, mount, shared),
+        cardVfx: createCardVfxPresenter(() => layer?.handle ?? null),
+      };
+      presentEffect(effect, context);
+    }
+    const before = outcome();
+    options.beforeFire?.(mount);
+    for (const impact of slams.impacts.splice(0)) impact();
+    if (options.runScheduled) {
+      while (shared.scheduled.length > 0) {
+        for (const callback of shared.scheduled.splice(0)) callback();
+      }
+    }
+    layer?.atImpact();
+    return { before, after: outcome() };
+  } finally {
+    for (const element of mount.elements.values()) element.remove();
+    usePreventionCues.setState({ cues: [] });
+  }
+}
+
+function exchangeSteps(name: string, response = 0): AnimationStep[] {
+  return stepsOf(name)[response]!.filter((step) =>
+    step.effects.some(({ event }) => event.type === "DamageDealt" && "Object" in event.data.target));
+}
+
+const MODES: Mode[] = ["none", "accept"];
+
+beforeEach(() => {
+  vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+  usePreventionCues.setState({ cues: [] });
+});
+
+afterEach(() => {
+  document.body.replaceChildren();
+  usePreventionCues.getState().clear();
+  useGameStore.getState().reset();
+  vi.restoreAllMocks();
+});
+
+describe("an exchange whose lead was prevented in full", () => {
+  it.each(MODES)("shows the real hit's burst once at the shared landing: awe_strike_exchange (%s)", (mode) => {
+    const [step] = exchangeSteps("awe_strike_exchange");
+    const { before, after } = runStep("awe_strike_exchange", step!, mode);
+
+    expect(before).toMatchObject({ shields: [], bursts: [], numbers: [] });
+    expect(after.shields).toEqual([["Grizzly Bears", 3]]);
+    expect(after.bursts).toEqual([["Grizzly Bears", "Hill Giant", 2]]);
+    expect(after.numbers).toEqual(["landDamageHit:2:false"]);
+  });
+
+  it.each(MODES)("shows one exchange's burst per blocker: awe_strike_two_blockers (%s)", (mode) => {
+    const steps = exchangeSteps("awe_strike_two_blockers");
+    expect(steps).toHaveLength(2);
+    for (const step of steps) {
+      const { before, after } = runStep("awe_strike_two_blockers", step, mode);
+      const lead = step.effects.find(({ event }) => event.type === "DamageDealt" && event.data.amount === 0)!;
+      expect(before).toMatchObject({ shields: [], bursts: [], numbers: [] });
+      expect(after.shields).toEqual([["Grizzly Bears", lead.prevented![0]!]]);
+      expect(after.bursts).toEqual([["Grizzly Bears", "War Mammoth", 2]]);
+      expect(after.numbers).toEqual(["landDamageHit:2:false"]);
+    }
+  });
+
+  it.each([
+    ["awe_strike_blocker", 0, [["Hill Giant", 3]], [["Hill Giant", "War Mammoth", 3]], ["landDamageHit:3:false"]],
+    ["altisaur_defends", 0, [["Colossal Dreadmaw", 2]], [["Hill Giant", "Colossal Dreadmaw", 1]], ["landDamageHit:1:false", "float:-6:#ef4444"]],
+    ["altisaur_attacks", 0, [["Colossal Dreadmaw", 2]], [["Colossal Dreadmaw", "Hill Giant", 3]], ["landDamageHit:3:false", "float:-1:#ef4444"]],
+    ["awe_strike_crusader", 1, [], [["Mirran Crusader", "Hill Giant", 2]], ["landDamageHit:2:false", "float:-3:#ef4444"]],
+    ["awe_strike_first_striker", 1, [], [["Hill Giant", "White Knight", 3]], ["landDamageHit:3:false"]],
+  ] as [string, number, [string, number][], [string, string, number][], string[]][])(
+    "shows exactly one burst, the lead's own: %s",
+    (name, response, shields, bursts, numbers) => {
+      for (const mode of MODES) {
+        const [step] = exchangeSteps(name, response);
+        const { before, after } = runStep(name, step!, mode);
+
+        expect(before).toMatchObject({ shields: [], bursts: [], numbers: [] });
+        expect(after.shields).toEqual(shields);
+        expect(after.bursts).toEqual(bursts);
+        expect(after.numbers).toEqual(numbers);
+      }
+    },
+  );
+
+  it("shows awe_strike_first_striker's first response as a shield only", () => {
+    for (const mode of MODES) {
+      const [step] = exchangeSteps("awe_strike_first_striker", 0);
+      const { before, after } = runStep("awe_strike_first_striker", step!, mode);
+      expect(before).toMatchObject({ shields: [], bursts: [], numbers: [] });
+      expect(after.shields).toEqual([["Hill Giant", 2]]);
+      expect(after.bursts).toEqual([]);
+      expect(after.numbers).toEqual([]);
+    }
+  });
+
+  it.each(MODES)("shows fog_two_targets' exchange as two shields and no burst (%s)", (mode) => {
+    const [step] = exchangeSteps("fog_two_targets");
+    const { before, after } = runStep("fog_two_targets", step!, mode);
+
+    expect(before).toMatchObject({ shields: [], bursts: [], numbers: [] });
+    expect(after.shields).toEqual([["Grizzly Bears", 2], ["War Mammoth", 2]]);
+    expect(after.bursts).toEqual([]);
+    expect(after.numbers).toEqual([]);
+  });
+
+  it.each(MODES)("shows fight_awe_strike like awe_strike_exchange (%s)", (mode) => {
+    const [step] = exchangeSteps("fight_awe_strike");
+    const { before, after } = runStep("fight_awe_strike", step!, mode);
+
+    expect(before).toMatchObject({ shields: [], bursts: [], numbers: [] });
+    expect(after.shields).toEqual([["Grizzly Bears", 3]]);
+    expect(after.bursts).toEqual([["Grizzly Bears", "Hill Giant", 2]]);
+    expect(after.numbers).toEqual(["landDamageHit:2:false"]);
+  });
+
+  it("shows the Bears' burst when Kogla, whose own trigger started the fight, leads it for nothing", () => {
+    const { cards } = batch("kogla_awe_strike");
+    const kogla = Number(Object.keys(cards).find((key) => cards[key] === "Kogla, the Titan Ape"));
+    const pre = stateFor(cards, null);
+    // Kogla's trigger is resolving: as its source, Kogla is the half the card effects strike with.
+    useGameStore.setState({ gameState: { ...pre, stack: [buildStackEntry({ source_id: kogla })] } });
+    const [step] = exchangeSteps("kogla_awe_strike");
+    const { before, after } = runStep("kogla_awe_strike", step!, "accept");
+
+    expect(before).toMatchObject({ bursts: [], numbers: ["landDamageHit:2:false"] });
+    expect(after.shields).toEqual([["Grizzly Bears", 7]]);
+    expect(after.bursts).toEqual([["Grizzly Bears", "Kogla, the Titan Ape", 2]]);
+    expect(after.numbers).toEqual(["landDamageHit:2:false"]);
+  });
+
+  it.each(MODES)("stands the burst where the struck card is drawn at that moment (%s)", (mode) => {
+    const { cards } = batch("awe_strike_exchange");
+    const hillGiantKey = Object.keys(cards).find((key) => cards[key] === "Hill Giant");
+    if (hillGiantKey === undefined) throw new Error("no Hill Giant in the batch");
+    const hillGiant = Number(hillGiantKey);
+    const [step] = exchangeSteps("awe_strike_exchange");
+    const moved = new DOMRect(300, 200, 60, 80);
+    const { after } = runStep("awe_strike_exchange", step!, mode, {
+      beforeFire: (mount) => { mount.rects.set(hillGiant, moved); },
+    });
+
+    expect(after.bursts).toEqual([["Grizzly Bears", "Hill Giant", 2]]);
+    expect(after.burstAt).toEqual([{ x: 330, y: 240 }]);
+  });
+
+  it.each(MODES.flatMap((mode) => [
+    { mode, vfxQuality: "full" as const, reduceMotion: true },
+    { mode, vfxQuality: "minimal" as const, reduceMotion: false },
+  ]))("shows the number and no burst at $vfxQuality with $mode layer", ({ mode, vfxQuality, reduceMotion }) => {
+    const [step] = exchangeSteps("awe_strike_exchange");
+    const { after } = runStep("awe_strike_exchange", step!, mode, {
+      vfxQuality,
+      reduceMotion,
+      runScheduled: reduceMotion,
+    });
+
+    expect(after.bursts).toEqual([]);
+    expect(after.numbers).toEqual(["landDamageHit:2:false"]);
+  });
+});

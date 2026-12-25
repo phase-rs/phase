@@ -27,11 +27,17 @@ export interface PreventionCue {
   drop?: number;
   /** A player's shield hangs under the name bar, or above it where the screen ends, so name and life stay readable. */
   underBar: boolean;
-  /** The prevented amount, as the engine reported it, plus any amount whose own shield had no time left. */
+  /** The prevented amount, as the engine reported it. */
   amount: number;
   /** Where each source was, to show who was stopped. */
   froms: Point[];
   size: number;
+  /** Whether two shields of this size fit side by side here. */
+  sideBySide?: boolean;
+  /** Which half it stands on while it shares the spot with another hit's shield: the earlier hit's is on the left. */
+  side?: "left" | "right";
+  /** How long it is on screen, when that is less than its normal time. */
+  lastsMs?: number;
   speed: number;
   /** How long the shield waits for the one before it of the same hit. */
   waitMs: number;
@@ -41,10 +47,10 @@ export interface PreventionCue {
 
 interface PreventionCueStore {
   cues: PreventionCue[];
-  show: (cue: Omit<PreventionCue, "id" | "waitMs" | "stampsAt">) => void;
+  show: (cue: Omit<PreventionCue, "id" | "waitMs" | "stampsAt" | "side" | "lastsMs">) => void;
   /** The hit `next` lands on `target` in `ms`: earlier hits' shields still waiting there share that time, so each is seen before it. */
   hurry: (target: TargetRef, ms: number, next?: number) => void;
-  /** The shield stamps: it takes the place of every one before it on its target, also of one still waiting. */
+  /** The shield stamps: it takes the place of every one before it on its target, but not of the other hit's beside it. */
   stamp: (id: number) => void;
   remove: (id: number) => void;
   clear: () => void;
@@ -64,10 +70,21 @@ export const usePreventionCues = create<PreventionCueStore>((set) => ({
     // Never for an earlier hit's shields: the moment of its own hit counts, also when that hit came in an earlier batch.
     const free = cues.filter(({ hit, target }) => hit === cue.hit && sameTarget(target, cue.target)).map(({ stampsAt, holdMs }) => stampsAt + holdMs);
     const stampsAt = Math.max(now + streakMs, ...free);
-    // A hit that landed at once left an earlier hit's waiting shield no time: its amount joins this one, since the stamp would drop it unseen.
     const unseen = cues.filter((other) => other.hit !== cue.hit && other.stampsAt > stampsAt && sameTarget(other.target, cue.target));
-    const amount = unseen.reduce((sum, other) => sum + other.amount, cue.amount);
-    return { cues: [...cues.filter((other) => !unseen.includes(other)), { ...cue, amount, id: (nextId += 1), waitMs: stampsAt - streakMs - now, stampsAt }] };
+    if (!unseen.length) return { cues: [...cues, { ...cue, id: (nextId += 1), waitMs: stampsAt - streakMs - now, stampsAt }] };
+    // This hit landed at once and left an earlier hit's waiting shields no time. They take turns beside this one and are gone
+    // before it; where two don't fit, they and this one share its time.
+    const turnMs = cue.holdMs / (unseen.length + (cue.sideBySide ? 0 : 1));
+    const late = unseen.map((other, index): PreventionCue => {
+      const turn = stampsAt + index * turnMs;
+      return { ...other, id: (nextId += 1), froms: [], waitMs: turn - now, stampsAt: turn, holdMs: turnMs, lastsMs: turnMs, side: cue.sideBySide ? "left" : undefined };
+    });
+    const own = cue.sideBySide ? stampsAt : stampsAt + unseen.length * turnMs;
+    return { cues: [
+      ...cues.filter((other) => !unseen.includes(other)),
+      ...late,
+      { ...cue, id: (nextId += 1), waitMs: own - streakMs - now, stampsAt: own, ...(cue.sideBySide ? { side: "right" } : { holdMs: turnMs }) },
+    ] };
   }),
   hurry: (target, ms, next) => set(({ cues }) => {
     const now = performance.now();
@@ -81,7 +98,8 @@ export const usePreventionCues = create<PreventionCueStore>((set) => ({
   }),
   stamp: (id) => set(({ cues }) => {
     const stamped = cues.find((cue) => cue.id === id);
-    const left = cues.filter((cue) => !stamped || cue.id >= id || !sameTarget(cue.target, stamped.target));
+    const beside = (cue: PreventionCue) => stamped?.side !== undefined && cue.side !== undefined && cue.side !== stamped.side;
+    const left = cues.filter((cue) => !stamped || cue.stampsAt >= stamped.stampsAt || beside(cue) || !sameTarget(cue.target, stamped.target));
     return left.length < cues.length ? { cues: left } : {};
   }),
   remove: (id) => set(({ cues }) => ({ cues: cues.filter((cue) => cue.id !== id) })),

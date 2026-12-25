@@ -1,66 +1,8 @@
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
 import { describe, expect, it } from "vitest";
 
-import type { CombatState, GameEvent, GameState } from "../../adapter/types.ts";
-import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
-import { buildGameState } from "../../test/factories/gameStateFactory.ts";
-import { normalizeEvents } from "../eventNormalizer.ts";
+import { batch, stepsOf as normalizeBatchSteps, type Response } from "../../test/preventedDamageBatches.ts";
+import { withPreventedHits } from "../preventedHits.ts";
 import type { AnimationStep } from "../types.ts";
-
-interface Response {
-  combat: CombatState | null;
-  events: GameEvent[];
-}
-
-interface Batch {
-  viewer: number;
-  cards: Record<string, string>;
-  responses: Response[];
-}
-
-const fixturesDir = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  "../../../../fixtures/adapter-contract",
-);
-const batches = JSON.parse(
-  readFileSync(resolve(fixturesDir, "prevented_damage_batches.json"), "utf8"),
-) as Record<string, Batch>;
-
-/** Printed power and toughness of the fixture's creatures. */
-const printed: Record<string, [number, number]> = {
-  "Baneslayer Angel": [5, 5],
-  "Child of Night": [2, 1],
-  "Colossal Dreadmaw": [6, 6],
-  "Craw Wurm": [6, 4],
-  "Grizzly Bears": [2, 2],
-  "Hill Giant": [3, 3],
-  "Llanowar Elves": [1, 1],
-  "Palisade Giant": [2, 7],
-  "Rhox Faithmender": [1, 5],
-  "Serra Angel": [4, 4],
-  "War Mammoth": [3, 3],
-};
-
-function stateFor(cards: Record<string, string>, combat: CombatState | null): GameState {
-  const objects = Object.entries(cards).map(([id, name]) => {
-    const stats = printed[name];
-    if (!stats) return buildGameObject({ id: Number(id), name });
-    const [power, toughness] = stats;
-    return buildGameObject({
-      id: Number(id),
-      name,
-      power,
-      toughness,
-      base_power: power,
-      base_toughness: toughness,
-      card_types: { supertypes: [], core_types: ["Creature"], subtypes: [] },
-    });
-  });
-  return buildGameState({ objects: buildObjectMap(...objects), combat });
-}
 
 type Hit = [source: string, target: string, dealt: number, prevented: number[]];
 
@@ -92,16 +34,19 @@ function presented(steps: AnimationStep[], cards: Record<string, string>): Playe
   return { hits, shields };
 }
 
-function stepsOf(name: string, responses: Response[] = batches[name]!.responses): AnimationStep[][] {
-  const { cards } = batches[name]!;
-  return responses.map((response) => normalizeEvents(response.events, {
-    preEventState: stateFor(cards, response.combat),
-  }));
+function stepsOf(name: string, responses: Response[] = batch(name).responses): AnimationStep[][] {
+  return normalizeBatchSteps(name, { responses });
+}
+
+function idOf(cards: Record<string, string>, name: string): number {
+  const id = Object.keys(cards).find((key) => cards[key] === name);
+  if (id === undefined) throw new Error(`no ${name} in the batch`);
+  return Number(id);
 }
 
 /** Each response of the fixture batch played on its own, in presentation order. */
-function play(name: string, responses: Response[] = batches[name]!.responses): Played[] {
-  const { cards } = batches[name]!;
+function play(name: string, responses: Response[] = batch(name).responses): Played[] {
+  const { cards } = batch(name);
   return stepsOf(name, responses).map((steps) => presented(steps, cards));
 }
 
@@ -118,12 +63,33 @@ describe("prevented damage batches written by the engine", () => {
       { hits: [["Hill Giant", "player", 0, [3]], ["Grizzly Bears", "player", 1, [1]]], shields: [] },
     ]);
 
+    const fixture = batch("contested_shield");
+    const giant = idOf(fixture.cards, "Hill Giant");
+    const bears = idOf(fixture.cards, "Grizzly Bears");
+    const response = fixture.responses[0]!;
+    const played = withPreventedHits(structuredClone(response.events), response.combat);
+    expect(played.events.map((event) => {
+      switch (event.type) {
+        case "DamageDealt": return `hit:${event.data.source_id}:${event.data.amount}`;
+        case "LifeChanged": return `life:${event.data.player_id}:${event.data.amount}`;
+        case "CombatDamageDealtToPlayer": return `total:${event.data.player_id}:${event.data.total_damage}`;
+        case "CounterRemoved": return `counters:${event.data.object_id}:${event.data.count}`;
+        default: return event.type;
+      }
+    })).toEqual([
+      "ReplacementApplied",
+      `hit:${giant}:0`,
+      `life:${fixture.viewer}:-1`,
+      `hit:${bears}:1`,
+      `total:${fixture.viewer}:1`,
+    ]);
+
     const steps = stepsOf("contested_shield")[0]!;
     const stepWithHit = (source: number) => steps.find(({ effects }) =>
       effects.some(({ event }) => event.type === "DamageDealt" && event.data.source_id === source));
-    expect(stepWithHit(2)?.effects.some(({ event }) =>
-      event.type === "LifeChanged" && event.data.player_id === 1 && event.data.amount === -1)).toBe(true);
-    expect(stepWithHit(1)?.effects.some(({ event }) => event.type === "LifeChanged")).toBe(false);
+    expect(stepWithHit(bears)?.effects.some(({ event }) =>
+      event.type === "LifeChanged" && event.data.player_id === fixture.viewer && event.data.amount === -1)).toBe(true);
+    expect(stepWithHit(giant)?.effects.some(({ event }) => event.type === "LifeChanged")).toBe(false);
   });
 
   it("mixed_kinds: response 1 deals both hits; response 2 plays each share by its kind", () => {
@@ -148,7 +114,8 @@ describe("prevented damage batches written by the engine", () => {
   });
 
   it("mixed_kinds: shares without kind or ended stay whole reports, with no hit", () => {
-    const responses = structuredClone(batches.mixed_kinds!.responses);
+    const mixed = batch("mixed_kinds");
+    const responses = structuredClone(mixed.responses);
     for (const { events } of responses) {
       for (const event of events) {
         if (event.type !== "DamagePrevented") continue;
@@ -251,5 +218,154 @@ describe("prevented damage batches written by the engine", () => {
     const effect = stepsOf("shock_mending_hands")[0]!.flatMap(({ effects }) => effects)
       .find(({ event }) => event.type === "DamageDealt");
     expect(effect?.event).toMatchObject({ type: "DamageDealt", data: { is_combat: false } });
+  });
+
+  it.each([
+    ["crusader_armors", [
+      { hits: [["Mirran Crusader", "player", 0, [1, 1]]], shields: [] },
+      { hits: [["Mirran Crusader", "player", 0, [1, 1]]], shields: [] },
+    ]],
+    ["knight_then_wurm", [
+      { hits: [["White Knight", "player", 0, [1, 1]]], shields: [] },
+      { hits: [["Craw Wurm", "player", 2, [4]]], shields: [] },
+    ]],
+    ["elves_armor", [
+      { hits: [
+        ["Llanowar Elves", "player", 0, [1]],
+        ["Llanowar Elves", "player", 0, [1]],
+        ["Llanowar Elves", "player", 0, [1]],
+        ["Llanowar Elves", "player", 0, [1]],
+        ["Llanowar Elves", "player", 0, [1]],
+      ], shields: [] },
+    ]],
+    ["bears_armors", [
+      { hits: [
+        ["Grizzly Bears", "player", 0, [1, 1]],
+        ["Grizzly Bears", "player", 0, [1, 1]],
+        ["Grizzly Bears", "player", 0, [1, 1]],
+      ], shields: [] },
+    ]],
+    ["awe_strike_exchange", [
+      { hits: [["Hill Giant", "Grizzly Bears", 0, [3]], ["Grizzly Bears", "Hill Giant", 2, []]], shields: [] },
+    ]],
+    ["awe_strike_blocker", [
+      { hits: [
+        ["Hill Giant", "War Mammoth", 3, []],
+        ["War Mammoth", "Hill Giant", 0, [3]],
+        ["Llanowar Elves", "player", 1, []],
+      ], shields: [] },
+    ]],
+    ["awe_strike_two_blockers", [
+      { hits: [
+        ["War Mammoth", "Grizzly Bears", 0, [1]],
+        ["Grizzly Bears", "War Mammoth", 2, []],
+        ["War Mammoth", "Grizzly Bears", 0, [2]],
+        ["Grizzly Bears", "War Mammoth", 2, []],
+      ], shields: [] },
+    ]],
+    ["awe_strike_first_striker", [
+      { hits: [["White Knight", "Hill Giant", 0, [2]]], shields: [] },
+      { hits: [["Hill Giant", "White Knight", 3, []]], shields: [] },
+    ]],
+    ["awe_strike_crusader", [
+      { hits: [["Mirran Crusader", "Hill Giant", 0, [2]]], shields: [] },
+      { hits: [["Mirran Crusader", "Hill Giant", 2, []], ["Hill Giant", "Mirran Crusader", 3, []]], shields: [] },
+    ]],
+    ["altisaur_defends", [
+      { hits: [["Hill Giant", "Colossal Dreadmaw", 1, [2]], ["Colossal Dreadmaw", "Hill Giant", 6, []]], shields: [] },
+    ]],
+    ["altisaur_attacks", [
+      { hits: [
+        ["Colossal Dreadmaw", "Hill Giant", 3, []],
+        ["Hill Giant", "Colossal Dreadmaw", 1, [2]],
+        ["Colossal Dreadmaw", "player", 3, []],
+      ], shields: [] },
+    ]],
+    ["fog_two_attackers", [
+      { hits: [["Hill Giant", "player", 0, [3]], ["Grizzly Bears", "player", 0, [2]]], shields: [] },
+    ]],
+    ["fog_two_targets", [
+      { hits: [
+        ["Hill Giant", "player", 0, [3]],
+        ["War Mammoth", "Grizzly Bears", 0, [2]],
+        ["Grizzly Bears", "War Mammoth", 0, [2]],
+        ["War Mammoth", "player", 0, [1]],
+      ], shields: [] },
+    ]],
+    ["armor_then_awe_strike", [
+      { hits: [["Baneslayer Angel", "player", 0, [1, 4]]], shields: [] },
+    ]],
+    ["jace_contested", [
+      { hits: [["Hill Giant", "Jace Beleren", 0, [3]], ["Grizzly Bears", "Jace Beleren", 1, [1]]], shields: [] },
+    ]],
+    ["three_players", [
+      { hits: [["Hill Giant", "player", 0, [3]], ["Grizzly Bears", "player", 2, []]], shields: [] },
+    ]],
+    ["ballista_awe_strike", [
+      { hits: [["Walking Ballista", "player", 0, [1]]], shields: [] },
+      { hits: [["Walking Ballista", "player", 1, []]], shields: [] },
+    ]],
+    ["fight_awe_strike", [
+      { hits: [["Grizzly Bears", "Hill Giant", 2, []], ["Hill Giant", "Grizzly Bears", 0, [3]]], shields: [] },
+    ]],
+    ["kogla_awe_strike", [
+      { hits: [["Grizzly Bears", "Kogla, the Titan Ape", 2, []], ["Kogla, the Titan Ape", "Grizzly Bears", 0, [7]]], shields: [] },
+    ]],
+  ] as [string, Played[]][])("%s: plays the engine's hits in presentation order", (name, expected) => {
+    expect(play(name)).toEqual(expected);
+  });
+
+  it("jace_contested: the counter removal sits between the prevented Giant and the Bears' hit", () => {
+    const fixture = batch("jace_contested");
+    const giant = idOf(fixture.cards, "Hill Giant");
+    const bears = idOf(fixture.cards, "Grizzly Bears");
+    const jace = idOf(fixture.cards, "Jace Beleren");
+    const steps = stepsOf("jace_contested")[0]!;
+    const giantStep = steps.findIndex(({ effects }) =>
+      effects.some(({ event }) => event.type === "DamageDealt" && event.data.source_id === giant));
+    const counterStep = steps.findIndex(({ effects }) =>
+      effects.some(({ event }) => event.type === "CounterRemoved" && event.data.object_id === jace));
+    const bearsStep = steps.findIndex(({ effects }) =>
+      effects.some(({ event }) => event.type === "DamageDealt" && event.data.source_id === bears));
+    expect([giantStep, counterStep, bearsStep]).toEqual([0, 1, 2]);
+    expect(steps[giantStep]!.effects.some(({ event }) => event.type === "CounterRemoved")).toBe(false);
+  });
+
+  it("three_players: the life loss joins the Bears' hit, not the prevented Giant's", () => {
+    const fixture = batch("three_players");
+    const giant = idOf(fixture.cards, "Hill Giant");
+    const bears = idOf(fixture.cards, "Grizzly Bears");
+    const steps = stepsOf("three_players")[0]!;
+    const stepWithHit = (source: number) => steps.find(({ effects }) =>
+      effects.some(({ event }) => event.type === "DamageDealt" && event.data.source_id === source));
+    expect(stepWithHit(bears)?.effects.some(({ event }) =>
+      event.type === "LifeChanged" && event.data.player_id === 2 && event.data.amount === -2)).toBe(true);
+    expect(stepWithHit(giant)?.effects.some(({ event }) => event.type === "LifeChanged")).toBe(false);
+  });
+
+  it("elves_mending_hands: twelve attackers become one flurry with 8 dealt and 4 prevented", () => {
+    expect(play("elves_mending_hands")).toEqual([{ hits: [], shields: [] }]);
+    const flurries = stepsOf("elves_mending_hands")[0]!.flatMap(({ effects }) => effects)
+      .filter(({ event }) => event.type === "GroupedDamageFlurry");
+    expect(flurries).toHaveLength(1);
+    expect(flurries[0]).toMatchObject({
+      event: { data: { total_damage: 8, hit_count: 12 } },
+      prevented: [4],
+    });
+  });
+
+  it("ballista_awe_strike: both hits are noncombat", () => {
+    for (const response of stepsOf("ballista_awe_strike")) {
+      const hit = response.flatMap(({ effects }) => effects)
+        .find(({ event }) => event.type === "DamageDealt");
+      expect(hit?.event).toMatchObject({ type: "DamageDealt", data: { is_combat: false } });
+    }
+  });
+
+  it("fight_awe_strike: both hits are noncombat", () => {
+    const hits = stepsOf("fight_awe_strike")[0]!.flatMap(({ effects }) => effects)
+      .filter(({ event }) => event.type === "DamageDealt");
+    expect(hits).toHaveLength(2);
+    for (const hit of hits) expect(hit.event).toMatchObject({ type: "DamageDealt", data: { is_combat: false } });
   });
 });

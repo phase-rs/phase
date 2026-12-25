@@ -1,21 +1,9 @@
 import { motion, useReducedMotion } from "framer-motion";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
-import type { ObjectId } from "../../adapter/types.ts";
-import type { Point } from "../../animation/presenters/types.ts";
-import { paintedSwing, travellingCard } from "./CardSlamAnimation.tsx";
-import { permanentSurface } from "./cardVfx/cardAnchors.ts";
+import { cardCentre } from "./paintedCard.ts";
 import { PREVENTION_SHIELD_FADE, PREVENTION_SHIELD_MS, streakMsOf, usePreventionCues, type PreventionCue } from "../../animation/preventionCues.ts";
-
-/** Where the protected card is drawn this frame: its swing's copy, or itself. */
-function cardCentre(id: ObjectId): Point | null {
-  const flying = travellingCard(id);
-  if (flying) return { x: flying.x, y: flying.y };
-  const card = permanentSurface(id);
-  const box = card && paintedSwing(card).getBoundingClientRect();
-  return box && box.width > 0 ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : null;
-}
 
 /** The top of a player's shield: under their plate, or above it when it would leave the screen there. */
 function playerShieldTop({ at, size }: PreventionCue, height: number): number {
@@ -25,16 +13,24 @@ function playerShieldTop({ at, size }: PreventionCue, height: number): number {
 
 const SHIELD = "M50 4 92 18v32c0 28-19 45-42 54C27 95 8 78 8 50V18z";
 
+/** How far from its spot a shield stands, in shield widths. */
+const SIDE_OFFSET = { left: -0.5, right: 0.5 };
+
 function Shield({ cue }: { cue: PreventionCue }) {
   const reduced = useReducedMotion();
   const remove = usePreventionCues((s) => s.remove);
   const stamp = usePreventionCues((s) => s.stamp);
   // `speed` is the pace multiplier: a slower game holds the shield longer.
   const streakMs = streakMsOf(cue);
-  const shieldMs = PREVENTION_SHIELD_MS * cue.speed;
+  const shieldMs = cue.lastsMs ?? PREVENTION_SHIELD_MS * cue.speed;
   const delayMs = cue.waitMs + streakMs;
+  // A browser holds a delayed animation on its first keyframe, so a shield still waiting is hidden, not only transparent.
+  const [waiting, setWaiting] = useState(delayMs > 0);
   useEffect(() => {
-    const stamps = setTimeout(() => stamp(cue.id), delayMs);
+    const stamps = setTimeout(() => {
+      setWaiting(false);
+      stamp(cue.id);
+    }, delayMs);
     const leaves = setTimeout(() => remove(cue.id), delayMs + shieldMs);
     return () => {
       clearTimeout(stamps);
@@ -59,7 +55,7 @@ function Shield({ cue }: { cue: PreventionCue }) {
 
   const height = cue.size * 1.08;
   const top = cue.underBar ? playerShieldTop(cue, height) : cue.at.y + (cue.drop ?? 0) - height / 2;
-  const centre = { x: cue.at.x, y: top + height / 2 };
+  const centre = { x: cue.at.x + (cue.side ? SIDE_OFFSET[cue.side] * cue.size : 0), y: top + height / 2 };
   return (
     <>
       {cue.froms.length > 0 && (
@@ -85,7 +81,7 @@ function Shield({ cue }: { cue: PreventionCue }) {
       <motion.div
         data-prevention-shield
         className="absolute flex items-center justify-center font-extrabold"
-        style={{ left: centre.x - cue.size / 2, top, width: cue.size, height, fontSize: cue.size * 0.44 }}
+        style={{ left: centre.x - cue.size / 2, top, width: cue.size, height, fontSize: cue.size * 0.44, visibility: waiting ? "hidden" : "visible" }}
         // It is there on the frame of the hit; only its stamp takes a moment to settle.
         initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 1.5 }}
         animate={reduced ? { opacity: [0, 1, 1, 0] } : { opacity: [0.7, 1, 1, 0], scale: [1.5, 0.94, 1, 1] }}

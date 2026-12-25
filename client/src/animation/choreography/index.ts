@@ -31,6 +31,7 @@ import { presentDamagePrevented } from "./damagePrevented.ts";
 import { presentDestruction } from "./destruction.ts";
 import { presentGroupedDamageFlurry } from "./groupedDamageFlurry.ts";
 import { makeWayForShield, showPreventionShield } from "./preventionShield.ts";
+import { burstForPreventedLead } from "./replyBurst.ts";
 import { presentLifeChanged } from "./lifeChanged.ts";
 import { presentMelded } from "./melded.ts";
 import { presentPowerToughnessChanged } from "./powerToughnessChanged.ts";
@@ -292,6 +293,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
           context.classic.spawnFloat(position, -event.data.amount, "#ef4444");
           return;
         }
+        burstForPreventedLead(effect, lead, { ...context, landings });
         context.classic.landDamageHit(
           position,
           event.data.amount,
