@@ -32,20 +32,21 @@ jobs:
       - name: Extract and profile
         env:
           PROPTEST_CASES: "32"
+          RUST_MIN_STACK: "16777216"
         run: |
           set +e
           mkdir -p target out
           sudo apt-get update -qq && sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" binutils > /dev/null
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
           cargo-nextest nextest list --profile ci --archive-file nextest-archive.tar.zst --extract-to target --list-type binaries-only > /dev/null
-          bin() { find "$PWD/target" -type f -perm -u+x -name "$1-*" ! -name '*.*' | head -n 1; }
+          bin() { find "$PWD/target" -type f -perm -u+x -name "$1-*" ! -name '*.*' ! -path '*/state-codec/*' | head -n 1; }
           prof() {
             local tag=$1 b dir=$3 name=$4
             b=$(bin "$2")
             (cd "$dir" && NEXTEST=1 perf record -q -e cpu-clock -F 199 --call-graph fp -o "/tmp/$tag.data" -- "$b" --exact "$name") > "out/$tag.run" 2>&1
             perf report -i "/tmp/$tag.data" --no-children -g none --percent-limit 0.3 --stdio 2>/dev/null > "out/$tag.self"
             perf report -i "/tmp/$tag.data" --children -g none --percent-limit 1.5 --stdio 2>/dev/null > "out/$tag.incl"
-            echo "$tag $b $(grep -a 'test result' "out/$tag.run")"
+            grep -q "1 passed" "out/$tag.run" || echo "::error::$tag did not run its test"; echo "$tag $b $(grep -a 'test result' "out/$tag.run")"
           }
           E=crates/engine; A=crates/phase-ai
           prof may integration $E mandatory_loop_draws::a_may_answered_every_cycle_is_not_a_draw &
