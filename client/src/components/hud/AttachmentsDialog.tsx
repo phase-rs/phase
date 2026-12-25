@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 
 import type { ObjectId, PlayerId } from "../../adapter/types.ts";
-import { useOwnSeat } from "../../hooks/usePlayerId.ts";
+import { useOwnSeat } from "../../hooks/useOwnSeat.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
 import { DialogShell } from "../modal/DialogShell.tsx";

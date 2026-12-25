@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { useGameStore } from "../../stores/gameStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
-import { useOwnSeat, usePlayerId } from "../usePlayerId";
+import { useOwnSeat } from "../useOwnSeat";
+import { usePlayerId } from "../usePlayerId";
 
 describe("useOwnSeat", () => {
   beforeEach(() => {

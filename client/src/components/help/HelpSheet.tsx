@@ -9,7 +9,8 @@ import {
   exportAuthoritativeGameStateZip,
 } from "../../services/gameStateExport.ts";
 import { downloadCurrentReplay } from "../../services/replayExport.ts";
-import { useCanActForWaitingState, useOwnSeat } from "../../hooks/usePlayerId.ts";
+import { useOwnSeat } from "../../hooks/useOwnSeat.ts";
+import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { canExportAuthoritativeState, useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 

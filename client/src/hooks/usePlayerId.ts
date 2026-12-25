@@ -55,14 +55,6 @@ export function usePlayerId(): PlayerId {
   return resolveLocalSeat(gameMode, activePlayerId, PLAYER_ID);
 }
 
-/** The seat that "you" names in text; `undefined` for a watcher, who has none. A knocked-out
- *  player keeps theirs, which is why this asks the game mode and not `useSpectatorMode()`. */
-export function useOwnSeat(): PlayerId | undefined {
-  const gameMode = useGameStore((s) => s.gameMode);
-  const playerId = usePlayerId();
-  return gameMode === "spectate" ? undefined : playerId;
-}
-
 /** Non-React getter for use in plain functions (autoPass, gameLoopController). */
 export function getPlayerId(): PlayerId {
   return currentLocalPlayerId();

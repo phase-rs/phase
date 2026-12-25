@@ -12,7 +12,7 @@ import type {
 import { announcedSince, arrivedNow, type EventArrival } from "../../animation/announcedEvents.ts";
 import { handleOwnedLocalEngineFailure, isEnginePanic } from "../../game/engineRecovery.ts";
 import { playContestCue } from "../../game/contestAudio.ts";
-import { useOwnSeat } from "../../hooks/usePlayerId.ts";
+import { useOwnSeat } from "../../hooks/useOwnSeat.ts";
 import { CONTEST_RESULT_BANNER_MS, useContestStore, type ContestAnnouncement } from "../../stores/contestStore.ts";
 import { currentEngineClaim, isEngineRecovering, isStateLostError } from "../../stores/engineRecoveryGate.ts";
 import {
