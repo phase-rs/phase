@@ -7077,6 +7077,8 @@ impl AdvanceOperands for GameEvent {
                 source_id,
                 target,
                 amount,
+                hits: _,
+                is_combat: _,
             } => {
                 source_id.operands(f);
                 target.operands(f);
