@@ -6848,7 +6848,7 @@ fn build_continuous_clause(
     // and a Licid would regain the ability it is printed to lose while still an
     // Aura. Only fires when NO duration was parsed, so an explicit turn-scoped
     // loss would keep its stated duration. Mirrors the Suspend precedent above
-    // and the `build_become_clause` (CR 611.2b) default-permanent rule rather
+    // and the `build_become_clause` (CR 611.2a) default-permanent rule rather
     // than flipping the global `effect.rs` fallback.
     //
     // Gated on the affected set being the SOURCE ITSELF, exactly like the
