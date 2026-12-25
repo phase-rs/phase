@@ -2323,6 +2323,18 @@
       "more": "Payer encore une fois ({{total}} au total)",
       "stop": "Arrêter à {{declared}}"
     },
+    "teamwork": {
+      "question": "Utiliser le travail d’équipe {{power}} ?",
+      "pay": "Utiliser le travail d’équipe {{power}}",
+      "description": "Engagez n’importe quel nombre de créatures que vous contrôlez dont la force totale est supérieure ou égale à {{power}}",
+      "without": "Continuer sans travail d’équipe"
+    },
+    "conspire": {
+      "question": "Conspiration ?",
+      "pay": "Conspiration",
+      "description": "Engagez deux créatures dégagées que vous contrôlez qui partagent chacune une couleur avec ce sort",
+      "without": "Continuer sans conspiration"
+    },
     "casualty": {
       "question": "Payer victime {{power}} ?",
       "pay": "Payer victime {{power}}",
