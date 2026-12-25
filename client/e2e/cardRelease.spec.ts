@@ -834,6 +834,18 @@ test.describe("desktop, a second drop during the first flight", () => {
     await page.mouse.move(await centre(second) - 5, from.y, { steps: 12 });
     await page.waitForTimeout(500);
     await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
+    // A real clock moves on within a frame. Motion drops a render asked for twice at one timestamp, so on a
+    // frozen clock it leaves the transform it cleared for measuring at "none".
+    await page.evaluate(() => {
+      const now = performance.now.bind(performance);
+      let last = -1;
+      let calls = 0;
+      performance.now = () => {
+        const time = now();
+        if (time !== last) { last = time; calls = 0; }
+        return time + Math.min(++calls * 0.001, 8);
+      };
+    });
 
     /** Let go, and step to the frame that shows the new order. The card's place one frame before it. */
     const drop = async (expected: number[]) => {
@@ -860,14 +872,14 @@ test.describe("desktop, a second drop during the first flight", () => {
     const before = await drop(latest);
 
     const path = [await faceX(flying)];
-    // The flight is still speeding up, so this frame moves it 8 to 20 px. Jumping to the new slot moved it 42 px and back.
-    expect.soft(Math.abs(path[0] - before), "it starts from where it is painted").toBeLessThan(cardWidth / 5);
+    expect(Math.abs(path[0] - before), "it starts from where it is painted").toBeLessThan(cardWidth / 8);
     for (let i = 0; i < 90; i++) {
       await page.clock.runFor(16);
       path.push(await faceX(flying));
     }
     const walked = path.slice(1).reduce((sum, x, i) => sum + Math.abs(x - path[i]), 0);
-    expect(walked - Math.abs(path[path.length - 1] - path[0]), "it turned round on its way").toBeLessThan(cardWidth / 25);
+    // Two movements at once carried the card 3 px past its slot and back.
+    expect(walked - Math.abs(path[path.length - 1] - path[0]), "it turned round on its way").toBeLessThan(cardWidth / 50);
     expect(Math.abs(path[path.length - 1] - thirdSlot), "it rests in its latest slot").toBeLessThan(2);
 
     // All of it before the engine answered the first drop. That answer changes nothing on screen.
