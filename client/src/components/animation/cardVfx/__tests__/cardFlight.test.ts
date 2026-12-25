@@ -8,7 +8,7 @@ import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
 import { recordDrawRelease, resetDrawApproachEstimate } from "../../../../animation/drawApproach.ts";
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
 import type { Aim, CardPose } from "../cardAnchors.ts";
-import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS, type BoardFlightWash } from "../../../../animation/boardMotion.ts";
+import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS, boardFlightMs, type BoardFlightWash } from "../../../../animation/boardMotion.ts";
 import {
   QUIET_REMOVAL_DRAIN_MS, QUIET_REMOVAL_FLIGHT_MS, QUIET_REMOVAL_GROW,
   QUIET_REMOVAL_LEAD_MS, QUIET_REMOVAL_LIFT_MS, QUIET_REMOVAL_LIFT_PX,
@@ -218,6 +218,65 @@ it("releases a committed board flight at landing, before dispose and any later a
   expect(complete).toHaveBeenCalledTimes(1);
   harness.flight.dispose(true);
   expect(complete).toHaveBeenCalledTimes(1);
+});
+
+it("fades a committed resolve-spell board flight to 0.7 scale with no press, touchdown or dust, releasing once at its duration", () => {
+  const complete = vi.fn();
+  const harness = fly(
+    { from: "Stack", to: "Graveyard", ownerId: 0 },
+    {
+      aim: () => own(TO),
+      board: { mode: "resolve-spell", complete, signal: new AbortController().signal },
+      onRelease: (reason) => {
+        if (reason === "land") complete();
+      },
+    },
+  );
+  const duration = boardFlightMs("resolve-spell");
+  const mesh = card(harness.host);
+  harness.frame(0);
+  harness.frame(duration / 2);
+  expect(harness.touchdowns).toEqual([]);
+  expect(harness.releases).toEqual([]);
+  expect(mesh.material.uniforms.uAlpha.value).toBeCloseTo(0.5, 6);
+  const w = FROM.w + (TO.w - FROM.w) * 0.5;
+  const h = FROM.h + (TO.h - FROM.h) * 0.5;
+  expect(mesh.scale.x).toBeCloseTo(w * 0.85, 4);
+  expect(mesh.scale.y).toBeCloseTo(h * 0.85, 4);
+  expect(harness.frame(duration - 1)).toBe(true);
+  expect(harness.releases).toEqual([]);
+  expect(harness.frame(duration + 1)).toBe(false);
+  expect(harness.releases).toEqual(["land"]);
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(harness.touchdowns).toEqual([]);
+});
+
+it("flies a committed cast board flight on the smoothstep with its swell, no touchdown and one release at its duration", () => {
+  const complete = vi.fn();
+  const harness = fly(
+    { from: "Hand", to: "Stack", ownerId: 0 },
+    {
+      aim: () => own(TO),
+      board: { mode: "cast", complete, signal: new AbortController().signal },
+      onRelease: (reason) => {
+        if (reason === "land") complete();
+      },
+    },
+  );
+  const duration = boardFlightMs("cast");
+  const mesh = card(harness.host);
+  harness.frame(0);
+  harness.frame(duration / 2);
+  expect(harness.touchdowns).toEqual([]);
+  expect(mesh.position.x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * 0.5, 6);
+  expect(mesh.scale.x).toBeCloseTo((FROM.w + (TO.w - FROM.w) * 0.5) * 1.04, 4);
+  expect(mesh.scale.y).toBeCloseTo((FROM.h + (TO.h - FROM.h) * 0.5) * 1.04, 4);
+  expect(mesh.material.uniforms.uAlpha.value).toBe(1);
+  expect(harness.frame(duration - 1)).toBe(true);
+  expect(harness.frame(duration + 1)).toBe(false);
+  expect(harness.releases).toEqual(["land"]);
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(harness.touchdowns).toEqual([]);
 });
 
 it("calls onTouchdown once at a resolve-permanent touchdown, never for a cast, and not on an abort", () => {

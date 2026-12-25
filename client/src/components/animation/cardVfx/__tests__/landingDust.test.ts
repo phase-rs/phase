@@ -65,4 +65,26 @@ describe("landing dust", () => {
     const defaultPoints = defaultHost.scene.getObjectByName("landing-dust") as Points;
     expect(defaultPoints.geometry.getAttribute("position").count).toBe(110);
   });
+
+  it("samples the dust around the landing footprint with outward velocities", () => {
+    const effectHost = host();
+    const pose = { x: 300, y: 400, w: 120, h: 90, angleDeg: 0 };
+    createLandingDust(effectHost, pose, null, 1, 1, 150);
+    const points = effectHost.scene.getObjectByName("landing-dust") as Points;
+    const positions = points.geometry.getAttribute("position");
+    const velocities = points.geometry.getAttribute("aVel");
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (let i = 0; i < positions.count; i += 1) {
+      const x = positions.getX(i);
+      const y = -positions.getY(i);
+      xs.push(x);
+      ys.push(y);
+      expect(Math.abs(x - pose.x)).toBeLessThanOrEqual(pose.w / 2 + 1e-6);
+      expect(Math.abs(y - pose.y)).toBeLessThanOrEqual(pose.h / 2 + 1e-6);
+      expect(Math.hypot(velocities.getX(i), velocities.getY(i))).toBeGreaterThan(0);
+    }
+    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(pose.w * 0.9);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(pose.h * 0.9);
+  });
 });
