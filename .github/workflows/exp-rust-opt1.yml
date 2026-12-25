@@ -1,0 +1,247 @@
+# Throwaway timing run; never merge.
+name: Experiment - Rust tests at opt-level 1
+on:
+  push:
+    branches: [exp/rust-tests-opt1]
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+  CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+jobs:
+  rust-test-build:
+    name: Rust tests (build archive)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - &free_runner_disk_cleanup
+        name: Free runner disk for Rust test linking and extraction
+        # Keep Rust caches intact and reclaim only unused hosted-image payloads
+        # before linking or extracting the test archive, and before
+        # setup-rust-toolchain restores/saves Cargo state.
+        #
+        # The cleanup takes ~2 minutes in every Rust test job, so it runs only
+        # when space is short. The archive build is the largest user at ~50 GB;
+        # hosted runners start with 86-89 GB free.
+        run: |
+          echo "Disk before cleanup:"
+          df -h /
+
+          free_gb=$(df --output=avail --block-size=1G / | tail -n 1 | tr -d ' ')
+          if [ "$free_gb" -ge 70 ]; then
+            echo "${free_gb} GB free; skipping cleanup."
+            exit 0
+          fi
+
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+
+          if command -v docker >/dev/null 2>&1; then
+            docker system prune --all --force || true
+          fi
+
+          echo "Disk after cleanup:"
+          df -h /
+
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          target: wasm32-unknown-unknown
+          cache-shared-key: rust-debug
+          cache-save-if: false
+
+      - run: echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+
+      - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2.90.0
+        with:
+          tool: cargo-nextest
+
+      - name: Add swap for parallel test-binary compilation
+        id: swap
+        # Parallel test compilation can exceed the runner's 16 GB. Extra swap
+        # is best-effort so the memory-limited build can still run if it fails.
+        continue-on-error: true
+        run: |
+          cat /proc/vmstat > "$RUNNER_TEMP/vmstat-before-build"
+          df -h /
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          swapon --show
+          free -h
+
+      - name: Limit archive build concurrency and memory
+        # Runners with built-in swap have also disappeared during compilation.
+        # Leave room for the runner agent by limiting the build on every host.
+        run: |
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+          # Cap the build 2.5 GB below the machine's memory. If it needs more, the
+          # kernel kills a compiler instead of starving the runner, and the log survives.
+          cgroup=/sys/fs/cgroup/archive-build
+          sudo mkdir "$cgroup"
+          awk '/^MemTotal:/ { printf "%d\n", ($2 - 2500000) * 1024 }' /proc/meminfo | sudo tee "$cgroup/memory.max"
+          echo "BUILD_CGROUP=$cgroup" >> "$GITHUB_ENV"
+
+      - name: Record archive runner state
+        run: |
+          {
+            echo "swap step: ${{ steps.swap.outcome }}"
+            swapon --show
+            free -m
+            df -h /
+            lsblk
+            sudo dmsetup table
+            sudo dmsetup status
+            cat /sys/fs/cgroup/archive-build/memory.max
+            systemctl is-active systemd-oomd earlyoom
+            sudo dmesg | tail -n 40
+          } > "$RUNNER_TEMP/runner-state.txt" 2>&1 || true
+          cat "$RUNNER_TEMP/runner-state.txt"
+
+      - name: Upload the runner state
+        # Uploaded before the build because a lost runner's log is gone.
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: archive-build-runner-state-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runner-state.txt
+          retention-days: 7
+
+      - name: Build test archive
+        id: test-archive
+        # This is the only Rust test compilation. The archive includes all
+        # test binaries and their runtime dependencies for the shard jobs.
+        run: |
+          while sleep 15; do
+            echo "[build memory] $(cat "$BUILD_CGROUP/memory.current") swap $(cat "$BUILD_CGROUP/memory.swap.current") $(grep MemAvailable /proc/meminfo) $(head -n 1 /proc/pressure/io) $(df --output=avail -h / | tail -n 1)"
+          done &
+          sampler=$!
+          trap 'kill "$sampler"; cat "$BUILD_CGROUP/memory.events"' EXIT
+          echo $$ | sudo tee "$BUILD_CGROUP/cgroup.procs" > /dev/null
+          cargo nextest archive --profile ci --workspace --exclude phase-tauri --features engine/proptest --archive-file nextest-archive.tar.zst
+
+      - name: Report memory and disk use from the archive build
+        # /proc/vmstat counts from boot, so print the change since just before the
+        # build. The counters cover the whole system: nonzero pswpout means pages
+        # were swapped out during the build, not that it would have failed without swap.
+        if: always() && steps.test-archive.outcome != 'skipped'
+        run: |
+          df -h /
+          free -h
+          awk '$1 ~ /^(pswpin|pswpout|oom_kill)$/ {
+            if (NR == FNR) before[$1] = $2
+            else print $1, $2 - before[$1]
+          }' "$RUNNER_TEMP/vmstat-before-build" /proc/vmstat
+
+      - name: Build binaries launched by integration tests
+        # `CARGO_BIN_EXE_*` embeds target/debug paths. Nextest's archive does
+        # not preserve those launcher paths, so share the binaries the
+        # integration tests execute directly with every shard. This list and the
+        # two below must cover every such binary: a launcher added here must also
+        # be uploaded and made executable below, or the shard fails on the leg
+        # that was missed rather than on the one that was added.
+        # `crates/phase-ai/tests/gate_cli.rs` reds when they fall behind.
+        run: |
+          cargo build -p probe-pin
+          cargo build -p phase-ai --bin ai-commander --bin ai-duel --bin ai-gate
+
+      - name: Upload test archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nextest-archive
+          path: nextest-archive.tar.zst
+          compression-level: 0
+          retention-days: 1
+
+      - name: Upload test runtime binaries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-runtime-binaries
+          path: |
+            target/debug/probe-pin
+            target/debug/ai-commander
+            target/debug/ai-duel
+            target/debug/ai-gate
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  rust-test:
+    name: Rust tests (shard ${{ matrix.shard }}/5)
+    needs: rust-test-build
+    runs-on: ubuntu-latest
+    # A shard hit the 30-minute ceiling after over 10 minutes of archive setup;
+    # allow 45 minutes for setup, extraction, and test execution.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - *free_runner_disk_cleanup
+
+      # Some snapshot tests query Cargo metadata at runtime. This makes Cargo
+      # available but does not build test binaries; those come from the archive.
+      # Do not restore or save a Rust target cache: the archive is the cache.
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          target: wasm32-unknown-unknown
+          cache: false
+
+      - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2.90.0
+        with:
+          tool: cargo-nextest
+
+      - name: Download test archive
+        id: test-archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nextest-archive
+
+      - name: Download test archive again if the first copy was cut off
+        # The action can stop partway through these large files and still pass.
+        # It sets download-path only once the whole file has arrived.
+        if: steps.test-archive.outputs.download-path == ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nextest-archive
+
+      - name: Prepare test archive destination
+        run: mkdir -p target
+
+      - name: Download test runtime binaries
+        id: test-binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: test-runtime-binaries
+          path: target/debug
+
+      - name: Download test runtime binaries again if the first copy was cut off
+        if: steps.test-binaries.outputs.download-path == ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: test-runtime-binaries
+          path: target/debug
+
+      - name: Restore test runtime binary permissions
+        # Actions artifacts preserve file contents but not executable bits.
+        run: chmod +x target/debug/probe-pin target/debug/ai-commander target/debug/ai-duel target/debug/ai-gate
+
+      - name: Run tests
+        # The archive retains build options. Each shard only extracts it and
+        # executes its partition; it does not invoke Cargo or compile Rust.
+        # PROPTEST_CASES split: PRs run a smaller case count for fast feedback;
+        # pushes to main run the default (256) so any property regression is
+        # caught before it lands on the branch that feeds staging/preview.
+        env:
+          PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '256' }}
+        run: cargo-nextest nextest run --profile ci --partition count:${{ matrix.shard }}/5 --archive-file nextest-archive.tar.zst --extract-to target --status-level slow --final-status-level slow
+
