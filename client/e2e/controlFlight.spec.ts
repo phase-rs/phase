@@ -10,7 +10,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { openOnlineFixture } from "./onlineGameFixture";
 
 const CARD = 101;
-const { state: nativeState } = JSON.parse(
+const { data: { state: nativeState } } = JSON.parse(
   readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"),
 ) as { data: { state: Record<string, unknown> } };
 const nativeObject = JSON.parse(

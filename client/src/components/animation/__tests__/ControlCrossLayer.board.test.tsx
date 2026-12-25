@@ -48,7 +48,7 @@ function token(id: ObjectId, controller: PlayerId = 0, extra: Partial<GameObject
   const creature = { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] };
   return buildGameObject({
     id, owner: controller, controller, name: "Grizzly Bears", zone: "Battlefield",
-    power: 2, toughness: 2, base_power: 2, base_toughness: 2, card_types: creature, base_card_types: creature,
+    power: 2, toughness: 2, base_power: 2, base_toughness: 2, card_types: creature,
     color: ["Green"], base_color: ["Green"], keywords: [], base_keywords: [],
     is_token: true, display_source: "Token", ...extra,
   });
@@ -58,7 +58,7 @@ function aura(id: ObjectId, host: ObjectId, controller: PlayerId = 0, extra: Par
   const enchantment = { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura"] };
   return buildGameObject({
     id, owner: controller, controller, name: "Pacifism", zone: "Battlefield",
-    card_types: enchantment, base_card_types: enchantment, attached_to: { type: "Object", data: host }, ...extra,
+    card_types: enchantment, attached_to: { type: "Object", data: host }, ...extra,
   });
 }
 
