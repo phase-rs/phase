@@ -61,6 +61,7 @@ use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, submit_interaction,
 };
 use engine::game::keywords::stack_has_split_second;
+use engine::game::layers::{flush_layers, mark_layers_full};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -546,6 +547,63 @@ fn samut_responses(scenario: &mut GameScenario) -> (ObjectId, ObjectId, ObjectId
     (shock, pyromancer, mountain)
 }
 
+const ELECTRODOMINANCE: &str = "Electrodominance deals X damage to any target. You may cast a spell with mana value X or less from your hand without paying its mana cost.";
+
+fn add_electrodominance(scenario: &mut GameScenario, caster: PlayerId) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(caster, "Electrodominance", true, ELECTRODOMINANCE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{X}{R}{R}"))
+        .id()
+}
+
+fn life_of(state: &GameState, player: PlayerId) -> i32 {
+    state
+        .players
+        .iter()
+        .find(|p| p.id == player)
+        .map(|p| p.life)
+        .expect("player must exist")
+}
+
+fn electro_board_with_samut() -> (GameScenario, ObjectId, ObjectId, ObjectId) {
+    let (mut scenario, samut) = samut_board();
+    let electro = add_electrodominance(&mut scenario, P0);
+    let bolt = red_spell(&mut scenario, P0, BOLT, CoreType::Instant, &[]);
+    // {2}{R}{R} leaves one red mana for Bolt after Electrodominance resolves.
+    seed_mana(&mut scenario, P0, &[ManaType::Red; 5]);
+    (scenario, samut, electro, bolt)
+}
+
+fn electro_board_without_samut() -> (GameScenario, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let electro = add_electrodominance(&mut scenario, P0);
+    let bolt = red_spell(&mut scenario, P0, BOLT, CoreType::Instant, &[]);
+    // Exactly {2}{R}{R}; CR 608.2g casts Bolt without paying its mana cost.
+    seed_mana(&mut scenario, P0, &[ManaType::Red; 4]);
+    (scenario, electro, bolt)
+}
+
+fn pass_priority_until(runner: &mut GameRunner, done: impl Fn(&GameState) -> bool) {
+    for _ in 0..8 {
+        if done(runner.state()) {
+            return;
+        }
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "expected Priority while settling, got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass priority while settling");
+    }
+    panic!(
+        "never reached the expected state: {:?}",
+        runner.state().waiting_for
+    );
+}
+
 fn stack_ids(state: &GameState) -> Vec<ObjectId> {
     state.stack.iter().map(|entry| entry.id).collect()
 }
@@ -1029,6 +1087,312 @@ fn samut_split_second_refuses_equip_station_and_saddle() {
         other_reasons.is_empty(),
         "refused for a reason other than split second: {other_reasons:?}"
     );
+}
+
+/// CR 702.61a + CR 608.2n: Electrodominance stays on the rules stack until the
+/// final part of resolution. `resolve_top` stores its entry in
+/// `resolving_stack_entry` while it resolves.
+/// CR 608.2g + CR 702.61a: Electrodominance's resolution-time cast offer filters
+/// out the hand spell while the prohibition holds; once it leaves the stack,
+/// Bolt is castable again.
+#[test]
+fn samut_split_second_stops_casting_during_its_own_resolution() {
+    let (scenario, samut, electro, bolt) = electro_board_with_samut();
+    let mut runner = scenario.build();
+    assert_eq!(runner.state().objects[&samut].owner, P1);
+    assert_eq!(runner.state().objects[&samut].controller, P0);
+
+    let paused = runner
+        .cast(electro)
+        .x(2)
+        .target_player(P1)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    assert!(
+        matches!(
+            paused.final_waiting_for(),
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ),
+        "expected OptionalEffectChoice, got {:?}",
+        paused.final_waiting_for()
+    );
+    let state = runner.state();
+    assert!(
+        state.stack.is_empty(),
+        "resolve_top popped Electrodominance off the stack"
+    );
+    let carrier = state
+        .resolving_stack_entry
+        .as_ref()
+        .expect("Electrodominance is still resolving");
+    assert_eq!(carrier.id, electro);
+    assert!(matches!(carrier.kind, StackEntryKind::Spell { .. }));
+    assert!(
+        has_kw(state, electro, &Keyword::SplitSecond),
+        "CR 702.61a: Samut still grants the resolving instant split second"
+    );
+    assert!(
+        stack_has_split_second(state),
+        "CR 702.61a + CR 608.2n: the resolving spell is still on the stack"
+    );
+    assert_eq!(state.objects[&bolt].zone, Zone::Hand);
+    assert_eq!(life_of(state, P1), 18, "Electrodominance dealt 2 damage");
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept the optional cast offer");
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::EffectZoneChoice { .. }
+        ),
+        "CR 608.2g + CR 702.61a: the offer filters Bolt out while split second is active"
+    );
+    assert!(runner.state().pending_cast.is_none());
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Hand);
+    pass_priority_until(&mut runner, |state| {
+        state.resolving_stack_entry.is_none()
+            && state.stack.is_empty()
+            && matches!(state.waiting_for, WaitingFor::Priority { player: P0 })
+    });
+    let state = runner.state();
+    assert_eq!(state.objects[&electro].zone, Zone::Graveyard);
+    assert_eq!(life_of(state, P1), 18);
+    assert!(!stack_has_split_second(state));
+
+    let outcome = runner.cast(bolt).target_player(P1).resolve();
+    outcome.assert_life_delta(P1, -3);
+    outcome.assert_zone(&[bolt], Zone::Graveyard);
+    assert!(outcome.state().stack.is_empty());
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::Priority { .. }
+    ));
+}
+
+/// CR 608.2g + CR 601.2a + CR 601.2i: without a split-second grant,
+/// Electrodominance offers the Bolt in hand and the free cast completes during
+/// its resolution. Bolt waits on the stack while the resolving spell continues
+/// (CR 608.2g), then resolves for 3 damage, so P1 loses 2 + 3 = 5 life.
+#[test]
+fn electrodominance_without_samut_casts_bolt_during_resolution() {
+    let (scenario, electro, bolt) = electro_board_without_samut();
+    let mut runner = scenario.build();
+    assert!(!stack_has_split_second(runner.state()));
+
+    let paused = runner
+        .cast(electro)
+        .x(2)
+        .target_player(P1)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    assert!(
+        matches!(
+            paused.final_waiting_for(),
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ),
+        "expected OptionalEffectChoice, got {:?}",
+        paused.final_waiting_for()
+    );
+    let state = runner.state();
+    assert!(state.stack.is_empty());
+    let carrier = state
+        .resolving_stack_entry
+        .as_ref()
+        .expect("Electrodominance is still resolving");
+    assert_eq!(carrier.id, electro);
+    assert!(matches!(carrier.kind, StackEntryKind::Spell { .. }));
+    assert_eq!(life_of(state, P1), 18);
+    assert!(!stack_has_split_second(state));
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept the optional cast offer");
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        zone,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected EffectZoneChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(cards, &[bolt]);
+    assert_eq!(*zone, Zone::Hand);
+    assert!(!stack_has_split_second(runner.state()));
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner
+            .state()
+            .resolving_stack_entry
+            .as_ref()
+            .map(|entry| entry.id),
+        Some(electro)
+    );
+    assert_eq!(life_of(runner.state(), P1), 18);
+
+    runner
+        .act(GameAction::SelectCards { cards: vec![bolt] })
+        .expect("select Bolt");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { player: P0, .. }
+        ),
+        "expected Bolt target selection, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("Bolt targets P1");
+
+    let state = runner.state();
+    let entry = state
+        .stack
+        .iter()
+        .find(|entry| entry.id == bolt)
+        .expect("Bolt is a live spell on the stack while Electrodominance resolves");
+    assert_eq!(entry.controller, P0);
+    assert!(matches!(entry.kind, StackEntryKind::Spell { .. }));
+    assert_eq!(life_of(state, P1), 18);
+    assert!(!stack_has_split_second(state));
+
+    pass_priority_until(&mut runner, |state| {
+        state.stack.is_empty()
+            && state.resolving_stack_entry.is_none()
+            && matches!(state.waiting_for, WaitingFor::Priority { player: P0 })
+    });
+    let state = runner.state();
+    assert_eq!(life_of(state, P1), 15, "total life loss is 2 + 3 = 5");
+    assert_eq!(state.objects[&bolt].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&electro].zone, Zone::Graveyard);
+    assert!(state.stack.is_empty());
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.pending_cast.is_none());
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+}
+
+/// CR 109.5: "you" on Samut's static means its current controller. A saved
+/// `EffectZoneChoice` prompt created while P1 controlled Samut is revalidated
+/// at acceptance after the controller flips to P0: the resolving
+/// Electrodominance now has split second (CR 702.61a + CR 608.2n), the stale
+/// pick is rejected with no lingering permission, and Bolt can be cast once
+/// Electrodominance leaves the stack.
+#[test]
+fn samut_split_second_rejects_a_stale_resolution_cast_pick() {
+    let (scenario, samut, electro, bolt) = electro_board_with_samut();
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        let samut_obj = state.objects.get_mut(&samut).unwrap();
+        // CR 613.1b: `flush_layers` derives `controller` from
+        // `base_controller.unwrap_or(owner)`, so the fixture moves both fields
+        // (owner stays P1) for the flip to survive the layer pass.
+        samut_obj.base_controller = Some(P1);
+        samut_obj.controller = P1;
+        mark_layers_full(state);
+        flush_layers(state);
+    }
+    assert_eq!(runner.state().objects[&samut].owner, P1);
+    assert_eq!(runner.state().objects[&samut].controller, P1);
+
+    let paused = runner
+        .cast(electro)
+        .x(2)
+        .target_player(P1)
+        .commit()
+        .accept_optional()
+        .resolve();
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        zone,
+        ..
+    } = paused.final_waiting_for()
+    else {
+        panic!(
+            "expected EffectZoneChoice, got {:?}",
+            paused.final_waiting_for()
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(cards, &[bolt]);
+    assert_eq!(*zone, Zone::Hand);
+    assert!(
+        !stack_has_split_second(runner.state()),
+        "CR 109.5: P1 controls Samut, so P0's Electrodominance has no split second"
+    );
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner
+            .state()
+            .resolving_stack_entry
+            .as_ref()
+            .map(|entry| entry.id),
+        Some(electro)
+    );
+
+    {
+        let state = runner.state_mut();
+        let samut_obj = state.objects.get_mut(&samut).unwrap();
+        // CR 613.1b: move the Layer-2 baseline with the live controller so the
+        // flip survives `flush_layers` (owner stays P1).
+        samut_obj.base_controller = Some(P0);
+        samut_obj.controller = P0;
+        mark_layers_full(state);
+        flush_layers(state);
+    }
+    assert_eq!(runner.state().objects[&samut].owner, P1);
+    assert_eq!(runner.state().objects[&samut].controller, P0);
+    assert!(
+        has_kw(runner.state(), electro, &Keyword::SplitSecond),
+        "CR 109.5: the live grant now applies to the resolving spell"
+    );
+    assert!(
+        stack_has_split_second(runner.state()),
+        "CR 702.61a + CR 608.2n: the resolving spell counts while on the stack"
+    );
+
+    runner
+        .act(GameAction::SelectCards { cards: vec![bolt] })
+        .expect("clean rejection");
+    assert!(runner.state().pending_cast.is_none());
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Hand);
+    assert!(runner.state().objects[&bolt].casting_permissions.is_empty());
+    assert!(
+        !runner.state().stack.iter().any(|entry| entry.id == bolt),
+        "the rejected pick never reaches the stack"
+    );
+    pass_priority_until(&mut runner, |state| {
+        state.resolving_stack_entry.is_none()
+            && state.stack.is_empty()
+            && matches!(state.waiting_for, WaitingFor::Priority { player: P0 })
+    });
+    let state = runner.state();
+    assert_eq!(state.objects[&electro].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&bolt].zone, Zone::Hand);
+    assert_eq!(life_of(state, P1), 18);
+    assert!(!stack_has_split_second(state));
+
+    let outcome = runner.cast(bolt).target_player(P1).resolve();
+    outcome.assert_life_delta(P1, -3);
+    outcome.assert_zone(&[bolt], Zone::Graveyard);
+    assert!(outcome.state().stack.is_empty());
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::Priority { .. }
+    ));
 }
 
 /// CR 702.61a + CR 602.2b: older versions could open an activation's creature

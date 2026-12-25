@@ -20587,7 +20587,7 @@ fn try_parse_named_trigger_mode(lower: &str) -> Option<(TriggerMode, TriggerDefi
     // arm cannot claim them.
     //
     // No damage-kind qualifier is admitted. `GameEvent::DamagePrevented` carries
-    // no `is_combat` flag, so a "combat damage ... is prevented" line cannot have
+    // no combat flag a rule may read (its `is_combat` is display only), so a "combat damage ... is prevented" line cannot have
     // its qualifier honored; it stays `TriggerMode::Unknown` (honestly red)
     // rather than being accepted with its semantics dropped. Zero cards are
     // printed in that shape today.
@@ -30731,7 +30731,8 @@ mod damage_prevented_trigger_tests {
 
     /// Combat-qualified prevention is REFUSED by design, not silently accepted.
     ///
-    /// `GameEvent::DamagePrevented` carries no `is_combat` field, so the qualifier
+    /// `GameEvent::DamagePrevented` carries no rules-readable combat flag (its
+    /// `is_combat` is display only), so the qualifier
     /// cannot be honored. Accepting the text and dropping the qualifier would be
     /// the "text accepted, semantics dropped" failure. Zero cards are printed in
     /// this shape; the refusal is a forward correctness guard.
