@@ -4312,7 +4312,17 @@ fn partition_named(
 /// priority frame: a boundary whose auto-pass loop did not advance re-runs only
 /// [`reconcile_terminal_sba`].
 fn reconcile_loop_shortcut(state: &mut GameState, result: &mut ActionResult) {
+    let exp_n = std::time::Instant::now();
     let (mandatory, offerable) = partition_named(super::play_trace::name_window(state));
+    if !mandatory.is_empty() || !offerable.is_empty() {
+        super::period_confirm::exp_log(format!(
+            "NAMED\tus={}\tmandatory={}\tofferable={}\tprobe={}",
+            exp_n.elapsed().as_micros(),
+            mandatory.len(),
+            offerable.len(),
+            in_simulation_probe()
+        ));
+    }
     // CR 104.4b + CR 732.4: a mandatory period's outcome is no offer.
     if !matches!(state.waiting_for, WaitingFor::GameOver { .. })
         && matches!(state.waiting_for, WaitingFor::Priority { .. })
@@ -4351,7 +4361,15 @@ fn reconcile_loop_shortcut(state: &mut GameState, result: &mut ActionResult) {
         if asked.is_empty() {
             return;
         }
-        if let Some((parts, period)) = try_offer_object_growth_shortcut(state, &asked) {
+        let exp_o = std::time::Instant::now();
+        let exp_offer = try_offer_object_growth_shortcut(state, &asked);
+        super::period_confirm::exp_log(format!(
+            "OFFER\tms={}\tasked={}\tmade={}",
+            exp_o.elapsed().as_millis(),
+            asked.len(),
+            exp_offer.is_some()
+        ));
+        if let Some((parts, period)) = exp_offer {
             let WaitingFor::Priority { player: proposer } = state.waiting_for else {
                 unreachable!("guarded by matches!(Priority) above")
             };
@@ -4394,7 +4412,23 @@ fn mandatory_outcome(
         Some(kept) => kept,
         None => {
             let proof = std::cell::OnceCell::new();
+            let exp_t = std::time::Instant::now();
             let decision = decide_mandatory_span(state, span, &proof);
+            super::period_confirm::exp_log(format!(
+                "DECIDE\tstart={}\tend={}\tms={}\t{}\tturn={}\tasked={}",
+                span.start,
+                span.end,
+                exp_t.elapsed().as_millis(),
+                match &decision {
+                    MandatoryDecision::Won { .. } => "Won",
+                    MandatoryDecision::Keep(Witnessed::Declared) => "Declared",
+                    MandatoryDecision::Keep(Witnessed::Refused) => "Refused",
+                    MandatoryDecision::Keep(Witnessed::Breakable) => "Breakable",
+                    MandatoryDecision::Keep(Witnessed::Offered { .. }) => "Offered",
+                },
+                state.turn_number,
+                proof.get().is_some()
+            ));
             if let Some(&(outcomes, proof)) = proof.get() {
                 super::play_trace::note_order_proof(state, span.start, outcomes, proof);
             }

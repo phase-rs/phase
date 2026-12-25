@@ -6857,7 +6857,45 @@ fn point_key(labels: &[Label]) -> Vec<Label> {
 /// before each point; a frame is covered when the recorded road's certification, with each
 /// frame's floor and, under `certificate`, what the outcomes wrote stripped, equates it with a
 /// node at the same point.
+pub(crate) fn exp_log(line: String) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/tmp/proof.log")
+    {
+        let _ = writeln!(
+            f,
+            "{}\t{}",
+            std::thread::current().name().unwrap_or("?"),
+            line
+        );
+    }
+}
+thread_local! {
+    pub(crate) static EXP: std::cell::RefCell<[(u64, u128); 4]> = const { std::cell::RefCell::new([(0, 0); 4]) };
+}
+fn exp_add(slot: usize, t: std::time::Instant) {
+    EXP.with(|e| {
+        let mut e = e.borrow_mut();
+        e[slot].0 += 1;
+        e[slot].1 += t.elapsed().as_micros();
+    });
+}
 pub(crate) fn decision_points(
+    frame: &GameState,
+    span: NamedSpan,
+    certificate: Option<&OutcomeCertificate>,
+) -> OptionProof {
+    EXP.with(|e| *e.borrow_mut() = [(0, 0); 4]);
+    let t = std::time::Instant::now();
+    let proof = decision_points_inner(frame, span, certificate);
+    let e = EXP.with(|e| *e.borrow());
+    exp_log(format!("PROOF\tstart={}\tend={}\tms={}\t{:?}\troot/path={:?}\troad={:?}\tcovers={:?}\tstack={}\tobjs={}",
+        span.start, span.end, t.elapsed().as_millis(), proof, e[0], e[1], e[2], frame.stack.len(), frame.objects.len()));
+    proof
+}
+fn decision_points_inner(
     frame: &GameState,
     span: NamedSpan,
     certificate: Option<&OutcomeCertificate>,
@@ -6883,6 +6921,8 @@ pub(crate) fn decision_points(
         #[cfg(feature = "test-support")]
         crate::game::perf_counters::record_play_trace(|counters| counters.confirm_drives += 1);
         let own = OutcomesAdmitted::nested();
+        let exp_t = std::time::Instant::now();
+        let exp_slot = usize::from(matches!(answering, Answering::Road(_)));
         let mut replay = from.clone();
         let mut stop = PointStop {
             answering,
@@ -6899,6 +6939,7 @@ pub(crate) fn decision_points(
             Some(&mut stop),
             None,
         );
+        exp_add(exp_slot, exp_t);
         let written = own
             .as_ref()
             .map(OutcomesAdmitted::written)
@@ -7036,8 +7077,9 @@ pub(crate) fn decision_points(
                 None => Written::NONE,
             };
             let normalize = |state: &GameState| normalize_period_frame(state, &items, &written);
+            let exp_c = std::time::Instant::now();
             let floors = period_floors([&seen.frame, &next.frame, y1], Some(y2), normalize);
-            Ok(living.iter().all(|&seat| {
+            let exp_r = Ok(living.iter().all(|&seat| {
                 certify_object_growth_frames(
                     [&seen.frame, &next.frame, y1],
                     normalize,
@@ -7046,7 +7088,9 @@ pub(crate) fn decision_points(
                     None,
                 )
                 .certifies()
-            }))
+            }));
+            exp_add(2, exp_c);
+            exp_r
         },
     )
 }
