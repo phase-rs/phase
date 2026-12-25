@@ -32,10 +32,11 @@ const AGENT_OF_ACQUISITIONS_GAP: UnsupportedCard = {
   ],
 };
 
-// Real Duskmourn Room card whose left door (`Weight Room`) is flagged in
-// `crates/phase-ast/data/confirmed-misparses.toml` while its right door
-// (`Moldering Gym`) is supported. Demonstrates requested-spelling resolution
-// via `entry_names` (see `deck_compatibility_entry_names_cover_every_spelling_of_a_double_named_card`).
+// Weight Room is the right door of Moldering Gym // Weight Room and is flagged
+// in `crates/phase-ast/data/confirmed-misparses.toml`. This test uses a reversed
+// deck-list spelling that resolves to Weight Room and exercises the
+// `entry_names` mapping (see
+// `deck_compatibility_entry_names_cover_every_spelling_of_a_double_named_card`).
 const WEIGHT_ROOM_GAP: UnsupportedCard = {
   name: "Weight Room",
   entry_names: ["Weight Room // Moldering Gym"],
