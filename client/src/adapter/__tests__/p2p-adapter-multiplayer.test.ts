@@ -4818,7 +4818,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(mockSubmitAction).not.toHaveBeenCalled();
   });
 
-  it.each(actionFrames)("forwards each captured declaration once for %s", async (name) => {
+  it.each(actionFrames.flatMap(name => kickerActions.map(action => [name, action] as const)))("forwards each captured declaration once for %s %j", async (name, action) => {
     const { wait, view, interaction } = capturedDeclaration(name);
     const { chooser } = declarationProjection(name);
     const { adapter, emitConnection } = makeHost(2);
@@ -4827,7 +4827,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       type: "guest_deck", deckData: { player: { main_deck: [], sideboard: [] } },
     });
     await adapter.initializeGame();
-    for (const action of kickerActions) {
+    {
       mocks.getState.mockResolvedValueOnce({
         players: [], objects: {}, waiting_for: structuredClone(wait), derived: { choice_presentation: structuredClone(view) },
       } as unknown as Awaited<ReturnType<typeof mocks.getState>>);
@@ -7459,11 +7459,12 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     return { adapter, conn };
   }
 
-  it.each(kickerActions.map(action => [action] as const))(
-    "sends the delegated Casualty answer once through the guest %j",
-    async (action) => {
-      const { wait, view, interaction } = capturedDeclaration("CasualtyDelegated");
-      const { chooser } = declarationProjection("CasualtyDelegated");
+  it.each((["CasualtyDelegated", "TeamworkDelegated", "ConspireDelegated"] as const)
+    .flatMap(name => kickerActions.map(action => [name, action] as const)))(
+    "sends the delegated %s answer once through the guest %j",
+    async (name, action) => {
+      const { wait, view, interaction } = capturedDeclaration(name);
+      const { chooser } = declarationProjection(name);
       expect(chooser).toBe(1);
       expect(wait.data.player).toBe(0);
       const opportunity = interaction!.opportunities[0];
@@ -9330,11 +9331,12 @@ describe("P2P wire-protocol version gate", () => {
     );
   });
 
-  it.each(["game_setup", "reconnect_ack"] as const)("repeatable_version %s", async (type) => {
+  it.each((["Teamwork", "Conspire"] as const).flatMap(current =>
+    (["game_setup", "reconnect_ack"] as const).map(type => [type, current] as const)))("repeatable_version %s %s", async (type, current) => {
     for (const version of [WIRE_PROTOCOL_VERSION - 1, WIRE_PROTOCOL_VERSION + 1, undefined, WIRE_PROTOCOL_VERSION]) {
       const guest = makeGuest(new FakeDataConnection(), undefined, type === "reconnect_ack" ? "prior-token" : undefined);
       const prior = version === WIRE_PROTOCOL_VERSION - 1;
-      const { wait, view } = protocolDeclaration(prior);
+      const { wait, view } = protocolDeclaration(prior, current);
       const state = { ...bestowState(), waiting_for: wait, derived: { choice_presentation: view } };
       try {
         await guest.adapter.initialize();

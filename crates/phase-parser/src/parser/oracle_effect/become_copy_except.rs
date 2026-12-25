@@ -57,6 +57,9 @@
 //!   ([`ContinuousModification::SetCardTypes`], CR 205.1a; the CR 205.1b
 //!   "artifact creature" form stays additive) and "colorless" →
 //!   [`ContinuousModification::SetColor`] with no colors (CR 105.2c).
+//! - `<subject><copula> a(n) {descriptor word list}[ token] instead of a(n)
+//!   {core type}` → the same replacement of card types, and the named
+//!   noncreature subtypes replace the copied ones of their set (CR 205.1a).
 //! - `<possessive> power|toughness is equal to <quantity>`
 //!   → [`ContinuousModification::SetPowerDynamic`] /
 //!   [`ContinuousModification::SetToughnessDynamic`] (CR 707.9b).
@@ -102,8 +105,8 @@ use crate::parser::oracle_nom::error::{OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_until};
 use nom::character::complete::{char, space1};
-use nom::combinator::{eof, opt, peek, recognize, value};
-use nom::sequence::preceded;
+use nom::combinator::{all_consuming, eof, opt, peek, recognize, value};
+use nom::sequence::{preceded, terminated};
 use nom::Parser;
 
 use super::super::oracle_keyword::parse_granted_keyword_fragment;
@@ -118,6 +121,8 @@ use crate::types::ability::{
     ContinuousModification, ObjectScope, QuantityExpr, QuantityRef, RoundingMode,
 };
 use crate::types::card_type::{noncreature_subtype_set, CoreType, SubtypeSet, Supertype};
+use crate::types::keywords::Keyword;
+use crate::types::mana::ManaCost;
 
 /// CR 707.9a: Split a mixed-case `"<head>[,] except <body>"` clause into its
 /// head and the typed modifications the except body declares.
@@ -294,6 +299,9 @@ fn parse_except_bodies<'a>(
 ///   - `<subject><copula> a(n) {descriptor word list}` naming a core type,
 ///     with no P/T and no carve-out                            → SetCardTypes /
 ///     SetColor / subtype replacement per the type-list helper
+///   - `<subject><copula> a(n) {descriptor word list}[ token] instead of a(n)
+///     {core type}`                                            → same outputs, plus
+///     RemoveAllSubtypes for each named noncreature subtype's set
 ///   - `<possessive> starting loyalty is N`                    → SetStartingLoyalty
 ///   - `it has "<triggered/activated/static ability>"`         → GrantTrigger/GrantAbility/etc.
 ///   - `it has {keyword[, keyword, ...]}` / `has {keyword…}`   → AddKeyword per kw, and the
@@ -355,6 +363,9 @@ pub(crate) fn parse_except_body<'a>(
         return Some((rest, modifications));
     }
     if let Some((rest, modifications)) = parse_subject_types_only(input) {
+        return Some((rest, modifications));
+    }
+    if let Some((rest, modifications)) = parse_types_instead_of_core_type(input) {
         return Some((rest, modifications));
     }
     if let Some((rest, modifications)) = parse_it_has_quoted_ability(input) {
@@ -703,7 +714,8 @@ fn parse_body_end(input: &str) -> OracleResult<'_, ()> {
 /// rider, so a body such as "it's a legendary Alien named Prisoner Zero" or
 /// "it's an Equipment artifact token instead of a creature" declines rather
 /// than turning its other words into subtypes. The single-core-type form ("it's
-/// an artifact") has its own arm, which runs first.
+/// an artifact") has its own arm, which runs first, and the "instead of" form
+/// has [`parse_types_instead_of_core_type`].
 fn parse_subject_types_only(input: &str) -> Option<(&str, Vec<ContinuousModification>)> {
     let (rest, ()) = parse_copy_subject_and_copula(input).ok()?;
     let (rest, ()) = nom_primitives::parse_article(rest).ok()?;
@@ -720,6 +732,98 @@ fn parse_subject_types_only(input: &str) -> Option<(&str, Vec<ContinuousModifica
     let mut mods = Vec::new();
     append_color_and_type_modifications(type_text.trim(), true, true, &mut mods);
     Some((rest, mods))
+}
+
+/// CR 707.9b + CR 205.1a: "<copy subject><copula> a(n) <descriptor list>[ token]
+/// instead of a(n) <core type>" — the exception supplies the copy's card types
+/// and subtypes outright (The Miniaturizer: "except it's an Equipment artifact
+/// token instead of a creature").
+///
+/// The card has no ruling. The documented reading is CR 205.1a's default: the
+/// named card types replace every copied card type, because the text has none of
+/// CR 205.1b's "in addition to its other types" or "still a" wording. Creature
+/// types go with the creature type, a named artifact type replaces the copied
+/// artifact types, and supertypes, color, power and toughness are still copied.
+pub(crate) fn parse_types_instead_of_core_type(
+    input: &str,
+) -> Option<(&str, Vec<ContinuousModification>)> {
+    let (rest, ()) = parse_copy_subject_and_copula(input).ok()?;
+    let (rest, ()) = nom_primitives::parse_article(rest).ok()?;
+    let (body, rest) = split_at_body_boundary(rest);
+    let (replaced, type_text) = terminated(
+        take_until::<_, _, OracleError<'_>>(" instead of "),
+        tag(" instead of "),
+    )
+    .parse(body)
+    .ok()?;
+    let (replaced, ()) = nom_primitives::parse_article(replaced).ok()?;
+    descriptor_core_type(replaced)?;
+    // "token" restates what the instruction creates and changes no characteristic.
+    let type_text = nom_primitives::split_once_on(type_text, " token")
+        .ok()
+        .filter(|(_, (_, after))| after.is_empty())
+        .map_or(type_text, |(_, (before, _))| before);
+    let words: Vec<&str> = type_text.split_whitespace().collect();
+    if !words
+        .iter()
+        .any(|word| descriptor_core_type(word).is_some())
+        || !words.iter().all(|word| is_descriptor_word(word))
+    {
+        return None;
+    }
+    // CR 205.1a: a named subtype replaces the copied subtypes of its own set.
+    let mut replaced_sets: Vec<SubtypeSet> = Vec::new();
+    for set in words
+        .iter()
+        .filter_map(|word| noncreature_subtype_set(&canonicalize_subtype_name(word)))
+    {
+        if !replaced_sets.contains(&set) {
+            replaced_sets.push(set);
+        }
+    }
+    let mut mods: Vec<ContinuousModification> = replaced_sets
+        .into_iter()
+        .map(|set| ContinuousModification::RemoveAllSubtypes { set })
+        .collect();
+    append_color_and_type_modifications(type_text, true, true, &mut mods);
+    Some((rest, mods))
+}
+
+/// CR 707.9a + CR 707.9b: a whole sentence (or its ", and" conjunct) that goes on
+/// defining a token copy after the copy instruction's own `except` clause:
+///
+/// - "its equip cost is equal to its mana cost" → the token has equip, and the
+///   cost reads the token's own mana cost (CR 702.6a), which is unpayable when
+///   it has none (CR 118.6).
+/// - "it has \"<ability>\"" → the quoted ability.
+///
+/// Both state what the token *is*, like the `except` clause before them, so they
+/// are part of the copying process and of the token's copiable values. The
+/// Miniaturizer is the only printed card of this shape and has no ruling.
+///
+/// `text` keeps its printed case, so a quoted ability keeps its description.
+pub(super) fn parse_copy_exception_sentence(text: &str) -> Option<Vec<ContinuousModification>> {
+    let text = text.trim();
+    let lower = text.to_lowercase();
+    if all_consuming((
+        parse_possessive_subject,
+        tag::<_, _, OracleError<'_>>(" equip cost is equal to its mana cost"),
+        opt(char('.')),
+    ))
+    .parse(lower.as_str())
+    .is_ok()
+    {
+        return Some(vec![ContinuousModification::AddKeyword {
+            keyword: Keyword::Equip(ManaCost::SelfManaCost),
+        }]);
+    }
+    let ((), quoted) = nom_on_lower(text, &lower, |input| value((), tag("it has ")).parse(input))?;
+    let (quoted, rest) = split_single_quoted_ability(quoted)?;
+    all_consuming(opt(char::<_, OracleError<'_>>('.')))
+        .parse(rest)
+        .ok()?;
+    let modifications = parse_quoted_ability_modifications(quoted);
+    (!modifications.is_empty()).then_some(modifications)
 }
 
 /// CR 205.2a: the core type a descriptor word names, singular or plural.
@@ -3822,8 +3926,79 @@ mod tests {
         }));
     }
 
+    /// CR 205.1a: "instead of a <core type>" replaces the copied card types, and a
+    /// named noncreature subtype replaces its own set.
+    /// Only The Miniaturizer prints the form; the other bodies are synthetic and
+    /// vary its type words.
+    #[test]
+    fn types_instead_of_a_core_type_replace_the_copied_ones() {
+        assert_eq!(
+            mods_of(
+                ", except it's an equipment artifact token instead of a creature.",
+                "Test"
+            ),
+            vec![
+                ContinuousModification::RemoveAllSubtypes {
+                    set: SubtypeSet::Artifact,
+                },
+                ContinuousModification::SetCardTypes {
+                    core_types: vec![CoreType::Artifact],
+                },
+                ContinuousModification::AddSubtype {
+                    subtype: "Equipment".to_string(),
+                },
+            ]
+        );
+        assert_eq!(
+            mods_of(
+                ", except it's an enchantment instead of an artifact.",
+                "Test"
+            ),
+            vec![ContinuousModification::SetCardTypes {
+                core_types: vec![CoreType::Enchantment],
+            }]
+        );
+        for body in [
+            "it's an equipment artifact instead of a copy",
+            "it's a mysterious artifact instead of a creature",
+            "it's an equipment token instead of a creature",
+        ] {
+            assert!(parse_types_instead_of_core_type(body).is_none(), "{body}");
+        }
+    }
+
+    /// CR 707.9a + CR 707.9b: the sentences that keep defining a token copy, and the
+    /// ones that are separate instructions.
+    /// The first two are The Miniaturizer's; Loose in the Park prints "It's still
+    /// a land." and Transcantation "Its controller may choose new targets for it."
+    #[test]
+    fn copy_exception_sentences_define_the_token() {
+        assert_eq!(
+            parse_copy_exception_sentence("Its equip cost is equal to its mana cost"),
+            Some(vec![ContinuousModification::AddKeyword {
+                keyword: Keyword::Equip(ManaCost::SelfManaCost),
+            }])
+        );
+        assert!(matches!(
+            parse_copy_exception_sentence(
+                "it has \"Equipped creature gets +X/+X, where X is this card's power.\""
+            )
+            .as_deref(),
+            Some([ContinuousModification::GrantStaticAbility { .. }])
+        ));
+        for sentence in [
+            "It's still a land.",
+            "Its controller may choose new targets for it.",
+            "its equip cost is equal to its mana cost plus {1}",
+            "it has \"{T}: Draw a card.\" until end of turn",
+        ] {
+            assert_eq!(parse_copy_exception_sentence(sentence), None, "{sentence}");
+        }
+    }
+
     /// The P/T-less type list declines words that aren't descriptors, so they
-    /// never become subtypes (The Eleventh Hour, The Miniaturizer).
+    /// never become subtypes (The Eleventh Hour, The Miniaturizer, whose "instead
+    /// of" body has its own arm).
     #[test]
     fn types_only_body_declines_non_descriptor_words() {
         for body in [
