@@ -163,6 +163,37 @@ describe("StackTargetArcs", () => {
     }
   });
 
+  describe("when an Equipment's ability has resolved and the panel leaves", () => {
+    const equipping = [buildStackEntry({ id: 9, source_id: 8 })];
+    const slots = { "9": { ...details["7"], source_name: "Bonesplitter", kind_label: "Ability" } };
+    const board = (host: number | null) => buildGameState({
+      objects: buildObjectMap(
+        grizzlyBears(1),
+        Object.assign(gameObjectFactory.withId(8).named("Bonesplitter").onBattlefield().build(),
+          { attached_to: host === null ? null : { type: "Object" as const, data: host } }),
+      ),
+      battlefield: [42, 8],
+    });
+
+    it.each([
+      ["leaves with the Equipment that is now on its target", 42, false],
+      ["stays with the panel when the Equipment went nowhere", null, true],
+    ])("the arrow %s", (_name, host, drawn) => {
+      anchor("data-stack-entry", "9", 500);
+      anchor("data-object-id", "42", 100);
+      setGameStoreForTest({ gameState: board(null) });
+      const view = render(arcs(false, slots, equipping));
+      act(() => { vi.advanceTimersByTime(400); });
+      expect(path()).toBeTruthy();
+
+      setGameStoreForTest({ gameState: board(host) });
+      view.rerender(arcs(true, slots, equipping));
+      expect(path() !== undefined).toBe(drawn);
+      act(() => { vi.advanceTimersByTime(200); });
+      expect(path() !== undefined).toBe(drawn);
+    });
+  });
+
   it.each([false, true])("keeps the last trigger's arrow hidden with an empty post stack (exit starts with snapshot: %s)", (exitWithSnapshot) => {
     anchor("data-stack-entry", "7", 500);
     anchor("data-object-id", "42", 100);

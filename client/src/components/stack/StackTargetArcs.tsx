@@ -1,6 +1,7 @@
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { useGameStore } from "../../stores/gameStore.ts";
 import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { objectAnchorSelector } from "../../utils/objectAnchorSelector.ts";
@@ -23,6 +24,8 @@ interface StackTargetArcsProps {
 interface ArcDatum {
   key: string;
   stackEntryId: ObjectId;
+  /** The card the entry is, or whose ability it is. */
+  sourceObjectId: ObjectId;
   targetIndex: number;
   sourceSelector: string;
   targetSelector: string;
@@ -113,6 +116,7 @@ export function StackTargetArcs({
         result.push({
           key: `${entry.id}-${i}`,
           stackEntryId: entry.id,
+          sourceObjectId: entry.source_id,
           targetIndex: i,
           sourceSelector: held ? `[data-pending-cast-hold="${entry.id}"]` : `[data-stack-entry="${entry.id}"]`,
           targetSelector,
@@ -140,15 +144,24 @@ export function StackTargetArcs({
     }
   }, [arcData, flightVeilScopes, panelLeaving, veiledIds]);
 
+  // An Aura or Equipment on its way to its target has done what its arrow says.
+  const attachedKeys = useGameStore((s) => panelLeaving
+    ? arcData.filter(({ sourceObjectId, targetObjectId }) => {
+      const host = s.gameState?.objects[sourceObjectId]?.attached_to;
+      return host?.type === "Object" && host.data === targetObjectId;
+    }).map(({ key }) => key).join(" ")
+    : "");
+
   // Carry target suppression from the last live render into the exit, then
   // latch it until the retained rows are gone, even after the flight releases.
   const exitDepartedArcs = useRef<ReadonlySet<string> | null>(null);
   const latched = panelLeaving ? exitDepartedArcs.current : null;
   const departureInFlight = postTargetSlots !== null && veiledIds.size > 0;
   // Keep the arc list stable until the answer changes: a new list restarts polling.
-  const departedKeys = latched || departureInFlight
+  const attached = new Set(attachedKeys.split(" "));
+  const departedKeys = latched || departureInFlight || attachedKeys !== ""
     ? arcData.filter((arc) =>
-        latched?.has(arc.key) || (departureInFlight && targetDepartsInFlight(arc, veiledIds, postTargetSlots)),
+        latched?.has(arc.key) || attached.has(arc.key) || (departureInFlight && targetDepartsInFlight(arc, veiledIds, postTargetSlots)),
       ).map((arc) => arc.key).join(" ")
     : "";
   const departed = useMemo(() => departedKeys === "" ? null : new Set(departedKeys.split(" ")), [departedKeys]);
