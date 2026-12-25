@@ -17,6 +17,7 @@ import {
   occurrenceKey,
   RING_ATTRIBUTE,
   ringTile,
+  TURN_OVERHANG_ATTRIBUTE,
   TURN_PICTURE_WAIT_MS,
   tileMembers,
   tilePaintsFace,
@@ -48,6 +49,8 @@ interface Turn extends TurningObject {
   tile: HTMLElement | null;
   /** Paints the tile's glow and outline while its parts move. */
   ring?: HTMLElement;
+  /** The tile's layout size when its parts started to move. */
+  size?: string;
   /** The picture wait is over and the tile's parts are moving. */
   moving: boolean;
   frame?: number;
@@ -66,6 +69,9 @@ interface Probe {
 }
 
 /** Runs `done` when the last of `animations` ends; at once where there are none. */
+/** The size layout gives the tile, whatever it is turned or zoomed by. */
+const layoutSize = (tile: HTMLElement) => `${tile.offsetWidth}x${tile.offsetHeight}`;
+
 function whenEnded(animations: Animation[], done: () => void) {
   const last = animations[animations.length - 1];
   if (last) last.onfinish = done;
@@ -173,6 +179,7 @@ export function CardTurnLayer() {
       turn.moving = true;
       // Before the parts are animated, so the ring is one of them.
       turn.ring = ringTile(tile);
+      turn.size = layoutSize(tile);
       const closing = animateTileParts(tile, "rotate", ["y 0deg", "y 90deg"], {
         duration: closeMs, easing: CLOSE_EASING, fill: "forwards",
       });
@@ -195,6 +202,8 @@ export function CardTurnLayer() {
         if (!turn.moving && (tilePaintsFace(tile, turn.face) || performance.now() >= deadline)) {
           close(turn, tile);
         }
+        // The grown click area was measured at this size; a row that resizes its cards ends the turn.
+        if (turn.moving && tile.hasAttribute(TURN_OVERHANG_ATTRIBUTE) && turn.size !== layoutSize(tile)) release(turn);
         if (turns.get(turn.id) === turn && turn.ring) mirrorTilePaint(tile, turn.ring);
         if (turns.get(turn.id) === turn) turn.frame = requestAnimationFrame(frame);
       };
