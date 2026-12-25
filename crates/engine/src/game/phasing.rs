@@ -40,6 +40,9 @@ pub fn phase_out_object(
 
 /// CR 702.26b + CR 702.26h: Phase out several permanents as one simultaneous
 /// batch. Every root settles before any status is read for events.
+///
+/// Events and the returned ids follow root order, each root before its cascade;
+/// an object already phased out is skipped.
 pub fn phase_out_objects(
     state: &mut GameState,
     object_ids: &[ObjectId],

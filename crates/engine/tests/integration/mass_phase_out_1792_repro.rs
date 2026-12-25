@@ -459,8 +459,8 @@ fn untap_indirectness_follows_the_phasing_set() {
     );
 }
 
-/// A phasing Equipment with nothing equipped to it still phases out directly
-/// with the Curse attached to it.
+/// A phasing Equipment attached to nothing phases out directly, and the Curse
+/// on it indirectly.
 #[test]
 fn untap_phasing_equipment_alone_stays_direct() {
     let Some(db) = load_db() else {
@@ -490,7 +490,7 @@ fn untap_phasing_equipment_alone_stays_direct() {
     );
 }
 
-/// The retained host filter keeps the host's event first even though the
+/// The host filter in `resolve` keeps the host's event first even though the
 /// attachment precedes it on the battlefield.
 #[test]
 fn mass_phase_out_keeps_host_before_attachment_event_order() {
