@@ -219,6 +219,13 @@ impl Game {
         assert_eq!(self.runner.state().objects[&self.card].zone, zone);
     }
 
+    /// The mana cost of the cast in progress.
+    #[track_caller]
+    fn pending_cost(&self) -> ManaCost {
+        let pending = self.runner.state().pending_cast.as_ref();
+        pending.expect("a cast to pay for").cost.clone()
+    }
+
     fn tapped_lands(&self) -> usize {
         let objects = self.runner.state().objects.values();
         let lands = objects.filter(|object| object.card_types.core_types.contains(&CoreType::Land));
@@ -309,8 +316,7 @@ fn a_cancelled_miracle_offers_its_own_cost_again() {
 
         game.cast(Manual).expect("announce Temporal Mastery");
         assert_eq!(game.runner.waiting_for_kind(), "ManaPayment");
-        let pending = game.runner.state().pending_cast.as_ref();
-        assert_eq!(pending.expect("a cast to pay for").cost, cost(0, &[Blue]));
+        assert_eq!(game.pending_cost(), cost(0, &[Blue]));
         game.cancel();
         if cast_again {
             game.cast(Auto).expect("{U} is paid");
@@ -453,6 +459,7 @@ fn a_granted_miracle_keeps_its_cost_after_lorehold_leaves() {
 
     game.cast(Auto).expect("announce the miracle cast");
     game.reach_division();
+    assert_eq!(game.pending_cost(), cost(2, &[]));
     // CR 601.2d comes before CR 601.2g: the damage is divided before any land is tapped for mana.
     assert_eq!(game.tapped_lands(), 1, "the Island paid for Unsummon");
     game.cancel();
@@ -466,6 +473,7 @@ fn a_granted_miracle_keeps_its_cost_after_lorehold_leaves() {
         payment_mode: Auto,
     });
     game.reach_division();
+    assert_eq!(game.pending_cost(), cost(1, &[Red, Red, Red]));
     assert_eq!(game.tapped_lands(), 1, "divided before payment again");
     game.act(GameAction::CancelCast);
     game.assert_at(&PRIORITY, Hand);

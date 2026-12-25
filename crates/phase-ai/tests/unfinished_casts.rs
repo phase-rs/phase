@@ -31,6 +31,7 @@ const FIRE_COVENANT: &str = "As an additional cost to cast this spell, pay X lif
 const FIREBALL: &str = "This spell costs {1} more to cast for each target beyond the first.\nFireball deals X damage divided evenly, rounded down, among any number of targets.";
 const TWINFLAME: &str = "Strive — This spell costs {2}{R} more to cast for each target beyond the first.\nChoose any number of target creatures you control. For each of them, create a token that's a copy of that creature, except it has haste. Exile those tokens at the beginning of the next end step.";
 const DARKSTEEL_MYR: &str = "Indestructible (Damage and effects that say \"destroy\" don't destroy this creature. If its toughness is 0 or less, it still dies.)";
+const TOLARIAN_TERROR: &str = "This spell costs {1} less to cast for each instant and sorcery card in your graveyard.\nWard {2} (Whenever this creature becomes the target of a spell or ability an opponent controls, counter it unless that player pays {2}.)";
 const POLUKRANOS: &str = "{X}{X}{G}: Monstrosity X. (If this creature isn't monstrous, put X +1/+1 counters on it and it becomes monstrous.)\nWhen Polukranos becomes monstrous, it deals X damage divided as you choose among any number of target creatures your opponents control. Each of those creatures deals damage equal to its power to Polukranos.";
 const MURDER: &str = "Destroy target creature.";
 
@@ -184,11 +185,23 @@ enum Victim {
     GrizzlyBears,
     HillGiant,
     DarksteelMyr,
+    TolarianTerror,
     Vizzerdrix,
 }
 
 fn fire_covenant(life: i32, victims: &[Victim]) -> (GameState, ObjectId, Vec<ObjectId>) {
-    let mut scenario = board(&[ManaColor::Black, ManaColor::Black, ManaColor::Red]);
+    fire_covenant_with_spare_lands(life, victims, 0)
+}
+
+/// Fire Covenant itself uses three lands; the AI also controls `spare` others.
+fn fire_covenant_with_spare_lands(
+    life: i32,
+    victims: &[Victim],
+    spare: usize,
+) -> (GameState, ObjectId, Vec<ObjectId>) {
+    let mut lands = vec![ManaColor::Black, ManaColor::Black, ManaColor::Red];
+    lands.extend(vec![ManaColor::Red; spare]);
+    let mut scenario = board(&lands);
     scenario.with_life(P0, life);
     let victims = victims
         .iter()
@@ -200,6 +213,11 @@ fn fire_covenant(life: i32, victims: &[Victim]) -> (GameState, ObjectId, Vec<Obj
                 let mut myr = scenario.add_creature(P1, "Darksteel Myr", 0, 1);
                 myr.from_oracle_text_with_keywords(&["Indestructible"], DARKSTEEL_MYR);
                 myr.id()
+            }
+            Victim::TolarianTerror => {
+                let mut terror = scenario.add_creature(P1, "Tolarian Terror", 5, 5);
+                terror.from_oracle_text_with_keywords(&["Ward"], TOLARIAN_TERROR);
+                terror.id()
             }
         })
         .collect();
@@ -345,41 +363,61 @@ fn fire_covenant_pays_no_life_when_it_can_kill_nothing() {
     }
 }
 
+/// At 20 life, every X up to `most` stays allowed, and none above it is ever paid.
+fn assert_pays_at_most(victims: &[Victim], spare_lands: usize, most: u32) {
+    let (state, spell, _) = fire_covenant_with_spare_lands(20, victims, spare_lands);
+    let mut runner = GameRunner::from_state(state);
+    let action = cast(runner.state(), spell);
+    act(&mut runner, action);
+    let state = runner.state();
+    let scores = score_candidates(state, P0, &config(AiDifficulty::VeryEasy));
+    assert_eq!(scores.len(), 21, "reach guard: every X is judged");
+    let allowed: Vec<u32> = scores
+        .into_iter()
+        .filter(|(_, score)| score.is_finite())
+        .map(|(action, _)| match action {
+            GameAction::ChooseX { value } => value,
+            other => panic!("reach guard: an X prompt, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(allowed, (0..=most).collect::<Vec<_>>());
+    for level in LEVELS {
+        for seed in 0..24 {
+            let mut rng = SmallRng::seed_from_u64(seed);
+            let Some(GameAction::ChooseX { value }) =
+                choose_action(state, P0, &config(level), &mut rng)
+            else {
+                panic!("{level:?} seed {seed}: expected an X");
+            };
+            assert!(value <= most, "{level:?} seed {seed} paid {value}");
+        }
+    }
+}
+
 /// CR 601.2d: life beyond what kills every creature buys no further kill.
 #[test]
 fn fire_covenant_pays_no_more_life_than_its_kills_need() {
-    use Victim::{GrizzlyBears, HillGiant};
-    for (victims, most) in [(&[GrizzlyBears][..], 2), (&[GrizzlyBears, HillGiant], 5)] {
-        let (state, spell, _) = fire_covenant(20, victims);
-        let mut runner = GameRunner::from_state(state);
-        let action = cast(runner.state(), spell);
-        act(&mut runner, action);
-        let state = runner.state();
-        for level in LEVELS {
-            let above: Vec<_> = (0..24)
-                .map(|seed| {
-                    let mut rng = SmallRng::seed_from_u64(seed);
-                    match choose_action(state, P0, &config(level), &mut rng) {
-                        Some(GameAction::ChooseX { value }) => value,
-                        other => panic!("{level:?} seed {seed}: {other:?}"),
-                    }
-                })
-                .filter(|&x| x > most)
-                .collect();
-            assert!(
-                above.is_empty(),
-                "{level:?} paid {above:?}, {most} is enough"
-            );
-        }
-        let scores = score_candidates(state, P0, &config(AiDifficulty::VeryEasy));
-        assert_eq!(scores.len(), 21, "reach guard: every X is judged");
-        for (action, score) in scores {
-            let GameAction::ChooseX { value } = action else {
-                panic!("reach guard: an X prompt, got {action:?}");
-            };
-            assert_eq!(score.is_finite(), value <= most, "X={value} of {most}");
-        }
-    }
+    assert_pays_at_most(&[Victim::GrizzlyBears], 0, 2);
+    assert_pays_at_most(&[Victim::GrizzlyBears, Victim::HillGiant], 0, 5);
+}
+
+/// CR 702.21a: Fire Covenant would be countered for targeting the Terror, so it kills the
+/// 2/2 only.
+#[test]
+fn fire_covenant_pays_no_life_for_a_ward_it_cannot_pay() {
+    assert_pays_at_most(&[Victim::GrizzlyBears, Victim::TolarianTerror], 0, 2);
+}
+
+#[test]
+fn fire_covenant_pays_no_life_when_its_only_target_has_a_ward_it_cannot_pay() {
+    assert_pays_at_most(&[Victim::TolarianTerror], 0, 0);
+}
+
+/// Three of the five lands pay for Fire Covenant, and the other two for the ward.
+#[test]
+fn fire_covenant_pays_life_for_a_ward_it_can_pay() {
+    assert_pays_at_most(&[Victim::GrizzlyBears, Victim::TolarianTerror], 1, 2);
+    assert_pays_at_most(&[Victim::GrizzlyBears, Victim::TolarianTerror], 2, 7);
 }
 
 fn fireball(lands: usize) -> (GameState, ObjectId, ObjectId) {

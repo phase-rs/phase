@@ -35,6 +35,7 @@
 //! Krasis), and counters-X (Reinforce X, Helix Pinnacle) all share this shape
 //! and all want a non-zero X when affordable.
 
+use engine::ai_support::CandidateAction;
 use engine::game::combat::{unblocked_attackers, AttackTarget};
 use engine::game::effects::deal_damage::CreatureDamageForecast;
 use engine::game::filter::{matches_target_filter, FilterContext};
@@ -49,7 +50,9 @@ use engine::types::ability::{
     QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
-use engine::types::game_state::{DistributionUnit, GameState, PendingCast, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, DistributionUnit, GameState, PendingCast, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, KeywordKind};
 use engine::types::phase::Phase;
@@ -64,6 +67,7 @@ use super::context::{PolicyContext, PolicySweep};
 use super::effect_classify::targets_creatures_only;
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use super::stack_awareness::is_creature_permanent_controlled_by;
+use super::strategy_helpers::{can_pay_ward_cost, ward_cost_against_ai};
 use super::x_reference::{
     effect_references_x, quantity_is_proven_zero_at_x_zero, spell_object_references_x,
     X_ZERO_WASTE_PENALTY,
@@ -127,7 +131,7 @@ impl TacticalPolicy for XValuePolicy {
         sweep: &mut PolicySweep<'_>,
     ) -> PolicyVerdict {
         LifePrompt::read(ctx)
-            .and_then(|(prompt, x)| prompt.verdict(sweep, x))
+            .and_then(|(prompt, x)| prompt.verdict(ctx, sweep, x))
             .or_else(|| burn_for_nothing(ctx))
             .unwrap_or_else(|| PolicyVerdict::Score {
                 delta: self.score(ctx),
@@ -297,7 +301,12 @@ impl<'a> LifePrompt<'a> {
     }
 
     /// `None` leaves the amount to the policy's generic preference for a larger X.
-    fn verdict(&self, sweep: &mut PolicySweep<'_>, x: u32) -> Option<PolicyVerdict> {
+    fn verdict(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut PolicySweep<'_>,
+        x: u32,
+    ) -> Option<PolicyVerdict> {
         // CR 119.4a: a shared life total pays as one.
         let life = u32::try_from(team_life_total(self.state, self.player)).unwrap_or(0);
         let max_safe = if player_has_cant_lose(self.state, self.player) {
@@ -314,7 +323,7 @@ impl<'a> LifePrompt<'a> {
             }
             self.max.min(life.saturating_sub(1)).max(self.min)
         };
-        let LifePayoff { rungs, most } = self.payoff(sweep, max_safe)?;
+        let LifePayoff { rungs, most } = self.payoff(ctx, sweep, max_safe)?;
         // The smallest legal X stays available, as above.
         if x > most && x != self.min {
             return Some(PolicyVerdict::reject(
@@ -334,7 +343,12 @@ impl<'a> LifePrompt<'a> {
     }
 
     /// `None` for a payoff this policy does not read.
-    fn payoff(&self, sweep: &mut PolicySweep<'_>, max_safe: u32) -> Option<LifePayoff> {
+    fn payoff(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut PolicySweep<'_>,
+        max_safe: u32,
+    ) -> Option<LifePayoff> {
         let ability = &self.pending.ability;
         if ability.sub_ability.is_some() || ability.else_ability.is_some() {
             return None;
@@ -349,7 +363,7 @@ impl<'a> LifePrompt<'a> {
                 && ability.distribute == Some(DistributionUnit::Damage)
                 && targets_creatures_only(effect) =>
             {
-                let kills = self.damage_kills(sweep, target, max_safe);
+                let kills = self.damage_kills(ctx, sweep, target, max_safe);
                 Some(self.kill_payoff(kills, KillBudget::Divided, max_safe))
             }
             Effect::PumpAll {
@@ -438,11 +452,33 @@ impl<'a> LifePrompt<'a> {
 
     fn damage_kills(
         &self,
+        ctx: &PolicyContext<'_>,
         sweep: &mut PolicySweep<'_>,
         target: &TargetFilter,
         max_safe: u32,
     ) -> Vec<Kill> {
         let source = self.pending.object_id;
+        // The ward helpers read the spell, and the mana it still has to be paid with, from
+        // the candidate. An announced X names no spell, so they judge the cast instead.
+        let cast = CandidateAction {
+            action: GameAction::CastSpell {
+                object_id: source,
+                card_id: self.pending.card_id,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            },
+            metadata: ctx.candidate.metadata.clone(),
+        };
+        let cast_ctx = PolicyContext {
+            state: ctx.state,
+            decision: ctx.decision,
+            candidate: &cast,
+            ai_player: ctx.ai_player,
+            config: ctx.config,
+            context: ctx.context,
+            cast_facts: None,
+            search_depth: ctx.search_depth,
+        };
         find_legal_targets(self.state, target, self.player, source)
             .into_iter()
             .filter_map(|target| {
@@ -450,6 +486,14 @@ impl<'a> LifePrompt<'a> {
                     return None;
                 };
                 self.is_opposing_creature(id).then_some(())?;
+                // CR 702.21a: a ward the AI can't pay counters the spell, so the target
+                // prompt refuses this creature.
+                let object = self.state.objects.get(&id)?;
+                if ward_cost_against_ai(&cast_ctx, object)
+                    .is_some_and(|ward| !can_pay_ward_cost(&cast_ctx, ward, object))
+                {
+                    return None;
+                }
                 Some(Kill {
                     needed: sweep.damage(source).lethal_share(&target, max_safe)?,
                     value: evaluate_creature(self.state, id),
