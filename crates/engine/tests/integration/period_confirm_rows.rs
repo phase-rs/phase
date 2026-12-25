@@ -13372,8 +13372,8 @@ fn survival_precedes_the_spend_pool() {
 }
 
 /// CR 118.3 + CR 704.5f: beside two Glorious Anthems ("Creatures you control get +1/+1.") Walking
-/// Ballista stays a 2/2 with no counters, so its spend pool runs short one repetition before its
-/// survival would lapse: the first repetition that cannot remove a counter is the breakpoint.
+/// Ballista stays a 2/2 after its last counter is removed, so it survives: the breakpoint is the
+/// first repetition whose counter cost its controller cannot pay.
 #[test]
 fn the_spend_pool_precedes_an_anthem_held_survival() {
     let mut board = in_step_hand(
