@@ -1777,11 +1777,13 @@ fn resolution_payment(
         }
     }
 
-    // CR 723.5a: the submitter can decide for a different payer. Use the
-    // singular event restored on answer, never the ambient display batch.
+    // CR 723.5 + CR 723.5a: the submitter may decide for the payer and must use
+    // that player's resources. Use the singular event restored on answer to
+    // identify the payer.
     let seat = match payer {
         TargetFilter::Controller => targeting::resolve_effect_player_ref(state, head, payer)?,
         TargetFilter::TriggeringPlayer => {
+            // allow-raw-event-referent: a player referent, read from the event the answer restores
             let TargetRef::Player(id) = targeting::resolve_event_context_target_for_event_or_state(
                 state,
                 payer,
