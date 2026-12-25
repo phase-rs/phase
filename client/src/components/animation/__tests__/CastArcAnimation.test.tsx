@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import {
   BOARD_LAND_MS,
+  BOARD_LAND_PRESS_MS,
   BOARD_LAND_PRESS_PEAK_MS,
   boardFlightMs,
 } from "../../../animation/boardMotion.ts";
@@ -154,6 +155,48 @@ it("presses a 4:3 art-crop resolve-permanent tile at its own size and place, com
   advance(BOARD_LAND_MS + BOARD_LAND_PRESS_MS - 1);
   expect(onComplete).not.toHaveBeenCalled();
   advance(BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
+  expect(onComplete).toHaveBeenCalledTimes(1);
+});
+
+it("paces a permanent landing's touchdown, press and completion by timeScale", () => {
+  // Colossal Dreadmaw — {4}{G}{G}: press 1.04 / 0.93.
+  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { 7: 6 } } }) });
+  const from = { x: 100, y: 200, w: 63, h: 88, angleDeg: 0 };
+  const to = { ...from, x: 300, y: 200 };
+  const onComplete = vi.fn();
+  const { advance } = frames();
+  render(<CastArcAnimation snapshot={null} mode="resolve-permanent" timeScale={2} onComplete={onComplete} board={{
+    objectId: 7, ownerId: 0, snapshotSeq: 1, from, aim: () => to,
+    accepts: () => true, stillThere: () => true, endFace: null,
+  }} />);
+  advance(0);
+  const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
+  const transform = () => {
+    const translate = /translate\(([-\d.]+)px, ([-\d.]+)px\)/.exec(shell.style.transform) ?? [];
+    const scale = /scale\(([^,]+), ([^)]+)\)/.exec(shell.style.transform) ?? [];
+    return { x: Number(translate[1]), y: Number(translate[2]), scaleX: Number(scale[1]), scaleY: Number(scale[2]) };
+  };
+  // Still travelling at 280 ms: half of the 560 ms travel, so no touchdown.
+  advance(BOARD_LAND_MS);
+  expect(transform().x).toBeCloseTo(100 + 200 * 0.5 ** 1.6 - 63 / 2, 3);
+  expect(onComplete).not.toHaveBeenCalled();
+  // Reaches the destination at 560 ms; the press has not begun.
+  advance(BOARD_LAND_MS * 2);
+  const landed = transform();
+  expect(landed.x).toBeCloseTo(300 - 63 / 2, 3);
+  expect(landed.y).toBeCloseTo(200 - 88 / 2, 3);
+  expect(landed.scaleX).toBeCloseTo(1, 6);
+  expect(landed.scaleY).toBeCloseTo(1, 6);
+  // Full press 30 ms × 2 after touchdown, against the 110 ms × 2 press.
+  advance(BOARD_LAND_MS * 2 + BOARD_LAND_PRESS_PEAK_MS * 2);
+  const pressed = transform();
+  expect(pressed.scaleX).toBeCloseTo(1.04, 6);
+  expect(pressed.scaleY).toBeCloseTo(0.93, 6);
+  expect(onComplete).not.toHaveBeenCalled();
+  // The press runs to 560 + 110 × 2 = 780 ms.
+  advance(BOARD_LAND_MS * 2 + BOARD_LAND_PRESS_MS * 2 - 1);
+  expect(onComplete).not.toHaveBeenCalled();
+  advance(BOARD_LAND_MS * 2 + BOARD_LAND_PRESS_MS * 2);
   expect(onComplete).toHaveBeenCalledTimes(1);
 });
 

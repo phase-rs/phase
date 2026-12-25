@@ -325,7 +325,7 @@ function dustClouds(): number {
   return new Set(dustRenders().flatMap((call) => visibleDust(call).map((child) => child.object))).size;
 }
 
-/** The CSS-space centre of the newest visible dust's sampled outline. */
+/** The CSS-space centre and spans of the newest visible dust's sampled outline. */
 function dustFootprint() {
   const call = [...calls("render")].reverse().find((entry) => hasVisible(entry, "landing-dust"));
   const dust = call ? visibleDust(call)[0] : undefined;
@@ -333,11 +333,21 @@ function dustFootprint() {
   const positions = (dust.object as Points).geometry.getAttribute("position");
   let x = 0;
   let y = 0;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
   for (let i = 0; i < positions.count; i += 1) {
-    x += positions.getX(i);
-    y += -positions.getY(i);
+    const px = positions.getX(i);
+    const py = -positions.getY(i);
+    x += px;
+    y += py;
+    minX = Math.min(minX, px);
+    maxX = Math.max(maxX, px);
+    minY = Math.min(minY, py);
+    maxY = Math.max(maxY, py);
   }
-  return { x: x / positions.count, y: y / positions.count };
+  return { x: x / positions.count, y: y / positions.count, width: maxX - minX, height: maxY - minY };
 }
 
 function noDustSeen(): boolean {
@@ -1928,7 +1938,10 @@ describe("CardVfxLayer landing dust", () => {
     // A committed board flight captures a pose at touchdown; if the target
     // moved after the last travel frame, dust must start under the new one.
     const { present } = await readyLayer();
-    const landed = await boardLanding(present, { id: X, name: "Colossal Dreadmaw", manaValue: 6 });
+    const landed = await boardLanding(present, {
+      id: X, name: "Colossal Dreadmaw", manaValue: 6,
+      destination: { x: 270, y: 360, w: 98, h: 63, angleDeg: 90 },
+    });
     await frames(TOUCHDOWN_FRAME - 1);
     expect(noDustSeen()).toBe(true);
 
@@ -1943,6 +1956,11 @@ describe("CardVfxLayer landing dust", () => {
     expect(Math.abs(footprint.x - 510)).toBeLessThan(35);
     expect(Math.abs(footprint.y - 160)).toBeLessThan(35);
     expect(Math.hypot(footprint.x - 260, footprint.y - 340)).toBeGreaterThan(100);
+    // A 98 × 63 target turned 90°: its dust outline spans 63 across and 98 down.
+    expect(footprint.width).toBeGreaterThan(56);
+    expect(footprint.width).toBeLessThanOrEqual(63.01);
+    expect(footprint.height).toBeGreaterThan(88);
+    expect(footprint.height).toBeLessThanOrEqual(98.01);
     const card = last(flightRenders())?.children?.find((child) => child.name === "card-flight");
     expect(card?.position[0]).toBeCloseTo(510, 1);
     expect(-(card?.position[1] ?? NaN)).toBeCloseTo(160, 1);
@@ -1984,11 +2002,11 @@ describe("CardVfxLayer landing dust", () => {
       expect(Math.abs(footprint.x - 360)).toBeLessThan(35);
       expect(Math.abs(footprint.y - 445)).toBeLessThan(35);
       // The card visibly lands on the art-crop tile and stays drawn while it fades.
-      const landed = last(flightRenders())?.children?.find((child) => child.name === "card-flight");
+      const landed = last(calls("render"))?.children?.find((child) => child.name === "card-flight" && child.visible);
       expect(landed?.position[0]).toBeCloseTo(360, 1);
       expect(-(landed?.position[1] ?? NaN)).toBeCloseTo(445, 1);
       await frames(1);
-      const fading = last(flightRenders())?.children?.find((child) => child.name === "card-flight");
+      const fading = last(calls("render"))?.children?.find((child) => child.name === "card-flight" && child.visible);
       expect(fading?.position[0]).toBeCloseTo(360, 1);
       expect(-(fading?.position[1] ?? NaN)).toBeCloseTo(445, 1);
       expect(dustClouds()).toBe(1);

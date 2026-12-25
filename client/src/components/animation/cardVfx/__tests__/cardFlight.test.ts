@@ -8,7 +8,7 @@ import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
 import { recordDrawRelease, resetDrawApproachEstimate } from "../../../../animation/drawApproach.ts";
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
 import type { Aim, CardPose } from "../cardAnchors.ts";
-import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS, boardFlightMs, type BoardFlightWash } from "../../../../animation/boardMotion.ts";
+import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS, BOARD_LAND_PRESS_PEAK_MS, boardFlightMs, type BoardFlightWash } from "../../../../animation/boardMotion.ts";
 import {
   QUIET_REMOVAL_DRAIN_MS, QUIET_REMOVAL_FLIGHT_MS, QUIET_REMOVAL_GROW,
   QUIET_REMOVAL_LEAD_MS, QUIET_REMOVAL_LIFT_MS, QUIET_REMOVAL_LIFT_PX,
@@ -343,6 +343,42 @@ it("touches down once before releasing when a board flight's next frame skips th
   expect(harness.frame(BOARD_LAND_MS + BOARD_LAND_PRESS_MS + 1)).toBe(false);
   expect(harness.touchdowns).toEqual([{ power: 1.6, pressX: 1.04, pressY: 0.93, specks: 150, dust: true }]);
   expect(order).toEqual(["touchdown", "land"]);
+});
+
+it("paces a board landing's touchdown, press and release by the flight's pace", () => {
+  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: 6 } } }) });
+  const complete = vi.fn();
+  const harness = fly(
+    { from: "Stack", to: "Battlefield", ownerId: 0 },
+    {
+      aim: () => own(TO),
+      pace: 2,
+      board: { mode: "resolve-permanent", complete, signal: new AbortController().signal },
+      onRelease: (reason) => {
+        if (reason === "land") complete();
+      },
+    },
+  );
+  const mesh = card(harness.host);
+  harness.frame(0);
+  // Half the paced 560 ms travel: no touchdown yet.
+  harness.frame(BOARD_LAND_MS);
+  expect(harness.touchdowns).toEqual([]);
+  // Touchdown at 280 ms × 2.
+  harness.frame(BOARD_LAND_MS * 2);
+  expect(harness.touchdowns).toEqual([{ power: 1.6, pressX: 1.04, pressY: 0.93, specks: 150, dust: true }]);
+  // Full press 30 ms × 2 after touchdown, against the 110 ms × 2 press.
+  harness.frame(BOARD_LAND_MS * 2 + BOARD_LAND_PRESS_PEAK_MS * 2);
+  expect(mesh.scale.x).toBeCloseTo(TO.w * 1.04, 4);
+  expect(mesh.scale.y).toBeCloseTo(TO.h * 0.93, 4);
+  expect(harness.touchdowns).toHaveLength(1);
+  // The press runs to 560 + 110 × 2 = 780 ms.
+  expect(harness.frame(BOARD_LAND_MS * 2 + BOARD_LAND_PRESS_MS * 2 - 1)).toBe(true);
+  expect(harness.releases).toEqual([]);
+  expect(complete).not.toHaveBeenCalled();
+  expect(harness.frame(BOARD_LAND_MS * 2 + BOARD_LAND_PRESS_MS * 2)).toBe(false);
+  expect(harness.releases).toEqual(["land"]);
+  expect(complete).toHaveBeenCalledTimes(1);
 });
 
 it.each<CardVfxTier>(["full", "reduced"])(

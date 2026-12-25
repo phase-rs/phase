@@ -83,6 +83,9 @@ describe("landing dust", () => {
       expect(Math.abs(x - pose.x)).toBeLessThanOrEqual(pose.w / 2 + 1e-6);
       expect(Math.abs(y - pose.y)).toBeLessThanOrEqual(pose.h / 2 + 1e-6);
       expect(Math.hypot(velocities.getX(i), velocities.getY(i))).toBeGreaterThan(0);
+      const dx = x - pose.x;
+      const dy = positions.getY(i) + pose.y;
+      expect(velocities.getX(i) * dx > 0 || velocities.getY(i) * dy > 0).toBe(true);
     }
     expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(pose.w * 0.9);
     expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(pose.h * 0.9);
