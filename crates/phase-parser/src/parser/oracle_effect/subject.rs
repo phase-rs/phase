@@ -6801,7 +6801,7 @@ fn build_continuous_clause(
     }
 
     let mut modifications = parse_continuous_modifications(predicate_text);
-    // CR 205.1a: a half-modelled type-exclusion clause gets no ability removal.
+    // A clause whose CR 205.1a type exclusion is not modelled gets no ability removal.
     if predicate_states_unmodeled_type_exclusion(predicate_text) {
         modifications.retain(|m| !matches!(m, ContinuousModification::RemoveSourceAbility { .. }));
     }

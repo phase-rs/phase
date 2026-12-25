@@ -8872,13 +8872,30 @@ const LEGACY_COORDINATED_REVEAL_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_COOR
 const LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_SLOT_KEYED_RESOLUTION_COUNT: This saved game was made by an earlier version, which counted an activated ability's resolutions this turn in a form this version cannot attribute to that ability. An ability that counts how many times it has resolved this turn would count wrongly.";
 
 /// CR 602.2a + CR 113.2c: refuse an older writer's slot-keyed resolution count
-/// that an activated ability could read.
+/// that an activated ability reading its own resolution count could read.
 ///
 /// The slot key does not say whether it indexed the activated or the triggered
-/// list, and only a key a triggered ability reads is still read under the same key.
+/// list. A gone source's count has no reader: a returning card is a new object (CR 400.7).
 fn refuse_legacy_slot_keyed_activated_resolution_counts(state: &GameState) -> Result<(), String> {
-    use crate::types::ability::AbilityKind;
+    use crate::types::ability::{AbilityCondition, AbilityKind, AbilityUseTally};
+    use crate::types::ability_visit::ability_tree_any;
     use crate::types::game_state::AbilityResolutionKey;
+
+    fn reads_own_resolutions(condition: Option<&AbilityCondition>) -> bool {
+        matches!(
+            condition,
+            Some(AbilityCondition::AbilityUseCountThisTurn {
+                tally: AbilityUseTally::Resolved,
+                ..
+            })
+        )
+    }
+    fn chain_reads_own_resolutions(ability: &ResolvedAbility) -> bool {
+        reads_own_resolutions(ability.condition.as_ref())
+            || ability
+                .child_links()
+                .any(|(_, child)| chain_reads_own_resolutions(child))
+    }
 
     let activated_could_read = |key: &AbilityResolutionKey| match key {
         AbilityResolutionKey::Activated(_) => false,
@@ -8886,13 +8903,16 @@ fn refuse_legacy_slot_keyed_activated_resolution_counts(state: &GameState) -> Re
             source,
             ability_index,
         } => {
-            let Some(object) = state.objects.get(source) else {
-                return true;
-            };
-            object
-                .abilities
-                .get(*ability_index)
-                .is_some_and(|ability| matches!(ability.kind, AbilityKind::Activated))
+            state
+                .objects
+                .get(source)
+                .and_then(|object| object.abilities.get(*ability_index))
+                .is_some_and(|ability| {
+                    matches!(ability.kind, AbilityKind::Activated)
+                        && ability_tree_any(ability, &|def| {
+                            reads_own_resolutions(def.condition.as_ref())
+                        })
+                })
                 || state
                     .stack
                     .iter()
@@ -8901,6 +8921,7 @@ fn refuse_legacy_slot_keyed_activated_resolution_counts(state: &GameState) -> Re
                         ability.source_id == *source
                             && ability.ability_index == Some(*ability_index)
                             && ability.announced_usage_key.is_some()
+                            && chain_reads_own_resolutions(ability)
                     })
         }
     };

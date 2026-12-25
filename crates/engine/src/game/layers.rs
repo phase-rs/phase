@@ -19654,11 +19654,7 @@ mod tests {
     }
 
     /// CR 609.3 + CR 608.2c: an object with an EMPTY printed list still loses a
-    /// gained ability — the Necrotic Ooze shape, where every activated ability
-    /// comes from elsewhere and a printed-slot identity could only no-op.
-    ///
-    /// Hand-built: no printed card witnesses this, because Calming Licid's type change
-    /// ends Agatha's Soul Cauldron's grant whether or not the removal runs.
+    /// gained ability — a printed-slot identity could only no-op there.
     #[test]
     fn remove_source_ability_works_with_an_empty_printed_ability_list() {
         let mut state = setup();

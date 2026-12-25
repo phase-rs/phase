@@ -1280,8 +1280,6 @@ fn a_gained_loses_this_ability_removes_the_gained_ability_not_the_recipients_own
 ///
 /// Revert probe: compare full definitions in the `RemoveSourceAbility` arm (drop
 /// `without_acquisition`) and the other instance survives.
-///
-/// Drana and Linvala's payment rider is not covered: it gains no Licid ability here.
 #[test]
 fn quicksilver_loses_a_licid_ability_held_directly_and_through_experiment_kraj() {
     let Some(db) = shared_card_db() else {
@@ -1486,10 +1484,12 @@ fn restore_save(wire: serde_json::Value) -> Result<GameState, String> {
 
 /// CR 602.2a + CR 113.2c: an earlier writer's slot-keyed count of Ashling the
 /// Pilgrim's activated ability is refused at load, whether the ability is on
-/// Ashling, on the stack, or its source is gone; the current save keeps the count.
+/// Ashling or on the stack; a slot-keyed count that no ability reading its own
+/// resolution count can read still loads, and the current save keeps the count.
 ///
 /// Revert probe: remove the `refuse_legacy_slot_keyed_activated_resolution_counts`
-/// call in `ResolutionStateWire::from_value` and the restamped saves load.
+/// call in `ResolutionStateWire::from_value` and the restamped Ashling saves load;
+/// refuse every activated slot and the Prodigal Sorcerer save is refused.
 #[test]
 fn an_older_writers_slot_keyed_ashling_count_is_refused() {
     let Some(db) = shared_card_db() else {
@@ -1505,6 +1505,10 @@ fn an_older_writers_slot_keyed_ashling_count_is_refused() {
         .as_legendary()
         .with_subtypes(vec!["Elemental", "Shaman"])
         .from_oracle_text(ASHLING_THE_PILGRIM)
+        .id();
+    let sorcerer = scenario
+        .add_creature(P1, "Prodigal Sorcerer", 1, 1)
+        .from_oracle_text(PRODIGAL_SORCERER)
         .id();
     let frog = scenario.add_real_card(P1, "Turn to Frog", Zone::Hand, db);
     let mut runner = scenario.build();
@@ -1545,11 +1549,17 @@ fn an_older_writers_slot_keyed_ashling_count_is_refused() {
         as_slot_keyed_save(save.clone(), ashling, 0, 30),
         "the ability is on Ashling",
     );
-    let absent = ObjectId(runner.state().objects.keys().map(|id| id.0).max().unwrap() + 1000);
-    assert_refused(
-        as_slot_keyed_save(save, absent, 0, 30),
-        "the source is gone",
+    assert!(
+        runner.state().objects[&sorcerer].abilities[0]
+            .cost
+            .is_some(),
+        "reach: Prodigal Sorcerer's slot 0 is its activated ability"
     );
+    restore_save(as_slot_keyed_save(save.clone(), sorcerer, 0, 30))
+        .expect("an activated ability that does not read its resolution count loads");
+    let absent = ObjectId(runner.state().objects.keys().map(|id| id.0).max().unwrap() + 1000);
+    restore_save(as_slot_keyed_save(save, absent, 0, 30))
+        .expect("CR 400.7: a gone source's count has no reader, so it loads");
 
     activate_onto_stack(&mut runner, ashling, 0, ashling);
     runner
@@ -1625,27 +1635,38 @@ fn chroniclers_losing_its_printed_ability_shifts_the_cryptolith_rite_boundary() 
     );
 }
 
-/// CR 113.10: Grizzly Bears, which prints no activated ability, loses the
-/// Calming Licid ability Agatha's Soul Cauldron gives it.
+/// CR 113.10: Grizzly Bears, which prints no activated ability, loses the Great Fang
+/// Chroniclers ability Agatha's Soul Cauldron still gives it.
+///
+/// Revert probe: drop the `RemoveSourceAbility` apply arm in `layers.rs` and the
+/// Bears keep the ability.
 #[test]
 fn a_gained_loses_this_ability_works_on_a_recipient_with_no_printed_abilities() {
     let Some(db) = shared_card_db() else {
         eprintln!("skipping: card-data fixture not generated");
         return;
     };
+    let Some(petroglyphs) = db.get_face_by_name("Muraganda Petroglyphs").cloned() else {
+        eprintln!("skipping: card-data fixture not generated");
+        return;
+    };
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.with_mana_pool(P0, mana(ManaType::White, 2));
+    scenario.with_mana_pool(P0, mana(ManaType::Green, 8));
     let cauldron = scenario.add_real_card(P0, "Agatha's Soul Cauldron", Zone::Battlefield, db);
     let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
-    let host = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
-    let licid = calming_licid(&mut scenario, P0, Zone::Graveyard);
+    let chroniclers = scenario
+        .add_creature_to_graveyard(P0, "Great Fang Chroniclers", 2, 2)
+        .from_oracle_text_with_keywords(&["Double team"], GREAT_FANG_CHRONICLERS)
+        .id();
     let mut runner = scenario.build();
+    std::sync::Arc::make_mut(&mut runner.state_mut().card_face_registry)
+        .insert("muraganda petroglyphs".to_string(), petroglyphs);
 
     let exile = costed_ability(&runner, cauldron).expect("reach: the Cauldron's {T} ability");
     runner
         .activate(cauldron, exile)
-        .target_objects(&[licid, bears])
+        .target_objects(&[chroniclers, bears])
         .resolve();
     for _ in 0..8 {
         match &runner.state().waiting_for {
@@ -1661,6 +1682,7 @@ fn a_gained_loses_this_ability_works_on_a_recipient_with_no_printed_abilities() 
             other => panic!("unexpected prompt {other:?}"),
         }
     }
+    let is_conjure = |effect: &Effect| matches!(effect, Effect::Conjure { .. });
     let obj = &runner.state().objects[&bears];
     assert!(
         obj.base_abilities.is_empty()
@@ -1670,27 +1692,31 @@ fn a_gained_loses_this_ability_works_on_a_recipient_with_no_printed_abilities() 
                 .is_some_and(|n| *n == 1),
         "reach: the Bears print no activated ability and got the counter"
     );
-    let gained = ability_position(&runner, bears, is_licid).unwrap_or_else(|| {
+    let gained = ability_position(&runner, bears, is_conjure).unwrap_or_else(|| {
         panic!(
-            "reach: the Bears hold the exiled Licid's ability, got {:?}",
+            "reach: the Bears hold the exiled Chroniclers' ability, got {:?}",
             runner.state().objects[&bears].abilities
         )
     });
     assert!(activation_is_legal(&runner, bears, gained));
 
-    runner
-        .activate(bears, gained)
-        .target_objects(&[host])
-        .resolve();
-    runner.advance_until_stack_empty();
-    assert_eq!(
-        runner.state().objects[&bears].attached_to,
-        Some(AttachTarget::Object(host)),
-        "reach: the Licid ability resolved"
+    activate_and_resolve(&mut runner, bears, gained);
+    assert!(
+        battlefield_has_named(&runner, "Muraganda Petroglyphs"),
+        "reach: the Chroniclers ability resolved"
+    );
+    let obj = &runner.state().objects[&bears];
+    assert!(
+        obj.card_types.core_types.contains(&CoreType::Creature)
+            && obj
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .is_some_and(|n| *n == 1),
+        "reach: the Bears are still a creature with a +1/+1 counter, so the grant still applies"
     );
     assert!(
-        runner.state().objects[&bears].abilities.is_empty(),
+        obj.abilities.is_empty(),
         "CR 113.10: the gained ability is lost, got {:?}",
-        runner.state().objects[&bears].abilities
+        obj.abilities
     );
 }
