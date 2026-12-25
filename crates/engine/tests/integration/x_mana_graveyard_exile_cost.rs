@@ -16,15 +16,17 @@ use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, interaction_action_id,
 };
 use engine::game::object_reads::Reader;
+use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, ManaChoice, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
-    InteractionOpportunityResponse, InteractionPresentationSurface, InteractionSessionId,
+    InteractionOpportunityResponse, InteractionPresentationSurface, InteractionResponseSpec,
+    InteractionSessionId, SelectionConstraint,
 };
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -148,7 +150,7 @@ impl Board {
             .expect("the target is legal");
     }
 
-    /// The cards the graveyard-exile prompt offers, and how many it asks for.
+    /// The cards the graveyard-exile prompt offers, and how many it asks for: exactly that many.
     fn exile_prompt(&self) -> (Vec<ObjectId>, usize) {
         let WaitingFor::PayCost {
             player,
@@ -158,6 +160,7 @@ impl Board {
                 },
             choices,
             count,
+            min_count,
             ..
         } = &self.runner.state().waiting_for
         else {
@@ -167,6 +170,7 @@ impl Board {
             );
         };
         assert_eq!(*player, P0);
+        assert_eq!(min_count, count, "the exile takes exactly this many cards");
         (choices.clone(), *count)
     }
 
@@ -176,6 +180,74 @@ impl Board {
                 cards: cards.to_vec(),
             })
             .expect("the selection pays the exile cost");
+    }
+
+    fn activate_manually(&mut self) {
+        let action = self.activation(CastPaymentMode::Manual);
+        self.runner.act(action).expect("the activation is legal");
+    }
+
+    fn assert_mana_window(&self) {
+        assert!(
+            matches!(
+                self.runner.state().waiting_for,
+                WaitingFor::ManaPayment { player: P0, .. }
+            ),
+            "expected the mana window, found {:?}",
+            self.runner.state().waiting_for
+        );
+    }
+
+    /// The ability of `source` whose text contains `text`.
+    fn mana_ability(&self, source: ObjectId, text: &str) -> GameAction {
+        GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: self.runner.state().objects[&source]
+                .abilities
+                .iter()
+                .position(|ability| {
+                    ability
+                        .description
+                        .as_deref()
+                        .is_some_and(|description| description.contains(text))
+                })
+                .expect("the source has that ability"),
+            payment_mode: CastPaymentMode::Auto,
+        }
+    }
+
+    /// In the mana window, activate a mana ability that adds one mana of any color, exiling
+    /// `fuel` if it asks for a card.
+    fn make_mana(&mut self, source: ObjectId, text: &str, color: ManaType, fuel: Option<ObjectId>) {
+        self.assert_mana_window();
+        let action = self.mana_ability(source, text);
+        self.runner.act(action).expect("the mana ability is legal");
+        if let Some(fuel) = fuel {
+            self.exile(&[fuel]);
+        }
+        if matches!(
+            self.runner.state().waiting_for,
+            WaitingFor::ChooseManaColor { .. }
+        ) {
+            self.runner
+                .act(GameAction::ChooseManaColor {
+                    choice: ManaChoice::SingleColor(color),
+                    count: 1,
+                })
+                .expect("the color is legal");
+        }
+        self.assert_mana_window();
+    }
+
+    fn pass(&mut self) {
+        self.runner
+            .act(GameAction::PassPriority)
+            .expect("the mana is payable");
+    }
+
+    fn refuses_to_pass(&mut self) -> EngineError {
+        self.assert_mana_window();
+        self.refuses(GameAction::PassPriority)
     }
 
     fn snapshot(&self) -> serde_json::Value {
@@ -486,6 +558,33 @@ fn necropolis_fiend_x_sets_the_mana_the_count_and_the_size() {
     b.choose_target(giant);
     assert_eq!(b.mana_left(), 1, "X=2 is paid before the exile prompt");
     assert_eq!(b.exile_prompt(), (cards.clone(), 2));
+    let mut bound = b.runner.state().clone();
+    bind_interaction_authority(&mut bound, InteractionSessionId("viewer".to_string()))
+        .expect("the interaction authority binds");
+    let published: Vec<SelectionConstraint> =
+        derive_viewer_interaction(&bound, &filter_state_for_viewer(&bound, P0), P0)
+            .opportunities
+            .into_iter()
+            .filter_map(|opportunity| match opportunity.response {
+                InteractionOpportunityResponse::Schema {
+                    spec: InteractionResponseSpec::Select { constraint, .. },
+                    ..
+                } => Some(constraint),
+                _ => None,
+            })
+            .collect();
+    assert_eq!(published, [SelectionConstraint::Count { min: 2, max: 2 }]);
+    let listed: Vec<usize> = legal_actions(b.runner.state())
+        .into_iter()
+        .filter_map(|action| match action {
+            GameAction::SelectCards { cards } => Some(cards.len()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !listed.is_empty() && listed.iter().all(|&cards| cards == 2),
+        "{listed:?}"
+    );
     for wrong in [&cards[..1], &cards[..3]] {
         b.refuses(GameAction::SelectCards {
             cards: wrong.to_vec(),
@@ -805,4 +904,339 @@ fn nourishing_shoal_pitch_does_not_announce_x() {
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().objects[&courser].zone, Zone::Exile);
     assert_eq!(runner.life(P0), life + 3);
+}
+
+const PETAL: &str = "Lotus Petal";
+const TENDER: &str = "Molt Tender";
+/// Molt Tender's mana ability; its other one mills.
+const TENDER_MANA: &str = "Exile a card from your graveyard";
+const ANY_COLOR: &str = "any color";
+
+/// Three of the four mana Winter needs.
+const WINTER_SHORT: [ManaType; 3] = [ManaType::Colorless, ManaType::Blue, ManaType::Black];
+const WINTER_FULL: [ManaType; 4] = [
+    ManaType::Colorless,
+    ManaType::Colorless,
+    ManaType::Blue,
+    ManaType::Black,
+];
+
+fn permanents(s: &mut GameScenario, names: &[&str]) -> Vec<ObjectId> {
+    names
+        .iter()
+        .map(|name| s.add_real_card(P0, name, Zone::Battlefield, db()))
+        .collect()
+}
+
+/// CR 601.2g: a card a mana ability sacrifices is in the graveyard before the exile is paid, so
+/// Winter can be paid with a Lotus Petal that is still on the battlefield when X is announced.
+#[test]
+fn winter_exiles_the_lotus_petal_that_paid_for_him() {
+    let (mut b, (petal, giant)) = board_with(WINTER, &[], &WINTER_SHORT, |s| {
+        (
+            s.add_real_card(P0, PETAL, Zone::Battlefield, db()),
+            s.add_real_card(P1, "Hill Giant", Zone::Battlefield, db()),
+        )
+    });
+    b.activate();
+    assert_eq!(b.x_range(), (0, 1));
+    b.choose_x(1);
+    assert_eq!(b.zones(&[petal]), [Zone::Graveyard]);
+    assert_eq!(b.mana_left(), 0);
+    assert_eq!(b.exile_prompt(), (vec![petal], 1));
+    b.exile(&[petal]);
+    b.resolve();
+    assert_eq!(b.zones(&[petal]), [Zone::Exile]);
+    assert_eq!(b.size(giant), (Some(2), Some(2)));
+}
+
+/// CR 601.2g + CR 601.2h: Molt Tender's mana takes the only artifact card, so no X above 0 can
+/// be paid in full.
+#[test]
+fn winter_is_not_offered_the_card_molt_tender_needs() {
+    let (mut b, tender) = board_with(WINTER, &[PETAL], &WINTER_SHORT, |s| {
+        s.add_real_card(P0, TENDER, Zone::Battlefield, db())
+    });
+    let petal = b.graveyard[0];
+    b.activate();
+    assert_eq!(b.x_range(), (0, 0));
+    b.refuses(GameAction::ChooseX { value: 1 });
+    b.choose_x(0);
+    b.refuses_to_pass();
+    b.make_mana(tender, TENDER_MANA, ManaType::Black, Some(petal));
+    b.pass();
+    assert_eq!(b.zones(&[petal]), [Zone::Exile]);
+    b.resolve();
+}
+
+/// With a second artifact card, Molt Tender exiles one and Winter the other.
+#[test]
+fn winter_and_molt_tender_share_two_artifact_cards() {
+    let (mut b, tender) = board_with(WINTER, &[PETAL, "Sol Ring"], &WINTER_SHORT, |s| {
+        s.add_real_card(P0, TENDER, Zone::Battlefield, db())
+    });
+    let [petal, sol_ring] = b.graveyard[..] else {
+        unreachable!()
+    };
+    b.activate();
+    assert_eq!(b.x_range(), (0, 1));
+    b.choose_x(1);
+    b.make_mana(tender, TENDER_MANA, ManaType::Black, Some(petal));
+    b.pass();
+    assert_eq!(b.exile_prompt(), (vec![sol_ring], 1));
+    b.exile(&[sol_ring]);
+    b.resolve();
+}
+
+/// Automatic payment has no reason to sacrifice the Petal when four lands pay the mana, so the
+/// mana window opens and the player does it.
+#[test]
+fn winter_opens_the_mana_window_when_automatic_payment_leaves_nothing_to_exile() {
+    let (mut b, extra) = board_with(WINTER, &[], &[], |s| {
+        permanents(s, &["Island", "Swamp", "Swamp", "Swamp", PETAL])
+    });
+    let petal = extra[4];
+    b.activate();
+    assert_eq!(b.x_range(), (0, 1));
+    b.choose_x(1);
+    let error = b.refuses_to_pass();
+    assert!(
+        matches!(&error, EngineError::ActionNotAllowed(message)
+            if message == "Paying this mana leaves too few cards to exile"),
+        "{error:?}"
+    );
+    b.make_mana(petal, ANY_COLOR, ManaType::Black, None);
+    b.pass();
+    assert_eq!(b.exile_prompt(), (vec![petal], 1));
+    b.exile(&[petal]);
+    b.resolve();
+}
+
+/// In the mana window, passing with an unused Petal is fine when the payment itself needs it.
+#[test]
+fn winter_manual_payment_may_sacrifice_the_petal_by_itself() {
+    let (mut b, petal) = board_with(WINTER, &[], &WINTER_SHORT, |s| {
+        s.add_real_card(P0, PETAL, Zone::Battlefield, db())
+    });
+    b.activate_manually();
+    assert_eq!(b.x_range(), (0, 1));
+    b.choose_x(1);
+    b.assert_mana_window();
+    b.pass();
+    assert_eq!(b.exile_prompt(), (vec![petal], 1));
+    b.exile(&[petal]);
+    b.resolve();
+}
+
+/// Only one Molt Tender is needed beside the Plains. A player who uses both has nothing left to
+/// exile: the payment is refused and the activation can still be cancelled.
+#[test]
+fn winter_refuses_a_payment_that_exiled_too_many_cards() {
+    let (mut b, extra) = board_with(
+        WINTER,
+        &[PETAL, "Sol Ring"],
+        &[ManaType::Blue, ManaType::Black],
+        |s| permanents(s, &[TENDER, TENDER, "Plains"]),
+    );
+    let cards = b.graveyard.clone();
+    b.activate_manually();
+    assert_eq!(b.x_range(), (0, 1));
+    b.choose_x(1);
+    b.make_mana(extra[0], TENDER_MANA, ManaType::Black, Some(cards[0]));
+    b.make_mana(extra[1], TENDER_MANA, ManaType::Black, Some(cards[1]));
+    b.refuses_to_pass();
+    b.runner
+        .act(GameAction::CancelCast)
+        .expect("the activation can be cancelled");
+    assert!(b.runner.state().stack.is_empty());
+    assert!(!b.source_is_tapped());
+}
+
+/// Taigam's mana has no X in it, and his target is chosen after X.
+#[test]
+fn taigam_exiles_the_petal_that_paid_for_him() {
+    let (mut b, (petal, giant)) = board_with(TAIGAM, &[], &[], |s| {
+        (
+            s.add_real_card(P0, PETAL, Zone::Battlefield, db()),
+            s.add_real_card(P1, "Hill Giant", Zone::Battlefield, db()),
+        )
+    });
+    b.activate();
+    assert_eq!(b.x_range(), (0, 1));
+    b.choose_x(1);
+    b.choose_target(giant);
+    assert_eq!(b.exile_prompt(), (vec![petal], 1));
+    b.exile(&[petal]);
+    b.resolve();
+    assert_eq!(b.size(giant), (Some(2), Some(2)));
+}
+
+/// Osgir reads X as a mana value: Chromatic Star ("{1}, {T}, Sacrifice this artifact: Add one mana
+/// of any color.") returns the mana it costs and is then the card with mana value 1.
+#[test]
+fn osgir_exiles_the_chromatic_star_that_paid_for_him() {
+    let (mut b, star) = board_with(OSGIR, &["Ornithopter"], &colorless::<1>(), |s| {
+        s.add_real_card(P0, "Island", Zone::Library, db());
+        s.add_real_card(P0, "Chromatic Star", Zone::Battlefield, db())
+    });
+    b.activate();
+    assert_eq!(b.x_range(), (0, 1));
+    b.choose_x(1);
+    b.make_mana(star, ANY_COLOR, ManaType::Red, None);
+    b.pass();
+    assert_eq!(b.exile_prompt(), (vec![star], 1));
+    b.exile(&[star]);
+    // Star's "When this artifact is put into a graveyard from the battlefield" trigger waits
+    // until a player would get priority (CR 603.3).
+    assert_eq!(b.runner.state().stack.len(), 2);
+    b.runner.advance_until_stack_empty();
+    assert_eq!(b.zones(&[star]), [Zone::Exile]);
+    assert_eq!(b.tokens(), vec![("Chromatic Star".to_string(), P0); 2]);
+}
+
+/// CR 601.2g: X = 0 costs Osgir no mana, so there is no window in which the Petal (mana value 0)
+/// could reach the graveyard.
+#[test]
+fn osgir_x_zero_opens_no_window_for_a_petal() {
+    let (mut b, _petal) = board_with(OSGIR, &["Sol Ring"], &colorless::<1>(), |s| {
+        s.add_real_card(P0, PETAL, Zone::Battlefield, db())
+    });
+    b.activate();
+    assert_eq!(b.x_range(), (1, 1));
+}
+
+/// Ludevic: Blood Pet ("Sacrifice this creature: Add {B}.") joins the creature card already there.
+#[test]
+fn ludevic_counts_the_blood_pet_he_can_sacrifice() {
+    let (mut b, pet) = board_with(LUDEVIC, &["Grizzly Bears"], &LUDEVIC_X2, |s| {
+        s.add_real_card(P0, "Blood Pet", Zone::Battlefield, db())
+    });
+    let bears = b.graveyard[0];
+    b.activate();
+    assert_eq!(b.x_range(), (1, 2));
+    b.choose_x(2);
+    b.make_mana(pet, "Add {B}", ManaType::Black, None);
+    b.pass();
+    let (mut offered, count) = b.exile_prompt();
+    offered.sort_unstable();
+    let mut both = vec![bears, pet];
+    both.sort_unstable();
+    assert_eq!((offered, count), (both, 2));
+    b.exile(&[bears, pet]);
+    b.resolve();
+    assert!(b.runner.state().objects[&b.source].transformed);
+}
+
+/// Crystal Vein has "{T}: Add {C}." and "{T}, Sacrifice this land: Add {C}{C}." Automatic payment
+/// uses the first, after which the second can't be paid.
+#[test]
+fn necropolis_fiend_exiles_a_crystal_vein() {
+    let (mut b, (vein, giant)) = board_with(FIEND, &[], &[], |s| {
+        (
+            s.add_real_card(P0, "Crystal Vein", Zone::Battlefield, db()),
+            s.add_real_card(P1, "Hill Giant", Zone::Battlefield, db()),
+        )
+    });
+    b.activate();
+    assert_eq!(b.x_range(), (0, 1));
+    b.choose_x(1);
+    b.choose_target(giant);
+    b.make_mana(vein, "Sacrifice", ManaType::Colorless, None);
+    b.pass();
+    assert_eq!(b.exile_prompt(), (vec![vein], 1));
+    b.exile(&[vein]);
+    b.resolve();
+    assert_eq!(b.size(giant), (Some(2), Some(2)));
+}
+
+/// Dimir Signet ("{1}, {T}: Add {U}{B}.") nets one mana. With two in the pool that makes three of
+/// Winter's four, so Molt Tender must exile the only artifact card; with three, it makes four.
+#[test]
+fn winter_counts_a_signet_as_one_mana() {
+    for (mana, expected) in [
+        (&[ManaType::Blue, ManaType::Black][..], (0, 0)),
+        (&WINTER_SHORT, (0, 1)),
+    ] {
+        let (mut b, extra) = board_with(WINTER, &[PETAL], mana, |s| {
+            permanents(s, &["Dimir Signet", TENDER])
+        });
+        b.activate();
+        assert_eq!(b.x_range(), expected, "{mana:?}");
+        if expected.1 == 1 {
+            b.choose_x(1);
+            b.make_mana(extra[0], "Add {U}{B}", ManaType::Black, None);
+            b.pass();
+            assert_eq!(b.exile_prompt(), (b.graveyard.clone(), 1));
+        }
+    }
+}
+
+/// CR 614.6: under Rest in Peace the sacrificed Petal is exiled instead, so it never pays.
+#[test]
+fn winter_does_not_count_a_petal_that_rest_in_peace_exiles() {
+    let (mut b, _) = board_with(WINTER, &[], &WINTER_SHORT, |s| {
+        permanents(s, &[PETAL, "Rest in Peace"])
+    });
+    b.activate();
+    assert_eq!(b.x_range(), (0, 0));
+}
+
+/// Copies of the game made by `action`, over both counters that record them.
+fn copies(action: impl FnOnce()) -> u64 {
+    let count = || {
+        perf_counters::snapshot().state_clone_for_legality
+            + perf_counters::bounded_reader_snapshot().state_clones
+    };
+    let before = count();
+    action();
+    count() - before
+}
+
+/// Listing the legal actions never searches the mana window: the copies it makes don't grow with the
+/// mana sources, the cards in the graveyard or the mana that is missing.
+#[test]
+fn listing_winter_never_searches_the_mana_window() {
+    for mana in [&WINTER_SHORT[..], &[]] {
+        for (lands, cards) in [(4, 1), (24, 1), (4, 10), (24, 10)] {
+            let (b, _) = board_with(WINTER, &vec!["Mind Stone"; cards], mana, |s| {
+                permanents(s, &[PETAL]);
+                permanents(s, &vec!["Swamp"; lands])
+            });
+            let copied = copies(|| {
+                legal_actions(b.runner.state());
+            });
+            assert!(
+                copied <= 2,
+                "{mana:?}, {lands} lands, {cards} cards: {copied} copies"
+            );
+        }
+    }
+}
+
+/// Announcing X copies the game a bounded number of times, whatever the board.
+#[test]
+fn announcing_x_makes_a_bounded_number_of_copies() {
+    let announcing = |names: &[&str], lands: usize, mana: &[ManaType]| {
+        let (mut b, _) = board_with(WINTER, &["Mind Stone"; 5], mana, |s| {
+            permanents(s, names);
+            permanents(s, &vec!["Swamp"; lands])
+        });
+        let copied = copies(|| b.activate());
+        (copied, b.x_range())
+    };
+    let (few, range) = announcing(&[PETAL], 4, &WINTER_FULL);
+    assert_eq!(range, (0, 6));
+    assert_eq!(announcing(&[PETAL], 24, &WINTER_FULL), (few, (0, 6)));
+
+    let many = ["Sol Ring"; 12];
+    let (without, _) = announcing(&many, 4, &WINTER_FULL);
+    let mut with_ironworks = vec!["Krark-Clan Ironworks"];
+    with_ironworks.extend(many);
+    let (with, (min, max)) = announcing(&with_ironworks, 4, &WINTER_FULL);
+    assert_eq!(min, 0);
+    assert!(max >= 5, "the five cards already there stay payable: {max}");
+    assert!(
+        with <= without + 64 + 16,
+        "{with} copies against {without} without Krark-Clan Ironworks"
+    );
 }

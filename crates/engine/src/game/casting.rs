@@ -828,6 +828,16 @@ pub fn sacrifice_cost_bounds(
     }
 }
 
+/// CR 601.2b + CR 601.2h: the fewest and most cards an exile cost of `count`
+/// takes from `eligible_len` cards: exactly `count`, or any number of them.
+pub(super) fn exile_cost_bounds(count: u32, eligible_len: usize) -> (usize, usize) {
+    if count == crate::types::ability::EXILE_COST_ANY_NUMBER {
+        (0, eligible_len)
+    } else {
+        (count as usize, count as usize)
+    }
+}
+
 /// Emit `BecomesTarget` events for each target at target declaration.
 ///
 /// Crime commitment is deliberately separate: CR 700.13's targeting
@@ -36793,6 +36803,112 @@ pub(crate) fn with_untap_witness_search_scope<R>(action: impl FnOnce() -> R) -> 
     action()
 }
 
+/// CR 601.2g: which question a simulated mana window answers. It decides the
+/// abilities tried, the order of the objects offered to their costs, and whose
+/// allowance the copies are charged to.
+enum WitnessSearch<'a> {
+    /// An untap cost's targets, on the shared [`with_untap_witness_search_scope`] budget.
+    UntapCost,
+    /// Which cards of the payer's can be in the graveyard when a cost exiles some.
+    GraveyardExile(&'a mut ExileWindowSearch),
+}
+
+/// CR 601.2g: how many copies of the game one X announcement may make to find
+/// what the mana window leaves in the graveyard.
+pub(super) const EXILE_WINDOW_CLONE_BUDGET: u32 = 64;
+
+/// The state of one [`WitnessSearch::GraveyardExile`] search.
+pub(super) struct ExileWindowSearch {
+    remaining_copies: u32,
+    /// `false` once some legal line may have gone unexplored, so that finding
+    /// nothing proves nothing.
+    conclusive: bool,
+    /// The cards that could pay the exile, wherever they are now.
+    payers: HashSet<ObjectId>,
+}
+
+impl ExileWindowSearch {
+    pub(super) fn new(copies: u32, payers: HashSet<ObjectId>) -> Self {
+        Self {
+            remaining_copies: copies,
+            conclusive: true,
+            payers,
+        }
+    }
+
+    pub(super) fn is_conclusive(&self) -> bool {
+        self.conclusive
+    }
+
+    pub(super) fn is_exhausted(&self) -> bool {
+        self.remaining_copies == 0
+    }
+
+    pub(super) fn mark_inconclusive(&mut self) {
+        self.conclusive = false;
+    }
+
+    /// Pay for one copy of the game before making it.
+    pub(super) fn charge_copy(&mut self) -> bool {
+        match self.remaining_copies.checked_sub(1) {
+            Some(remaining) => {
+                self.remaining_copies = remaining;
+                true
+            }
+            None => {
+                self.conclusive = false;
+                false
+            }
+        }
+    }
+}
+
+impl WitnessSearch<'_> {
+    /// Whether the search may settle one more prompt, `depth` prompts from its limit.
+    fn may_settle(&mut self, depth: u8) -> bool {
+        match self {
+            Self::UntapCost => depth > 0 && witness_scope_charge(1),
+            Self::GraveyardExile(search) => {
+                if depth == 0 {
+                    search.mark_inconclusive();
+                }
+                depth > 0
+            }
+        }
+    }
+
+    fn copy_board(&mut self, board: &GameState) -> Option<GameState> {
+        match self {
+            Self::UntapCost => {}
+            Self::GraveyardExile(search) => {
+                if !search.charge_copy() {
+                    return None;
+                }
+                crate::game::perf_counters::record_state_clone_for_legality();
+            }
+        }
+        Some(board.clone())
+    }
+
+    /// One answer stood in for several legal ones, or none was given.
+    fn left_answers_untried(&mut self) {
+        match self {
+            Self::UntapCost => {}
+            Self::GraveyardExile(search) => search.mark_inconclusive(),
+        }
+    }
+
+    /// The bounded payments of `count` of `ranked` to try.
+    fn object_selections(&mut self, ranked: &[ObjectId], count: usize) -> Vec<Vec<ObjectId>> {
+        let selections =
+            witness_object_selection_branches(ranked, count, MAX_WITNESS_OBJECT_SELECTION_BRANCHES);
+        if selections.len() == MAX_WITNESS_OBJECT_SELECTION_BRANCHES {
+            self.left_answers_untried();
+        }
+        selections
+    }
+}
+
 fn witness_scope_charge(work: usize) -> bool {
     UNTAP_WITNESS_SEARCH.with(|context| {
         let mut context = context.borrow_mut();
@@ -37035,6 +37151,7 @@ fn manual_activation_untap_window_witness_inner(
                 requires_untap_symbol(cost),
                 &mana_cost,
                 successor_cap,
+                &mut WitnessSearch::UntapCost,
             ) {
                 if !witness_scope_charge(1) {
                     return None;
@@ -37094,7 +37211,7 @@ fn manual_activation_untap_window_witness_inner(
 /// credited mana (already in the witness pool) plus the remaining untapped
 /// sources. Returns the post-auto-tap payment board so the caller can recheck
 /// non-mana prerequisites on the board that actually pays.
-fn witness_mana_payment_board(
+pub(super) fn witness_mana_payment_board(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
@@ -37303,6 +37420,7 @@ fn manual_activation_untap_witness_successors(
     outer_requires_untap_symbol: bool,
     mana_cost: &ManaCost,
     max_successors: usize,
+    search: &mut WitnessSearch<'_>,
 ) -> Vec<GameState> {
     let mut successors = Vec::new();
     let gates = super::mana_abilities::ManaActivationGates::compute_for(
@@ -37313,19 +37431,52 @@ fn manual_activation_untap_witness_successors(
         if successors.len() >= max_successors {
             break;
         }
-        if !super::mana_abilities::can_activate_mana_ability_now_gated(
-            witness, player, src, index, &def, &gates,
-        ) {
-            continue;
+        match search {
+            WitnessSearch::UntapCost => {
+                if !super::mana_abilities::can_activate_mana_ability_now_gated(
+                    witness, player, src, index, &def, &gates,
+                ) {
+                    continue;
+                }
+                if !super::mana_sources::activation_condition_satisfied(
+                    witness, player, src, index, &def,
+                ) {
+                    continue;
+                }
+                if !witness_scope_charge(2) {
+                    break;
+                }
+                crate::game::perf_counters::record_state_clone_for_legality();
+            }
+            // Readiness is judged without simulating the ability (`Planning`):
+            // a simulation copies the game too, and the activation below
+            // succeeds or fails by itself.
+            WitnessSearch::GraveyardExile(exile) => {
+                if src == outer_source
+                    || super::mana_sources::mana_window_use(
+                        witness,
+                        player,
+                        src,
+                        &def,
+                        exile.payers.contains(&src),
+                    ) != super::mana_sources::WindowUse::PlayerChoice
+                    || !super::mana_abilities::mana_ability_ready_without_simulation_gated(
+                        witness,
+                        player,
+                        src,
+                        index,
+                        &def,
+                        super::mana_abilities::ManaPayabilityMode::Planning,
+                        &gates,
+                    )
+                {
+                    continue;
+                }
+            }
         }
-        if !super::mana_sources::activation_condition_satisfied(witness, player, src, index, &def) {
-            continue;
-        }
-        if !witness_scope_charge(2) {
+        let Some(mut next) = search.copy_board(witness) else {
             break;
-        }
-        crate::game::perf_counters::record_state_clone_for_legality();
-        let mut next = witness.clone();
+        };
         let mut events = Vec::new();
         let Ok(waiting) = super::mana_abilities::activate_mana_ability(
             &mut next,
@@ -37350,6 +37501,7 @@ fn manual_activation_untap_witness_successors(
             outer_requires_untap_symbol,
             mana_cost,
             4,
+            search,
             &mut settled,
         );
         for mut state in settled {
@@ -37391,9 +37543,10 @@ fn settle_witness_mana_ability(
     outer_requires_untap_symbol: bool,
     mana_cost: &ManaCost,
     depth: u8,
+    search: &mut WitnessSearch<'_>,
     out: &mut Vec<GameState>,
 ) {
-    if depth == 0 || !witness_scope_charge(1) {
+    if !search.may_settle(depth) {
         return;
     }
     match waiting {
@@ -37407,6 +37560,7 @@ fn settle_witness_mana_ability(
             ..
         } => {
             if mode != TapCreaturesSelectionMode::Fixed || count == 0 || choices.len() < count {
+                search.left_answers_untried();
                 return;
             }
             let granting_object =
@@ -37454,12 +37608,10 @@ fn settle_witness_mana_ability(
                     });
                 }
             }
-            for chosen in witness_object_selection_branches(
-                &ranked,
-                count,
-                MAX_WITNESS_OBJECT_SELECTION_BRANCHES,
-            ) {
-                let mut next = state.clone();
+            for chosen in search.object_selections(&ranked, count) {
+                let Some(mut next) = search.copy_board(&state) else {
+                    return;
+                };
                 let mut events = Vec::new();
                 let Ok(next_waiting) = super::mana_abilities::handle_tap_creatures_for_mana_ability(
                     &mut next,
@@ -37484,6 +37636,7 @@ fn settle_witness_mana_ability(
                     outer_requires_untap_symbol,
                     mana_cost,
                     depth - 1,
+                    search,
                     out,
                 );
             }
@@ -37511,28 +37664,45 @@ fn settle_witness_mana_ability(
             // abilities, then any eligible outer untap target (tapped or not),
             // with battlefield order as the final tiebreak.
             let mut ranked = choices.clone();
-            ranked.sort_by_key(|&id| {
-                state.objects.get(&id).map_or((true, true, true), |object| {
-                    let has_activatable_mana_ability =
-                        object.abilities.iter().enumerate().any(|(index, def)| {
-                            super::mana_abilities::is_mana_ability(def)
-                                && super::mana_abilities::can_activate_mana_ability_now(
-                                    &state, player, id, index, def,
-                                )
-                        });
-                    let is_untap_target = !super::replacement::untap_would_be_prevented(&state, id)
-                        && outer_filter.is_some_and(|filter| {
-                            super::filter::matches_target_filter(&state, id, filter, &ctx)
-                        });
-                    (has_activatable_mana_ability, is_untap_target, object.tapped)
-                })
-            });
-            for chosen in witness_object_selection_branches(
-                &ranked,
-                count,
-                MAX_WITNESS_OBJECT_SELECTION_BRANCHES,
-            ) {
-                let mut next = state.clone();
+            if let WitnessSearch::GraveyardExile(exile) = &mut *search {
+                ranked.sort_by_key(|id| !exile.payers.contains(id));
+                // Sacrificing a source before tapping it gives up that mana, and
+                // this search doesn't try tapping it first.
+                let untapped_source = |id: &ObjectId| {
+                    state.objects.get(id).is_some_and(|object| {
+                        !object.tapped
+                            && object.abilities.iter().any(|ability| {
+                                super::mana_abilities::is_mana_ability(ability)
+                                    && super::mana_sources::has_tap_component(&ability.cost)
+                            })
+                    })
+                };
+                if ranked.iter().any(untapped_source) {
+                    exile.mark_inconclusive();
+                }
+            } else {
+                ranked.sort_by_key(|&id| {
+                    state.objects.get(&id).map_or((true, true, true), |object| {
+                        let has_activatable_mana_ability =
+                            object.abilities.iter().enumerate().any(|(index, def)| {
+                                super::mana_abilities::is_mana_ability(def)
+                                    && super::mana_abilities::can_activate_mana_ability_now(
+                                        &state, player, id, index, def,
+                                    )
+                            });
+                        let is_untap_target =
+                            !super::replacement::untap_would_be_prevented(&state, id)
+                                && outer_filter.is_some_and(|filter| {
+                                    super::filter::matches_target_filter(&state, id, filter, &ctx)
+                                });
+                        (has_activatable_mana_ability, is_untap_target, object.tapped)
+                    })
+                });
+            }
+            for chosen in search.object_selections(&ranked, count) {
+                let Some(mut next) = search.copy_board(&state) else {
+                    return;
+                };
                 let mut events = Vec::new();
                 let Ok(next_waiting) = super::mana_abilities::handle_sacrifice_for_mana_ability(
                     &mut next,
@@ -37554,6 +37724,7 @@ fn settle_witness_mana_ability(
                     outer_requires_untap_symbol,
                     mana_cost,
                     depth - 1,
+                    search,
                     out,
                 );
             }
@@ -37568,12 +37739,14 @@ fn settle_witness_mana_ability(
             if count == 0 || choices.len() < count {
                 return;
             }
-            for chosen in witness_object_selection_branches(
-                &choices,
-                count,
-                MAX_WITNESS_OBJECT_SELECTION_BRANCHES,
-            ) {
-                let mut next = state.clone();
+            let mut ranked = choices.clone();
+            if let WitnessSearch::GraveyardExile(exile) = &*search {
+                ranked.sort_by_key(|id| !exile.payers.contains(id));
+            }
+            for chosen in search.object_selections(&ranked, count) {
+                let Some(mut next) = search.copy_board(&state) else {
+                    return;
+                };
                 let mut events = Vec::new();
                 let Ok(next_waiting) = super::mana_abilities::handle_discard_for_mana_ability(
                     &mut next,
@@ -37595,6 +37768,7 @@ fn settle_witness_mana_ability(
                     outer_requires_untap_symbol,
                     mana_cost,
                     depth - 1,
+                    search,
                     out,
                 );
             }
@@ -37609,12 +37783,14 @@ fn settle_witness_mana_ability(
             if count == 0 || choices.len() < count {
                 return;
             }
-            for chosen in witness_object_selection_branches(
-                &choices,
-                count,
-                MAX_WITNESS_OBJECT_SELECTION_BRANCHES,
-            ) {
-                let mut next = state.clone();
+            let mut ranked = choices.clone();
+            if let WitnessSearch::GraveyardExile(exile) = &*search {
+                ranked.sort_by_key(|id| exile.payers.contains(id));
+            }
+            for chosen in search.object_selections(&ranked, count) {
+                let Some(mut next) = search.copy_board(&state) else {
+                    return;
+                };
                 let mut events = Vec::new();
                 let Ok(next_waiting) = super::mana_abilities::handle_exile_for_mana_ability(
                     &mut next,
@@ -37636,6 +37812,7 @@ fn settle_witness_mana_ability(
                     outer_requires_untap_symbol,
                     mana_cost,
                     depth - 1,
+                    search,
                     out,
                 );
             }
@@ -37651,6 +37828,7 @@ fn settle_witness_mana_ability(
             // the production continuation handler. "Any number" reveals every
             // eligible card (including the legal empty selection when nothing
             // is eligible); an exact count takes that many when available.
+            search.left_answers_untried();
             let chosen = match cardinality {
                 ObjectSelectionCardinality::AnyNumber => cards.clone(),
                 ObjectSelectionCardinality::Exactly { count } => {
@@ -37684,6 +37862,7 @@ fn settle_witness_mana_ability(
                 outer_requires_untap_symbol,
                 mana_cost,
                 depth - 1,
+                search,
                 out,
             );
         }
@@ -37697,6 +37876,7 @@ fn settle_witness_mana_ability(
             // CR 107.1c + CR 107.3a + CR 605.3b: answer a mana ability's
             // announced X / chosen counter count through the production
             // reducer action with a deterministic legal amount.
+            search.left_answers_untried();
             let amount = if min == 0 && max > 0 { 1 } else { min };
             if amount < min || amount > max {
                 return;
@@ -37723,6 +37903,7 @@ fn settle_witness_mana_ability(
                 outer_requires_untap_symbol,
                 mana_cost,
                 depth - 1,
+                search,
                 out,
             );
         }
@@ -37735,6 +37916,7 @@ fn settle_witness_mana_ability(
             // CR 605.2 + CR 701.59: answer collect evidence with the full
             // eligible evidence pool; the production handler validates that
             // the selection meets the threshold and exiles it.
+            search.left_answers_untried();
             let chosen = cards.clone();
             let mut events = Vec::new();
             let Ok(next_waiting) = super::effects::collect_evidence::handle_choice(
@@ -37758,6 +37940,7 @@ fn settle_witness_mana_ability(
                 outer_requires_untap_symbol,
                 mana_cost,
                 depth - 1,
+                search,
                 out,
             );
         }
@@ -37767,6 +37950,7 @@ fn settle_witness_mana_ability(
         } => {
             // CR 605.3a + CR 601.2h + CR 107.4e: dispatch the production hybrid
             // mana-payment prompt with the first enumerated legal plan.
+            search.left_answers_untried();
             let payment = match &waiting {
                 WaitingFor::PayManaAbilityMana { options, .. } => options.first().cloned(),
                 _ => None,
@@ -37796,6 +37980,7 @@ fn settle_witness_mana_ability(
                 outer_requires_untap_symbol,
                 mana_cost,
                 depth - 1,
+                search,
                 out,
             );
         }
@@ -37804,8 +37989,13 @@ fn settle_witness_mana_ability(
             context: ManaChoiceContext::ManaAbility(pending),
             ..
         } => {
+            if matches!(choice, ManaChoicePrompt::AnyCombination { .. }) {
+                search.left_answers_untried();
+            }
             for mana_choice in witness_mana_choices(&choice, mana_cost) {
-                let mut next = state.clone();
+                let Some(mut next) = search.copy_board(&state) else {
+                    return;
+                };
                 let mut events = Vec::new();
                 let Ok(next_waiting) = super::mana_abilities::handle_choose_mana_color(
                     &mut next,
@@ -37826,6 +38016,7 @@ fn settle_witness_mana_ability(
                     outer_requires_untap_symbol,
                     mana_cost,
                     depth - 1,
+                    search,
                     out,
                 );
             }
@@ -37835,7 +38026,7 @@ fn settle_witness_mana_ability(
         // (Priority, mana-ability PayCost, ChooseManaColor, RevealChoice,
         // PayAmountChoice, CollectEvidenceChoice, PayManaAbilityMana). Any
         // other prompt is not produced on that path and fails closed.
-        _ => {}
+        _ => search.left_answers_untried(),
     }
 }
 
@@ -38007,6 +38198,115 @@ fn witness_mana_cost_accepts_mana_type(mana_cost: &ManaCost, mana_type: ManaType
             ShardRequirement::Snow | ShardRequirement::X => true,
         },
     )
+}
+
+/// CR 601.2g + CR 605.3a: the boards one player-chosen mana ability away from
+/// `board`, for a search of what the mana window leaves in the graveyard while
+/// `source_id`'s activation waits for its `mana_cost`.
+pub(super) fn exile_window_successors(
+    board: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+    mana_cost: &ManaCost,
+    search: &mut ExileWindowSearch,
+) -> Vec<GameState> {
+    manual_activation_untap_witness_successors(
+        board,
+        player,
+        source_id,
+        ability_index,
+        None,
+        false,
+        mana_cost,
+        usize::MAX,
+        &mut WitnessSearch::GraveyardExile(search),
+    )
+}
+
+/// What tells two boards of that search apart.
+#[derive(PartialEq, Eq, Hash)]
+pub(super) struct ExileWindowKey {
+    board: (Vec<(u64, bool)>, Vec<u32>),
+    graveyard: Vec<ObjectId>,
+}
+
+impl ExileWindowKey {
+    pub(super) fn of(state: &GameState, player: PlayerId) -> Self {
+        let mut graveyard: Vec<ObjectId> = state.graveyard_of(player).iter().copied().collect();
+        graveyard.sort_unstable();
+        Self {
+            board: witness_state_signature(state, player),
+            graveyard,
+        }
+    }
+}
+
+/// CR 601.2g: use every mana ability on this (already copied) `board` that only
+/// sacrifices its own source, a card in `payers`, so those cards are in the
+/// graveyard when costs are paid. The mana isn't needed, so any color does.
+pub(super) fn sacrifice_remaining_payers(
+    board: &mut GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    search: &mut ExileWindowSearch,
+) {
+    let gates = super::mana_abilities::ManaActivationGates::compute_for(
+        board,
+        super::mana_abilities::ManaActivationPurpose::Explicit,
+    );
+    for (id, index, ability) in witness_mana_ability_candidates(board, player) {
+        if id == source_id
+            || !search.payers.contains(&id)
+            || !super::mana_sources::has_unambiguous_self_sacrifice_component(&ability.cost)
+            || !super::mana_abilities::mana_ability_ready_without_simulation_gated(
+                board,
+                player,
+                id,
+                index,
+                &ability,
+                super::mana_abilities::ManaPayabilityMode::Planning,
+                &gates,
+            )
+        {
+            continue;
+        }
+        let mut events = Vec::new();
+        let mut waiting = super::mana_abilities::activate_mana_ability(
+            board,
+            id,
+            player,
+            index,
+            &ability,
+            &mut events,
+            ManaAbilityResume::Priority,
+            None,
+        );
+        if let Ok(WaitingFor::ChooseManaColor {
+            choice,
+            context: ManaChoiceContext::ManaAbility(pending),
+            ..
+        }) = &waiting
+        {
+            let answer = witness_mana_choices(choice, &ManaCost::NoCost)
+                .into_iter()
+                .next();
+            if let Some(answer) = answer {
+                waiting = super::mana_abilities::handle_choose_mana_color(
+                    board,
+                    pending,
+                    choice,
+                    answer,
+                    &mut events,
+                );
+            }
+        }
+        if !matches!(waiting, Ok(WaitingFor::Priority { .. })) {
+            search.mark_inconclusive();
+            return;
+        }
+    }
+    super::layers::flush_layers(board);
 }
 
 /// CR 601.2g: bounded witness-frontier deduplication key — the tapped state of
@@ -41088,7 +41388,8 @@ fn activate_with_cost_carrier_inner(
                     narrow_zone,
                     filter,
                 );
-                if eligible.len() < count as usize {
+                let (minimum, maximum) = exile_cost_bounds(count, eligible.len());
+                if eligible.len() < maximum {
                     return Err(EngineError::ActionNotAllowed(
                         "Not enough eligible cards to exile".into(),
                     ));
@@ -41107,8 +41408,8 @@ fn activate_with_cost_carrier_inner(
                     player,
                     kind: PayCostKind::ExileFromZone { zone: narrow_zone },
                     choices: eligible,
-                    count: count as usize,
-                    min_count: 0,
+                    count: maximum,
+                    min_count: minimum,
                     resume: CostResume::Spell {
                         spell: Box::new(pending_exile),
                     },

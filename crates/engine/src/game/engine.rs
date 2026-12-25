@@ -15811,6 +15811,7 @@ pub(super) fn handle_choose_x(
                     trial.object_id,
                     cost,
                     &trial.ability,
+                    &casting_costs::activation_mana_at_x(pending, value),
                 )
             })
         {
