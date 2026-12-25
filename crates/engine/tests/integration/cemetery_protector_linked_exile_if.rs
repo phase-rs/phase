@@ -360,6 +360,8 @@ fn plane_merge_elf_pumps_only_for_a_shared_creature_type() {
             .with_mana_cost(ManaCost::generic(0))
             .id();
         let mut runner = scenario.build();
+        runner.state_mut().all_creature_types =
+            ["Elf", "Goblin", "Warrior"].map(String::from).to_vec();
 
         runner.cast(entering).resolve();
         assert_eq!(runner.state().objects[&entering].zone, Zone::Battlefield);
