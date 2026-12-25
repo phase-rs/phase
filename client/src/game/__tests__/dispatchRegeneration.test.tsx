@@ -316,12 +316,17 @@ describe("regeneration ring after a committed batch", () => {
     expect(rings()).toHaveLength(count);
   });
 
-  it("draws no ring round a card scrolled out of its row, and draws once it shows", async () => {
+  it.each<[string, (row: HTMLElement) => void]>([
+    ["a creature row that scrolls", (row) => {
+      row.setAttribute("data-battlefield-row", "creatures");
+      row.style.overflowY = "auto";
+    }],
+    ["the opponents' scrolling rows", (row) => row.setAttribute("data-opponent-rows-scroller", "")],
+  ])("draws no ring round a card scrolled out of %s, and draws once it shows", async (_name, mark) => {
     useGameStore.setState({ gameState: board(true, BOA), waitingFor: buildGameState().waiting_for, lastCommittedSeq: 0 });
     const mounted = mountCard(BOA);
     const row = document.createElement("div");
-    row.setAttribute("data-battlefield-row", "creatures");
-    row.style.overflowY = "auto";
+    mark(row);
     row.getBoundingClientRect = () => new DOMRect(380, 320, 200, 100);
     document.body.appendChild(row);
     row.appendChild(mounted.card);

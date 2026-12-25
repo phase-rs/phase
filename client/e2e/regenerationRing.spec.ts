@@ -397,9 +397,10 @@ async function coverWithRing(page: Page, target: Locator) {
   await expect.poll(() => page.evaluate(({ x, y, ringSelector }) => {
     const ring = document.querySelector<HTMLElement>(ringSelector);
     if (!ring) return "no ring";
+    const own = ring.style.pointerEvents;
     ring.style.pointerEvents = "auto";
     const top = document.elementFromPoint(x, y);
-    ring.style.pointerEvents = "none";
+    ring.style.pointerEvents = own;
     return top?.closest(ringSelector) ? "ring" : "under something";
   }, { ...point, ringSelector: RING }), { message: "the ring paints above it", timeout: 3_000 }).toBe("ring");
   return point;
@@ -430,8 +431,8 @@ for (const device of VIEWPORTS) {
 
       expect(Math.max(...shown.map((frame) => Math.abs(frame.cardAngle))), "the Boa is turned under the ring")
         .toBeGreaterThan(5);
-      // Fonts differ between machines, so the word's own width decides what to expect
-      // of the card as it rests: with 2 px on each side it must show.
+      // Fonts differ between machines, so only the limit is checked here: the word
+      // never shows on a card narrower than it. The unit tests cover when it shows.
       const card = page.locator(`[data-permanent-card="${BOA}"]`);
       const cardWidth = await card.evaluate((node) => (node as HTMLElement).offsetWidth);
       for (const frame of shown) {
@@ -484,11 +485,12 @@ for (const device of VIEWPORTS) {
 
     test("the ring lies over a dialog and takes none of its clicks", async ({ page }) => {
       await ringUp(page, { type: "OptionalEffectChoice", data: { player: 0, source_id: BOA, description: "Draw a card." } });
-      const button = page.getByRole("button", { name: /yes|accept|draw/i }).first();
+      const button = page.getByRole("dialog").getByRole("button", { name: "Yes", exact: true });
       await expect(button).toBeVisible();
       const point = await coverWithRing(page, button);
       await page.mouse.click(point.x, point.y);
       await expect(page.locator("[data-clicked-under-ring]")).toHaveCount(1);
+      await expect(page.locator(RING), "the ring was still up at the click").toHaveCount(1);
     });
 
     test("the ring lies over the player's life plate and takes none of its clicks", async ({ page }) => {
@@ -497,6 +499,7 @@ for (const device of VIEWPORTS) {
       const point = await coverWithRing(page, plate);
       await page.mouse.click(point.x, point.y);
       await expect(page.locator("[data-clicked-under-ring]")).toHaveCount(1);
+      await expect(page.locator(RING), "the ring was still up at the click").toHaveCount(1);
     });
 
     test("animation speed 0: regeneration mounts no ring and shows no chip", async ({ page }) => {
