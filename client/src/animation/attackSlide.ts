@@ -211,9 +211,6 @@ interface SeatWatch {
 
 const seats = new Map<Element, SeatWatch>();
 
-/** How long a drawer's scroll has to rest before it is read again. */
-const DRAWER_SCROLL_REST_MS = 120;
-
 function watchArea(area: Element): SeatWatch {
   const listeners = new Set<(cards: SeatCard[]) => void>();
   let frame = 0;
@@ -237,14 +234,8 @@ function watchArea(area: Element): SeatWatch {
   moved.observe(area, { subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: ["style", "class"] });
   const resized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
   resized?.observe(area);
-  // Scrolling a crowded creature grid moves its cards toward or away from the line without changing any of them. An open pile's drawer
-  // is read once its scroll rests: read every frame, each attacker in it is drawn again every frame, which a long pile cannot afford.
-  let rest = 0;
-  const scrolled = area.matches(AREA) ? schedule : () => {
-    window.clearTimeout(rest);
-    rest = window.setTimeout(schedule, DRAWER_SCROLL_REST_MS);
-  };
-  area.addEventListener("scroll", scrolled, true);
+  // Scrolling a crowded creature grid moves its cards toward or away from the line without changing any of them.
+  area.addEventListener("scroll", schedule, true);
   return {
     listeners,
     resized,
@@ -252,8 +243,7 @@ function watchArea(area: Element): SeatWatch {
     stop: () => {
       moved.disconnect();
       resized?.disconnect();
-      area.removeEventListener("scroll", scrolled, true);
-      window.clearTimeout(rest);
+      area.removeEventListener("scroll", schedule, true);
       cancelAnimationFrame(frame);
     },
   };
@@ -282,7 +272,11 @@ function watchSeat(area: Element, card: Element, listener: (cards: SeatCard[]) =
 export function useAttackRoom(card: RefObject<HTMLElement | null>, active: boolean, direction: 1 | -1, turnedDeg: number): { room: number; half: number } {
   const [measured, setMeasured] = useState({ room: Infinity, half: 0 });
   const measure = useCallback((cards?: SeatCard[]) => {
-    const room = attackRoomPx(card.current, direction, turnedDeg, cards);
+    const measuredRoom = attackRoomPx(card.current, direction, turnedDeg, cards);
+    // In an open pile's drawer only the step depends on the room. Where the whole step fits, more or less room is not told apart:
+    // otherwise every attacker in a long pile is drawn again on each frame of a scroll.
+    const whole = measuredRoom >= attackSlidePx(false) * ATTACK_SPRING_OVERSHOOT;
+    const room = whole && !card.current?.closest(AREA) ? Infinity : measuredRoom;
     const half = turnedHalfHeight(card.current, turnedDeg);
     setMeasured((was) => (was.room === room && was.half === half ? was : { room, half }));
   }, [card, direction, turnedDeg]);

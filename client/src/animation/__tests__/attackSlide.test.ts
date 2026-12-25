@@ -170,16 +170,11 @@ describe("free attack room: an attacker in a scrolling grid is not cut off", () 
     const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     // The watcher reads once as it starts; the reading after that is the scroll's.
     await act(async () => { await frames(); });
-    expect(result.current.room).toBe(40);
+    // 40 px of room takes the whole step: a drawer does not keep the figure.
+    expect(result.current.room).toBe(inSeat ? 40 : Infinity);
     await act(async () => {
       card.getBoundingClientRect = () => new DOMRect(350, 375, 100, 80);
       box.dispatchEvent(new Event("scroll"));
-      await frames();
-    });
-    // A seat follows the scroll frame by frame; a drawer waits until it rests, so that scrolling it redraws nothing.
-    expect(result.current.room).toBe(inSeat ? 15 : 40);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
       await frames();
     });
     expect(result.current.room).toBe(15);
@@ -197,7 +192,7 @@ describe("free attack room: an attacker in a scrolling grid is not cut off", () 
     });
     const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
     await act(async () => { await frame(); await frame(); });
-    expect(result.current.room).toBe(60);
+    expect(result.current.room).toBe(Infinity);
     const drawn = renders;
     // Ten scrolled frames, a pixel each: the room shrinks, the step stays the whole 30 px.
     for (let step = 1; step <= 10; step++) {
