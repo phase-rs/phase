@@ -191,6 +191,20 @@ describe("SealedPackOpening zoom", () => {
       await waitFor(() => expect(zoom()).toBeNull());
     });
 
+    it("does not turn the card when the finger that opened the zoom lifts over the zoom's button", async () => {
+      await zoomDelver(touch);
+      const button = within(zoom()!).getByRole("button", { name: /Flip/ });
+
+      // The click of a press that began on the pull, before the button was there.
+      fireEvent.click(button, { detail: 1 });
+      await settle();
+      expect(zoomSrc()).toBe("/art/Delver of Secrets/0/isd-51");
+
+      // The keyboard presses no pointer.
+      fireEvent.click(button, { detail: 0 });
+      await waitFor(() => expect(zoomSrc()).toBe("/art/Delver of Secrets/1/isd-51"));
+    });
+
     it("offers no flip in the zoom of a card with one face", async () => {
       await openPack();
       fireEvent.pointerEnter(screen.getByAltText("Think Twice").closest("[data-deck-card-hover]")!, mouse);

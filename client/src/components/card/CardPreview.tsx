@@ -11,6 +11,7 @@ import {
   useMotionValue,
   useReducedMotion,
 } from "framer-motion";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import { carryFaceRect, springAtSpeed } from "../../animation/cardCarry.ts";
@@ -1641,6 +1642,31 @@ const MOBILE_ACTION_PILL_CLASS = [
 ].join(" ");
 
 /**
+ * The compact peek's flip button. A long press opens the peek with the finger
+ * still down, so the button can appear under it, and lifting the finger then
+ * clicks the button. Only a press that began on the button, or the keyboard
+ * (`detail === 0`), turns the card.
+ */
+function PeekFlipButton({ onFlip }: { onFlip: () => void }) {
+  const { t } = useTranslation("game");
+  const pressedHere = useRef(false);
+  return (
+    <button
+      type="button"
+      onPointerDown={() => { pressedHere.current = true; }}
+      onClick={(event) => {
+        const ownPress = pressedHere.current || event.detail === 0;
+        pressedHere.current = false;
+        if (ownPress) onFlip();
+      }}
+      className={`${MOBILE_ACTION_PILL_CLASS} text-white`}
+    >
+      ⟳ {t("preview.flip")}
+    </button>
+  );
+}
+
+/**
  * Mobile/tablet: card anchored right (landscape) or center (portrait), whole
  * card visible. Its actions (Flip, Reload art, Report) sit in a strip beside the
  * card, left of it in landscape and below it in portrait, so they never cover
@@ -1754,29 +1780,26 @@ function MobilePreviewOverlay({
         }
       />
     );
-    return (
-      <div
-        className="pointer-events-none fixed inset-0 z-[100] flex items-center justify-center p-4"
-        data-card-preview
-      >
-        {onSwitchFace ? (
-          // The peek can lie over the control that turns its card on the page,
-          // so it carries its own. The frame holds an upright card's size while
-          // the other side loads or lies sideways, so the button stays under the
-          // finger for the next press. Frame and button strip meet, so a mouse
-          // crosses from one to the other without leaving the preview.
-          <div className="flex flex-col items-center">
-            <div className="pointer-events-auto flex aspect-[488/680] min-h-0 w-[min(488px,68vw,calc(60vh*488/680))] items-center justify-center">
-              {peek}
-            </div>
-            <div className="pointer-events-auto relative px-2 pt-3" data-keeps-card-preview data-card-preview-actions>
-              <button type="button" onClick={onSwitchFace} className={`${MOBILE_ACTION_PILL_CLASS} text-white`}>
-                ⟳ {t("preview.flip")}
-              </button>
-            </div>
+    const overlayClass = "pointer-events-none fixed inset-0 z-[100] flex items-center justify-center p-4";
+    if (!onSwitchFace) return <div className={overlayClass} data-card-preview>{peek}</div>;
+    // The peek can lie over the control that turns its card on the page, so it
+    // carries its own. In the body, that button is above the shell's tab bar,
+    // which is stacked over the whole page the peek belongs to. The frame holds
+    // an upright card's size while the other side loads or lies sideways, so the
+    // button stays under the finger for the next press. Frame and button strip
+    // meet, so a mouse crosses from one to the other without leaving the preview.
+    return createPortal(
+      <div className={overlayClass} data-card-preview>
+        <div className="flex flex-col items-center">
+          <div className="pointer-events-auto flex aspect-[488/680] min-h-0 w-[min(488px,68vw,calc(60vh*488/680))] items-center justify-center">
+            {peek}
           </div>
-        ) : peek}
-      </div>
+          <div className="pointer-events-auto relative px-2 pt-3" data-keeps-card-preview data-card-preview-actions>
+            <PeekFlipButton onFlip={onSwitchFace} />
+          </div>
+        </div>
+      </div>,
+      document.body,
     );
   }
 

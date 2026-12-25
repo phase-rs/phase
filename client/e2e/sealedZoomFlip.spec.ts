@@ -147,9 +147,12 @@ async function placeUnderZoom(page: Page, name: string): Promise<{ x: number; y:
   return centerOf(tileFlip(page, name));
 }
 
-async function longPress(page: Page, name: string): Promise<void> {
-  const box = (await tileOf(page, name).boundingBox())!;
-  const point = { x: box.x + box.width / 2, y: box.y + box.height * 0.6 };
+async function longPress(page: Page, name: string, at?: { x: number; y: number }): Promise<void> {
+  // The clicks that led here left a mouse over the pulls, which can hold a zoom open.
+  await page.mouse.move(0, 0);
+  await expect(zoomOf(page)).toHaveCount(0);
+  // Level with the pull's own flip button, which was scrolled clear of the shell's bars.
+  const point = at ?? { x: (await centerOf(tileOf(page, name))).x, y: (await centerOf(tileFlip(page, name))).y };
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
   await expect(zoomOf(page)).toBeVisible();
@@ -196,7 +199,11 @@ test.describe("by touch", () => {
     });
   }
 
-  for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
+  // Below 820px wide the shell's tab bar takes the bottom of the screen, which on
+  // a phone held sideways is where the zoom's button is.
+  for (const viewport of [
+    { width: 390, height: 844 }, { width: 844, height: 390 }, { width: 812, height: 375 }, { width: 667, height: 375 },
+  ]) {
     test(`a battle's sideways front leaves the zoom's flip button in reach at ${viewport.width}x${viewport.height}`, async ({ page }) => {
       await page.setViewportSize(viewport);
       await openSealed(page);
@@ -208,6 +215,26 @@ test.describe("by touch", () => {
       await turnAndClose(page, INVASION);
     });
   }
+});
+
+test.describe("by touch, with the finger where the zoom's button opens", () => {
+  test.use({ hasTouch: true });
+
+  test("lifting the finger leaves the zoom on the side it opened on", async ({ page }) => {
+    await page.setViewportSize({ width: 667, height: 375 });
+    await openSealed(page);
+    await VIEWS["an opened pack"](page);
+    await placeUnderZoom(page, INVASION.name);
+    const tile = (await tileOf(page, INVASION.name).boundingBox())!;
+    const finger = { x: tile.x + tile.width / 2, y: 285 };
+    await longPress(page, INVASION.name, finger);
+    const button = (await zoomFlip(page).boundingBox())!;
+    expect(finger.x > button.x && finger.x < button.x + button.width && finger.y > button.y && finger.y < button.y + button.height,
+      "the zoom's button must open under the finger").toBe(true);
+    // The lift's click comes right after it. Give a wrong turn time to show.
+    await page.waitForTimeout(300);
+    await turnAndClose(page, INVASION);
+  });
 });
 
 test("a mouse reaches the zoom's flip button across the zoom, and leaving it closes the zoom", async ({ page }) => {
