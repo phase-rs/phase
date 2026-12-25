@@ -97,15 +97,50 @@ export function useRestingHover(
   const holding = useRef(false);
   const unhold = useRef<(() => void) | null>(null);
   const stopWaiting = useRef<(() => void) | null>(null);
+  const unfollow = useRef<(() => void) | null>(null);
   const forgetRest = useCallback(() => {
     window.clearTimeout(timer.current);
     stopWaiting.current?.();
     stopWaiting.current = null;
+    unfollow.current?.();
   }, []);
   useEffect(() => () => {
     forgetRest();
     unhold.current?.();
   }, [forgetRest]);
+
+  const reset = useCallback(() => {
+    owner.current = null;
+    pointing.current = false;
+    last.current = null;
+    restingRef.current = false;
+    setResting(false);
+  }, []);
+
+  const forsake = () => {
+    forgetRest();
+    reset();
+  };
+
+  // While a rest is pending, follow the pointer itself: an element that moves from under it may get no
+  // leave, and a flying card does. A pointer that is gone leaves nothing to rest.
+  const follow = () => {
+    const id = owner.current;
+    const move = (event: PointerEvent) => {
+      if (event.pointerId === id) lastPoint.current = { x: event.clientX, y: event.clientY };
+    };
+    const gone = (event: PointerEvent) => { if (event.pointerId === id) forsake(); };
+    const out = (event: PointerEvent) => { if (event.relatedTarget === null) gone(event); };
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerout", out, true);
+    window.addEventListener("pointercancel", gone, true);
+    unfollow.current = () => {
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerout", out, true);
+      window.removeEventListener("pointercancel", gone, true);
+      unfollow.current = null;
+    };
+  };
 
   const settle = () => {
     forgetRest();
@@ -115,27 +150,12 @@ export function useRestingHover(
       // The browser reports a card that moved away from the pointer late.
       const under = document.elementFromPoint?.(lastPoint.current.x, lastPoint.current.y);
       if (!under || element.current?.contains(under)) settle();
+      else reset();
     };
     const stop = afterReorderFlight(look);
     if (stop) {
-      // A card that flew from under the pointer sends no leave: follow the pointer
-      // to where it really is by the time the flying cards come to rest.
-      const id = owner.current;
-      const gone = (event: PointerEvent) => { if (event.pointerId === id) forgetRest(); };
-      const out = (event: PointerEvent) => { if (event.relatedTarget === null) gone(event); };
-      const move = (event: PointerEvent) => {
-        if (event.pointerId === id) lastPoint.current = { x: event.clientX, y: event.clientY };
-      };
-      const end = () => {
-        window.removeEventListener("pointermove", move, true);
-        window.removeEventListener("pointerout", out, true);
-        window.removeEventListener("pointercancel", gone, true);
-        stop();
-      };
-      window.addEventListener("pointermove", move, true);
-      window.addEventListener("pointerout", out, true);
-      window.addEventListener("pointercancel", gone, true);
-      stopWaiting.current = end;
+      stopWaiting.current = stop;
+      follow();
       return;
     }
     restingRef.current = true;
@@ -166,6 +186,7 @@ export function useRestingHover(
     const sample = { x: event.clientX, y: event.clientY, time: event.timeStamp };
     const previous = last.current;
     last.current = sample;
+    follow();
     const elapsed = previous ? sample.time - previous.time : 0;
     const slow = previous !== null && elapsed > 0
       && Math.hypot(sample.x - previous.x, sample.y - previous.y) / elapsed < PASSING_PX_PER_MS;
@@ -178,14 +199,6 @@ export function useRestingHover(
     touched.current = event.pointerType === "touch";
     if (event.pointerId === owner.current) forgetRest();
   };
-
-  const reset = useCallback(() => {
-    owner.current = null;
-    pointing.current = false;
-    last.current = null;
-    restingRef.current = false;
-    setResting(false);
-  }, []);
 
   const hold = (card: Element, pointerId: number) => {
     unhold.current?.();

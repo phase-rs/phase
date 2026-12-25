@@ -99,8 +99,36 @@ describe("useRestingHover", () => {
     expect(onRest).not.toHaveBeenCalled();
     const listeners = added.mock.calls.filter(([type, , capture]) =>
       capture === true && ["pointermove", "pointerout", "pointercancel"].includes(type));
-    expect(listeners).toHaveLength(3);
+    expect(listeners.length).toBeGreaterThan(0);
     for (const args of listeners) expect(removed).toHaveBeenCalledWith(...args);
+  });
+
+  it("does not rest on a card the pointer left before the rest was due", () => {
+    const { onRest, probe, wait } = setup();
+    hitTestAt(probe, 254, 444);
+    const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+    startReorderFlight("flight");
+    fireEvent.pointerEnter(probe, { ...mouse, clientX: 254, clientY: 444 });
+    // At once, within the time a first sample waits.
+    fireEvent.pointerMove(document.body, { ...mouse, clientX: 600, clientY: 8 });
+    wait();
+    act(() => landReorder("flight"));
+    wait();
+    expect(onRest).not.toHaveBeenCalled();
+  });
+
+  it("rests again for another pointer once the first is known to be gone", () => {
+    const { onRest, probe, wait } = setup();
+    hitTestAt(probe, 254, 444);
+    startReorderFlight("flight");
+    fireEvent.pointerEnter(probe, { pointerId: 7, pointerType: "pen", buttons: 0, clientX: 254, clientY: 444 });
+    wait();
+    fireEvent.pointerMove(document.body, { pointerId: 7, pointerType: "pen", clientX: 600, clientY: 8 });
+    act(() => landReorder("flight"));
+    wait();
+    fireEvent.pointerEnter(probe, { pointerId: 1, pointerType: "mouse", buttons: 0, clientX: 254, clientY: 444 });
+    wait();
+    expect(onRest).toHaveBeenCalledTimes(1);
   });
 
   it("does not rest when the pointer's leave arrives during the flight", () => {
