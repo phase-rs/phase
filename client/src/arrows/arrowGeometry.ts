@@ -137,11 +137,11 @@ function cut(shape: readonly Point[], axis: "x" | "y", limit: number, keep: "bel
 /** An upright box inside a convex `shape`, around its middle of mass and in the proportions of
  *  its bounds, so that a tip placed in it lands on the shape; the shape itself where it is an
  *  upright rectangle. Null where the shape's bounds are too narrow to point at. */
-function roomIn(shape: readonly Point[]): { box: Box; area: number } | null {
+function roomIn(shape: readonly Point[], smallest = SMALLEST_PART): { box: Box; area: number } | null {
   const xs = shape.map(({ x }) => x);
   const ys = shape.map(({ y }) => y);
   const [width, height] = [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
-  if (!(Math.min(width, height) >= SMALLEST_PART)) return null;
+  if (!(Math.min(width, height) >= smallest)) return null;
   const [midX, midY] = [Math.min(...xs) + width / 2, Math.min(...ys) + height / 2];
   let [twice, sumX, sumY] = [0, 0, 0];
   shape.forEach((from, i) => {
@@ -165,22 +165,33 @@ function roomIn(shape: readonly Point[]): { box: Box; area: number } | null {
   return { box: { ...centre, width: width * whole, height: height * whole, turn: 0 }, area: Math.abs(twice) / 2 };
 }
 
-/** Room in the largest part of `card`, as painted, that `cover` leaves in view, or all of the
- *  card where that is too little to point at. */
-export function uncovered(card: Box, cover: LiveRect): Box {
-  const shape = cornersOf(card);
+/** Room in the largest part of `card`, as painted, that shows: inside `view` where a row or
+ *  window edge cuts the card, and beside `cover`. Where `cover` leaves too little to point at,
+ *  all that the view shows of it. */
+export function uncovered(card: Box, cover: LiveRect | null, view?: LiveRect): Box {
+  let shape = cornersOf(card);
+  if (view) {
+    shape = cut(shape, "x", view.left, "above");
+    shape = cut(shape, "x", view.left + view.width, "below");
+    shape = cut(shape, "y", view.top, "above");
+    shape = cut(shape, "y", view.top + view.height, "below");
+  }
+  // Only a corner of the card's bounds is in view, with none of the card in it.
+  if (shape.length === 0) return view ? boxOf(view) : card;
+  const whole = () => (view ? roomIn(shape, 0)?.box ?? boxOf(view) : card);
+  if (!cover) return whole();
   const xs = shape.map(({ x }) => x);
   const ys = shape.map(({ y }) => y);
   const [coverRight, coverBottom] = [cover.left + cover.width, cover.top + cover.height];
   if (cover.left >= Math.max(...xs) || coverRight <= Math.min(...xs)
-    || cover.top >= Math.max(...ys) || coverBottom <= Math.min(...ys)) return card;
+    || cover.top >= Math.max(...ys) || coverBottom <= Math.min(...ys)) return whole();
   const parts = [
     cut(shape, "x", cover.left, "below"),
     cut(shape, "x", coverRight, "above"),
     cut(shape, "y", cover.top, "below"),
     cut(shape, "y", coverBottom, "above"),
   ].flatMap((part) => roomIn(part) ?? []);
-  return parts.reduce((best, next) => (next.area > best.area ? next : best), parts[0])?.box ?? card;
+  return parts.reduce((best, next) => (next.area > best.area ? next : best), parts[0])?.box ?? whole();
 }
 
 export function covers({ left, top, width, height }: LiveRect, { x, y }: Point): boolean {

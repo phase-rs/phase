@@ -4,6 +4,7 @@ import {
   boxOf, cardTipPoint, chooseBow, contains, curveOf, drawnPart, leanToward, cornersBetween, plateTipPoint, pointAlong, pointOn, reachToward,
   covers, tailPoint, uncovered, type Box, type Label,
 } from "../arrowGeometry.ts";
+import type { LiveRect } from "../../hooks/useLiveElementRects.ts";
 
 const card = (x: number, y: number, turnDeg = 0): Box => ({ x, y, width: 160, height: 120, turn: turnDeg * Math.PI / 180 });
 const ALONE = { slot: 0, count: 1 };
@@ -84,6 +85,41 @@ describe("uncovered", () => {
         expect(contains(tilted, { x: part.x + u * part.width * 0.499, y: part.y + v * part.height * 0.499 })).toBe(true);
       }
     }
+  });
+
+  describe("on a tilted card that its row cuts", () => {
+    // 100 by 140 around (200, 300), tilted 12 degrees; the row ends 60px below its middle.
+    const tilted: Box = { x: 200, y: 300, width: 100, height: 140, turn: 12 * Math.PI / 180 };
+    const reach = (100 * Math.cos(tilted.turn) + 140 * Math.sin(tilted.turn)) / 2;
+    const left = { left: 200 - reach, top: 200, width: 2 * reach, height: 160 };
+    const shows = (view: LiveRect, cover: LiveRect | null) => {
+      const part = uncovered(tilted, cover, view);
+      expect(contains(tilted, part), "on the card").toBe(true);
+      expect(covers(view, part), "in the row").toBe(true);
+      return part;
+    };
+    const beside = (edge: number) => ({ left: edge, top: 0, width: 600, height: 700 });
+
+    it.each([15, 8, 1])("points at the card beside a panel that leaves %spx of its bounds", (strip) => {
+      const part = shows(left, beside(200 - reach + strip));
+      // Under 14px there is no room beside the panel: the tip stays on the card, under it.
+      if (strip >= 14) expect(part.x).toBeLessThan(200 - reach + strip);
+    });
+
+    it("keeps to the card where the row cuts its side, with and without a panel", () => {
+      const side = { left: 200 - reach, top: 200, width: 30, height: 200 };
+      shows(side, null);
+      shows(side, { left: 0, top: 330, width: 600, height: 400 });
+    });
+
+    it("keeps to the row where only the row cuts the card", () => {
+      shows(left, null);
+    });
+  });
+
+  it("is the upright part where the card lies a quarter turned", () => {
+    const view = { left: 130, top: 300, width: 140, height: 50 };
+    expect(uncovered(card(200, 300, 90), null, view)).toEqual({ x: 200, y: 325, width: 120, height: 50, turn: 0 });
   });
 
   it("moves its point without a jump while the card taps", () => {

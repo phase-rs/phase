@@ -671,6 +671,33 @@ describe("StackTargetArcs", () => {
     expect(Math.abs(dy * Math.cos(turn) - dx * Math.sin(turn)), "along the card").toBeLessThanOrEqual(70);
   });
 
+  it("lands on a tilted card that its row cuts and the panel covers", () => {
+    anchor("data-stack-entry", "7", 500);
+    const turn = 12 * Math.PI / 180;
+    const [width, height] = [100 * Math.cos(turn) + 140 * Math.sin(turn), 100 * Math.sin(turn) + 140 * Math.cos(turn)];
+    const tapped = anchor("data-object-id", "42", 0);
+    tapped.style.transform = "rotate(12deg)";
+    Object.defineProperty(tapped, "offsetWidth", { value: 100 });
+    Object.defineProperty(tapped, "offsetHeight", { value: 140 });
+    tapped.getBoundingClientRect = () => new DOMRect(200 - width / 2, 300 - height / 2, width, height);
+    // Its row scrolls and ends 60px below the card's middle.
+    const row = document.createElement("div");
+    row.style.overflowY = "auto";
+    row.getBoundingClientRect = () => new DOMRect(0, 100, 800, 260);
+    tapped.replaceWith(row);
+    row.append(tapped);
+    const edge = 200 - width / 2 + 15;
+    anchor("data-stack-panel", "", 0).getBoundingClientRect = () => new DOMRect(edge, 0, 600, 700);
+    render(arcs(false));
+    settle();
+    const { tip } = drawn()!;
+    expect(tip.x, "outside the panel").toBeLessThan(edge);
+    expect(tip.y, "inside the row").toBeLessThanOrEqual(360);
+    const [dx, dy] = [tip.x - 200, tip.y - 300];
+    expect(Math.abs(dx * Math.cos(turn) + dy * Math.sin(turn)), "across the card").toBeLessThanOrEqual(50);
+    expect(Math.abs(dy * Math.cos(turn) - dx * Math.sin(turn)), "along the card").toBeLessThanOrEqual(70);
+  });
+
   it("shows its head on the only strip of the target in view, though the name is there", () => {
     anchor("data-stack-entry", "7", 500);
     named("42", new DOMRect(100, 100, 100, 100));

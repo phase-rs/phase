@@ -2,6 +2,7 @@ import { closestPictured, coveredSeats, findPictured, picturedData, type Covered
 import { arrowAttachedToFocus, ARROW_DIMMED_OPACITY, ARROW_WAITING_OPACITY, type ArrowFocusTarget } from "../components/targeting/arrowVisuals.ts";
 import {
   cardsInMotion,
+  keepPainted,
   outlined,
   shownRect,
   watchBoardMotion,
@@ -575,9 +576,9 @@ export class ArrowStage {
 
   /** The card a tip points at, or the part of it beside the panel that lies over it. */
   private inView({ element, rect }: FoundEnd): Box {
-    const card = boxOf(rect);
-    if (!this.cover || this.cover.element.contains(element)) return card;
-    return uncovered(card, this.cover.rect);
+    const card = boxOf(rect.painted ?? rect);
+    const cover = this.cover && !this.cover.element.contains(element) ? this.cover.rect : null;
+    return uncovered(card, cover, rect.painted && rect);
   }
 
   /** Chosen once, when the arrow appears. Arrows that come or go later don't change it. */
@@ -655,7 +656,7 @@ function picturedRect(copy: Element): LiveRect {
   const whole = copy.getBoundingClientRect();
   const rect = visibleRect(copy, whole, closestPictured);
   const { left, top, width, height } = rect;
-  return sameBox(rect, whole) ? outlined(copy, { left, top, width, height }) : { left, top, width, height };
+  return sameBox(rect, whole) ? outlined(copy, { left, top, width, height }) : keepPainted(copy, { left, top, width, height }, whole);
 }
 
 const sameBox = (a: DOMRect, b: DOMRect) => a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height;
