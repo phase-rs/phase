@@ -1,5 +1,6 @@
 import "fake-indexeddb/auto";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MotionGlobalConfig } from "framer-motion";
 import { clear as idbClear, createStore } from "idb-keyval";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -1250,7 +1251,14 @@ async function attachedThenReloaded(): Promise<NativeDraftCapabilityHold> {
 }
 
 describe("a native match that ends by its terminal", () => {
+  // The game-over buttons mount when the title's spring comes to rest, about a second by itself: the whole of the
+  // default wait. These rows test what the terminal does, not the animation.
+  afterEach(() => {
+    MotionGlobalConfig.skipAnimations = false;
+  });
+
   beforeEach(async () => {
+    MotionGlobalConfig.skipAnimations = true;
     useMultiplayerStore.setState({ activePlayerId: null, playerNames: new Map(), playerAvatars: new Map() });
     await idbClear(createStore("phase-full-terminal", "phase-full-terminal"));
   });
@@ -1327,8 +1335,7 @@ describe("a native match that ends by its terminal", () => {
     const { socket } = await terminalRequest(opened, "AckTerminalDelivery");
     receive(socket, "TerminalDeliveryAcknowledged", { delivery_id: "del-1" });
 
-    // The board follows the acknowledgement and its render: the same 3 s the sibling terminal test gives its outcome.
-    fireEvent.click(await screen.findByRole("button", { name: "View Board" }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole("button", { name: "View Board" }));
     const trigger = await screen.findByRole("button", { name: "Keywords of Serra Angel" });
     expect(within(trigger).getByRole("img", { name: "Flying" }).firstElementChild)
       .toHaveAttribute("data-marker-shape", "diamond");

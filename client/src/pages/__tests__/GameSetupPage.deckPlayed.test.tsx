@@ -9,7 +9,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 
-import { ACTIVE_DECK_KEY, STORAGE_KEY_PREFIX } from "../../constants/storage";
+import { ACTIVE_DECK_KEY, DECK_METADATA_KEY, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { setSavedDeckTxnLockWaitForTests } from "../../services/savedDeckTransaction";
 import {
   installFifoWebLocks,
@@ -119,6 +119,9 @@ describe("GameSetupPage — deck-played tracking under a busy saved-deck library
     // Let the deck-played write's own lock-wait timeout (20ms, set above) fire while
     // this test is still running, so an unhandled rejection would surface here.
     await new Promise((resolve) => setTimeout(resolve, 60));
+
+    // The library was busy for the whole write, so it was skipped: nothing recorded.
+    expect(localStorage.getItem(DECK_METADATA_KEY) ?? "").not.toContain("lastPlayedAt");
 
     releaseHolder();
     await holder;
