@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29 (numbered 1–31; 22 and 29 have no entries)
-- **Distinct cards implicated:** 4265
-- **Total card appearances across root causes:** 4295 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4263
+- **Total card appearances across root causes:** 4293 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -75,7 +75,7 @@ per-player target announcement.
 | 2 | Dropped intervening-if / gating condition (condition: null) | 550 | oracle_nom/condition.rs parse_inner_condition — trigger/static parsers must delegate condition extraction here |
 | 3 | Anaphor bound to wrong referent | 376 | oracle_quantity.rs context-ref resolution + game/ability_utils.rs forward_result wiring |
 | 4 | Conjoined / chained second effect clause dropped | 354 | oracle.rs effect-chain composition — split on 'and'/'then'/sentence boundaries and build sub_ability chain |
-| 5 | Dropped 'for each' / dynamic count collapsed to Fixed | 309 | oracle_quantity.rs parse_for_each_clause / parse_quantity_ref — thread ForEach/ObjectCount into the effect count field |
+| 5 | Dropped 'for each' / dynamic count collapsed to Fixed | 308 | oracle_quantity.rs parse_for_each_clause / parse_quantity_ref — thread ForEach/ObjectCount into the effect count field |
 | 6 | Disjunctive (or-list) collapsed to first branch | 219 | oracle_nom/filter.rs + oracle_target.rs — build TargetFilter::Or across all alt() branches |
 | 7 | Wrong / dropped zone parameters on zone-change effect | 195 | game/zones.rs + oracle parser zone routing — derive correct origin/destination/owner from Oracle |
 | 8 | Additional / alternative casting cost dropped | 204 | oracle_cost.rs — parse additional/alternative cost clauses into Spell.cost / AdditionalCost |
@@ -101,7 +101,7 @@ per-player target announcement.
 | 30 | Token/named-card name corrupted by normalization or overrun | 5 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The top **5** root causes cover 2259/4295 ≈ 52.6% of all misparse appearances; the top 10 cover 3206/4295 ≈ 74.6%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The top **5** root causes cover 2257/4293 ≈ 52.6% of all misparse appearances; the top 10 cover 3204/4293 ≈ 74.6%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
@@ -616,7 +616,6 @@ per-player target announcement.
 - Scent of Brine
 - Scent of Cinder
 - Scent of Ivy
-- Scent of Jasmine
 - Scent of Nightshade
 - Scientist Supreme of A.I.M.
 - Scrap Welder
@@ -629,7 +628,6 @@ per-player target announcement.
 - Serene Remembrance
 - Serra Inquisitors
 - Shadow of the Grave
-- Shadowfax, Lord of Horses
 - Shaile, Dean of Radiance
 - Shaun, Father of Synths
 - Sheoldred's Terror
@@ -1298,7 +1296,6 @@ per-player target announcement.
 - Urborg Stalker
 - Urza's Miter
 - Vadrik, Astral Archmage
-- Valiant Emberkin
 - Vampire Socialite
 - Vantress Paladin
 - Venom's Hunger
@@ -1727,7 +1724,6 @@ per-player target announcement.
 - Wildcall
 - Will of the Abzan
 - Willow Satyr
-- Winged Temple of Orazca
 - Wolf's Quarry
 - Zurgo Bellstriker
 
@@ -2067,7 +2063,6 @@ per-player target announcement.
 - Turtles in Time
 - Unclaimed Blessing
 - Unclaimed Cat
-- Undead Alchemist
 - Underbridge Warlock
 - Undercover Operative
 - Undergrowth
@@ -2098,7 +2093,7 @@ per-player target announcement.
 
 </details>
 
-### 5. Dropped 'for each' / dynamic count collapsed to Fixed  (309 cards)
+### 5. Dropped 'for each' / dynamic count collapsed to Fixed  (308 cards)
 
 **Signature.** Effect quantity (count/amount/P-T) parses as Fixed(1)/constant instead of a dynamic QuantityExpr::Ref over a 'for each X' / 'that many' / 'equal to' clause; the multiplier is dropped.
 
@@ -2302,7 +2297,6 @@ per-player target announcement.
 - Officious Interrogation
 - Oona, Queen of the Fae
 - Outlaw Stitcher
-- Overencumbered
 - Pearl Lake Ancient
 - Perfect Intimidation
 - Perforator Crocodile
@@ -2821,7 +2815,6 @@ per-player target announcement.
 - The Blue Spirit
 - The Five Doctors
 - The Moonbase
-- The Spot, Living Portal
 - The War in Heaven — Chapter III drops the requirement that targets be creature cards in your graveyard. The return instruction defaults to a battlefield origin.
 - Thought Dissector
 - Threats Undetected
@@ -3207,7 +3200,6 @@ per-player target announcement.
 - Seasons Past
 - Second Sight
 - Secret Rendezvous
-- Sentinel of the Eternal Watch
 - Song of Point Prime
 - Sothera, the Supervoid
 - Soul Shatter

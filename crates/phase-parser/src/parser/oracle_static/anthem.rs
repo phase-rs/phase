@@ -29,14 +29,16 @@ pub(crate) fn parse_typed_you_control(
             // subject. A well-formed single-subject predicate always starts with
             // a verb (get/gets/has/have/gain/gains) right after "you control ",
             // never the conjunction "and" — so a leading "and " means this
-            // positional split guessed wrong and the real subject is compound
-            // (Dune Chanter: "Lands you control and land cards you own that
-            // aren't on the battlefield are Deserts..."). Decline so dispatch
-            // falls through to a handler that resolves the whole compound
-            // subject correctly (`parse_contextual_continuous_subject_static` for
-            // get/has predicates, `parse_subject_additive_type_static` for
-            // are/is predicates) instead of treating the second conjunct as
-            // unparsed predicate noise that `parse_continuous_gets_has`'s lenient
+            // positional split guessed wrong and the real subject is compound.
+            // (Dune Chanter's "Lands you control and land cards you own that
+            // aren't on the battlefield are Deserts..." has this shape, but
+            // `parse_compound_owned_card_type_static` takes it earlier in
+            // dispatch.) Decline so dispatch falls through to a handler that
+            // resolves the whole compound subject correctly
+            // (`parse_contextual_continuous_subject_static` for get/has
+            // predicates, `parse_subject_additive_type_static` for are/is
+            // predicates) instead of treating the second conjunct as unparsed
+            // predicate noise that `parse_continuous_gets_has`'s lenient
             // `parse_additive_type_clause` fallback can scan past
             // and silently drop.
             if tag::<_, _, OracleError<'_>>("and ")

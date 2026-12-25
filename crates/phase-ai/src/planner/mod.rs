@@ -544,15 +544,20 @@ fn fold_object_keywords(keywords: &[Keyword], hasher: &mut DefaultHasher) {
     }
 }
 
-/// Shared position digest for caches whose results can depend on lifetime damage.
+/// Shared position digest for caches whose results can depend on lifetime damage, or on the
+/// coin flips of a resolution under way: the instructions after a paused one still count them
+/// (CR 608.2c, Yusri, Fortune's Flame), and neither the frames nor the prompt show them.
 pub(crate) fn cached_position_hash(state: &GameState) -> u64 {
     let board = quick_state_hash(state);
-    if state.player_damage_history.is_empty() {
+    if state.player_damage_history.is_empty() && state.coin_flips_this_resolution.is_empty() {
         return board;
     }
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     board.hash(&mut hasher);
     state.player_damage_history_digest().hash(&mut hasher);
+    if !state.coin_flips_this_resolution.is_empty() {
+        hash_rules_projection(&state.coin_flips_this_resolution, "coin flips", &mut hasher);
+    }
     hasher.finish()
 }
 
@@ -610,8 +615,9 @@ pub fn search_position_hash(state: &GameState) -> u64 {
     hasher.finish()
 }
 
-/// Cache key for `AiDecisionContext` combining board state and observable
-/// lifetime damage with the full `WaitingFor` payload that drives `candidate_actions`.
+/// Cache key for `AiDecisionContext` combining board state, observable lifetime
+/// damage and the coin flips of the current resolution with the full `WaitingFor`
+/// payload that drives `candidate_actions`.
 ///
 /// `quick_state_hash` alone is NOT sufficient: `candidate_actions` dispatches
 /// on `state.waiting_for` (e.g., `Priority` vs `TargetSelection` vs
