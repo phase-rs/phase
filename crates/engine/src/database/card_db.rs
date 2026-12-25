@@ -696,6 +696,11 @@ impl CardDatabase {
         self.face_order_index.get(key).copied().unwrap_or(0) == 0
     }
 
+    /// The position of a face in its card's printed order, if the card data records one.
+    pub(crate) fn printed_face_order(&self, name: &str) -> Option<usize> {
+        self.face_order_index.get(&self.lookup_key(name)).copied()
+    }
+
     /// Set codes recorded for a `face_iter` key, without the name normalization
     /// [`printings_for`](Self::printings_for) performs. Callers iterating
     /// `face_iter` already hold the storage key; re-deriving it per card costs a

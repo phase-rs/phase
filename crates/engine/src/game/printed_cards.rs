@@ -2287,9 +2287,17 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
         // Equal printed refs use the normal refresh; there is no different face to protect.
         // CR 613.2a: otherwise live effects restore copy and merge overlays.
         // CR 702.26f: an expired copy can stay frozen in the live fields until phase-in.
+        // Old saves and new conjured duplicates have no own reference. Then another shown name
+        // is the sign of an expired copy. A copy of a card with the same name is not recognized.
         if (object.base_printed_ref.is_none() || object.printed_ref != object.base_printed_ref)
             && (copied_ids.contains(&object_id)
-                || (object.base_printed_ref.is_some() && object.is_phased_out_permanent()))
+                || (object.is_phased_out_permanent()
+                    && (object.base_printed_ref.is_some()
+                        || (!object.face_down
+                            && object
+                                .printed_ref
+                                .as_ref()
+                                .is_some_and(|shown| shown.face_name != object.base_name)))))
         {
             changed_battlefield |= zone == Zone::Battlefield;
             // CR 111.3: token art does not identify the token's stored faces.
@@ -2347,6 +2355,9 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
         // its normal characteristics.
         let in_prototype_lifetime = matches!(zone, Zone::Stack | Zone::Battlefield)
             || crate::game::casting::is_spell_being_cast(state, object_id);
+        // A Room on the battlefield gets both halves from the card data. Without the other half's
+        // face that isn't possible: the face stored in the save can hold text of both halves.
+        let other_room_half = restorable_room_half(state, db, object, &card_face);
         if let Some(obj) = state.objects.get_mut(&object_id) {
             let is_face_down_battlefield = obj.face_down && obj.zone == Zone::Battlefield;
 
@@ -2371,7 +2382,10 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                 obj.printed_ref = printed_ref_from_face(&card_face);
                 obj.base_printed_ref = obj.printed_ref.clone();
             } else {
-                apply_card_face_to_object(obj, &card_face);
+                match other_room_half {
+                    Some(other_half) => reapply_room_faces(obj, other_half, &card_face),
+                    None => apply_card_face_to_object(obj, &card_face),
+                }
                 if in_prototype_lifetime {
                     refreshed_ids.push(object_id);
                 } else if obj.prototype_form.is_some() {
@@ -2470,6 +2484,84 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
     // batch holds only objects inside that lifetime (CR 718.4).
     super::layers::apply_prototype_characteristics(state, refreshed_ids);
     (changed_any, changed_battlefield)
+}
+
+/// CR 709.5: the other half of a Room on the battlefield, if a load may restore both halves.
+/// `None` leaves the permanent as the ordinary refresh does.
+///
+/// An older version that loaded a game while a permanent was a copy of a Room made it that Room
+/// for good, without the orientation of the copied Room. So the printed order has to be known and
+/// fit the orientation, and the save has to show that the permanent is this Room. Two things show
+/// it. Only battlefield entry gives a permanent's own text its doors, and that load removed them.
+/// And the game's cast history names the object as it was cast.
+fn restorable_room_half(
+    state: &GameState,
+    db: &CardDatabase,
+    object: &GameObject,
+    shown: &CardFace,
+) -> Option<BackFaceData> {
+    use crate::game::game_object::RoomDoor;
+    if object.zone != Zone::Battlefield
+        || !crate::game::room::has_shared_type_line(&shown.card_type)
+    {
+        return None;
+    }
+    let door = if db.printed_face_order(&shown.name)? == 0 {
+        RoomDoor::Left
+    } else {
+        RoomDoor::Right
+    };
+    let other_half = back_face_for_card_face(db, shown)?;
+    let own_text_has_doors = object
+        .base_trigger_definitions
+        .iter()
+        .map(|trigger| trigger.room_door)
+        .chain(
+            object
+                .base_static_definitions
+                .iter()
+                .map(|definition| definition.room_door),
+        )
+        .any(|door| door.is_some());
+    let was_cast_as_this_room = || {
+        state
+            .spells_cast_this_game_by_player
+            .values()
+            .flatten()
+            .any(|cast| {
+                cast.spell_object_id == Some(object.id)
+                    && (cast.name == shown.name || cast.name == other_half.name)
+            })
+    };
+    let restorable = door == crate::game::room::live_face_door(object)
+        && (own_text_has_doors || was_cast_as_this_room());
+    restorable.then_some(other_half)
+}
+
+/// The load refresh of a Room on the battlefield. It sets the printed triggers and static
+/// abilities of both halves, each with its door, as battlefield entry does
+/// (`GameObject::install_room_door_text`). CR 709.5: a locked half doesn't have its rules text;
+/// that is decided later, from the doors. The other printed values come from the shown face, as in
+/// any other refresh through `apply_card_face_to_object`.
+fn reapply_room_faces(obj: &mut GameObject, other_half: BackFaceData, card_face: &CardFace) {
+    let mut printed = obj.clone();
+    printed.base_printed_ref = printed_ref_from_face(card_face);
+    printed.base_trigger_definitions = Arc::new(card_face.triggers.clone());
+    printed.base_trigger_printed_origins.clear();
+    printed.base_static_definitions = Arc::new(card_face.static_abilities.clone());
+    printed.back_face = Some(other_half);
+    let text = crate::game::room::door_assigned_text(&printed);
+
+    // A save can hold the shown half alone. The full list keeps that half's slots and appends
+    // the other half's, so the base set is still the same one and references to it stay valid.
+    if *obj.base_trigger_definitions == card_face.triggers {
+        obj.base_trigger_definitions = Arc::clone(&text.triggers);
+    }
+    let mut room_face = card_face.clone();
+    room_face.triggers = Arc::unwrap_or_clone(text.triggers);
+    room_face.static_abilities = Arc::unwrap_or_clone(text.statics);
+    apply_card_face_to_object(obj, &room_face);
+    obj.base_trigger_printed_origins = text.trigger_printed_origins;
 }
 
 /// CR 603.6a: `apply_card_face_to_object` may replace `trigger_definitions`
