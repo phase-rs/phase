@@ -252,14 +252,17 @@ impl<'a> SlotChain<'a> {
             }
         };
 
-        // A card that starts in a library or hand is not the chosen target.
-        if matches!(
-            node.effect,
-            Effect::ChangeZone {
-                origin: Some(Zone::Library | Zone::Hand),
-                ..
-            }
-        ) {
+        // A card that starts in a library or hand is not the chosen object, but it
+        // can be the chosen player's to lose.
+        if !is_player
+            && matches!(
+                node.effect,
+                Effect::ChangeZone {
+                    origin: Some(Zone::Library | Zone::Hand),
+                    ..
+                }
+            )
+        {
             return Recipient::Elsewhere;
         }
 
@@ -1443,6 +1446,25 @@ mod tests {
             score_after_shock("Giant Growth", GIANT_GROWTH, ManaCostShard::Green),
             Some(0.0)
         );
+    }
+
+    // --- Removal ranked by how well its target evades ---
+
+    #[test]
+    fn path_to_exile_counts_as_removal_of_an_opposing_flyer() {
+        let mut sc = board(2);
+        let drake = sc.add_creature(P1, "Wind Drake", 2, 2).flying().id();
+        let bears = sc.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let path = instant(
+            &mut sc,
+            "Path to Exile",
+            PATH_TO_EXILE,
+            cost(0, &[ManaCostShard::White]),
+        );
+        let state = cast(sc, path);
+        let evasion = |id| policy_score(&state, &object(id), PolicyId::EvasionRemovalPriority);
+        assert_helped(evasion(bears));
+        assert!(evasion(drake) > evasion(bears));
     }
 
     // --- T12: effects without a sign of their own ---

@@ -46,6 +46,9 @@ const BANISHING_STROKE: &str = "Put target artifact, creature, or enchantment on
 const PLAN_FOR_ALL_OUTCOMES: &str = "When this enchantment enters, the owner of up to one other target nonland permanent puts it on their choice of the top or bottom of their library.\nWhenever you cast your first noncreature spell each turn, empower Jace 1. (Put a loyalty counter on a Jace token you control. If you don't control one, first create a blue Jace planeswalker token with \"[−1]: Surveil 1\" and \"[−3]: Draw a card.\")";
 const POLITICAL_TRICKERY: &str = "Exchange control of target land you control and target land an opponent controls. (This effect lasts indefinitely.)";
 const MINDSLAVER: &str = "{4}, {T}, Sacrifice Mindslaver: You control target player during that player's next turn. (You see all cards that player could see and make all decisions for them.)";
+const EXTRACT: &str =
+    "Search target player's library for a card and exile it. Then that player shuffles.";
+const FERTILID: &str = "This creature enters with two +1/+1 counters on it.\n{1}{G}, Remove a +1/+1 counter from this creature: Target player searches their library for a basic land card, puts it onto the battlefield tapped, then shuffles.";
 
 fn cost(generic: u32, shards: &[ManaCostShard]) -> ManaCost {
     ManaCost::Cost {
@@ -260,6 +263,27 @@ fn looking_at_a_hand_targets_the_opponent() {
         let state = cast(sc, look, &[]);
         assert_picks(name, &state, &[player(P1)], &[player(P0)]);
     }
+}
+
+/// A searched card is a loss for the player whose library it leaves when it goes
+/// to exile, and a gain when it goes onto the battlefield.
+#[test]
+fn extract_searches_the_opponents_library() {
+    let mut sc = board(2);
+    let extract = sorcery(&mut sc, "Extract", EXTRACT, cost(0, &[ManaCostShard::Blue]));
+    let state = cast(sc, extract, &[]);
+    assert_picks("Extract", &state, &[player(P1)], &[player(P0)]);
+}
+
+#[test]
+fn fertilid_searches_the_ais_own_library() {
+    let mut sc = board(2);
+    let fertilid = sc
+        .add_creature_from_oracle(P0, "Fertilid", 0, 0, FERTILID)
+        .with_plus_counters(2)
+        .id();
+    let state = activate(sc, fertilid, 0);
+    assert_picks("Fertilid", &state, &[player(P0)], &[player(P1)]);
 }
 
 /// T4. A steal spell is for the opponent's creature, in either printed order,
