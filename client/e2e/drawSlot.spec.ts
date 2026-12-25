@@ -623,6 +623,8 @@ function railButtonFaults(page: Page) {
 }
 
 async function expectRailButtonsOnBoard(page: Page, needed = ["[data-mobile-action-left]", "[data-mobile-action-right]"]) {
+  // The board appears some time after the load; the check below reads it.
+  await expect(page.getByRole("button", { name: /^End turn/ })).toBeEnabled();
   await expect.poll(async () => {
     const groups = await railButtonFaults(page);
     return {
