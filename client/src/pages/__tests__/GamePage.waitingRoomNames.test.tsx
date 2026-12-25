@@ -32,7 +32,10 @@ vi.mock("../../constants/storage.ts", async (original) => ({
   loadActiveDeck: () => ({ main: [{ name: "Island", count: 60 }], sideboard: [] }),
 }));
 vi.mock("../../hooks/useGameplayPreferencesSync.ts", () => ({ useGameplayPreferencesSync: vi.fn() }));
-vi.mock("../../audio/AudioManager.ts", () => ({ audioManager: { setContext: vi.fn() } }));
+vi.mock("../../audio/AudioManager.ts", async (original) => {
+  const actual = await original<typeof import("../../audio/AudioManager.ts")>();
+  return { ...actual, audioManager: Object.assign(actual.audioManager, { setContext: vi.fn() }) };
+});
 vi.mock("../../audio/useAudioContext.ts", () => ({ useAudioContext: vi.fn() }));
 vi.mock("../../hooks/useCardImage.ts", () => ({
   useCardBackImage: () => ({ src: null, isLoading: false }),
@@ -74,6 +77,10 @@ class ServerSocket extends EventTarget {
     if (type === "Reconnect") ServerSocket.returned.push(this);
     // No finished result is waiting for this player.
     if (type === "BootstrapTerminalDelivery") queueMicrotask(() => this.receive("TerminalBootstrapResult", {}));
+    // The page saves the game as it starts.
+    if (type === "ExportAuthoritativeState") {
+      queueMicrotask(() => this.receive("AuthoritativeStateExport", { state: JSON.stringify(board) }));
+    }
   }
   close() {
     if (this.readyState === 3) return;
