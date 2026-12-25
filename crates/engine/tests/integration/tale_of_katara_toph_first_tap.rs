@@ -462,7 +462,7 @@ fn blinked_creature_is_a_new_object_with_no_tap_history() {
     );
 }
 
-/// The Cat gains another life through Angel without making another Cat.
+/// CR 603.2: The life gained from the Cat entering creates no further Cat.
 #[test]
 fn first_life_cat_collector_with_dazzling_angel_does_not_loop() {
     let mut scenario = GameScenario::new();

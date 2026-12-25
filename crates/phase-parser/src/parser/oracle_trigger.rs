@@ -3901,7 +3901,7 @@ pub(crate) fn lower_trigger_ir_with_provenance(
 
     def.attack_declaration_ordinal =
         attack_declaration_ordinal(modifiers, &def.mode).or(def.attack_declaration_ordinal);
-    if lower_first_time_event(modifiers, &mut def).is_err() {
+    if lower_first_time_event(modifiers.first_time_limit, &mut def).is_err() {
         return crate::parser::oracle_ir::history_provenance::Lowered {
             value: unknown_trigger_definition(&ir.source_text).1,
             history: Vec::new(),
@@ -5549,6 +5549,40 @@ pub fn explicit_trigger_constraint(lower: &str) -> Option<TriggerConstraint> {
     parse_trigger_constraint(&nom_primitives::strip_double_quoted_spans(lower))
 }
 
+/// CR 603.2: older life triggers used a firing limit for a first event.
+/// Only the definition's own head can distinguish it from a printed limit.
+pub fn restore_life_trigger_occurrence(
+    mut def: TriggerDefinition,
+) -> Result<Option<TriggerDefinition>, &'static str> {
+    if def.event_occurrence.is_some()
+        || !matches!(def.mode, TriggerMode::LifeGained | TriggerMode::LifeLost)
+    {
+        return Ok(None);
+    }
+    let expected = match def.constraint {
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        }) => FirstTimeLimit::Turn,
+        Some(TriggerConstraint::OncePerOpponentPerTurn) => FirstTimeLimit::OpponentTurn,
+        _ => return Ok(None),
+    };
+    let lower = def
+        .description
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+        .ok_or("incompatible life trigger limit: missing trigger description")?
+        .to_lowercase();
+    let (head, _) = split_trigger(TextPair::new(&lower, &lower));
+    let (_, limit) = strip_first_time_each_turn_qualifier(&head);
+    if limit != Some(expected) || explicit_trigger_constraint(&lower).is_some() {
+        return Ok(None);
+    }
+    def.constraint = None;
+    lower_first_time_event(limit, &mut def)
+        .map_err(|()| "incompatible life trigger limit: unsupported first event")?;
+    Ok(Some(def))
+}
+
 /// Older saves omitted the Card qualifier. Recognize the saved event head
 /// without parsing the effect or treating a death trigger as a card arrival.
 pub fn has_grouped_graveyard_card_head(lower: &str) -> bool {
@@ -5724,10 +5758,10 @@ fn attack_declaration_ordinal(modifiers: &TriggerModifiers, mode: &TriggerMode) 
 /// strict failure instead of dropping it. Other "each turn" events keep the
 /// firing-count fallback in [`lowered_trigger_constraint`].
 fn lower_first_time_event(
-    modifiers: &TriggerModifiers,
+    first_time_limit: Option<FirstTimeLimit>,
     def: &mut TriggerDefinition,
 ) -> Result<(), ()> {
-    let Some(limit) = modifiers.first_time_limit else {
+    let Some(limit) = first_time_limit else {
         return Ok(());
     };
     match def.mode {

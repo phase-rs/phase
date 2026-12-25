@@ -5684,6 +5684,32 @@ impl ResolutionStack {
         self.frames.iter()
     }
 
+    /// Held deliveries in enclosing-to-nested order. A paused member's
+    /// delivery_events is a view of the batch, not another occurrence.
+    pub(super) fn uncollected_delivery_batches_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut [GameEvent]> {
+        self.frames.iter_mut().filter_map(|frame| match frame {
+            ResolutionFrame::BatchDelivery(batch) => Some(batch.deferred_events.as_mut_slice()),
+            ResolutionFrame::AbilityContinuation(frame) => {
+                let batch = frame
+                    .pending
+                    .chain
+                    .context
+                    .parked_damage_batch
+                    .as_deref_mut()?;
+                Some(
+                    batch
+                        .pending_rider_choices
+                        .as_deref_mut()?
+                        .deferred_events
+                        .as_mut_slice(),
+                )
+            }
+            _ => None,
+        })
+    }
+
     pub(crate) fn paused_abilities(&self) -> impl Iterator<Item = &ResolvedAbility> {
         self.frames
             .iter()

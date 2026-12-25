@@ -25,12 +25,13 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
 use engine::types::phase::Phase;
 use engine::types::player::{PlayerCounterKind, PlayerId};
 use engine::types::zones::Zone;
+use serde_json::{json, Value};
 
 const BROTHERHOOD_SCRIBE: &str = "Metalcraft — {T}: You get {E} (an energy counter). Activate only if you control three or more artifacts.\nWhenever you get one or more {E} during your turn, creatures you control get +1/+1 until end of turn.";
 const THE_NINTH_DOCTOR: &str = "Haste\nInto the TARDIS — Whenever The Ninth Doctor becomes untapped during your untap step, you get an additional upkeep step after this step.";
@@ -1002,7 +1003,143 @@ fn ninth_doctor_window_holds_the_trigger_until_upkeep() {
     assert_eq!(runner.state().phase, Phase::Draw);
 }
 
-/// A late source misses the first gain, but a printed trigger limit is still available.
+/// CR 113.6k + CR 603.2: the first gain counts even before the Knight dies.
+#[test]
+fn deathless_knight_returns_only_on_next_turns_first_life_gain() {
+    let db = shared_card_db().unwrap();
+    let mut s = window_scenario(Phase::PreCombatMain);
+    for _ in 0..6 {
+        s.add_basic_land(P0, ManaColor::White);
+    }
+    for _ in 0..3 {
+        s.add_basic_land(P1, ManaColor::Black);
+    }
+    let knight = s.add_creature(P0, "Deathless Knight", 4, 2)
+        .from_oracle_text_with_keywords(&["Haste"], "Haste\nWhen you gain life for the first time each turn, return this card from your graveyard to your hand.").id();
+    let murder = s.add_real_card(P1, "Murder", Zone::Hand, db);
+    let [first, later, next] = [(); 3].map(|_| s.add_real_card(P0, "Revitalize", Zone::Hand, db));
+    let mut r = s.build();
+    r.cast(first).commit();
+    resolve_window_stack(&mut r);
+    assert_eq!(r.life(P0), 23);
+    assert_eq!(zone_of(&r, knight), Zone::Battlefield);
+    r.act(GameAction::PassPriority).unwrap();
+    r.cast(murder).target_object(knight).commit();
+    resolve_window_stack(&mut r);
+    assert_eq!(zone_of(&r, knight), Zone::Graveyard);
+    r.cast(later).commit();
+    resolve_window_stack(&mut r);
+    assert_eq!(r.life(P0), 26);
+    assert_eq!(zone_of(&r, knight), Zone::Graveyard);
+    advance_empty_to(&mut r, P1, Phase::PreCombatMain);
+    r.act(GameAction::PassPriority).unwrap();
+    r.cast(next).commit();
+    resolve_window_stack(&mut r);
+    assert_eq!(r.life(P0), 29);
+    assert_eq!(zone_of(&r, knight), Zone::Hand);
+}
+
+// v0.149.0 wrote the same triggering-spent limit for both event heads.
+fn legacy_life_token_save(
+    add_original: impl FnOnce(&mut GameScenario) -> ObjectId,
+) -> (GameRunner, [ObjectId; 2]) {
+    let db = shared_card_db().unwrap();
+    let mut s = window_scenario(Phase::PreCombatMain);
+    for _ in 0..10 {
+        s.add_basic_land(P0, ManaColor::White);
+    }
+    for _ in 0..4 {
+        s.add_basic_land(P0, ManaColor::Blue);
+    }
+    let original = add_original(&mut s);
+    let [first, later, next] = [(); 3].map(|_| s.add_real_card(P0, "Revitalize", Zone::Hand, db));
+    let rite = s.add_real_card(P0, "Rite of Replication", Zone::Hand, db);
+    let mut r = s.build();
+    r.cast(first).commit();
+    resolve_window_stack(&mut r);
+    assert_eq!(r.life(P0), 23);
+    r.cast(rite)
+        .target_object(original)
+        .decline_optional()
+        .commit();
+    resolve_window_stack(&mut r);
+    let tokens: Vec<_> = r
+        .state()
+        .battlefield
+        .iter()
+        .filter_map(|id| {
+            let obj = &r.state().objects[id];
+            (obj.is_token && obj.controller == P0 && obj.name == r.state().objects[&original].name)
+                .then_some(*id)
+        })
+        .collect();
+    let [token] = tokens.as_slice() else {
+        panic!("expected one copy, got {tokens:?}")
+    };
+    let mut save = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+    let copy = &mut save["state"]["objects"][token.0.to_string()];
+    let old_limit = |def: &mut Value| {
+        assert_eq!(def["mode"], "LifeGained");
+        def.as_object_mut()
+            .unwrap()
+            .remove("zone_change_occurrence");
+        def["constraint"] = json!({"type":"OncePerTurn"});
+    };
+    old_limit(&mut copy["base_trigger_definitions"][0]);
+    old_limit(&mut copy["trigger_definitions"][0]["definition"]);
+    let restored = serde_json::from_value::<PersistedGameState>(save)
+        .unwrap()
+        .into_game_state()
+        .unwrap();
+    (GameRunner::from_state(restored), [later, next])
+}
+
+/// CR 603.2: The copy missed the first gain of the turn.
+#[test]
+fn legacy_first_life_gain_healer_copy_waits_until_next_turn() {
+    let (mut r, [later, next]) = legacy_life_token_save(|s| {
+        s.add_real_card(
+            P1,
+            "Attended Healer",
+            Zone::Battlefield,
+            shared_card_db().unwrap(),
+        )
+    });
+    for (spell, life, cats) in [(later, 26, 0), (next, 29, 1)] {
+        if spell == next {
+            advance_empty_to(&mut r, P1, Phase::PreCombatMain);
+            r.act(GameAction::PassPriority).unwrap();
+        }
+        r.cast(spell).commit();
+        resolve_window_stack(&mut r);
+        assert_eq!(r.life(P0), life);
+        assert_eq!(
+            r.battlefield_names()
+                .iter()
+                .filter(|name| *name == "Cat")
+                .count(),
+            cats
+        );
+    }
+}
+
+/// CR 603.2: The copy can still trigger once after an earlier gain.
+#[test]
+fn legacy_life_gain_bloombrute_copy_keeps_printed_limit() {
+    let (mut r, [later, last]) = legacy_life_token_save(|s| {
+        s.add_creature_from_oracle(P1, "Bloombrute", 4, 4,
+            "Whenever you gain life, draw a card. This ability triggers only once each turn.\n{4}{G}{W}: Target creature gains trample and lifelink until end of turn.").id()
+    });
+    for (spell, life, draws) in [(later, 26, 2), (last, 29, 1)] {
+        let hand = hand_size(&r, P0);
+        r.cast(spell).commit();
+        resolve_window_stack(&mut r);
+        assert_eq!(r.life(P0), life);
+        assert_eq!(hand_size(&r, P0), hand - 1 + draws);
+    }
+}
+
+/// CR 603.2: A late source misses the first gain but can still use a printed limit.
 #[test]
 fn life_gain_before_entry_and_once_each_turn() {
     let mut s = window_scenario(Phase::PreCombatMain);
@@ -1042,7 +1179,7 @@ fn life_gain_before_entry_and_once_each_turn() {
     }
 }
 
-/// A level gained after the turn's first gain waits for the next turn's first gain.
+/// CR 603.2: A level gained after the first gain waits for the next turn.
 #[test]
 fn life_gain_before_gourmands_talent_reaches_level_two() {
     let db = shared_card_db().unwrap();
@@ -1071,7 +1208,7 @@ fn life_gain_before_gourmands_talent_reaches_level_two() {
     }
 }
 
-/// A loss before entry counts, and each opponent must lose life on their own turn.
+/// CR 603.2: A loss before entry counts on the losing player’s turn.
 #[test]
 fn life_loss_valgavoth_late_entry_and_triggering_player_window() {
     let db = shared_card_db().unwrap();
