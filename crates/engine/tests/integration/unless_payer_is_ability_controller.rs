@@ -4,6 +4,8 @@
 //! player on any player's turn (Flash, Rotting Giant, Faerie Impostor).
 //! CR 603.2b + CR 102.1: "at the beginning of each player's upkeep, that player
 //! ... unless they ..." asks the player whose upkeep began (Blood Clock, Mogis).
+//! CR 805.4d: on a shared team turn it triggers once for each player of the active
+//! team, and each of the two is asked for their own trigger.
 //! CR 707.10: a copy of an ability asks the player who put the copy on the stack
 //! (Rotting Giant's trigger copied by Return the Favor), and every other "you" of
 //! the copy is that player too (Springjack Shepherd's trigger).
@@ -57,6 +59,8 @@ use engine::game::{
 };
 use engine::types::ability::{AbilityCost, QuantityExpr, TargetFilter};
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     PersistedGameState, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
 };
@@ -68,6 +72,10 @@ use engine::types::zones::Zone;
 use serde_json::{json, Value};
 
 use crate::support::shared_card_db;
+
+/// The third and fourth seats: P0 and P1 against P2 and P3 in Two-Headed Giant.
+const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
 /// Exactly Flash's {1}{U}, so every other payment has to come from lands.
 fn flash_mana() -> Vec<ManaUnit> {
@@ -460,6 +468,149 @@ fn the_player_whose_upkeep_it_is_is_asked() {
         for pay in [true, false] {
             assert_asks_p0(p0s_upkeep(name, db), pay);
         }
+    }
+}
+
+/// The shared upkeep of P0 and P1 in a Two-Headed Giant game, with the two triggers
+/// of P2's permanent on the stack.
+struct SharedUpkeep {
+    runner: GameRunner,
+    /// Blood Clock or Mogis, controlled by P2.
+    source: ObjectId,
+    /// One Grizzly Bears of each player.
+    bears: [ObjectId; 4],
+    /// Whose upkeep each trigger is for, in the order the triggers resolve.
+    firings: Vec<PlayerId>,
+    /// Each player's life before the first trigger resolves.
+    life: [i32; 4],
+}
+
+fn shared_upkeep(name: &str, db: &CardDatabase) -> SharedUpkeep {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::Untap);
+    let source = scenario.add_real_card(P2, name, Zone::Battlefield, db);
+    let bears = [P0, P1, P2, P3]
+        .map(|player| scenario.add_real_card(player, "Grizzly Bears", Zone::Battlefield, db));
+    let mut runner = scenario.build();
+    runner.advance_to_upkeep();
+    // CR 603.3b: the controller of both triggers orders them.
+    if let WaitingFor::OrderTriggers { player, triggers } = &runner.state().waiting_for {
+        assert_eq!((*player, triggers.len()), (P2, 2));
+        runner
+            .act(GameAction::OrderTriggers { order: vec![0, 1] })
+            .expect("P2 orders the triggers");
+    }
+
+    let state = runner.state();
+    assert_eq!((state.phase, state.active_player), (Phase::Upkeep, P0));
+    let firings: Vec<_> = state
+        .stack
+        .iter()
+        .rev()
+        .map(|entry| {
+            assert_eq!((entry.source_id, entry.controller), (source, P2));
+            match &entry.kind {
+                StackEntryKind::TriggeredAbility {
+                    trigger_event: Some(GameEvent::PhaseChangedFor { player, .. }),
+                    ..
+                } => *player,
+                other => panic!("expected one teammate's upkeep trigger, got {other:?}"),
+            }
+        })
+        .collect();
+    // CR 805.4d: one trigger for each player of the active team.
+    assert_eq!(firings.len(), 2);
+    assert_eq!(
+        BTreeSet::from_iter(firings.clone()),
+        BTreeSet::from([P0, P1])
+    );
+    let life = [P0, P1, P2, P3].map(|player| runner.life(player));
+    SharedUpkeep {
+        runner,
+        source,
+        bears,
+        firings,
+        life,
+    }
+}
+
+/// Resolves both triggers of `name` on the shared upkeep: each must ask the teammate
+/// it is for. `payer` pays and the other teammate declines. Returns what became
+/// of the payer and the other teammate: the change of their life and where their Bears
+/// are.
+fn resolve_shared_upkeep(
+    name: &str,
+    db: &CardDatabase,
+    payer: PlayerId,
+) -> [(PlayerId, i32, Zone); 2] {
+    let SharedUpkeep {
+        mut runner,
+        source,
+        bears,
+        firings,
+        life,
+    } = shared_upkeep(name, db);
+    for asked in firings {
+        runner.advance_until_stack_empty();
+        assert_eq!(unless_prompt(&runner).0, asked, "{name}, {payer:?} pays");
+        answer_unless(&mut runner, asked == payer);
+        if let WaitingFor::WardSacrificeChoice {
+            player, permanents, ..
+        } = &runner.state().waiting_for
+        {
+            let own = bears[payer.0 as usize];
+            assert_eq!((*player, permanents.as_slice()), (payer, &[own][..]));
+            runner
+                .act(GameAction::SelectCards { cards: vec![own] })
+                .expect("the payer sacrifices their own Bears");
+        }
+    }
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+
+    // The other team loses nothing.
+    for player in [P2, P3] {
+        assert_eq!(runner.life(player), life[player.0 as usize]);
+        assert_eq!(zone(&runner, bears[player.0 as usize]), Zone::Battlefield);
+    }
+    assert_eq!(zone(&runner, source), Zone::Battlefield);
+    let other = if payer == P0 { P1 } else { P0 };
+    [payer, other].map(|player| {
+        let seat = player.0 as usize;
+        (
+            player,
+            runner.life(player) - life[seat],
+            zone(&runner, bears[seat]),
+        )
+    })
+}
+
+/// CR 805.4d: P0 and P1 share the upkeep and only P0 is the active seat. Each is asked
+/// for their own trigger and pays with their own life, or returns their own permanent.
+#[test]
+fn blood_clock_on_a_shared_upkeep_asks_each_teammate() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    for (payer, other) in [(P0, P1), (P1, P0)] {
+        assert_eq!(
+            resolve_shared_upkeep(BLOOD_CLOCK, db, payer),
+            [(payer, -2, Zone::Battlefield), (other, 0, Zone::Hand)]
+        );
+    }
+}
+
+/// CR 805.4d: as above. Each teammate sacrifices their own creature or takes the damage.
+#[test]
+fn mogis_on_a_shared_upkeep_asks_each_teammate() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    for (payer, other) in [(P0, P1), (P1, P0)] {
+        assert_eq!(
+            resolve_shared_upkeep(MOGIS, db, payer),
+            [(payer, 0, Zone::Graveyard), (other, -2, Zone::Battlefield)]
+        );
     }
 }
 
