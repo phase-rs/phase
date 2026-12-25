@@ -22,7 +22,9 @@
 //!
 //! How many votes a player gets, and who is an opponent being asked, depend on
 //! the board too. A departure can change both, so they are read again for every
-//! ballot not cast yet (CR 611.3b + CR 109.5).
+//! voter who has not started voting yet (CR 611.3b + CR 109.5); once a player
+//! has cast their first vote in this round, all of their votes happen at the
+//! same time (CR 701.38d).
 
 use engine::game::effects::attach::attach_to;
 use engine::game::engine::apply;
@@ -72,6 +74,9 @@ const CONTROL_MAGIC: &str = "Enchant creature\nYou control enchanted creature.";
 
 /// Humility {2}{W}{W} Enchantment (MTGJSON Oracle text).
 const HUMILITY: &str = "All creatures lose all abilities and have base power and toughness 1/1.";
+
+/// Leyline of Anticipation {2}{U}{U} Enchantment (MTGJSON Oracle text).
+const LEYLINE_OF_ANTICIPATION: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nYou may cast spells as though they had flash.";
 
 const TIME: u32 = 0;
 const FRIEND: u32 = 0;
@@ -1212,11 +1217,12 @@ fn a_queued_voter_loses_the_extra_vote_of_a_departed_permanent() {
     assert_expropriate_finished(&runner, &log, spell, 2);
 }
 
-/// The same departure while P2's own prompt is open. Before P2 votes, one vote is
-/// left of the two. After P2's first vote, none is: that ballot stands and the
-/// vote ends.
+/// The same departure while P2's own prompt is open. Before P2 votes, P1's
+/// Ballot Broker leaves and P2 gets one vote (CR 611.3b). After P2 casts their
+/// first vote, both votes belong to the same moment (CR 701.38d), so P2 keeps
+/// their second vote even though P1 conceded between the two prompts.
 #[test]
-fn a_current_voter_loses_the_extra_vote_of_a_departed_permanent() {
+fn a_current_voter_loses_the_extra_vote_only_before_voting() {
     for cast_first in [false, true] {
         let (mut runner, spell, mut log) = stolen_broker_board(P1, P2);
         vote(&mut runner, P0, "time", &mut log);
@@ -1225,18 +1231,129 @@ fn a_current_voter_loses_the_extra_vote_of_a_departed_permanent() {
         if cast_first {
             vote(&mut runner, P2, "time", &mut log);
             concede(&mut runner, P1, &mut log);
+            assert_eq!(
+                votes_left(&runner),
+                (P2, 1),
+                "CR 701.38d: P2's second vote stays after the first is cast"
+            );
+            vote(&mut runner, P2, "time", &mut log);
+            assert_eq!(
+                vote_resolutions(&log),
+                vec![tally(&[("time", 4), ("money", 0)])],
+                "P0, P1 and P2 (twice) voted"
+            );
+            assert_expropriate_finished(&runner, &log, spell, 4);
         } else {
             concede(&mut runner, P1, &mut log);
             assert_eq!(votes_left(&runner), (P2, 1));
             vote(&mut runner, P2, "time", &mut log);
+            assert_eq!(
+                vote_resolutions(&log),
+                vec![tally(&[("time", 3), ("money", 0)])],
+                "P0, P1 and P2 voted once each"
+            );
+            assert_expropriate_finished(&runner, &log, spell, 3);
         }
-        assert_eq!(
-            vote_resolutions(&log),
-            vec![tally(&[("time", 3), ("money", 0)])],
-            "P0, P1 and P2 voted once each"
-        );
-        assert_expropriate_finished(&runner, &log, spell, 3);
     }
+}
+
+/// The symmetric gain case: P2 controls one Ballot Broker and P1 stole P2's
+/// second with Control Magic. If P1 concedes before P2 votes, P2 regains the
+/// second Ballot Broker and votes three times. If P1 concedes after P2 casts
+/// their first vote, P2's two simultaneous votes are already committed
+/// (CR 701.38d), so P2 casts only the one remaining vote.
+#[test]
+fn a_current_voter_gains_a_returned_extra_vote_only_before_voting() {
+    for cast_first in [false, true] {
+        let (mut scenario, spell) = scenario(3, "Expropriate", EXPROPRIATE);
+        scenario.add_creature_from_oracle(P2, "Ballot Broker", 2, 3, BALLOT_BROKER);
+        let stolen = scenario
+            .add_creature_from_oracle(P2, "Ballot Broker", 2, 3, BALLOT_BROKER)
+            .id();
+        let control = scenario
+            .add_enchantment_from_oracle(P1, "Control Magic", CONTROL_MAGIC)
+            .with_subtypes(vec!["Aura"])
+            .id();
+        let mut runner = scenario.build();
+        attach_to(runner.state_mut(), control, stolen);
+        let mut log = runner.cast(spell).resolve().events().to_vec();
+
+        vote(&mut runner, P0, "time", &mut log);
+        vote(&mut runner, P1, "time", &mut log);
+        vote(&mut runner, P1, "time", &mut log);
+        assert_eq!(
+            votes_left(&runner),
+            (P2, 2),
+            "reach guard: P2 has two votes"
+        );
+
+        if cast_first {
+            vote(&mut runner, P2, "time", &mut log);
+            concede(&mut runner, P1, &mut log);
+            assert_eq!(
+                votes_left(&runner),
+                (P2, 1),
+                "CR 701.38d: no extra vote is added after P2 started voting"
+            );
+            vote(&mut runner, P2, "time", &mut log);
+            assert_eq!(
+                vote_resolutions(&log),
+                vec![tally(&[("time", 5), ("money", 0)])],
+                "P0 (1), P1 (2) and P2 (2)"
+            );
+            assert_expropriate_finished(&runner, &log, spell, 5);
+        } else {
+            concede(&mut runner, P1, &mut log);
+            assert_eq!(
+                votes_left(&runner),
+                (P2, 3),
+                "P2 regained the second Ballot Broker before voting"
+            );
+            for _ in 0..3 {
+                vote(&mut runner, P2, "time", &mut log);
+            }
+            assert_eq!(
+                vote_resolutions(&log),
+                vec![tally(&[("time", 6), ("money", 0)])],
+                "P0 (1), P1 (2) and P2 (3)"
+            );
+            assert_expropriate_finished(&runner, &log, spell, 6);
+        }
+    }
+}
+
+/// If the current voter themselves leaves after casting their first of two
+/// votes, their cast ballot stands (CR 800.4i) and they are not prompted for
+/// the second (CR 800.4a).
+#[test]
+fn a_current_voter_who_leaves_mid_double_vote_is_not_prompted_again() {
+    let (mut scenario, spell) = scenario(3, "Expropriate", EXPROPRIATE);
+    scenario.add_creature_from_oracle(P1, "Ballot Broker", 2, 3, BALLOT_BROKER);
+    let mut runner = scenario.build();
+    let mut log = runner.cast(spell).resolve().events().to_vec();
+
+    vote(&mut runner, P0, "time", &mut log);
+    assert_eq!(
+        votes_left(&runner),
+        (P1, 2),
+        "reach guard: P1 has two votes"
+    );
+    vote(&mut runner, P1, "time", &mut log);
+    assert_eq!(votes_left(&runner), (P1, 1), "reach guard: one vote left");
+
+    concede(&mut runner, P1, &mut log);
+    assert_eq!(
+        votes_left(&runner),
+        (P2, 1),
+        "CR 800.4a: departed P1 is not prompted for the second vote"
+    );
+    vote(&mut runner, P2, "time", &mut log);
+    assert_eq!(
+        vote_resolutions(&log),
+        vec![tally(&[("time", 3), ("money", 0)])],
+        "P0, P1's first cast vote, and P2"
+    );
+    assert_expropriate_finished(&runner, &log, spell, 3);
 }
 
 /// The other way around: P1 stole P2's Ballot Broker. Control Magic leaves with
@@ -1297,18 +1414,36 @@ fn votes_are_counted_on_the_board_the_departure_leaves_behind() {
     assert_eq!(votes_left(&runner), (P2, 2));
 }
 
-/// "Each opponent chooses" asks opponents of the spell's controller. P1 took
-/// Seize the Spotlight with Commandeer, so P2, P3 and P0 choose. When P1 leaves,
-/// the spell is P0's again (CR 800.4a + CR 109.5): P0 is no longer an opponent
+/// "Each opponent chooses" asks opponents of the spell's controller in APNAP
+/// order starting with the active player (CR 101.4 + CR 109.5). On P2's turn,
+/// P0 casts Seize the Spotlight via Leyline of Anticipation (CR 601.3b) and P1
+/// takes it with Commandeer, so P2, P3 and P0 choose in that order. When P1
+/// leaves, the spell is P0's again (CR 800.4a): P0 is no longer an opponent
 /// and isn't asked, whether P0 is still queued or is choosing right then.
 #[test]
 fn a_player_who_becomes_the_controller_is_not_asked_as_an_opponent() {
     for asked_already in [false, true] {
         let (mut scenario, spell) = scenario(4, "Seize the Spotlight", SEIZE_THE_SPOTLIGHT);
+        scenario.add_enchantment_from_oracle(
+            P0,
+            "Leyline of Anticipation",
+            LEYLINE_OF_ANTICIPATION,
+        );
         let commandeer = scenario
             .add_spell_to_hand_from_oracle(P1, "Commandeer", true, COMMANDEER)
             .id();
         let mut runner = scenario.build();
+        {
+            let state = runner.state_mut();
+            state.active_player = P2;
+            state.priority_player = P2;
+            state.waiting_for = WaitingFor::Priority { player: P2 };
+        }
+        while runner.state().waiting_for != (WaitingFor::Priority { player: P0 }) {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("P2 and P3 pass priority to P0");
+        }
         let mut log = Vec::new();
         resolve_under_thief(&mut runner, spell, commandeer, P1);
         let (subject, _, queue, _, _) = vote_prompt(&runner);

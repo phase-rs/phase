@@ -3544,17 +3544,19 @@ impl VoteRoundState {
         }
     }
 
-    /// CR 109.5 + CR 608.2d + CR 800.4a: bring the round back in line with the
-    /// game after a player left it. Everything the round read from the board when
-    /// it opened, and still has to act on, is read again here; ballots already
-    /// cast are left alone.
+    /// CR 109.5 + CR 608.2d + CR 701.38d + CR 800.4a: bring the round back in
+    /// line with the game after a player left it. Everything the round read from
+    /// the board when it opened, and still has to act on, is read again here;
+    /// ballots already cast are left alone.
     ///
     /// * Its controller is the resolving object's controller now.
-    /// * Who is still asked, and for how many votes, is counted again
+    /// * Who has not started voting yet, and for how many votes, is counted again
     ///   (`effects::vote::votes_due`). A player who left, or who is no longer an
     ///   opponent of the controller, is not asked, and an extra vote lasts only as
-    ///   long as the permanent granting it (CR 611.3b). The current voter's
-    ///   ballots so far count against their new total.
+    ///   long as the permanent granting it (CR 611.3b). Once the current voter has
+    ///   cast their first vote in this round, all of their votes happen at the
+    ///   same time (CR 701.38d), so their remaining votes are left alone unless
+    ///   they themselves left the game (CR 800.4a).
     /// * An object-pool vote offers what the controller's instruction can name
     ///   now: a permanent that left, or that the controller has come to control,
     ///   is withdrawn in place, and one that has become eligible is added at the
@@ -3565,12 +3567,14 @@ impl VoteRoundState {
             effects::vote::live_vote_controller(state, self.source_id, self.controller);
         let (scope, controller) = (self.voter_scope, self.controller);
         let votes_due = |voter| effects::vote::votes_due(state, scope, controller, voter);
-        let votes_cast = self
-            .ballots
-            .iter()
-            .filter(|(voter, _)| *voter == self.player)
-            .count() as u32;
-        self.remaining_votes = votes_due(self.player).saturating_sub(votes_cast);
+        if !super::players::is_alive(state, self.player) {
+            // CR 800.4a: a departed voter cannot be prompted for further votes.
+            self.remaining_votes = 0;
+        } else if !self.ballots.iter().any(|(voter, _)| *voter == self.player) {
+            // CR 701.38d: recount only before the player's first vote in this
+            // round; once they have cast one, their extra votes happen together.
+            self.remaining_votes = votes_due(self.player);
+        }
         self.remaining_voters.retain_mut(|(voter, votes)| {
             *votes = votes_due(*voter);
             *votes > 0
