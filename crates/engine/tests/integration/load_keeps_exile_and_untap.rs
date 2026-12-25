@@ -19,7 +19,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::game_state::{
-    GameState, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
+    DayNight, GameState, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -973,6 +973,73 @@ fn known_limit_exile_clause_stays_with_the_stored_front() {
             Zone::Graveyard
         };
         assert_eq!(zone(&front_up, delver), expected, "{loads} loads");
+    }
+}
+
+/// CR 614.1a + CR 400.7 + CR 712.8a: P1's Kessig Naturalist is in the graveyard and it is night
+/// (CR 702.145b). Gruesome Encore returns it with the exile clause, and the daybound card enters
+/// as Lord of the Ulvenwald. Cloudshift exiles it and returns it: the card turns back to Kessig
+/// Naturalist as it leaves, so the clause is in the stored face when the old object ends and the
+/// new Lord of the Ulvenwald has no clause. Murder puts that permanent into the graveyard, with
+/// zero and one load.
+#[test]
+fn exile_clause_of_a_nightbound_creature_ends_with_the_object() {
+    let (mut runner, ids) = board(&[
+        (P1, "Kessig Naturalist", Zone::Graveyard),
+        (P0, "Gruesome Encore", Zone::Hand),
+        (P0, "Cloudshift", Zone::Hand),
+        (P0, "Murder", Zone::Hand),
+    ]);
+    let [naturalist, encore, cloudshift, murder] = ids[..] else {
+        panic!("four cards");
+    };
+    runner.state_mut().day_night = Some(DayNight::Night);
+
+    cast(&mut runner, encore, &[naturalist]);
+    assert_eq!(zone(&runner, naturalist), Zone::Battlefield);
+    assert_eq!(
+        runner.state().objects[&naturalist].name,
+        "Lord of the Ulvenwald"
+    );
+    assert_eq!(count(&runner, naturalist, is_exile_clause), (1, 1));
+    assert_eq!(stored(&runner, naturalist, is_exile_clause), 0);
+
+    cast(&mut runner, cloudshift, &[naturalist]);
+    assert_eq!(zone(&runner, naturalist), Zone::Battlefield);
+    assert_eq!(
+        runner.state().objects[&naturalist].name,
+        "Lord of the Ulvenwald"
+    );
+    assert_eq!(
+        count(&runner, naturalist, is_exile_clause),
+        (0, 0),
+        "the returned permanent has no clause in base or in force"
+    );
+    assert_eq!(
+        stored(&runner, naturalist, is_exile_clause),
+        0,
+        "nor in its stored back face"
+    );
+
+    for (loads, mut game) in [
+        GameRunner::from_state(runner.state().clone()),
+        GameRunner::from_state(load(runner.state())),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            count(&game, naturalist, is_exile_clause),
+            (0, 0),
+            "{loads} loads"
+        );
+        assert_eq!(
+            stored(&game, naturalist, is_exile_clause),
+            0,
+            "{loads} loads"
+        );
+        cast(&mut game, murder, &[naturalist]);
+        assert_eq!(zone(&game, naturalist), Zone::Graveyard, "{loads} loads");
     }
 }
 

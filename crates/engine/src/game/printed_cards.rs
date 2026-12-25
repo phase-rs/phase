@@ -930,10 +930,9 @@ pub(crate) fn is_runtime_non_copiable_replacement(def: &ReplacementDefinition) -
 /// CR 400.7 + CR 403.3: they belong to a permanent, so one on a card in any other zone
 /// is left over from an entry that never happened (an unearth stopped by Grafdigger's
 /// Cage) and is not collected. CR 702.26d: a phased-out permanent has not changed zones.
-/// One recorded for an earlier object under this id is not collected either. A lock saved
-/// before the incarnation was recorded is not collected: it can be the lock of an earlier
-/// object, which the writers of that time left in the stored face. An exile clause from
-/// that time is collected: it was added as the permanent entered.
+/// Only one recorded for this object is collected. One saved before the incarnation was
+/// recorded is not: the writers of that time could leave it in the stored face of a later
+/// object, and the save cannot tell. A load then does with it what it always did.
 fn runtime_base_replacements(obj: &GameObject) -> Vec<ReplacementDefinition> {
     if obj.zone != Zone::Battlefield {
         return Vec::new();
@@ -941,13 +940,7 @@ fn runtime_base_replacements(obj: &GameObject) -> Vec<ReplacementDefinition> {
     obj.base_replacement_definitions
         .iter()
         .filter(|def| is_runtime_base_resident_replacement(def))
-        .filter(|def| match def.target_recipient_incarnation {
-            Some(recorded) => recorded == obj.incarnation,
-            None => !matches!(
-                def.condition,
-                Some(ReplacementCondition::ControllerControlsSource { .. })
-            ),
-        })
+        .filter(|def| def.target_recipient_incarnation == Some(obj.incarnation))
         .cloned()
         .collect()
 }
