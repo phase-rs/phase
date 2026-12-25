@@ -2545,3 +2545,117 @@ fn saw_in_halfs_caster_conceding_at_the_color_prompt_changes_nothing() {
         .map(|token| runner.state().objects[token].chosen_color());
     assert!(colors.eq([Some(ManaColor::Green), Some(ManaColor::Blue)]));
 }
+
+/// The player asked for the host of a copied Aura, and how many hosts there are.
+fn host_prompt(runner: &GameRunner) -> Option<(PlayerId, usize)> {
+    match &runner.state().waiting_for {
+        WaitingFor::ReturnAsAuraTarget {
+            player,
+            legal_targets,
+            ..
+        } => Some((*player, legal_targets.len())),
+        _ => None,
+    }
+}
+
+/// Sin, Spira's Punishment copies Chromatic Armor, which is not asked for its color
+/// but asks what to enchant (CR 303.4f). P1 leaves there: no copy is left, and the
+/// others play on.
+#[test]
+fn conceding_at_sins_copied_aura_host_prompt_leaves_nothing_behind() {
+    let mut board = color_prompt_board(&[
+        (P1, "Sin, Spira's Punishment", Zone::Hand),
+        (P1, "Chromatic Armor", Zone::Graveyard),
+    ]);
+    let runner = &mut board.runner;
+    begin_cast(runner, board.cards[0]);
+    for _ in 0..40 {
+        if host_prompt(runner).is_some() {
+            break;
+        }
+        let action = match &runner.state().waiting_for {
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            WaitingFor::NamedChoice { .. } => panic!("claim: no color prompt"),
+            _ => GameAction::PassPriority,
+        };
+        runner.act(action).expect("resolve Sin and its trigger");
+    }
+    assert_eq!(host_prompt(runner), Some((P1, 3)), "reached: P1 is asked");
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("concede at the host prompt");
+    assert_eq!(token_count(runner), 0, "claim: no copy");
+    for turn in [P2, P0] {
+        pass_until(runner, |state| {
+            state.active_player == turn && state.phase == Phase::PreCombatMain
+        });
+    }
+    let state = runner.state();
+    assert_eq!(
+        (
+            state.resolution_stack.iter().count(),
+            state.resolving_stack_entry.is_none(),
+            token_count(runner),
+        ),
+        (0, true, 0),
+        "claim: nothing is left of Sin's trigger"
+    );
+}
+
+/// CR 608.2c + CR 800.4b: Fractured Identity owes P1 and P2 a copy of P0's Chromatic
+/// Armor. P1 leaves when asked what to enchant; P2 still gets theirs.
+#[test]
+fn conceding_at_a_fractured_identity_host_prompt_keeps_the_next_players_copy() {
+    let mut scenario = stocked(GameScenario::new_n_player(3, 42), &[P0, P1, P2], P0);
+    let host = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let other_host = scenario.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db());
+    let armor = scenario.add_real_card(P0, "Chromatic Armor", Zone::Hand, db());
+    let identity = scenario.add_real_card(P0, "Fractured Identity", Zone::Hand, db());
+    let mut runner = scenario.build();
+    assert_eq!(cast_at(&mut runner, armor, host, &["Red"]), [armor]);
+    begin_cast(&mut runner, identity);
+    for _ in 0..40 {
+        if host_prompt(&runner).is_some() {
+            break;
+        }
+        let action = match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(armor)),
+            },
+            WaitingFor::NamedChoice { .. } => panic!("claim: no color prompt"),
+            _ => GameAction::PassPriority,
+        };
+        runner.act(action).expect("resolve Fractured Identity");
+    }
+    assert_eq!(host_prompt(&runner), Some((P1, 2)), "reached: P1 is asked");
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("concede at the host prompt");
+    // The rest of the spell goes on when the others pass priority.
+    for _ in 0..4 {
+        if host_prompt(&runner).is_some() {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+    assert_eq!(host_prompt(&runner), Some((P2, 2)), "claim: P2 is asked");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(other_host)),
+        })
+        .expect("attach the copy");
+    drive(&mut runner, None, &[]);
+    let copy = &runner.state().objects[&only_token(&runner)];
+    let counters = copy.counters(Reader::Outside);
+    assert_eq!(
+        (
+            copy.controller,
+            copy.attached_to.as_ref().and_then(|to| to.as_object()),
+            counters.values().sum::<u32>(),
+        ),
+        (P2, Some(other_host), 1),
+        "claim: P2's one copy, its host and its sleight counter"
+    );
+}
