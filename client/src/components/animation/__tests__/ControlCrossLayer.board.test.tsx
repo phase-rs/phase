@@ -224,6 +224,34 @@ describe("ControlCrossLayer on the grouped board", () => {
     expect(tile(1)).not.toHaveAttribute("data-control-crossing");
   });
 
+  // An Aura that gives control attaches in the same update, and leaving gives the card back in one.
+  it.each<[string, ObjectId[], ObjectId[]]>([
+    ["arrives", [], [2]],
+    ["leaves", [2], []],
+  ])("still flies when an attachment %s in the update that changes control", async (_name, was, is) => {
+    const worn = aura(2, 1, 0);
+    show(board([token(1, 0, { attachments: was }), ...(was.length ? [worn] : [])]));
+    commit(board([token(1, 1, { attachments: is }), ...(is.length ? [worn] : [])]), [changed(1, 0, 1)]);
+
+    await pass(20);
+    expect(flights()).toHaveLength(1);
+  });
+
+  // A stack of attachments mounts only its first card until the host is picked.
+  it("keeps flying when picking the card unfolds its attachments", async () => {
+    const worn = [aura(2, 1, 0), aura(3, 1, 0)];
+    show(board([token(1, 0, { attachments: [2, 3] }), ...worn]));
+    commit(board([token(1, 1, { attachments: [2, 3] }), ...worn]), [changed(1, 0, 1)]);
+    expect(flights()).toHaveLength(1);
+    expect(tile(1).querySelectorAll("[data-permanent-card]")).toHaveLength(1);
+
+    await pass(100);
+    act(() => { useUiStore.getState().selectObject(1); });
+    await pass(20);
+    expect(tile(1).querySelectorAll("[data-permanent-card]")).toHaveLength(2);
+    expect(flights()).toHaveLength(1);
+  });
+
   it.each<[string, (host: GameObject, worn: GameObject) => GameObject[]]>([
     ["leaves the battlefield", (host: GameObject, worn: GameObject) => [
       { ...host, attachments: [] },

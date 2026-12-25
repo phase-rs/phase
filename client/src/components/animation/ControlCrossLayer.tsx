@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 
-import type { ObjectId, PlayerId } from "../../adapter/types.ts";
+import type { GameState, ObjectId, PlayerId } from "../../adapter/types.ts";
 import { subscribeDrawMotion } from "../../animation/cardFlightTiming.ts";
 import {
   CROSS_GLOW_MS,
@@ -35,13 +35,16 @@ interface Change {
 
 /** With what its tile showed before the board repainted, if it was on screen. */
 interface Departure extends Change {
-  from: { pose: CardPose; picture: CardPicture; pictured: boolean; attached: string } | null;
+  from: { pose: CardPose; picture: CardPicture; pictured: boolean } | null;
 }
 
-/** The ids of the cards attached to a tile, as its picture shows them. */
-function attachedIds(tile: HTMLElement): string {
-  return [...tile.querySelectorAll<HTMLElement>("[data-permanent-card]")]
-    .map((card) => card.dataset.permanentCard ?? "")
+/**
+ * The ids of everything attached to a permanent. Read from the game, not the tile: the board mounts
+ * only some of a stack of attachments, and unfolds the rest when the card is picked.
+ */
+function attachedIds(state: GameState | null, id: ObjectId): string {
+  return [...(state?.objects[id]?.attachments ?? [])]
+    .map((attached) => `${attached}(${attachedIds(state, attached)})`)
     .sort()
     .join(" ");
 }
@@ -117,8 +120,8 @@ export function ControlCrossLayer() {
 
       let held: HTMLElement | null = null;
       let repictured = false;
-      /** The cards the picture in flight was taken with. */
-      let attached = from.attached;
+      /** What the card wears once this update is in: only a later change of it cuts the flight. */
+      const attached = attachedIds(useGameStore.getState().gameState, change.id);
       /** How strongly the new tile painted last frame, and for how many frames in a row. */
       let seen: number | undefined;
       let still = 0;
@@ -154,7 +157,7 @@ export function ControlCrossLayer() {
           return;
         }
         // An attachment that left or moved no longer matches the picture in flight.
-        if (attachedIds(current) !== attached) {
+        if (attachedIds(useGameStore.getState().gameState, change.id) !== attached) {
           effect.end();
           return;
         }
@@ -174,7 +177,6 @@ export function ControlCrossLayer() {
             const next = pictureOf(current);
             picture.element.replaceWith(next.element);
             picture = next;
-            attached = attachedIds(current);
             repictured = true;
           }
         }
@@ -258,7 +260,6 @@ export function ControlCrossLayer() {
             pose,
             picture: pictureOf(tile, (member) => changed.has(member) && after.objects[member]?.controller === object.controller),
             pictured: pictured(tile),
-            attached: attachedIds(tile),
           };
         }
         return [{ id, incarnation: object.incarnation ?? 0, controller: object.controller, from }];
