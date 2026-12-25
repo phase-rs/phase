@@ -744,14 +744,14 @@ html.game-viewport-lock #root {
 /* A tile turning over (animation/cardTurn.ts): the copy of its old side lies on
    top while what it covers is transparent, yet keeps focus and hits. Live marks,
    such as a target outline, are seen above the copy. */
-[data-card-turning] > :not(.card-turn-copy, .card-turn-ring, [data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark]) {
+[data-card-turning] > :not(.card-turn-copy, .card-turn-ring, [data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark], [data-card-turn-hit]) {
   opacity: 0 !important;
 }
 
 /* A tile whose picture is still loading behind a meld's finished card
    (MeldForgeAnimation): only its live parts are seen, such as its legal-choice
    outline, its attack arrow and cards attached to it, yet it keeps focus and hits. */
-[data-tile-unpainted] > :not([data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark]) {
+[data-tile-unpainted] > :not([data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark], [data-card-turn-hit]) {
   opacity: 0 !important;
 }
 
@@ -762,7 +762,7 @@ html.game-viewport-lock #root {
   z-index: 60 !important;
 }
 
-[data-tile-landing] > :not(.card-turn-copy, [data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark]) {
+[data-tile-landing] > :not(.card-turn-copy, [data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark], [data-card-turn-hit]) {
   opacity: 0 !important;
 }
 
@@ -790,31 +790,15 @@ html.game-viewport-lock #root {
 [data-card-turn-ring]::before {
   content: "";
   position: absolute;
-  inset: calc(-1 * var(--turn-hit-top, 0px)) calc(-1 * var(--turn-hit-right, 0px))
-    calc(-1 * var(--turn-hit-bottom, 0px)) calc(-1 * var(--turn-hit-left, 0px));
+  inset: 0;
   z-index: 11;
   border-radius: inherit;
 }
 
-/* The art-crop P/T box and loyalty badge sit a few pixels past the tile's edges
-   at rest, over an attached card's peek. Keep the points they take then for the
-   whole turn, without covering the rest of the peek. */
-.permanent-card-art-crop[data-card-turn-ring]:has([data-permanent-pt]) {
-  --turn-hit-right: 3px;
-  --turn-hit-bottom: 3px;
-}
-.permanent-card-art-crop[data-card-turn-ring]:has([data-loyalty-badge]) {
-  --turn-hit-bottom: 5px;
-}
-.permanent-card-art-crop[data-card-turn-ring]:has([data-loyalty-badge]):has([data-permanent-pt]) {
-  --turn-hit-left: 5px;
-}
-.permanent-card-art-crop[data-card-turn-ring]:has([data-loyalty-badge]):not(:has([data-permanent-pt])) {
-  --turn-hit-right: 5px;
-}
-.permanent-card-art-crop[data-card-turn-ring]:has([data-card-devotion]) {
-  --turn-hit-left: max(var(--turn-hit-left, 0px), 2px);
-  --turn-hit-bottom: max(var(--turn-hit-bottom, 0px), 2px);
+/* A face mark's resting box, kept hittable past the tile's border while the face turns. */
+[data-card-turn-hit] {
+  position: absolute;
+  z-index: 11;
 }
 
 /* A copied picture is a canvas; size it as the base styles size an `img`. */

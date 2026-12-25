@@ -8,6 +8,7 @@ import { cardImageLookup, tokenFiltersForObject } from "../services/cardImageLoo
 import { combatCardCopy } from "../components/animation/CardSlamAnimation.tsx";
 import { usePreferencesStore, type BattlefieldCardDisplay } from "../stores/preferencesStore.ts";
 import { skipsDrawMotion } from "./cardFlightTiming.ts";
+import { tileZoom } from "./tilePose.ts";
 
 export const TURN_CLOSE_MS = 170;
 export const TURN_OPEN_MS = 190;
@@ -23,9 +24,13 @@ export const TURNING_ATTRIBUTE = "data-card-turning";
  *  direct part of the tile that `PermanentCard` marks. It is about the card on
  *  the board, not the face, so no copy holds it, and it neither hides nor turns. */
 const LIVE_MARK = "[data-live-mark]";
+/** Transparent hit areas for face marks that stick out past the tile at rest. */
+export const TURN_HIT_ATTRIBUTE = "data-card-turn-hit";
 /** Parts that stand still while the card turns and lifts: other cards, each with a
  *  tile of its own to click and turn, the attack arrow and the live marks. */
-const STILL_PARTS = `[data-attach-peek], [data-exile-ghost], [data-attack-arrow], ${LIVE_MARK}`;
+const STILL_PARTS = `[data-attach-peek], [data-exile-ghost], [data-attack-arrow], ${LIVE_MARK}, [${TURN_HIT_ATTRIBUTE}]`;
+/** The face's own marks that can sit past the tile's edges at rest. */
+const OVERHANG_MARKS = `[data-permanent-pt], [data-loyalty-badge], [data-card-devotion]`;
 /** Parts that stay live, so no copy holds them. The three rules in `index.css` that
  *  hide a tile's parts leave out all of these. A tap's flash is a wash over the
  *  card's face, so it turns with it. */
@@ -242,14 +247,49 @@ export function mirrorTilePaint(tile: HTMLElement, ring: HTMLElement): void {
   tile.setAttribute(RING_ATTRIBUTE, "");
 }
 
+/** Adds a transparent hit area for each face mark that lies outside the tile at rest. */
+function addOverhangHits(tile: HTMLElement): void {
+  const marks = [...tile.querySelectorAll<HTMLElement>(OVERHANG_MARKS)].filter((mark) =>
+    mark.closest("[data-permanent-card]") === tile
+    && mark.closest(`[data-attach-peek], [data-exile-ghost], .${TURN_COPY_CLASS}`) === null);
+  if (marks.length === 0) return;
+  const zoom = tileZoom(tile);
+  // Their resting layout, without the tile's own tap rotation and under the board's zoom.
+  const transform = tile.style.transform;
+  tile.style.transform = "none";
+  const tileBox = tile.getBoundingClientRect();
+  const tileWidth = tileBox.width / zoom;
+  const tileHeight = tileBox.height / zoom;
+  const boxes = marks.map((mark) => {
+    const box = mark.getBoundingClientRect();
+    return {
+      left: (box.left - tileBox.left) / zoom,
+      top: (box.top - tileBox.top) / zoom,
+      width: box.width / zoom,
+      height: box.height / zoom,
+    };
+  });
+  tile.style.transform = transform;
+  for (const box of boxes) {
+    if (!(box.width > 0 && box.height > 0)) continue;
+    if (box.left >= 0 && box.top >= 0 && box.left + box.width <= tileWidth && box.top + box.height <= tileHeight) continue;
+    const hit = document.createElement("div");
+    hit.setAttribute(TURN_HIT_ATTRIBUTE, "");
+    hit.style.cssText = `position:absolute;left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px;z-index:11;background:transparent;`;
+    tile.append(hit);
+  }
+}
+
 /** A part of the tile that paints its glow and outline, so they turn with it. */
 export function ringTile(tile: HTMLElement): HTMLElement {
+  for (const stale of tile.querySelectorAll(`[${TURN_HIT_ATTRIBUTE}]`)) stale.remove();
   const ring = document.createElement("div");
   ring.className = TURN_RING_CLASS;
   ring.setAttribute("aria-hidden", "true");
   ring.setAttribute("inert", "");
   tile.append(ring);
   mirrorTilePaint(tile, ring);
+  addOverhangHits(tile);
   return ring;
 }
 

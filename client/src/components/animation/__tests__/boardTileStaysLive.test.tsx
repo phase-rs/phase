@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CombatState, GameEvent, GameObject, GameState, ObjectId, TargetRef } from "../../../adapter/types.ts";
-import { faceKey, LANDING_ATTRIBUTE, LIVE_PARTS, RING_ATTRIBUTE, TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
+import { faceKey, LANDING_ATTRIBUTE, LIVE_PARTS, RING_ATTRIBUTE, TURN_HIT_ATTRIBUTE, TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
 import { flashCardArrival } from "../../../animation/cardLanding.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
@@ -300,14 +300,22 @@ describe("a card on the board stays live", () => {
       expect(outline(RANCOR)).toHaveClass("ring-lime-300");
       expectChooses(RANCOR);
     };
-    /** The Trickster's click area lies still over its face's place: a pseudo-element of the tile, over the face's z-10. */
+    /** The Trickster's click area lies still over its face's place: the tile and its overhanging P/T box stay the pick. */
     const expectFaceHeld = () => {
       expect(tile(TRICKSTER)).toHaveAttribute(RING_ATTRIBUTE);
       expect(movedWith(tile(TRICKSTER))).toEqual([]);
       expectChooses(TRICKSTER);
+      expect(hit()).not.toBeNull();
     };
-    const area = new RegExp(`^\\[${RING_ATTRIBUTE}\\]::before \\{([^}]*)\\}`, "m").exec(css)?.[1] ?? "";
-    for (const rule of ['content: "";', "position: absolute;", "z-index: 11;", "var(--turn-hit-right, 0px)"]) expect(area).toContain(rule);
+    const hit = () => tile(TRICKSTER).querySelector<HTMLElement>(`[${TURN_HIT_ATTRIBUTE}]`);
+    const rect = (left: number, top: number, right: number, bottom: number) => ({
+      left, top, right, bottom, x: left, y: top, width: right - left, height: bottom - top, toJSON: () => ({}),
+    }) as DOMRect;
+    // The tile is 100×75; the P/T box reaches 3 px past its right and bottom edges.
+    vi.spyOn(tile(TRICKSTER), "getBoundingClientRect").mockReturnValue(rect(100, 100, 200, 175));
+    vi.spyOn(tile(TRICKSTER).querySelector<HTMLElement>("[data-permanent-pt]")!, "getBoundingClientRect")
+      .mockReturnValue(rect(150, 150, 203, 178));
+    expect(hit()).toBeNull();
     expect(copy(TRICKSTER)!.textContent).not.toContain("Rancor");
     expect(tile(TRICKSTER)).not.toHaveAttribute(RING_ATTRIBUTE);
     expectStill();
@@ -317,6 +325,10 @@ describe("a card on the board stays live", () => {
     expect(turns("y 0deg").map(({ element }) => element)).toContain(copy(TRICKSTER));
     expect(lifts().length).toBeGreaterThan(0);
     expectFaceHeld();
+    expect(hit()!.style.left).toBe("50px");
+    expect(hit()!.style.top).toBe("50px");
+    expect(hit()!.style.width).toBe("53px");
+    expect(hit()!.style.height).toBe("28px");
     expectStill();
 
     finish("y 0deg");
@@ -326,6 +338,7 @@ describe("a card on the board stays live", () => {
 
     finish("y -90deg");
     expect(tile(TRICKSTER)).not.toHaveAttribute(RING_ATTRIBUTE);
+    expect(hit()).toBeNull();
   });
 
   it("turns an attached card on its own tile when it turns while its host is still turning", async () => {
@@ -351,10 +364,16 @@ describe("a card on the board stays live", () => {
       events: [{ type: "Transformed", data: { object_id: DELVER } }],
     });
     await pass(50);
-    expect(copy(DELVER)!.textContent).toContain("Delver of Secrets");
+    const delverCopy = copy(DELVER)!;
+    // Its new picture arrives, so its closing half runs while the Equipment's trigger is still to resolve.
+    await arrive(DELVER);
+    await pass(50);
+    const delverClosings = () => played.filter(({ element, from }) => element === delverCopy && from.rotate === "y 0deg").length;
+    expect(delverCopy.textContent).toContain("Delver of Secrets");
+    expect(delverClosings()).toBe(1);
     expect(copy(HEIRLOOM)).toBeNull();
 
-    // That update arrives while Delver is still closing: the Equipment turns on its own tile and does not restart its host.
+    // That update arrives while Delver is still closing: its copy and closing half stay the ones already running.
     show([
       delver.named("Insectile Aberration").build({ power: 6, toughness: 5, transformed: true }),
       heirloom.named("Ashmouth Blade").build({ transformed: true }),
@@ -363,9 +382,16 @@ describe("a card on the board stays live", () => {
       events: [{ type: "Transformed", data: { object_id: HEIRLOOM } }],
     });
     await pass(50);
+    expect(copy(DELVER)).toBe(delverCopy);
+    expect(delverClosings()).toBe(1);
     expect(copy(HEIRLOOM)?.textContent).toContain("Neglected Heirloom");
-    expect(copy(DELVER)!.textContent).toContain("Delver of Secrets");
-    expect(copy(DELVER)!.textContent).not.toContain("Neglected Heirloom");
+
+    // The Equipment's own picture arrives; its own copy then turns, while Delver's is untouched.
+    await arrive(HEIRLOOM);
+    await pass(50);
+    expect(turns("y 0deg").map(({ element }) => element)).toContain(copy(HEIRLOOM));
+    expect(copy(DELVER)).toBe(delverCopy);
+    expect(delverClosings()).toBe(1);
   });
 
   const attack = (attacker: ObjectId): CombatState => ({

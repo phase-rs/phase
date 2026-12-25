@@ -333,6 +333,15 @@ async function overhangPoints(page: Page, part: string): Promise<Hits["at"]> {
   return (await found.jsonValue())!;
 }
 
+/** One pixel outside the host's right edge at mid-height: the bare Aura strip, with no face mark over it. */
+async function edgeMidpoint(page: Page): Promise<[number, number]> {
+  const found = await page.waitForFunction((host) => {
+    const box = document.querySelector(host)?.getBoundingClientRect();
+    return box ? [box.right + 1, box.top + box.height / 2] as [number, number] : null;
+  }, `[data-permanent-card="${CARD}"]`, { polling: "raf", timeout: 30_000 });
+  return (await found.jsonValue())!;
+}
+
 for (const pointer of ["mouse", "touch"] as const) {
   test.describe(`with ${pointer}`, () => {
     test.use({ hasTouch: pointer === "touch" });
@@ -402,6 +411,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
       permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor,
     ], true), TRICKSTER);
     const at = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-card-label="power"]`);
+    const edge = await edgeMidpoint(page);
 
     const picked: { Object: number }[] = [];
     const tap = async ([x, y]: [number, number], card: number, moment: string) => {
@@ -412,6 +422,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     };
     await tap(at.face, CARD, "before the turn");
     await tap(at.peek, RANCOR, "before the turn");
+    await tap(edge, RANCOR, "before the turn");
 
     deliver(boardState([
       permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
@@ -425,20 +436,34 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
       await turnTo(page, half, share);
       await tap(at.face, CARD, moment);
       await tap(at.peek, RANCOR, moment);
+      await tap(edge, RANCOR, moment);
       await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
     }
     await expect(page.locator("[data-card-turn-ring]")).toHaveCount(0);
     await tap(at.face, CARD, "after the turn");
     await tap(at.peek, RANCOR, "after the turn");
+    await tap(edge, RANCOR, "after the turn");
   });
 
-  test("a tap on the art-crop loyalty badge's overhang picks the turning host, not the Rancor behind it", async ({ page }) => {
-    const JACE = "Jace, Telepath Unbound";
+  test("a tap on the art-crop loyalty badge's overhang picks the turning host, not the Aura behind it", async ({ page }) => {
+    // Garruk Relentless // Garruk, the Veil-Cursed, a planeswalker that transforms in place;
+    // Faith's Fetters is an Aura with "Enchant permanent".
+    const GARRUK = "Garruk, the Veil-Cursed";
+    const garrukTypes = { supertypes: ["Legendary"], core_types: ["Planeswalker"], subtypes: ["Garruk"] };
+    const fetters = permanent(RANCOR, "Faith's Fetters", "Enchantment", ["Aura"], null, {
+      color: ["White"], base_color: ["White"], attached_to: { type: "Object", data: CARD },
+    });
+    const garruk = (name: string, overrides: Record<string, unknown> = {}) =>
+      permanent(CARD, name, "Planeswalker", ["Garruk"], null, {
+        color: ["Green"], base_color: ["Green"], loyalty: 3, attachments: [RANCOR],
+        card_types: garrukTypes, base_card_types: garrukTypes, ...overrides,
+      });
     await holdTurn(page);
     const { deliver, picks } = await join(page, boardState([
-      permanent(CARD, "", "Planeswalker", ["Jace"], null, { face_down: true, loyalty: 5, attachments: [RANCOR] }), rancor,
-    ], true), JACE);
+      garruk("Garruk Relentless"), fetters,
+    ], true), GARRUK);
     const at = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-loyalty-badge]`);
+    const edge = await edgeMidpoint(page);
 
     const picked: { Object: number }[] = [];
     const tap = async ([x, y]: [number, number], card: number, moment: string) => {
@@ -449,12 +474,11 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     };
     await tap(at.face, CARD, "before the turn");
     await tap(at.peek, RANCOR, "before the turn");
+    await tap(edge, RANCOR, "before the turn");
 
     deliver(boardState([
-      permanent(CARD, JACE, "Planeswalker", ["Jace"], null, {
-        color: ["Blue"], base_color: ["Blue"], loyalty: 5, attachments: [RANCOR],
-      }), rancor,
-    ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
+      garruk(GARRUK, { color: ["Black", "Green"], base_color: ["Black", "Green"] }), fetters,
+    ], true), [{ type: "Transformed", data: { object_id: CARD } }]);
 
     for (const [moment, half, share] of [
       ["closing edge-on", "closing", 0.99], ["opening edge-on", "opening", 0.01],
@@ -462,11 +486,13 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
       await turnTo(page, half, share);
       await tap(at.face, CARD, moment);
       await tap(at.peek, RANCOR, moment);
+      await tap(edge, RANCOR, moment);
       await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
     }
     await expect(page.locator("[data-card-turn-ring]")).toHaveCount(0);
     await tap(at.face, CARD, "after the turn");
     await tap(at.peek, RANCOR, "after the turn");
+    await tap(edge, RANCOR, "after the turn");
   });
 });
 
