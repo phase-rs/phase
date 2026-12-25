@@ -1203,7 +1203,8 @@ pub(crate) fn spell_costs_have_disjoint_object_assignment_holding(
 }
 
 /// `Some` when the costs are jointly payable with `held` unavailable, holding
-/// the collect-evidence cards that assignment leaves (empty with no such leg).
+/// an evidence selection those legs leave free whose total mana value meets
+/// the collect-evidence amount (empty with no such leg).
 pub(crate) fn spell_costs_joint_evidence(
     state: &GameState,
     player: PlayerId,
