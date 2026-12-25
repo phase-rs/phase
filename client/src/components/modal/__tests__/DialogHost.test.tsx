@@ -520,9 +520,11 @@ describe("DialogHost around an answered prompt", () => {
     const played = vi.spyOn(director, "play").mockImplementation(() => new Promise<void>((resolve) => {
       animating.end = resolve;
     }));
+    // Fan Favorite's helper taps Ancient Tomb for {2}: the Tomb deals its controller 2 damage.
+    const submitAction = vi.fn().mockResolvedValue({ events: [{ type: "LifeChanged", data: { player_id: 0, amount: -2 } }] });
     useGameStore.setState({
       adapter: buildEngineAdapterMock(before, {
-        submitAction: vi.fn().mockResolvedValue({ events: [{ type: "LifeChanged", data: { player_id: 0, amount: -2 } }] }),
+        submitAction,
         getSnapshot: vi.fn(async () => ({ state: after, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq() })),
       }),
       gameMode: "ai", gameState: { ...before, waiting_for: owed }, lastCommittedSeq: 0,
@@ -531,10 +533,12 @@ describe("DialogHost around an answered prompt", () => {
     abandonPendingDispatches();
     render(<DialogHost><AssistPaymentUI /></DialogHost>);
     const commit = () => screen.getByRole("button", { name: /pay/i });
+    fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "2" } });
     const panel = commit();
 
     await act(async () => { fireEvent.click(panel); });
     await vi.waitFor(() => expect(played).toHaveBeenCalled());
+    expect(submitAction).toHaveBeenCalledWith({ type: "CommitAssistPayment", data: { generic: 2 } }, 0);
 
     expect(useGameStore.getState().waitingFor).toBe(owed);
     expect(panel.closest(".opacity-0")).not.toBeNull();
