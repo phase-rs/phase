@@ -3918,9 +3918,11 @@ fn retire_paused_replacement_choice(state: &mut GameState) {
 }
 
 /// Where the mana ability activated at the active optional offer is parked
-/// while it is not finished ([`optional_offer_activation_root`]).
+/// while it is not finished ([`optional_offer_activation_root`]), and, more
+/// generally, where any begun mana ability is parked
+/// ([`begun_mana_ability_root`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OfferActivationCarrier {
+pub(super) enum OfferActivationCarrier {
     /// CR 605.3a: the live prompt continues the activation itself — its colour
     /// choice, its own mana payment window, a cost selection.
     LivePrompt,
@@ -3940,83 +3942,147 @@ enum OfferActivationCarrier {
     DeferredLife,
 }
 
-/// CR 605.3a + CR 605.4a + CR 616.1: the outermost resume root of the
-/// unfinished mana ability the live state continues, with the carrier that
-/// holds it. Read in the order the carriers nest: a paused triggered mana
+/// CR 605.3a + CR 605.4a + CR 616.1 + CR 119.4: the outermost resume root of the
+/// unfinished mana ability the live state continues, the carrier that holds it,
+/// and the seat that root hands back to (`mana_abilities::resume_waiting_for`'s
+/// first argument). Read in the order the carriers nest: a paused triggered mana
 /// ability owns the live prompt over the frame that raised it, then the live
-/// prompt's own activation, then a cost payment parked at a replacement choice.
-/// For a mana ability activated at an optional "you may pay {cost}" offer, the
-/// root is that offer's `ManaAbilityResume::OptionalEffectPayment`.
-fn optional_offer_activation_root(
-    state: &GameState,
-) -> Option<(OfferActivationCarrier, &ManaAbilityResume)> {
+/// prompt's own activation, then a cost payment parked at a replacement choice,
+/// then a deferred life payment.
+#[derive(Clone, Copy)]
+pub(super) struct BegunManaAbilityRoot<'a> {
+    pub(super) carrier: OfferActivationCarrier,
+    pub(super) resume: &'a ManaAbilityResume,
+    pub(super) seat: PlayerId,
+}
+
+/// The [`BegunManaAbilityRoot`] of the mana ability the live state continues,
+/// if any — the one shared carrier walk.
+///
+/// The pass-turn bookkeeping predicate `engine::mana_ability_activation_continues`
+/// deliberately keeps its own shape; the two differ exactly here:
+/// 1. a paused triggered mana ability: that predicate is true whenever
+///    `pending_triggered_mana_resume` is set; this walk returns that carrier's
+///    root, and is `None` when its outer resume is a colour choice in a
+///    `ManaChoiceContext::ResolvingEffect` context or a
+///    `ManaTriggerFixedPointResume::Parent` with no parked cost move (it does
+///    not fall through to the live prompt);
+/// 2. a parked cost move: that predicate also requires the live wait to be a
+///    `WaitingFor::ReplacementChoice`; this walk only requires
+///    `PendingCostMoveResume::ManaAbilityPayment`;
+/// 3. a deferred life payment (`DeferredLifeCostResume::ManaRoot`) is a
+///    carrier for this walk only;
+/// 4. the live prompt clause is the same authority (`continued_mana_ability`).
+///
+/// That predicate decides pass-turn record retention; this walk must name the
+/// root kind and seat.
+pub(super) fn begun_mana_ability_root(state: &GameState) -> Option<BegunManaAbilityRoot<'_>> {
     use crate::types::game_state::{
         DeferredLifeCostResume, ManaChoiceContext, ManaTriggerFixedPointResume,
     };
-    let frame = state.active_optional_effect_frame()?;
-    if frame.prompt_owner != OptionalEffectPromptOwner::ManaAbility {
-        return None;
-    }
+    let root = |carrier, (seat, resume)| BegunManaAbilityRoot {
+        carrier,
+        resume,
+        seat,
+    };
     if let Some(carrier) = state.pending_triggered_mana_resume.as_deref() {
         return match &carrier.outer_resume {
-            ManaTriggerFixedPointResume::Root { resume, .. } => Some((
+            ManaTriggerFixedPointResume::Root { player, resume } => Some(root(
                 OfferActivationCarrier::TriggeredMana,
-                outermost_mana_root(resume),
+                outermost_mana_root_with_seat(*player, resume),
             )),
             ManaTriggerFixedPointResume::ColorChoice(choice) => match &choice.context {
-                ManaChoiceContext::ManaAbility(pending) => Some((
+                ManaChoiceContext::ManaAbility(pending) => Some(root(
                     OfferActivationCarrier::TriggeredMana,
-                    outermost_suspended_root(pending),
+                    suspended_root_with_seat(pending),
                 )),
                 ManaChoiceContext::ResolvingEffect(_) => None,
             },
-            ManaTriggerFixedPointResume::RecipientChoice(choice) => Some((
+            ManaTriggerFixedPointResume::RecipientChoice(choice) => Some(root(
                 OfferActivationCarrier::TriggeredMana,
-                outermost_suspended_root(&choice.pending),
+                suspended_root_with_seat(&choice.pending),
             )),
-            ManaTriggerFixedPointResume::Parent => parked_cost_move_mana_root(state)
-                .map(|root| (OfferActivationCarrier::TriggeredManaOverCostMove, root)),
+            ManaTriggerFixedPointResume::Parent => parked_cost_move_pending(state).map(|pending| {
+                root(
+                    OfferActivationCarrier::TriggeredManaOverCostMove,
+                    suspended_root_with_seat(pending),
+                )
+            }),
         };
     }
     if let Some(pending) = state.waiting_for.continued_mana_ability() {
-        return Some((
+        return Some(root(
             OfferActivationCarrier::LivePrompt,
-            outermost_suspended_root(pending),
+            suspended_root_with_seat(pending),
         ));
     }
-    if let Some(root) = parked_cost_move_mana_root(state) {
-        return Some((OfferActivationCarrier::CostMove, root));
+    if let Some(pending) = parked_cost_move_pending(state) {
+        return Some(root(
+            OfferActivationCarrier::CostMove,
+            suspended_root_with_seat(pending),
+        ));
     }
     match state.pending_deferred_life_cost_resume.as_ref() {
-        Some(DeferredLifeCostResume::ManaRoot { resume, .. }) => Some((
+        Some(DeferredLifeCostResume::ManaRoot { player, resume, .. }) => Some(root(
             OfferActivationCarrier::DeferredLife,
-            outermost_mana_root(resume),
+            outermost_mana_root_with_seat(*player, resume),
         )),
         _ => None,
     }
 }
 
+/// CR 605.3a + CR 605.4a + CR 616.1: the outermost resume root of the
+/// unfinished mana ability the live state continues, with the carrier that
+/// holds it ([`begun_mana_ability_root`]), when that ability was activated at
+/// the active optional offer. For a mana ability activated at an optional "you
+/// may pay {cost}" offer, the root is that offer's
+/// `ManaAbilityResume::OptionalEffectPayment`.
+fn optional_offer_activation_root(
+    state: &GameState,
+) -> Option<(OfferActivationCarrier, &ManaAbilityResume)> {
+    let frame = state.active_optional_effect_frame()?;
+    if frame.prompt_owner != OptionalEffectPromptOwner::ManaAbility {
+        return None;
+    }
+    begun_mana_ability_root(state).map(|root| (root.carrier, root.resume))
+}
+
 /// CR 605.3a: the root of a mana ability activated inside another mana
-/// ability's own payment window is the outer activation's root.
-fn outermost_mana_root(resume: &ManaAbilityResume) -> &ManaAbilityResume {
+/// ability's own payment window is the outer activation's root, handed back to
+/// that outer activation's player; otherwise `seat` keeps the root.
+fn outermost_mana_root_with_seat(
+    seat: PlayerId,
+    resume: &ManaAbilityResume,
+) -> (PlayerId, &ManaAbilityResume) {
     match resume {
         ManaAbilityResume::ManaAbilityManaPayment {
             pending_mana_ability,
-        } => outermost_suspended_root(pending_mana_ability),
-        resume => resume,
+        } => suspended_root_with_seat(pending_mana_ability),
+        resume => (seat, resume),
     }
 }
 
-fn outermost_suspended_root(
+/// The outermost activation of `pending`'s suspended chain.
+fn outermost_suspended(
     pending: &crate::types::game_state::PendingManaAbility,
-) -> &ManaAbilityResume {
-    &pending.suspended_chain().last().unwrap_or(pending).resume
+) -> &crate::types::game_state::PendingManaAbility {
+    pending.suspended_chain().last().unwrap_or(pending)
 }
 
-/// CR 605.3b + CR 616.1: the root of a mana ability whose cost move is parked
-/// — the outermost suspended parent's resume, which a pause promotes into
-/// place (`mana_abilities::promote_cost_move_resume_chain`).
-fn parked_cost_move_mana_root(state: &GameState) -> Option<&ManaAbilityResume> {
+fn suspended_root_with_seat(
+    pending: &crate::types::game_state::PendingManaAbility,
+) -> (PlayerId, &ManaAbilityResume) {
+    let outermost = outermost_suspended(pending);
+    (outermost.player, &outermost.resume)
+}
+
+/// CR 605.3b + CR 616.1: the activation whose cost move is parked — the
+/// outermost suspended parent, which a pause promotes into place
+/// (`mana_abilities::promote_cost_move_resume_chain`). Its suspended chain's
+/// outermost entry holds the root.
+fn parked_cost_move_pending(
+    state: &GameState,
+) -> Option<&crate::types::game_state::PendingManaAbility> {
     let Some(PendingCostMoveResume::ManaAbilityPayment { pending, cursor }) =
         state.pending_cost_move_resume.as_ref()
     else {
@@ -4027,7 +4093,7 @@ fn parked_cost_move_mana_root(state: &GameState) -> Option<&ManaAbilityResume> {
         pending = parent.pending.as_ref();
         cursor = &parent.cursor;
     }
-    Some(outermost_suspended_root(pending))
+    Some(pending)
 }
 
 pub(super) fn handle_ward_discard_choice(
