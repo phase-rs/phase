@@ -450,6 +450,7 @@ mod illuminated_folio_reveal_cost;
 mod immediate_chosen_player_attack_condition;
 mod immortal_obligation;
 mod imprison_this_insolent_wretch;
+mod in_search_of_greatness;
 mod incredible_hulk_enrage_attacking;
 mod incubation_druid_counter_mana;
 mod indestructible_survives_destroy;
