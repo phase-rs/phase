@@ -268,7 +268,8 @@ async function hitsWhile(page: Page, state: string): Promise<Hits> {
     const behind = document.querySelector(aura)?.getBoundingClientRect();
     if (!face || !behind) return null;
     const y = face.top + face.height / 2;
-    const at = { face: [face.left + face.width / 2, y], peek: [(face.right + behind.right) / 2, y] } as Hits["at"];
+    // Right of centre, over the Aura behind: the centre line is the turn's axis, which the face covers even edge-on.
+    const at = { face: [face.left + face.width * 0.8, y], peek: [(face.right + behind.right) / 2, y] } as Hits["at"];
     const cardAt = ([x, top]: [number, number]) => {
       const card = document.elementFromPoint(x, top)?.closest<HTMLElement>("[data-permanent-card]");
       return card ? Number(card.dataset.permanentCard) : null;
