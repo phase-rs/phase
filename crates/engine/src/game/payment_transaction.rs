@@ -1171,6 +1171,7 @@ fn hydrate_runtime_authorities(shadow: &mut GameState, live: &GameState) {
     shadow.card_db = live.card_db.clone();
     shadow.card_identity_rules = live.card_identity_rules;
     shadow.copied_card_data = live.copied_card_data;
+    shadow.stored_face_cleanup_rules = live.stored_face_cleanup_rules;
     shadow.card_face_registry = live.card_face_registry.clone();
     shadow.meld_pair_registry = live.meld_pair_registry.clone();
     shadow.booster_shelf = live.booster_shelf.clone();

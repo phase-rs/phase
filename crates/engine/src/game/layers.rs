@@ -60,8 +60,8 @@ use crate::types::card_type::{
 use crate::types::counter::{has_positive_counters, CounterType};
 use crate::types::events::ActivatedAbilityKind;
 use crate::types::game_state::{
-    CopiedCardData, DayNight, GameState, LayersDirty, StaticGateKey, TransientContinuousEffect,
-    TransientContinuousEffectBindings,
+    CopiedCardData, DayNight, GameState, LayersDirty, StaticGateKey, StoredFaceCleanupRules,
+    TransientContinuousEffect, TransientContinuousEffectBindings,
 };
 use crate::types::identifiers::{ExtraTurnId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, ProtectionTarget};
@@ -1457,7 +1457,8 @@ pub(crate) fn prune_lapsed_controller_controls_source(state: &mut GameState) {
 /// `departed_id` (host left and may re-enter as a new CR 400.7 object reusing the
 /// same storage key).
 ///
-/// `back_face` is swept too. A departing double-faced permanent has already been
+/// `back_face` is swept too, unless the replay's `StoredFaceCleanupRules` predates the
+/// stored-face clean-up format. A departing double-faced permanent has already been
 /// turned to its front (CR 712.8a), and a flipped one to its normal half
 /// (CR 710.4), so an effect installed while the other face was up is in the
 /// stored face by now and would come back when the new object turns over.
@@ -1491,6 +1492,7 @@ pub(crate) fn prune_controller_controls_source_on_leave(
             || (host_left && is_runtime_target_die_exile_replacement(def))
             || (host_left && is_runtime_host_lifetime_replacement(def))
     };
+    let stored_face_cleanup = state.stored_face_cleanup_rules;
     state.objects.update_where(
         |host_id, obj| {
             let host_left = *host_id == departed_id;
@@ -1501,10 +1503,15 @@ pub(crate) fn prune_controller_controls_source_on_leave(
                     .base_replacement_definitions
                     .iter()
                     .any(|d| drop(host_left, d))
-                || obj.back_face.as_ref().is_some_and(|face| {
-                    face.replacement_definitions
-                        .iter_all()
-                        .any(|d| drop(host_left, d))
+                || (match stored_face_cleanup {
+                    StoredFaceCleanupRules::EndsWithObject => {
+                        obj.back_face.as_ref().is_some_and(|face| {
+                            face.replacement_definitions
+                                .iter_all()
+                                .any(|d| drop(host_left, d))
+                        })
+                    }
+                    StoredFaceCleanupRules::StaysInStoredFace => false,
                 })
         },
         |host_id, obj| {
@@ -1517,10 +1524,15 @@ pub(crate) fn prune_controller_controls_source_on_leave(
                 std::sync::Arc::make_mut(&mut obj.base_replacement_definitions)
                     .retain(|d| !drop(d));
             }
-            if let Some(face) = obj.back_face.as_mut() {
-                let before_stored = face.replacement_definitions.len();
-                face.replacement_definitions.retain(|d| !drop(d));
-                changed |= face.replacement_definitions.len() != before_stored;
+            match stored_face_cleanup {
+                StoredFaceCleanupRules::EndsWithObject => {
+                    if let Some(face) = obj.back_face.as_mut() {
+                        let before_stored = face.replacement_definitions.len();
+                        face.replacement_definitions.retain(|d| !drop(d));
+                        changed |= face.replacement_definitions.len() != before_stored;
+                    }
+                }
+                StoredFaceCleanupRules::StaysInStoredFace => {}
             }
             if obj.replacement_definitions.len() != before_live
                 || obj.base_replacement_definitions.len() != before_base
@@ -42612,6 +42624,7 @@ mod object_sweep_sharing_tests {
         departed_id: ObjectId,
     ) {
         let mut changed = false;
+        let stored_face_cleanup = state.stored_face_cleanup_rules;
         for (host_id, obj) in state.objects.iter_mut() {
             let host_left = *host_id == departed_id;
             let is_lapsed = |def: &ReplacementDefinition| {
@@ -42636,10 +42649,15 @@ mod object_sweep_sharing_tests {
             if obj.base_replacement_definitions.iter().any(drop) {
                 Arc::make_mut(&mut obj.base_replacement_definitions).retain(|d| !drop(d));
             }
-            if let Some(face) = obj.back_face.as_mut() {
-                let before_stored = face.replacement_definitions.len();
-                face.replacement_definitions.retain(|d| !drop(d));
-                changed |= face.replacement_definitions.len() != before_stored;
+            match stored_face_cleanup {
+                StoredFaceCleanupRules::EndsWithObject => {
+                    if let Some(face) = obj.back_face.as_mut() {
+                        let before_stored = face.replacement_definitions.len();
+                        face.replacement_definitions.retain(|d| !drop(d));
+                        changed |= face.replacement_definitions.len() != before_stored;
+                    }
+                }
+                StoredFaceCleanupRules::StaysInStoredFace => {}
             }
             if obj.replacement_definitions.len() != before_live
                 || obj.base_replacement_definitions.len() != before_base
