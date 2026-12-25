@@ -4544,16 +4544,14 @@ pub struct ResolvedAbility {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amassed_army_object: Option<CostPaidObjectSnapshot>,
     /// CR 608.2c: Index of the printed ability this resolution came from on the
-    /// source object's ability list. Identifies "this ability" for per-turn
-    /// ordinary-resolution-condition tracking (`AbilityCondition::AbilityUseCountThisTurn`),
-    /// not an intervening-if condition under CR 603.4. `None` ONLY for
+    /// source object's ability list; an ability without one has no
+    /// `AbilityCondition::AbilityUseCountThisTurn` count (CR 603.4 does not apply:
+    /// it is not an intervening-if condition). `None` ONLY for
     /// synthesized/runtime-only abilities (prowess, firebending), which have no
     /// printed `abilities[]` entry to index. Activated abilities ARE stamped:
     /// both paths that put one on the stack — `casting_costs::push_ability_entry`
     /// and `planeswalker::push_loyalty_ability_entry` — assign this field
-    /// immediately before `push_to_stack`, and each pairs that stamp with the
-    /// `restrictions::record_ability_activation` call that keys
-    /// `GameState::activated_abilities_this_turn` by the SAME index.
+    /// immediately before `push_to_stack`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ability_index: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
