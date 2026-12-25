@@ -16,8 +16,9 @@ const BY_LENGTH = new RegExp(`/[\\s_(]*-?(?:\\d*\\.)?\\d+${LENGTH}(?![a-z])`, "g
 // In a Tailwind arbitrary value "_" stands for a space, so it may stand before a number or a function.
 const LITERAL = new RegExp(`(?<![A-Za-z0-9.])(?<![A-Za-z0-9]-)(?:\\d*\\.)?\\d+${LENGTH}(?![a-z])`, "g");
 
-const withoutComments = (source: string) =>
-  source.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "));
+/** The source without its comments, in lower case: CSS reads CALC( and 768PX as calc( and 768px. */
+const cssCode = (source: string) =>
+  source.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " ")).toLowerCase();
 
 /** What stands between the brackets of each call of `name`, and where it starts. A call may span lines. */
 function calls(source: string, name: string): { start: number; inside: string }[] {
@@ -34,7 +35,7 @@ function calls(source: string, name: string): { start: number; inside: string }[
 
 /** The registered <length> properties: their value is in px wherever it is used. */
 function registeredLengths(source: string): Set<string> {
-  return new Set(Array.from(source.matchAll(/@property\s+(--[\w-]+)\s*\{[^}]*syntax:\s*["']<length>["']/g), (match) => match[1]));
+  return new Set(Array.from(cssCode(source).matchAll(/@property\s+(--[\w-]+)\s*\{[^}]*syntax:\s*["']<length>["']/g), (match) => match[1]));
 }
 
 /** The units one side of atan2() arrives in. A property that is not registered keeps the unit it was written in. */
@@ -44,7 +45,7 @@ function units(side: string, registered: Set<string>): string[] {
 }
 
 function refused(source: string, registered = registeredLengths(source)): string[] {
-  const code = withoutComments(source);
+  const code = cssCode(source);
   const at: number[] = [];
   for (const { start, inside } of calls(code, "calc|clamp|min|max")) {
     for (const match of inside.matchAll(BY_LENGTH)) at.push(start + match.index);
@@ -70,6 +71,7 @@ describe("CSS sizes", () => {
     expect(refused("--k: calc(100dvh /\n  768px);")).toHaveLength(1);
     expect(refused("w-[calc(100vw_/_2rem)]")).toHaveLength(1);
     expect(refused("grid-cols-[1fr_calc(100vw/2rem)]")).toHaveLength(1);
+    expect(refused("--k: CLAMP(1, CALC(100dvh / 768PX), 2.9);")).toHaveLength(1);
   });
 
   it("leaves a slash outside a sum, and a division by a number, alone", () => {
@@ -84,16 +86,24 @@ describe("CSS sizes", () => {
     expect(refused("[--k:tan(atan2(100dvh,_768px))]", registered)).toHaveLength(1);
     expect(refused("--k: tan(atan2(100dvh, -768px));", registered)).toHaveLength(1);
     expect(refused("--k: tan(atan2(var(--unregistered), 768px));", registered)).toHaveLength(1);
+    expect(refused("--k: tan(ATAN2(100dvh, 768px));", registered)).toHaveLength(1);
     expect(refused("--k: tan(atan2(var(--screen), 768px));", registered)).toEqual([]);
     expect(refused("--k: tan(atan2(790px, 768px));", registered)).toEqual([]);
     expect(refused("Math.atan2(height, width); atan2(${width}, ${height})", registered)).toEqual([]);
   });
 
-  it("finds neither anywhere in the client", () => {
+  it("counts a registered length as px only while its registration is active", () => {
+    const registration = '@property --screen { syntax: "<length>"; inherits: true; initial-value: 0px; }';
+    const use = ":root { --k: tan(atan2(var(--screen), 768px)); }";
+    expect(refused(`${registration}\n${use}`)).toEqual([]);
+    expect(refused(`/* ${registration} */\n${use}`)).toHaveLength(1);
+  });
+
+  it("checks client/src for unsupported CSS math patterns", () => {
     const files = readdirSync(SRC, { recursive: true, encoding: "utf8" })
       .filter((file) => /\.(css|tsx?)$/.test(file) && !/__tests__|\.test\./.test(file))
       .map((file) => ({ file, source: readFileSync(resolve(SRC, file), "utf8") }));
-    const registered = registeredLengths(files.map(({ source }) => source).join("\n"));
+    const registered = new Set(files.flatMap(({ source }) => Array.from(registeredLengths(source))));
     expect(files.flatMap(({ file, source }) => refused(source, registered).map((line) => `${file}:${line}`))).toEqual([]);
   });
 });
