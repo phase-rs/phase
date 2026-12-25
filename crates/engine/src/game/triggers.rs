@@ -2346,13 +2346,17 @@ fn matching_batched_attack_events_by_destination(
 /// "attack one or more players", the Curse cycle's "enchanted player") is not
 /// this gate either: those scopes were never split and keep their existing
 /// firing shape.
+/// A player-led opponent-set head (Jolene, the Plunder Queen) also collects by
+/// group, one group per attacking player, because one declaration can hold
+/// several attacking players' creatures (CR 805.10b).
 fn attack_fires_per_destination(trig_def: &TriggerDefinition) -> bool {
     trig_def.batched
         && matches!(trig_def.mode, TriggerMode::Attacks)
-        && trig_def
+        && (trig_def
             .valid_target
             .as_ref()
             .is_some_and(|filter| filter.is_player_scope())
+            || super::trigger_matchers::player_led_attack_names_opponent_set(trig_def))
 }
 
 /// CR 603.2c: Whether a `CounterAdded` / `CounterRemoved` trigger fires once

@@ -1287,35 +1287,74 @@ fn parse_one_of_your_opponents(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
-/// CR 508.1b + CR 508.3a: both legs name attack destinations. The
-/// planeswalker leg carries the same opponent relation as the player leg.
-fn parse_opponent_attack_destination(input: &str) -> OracleResult<'_, AttackTargetFilter> {
-    let (rest, ()) = parse_one_of_your_opponents(input)?;
+/// CR 508.3e + CR 603.2c: how an attack head names the trigger controller's
+/// opponents. "One of your opponents" (Breena, the Demagogue) is one occurrence
+/// per attacked opponent; "one or more of your opponents" (Jolene, the Plunder
+/// Queen) is one occurrence however many are attacked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttackedOpponents {
+    Each,
+    Set,
+}
+
+impl AttackedOpponents {
+    /// CR 102.3: both scopes admit opponents only. The bare `Opponent` is the set
+    /// encoding the passive "one or more of your opponents are attacked" head uses.
+    fn scope(self) -> TargetFilter {
+        match self {
+            Self::Each => {
+                TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent))
+            }
+            Self::Set => TargetFilter::Opponent,
+        }
+    }
+}
+
+fn parse_attacked_opponents(input: &str) -> OracleResult<'_, AttackedOpponents> {
     alt((
         value(
-            AttackTargetFilter::PlayerOrPlaneswalker,
-            (
-                tag(" or a planeswalker "),
-                alt((tag("they control"), tag("an opponent controls"))),
-                nom_primitives::peek_clause_terminator,
-            ),
+            AttackedOpponents::Set,
+            tag::<_, _, OracleError<'_>>("one or more of your opponents"),
         ),
-        value(
-            AttackTargetFilter::Player,
-            not(tag::<_, _, OracleError<'_>>(" or ")),
-        ),
+        value(AttackedOpponents::Each, parse_one_of_your_opponents),
     ))
-    .parse(rest)
+    .parse(input)
+}
+
+/// CR 508.1b + CR 508.3a: both legs name attack destinations. The
+/// planeswalker leg carries the same opponent relation as the player leg.
+/// CR 508.3e: the opponent-set head names attacked players only, and must end
+/// its clause.
+fn parse_opponent_attack_destination(input: &str) -> OracleResult<'_, AttackTargetFilter> {
+    let (rest, opponents) = parse_attacked_opponents(input)?;
+    match opponents {
+        AttackedOpponents::Each => alt((
+            value(
+                AttackTargetFilter::PlayerOrPlaneswalker,
+                (
+                    tag(" or a planeswalker "),
+                    alt((tag("they control"), tag("an opponent controls"))),
+                    nom_primitives::peek_clause_terminator,
+                ),
+            ),
+            value(
+                AttackTargetFilter::Player,
+                not(tag::<_, _, OracleError<'_>>(" or ")),
+            ),
+        ))
+        .parse(rest),
+        AttackedOpponents::Set => value(
+            AttackTargetFilter::Player,
+            nom_primitives::peek_clause_terminator,
+        )
+        .parse(rest),
+    }
 }
 
 fn parse_referenced_player_phrase(input: &str) -> OracleResult<'_, ()> {
     alt((
-        value(
-            (),
-            tag::<_, _, OracleError<'_>>("one or more of your opponents"),
-        ),
-        parse_one_of_your_opponents,
-        value((), tag("another player")),
+        value((), parse_attacked_opponents),
+        value((), tag::<_, _, OracleError<'_>>("another player")),
         value((), tag("an opponent")),
         value((), tag("a player")),
         // CR 508.1a + CR 725.1: "attacks the monarch ... that player controls" —
@@ -18775,13 +18814,20 @@ fn try_parse_event(
             return None;
         }
         let attack_target_filter = attack_target_parsed.as_ref().map(|(_, f)| f.clone());
-        let attacks_one_of_your_opponents = preceded(
-            tag::<_, _, OracleError<'_>>(" "),
-            parse_one_of_your_opponents,
-        )
-        .parse(after)
-        .is_ok();
-        if attacks_one_of_your_opponents && attack_target_parsed.is_none() {
+        let attacked_opponents =
+            preceded(tag::<_, _, OracleError<'_>>(" "), parse_attacked_opponents)
+                .parse(after)
+                .ok()
+                .map(|(_, opponents)| opponents);
+        // CR 508.1b: each attacking creature is announced as attacking one
+        // player, planeswalker, or battle, so a single-creature subject has no
+        // opponent-set event; fail closed instead of batching creatures.
+        let set_without_group_subject = attacked_opponents == Some(AttackedOpponents::Set)
+            && !subject_is_player(subject)
+            && !nom_primitives::scan_contains(subject_text, "one or more ");
+        if set_without_group_subject
+            || (attacked_opponents.is_some() && attack_target_parsed.is_none())
+        {
             return Some(unknown_trigger_definition(full_lower));
         }
         let mut def = make_base();
@@ -18878,7 +18924,7 @@ fn try_parse_event(
                 // no opponent relation the printed text does not state — the
                 // predicate is evaluated against the TRIGGER CONTROLLER, which
                 // on a player-subject attack trigger need not be the attacker.
-                let relation = if attacks_one_of_your_opponents {
+                let relation = if attacked_opponents.is_some() {
                     PlayerRelation::Opponent
                 } else {
                     PlayerRelation::All
@@ -18953,10 +18999,8 @@ fn try_parse_event(
         if def.valid_target.is_some() {
             // The predicate branch already bound the attacked-player scope;
             // the coarser fallbacks below must not clobber it.
-        } else if attacks_one_of_your_opponents {
-            def.valid_target = Some(TargetFilter::Typed(
-                TypedFilter::default().controller(ControllerRef::Opponent),
-            ));
+        } else if let Some(opponents) = attacked_opponents {
+            def.valid_target = Some(opponents.scope());
         } else if tag::<_, _, OracleError<'_>>(" enchanted player")
             .parse(after)
             .is_ok()

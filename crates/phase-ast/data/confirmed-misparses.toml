@@ -1000,7 +1000,6 @@ face = [
   { key = "jhoira of the ghitu avatar", class = "wrong_count", clauses = ["{3}, Discard a card: Copy three instant cards chosen at random.", "{3}, Discard a card: Copy three sorcery cards chosen at random."] },
   { key = "jodah's avenger", class = "missing_effect", clauses = ["{0}: Until end of turn, this creature gets -1/-1 and gains your choice of double strike, protection from red, vigilance, or shadow."] },
   { key = "joel, resolute survivor", class = "dropped_qualifier", clauses = ["Partner—Survivors"] },
-  { key = "jolene, the plunder queen", class = "dropped_qualifier", clauses = ["Whenever a player attacks one or more of your opponents, that attacking player creates a Treasure token."] },
   { key = "jolrael, empress of beasts", class = "target_wrong", clauses = ["{2}{G}, {T}, Discard two cards: All lands target player controls become 3/3 creatures until end of turn.", "They're still lands."] },
   { key = "joraga invocation", class = "missing_effect", clauses = ["and must be blocked this turn if able."] },
   { key = "journey for the elixir", class = "wrong_zone", clauses = ["Search your library and graveyard for a basic land card and a card named Jiang Yanggu, reveal them, put them into your hand, then shuffle."] },

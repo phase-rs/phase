@@ -38178,6 +38178,75 @@ fn attack_one_or_more_opponents_uses_attacked_player_controller() {
         },
         other => panic!("expected Tap effect, got {other:?}"),
     }
+    assert!(def.batched);
+    assert_eq!(def.valid_target, Some(TargetFilter::Opponent));
+    assert_eq!(
+        def.attack_target_filter,
+        Some(crate::types::triggers::AttackTargetFilter::Player)
+    );
+}
+
+/// CR 508.3e + CR 603.2c: "one or more of your opponents" is the opponent set;
+/// "one of your opponents" stays one occurrence per attacked opponent.
+#[test]
+fn attack_head_distinguishes_opponent_set_from_each_opponent() {
+    use crate::types::triggers::AttackTargetFilter;
+
+    let jolene = parse_trigger_line(
+        "Whenever a player attacks one or more of your opponents, that attacking player creates a Treasure token.",
+        "Jolene, the Plunder Queen",
+    );
+    assert_eq!(jolene.mode, TriggerMode::Attacks);
+    assert!(jolene.batched);
+    assert_eq!(jolene.valid_source, Some(TargetFilter::Player));
+    assert_eq!(jolene.valid_target, Some(TargetFilter::Opponent));
+    assert_eq!(
+        jolene.attack_target_filter,
+        Some(AttackTargetFilter::Player)
+    );
+    let execute = jolene.execute.as_deref().expect("execute ability");
+    match execute.effect.as_ref() {
+        Effect::Token { owner, .. } => assert_eq!(*owner, TargetFilter::TriggeringPlayer),
+        other => panic!("expected Token effect, got {other:?}"),
+    }
+
+    let breena = parse_trigger_line(
+        "Whenever a player attacks one of your opponents, if that opponent has more life than another of your opponents, that attacking player draws a card and you put two +1/+1 counters on a creature you control.",
+        "Breena, the Demagogue",
+    );
+    assert_eq!(breena.mode, TriggerMode::Attacks);
+    assert!(!breena.batched);
+    assert_eq!(
+        breena.valid_target,
+        Some(TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::Opponent)
+        ))
+    );
+}
+
+/// CR 508.3e: a set head with an unmodelled tail, or with a single-creature
+/// subject, stays unsupported. These lines are synthetic; the nearest printed
+/// card is Jolene, the Plunder Queen.
+#[test]
+fn unmodelled_opponent_set_attack_heads_fail_closed() {
+    let reach = parse_trigger_line(
+        "Whenever a player attacks one or more of your opponents, that attacking player creates a Treasure token.",
+        "Jolene, the Plunder Queen",
+    );
+    assert_eq!(reach.mode, TriggerMode::Attacks);
+
+    for line in [
+        "Whenever a player attacks one or more of your opponents who control a creature, that attacking player creates a Treasure token.",
+        "Whenever a player attacks one or more of your opponents or a planeswalker they control, that attacking player creates a Treasure token.",
+        "Whenever a creature attacks one or more of your opponents, you create a Treasure token.",
+    ] {
+        let def = parse_trigger_line(line, "Test Card");
+        assert!(
+            matches!(def.mode, TriggerMode::Unknown(_)),
+            "{line}: expected Unknown, got {:?}",
+            def.mode
+        );
+    }
 }
 
 /// CR 508.5 / CR 508.5a: an attack-trigger effect whose target carries the
