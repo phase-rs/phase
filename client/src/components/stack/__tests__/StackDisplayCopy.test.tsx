@@ -1,9 +1,9 @@
 import type * as FramerMotion from "framer-motion";
 import type { ReactNode } from "react";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameEvent, GameObject, GameState, StackEntry as StackEntryType, TargetRef } from "../../../adapter/types.ts";
+import type { GameEvent, GameObject, GameState, StackDisplayGroup, StackEntry as StackEntryType, TargetRef } from "../../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../../adapter/types.ts";
 import { StackDisplay } from "../StackDisplay.tsx";
 import { abandonPendingDispatches, processRemoteUpdate } from "../../../game/dispatch.ts";
@@ -14,9 +14,10 @@ import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameO
 import { buildGameState, buildLegalActionsResult, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
 import { resetStackThroughput } from "../../../utils/stackThroughput.ts";
 
+const motionState = vi.hoisted(() => ({ reduced: false }));
 vi.mock("framer-motion", async (importOriginal) => ({
   ...await importOriginal<typeof FramerMotion>(),
-  useReducedMotion: () => false,
+  useReducedMotion: () => motionState.reduced,
 }));
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: () => ({ src: "/test-card.png", isLoading: false }),
@@ -52,6 +53,7 @@ interface PeelCall {
   target: HTMLElement;
   frames: Keyframe[];
   options: KeyframeAnimationOptions | number | undefined;
+  animation: { onfinish: ((event: unknown) => void) | null; cancel: () => void };
 }
 /** The hook's own animations, told apart from framer-motion's by the CSS `filter` glow only flights use. */
 const peelFlights: PeelCall[] = [];
@@ -63,6 +65,7 @@ beforeEach(() => {
   useGameStore.getState().reset();
   resetStackThroughput();
   usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  motionState.reduced = false;
   motionQuery.matches = false;
   vi.stubGlobal("matchMedia", () => motionQuery);
   peelFlights.length = 0;
@@ -73,8 +76,9 @@ beforeEach(() => {
   ) {
     const keyframes = Array.isArray(frames) ? frames as Keyframe[] : [];
     if (keyframes.length === 3 && keyframes.every((frame) => typeof frame.filter === "string" && frame.filter.startsWith("drop-shadow("))) {
-      peelFlights.push({ target: this, frames: keyframes, options });
-      return { cancel: vi.fn() } as unknown as Animation;
+      const animation = { onfinish: null as ((event: unknown) => void) | null, cancel: vi.fn() };
+      peelFlights.push({ target: this, frames: keyframes, options, animation });
+      return animation as unknown as Animation;
     }
     return happyDomAnimate.call(this, frames, options);
   } as unknown as HTMLElement["animate"];
@@ -134,7 +138,12 @@ const spellEntry = (id: number, cardId: number, target: TargetRef, manaSpent: nu
     kind: { type: "Spell", data: { card_id: cardId, ability: { targets: [target] }, actual_mana_spent: manaSpent } },
   });
 
-const gameState = (stack: StackEntryType[], objects: GameObject[], extra: Partial<GameState> = {}): GameState => {
+const gameState = (
+  stack: StackEntryType[],
+  objects: GameObject[],
+  extra: Partial<GameState> = {},
+  groups: StackDisplayGroup[] = [],
+): GameState => {
   const objectMap = buildObjectMap(...objects);
   const details = Object.fromEntries(stack.map((entry) => {
     const object = objectMap[String(entry.id)] ?? objectMap[String(entry.source_id)];
@@ -147,7 +156,7 @@ const gameState = (stack: StackEntryType[], objects: GameObject[], extra: Partia
   return buildGameState({
     stack,
     objects: objectMap,
-    derived: { stack_entry_details: details },
+    derived: { stack_entry_details: details, ...(groups.length > 0 ? { stack_display_groups: groups } : {}) },
     ...extra,
   });
 };
@@ -174,6 +183,42 @@ const cardAt = (id: number) => document.querySelector<HTMLElement>(`[data-stack-
 /** Longer than a new flight would need to start: it waits for three still frames. */
 const someFrames = async () => {
   for (let i = 0; i < 8; i++) await new Promise(requestAnimationFrame);
+};
+
+const group = (representative: number, ...member_ids: number[]): StackDisplayGroup => ({
+  representative, count: member_ids.length, member_ids,
+});
+
+/**
+ * Bolt 12, its first copy 20 already on the stack, and a second Reverberate copy
+ * 21 arriving at the same target: the engine groups the two copies as
+ * `[20, 21]` count 2.
+ */
+async function secondCopyOnTheStack() {
+  const bolt = spellEntry(BOLT, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
+  const first = spellEntry(COPY, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
+  await receive(gameState([bolt, first], [boltObject(BOLT), boltObject(COPY, { is_token: true })]));
+  const view = render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+  expect(cardAt(COPY)).toBeInTheDocument();
+
+  const boltObject21 = boltObject(SECOND_COPY, { is_token: true });
+  const second = spellEntry(SECOND_COPY, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
+  await receive(
+    gameState(
+      [bolt, first, second],
+      [boltObject(BOLT), boltObject(COPY, { is_token: true }), boltObject21],
+      {},
+      [group(BOLT, BOLT), group(COPY, COPY, SECOND_COPY)],
+    ),
+    [copied(SECOND_COPY, LIGHTNING_BOLT_CARD, COPY)],
+  );
+  return { view, bolt, first };
+}
+
+const landPeel = async (call: PeelCall) => {
+  await act(async () => {
+    call.animation.onfinish?.({});
+  });
 };
 
 describe("a copied spell's card on the real stack", () => {
@@ -316,5 +361,143 @@ describe("a copied spell's card on the real stack", () => {
     } finally {
       Reflect.deleteProperty(document, "hidden");
     }
+  });
+});
+
+describe("a copy joining an existing group", () => {
+  it("peels the second Reverberate copy off its group and settles the two into one x2 row", async () => {
+    await secondCopyOnTheStack();
+
+    const groupCard = cardAt(COPY);
+    const copyCard = cardAt(SECOND_COPY);
+    expect(copyCard).toBeInTheDocument();
+    expect(groupCard).not.toHaveAttribute("data-grouped-ids");
+    expect(within(groupCard).queryByText("×2")).not.toBeInTheDocument();
+    expect(copyCard).toHaveAttribute("data-copy-peel", "waiting");
+    expect(groupCard.compareDocumentPosition(copyCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await waitFor(() => expect(peelFlights).toHaveLength(1));
+    expect(peelFlights[0].target).toBe(copyCard);
+    await landPeel(peelFlights[0]);
+
+    // Gone where it stood: a leaving row would still be sliding out.
+    await act(someFrames);
+    expect(cardAt(SECOND_COPY)).not.toBeInTheDocument();
+    expect(cardAt(COPY)).toHaveAttribute("data-grouped-ids", `${COPY} ${SECOND_COPY}`);
+    expect(within(cardAt(COPY)).getByText("×2")).toBeInTheDocument();
+    expect(cardAt(COPY)).not.toHaveAttribute("data-stack-departing");
+    expect(peelFlights).toHaveLength(1);
+  });
+
+  it("joins at once when the flight is cancelled", async () => {
+    await secondCopyOnTheStack();
+    await waitFor(() => expect(peelFlights).toHaveLength(1));
+
+    act(() => useAnimationStore.getState().cancelPresentation());
+
+    await waitFor(() => expect(cardAt(SECOND_COPY)).not.toBeInTheDocument());
+    expect(cardAt(COPY)).toHaveAttribute("data-grouped-ids", `${COPY} ${SECOND_COPY}`);
+    expect(within(cardAt(COPY)).getByText("×2")).toBeInTheDocument();
+  });
+
+  it("joins at once when the game is undone", async () => {
+    await secondCopyOnTheStack();
+    await waitFor(() => expect(peelFlights).toHaveLength(1));
+
+    act(() => useGameStore.setState({ pendingUndoId: 1 }));
+
+    await waitFor(() => expect(cardAt(SECOND_COPY)).not.toBeInTheDocument());
+    expect(cardAt(COPY)).toHaveAttribute("data-grouped-ids", `${COPY} ${SECOND_COPY}`);
+    expect(within(cardAt(COPY)).getByText("×2")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["reduced motion", () => { motionState.reduced = true; }],
+    ["animation speed 0", () => { usePreferencesStore.setState({ animationSpeedMultiplier: 0 }); }],
+  ])("shows the x2 row at once under %s", async (_, before) => {
+    before();
+    await secondCopyOnTheStack();
+
+    expect(cardAt(SECOND_COPY)).not.toBeInTheDocument();
+    expect(cardAt(COPY)).toHaveAttribute("data-grouped-ids", `${COPY} ${SECOND_COPY}`);
+    expect(within(cardAt(COPY)).getByText("×2")).toBeInTheDocument();
+    await someFrames();
+    expect(peelFlights).toHaveLength(0);
+  });
+
+  it("does not leave the copy apart after an announcement while the panel was collapsed", async () => {
+    const bolt = spellEntry(BOLT, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
+    const first = spellEntry(COPY, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
+    await receive(gameState([bolt, first], [boltObject(BOLT), boltObject(COPY, { is_token: true })]));
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    fireEvent.click(screen.getByRole("button", { name: "Collapse stack panel" }));
+
+    const second = spellEntry(SECOND_COPY, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
+    await receive(
+      gameState(
+        [bolt, first, second],
+        [boltObject(BOLT), boltObject(COPY, { is_token: true }), boltObject(SECOND_COPY, { is_token: true })],
+        {},
+        [group(BOLT, BOLT), group(COPY, COPY, SECOND_COPY)],
+      ),
+      [copied(SECOND_COPY, LIGHTNING_BOLT_CARD, COPY)],
+    );
+    expect(cardAt(SECOND_COPY)).toBeNull();
+
+    // The freshness window passes while the pile is unread: the arrival is history.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1600));
+    });
+    fireEvent.click(screen.getByTestId("stack-collapsed-tab"));
+
+    await waitFor(() => expect(cardAt(COPY)).toBeInTheDocument());
+    expect(cardAt(SECOND_COPY)).not.toBeInTheDocument();
+    expect(cardAt(COPY)).toHaveAttribute("data-grouped-ids", `${COPY} ${SECOND_COPY}`);
+    expect(within(cardAt(COPY)).getByText("×2")).toBeInTheDocument();
+  });
+
+  it("removes the apart row when the copy is countered before it lands", async () => {
+    const { bolt, first } = await secondCopyOnTheStack();
+    await waitFor(() => expect(peelFlights).toHaveLength(1));
+    expect(cardAt(SECOND_COPY)).toBeInTheDocument();
+
+    await receive(
+      gameState(
+        [bolt, first],
+        [boltObject(BOLT), boltObject(COPY, { is_token: true })],
+        {},
+        [group(BOLT, BOLT), group(COPY, COPY)],
+      ),
+    );
+
+    await waitFor(() => expect(cardAt(SECOND_COPY)).not.toBeInTheDocument());
+    expect(cardAt(COPY)).toBeInTheDocument();
+    expect(within(cardAt(COPY)).queryByText("×2")).not.toBeInTheDocument();
+  });
+
+  it("lets a flight that started late finish", async () => {
+    await secondCopyOnTheStack();
+    await waitFor(() => expect(peelFlights).toHaveLength(1));
+
+    // Longer than an announcement stays fresh.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1600));
+    });
+    expect(cardAt(SECOND_COPY)).toBeInTheDocument();
+
+    await landPeel(peelFlights[0]);
+    await waitFor(() => expect(cardAt(SECOND_COPY)).not.toBeInTheDocument());
+  });
+
+  it("moves focus from the apart row to the group row when it joins", async () => {
+    await secondCopyOnTheStack();
+    cardAt(SECOND_COPY).focus();
+    expect(cardAt(SECOND_COPY)).toHaveFocus();
+    await waitFor(() => expect(peelFlights).toHaveLength(1));
+
+    await landPeel(peelFlights[0]);
+
+    await waitFor(() => expect(cardAt(SECOND_COPY)).not.toBeInTheDocument());
+    await waitFor(() => expect(cardAt(COPY)).toHaveFocus());
   });
 });

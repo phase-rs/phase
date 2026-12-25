@@ -48,6 +48,7 @@ const optExport = cardExport("opt");
 const mountainExport = cardExport("mountain");
 const islandExport = cardExport("island");
 const shockExport = cardExport("shock");
+const braingeyserExport = cardExport("braingeyser");
 // Festival Crasher (MID #140), verified Oracle text: "Whenever you cast an instant or sorcery spell,
 // this creature gets +2/+0 until end of turn." Cast a spell while controlling it, and its trigger
 // goes on the stack right above that spell (CR 603.3), a legal spell-then-trigger pair.
@@ -93,6 +94,7 @@ const database = {
     card_type: { supertypes: ["Basic", "Snow"], core_types: ["Land"], subtypes: ["Mountain"] },
     power: null, toughness: null, loyalty: null, defense: null, oracle_text: "({T}: Add {R}.)",
   },
+  braingeyser: braingeyserExport,
   shock: {
     ...emptyDefinitions, name: "Shock", mana_cost: cost(0, ["Red"]),
     card_type: { supertypes: [], core_types: ["Instant"], subtypes: [] },
@@ -1069,6 +1071,82 @@ test("a long player name leaves a covered copy's whole Copy tag in sight on the 
   expect(name.width).toBeGreaterThanOrEqual(43.99); // Subpixel layout noise.
   expect(name.height).toBeGreaterThanOrEqual(43.99);
 });
+
+// Braingeyser is "Target player draws X cards." A cast copy with X covered by the
+// spell above it keeps its whole Copy badge and X chip inside the 112px card.
+for (const x of [2, 10, 100]) {
+  test(`a covered Braingeyser copy keeps its Copy badge and X=${x} chip on the smallest card and the controller button tappable`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 740 });
+    const board = boardState(true, targetIds.length, true);
+    const card = database.braingeyser;
+    const copyId = 2;
+    const state = {
+      ...board,
+      objects: {
+        ...board.objects,
+        2: {
+          ...board.objects[2], id: copyId, card_id: 21, owner: 0, controller: 0,
+          name: "Braingeyser", mana_cost: card.mana_cost, color: ["Blue"], base_color: ["Blue"],
+          abilities: card.abilities, is_token: true,
+        },
+        5: { ...board.objects[2], id: 5, timestamp: 5 },
+      },
+      stack: [
+        {
+          ...board.stack[0], id: 5, source_id: 5, controller: 1, kind: { type: "Spell", data: {
+            card_id: 3, actual_mana_spent: 1,
+            ability: { source_id: 5, controller: 1, effect: shockEffect, targets: [{ Player: 1 }] },
+          } },
+        },
+        {
+          ...board.stack[0], id: copyId, source_id: copyId, controller: 0, kind: { type: "Spell", data: {
+            card_id: 21, actual_mana_spent: x + 2,
+            ability: { source_id: copyId, controller: 0, targets: [{ Player: 0 }] },
+          } },
+        },
+        ...board.stack.slice(1),
+      ],
+      // The engine's paid-fact snapshot for the copy: X is a paid fact of this cast.
+      stack_paid_facts: { [copyId]: { actual_mana_spent: x + 2, x_value: x } },
+    };
+    await loadBoard(page, { custom: { state, count: state.stack.length } });
+    const copy = page.locator(`[data-stack-entry="${copyId}"]`);
+    const cardBox = await rectangle(copy);
+    expect([cardBox.width, cardBox.height].map(Math.round)).toEqual([112, 156]);
+    const covering = await rectangle(page.locator('[data-stack-entry="1"]'));
+
+    const chip = copy.getByTestId("stack-x-badge");
+    await expect(chip).toHaveText(`X=${x}`);
+    const badge = copy.getByTestId("stack-copy-badge");
+    await expect(badge).toHaveText("Copy");
+    const pill = copy.getByTestId("stack-controller-name-pill");
+    await expect(pill).toBeVisible();
+    const button = copy.getByTestId("stack-controller-name");
+    const [chipBox, badgeBox, pillBox, buttonBox] = await Promise.all([
+      rectangle(chip), rectangle(badge), rectangle(pill), rectangle(button),
+    ]);
+    // The whole chip, the badge and the name pill lie inside the card and above the covering card.
+    for (const box of [chipBox, badgeBox, pillBox]) {
+      expect(box.x).toBeGreaterThanOrEqual(cardBox.x - 0.5);
+      expect(box.x + box.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 0.5);
+      expect(box.y + box.height).toBeLessThanOrEqual(covering.y + 0.5);
+    }
+    // Chip, pill and badge are clear of each other.
+    expect(apart(asRect(chipBox), asRect(badgeBox))).toBe(true);
+    expect(apart(asRect(chipBox), asRect(pillBox))).toBe(true);
+    expect(apart(asRect(badgeBox), asRect(pillBox))).toBe(true);
+    // The chip is inside the controller button, which keeps its 44x44 target.
+    expect(asRect(buttonBox).left).toBeLessThanOrEqual(asRect(chipBox).left + 0.5);
+    expect(asRect(buttonBox).right).toBeGreaterThanOrEqual(asRect(chipBox).right - 0.5);
+    expect(buttonBox.width).toBeGreaterThanOrEqual(43.99);
+    expect(buttonBox.height).toBeGreaterThanOrEqual(43.99);
+    // The X value is announced on the entry, and a real tap reaches the controller button.
+    await expect(copy).toHaveAccessibleName(new RegExp(`X=${x}`));
+    await tap(page, button);
+    await expect(copy.getByRole("tooltip")).toHaveText("You");
+    await expect(button).toBeFocused();
+  });
+}
 
 test("a top copy's spell details scroll clear of the Copy badge", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 740 });

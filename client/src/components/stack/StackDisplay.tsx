@@ -10,6 +10,7 @@ import { useAnimationStore } from "../../stores/animationStore.ts";
 import { stackCalloutFitsBeside } from "./stackCalloutArea.ts";
 import { deriveHeldStack, emptyHeldStackMemory, type DrawnStackItem, type HeldStackCard, type HeldStackMemory, type LiveStackItem } from "./heldStackEntries.ts";
 import { StackEntry } from "./StackEntry.tsx";
+import { useArrivingCopies } from "./useCopyPeel.ts";
 import {
   STACK_STAGGER_X_PX, STACK_TOGGLE_ROOM_QUERY, stackCalloutToggleBox, stackCalloutToggleHitBox, stackFanStepPx, stackToggleHolesClipPath,
 } from "./stackLayout.ts";
@@ -42,6 +43,8 @@ interface DisplayStackEntry {
   choiceObjectId?: ObjectId;
   groupedObjectIds?: ObjectId[];
   groupCount: number;
+  /** A temporary row that vanishes in place when it joins its stack group. */
+  joinsGroup?: boolean;
 }
 
 type DrawnStackRenderEntry =
@@ -298,6 +301,9 @@ export function StackDisplay({
   const cancellation = useAnimationStore((s) => s.presentationCancellationGeneration);
   const abandonedSeq = useAnimationStore((s) => s.abandonedSnapshotSeq);
   const instant = usePreferencesStore((s) => s.animationSpeedMultiplier <= 0);
+  // Copies whose announcement is still fresh and eligible to fly: each is drawn
+  // as its own row, then joins its group when its flight ends.
+  const arrivingCopies = useArrivingCopies();
   const pace = usePresentationPace();
   const rewindCount = useGameStore((s) => s.rewindCount);
   const cues = useSyncExternalStore(
@@ -534,12 +540,22 @@ export function StackDisplay({
     stackEntryRepresentatives.set(entry.id, entry.id);
   }
   const groupedStack: DisplayStackEntry[] = [];
+  // Only where a copy may fly at all: not at speed 0, with reduced motion, or
+  // on a very deep stack (the same gate as StackEntry's useCopyPeel call).
+  const copyFlights = !instant && !shouldReduceMotion
+    && pressureMultiplier(effectiveStackPressure(stack.length)) > 0;
   if (groups.length > 0 && groups.some((g) => g.count > 1)) {
     for (const group of groups) {
       const legalMemberIds = group.member_ids.filter((id) => choiceObjectIds.has(id));
       const split = shouldSplitStackGroup(group, legalMemberIds, stackEntryDetails, showOwnerPrintings);
+      // An arriving copy that is not the representative is drawn apart until
+      // its peel lands, so it has a row of its own to fly into. The
+      // representative itself is the group's row already.
+      const apart = split || !copyFlights
+        ? []
+        : group.member_ids.filter((id) => id !== group.representative && arrivingCopies.has(id));
       for (const memberId of group.member_ids) {
-        stackEntryRepresentatives.set(memberId, split ? memberId : group.representative);
+        stackEntryRepresentatives.set(memberId, split || apart.includes(memberId) ? memberId : group.representative);
       }
       const representative = entryById.get(group.representative);
       if (!representative) continue;
@@ -549,12 +565,17 @@ export function StackDisplay({
           if (entry) groupedStack.push({ entry, groupCount: 1 });
         }
       } else {
+        const groupedIds = group.member_ids.filter((id) => !apart.includes(id));
         groupedStack.push({
           entry: representative,
-          choiceObjectId: legalMemberIds[0],
-          groupedObjectIds: group.member_ids,
-          groupCount: group.count,
+          choiceObjectId: legalMemberIds.find((id) => groupedIds.includes(id)),
+          groupedObjectIds: groupedIds,
+          groupCount: groupedIds.length,
         });
+        for (const memberId of apart) {
+          const entry = entryById.get(memberId);
+          if (entry) groupedStack.push({ entry, groupCount: 1, joinsGroup: true });
+        }
       }
     }
   } else {
@@ -632,9 +653,15 @@ export function StackDisplay({
     const groups = next.derived?.stack_display_groups;
     const details = next.derived?.stack_entry_details ?? EMPTY_DETAILS;
     const choices = new Set(getWaitingForObjectChoiceIds(next.waiting_for));
-    const nextDepth = groups?.length ? groups.reduce((count, group) => count +
-      (shouldSplitStackGroup(group, group.member_ids.filter((id) => choices.has(id)), details, showOwnerPrintings) ? group.member_ids.length : 1), 0)
-      : next.stack.length;
+    const nextDepth = groups?.length ? groups.reduce((count, group) => {
+      if (shouldSplitStackGroup(group, group.member_ids.filter((id) => choices.has(id)), details, showOwnerPrintings)) {
+        return count + group.member_ids.length;
+      }
+      const apart = copyFlights
+        ? group.member_ids.filter((id) => id !== group.representative && arrivingCopies.has(id)).length
+        : 0;
+      return count + 1 + apart;
+    }, 0) : next.stack.length;
     if (nextDepth < 1 || Math.sign(nextDepth - boardDepth) !== cue.delta) {
       noSlide();
       return;
@@ -655,7 +682,7 @@ export function StackDisplay({
       clearStackSlideWait(activeStep);
       clearTimeout(timer);
     };
-  }, [activeStep, cancellation, boardDepth, generation, instant, isCollapsed, lastSettledSeq, pace, shouldReduceMotion, showOwnerPrintings]);
+  }, [activeStep, arrivingCopies, cancellation, boardDepth, copyFlights, generation, instant, isCollapsed, lastSettledSeq, pace, shouldReduceMotion, showOwnerPrintings]);
   const displayIdsKey = displayStack.map((entry) => entry.id).join(" ");
   useLayoutEffect(() => {
     const ids = new Set(displayIdsKey === "" ? [] : displayIdsKey.split(" ").map(Number));
@@ -663,6 +690,29 @@ export function StackDisplay({
     // A covered card that leaves while the pointer rests on it never takes the hover.
     if (hoverEnterEntry.current !== null && !ids.has(hoverEnterEntry.current)) cancelHoverEnter();
   }, [displayIdsKey, cancelHoverEnter]);
+  // A row that joined its group is gone: the hover, selection and focus it had pass to the
+  // group's row. A card that left the stack, or is held grey on it, keeps its own handling.
+  const displayedIds = new Set(displayIdsKey === "" ? [] : displayIdsKey.split(" ").map(Number));
+  const resolveDisplayedId = (entryId: ObjectId | null): ObjectId | null => {
+    if (entryId === null || displayedIds.has(entryId)) return entryId;
+    const representative = stackEntryRepresentatives.get(entryId);
+    return representative !== undefined && displayedIds.has(representative) ? representative : entryId;
+  };
+  useLayoutEffect(() => {
+    setHoveredStackEntryId(resolveDisplayedId);
+    setPinnedStackEntryId(resolveDisplayedId);
+    setClaimedStackEntryId(resolveDisplayedId);
+    if (focusedStackEntryId !== null) {
+      const next = resolveDisplayedId(focusedStackEntryId);
+      if (next !== focusedStackEntryId) {
+        focusedEntryRef.current = next;
+        setFocusedStackEntryId(next);
+        if (next !== null) document.querySelector<HTMLElement>(`[data-stack-entry="${next}"]`)?.focus({ preventScroll: true });
+      }
+    }
+    // The rows it reads change only with the ids drawn.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [displayIdsKey, focusedStackEntryId]);
   // A shut bubble's card that has left the stack is never asked for again: forget it. This
   // follows the stack itself, not the drawn entries: a member folded into its group (owner
   // printings turned off) is still on the stack, and keeps its dismissal for when it is drawn again.
@@ -1178,6 +1228,7 @@ export function StackDisplay({
                             toggleRoom={toggleRoom}
                             pacingMultiplier={pacing}
                             groupCount={groupCount}
+                            joinsGroup={item.joinsGroup}
                             details={details}
                             heldState={drawnEntry.heldState}
                             heldStackEmpty={!hasLiveStack}
@@ -1226,6 +1277,7 @@ export function StackDisplay({
                         toggleRoom={toggleRoom}
                         pacingMultiplier={pacing}
                         groupCount={groupCount}
+                        joinsGroup={item.joinsGroup}
                         details={details}
                       />
                       );

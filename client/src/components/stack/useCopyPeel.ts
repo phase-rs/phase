@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 
 import type { GameEvent, ObjectId } from "../../adapter/types.ts";
 import { drawMotionPreference } from "../../animation/cardFlightTiming.ts";
@@ -34,6 +34,57 @@ const beingCopied = new Set<ObjectId>();
 /** The boxes opened for flights in progress: how many flights need each, and its inline value before. */
 const openNodes = new WeakMap<HTMLElement, { owners: number; was: string }>();
 
+/**
+ * The copies that are drawn as a row of their own until they join their group, each with
+ * the timer that lets it go when no row has started its flight while it was fresh. Once
+ * one has, only the end of that flight does.
+ */
+const arriving = new Map<ObjectId, ReturnType<typeof setTimeout>>();
+const arrivingListeners = new Set<() => void>();
+let arrivingSnapshot: ReadonlySet<ObjectId> = new Set();
+
+function publishArriving() {
+  arrivingSnapshot = new Set(arriving.keys());
+  for (const listener of arrivingListeners) listener();
+}
+
+function dropArriving(objectId: ObjectId) {
+  clearTimeout(arriving.get(objectId));
+  if (!arriving.delete(objectId)) return;
+  publishArriving();
+}
+
+function clearArriving() {
+  for (const timer of arriving.values()) clearTimeout(timer);
+  if (arriving.size === 0) return;
+  arriving.clear();
+  publishArriving();
+}
+
+function addArriving(event: SpellCopied, shownAt: number) {
+  if (arrivingListeners.size === 0 || arriving.has(event.data.object_id)) return;
+  const objectId = event.data.object_id;
+  arriving.set(objectId, setTimeout(() => dropArriving(objectId), Math.max(0, shownAt + FRESH_MS - performance.now())));
+  publishArriving();
+}
+
+function subscribeArriving(listener: () => void): () => void {
+  arrivingListeners.add(listener);
+  return () => {
+    arrivingListeners.delete(listener);
+    if (arrivingListeners.size === 0) clearArriving();
+  };
+}
+
+function getArrivingSnapshot(): ReadonlySet<ObjectId> {
+  return arrivingSnapshot;
+}
+
+/** The ids of the copies that need their own row apart from the group they will join. */
+export function useArrivingCopies(): ReadonlySet<ObjectId> {
+  return useSyncExternalStore(subscribeArriving, getArrivingSnapshot, getArrivingSnapshot);
+}
+
 type Game = ReturnType<typeof useGameStore.getState>;
 /** The game was undone, rewound or replaced. */
 const turnedBack = (next: Game, previous: Game) => next.pendingUndoId !== previous.pendingUndoId
@@ -41,13 +92,18 @@ const turnedBack = (next: Game, previous: Game) => next.pendingUndoId !== previo
   || next.gameSessionGeneration !== previous.gameSessionGeneration;
 
 useGameStore.subscribe((state, previous) => {
-  if (turnedBack(state, previous)) beingCopied.clear();
+  if (turnedBack(state, previous)) {
+    beingCopied.clear();
+    clearArriving();
+  }
   if (state.announcedEvents !== previous.announcedEvents) {
     for (const event of state.announcedEvents ?? []) {
       if (event.type !== "SpellCopied" || beingCopied.has(event.data.original_id)) continue;
       beingCopied.add(event.data.original_id);
       // An update caught up on without its animations, as after a hidden tab, is not in `presentedEvents`.
       if (!document.hidden && state.presentedEvents?.has(event) && !shown.has(event)) shown.set(event, performance.now());
+      const shownAt = shown.get(event);
+      if (shownAt !== undefined && !flown.has(event)) addArriving(event, shownAt);
     }
   }
   // Players get priority only once the copying effect has finished.
@@ -85,20 +141,26 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
     const { copy, speed: pace } = flight;
     const doc = card.ownerDocument;
     flown.add(copy);
+    clearTimeout(arriving.get(copy.data.object_id));
     let frame = 0;
     let undo = () => {};
     let unwatch = () => {};
+    // Its row may now join a group.
+    const landed = () => {
+      unwatch();
+      dropArriving(copy.data.object_id);
+    };
     const end = () => {
       cancelAnimationFrame(frame);
       card.removeAttribute(COPY_PEEL_ATTRIBUTE);
       undo();
-      unwatch();
+      landed();
     };
     unwatch = watchCancel(end);
     stop.current = end;
     // A spell that copied itself, or was countered since, is leaving or gone: there is nothing to lift off.
     if (!spellOnStack(doc, copy.data.original_id)) {
-      undo = arrive(card, pace, unwatch);
+      undo = arrive(card, pace, landed);
       return end;
     }
     // Unseen until the resolving spell has left and the pile has come to rest.
@@ -118,7 +180,7 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
       card.removeAttribute(COPY_PEEL_ATTRIBUTE);
       // Looked up again: the original may have left the stack, or been drawn anew, while this waited.
       const original = spellOnStack(doc, copy.data.original_id);
-      undo = original && inSight(original) ? fly(card, original, pace, unwatch) : arrive(card, pace, unwatch);
+      undo = original && inSight(original) ? fly(card, original, pace, landed) : arrive(card, pace, landed);
     };
     frame = requestAnimationFrame(settle);
     return end;
