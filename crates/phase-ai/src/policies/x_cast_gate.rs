@@ -21,12 +21,13 @@
 //!
 //! When every effect is proven to do nothing the verdict is a `Reject`: the AI
 //! `Pass`es (always a Priority candidate) and holds the card until X≥1 is
-//! affordable. Four shapes get a critical penalty instead, because a payoff
+//! affordable. Five shapes get a critical penalty instead, because a payoff
 //! outside the spell could want the cast and no engine function lists them all;
 //! the search still prices it when the candidate is in the root beam:
 //! - a creature that is only its X counters and dies as it enters
 //!   (`enters_and_dies_at_x_zero`),
 //! - a prepared copy, which costs no card,
+//! - a spell whose X is 0 only because of a tax,
 //! - an effect whose target count is X,
 //! - "draw X cards, then discard a card".
 //!
@@ -603,7 +604,9 @@ fn entry_may_be_changed(state: &GameState, object: &GameObject) -> bool {
 /// CR 601.2f: before the announcement the engine's cap reads a cost with {X} still
 /// in it, so a reduction beyond that cost's generic mana, which would pay for X, is
 /// lost. A board that may have one is unknown. The veto still holds while generic
-/// mana is left over, because the reductions are then used up.
+/// mana is left over, because the reductions in that cost are then used up. A discount
+/// that depends on targets (Killian, Ink Duelist) isn't in that cost, so the veto
+/// misses it.
 fn spell_x_can_only_be_zero(
     state: &GameState,
     caster: PlayerId,
@@ -613,10 +616,10 @@ fn spell_x_can_only_be_zero(
 ) -> bool {
     let effective = effective_spell_cost(state, caster, spell.id).filter(mana_cost_has_x);
     let cost = effective.as_ref().unwrap_or(printed);
-    let reductions_are_used_up =
+    let known_reductions_are_used_up =
         verdict == ZeroCastVerdict::Reject && matches!(cost, ManaCost::Cost { generic: 1.., .. });
     max_x_value(state, caster, cost, Some(spell.id)) == 0
-        && (reductions_are_used_up || !cost_may_be_reduced(state, caster, spell))
+        && (known_reductions_are_used_up || !cost_may_be_reduced(state, caster, spell))
 }
 
 /// Whether any effect may make `spell` cheaper for `caster`. Affinity counts its
@@ -748,6 +751,16 @@ fn gate_verdict(ctx: &PolicyContext<'_>, stack: &mut StackForecast<'_>) -> Optio
             (verdict, "x_cast_zero_no_op", *source_id, x_manacost)
         }
         _ => return None,
+    };
+
+    // CR 601.2f: a tax alone leaves only X=0 (Thalia), so a payoff may still want the cast.
+    let verdict = match verdict {
+        ZeroCastVerdict::Reject
+            if max_x_value(state, ctx.ai_player, x_manacost, Some(object_id)) != 0 =>
+        {
+            ZeroCastVerdict::Discourage
+        }
+        verdict => verdict,
     };
 
     // The commitment itself can be the payoff (prowess, Blood Artist).

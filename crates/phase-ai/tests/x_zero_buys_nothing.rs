@@ -76,6 +76,9 @@ const FOOD: &str = "{2}, {T}, Sacrifice this token: You gain 3 life.";
 const ETHERIUM_SCULPTOR: &str = "Artifact spells you cast cost {1} less to cast.";
 const GOBLIN_ELECTROMANCER: &str = "Instant and sorcery spells you cast cost {1} less to cast.";
 const STROKE_OF_GENIUS: &str = "Target player draws X cards.";
+const THALIA: &str = "First strike\nNoncreature spells cost {1} more to cast.";
+const YOUNG_PYROMANCER: &str =
+    "Whenever you cast an instant or sorcery spell, create a 1/1 red Elemental creature token.";
 const GLIMPSE_OF_NATURE: &str = "Whenever you cast a creature spell this turn, draw a card.";
 
 /// Every search tier with a distinct selection rule.
@@ -605,6 +608,35 @@ fn exsanguinate_is_not_rejected_when_a_cost_reducer_pays_for_x() {
         },
         Opinion::Rejected,
     );
+}
+
+/// CR 601.2f: Thalia's tax takes the third Swamp, so X can only be 0. Without her
+/// X=1 would be affordable.
+fn taxed_exsanguinate(extra: Extra) -> (GameState, GameAction) {
+    use ManaCostShard::{Black, X};
+    let (lands, mana_cost) = (&[ManaColor::Black; 3], cost(0, &[X, Black, Black]));
+    let (mut scenario, spell) = spell_with(lands, "Exsanguinate", false, mana_cost, EXSANGUINATE);
+    scenario
+        .add_creature(P1, "Thalia, Guardian of Thraben", 2, 1)
+        .from_oracle_text_with_keywords(&["First strike"], THALIA);
+    extra(&mut scenario);
+    casting(scenario, spell)
+}
+
+#[test]
+fn a_taxed_exsanguinate_is_penalised_and_still_offered() {
+    let (state, action) = taxed_exsanguinate(|_| {});
+    assert_gate(&state, &action, Opinion::Penalised);
+    assert_offered(&state, &action);
+}
+
+#[test]
+fn a_taxed_exsanguinate_that_makes_an_elemental_is_not_penalised() {
+    let (state, action) = taxed_exsanguinate(|scenario| {
+        scenario.add_creature_from_oracle(P0, "Young Pyromancer", 2, 1, YOUNG_PYROMANCER);
+    });
+    assert_gate(&state, &action, Opinion::Silent);
+    assert_offered(&state, &action);
 }
 
 /// A reduction that only pays for the {2} in {X}{2}{U} leaves nothing for X.
