@@ -2364,6 +2364,18 @@
       "more": "Pay once more ({{total}} total)",
       "stop": "Stop at {{declared}}"
     },
+    "teamwork": {
+      "question": "Use teamwork {{power}}?",
+      "pay": "Use teamwork {{power}}",
+      "description": "Tap any number of creatures you control with total power {{power}} or more",
+      "without": "Continue without teamwork"
+    },
+    "conspire": {
+      "question": "Conspire?",
+      "pay": "Conspire",
+      "description": "Tap two untapped creatures you control that each share a color with this spell",
+      "without": "Continue without conspiring"
+    },
     "casualty": {
       "question": "Pay casualty {{power}}?",
       "pay": "Pay casualty {{power}}",
@@ -3104,7 +3116,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Keep one of the coins and ignore the rest.",
+      "subtitle_few": "All {{count}} flips are on the table. Keep one coin of each and ignore the rest.",
+      "subtitle_many": "All {{count}} flips are on the table. Keep one coin of each and ignore the rest.",
+      "subtitle_other": "All {{count}} flips are on the table. Keep one coin of each and ignore the rest.",
+      "flipLabel": "Flip {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },

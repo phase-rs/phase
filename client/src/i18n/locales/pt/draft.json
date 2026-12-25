@@ -301,6 +301,7 @@
     "inspector": { "rail": "Carta e deck", "stats": "Estatísticas", "empty": "Passe o cursor ou foque uma carta para examiná-la." },
     "phoneLayout": { "tabs": "Abas", "drawer": "Gaveta" },
     "drawer": { "label": "Deck", "view": "Ver deck", "done": "Concluído" },
+    "picks": { "label": "Suas escolhas", "pending": "Lendo suas escolhas...", "unavailable": "As estatísticas das suas escolhas estão indisponíveis." },
     "stacks": { "rail": "Resumo do deck", "otherLands": "Outros terrenos" },
     "filters": {
       "label": "Filtros",

@@ -46337,3 +46337,196 @@ fn printed_draw_requires_the_pre_peel_clause_witness() {
         assert!(capture(&clauses).is_none());
     }
 }
+
+fn parse_named_creature(text: &str, name: &str, keywords: &[&str]) -> ParsedAbilities {
+    let keywords: Vec<String> = keywords.iter().map(|k| k.to_string()).collect();
+    parse_oracle_text(text, name, &keywords, &["Creature".to_string()], &[])
+}
+
+/// CR 707.2 + CR 608.2d: Kallist Rhoka's cast trigger is one untargeted choice made
+/// on resolution, then one swap. The second "becomes a copy" clause is part of the
+/// swap, not a later copy that would read already-copied values (CR 707.3).
+#[test]
+fn kallist_rhoka_cast_trigger_is_a_resolution_choice_and_a_copy_exchange() {
+    let parsed = parse_named_creature(
+        "Prowess, deathtouch\nWhen you cast Kallist Rhoka, you may choose a creature or planeswalker on the battlefield. Kallist Rhoka becomes a copy of that creature or planeswalker, and that creature or planeswalker becomes a copy of Kallist Rhoka.",
+        "Kallist Rhoka",
+        &["prowess", "deathtouch"],
+    );
+    assert!(!parsed_has_unimplemented(&parsed), "{parsed:?}");
+    assert!(parsed.parse_warnings.is_empty(), "{parsed:?}");
+    let [trigger] = &parsed.triggers[..] else {
+        panic!("one trigger: {parsed:?}");
+    };
+    let choice = trigger.execute.as_deref().unwrap();
+    assert!(choice.optional);
+    assert_eq!(
+        choice.target_choice_timing,
+        crate::types::ability::TargetChoiceTiming::Resolution
+    );
+    assert_eq!(
+        *choice.effect,
+        Effect::TargetOnly {
+            target: TargetFilter::Or {
+                filters: vec![
+                    TargetFilter::Typed(TypedFilter::creature()),
+                    TargetFilter::Typed(TypedFilter::new(TypeFilter::Planeswalker)),
+                ],
+            },
+        }
+    );
+    let copy = choice.sub_ability.as_deref().unwrap();
+    assert_eq!(
+        *copy.effect,
+        Effect::BecomeCopy {
+            target: TargetFilter::ParentTarget,
+            recipient: CopyRecipient::Exchange,
+            duration: Some(Duration::Permanent),
+            mana_value_limit: None,
+            additional_modifications: vec![],
+        }
+    );
+    assert!(copy.sub_ability.is_none());
+}
+
+/// CR 608.2c + CR 707.3: only one sentence is a swap. A "then" makes the second copy
+/// a later instruction.
+/// Synthetic text: Kallist Rhoka is the only printed card of this shape.
+#[test]
+fn sequential_mutual_copies_are_not_a_copy_exchange() {
+    let copies = |text: &str| {
+        let parsed = parse_named_creature(text, "Kallist Rhoka", &[]);
+        let mut node = parsed.triggers[0].execute.as_deref();
+        let mut recipients = Vec::new();
+        while let Some(def) = node {
+            if let Effect::BecomeCopy { recipient, .. } = &*def.effect {
+                recipients.push(recipient.clone());
+            }
+            node = def.sub_ability.as_deref();
+        }
+        recipients
+    };
+    let head = "When you cast Kallist Rhoka, you may choose a creature on the battlefield. Kallist Rhoka becomes a copy of that creature";
+    for tail in [
+        ". Then that creature becomes a copy of Kallist Rhoka.",
+        ", then that creature becomes a copy of Kallist Rhoka.",
+        ". That creature becomes a copy of Kallist Rhoka.",
+    ] {
+        let recipients = copies(&format!("{head}{tail}"));
+        assert_eq!(recipients.len(), 2, "{tail}: {recipients:?}");
+        assert!(
+            !recipients.contains(&CopyRecipient::Exchange),
+            "{tail}: {recipients:?}"
+        );
+    }
+    assert_eq!(
+        copies(&format!(
+            "{head}, and that creature becomes a copy of Kallist Rhoka."
+        )),
+        vec![CopyRecipient::Exchange]
+    );
+}
+
+/// CR 115.10a: a chain that pairs the untargeted choice with an announced target
+/// has no representable copy recipient, so its choice stays an honest gap rather
+/// than reporting the card as supported.
+#[test]
+fn bare_choice_beside_an_announced_target_stays_unimplemented() {
+    for (name, text) in [
+        (
+            "Cytoshape",
+            "Choose a nonlegendary creature on the battlefield. Target creature becomes a copy of that creature until end of turn.",
+        ),
+        (
+            "Polymorphous Rush",
+            "Strive — This spell costs {1}{U} more to cast for each target beyond the first.\nChoose a creature on the battlefield. Any number of target creatures you control each become a copy of that creature until end of turn.",
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &["Instant".to_string()], &[]);
+        assert!(parsed_has_unimplemented(&parsed), "{name}: {parsed:?}");
+    }
+}
+
+/// The Miniaturizer: "soospect" is its reminder text (first strike and "can't
+/// block", no duration), and both sentences of the copy ability define the token.
+#[test]
+fn the_miniaturizer_parses_without_gaps() {
+    let parsed = parse_named_creature(
+        "When The Miniaturizer enters the battlefield, soospect up to one target creature. (It gains first strike and can't block. This is different than suspecting.)\n{4}{W}, Exile a creature card from your graveyard: Create a token that's a copy of the exiled card, except it's an Equipment artifact token instead of a creature. Its equip cost is equal to its mana cost, and it has \"Equipped creature gets +X/+X, where X is this card's power.\"",
+        "The Miniaturizer",
+        &[],
+    );
+    assert!(!parsed_has_unimplemented(&parsed), "{parsed:?}");
+    assert!(parsed.parse_warnings.is_empty(), "{parsed:?}");
+
+    let soospect = parsed.triggers[0].execute.as_deref().unwrap();
+    assert!(soospect.multi_target.is_some(), "up to one: {soospect:?}");
+    let Effect::GenericEffect {
+        static_abilities,
+        duration: Some(Duration::Permanent),
+        target: Some(TargetFilter::Typed(target)),
+        ..
+    } = &*soospect.effect
+    else {
+        panic!("soospect is a continuous effect: {soospect:?}");
+    };
+    assert_eq!(*target, TypedFilter::creature());
+    assert_eq!(
+        static_abilities[0].modifications,
+        vec![
+            ContinuousModification::AddKeyword {
+                keyword: Keyword::FirstStrike,
+            },
+            ContinuousModification::AddStaticMode {
+                mode: StaticMode::CantBlock,
+            },
+        ]
+    );
+
+    let [ability] = &parsed.abilities[..] else {
+        panic!("one activated ability: {parsed:?}");
+    };
+    assert!(ability.sub_ability.is_none(), "{ability:?}");
+    let Effect::CopyTokenOf {
+        target: TargetFilter::CostPaidObject,
+        extra_keywords,
+        additional_modifications,
+        ..
+    } = &*ability.effect
+    else {
+        panic!("a token copy of the exiled card: {ability:?}");
+    };
+    assert_eq!(
+        *extra_keywords,
+        vec![Keyword::Equip(crate::types::mana::ManaCost::SelfManaCost)]
+    );
+    let [ContinuousModification::RemoveAllSubtypes {
+        set: crate::types::card_type::SubtypeSet::Artifact,
+    }, ContinuousModification::SetCardTypes { core_types }, ContinuousModification::AddSubtype { subtype }, ContinuousModification::GrantStaticAbility { definition }] =
+        &additional_modifications[..]
+    else {
+        panic!("{additional_modifications:?}");
+    };
+    assert_eq!(*core_types, vec![CoreType::Artifact]);
+    assert_eq!(subtype, "Equipment");
+    let source_power = QuantityExpr::ClampMin {
+        inner: Box::new(QuantityExpr::Ref {
+            qty: QuantityRef::Power {
+                scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
+        }),
+        minimum: 0,
+    };
+    assert_eq!(
+        definition.modifications,
+        vec![
+            ContinuousModification::AddDynamicPower {
+                value: source_power.clone(),
+            },
+            ContinuousModification::AddDynamicToughness {
+                value: source_power,
+            },
+        ]
+    );
+}
