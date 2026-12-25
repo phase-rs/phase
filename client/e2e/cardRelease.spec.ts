@@ -780,7 +780,7 @@ for (const [name, width, height, hasTouch] of [
   });
 }
 
-interface GapFrame { fading: boolean; places: string; faces: number[]; own: { x: number; y: number; width: number; opacity: number } }
+interface GapFrame { at: number; fading: boolean; places: string; faces: number[]; own: { x: number; y: number; width: number; opacity: number } }
 
 /** Plays the Forest at `index` by a flick. Per frame: where the other cards' slots are, counted from the hand's middle, and
  *  where the played card's slot is while it is still shown. */
@@ -819,7 +819,7 @@ async function playForest(page: Page, index: number, height: number): Promise<Ga
         const { left, top } = place(card);
         own = { x: left - middle, y: top + card.offsetHeight, width: card.offsetWidth, opacity: Number(getComputedStyle(card).opacity) };
       });
-      seen.push({ fading, places: others.join(), faces, own });
+      seen.push({ at: performance.now(), fading, places: others.join(), faces, own });
       requestAnimationFrame(frame);
     };
     frame();
@@ -845,9 +845,12 @@ for (const [name, width, height] of [["desktop", 1920, 1080], ["small window", 1
           expect(seen[last].places, "the hand got new places").not.toBe(seen[0].places);
           const travels = seen[0].faces.map((face, i) => seen.at(-1)!.faces[i] - face);
           expect(Math.max(...travels.map(Math.abs)), "a painted card moved").toBeGreaterThan(5);
+          // By the clock, not by when the played card goes: that can be long after its fade starts.
+          const begun = seen.find(({ own }) => own.opacity < 1)!.at;
+          const early = seen.find(({ at }) => at >= begun + 250)!;
           travels.forEach((travel, i) => {
             if (Math.abs(travel) <= 5) return;
-            expect((seen[last].faces[i] - seen[0].faces[i]) / travel, "a painted card is well on its way before the played card is gone").toBeGreaterThan(0.5);
+            expect((early.faces[i] - seen[0].faces[i]) / travel, "a painted card is well on its way 250 ms into the fade").toBeGreaterThan(0.5);
           });
         }
         const starts = seen.findIndex(({ own }) => own.opacity < 1);
