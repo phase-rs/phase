@@ -1,10 +1,10 @@
 import { audioManager } from "../../audio/AudioManager.ts";
-import type { MeldForgePiece, MeldStandIn } from "../../components/animation/MeldForgeAnimation.tsx";
+import type { MeldForgePiece } from "../../components/animation/MeldForgeAnimation.tsx";
 import { FORGE_YELLOW } from "../../components/animation/particleEffects.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { copyTileFace, dropPileParts, faceKey, tilePictureRequest } from "../cardTurn.ts";
+import { detachedTileCopy, faceKey, tilePictureRequest } from "../cardTurn.ts";
 import { tileAngle, tileZoom } from "../tilePose.ts";
 import { MELDED_CARD_SCALE } from "../../components/board/boardSizing.ts";
 import { MELD_FORGE_PHASES } from "../types.ts";
@@ -53,22 +53,6 @@ export const presentMelded: Choreography = (effect, context) => {
     : measured.length > 0
     ? upright(measured[0])
     : MELD_FALLBACK_CARD_SIZE;
-  // What a card's tile paints now, to stand for it while its picture loads.
-  const standIn = (tile: HTMLElement): MeldStandIn => {
-    const node = copyTileFace(tile);
-    // One card leaves, so its copy must not carry a pile's outline.
-    dropPileParts(node);
-    const { offsetWidth: width, offsetHeight: height } = tile;
-    const paint = window.getComputedStyle(tile);
-    node.style.opacity = paint.opacity;
-    // Out of the board, the copy no longer inherits the board's card sizes.
-    for (const name of ["--card-w", "--art-crop-w"]) node.style.setProperty(name, `${width}px`);
-    for (const name of ["--card-h", "--art-crop-h"]) node.style.setProperty(name, `${height}px`);
-    for (const name of ["--screen-scale", "--deco-scale"]) {
-      node.style.setProperty(name, paint.getPropertyValue(name));
-    }
-    return { node, width, height };
-  };
   // A face-down card gets no picture and no name.
   const hidden = (objectId: number) =>
     useGameStore.getState().gameState?.objects[objectId]?.face_down === true;
@@ -76,7 +60,8 @@ export const presentMelded: Choreography = (effect, context) => {
     const at = rect ? classic.center(rect) : null;
     const tile = poses[objectId]?.tile;
     return {
-      standIn: tile ? standIn(tile) : undefined,
+      // Stands for the card while its picture loads.
+      standIn: tile ? detachedTileCopy(tile) : undefined,
       snapshot: hidden(objectId) ? null : visiblePreEventSnapshot(objectId),
       offset: at
         ? { x: at.x - center.x, y: at.y - center.y }

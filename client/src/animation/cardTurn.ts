@@ -101,12 +101,17 @@ export function tilePictureRequest(object: GameObject, display: BattlefieldCardD
 
 export type TilePictureRequest = ReturnType<typeof tilePictureRequest>;
 
-/** How long one turn's halves last, or null when nothing may turn now. */
-export function turnTiming(): { closeMs: number; openMs: number } | null {
+/** What a tile effect's times are multiplied by, or null when nothing may play now. */
+export function tileEffectPace(): number | null {
   const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
   const pace = animationSpeedMultiplier * pacingMultipliers.effects;
-  if (!(pace > 0) || skipsDrawMotion() || document.visibilityState === "hidden") return null;
-  return { closeMs: TURN_CLOSE_MS * pace, openMs: TURN_OPEN_MS * pace };
+  return !(pace > 0) || skipsDrawMotion() || document.visibilityState === "hidden" ? null : pace;
+}
+
+/** How long one turn's halves last, or null when nothing may turn now. */
+export function turnTiming(): { closeMs: number; openMs: number } | null {
+  const pace = tileEffectPace();
+  return pace === null ? null : { closeMs: TURN_CLOSE_MS * pace, openMs: TURN_OPEN_MS * pace };
 }
 
 /** The object's own tile, or the pile card standing in for it. */
@@ -248,6 +253,31 @@ export function ringTile(tile: HTMLElement): HTMLElement {
 export function dropPileParts(copy: HTMLElement): void {
   for (const part of copy.querySelectorAll(`.${PILE_PART_CLASS}`)) part.remove();
   for (const count of copy.querySelectorAll(".permanent-status-count")) count.closest(".permanent-status-pill")?.remove();
+}
+
+/** What a tile paints now, to stand anywhere on the page. */
+export interface DetachedTileCopy {
+  node: HTMLElement;
+  /** The tile's own layout size, which is the copy's. */
+  width: number;
+  height: number;
+}
+
+/** A copy of one card's tile that no longer needs the board around it. */
+export function detachedTileCopy(tile: HTMLElement): DetachedTileCopy {
+  const node = copyTileFace(tile);
+  // One card leaves, so its copy must not carry a pile's outline.
+  dropPileParts(node);
+  const { offsetWidth: width, offsetHeight: height } = tile;
+  const paint = window.getComputedStyle(tile);
+  node.style.opacity = paint.opacity;
+  // Out of the board, the copy no longer inherits the board's card sizes.
+  for (const name of ["--card-w", "--art-crop-w"]) node.style.setProperty(name, `${width}px`);
+  for (const name of ["--card-h", "--art-crop-h"]) node.style.setProperty(name, `${height}px`);
+  for (const name of ["--screen-scale", "--deco-scale"]) {
+    node.style.setProperty(name, paint.getPropertyValue(name));
+  }
+  return { node, width, height };
 }
 
 /** Whether the tile's own card has painted this face. A copy carries no mark,
