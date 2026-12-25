@@ -222,7 +222,7 @@ fn brine_seer_taxes_only_the_blue_cards_revealed() {
         assert_eq!(cards.len(), 3);
         assert!(blue.iter().all(|id| cards.contains(id)));
         assert!(!cards.contains(&red));
-        // CR 107.1c + CR 701.20a: even the empty selection is legal. Revealed cards stay in hand.
+        // CR 107.1c + CR 701.20b: even the empty selection is legal. Revealed cards stay in hand.
         let selected = &[blue[0], blue[2], blue[1]][..n];
         let result = r
             .act(GameAction::SelectCards {
