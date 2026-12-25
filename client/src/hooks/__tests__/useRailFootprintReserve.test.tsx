@@ -259,6 +259,20 @@ describe("useRailFootprintReserve", () => {
     expect(sized).toEqual([false, true]);
   });
 
+  it("does not touch a row again while nothing it depends on has changed", () => {
+    const view = render(<Seat permanents="1" />);
+    look();
+    view.rerender(<Seat permanents="2" />);
+    look();
+    const observer = new MutationObserver(() => undefined);
+    for (const part of ["row", "card"]) observer.observe(element(part), { attributes: true, attributeFilter: ["style"] });
+    view.rerender(<Seat permanents="3" />);
+    look();
+    expect(observer.takeRecords()).toEqual([]);
+    observer.disconnect();
+    expect(padding()).toBe("208px");
+  });
+
   it("sizes once, after the last of a quick series", () => {
     const view = render(<Seat permanents="1" />);
     look();

@@ -229,6 +229,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       /** What the row held at the last look that asked for nothing, and whether it held anything else than measured. */
       holds: Set<string>; changed: boolean;
     }>();
+    /** The question each row was last found right for. */
+    const settled = new WeakMap<HTMLElement, string>();
     const pressed = new Set<number>();
     /** A press on a card must keep its card, and a held seat its picture: nothing is changed until they are over. */
     const busy = () => pressed.size > 0 || area.closest("[data-seat-held]") !== null;
@@ -278,13 +280,31 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const still = rested;
       rested = false;
       for (const row of Array.from(rows()).reverse()) {
+        // Nothing the answer depends on has changed since the row was found right as it is: it is not touched, as a
+        // look that writes to it has the whole row laid out again.
+        const question = asked(row, footprints);
+        if (settled.get(row) === question) continue;
         const restoreScroll = keepScroll(row);
-        judge(row, footprints, restoreScroll, still);
+        if (judge(row, footprints, restoreScroll, still)) settled.set(row, question);
+        else settled.delete(row);
         restoreScroll();
       }
       shiftPlate();
     };
-    /** Gives one row the room its cards at full size need from where the rail is now. */
+    /** What the answer for a row depends on. */
+    const asked = (row: HTMLElement, footprints: Footprint[]) => {
+      const box = row.getBoundingClientRect();
+      const { place, holds } = rowKey(row, box);
+      return [
+        settingsRef.current, row.style.paddingLeft, row.style.paddingRight, place, Math.round(box.height),
+        row.querySelectorAll(CARD_SURFACES).length, row.querySelectorAll("[data-exile-ghost]").length, ...holds,
+        ...footprints.flatMap(Object.values).map(Math.round),
+      ].join();
+    };
+    /**
+     * Gives one row the room its cards at full size need from where the rail is now. True when the row was right as
+     * it is, so that the same question needs no second look.
+     */
     const judge = (row: HTMLElement, footprints: Footprint[], restoreScroll: () => void, still: boolean) => {
       resized.observe(row);
       const cards = () => {
@@ -346,7 +366,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         }
         const now = Number.parseFloat(row.style[room.side]) || 0;
         const next = Number.parseFloat(room.padding) || 0;
-        if (now && next === now) return;
+        if (now && next === now) return !due;
         if (busy()) return;
         if (next && (now || grew)) {
           takeRoom(row);
@@ -358,7 +378,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         // None, or the other side: judged afresh, as a tap since may have turned the remembered cards.
       } else if (!held && !roomNeeded(row, box, paintedAtRest(row, cards()), footprints).padding) {
         // A row without room has its cards at full size already.
-        return;
+        return true;
       }
       if (busy()) return;
       // Solve first, clear after: the layout animation pictures each card at the first change, and must see it
