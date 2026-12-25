@@ -38154,6 +38154,10 @@ fn attack_an_opponent_uses_attacked_player_controller() {
 
 /// CR 508.1a + CR 508.7a + CR 608.2c: plural opponent phrases are the same
 /// attacked-player anaphor class and must not fall back to TargetPlayer.
+/// This line is synthetic: no printed card has a creature-batch subject with
+/// the opponent set. The nearest printed cards are Squall, Gunblade Duelist
+/// ("Whenever one or more creatures attack one of your opponents, ...") and
+/// Party Dude ("Whenever one or more of your opponents are attacked, ...").
 #[test]
 fn attack_one_or_more_opponents_uses_attacked_player_controller() {
     let def = parse_trigger_line(
