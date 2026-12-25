@@ -11,7 +11,8 @@ use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    CastPaymentMode, GameState, ManaChoice, ShardChoice, TargetSelectionSlot, WaitingFor,
+    CastPaymentMode, GameState, ManaChoice, ShardChoice, StackEntryKind, TargetSelectionSlot,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -2017,7 +2018,7 @@ fn helix_after_bonus_round(
         .to_vec();
     for pick in picks {
         events.extend(pass_to_copy_prompt(runner));
-        assert_helix_copy_prompt(runner);
+        assert_copy_prompt_from_p1(runner);
         events.extend(
             runner
                 .act(GameAction::ChooseTarget {
@@ -2031,7 +2032,7 @@ fn helix_after_bonus_round(
     events
 }
 
-fn assert_helix_copy_prompt(runner: &GameRunner) {
+fn assert_copy_prompt_from_p1(runner: &GameRunner) {
     let WaitingFor::CopyRetarget {
         player,
         target_slots,
@@ -2105,7 +2106,7 @@ fn a_departed_caster_makes_no_further_bonus_round_copy() {
         .events()
         .to_vec();
     events.extend(pass_to_copy_prompt(&mut runner));
-    assert_helix_copy_prompt(&runner);
+    assert_copy_prompt_from_p1(&runner);
     assert_eq!(copy_controllers(&events), [P0]);
     events.extend(
         runner
@@ -2138,4 +2139,160 @@ fn a_departed_caster_makes_no_further_bonus_round_copy() {
         WaitingFor::Priority { player } if player != P0
     ));
     assert_eq!([P1, P2].map(|player| runner.life(player)), [20; 2]);
+}
+
+/// P1 answers P0's `spell` with Glen Elendra Archmage while the ability that
+/// will copy the spell waits above it. The countered spell is in the graveyard,
+/// that ability alone is left on the stack, no copy exists yet, and persist has
+/// returned the Archmage.
+fn counter_with_archmage(runner: &mut GameRunner, archmage: ObjectId, spell: ObjectId) {
+    pass_to(runner, P1);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: archmage,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Glen Elendra Archmage");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        choose(runner, Some(TargetRef::Object(spell)));
+    }
+    let events = pass_until_off_stack(runner, spell);
+    assert!(copy_controllers(&events).is_empty());
+    assert_eq!(
+        zones(runner, [spell, archmage]),
+        [Zone::Graveyard, Zone::Battlefield]
+    );
+    let stack: Vec<_> = runner.state().stack.iter().collect();
+    assert!(
+        matches!(
+            stack.as_slice(),
+            [entry] if matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        ),
+        "only the copying ability is left, got {stack:?}"
+    );
+}
+
+/// Answer the open copy prompt; `None` keeps the current target. The answer can
+/// also create the next copy, so its events are returned.
+fn answer_copy_prompt(runner: &mut GameRunner, target: Option<TargetRef>) -> Vec<GameEvent> {
+    runner
+        .act(GameAction::ChooseTarget { target })
+        .expect("answer the copy's prompt")
+        .events
+}
+
+/// CR 608.2h + CR 707.10: a countered spell is copied as it last existed, so
+/// Twinning Staff's added copy is made too, and it starts from the original
+/// target although the first copy's target changed.
+#[test]
+fn countered_helix_still_gets_both_bonus_round_copies() {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    printed(&mut scenario, P0, "Twinning Staff", Zone::Battlefield);
+    let b = bear(&mut scenario, P1);
+    let archmage = printed(
+        &mut scenario,
+        P1,
+        "Glen Elendra Archmage",
+        Zone::Battlefield,
+    );
+    let (mut runner, helix) = after_bonus_round(scenario, "Lightning Helix");
+    let [p0, p1] = lives(&runner);
+    runner.cast(helix).target_player(P1).commit();
+    counter_with_archmage(&mut runner, archmage, helix);
+
+    let mut events = pass_to_copy_prompt(&mut runner);
+    assert_copy_prompt_from_p1(&runner);
+    events.extend(answer_copy_prompt(&mut runner, Some(TargetRef::Object(b))));
+    assert_copy_prompt_from_p1(&runner);
+    events.extend(answer_copy_prompt(&mut runner, None));
+    events.extend(complete(&mut runner));
+
+    assert_eq!(copy_controllers(&events), [P0; 2]);
+    assert_eq!(
+        zones(&runner, [helix, b, archmage]),
+        [Zone::Graveyard, Zone::Graveyard, Zone::Battlefield]
+    );
+    assert_eq!(lives(&runner), [p0 + 6, p1 - 3]);
+}
+
+/// CR 608.2h + CR 707.10: the same for a per-opponent target.
+#[test]
+fn countered_judgment_still_gets_both_bonus_round_copies() {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    printed(&mut scenario, P0, "Twinning Staff", Zone::Battlefield);
+    let [a, b, b2] = [P0, P1, P1].map(|player| bear(&mut scenario, player));
+    let archmage = printed(
+        &mut scenario,
+        P1,
+        "Glen Elendra Archmage",
+        Zone::Battlefield,
+    );
+    let (mut runner, spell) = after_bonus_round(scenario, JUDGMENT);
+    cast(&mut runner, spell);
+    choose_seats(&mut runner, &[(P1, Some(b))]);
+    counter_with_archmage(&mut runner, archmage, spell);
+
+    let mut events = pass_to_copy_prompt(&mut runner);
+    assert_copy_prompt(&runner, P0, 0, TargetRef::Object(b), &[b2, archmage]);
+    events.extend(answer_copy_prompt(&mut runner, Some(TargetRef::Object(b2))));
+    assert_copy_prompt(&runner, P0, 0, TargetRef::Object(b), &[b2, archmage]);
+    events.extend(answer_copy_prompt(&mut runner, None));
+    events.extend(complete(&mut runner));
+
+    assert_eq!(copy_controllers(&events), [P0; 2]);
+    assert_eq!(
+        zones(&runner, [spell, b, b2, a, archmage]),
+        [
+            Zone::Graveyard,
+            Zone::Graveyard,
+            Zone::Graveyard,
+            Zone::Battlefield,
+            Zone::Battlefield
+        ]
+    );
+}
+
+/// CR 702.40a + CR 608.2h: storm copies the spell for each spell cast before it,
+/// even when the spell was countered before the storm ability resolved.
+#[test]
+fn countered_grapeshot_still_gets_every_storm_copy() {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    fund(&mut scenario, P1);
+    let earlier = [(); 2].map(|()| printed(&mut scenario, P0, "Grizzly Bears", Zone::Hand));
+    let grapeshot = printed(&mut scenario, P0, "Grapeshot", Zone::Hand);
+    let b = bear(&mut scenario, P1);
+    let archmage = printed(
+        &mut scenario,
+        P1,
+        "Glen Elendra Archmage",
+        Zone::Battlefield,
+    );
+    let mut runner = scenario.build();
+    let [p0, p1] = lives(&runner);
+    for spell in earlier {
+        cast(&mut runner, spell);
+        complete(&mut runner);
+    }
+    assert_eq!(zones(&runner, earlier), [Zone::Battlefield; 2]);
+    runner.cast(grapeshot).target_player(P1).commit();
+    counter_with_archmage(&mut runner, archmage, grapeshot);
+
+    let mut events = pass_to_copy_prompt(&mut runner);
+    assert_copy_prompt_from_p1(&runner);
+    events.extend(answer_copy_prompt(&mut runner, Some(TargetRef::Object(b))));
+    assert_copy_prompt_from_p1(&runner);
+    events.extend(answer_copy_prompt(&mut runner, None));
+    events.extend(complete(&mut runner));
+
+    assert_eq!(copy_controllers(&events), [P0; 2]);
+    assert_eq!(
+        zones(&runner, [grapeshot, b]),
+        [Zone::Graveyard, Zone::Battlefield]
+    );
+    assert_eq!(runner.state().objects[&b].damage_marked(Reader::Outside), 1);
+    assert_eq!(lives(&runner), [p0, p1 - 1]);
 }
