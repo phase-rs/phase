@@ -350,7 +350,8 @@ describe("a card on the board stays live", () => {
     const heirloom = gameObjectFactory.artifact().onBattlefield().withId(HEIRLOOM).named("Neglected Heirloom").params({
       incarnation: 1, display_visible_to_viewer: true, attached_to: { type: "Object", data: DELVER }, card_types: { subtypes: ["Equipment"] },
     });
-    show([delver.build(), heirloom.build()]);
+    // Delver of Secrets is 1/1; the Heirloom on it gives +1/+1.
+    show([delver.build({ power: 2, toughness: 2 }), heirloom.build()]);
     render(<>{boardView}<CardTurnLayer /></>);
     await arrive(DELVER);
     await arrive(HEIRLOOM);
@@ -358,7 +359,7 @@ describe("a card on the board stays live", () => {
     // Delver transforms first; the Equipment's own trigger resolves in a later update.
     // Insectile Aberration is 3/2 and the still front-face-up Neglected Heirloom gives it +1/+1.
     show([
-      delver.named("Insectile Aberration").build({ power: 4, toughness: 3, transformed: true }),
+      delver.named("Insectile Aberration").build({ power: 4, toughness: 3, base_power: 3, base_toughness: 2, transformed: true }),
       heirloom.build(),
     ], {
       seq: 1,
@@ -381,7 +382,7 @@ describe("a card on the board stays live", () => {
     // That update arrives while Delver is still closing: its copy and closing half stay the ones already running.
     // Ashmouth Blade gives the equipped creature +3/+3, so the transformed Insectile Aberration is 6/5.
     show([
-      delver.named("Insectile Aberration").build({ power: 6, toughness: 5, transformed: true }),
+      delver.named("Insectile Aberration").build({ power: 6, toughness: 5, base_power: 3, base_toughness: 2, transformed: true }),
       heirloom.named("Ashmouth Blade").build({ transformed: true }),
     ], {
       seq: 2,
@@ -423,8 +424,12 @@ describe("a card on the board stays live", () => {
     }) as DOMRect;
     // The tile is 100×75; the P/T box reaches 3 px past its right and bottom edges.
     vi.spyOn(face, "getBoundingClientRect").mockReturnValue(rect(100, 100, 200, 175));
-    vi.spyOn(face.querySelector<HTMLElement>("[data-permanent-pt]")!, "getBoundingClientRect")
-      .mockReturnValue(rect(150, 150, 203, 178));
+    const mark = face.querySelector<HTMLElement>("[data-permanent-pt]")!;
+    vi.spyOn(mark, "getBoundingClientRect").mockReturnValue(rect(150, 150, 203, 178));
+    let markWidth = 50;
+    let markHeight = 20;
+    Object.defineProperty(mark, "offsetWidth", { configurable: true, get: () => markWidth });
+    Object.defineProperty(mark, "offsetHeight", { configurable: true, get: () => markHeight });
     let width = 100;
     let height = 75;
     Object.defineProperty(face, "offsetWidth", { configurable: true, get: () => width });
@@ -439,13 +444,16 @@ describe("a card on the board stays live", () => {
     // A row that refits its cards grows the tile while it turns: the click area goes with it, and the turn goes on.
     width = 200;
     height = 150;
+    // The box grows by its own layout, not by the card's scale.
+    markWidth = 75;
+    markHeight = 30;
     refitOverhangHits(face);
     expect(face).toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
     expect(face).toHaveAttribute(RING_ATTRIBUTE);
     expect(face).toHaveAttribute(TURNING_ATTRIBUTE);
     expect(copy(TRICKSTER)).not.toBeNull();
     expect(face.style.getPropertyValue("--turn-hit-outset")).toBe("-3px");
-    expect(face.style.getPropertyValue("--turn-hit-clip")).toContain("M100 100h106v56h-106Z");
+    expect(face.style.getPropertyValue("--turn-hit-clip")).toContain("M126.5 114h79.5v42h-79.5Z");
   });
 
   it("leaves the attack arrow still while Moonmist turns the attacker over", async () => {
@@ -482,7 +490,7 @@ describe("a card on the board stays live", () => {
     show([cathar.build(), exiled], { state });
     render(<>{boardView}<CardTurnLayer /></>);
     await arrive(CATHAR);
-    show([cathar.named("Moonrage Brute").build({ power: 3, toughness: 3, transformed: true }), exiled], {
+    show([cathar.named("Moonrage Brute").build({ power: 3, toughness: 3, color: ["Red"], transformed: true }), exiled], {
       state, events: [{ type: "Transformed", data: { object_id: CATHAR } }],
     });
     await arrive(CATHAR);

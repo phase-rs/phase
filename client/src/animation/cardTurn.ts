@@ -250,6 +250,7 @@ export function mirrorTilePaint(tile: HTMLElement, ring: HTMLElement): void {
 
 /** Forgets the grown click area of a tile. */
 export function dropOverhangHits(tile: HTMLElement): void {
+  for (const { mark } of overhangs.get(tile)?.boxes ?? []) resizes?.unobserve(mark);
   overhangs.delete(tile);
   resizes?.unobserve(tile);
   tile.removeAttribute(TURN_OVERHANG_ATTRIBUTE);
@@ -265,7 +266,7 @@ interface Overhang {
   height: number;
   radius: number;
   out: number;
-  boxes: { left: number; top: number; width: number; height: number }[];
+  boxes: { left: number; top: number; width: number; height: number; mark: HTMLElement; layout: [number, number] }[];
 }
 const overhangs = new WeakMap<HTMLElement, Overhang>();
 /** Tells of a resize once layout is done, so no frame has to force one to ask. */
@@ -273,7 +274,10 @@ let resizes: ResizeObserver | null = null;
 function watchSize(tile: HTMLElement): void {
   if (typeof ResizeObserver === "undefined") return;
   resizes ??= new ResizeObserver((entries) => {
-    for (const { target } of entries) refitOverhangHits(target as HTMLElement);
+    for (const { target } of entries) {
+      const tile = target.closest<HTMLElement>("[data-permanent-card]");
+      if (tile) refitOverhangHits(tile);
+    }
   });
   resizes.observe(tile);
 }
@@ -294,12 +298,12 @@ function drawOverhang(tile: HTMLElement, measured: Overhang, sx: number, sy: num
     + `V${px(bottom - radius)}${corner(right - radius, bottom)}H${px(near + radius)}${corner(near, bottom - radius)}`
     + `V${px(near + radius)}${corner(near + radius, near)}Z`;
   // A mark that sticks out keeps its overhang: it is set a fixed distance past the tile's edge.
-  // Only its own size follows the card.
+  // Its own size is read from its layout, since its text is clamped and does not scale with the card.
   const along = (start: number, size: number, drawn: number, from: number, to: number, scale: number) =>
     start < 0 ? start : start + size > from ? to + (start + size - from) - drawn : start * scale;
   const rects = measured.boxes.map((box) => {
-    const w = box.width * sx;
-    const h = box.height * sy;
+    const w = box.width * (box.mark.offsetWidth / box.layout[0] || 1);
+    const h = box.height * (box.mark.offsetHeight / box.layout[1] || 1);
     const x = along(box.left, box.width, w, measured.width, width, sx);
     const y = along(box.top, box.height, h, measured.height, height, sy);
     return `M${px(out + x)} ${px(out + y)}h${px(w)}v${px(h)}h${px(-w)}Z`;
@@ -340,6 +344,8 @@ function addOverhangHits(tile: HTMLElement): void {
       top: (box.top - tileBox.top) / zoom,
       width: box.width / zoom,
       height: box.height / zoom,
+      mark,
+      layout: [mark.offsetWidth, mark.offsetHeight] as [number, number],
     };
   });
   tile.style.transform = transform;
@@ -359,6 +365,7 @@ function addOverhangHits(tile: HTMLElement): void {
   overhangs.set(tile, measured);
   drawOverhang(tile, measured, 1, 1);
   watchSize(tile);
+  for (const { mark } of over) watchSize(mark);
   tile.setAttribute(TURN_OVERHANG_ATTRIBUTE, "");
 }
 

@@ -318,7 +318,7 @@ async function turnTo(page: Page, half: "closing" | "opening", share: number) {
 }
 
 /** The resting points of the same part while its turn is held edge-on, for a tile the row has resized. */
-async function restingOverhang(page: Page, part: string): Promise<Hits["at"]> {
+async function restingOverhang(page: Page, part: string): Promise<Hits["at"] & { high: [number, number] }> {
   return page.evaluate(({ host, aura, part }) => {
     const turning = window as unknown as Turning;
     const times = turning.__turn.map((animation) => animation.currentTime);
@@ -328,7 +328,9 @@ async function restingOverhang(page: Page, part: string): Promise<Hits["at"]> {
     const box = document.querySelector(part)!.getBoundingClientRect();
     turning.__turn.forEach((animation, index) => { animation.currentTime = times[index]; });
     const y = box.top + box.height / 2;
-    return { face: [box.right - 0.5, y], peek: [(box.right + behind.right) / 2, y] } as Hits["at"];
+    // `high` is near the top of the overhang, where a box scaled short would miss it.
+    return { face: [box.right - 0.5, y], peek: [(box.right + behind.right) / 2, y], high: [box.right - 0.5, box.top + 3] } as
+      Hits["at"] & { high: [number, number] };
   }, { host: `[data-permanent-card="${CARD}"]`, aura: `[data-permanent-card="${RANCOR}"]`, part });
 }
 
@@ -464,7 +466,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     await holdTurn(page);
     const { deliver, picks } = await join(page, boardState([
       permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor,
-    ], true), TRICKSTER);
+    ], false), TRICKSTER);
     const host = `[data-permanent-card="${CARD}"]`;
     const tile = page.locator(host);
     const before = (await tile.boundingBox())!;
@@ -498,6 +500,10 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     picked.push({ Object: CARD });
     await expect.poll(picks, "card CARD at its new overhang").toEqual(picked);
     await page.waitForTimeout(250);
+    await page.touchscreen.tap(at.high[0] - 1, at.high[1]);
+    picked.push({ Object: CARD });
+    await expect.poll(picks, "card CARD near the top of its new overhang").toEqual(picked);
+    await page.waitForTimeout(250);
     await page.touchscreen.tap(...edge);
     picked.push({ Object: RANCOR });
     await expect.poll(picks, "card RANCOR on the exposed strip").toEqual(picked);
@@ -507,7 +513,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     const companions = [
       { name: "Grizzly Bears", subtypes: ["Bear"], color: "Green" },
       { name: "Silvercoat Lion", subtypes: ["Cat"], color: "White" },
-      { name: "Grey Ogre", subtypes: ["Ogre"], color: "Red" },
+      { name: "Gray Ogre", subtypes: ["Ogre"], color: "Red" },
       { name: "Runeclaw Bear", subtypes: ["Bear"], color: "Green" },
       { name: "Balduvian Bears", subtypes: ["Bear"], color: "Green" },
       { name: "Bear Cub", subtypes: ["Bear"], color: "Green" },
@@ -521,9 +527,9 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
       color: ["Blue"], base_color: ["Blue"], power: 4, attachments: [RANCOR],
     });
     await holdTurn(page);
-    const { deliver, picks } = await join(page, boardState([
+    const { deliver } = await join(page, boardState([
       permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor, ...companions,
-    ], true), TRICKSTER);
+    ], false), TRICKSTER);
     const host = `[data-permanent-card="${CARD}"]`;
     const tile = page.locator(host);
     const before = (await tile.boundingBox())!;
@@ -533,8 +539,9 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     await turnTo(page, "closing", 0.99);
     const clip = await tile.evaluate((node) => (node as HTMLElement).style.getPropertyValue("--turn-hit-clip"));
 
-    // One more creature joins the row, so the row refits its cards smaller; the turn goes on.
-    deliver(boardState([turned, rancor, ...companions, newcomer], true), []);
+    // Craw Wurm, cast before the Trickster turned up, resolves once the trigger has: one more creature
+    // joins the row, so the row refits its cards smaller, and the turn goes on.
+    deliver(boardState([turned, rancor, ...companions, newcomer], false), []);
     await page.waitForFunction(({ selector, width }) => {
       const box = document.querySelector(selector)?.getBoundingClientRect();
       return box !== undefined && box.width < width - 2;
@@ -548,14 +555,13 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     const at = await restingOverhang(page, `${host} [data-card-label="power"]`);
     const edge = await edgeMidpoint(page);
     const overlap: [number, number] = [at.face[0] - 1, at.face[1]];
-    const picked: { Object: number }[] = [];
-    await page.touchscreen.tap(...overlap);
-    picked.push({ Object: CARD });
-    await expect.poll(picks, "card CARD at its new overhang").toEqual(picked);
-    await page.waitForTimeout(250);
-    await page.touchscreen.tap(...edge);
-    picked.push({ Object: RANCOR });
-    await expect.poll(picks, "card RANCOR on the exposed strip").toEqual(picked);
+    const ownerAt = (point: [number, number]) => page.evaluate(([x, y]) => {
+      const card = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-permanent-card]");
+      return card ? Number(card.dataset.permanentCard) : null;
+    }, point);
+    expect(await ownerAt(overlap), "the new overhang").toBe(CARD);
+    expect(await ownerAt([at.high[0] - 1, at.high[1]]), "near the top of the new overhang").toBe(CARD);
+    expect(await ownerAt(edge), "the exposed strip").toBe(RANCOR);
   });
 
   for (const spot of ["inside the tile", "on the overhang"] as const) {
