@@ -38116,6 +38116,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
     ($view:ident, $live:ident, started_static_effects) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
+    ($view:ident, $live:ident, exile_window_memo) => {};
     ($view:ident, $live:ident, replacement_destructions) => {};
     ($view:ident, $live:ident, detached_staged_entry) => {};
     ($view:ident, $live:ident, $field:ident) => {
@@ -38376,6 +38377,10 @@ declare_game_state! {
     /// every continuation and trigger journal authoritative.
     #[serde(skip)]
     pub(crate) pre_entry_board_cache: crate::game::pre_entry_view::PreEntryBoardCache,
+    /// CR 601.2b: the X ranges already searched for, checked against the board that asks.
+    /// Never serialized or compared.
+    #[serde(skip)]
+    pub(crate) exile_window_memo: crate::game::exile_window_memo::ExileWindowMemo,
     /// CR 111.1 + CR 603.6a: the tokens the copy-token resolution being drained
     /// inline has already created, which enter in one event with the token it is
     /// creating now (`token_copy::publish_committed_copy_tokens`). `None` outside
@@ -52293,6 +52298,7 @@ impl GameState {
             active_simultaneous_entrants: Vec::new(),
             active_departure_combat: None,
             pre_entry_board_cache: Default::default(),
+            exile_window_memo: Default::default(),
             active_copy_token_resolution_tokens: None,
             active_casting_permission_index: None,
             active_exile_cast_route: None,
@@ -57197,6 +57203,7 @@ impl GameState {
             active_simultaneous_entrants: _,
             active_departure_combat: _,
             pre_entry_board_cache: _,
+            exile_window_memo: _,
             active_copy_token_resolution_tokens: _,
             active_casting_permission_index: _,
             active_exile_cast_route: _,
@@ -58610,6 +58617,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         active_simultaneous_entrants: _,
         active_departure_combat: _,
         pre_entry_board_cache: _,
+        exile_window_memo: _,
         active_copy_token_resolution_tokens: _,
         active_casting_permission_index: _,
         active_exile_cast_route: _,

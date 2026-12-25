@@ -49,6 +49,7 @@ use super::casting::{
     emit_targeting_events, sacrifice_cost_bounds, DiscardCostRoute, DiscardCostSelection,
 };
 use super::engine::EngineError;
+use super::exile_window_memo::{ExileWindowMemo, ExileWindowQuestion};
 use super::mana_abilities;
 use super::mana_payment;
 use super::mana_sources::{self, ManaSourceOption, SourceColorCapability};
@@ -3000,21 +3001,17 @@ fn graveyard_exile_supply(
     let filter = super::cost_payability::cost_filter_before_x_announcement(filter);
     let ctx = super::filter::FilterContext::from_source_with_controller(source_id, player)
         .with_granting_object(granting_object);
-    // CR 613.1d: an effect can give a card the same type in both zones
-    // (Biotransference), so what matches as it is now counts too if there is one.
-    // The search still pays on real boards.
+    // CR 613.1d: only the graveyard itself shows what a card is there once an effect sets
+    // types or colors of cards in it (Biotransference), so then every card counts and the
+    // search decides on real boards.
     let mut types_reach_graveyard = None;
-    reachable.retain(|&(card, permanent)| {
+    reachable.retain(|&(card, _)| {
         filter.as_ref().is_none_or(|filter| {
-            let matches = |object: &super::game_object::GameObject| {
-                super::filter::matches_target_filter_on_object(state, object, filter, &ctx)
-            };
             let arrival = as_graveyard_card(state, card);
-            matches(&arrival)
+            super::filter::matches_target_filter_on_object(state, &arrival, filter, &ctx)
                 || changes_own_type_in_graveyard(&arrival)
-                || (*types_reach_graveyard
+                || *types_reach_graveyard
                     .get_or_insert_with(|| super::layers::type_effect_reaches_graveyard(state))
-                    && matches(&placed_in_graveyard(state.objects[&permanent].clone())))
         })
     });
     let (arrivals, mut arriving_as): (Vec<_>, Vec<_>) = reachable.into_iter().unzip();
@@ -3043,7 +3040,10 @@ fn as_graveyard_card(state: &GameState, id: ObjectId) -> super::game_object::Gam
         Zone::Graveyard,
     );
     card.revert_layered_characteristics_to_base();
-    placed_in_graveyard(card)
+    // allow-raw-zone: a detached copy for filter matching; the object itself does not move.
+    card.zone = Zone::Graveyard;
+    card.controller = card.owner;
+    card
 }
 
 /// CR 113.6b + CR 613.1d: whether an ability of `card` sets its own types or colors in
@@ -3059,14 +3059,6 @@ fn changes_own_type_in_graveyard(card: &super::game_object::GameObject) -> bool 
                 .iter()
                 .any(|modification| matches!(modification.layer(), Layer::Type | Layer::Color))
     })
-}
-
-/// The detached copy `card` in its owner's graveyard, otherwise unchanged.
-fn placed_in_graveyard(mut card: super::game_object::GameObject) -> super::game_object::GameObject {
-    // allow-raw-zone: a detached copy for filter matching; the object itself does not move.
-    card.zone = Zone::Graveyard;
-    card.controller = card.owner;
-    card
 }
 
 /// The mana an activation pays with `x` announced.
@@ -3277,7 +3269,8 @@ impl GraveyardExileX<'_> {
 /// activate after announcing it, which can put cards there or exile them. `min` and
 /// `max` are what the graveyard and the mana allow separately. An X above that is
 /// offered only when a way to pay it was found, and one within it is withheld only
-/// when none can exist. `copies` bounds the search.
+/// when none can exist. `copies` bounds the search. `None`: the
+/// mana window changes nothing, so there was nothing to search.
 fn graveyard_exile_x_range(
     state: &GameState,
     player: PlayerId,
@@ -3285,14 +3278,13 @@ fn graveyard_exile_x_range(
     mana_max: u32,
     (min, max): (u32, u32),
     copies: u32,
-) -> (u32, u32) {
-    let unchanged = (min, max);
+) -> Option<(u32, u32)> {
     let Some(residual) = pending
         .activation_cost
         .as_ref()
         .filter(|_| pending.activation_ability_index.is_some())
     else {
-        return unchanged;
+        return None;
     };
     let mut exile = None;
     let mut other_legs = 0;
@@ -3304,11 +3296,11 @@ fn graveyard_exile_x_range(
         }
     });
     let Some(exile) = exile.filter(|_| other_legs == 0) else {
-        return unchanged;
+        return None;
     };
     // CR 601.2g: only a mana payment opens the window.
     if pending.cost.is_without_paying_mana() {
-        return unchanged;
+        return None;
     }
     let snapshot = pending.activation_cost_snapshot.as_deref();
     // CR 601.2f: the price still depends on targets that aren't chosen yet.
@@ -3320,7 +3312,7 @@ fn graveyard_exile_x_range(
             }
         )
     }) {
-        return unchanged;
+        return None;
     }
     // CR 613.1: what follows reads each object's types and mana abilities.
     let mut flushed;
@@ -3345,7 +3337,7 @@ fn graveyard_exile_x_range(
         filter,
     );
     if !supply.depends_on_mana_window() {
-        return unchanged;
+        return None;
     }
     let floor = pending.ability.min_x_value;
     let x_is_mana_value = graveyard_exile_mana_value_x(exile).is_some();
@@ -3374,7 +3366,7 @@ fn graveyard_exile_x_range(
         candidates.retain(|x| (min..=max).contains(x));
     }
     if candidates.is_empty() {
-        return unchanged;
+        return None;
     }
 
     let payers = supply
@@ -3403,9 +3395,9 @@ fn graveyard_exile_x_range(
         search.mark_inconclusive();
     }
     let found = query.search(state, &mut search);
-    let floor_only = if min <= max { (min, min) } else { unchanged };
+    let floor_only = if min <= max { (min, min) } else { (min, max) };
     if search.is_conclusive() {
-        return found.unwrap_or(floor_only);
+        return Some(found.unwrap_or(floor_only));
     }
     let ceiling = mana_sources::mana_ceiling(state, player, &excluded);
     let mut offered = query.candidates.iter().copied().filter(|&x| {
@@ -3415,9 +3407,36 @@ fn graveyard_exile_x_range(
                     .as_ref()
                     .is_some_and(|ceiling| query.is_ruled_out(x, ceiling, state)))
     });
-    match offered.next() {
+    Some(match offered.next() {
         Some(least) => (least, offered.next_back().unwrap_or(least)),
         None => floor_only,
+    })
+}
+
+/// CR 601.2b + CR 733.1: [`graveyard_exile_x_range`] of the pending activation, searched for
+/// once per board however often the player cancels and announces again. A new search also
+/// returns the memo to keep.
+fn graveyard_exile_x_range_once(
+    state: &GameState,
+    pending: &PendingCast,
+    question: ExileWindowQuestion,
+) -> ((u32, u32), Option<ExileWindowMemo>) {
+    if let Some(range) = state.exile_window_memo.recall(state, question) {
+        return (range, None);
+    }
+    match graveyard_exile_x_range(
+        state,
+        question.player,
+        pending,
+        question.mana_max,
+        question.separately,
+        super::casting::EXILE_WINDOW_CLONE_BUDGET,
+    ) {
+        Some(range) => {
+            let memo = state.exile_window_memo.with_answer(state, question, range);
+            (range, Some(memo))
+        }
+        None => (question.separately, None),
     }
 }
 
@@ -26860,14 +26879,18 @@ pub fn enter_payment_step(
             let max = tap_x_max.map_or(max, |tap_max| max.min(tap_max));
             let max =
                 tighten_activation_tap_x_max(state, player, pending, &excluded_sources, min, max);
-            let (min, max) = graveyard_exile_x_range(
+            let ((min, max), searched) = graveyard_exile_x_range_once(
                 state,
-                player,
                 pending,
-                mana_max,
-                (min, max),
-                super::casting::EXILE_WINDOW_CLONE_BUDGET,
+                ExileWindowQuestion {
+                    player,
+                    mana_max,
+                    separately: (min, max),
+                },
             );
+            if let Some(memo) = searched {
+                state.exile_window_memo = memo;
+            }
             if min > max {
                 let pending_for_cancel = pending.clone();
                 state.pending_cast = None;
@@ -42455,7 +42478,7 @@ its replicate cost was paid.)\nDraw a card.";
         for copies in [0, super::super::casting::EXILE_WINDOW_CLONE_BUDGET] {
             assert_eq!(
                 graveyard_exile_x_range(state, P0, pending_cast, u32::MAX, (0, 5), copies),
-                (0, 5),
+                Some((0, 5)),
                 "{copies} copies"
             );
         }

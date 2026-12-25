@@ -327,6 +327,17 @@ fn authority_matrix() -> Value {
             "rebuild_entry": "crate::game::layers::evaluate_layers",
             "derivability": "Every full layer pass replaces the set from the static effects that started in that pass; incremental passes never write it, and it is never serialized, so no command carries it."
         }));
+    // The compressed P0 snapshot predates the memo of announced X ranges
+    // (`exile_window_memo`), a serde-skipped cache.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "exile_window_memo",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::casting_costs::graveyard_exile_x_range_once",
+            "derivability": "Each X range is kept with the board it was searched on and reused only on a board that serializes alike; a missing one is searched again. Never serialized, and the viewer projection clears it on its clone, so no command carries it."
+        }));
     // The resolution_stack row owns the rules operands of frame transitions.
     // The nested pending_look, predecessor_look and completed_look are derived
     // DisplayOnly values. record_frame_transition omits them from the journal

@@ -1644,6 +1644,39 @@ fn invalid_cast_undo_rules(error: serde_json::Error) -> EngineError {
     EngineError::InvalidAction(format!("Invalid cast undo object rules: {error}"))
 }
 
+/// CR 733.1: whether `after` is the game `before` was, apart from what a cancelled
+/// activation leaves behind (the allocators and the journal), the order of a hand, and each
+/// seat's settings for passing priority. No cost or mana ability depends on those. A board
+/// that can't be compared counts as changed.
+pub(super) fn boards_differ_only_in_records(before: &GameState, after: &GameState) -> bool {
+    let members = CastUndoMembers::changed(before, after, &[]);
+    cast_undo_edits(before, after, &[], |side| {
+        cast_undo_projected_value(side, &members, CastUndoForm::Exact)
+    })
+    .is_ok_and(|edits| edits.iter().all(is_record_edit))
+}
+
+fn is_record_edit(edit: &SpellCastUndo) -> bool {
+    match edit {
+        SpellCastUndo::Hand { removed, added, .. } => removed.is_empty() && added.is_empty(),
+        SpellCastUndo::Value { path, .. } | SpellCastUndo::Splice { path, .. } => {
+            path.first().is_some_and(|member| {
+                [
+                    JOURNAL_KEY,
+                    "cancelled_casts",
+                    "active_interaction_slots",
+                    "auto_pass",
+                    "phase_stops",
+                    "priority_passing_modes",
+                    "priority_passing_returns",
+                    "priority_passing_interrupted",
+                ]
+                .contains(&member.as_str())
+            })
+        }
+    }
+}
+
 fn cast_undo_preserves(field: &str) -> bool {
     [
         "state_revision",

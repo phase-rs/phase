@@ -1480,6 +1480,49 @@ fn winter_exiles_a_creature_card_that_a_static_makes_an_artifact_there() {
     }
 }
 
+/// Song of the Dryads ("Enchanted permanent is a colorless Forest land.") ends for Grizzly Bears once
+/// Squandered Resources ("Sacrifice a land: Add one mana of any type the sacrificed land could
+/// produce.") sacrifices it, so only in the graveyard is it a creature card, and thus Biotransference's
+/// artifact.
+#[test]
+fn winter_exiles_a_card_that_is_a_land_until_it_is_sacrificed() {
+    let mana = [
+        ManaType::Green,
+        ManaType::Blue,
+        ManaType::Black,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Green,
+    ];
+    for (enchantment, range) in [(Some("Biotransference"), (0, 1)), (None, (0, 0))] {
+        let (mut b, (extra, song)) = board_with(WINTER, &[], &mana, |s| {
+            let extra = permanents(s, &["Squandered Resources", "Grizzly Bears"]);
+            permanents(s, enchantment.as_slice());
+            let song = s.add_real_card(P0, "Song of the Dryads", Zone::Hand, db());
+            (extra, song)
+        });
+        let (resources, bears) = (extra[0], extra[1]);
+        b.runner.cast(song).target_object(bears).resolve();
+        let types = &b.runner.state().objects[&bears].card_types.core_types;
+        assert_eq!(types, &[CoreType::Land]);
+        assert_eq!(b.mana_left(), 3);
+
+        b.activate_manually();
+        assert_eq!(b.x_range(), range, "{enchantment:?}");
+        if enchantment.is_none() {
+            continue;
+        }
+        b.choose_x(1);
+        b.make_mana(resources, "Sacrifice a land", ManaType::Green, Some(bears));
+        assert_eq!(b.zones(&[bears]), [Zone::Graveyard]);
+        b.pass();
+        assert_eq!(b.exile_prompt(), (vec![bears], 1));
+        b.exile(&[bears]);
+        b.resolve();
+        assert_eq!(b.zones(&[bears]), [Zone::Exile]);
+    }
+}
+
 /// "As long as Grist isn't on the battlefield, it's a 1/1 Insect creature in addition to its other
 /// types." Skirge Familiar ("Discard a card: Add {B}.") puts that creature card into the graveyard.
 #[test]
@@ -1726,4 +1769,84 @@ fn announcing_x_makes_a_bounded_number_of_copies() {
         with <= without + 64 + 16,
         "{with} copies against {without} without Krark-Clan Ironworks"
     );
+}
+
+/// Take back the activation at its X announcement.
+fn cancel(b: &mut Board) {
+    b.runner
+        .act(GameAction::CancelCast)
+        .expect("the activation can be cancelled");
+}
+
+/// CR 601.2b + CR 733.1: announcing X again after a cancel reuses the range already searched for, also
+/// in a copy of the game.
+#[test]
+fn announcing_x_again_after_a_cancel_does_not_search_again() {
+    let mut names = vec!["Krark-Clan Ironworks"];
+    names.extend(["Sol Ring"; 12]);
+    let (mut b, _) = board_with(WINTER, &["Mind Stone"; 5], &WINTER_FULL, |s| {
+        permanents(s, &names)
+    });
+    // The first action also settles the layers of the scenario's board.
+    b.activate();
+    cancel(&mut b);
+    b.runner = GameRunner::from_state(b.runner.state().clone());
+    let first = copies(|| b.activate());
+    let range = b.x_range();
+    assert!(first > 20, "the board needs a search: {first} copies");
+    let again = copies(|| {
+        for _ in 0..10 {
+            cancel(&mut b);
+            b.activate();
+            assert_eq!(b.x_range(), range);
+        }
+    });
+    assert!(again <= 10, "{again} copies for ten more announcements");
+
+    cancel(&mut b);
+    b.runner = GameRunner::from_state(b.runner.state().clone());
+    let copied = copies(|| b.activate());
+    assert_eq!(b.x_range(), range);
+    assert!(copied <= 1, "{copied} copies in a copy of the game");
+}
+
+/// A range searched for before is not offered once the board pays for another one: Ornithopter ({0}) is
+/// one more artifact for Krark-Clan Ironworks ("Sacrifice an artifact: Add {C}{C}."), and Alpha Myr
+/// ({2}) takes the mana Osgir would have paid X = 2 with.
+#[test]
+fn a_changed_board_gets_a_fresh_x_range() {
+    for (source, graveyard, mana, outlet, spell, before, after) in [
+        (
+            WINTER,
+            &[][..],
+            &WINTER_FULL[..],
+            "Krark-Clan Ironworks",
+            "Ornithopter",
+            (0, 1),
+            (0, 2),
+        ),
+        (
+            OSGIR,
+            &["Sol Ring", "Mind Stone"],
+            &colorless::<2>(),
+            PETAL,
+            "Alpha Myr",
+            (1, 2),
+            (1, 1),
+        ),
+    ] {
+        let (mut b, card) = board_with(source, graveyard, mana, |s| {
+            permanents(s, &[outlet]);
+            s.add_real_card(P0, spell, Zone::Hand, db())
+        });
+        for _ in 0..2 {
+            b.activate();
+            assert_eq!(b.x_range(), before, "{source}");
+            cancel(&mut b);
+        }
+        b.runner.cast(card).resolve();
+        assert_eq!(b.zones(&[card]), [Zone::Battlefield]);
+        b.activate();
+        assert_eq!(b.x_range(), after, "{source} after {spell}");
+    }
 }
