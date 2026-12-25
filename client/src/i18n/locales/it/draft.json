@@ -163,6 +163,18 @@
     "draftSet": "Drafta {{name}}",
     "fillRemaining_one": "Riempi l'ultima busta con {{name}}",
     "fillRemaining_other": "Riempi le {{count}} buste rimanenti con {{name}}",
+    "searchPlaceholder": "Cerca per nome o codice",
+    "filterLabel": "Filtra i set",
+    "noMatches": "Nessun set corrisponde.",
+    "categories": {
+      "all": "Tutti",
+      "recent": "Recenti",
+      "standard": "Standard",
+      "masters": "Masters",
+      "remastered": "Remastered"
+    },
+    "fillTile": "Riempi {{count}}",
+    "fillOpenPacks": "Riempi {{count}} buste libere con {{name}}",
     "startDraft": "Inizia draft",
     "startSealed": "Inizia sealed"
   },

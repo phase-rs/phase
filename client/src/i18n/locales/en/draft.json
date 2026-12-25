@@ -163,6 +163,18 @@
     "draftSet": "Draft {{name}}",
     "fillRemaining_one": "Fill the last pack with {{name}}",
     "fillRemaining_other": "Fill the remaining {{count}} packs with {{name}}",
+    "searchPlaceholder": "Search sets or codes",
+    "filterLabel": "Filter sets",
+    "noMatches": "No sets match.",
+    "categories": {
+      "all": "All",
+      "recent": "Recent",
+      "standard": "Standard",
+      "masters": "Masters",
+      "remastered": "Remastered"
+    },
+    "fillTile": "Fill {{count}}",
+    "fillOpenPacks": "Fill {{count}} open packs with {{name}}",
     "startDraft": "Start Draft",
     "startSealed": "Start Sealed"
   },
