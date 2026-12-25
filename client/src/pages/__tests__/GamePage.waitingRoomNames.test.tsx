@@ -1,6 +1,7 @@
 /**
  * Two server rooms, one after the other in one tab: the real page, GameProvider
- * and WebSocketAdapter. Only the server and what draws a board are simulated.
+ * and WebSocketAdapter. The server is simulated; the board, the local engine,
+ * card data and sound are left out.
  */
 import "fake-indexeddb/auto";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
@@ -85,7 +86,7 @@ const board = gameStateFactory.withPlayers(0, 1, 2).priority(0).build();
 const fullKey = (code: string) => ({ game_code: code, generation: 1 });
 const started = (code: string, names: string[]) => ({
   state_revision: 1, state: board, your_player: 0, player_token: `${code}-token`,
-  full_key: fullKey(code), player_names: names,
+  full_key: fullKey(code), player_names: names, opponent_name: names[2],
 });
 const away = (code: string) => ({ full_key: fullKey(code), seats: [{ player: 2, grace_seconds: 60 }] });
 const route = (id: string, code: string) =>
@@ -145,6 +146,7 @@ it("never names a player of the last room in the next one's waiting room, and na
     first.receive("AwaitedSeats", away("ROOM01"));
   });
   await waitFor(() => expect(label()).toBe("Ben disconnected"));
+  expect(useMultiplayerStore.getState().opponentDisplayName).toBe("Ben");
 
   await act(async () => { await navigate("/"); });
   expect(label()).toBeUndefined();
@@ -154,14 +156,17 @@ it("never names a player of the last room in the next one's waiting room, and na
   try {
     await act(async () => { await navigate(route("second", "ROOM02")); });
     const second = await room("ROOM02");
-    // The room still waits to fill: a seat and the list, but no names yet.
+    // The room still waits to fill: a seat, a first state and the list, but no names yet.
     await act(async () => {
       second.receive("SessionAttached", {
         game_code: "ROOM02", player_id: 0, player_token: "ROOM02-token", full_key: fullKey("ROOM02"),
       });
+      second.receive("StateUpdate", { state_revision: 0, state: board, events: [], full_key: fullKey("ROOM02") });
       second.receive("AwaitedSeats", away("ROOM02"));
     });
     expect(label()).toBe("Opp 3 disconnected");
+    // The plate of the only opponent reads this one.
+    expect(useMultiplayerStore.getState().opponentDisplayName).toBeNull();
 
     await act(async () => {
       second.receive("GameStarted", started("ROOM02", ["Me", "Cid", "Ana"]));
