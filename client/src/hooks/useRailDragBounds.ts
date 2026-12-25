@@ -23,16 +23,19 @@ export function useRailDragBounds(enabled: boolean): WidgetReleaseLimits | undef
       const room = board.getBoundingClientRect();
       if (!box.width || !room.width) return;
       const { transform } = getComputedStyle(rail);
-      // Where the rail would stand with no drag: its painted edges less the drag's translation.
-      const matrix = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
-      const anchorLeft = box.left - matrix.e;
-      const anchorTop = box.top - matrix.f;
+      // Where a box would stand with no drag: its painted edge less the drag's translation.
+      const { e: dx, f: dy } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+      // A rail enlarged past the board's width cannot be kept inside it whole: then its action
+      // controls are, and the dock is allowed only if it keeps them inside.
+      const controls = rail.querySelector("[data-mobile-action-right]")?.getBoundingClientRect();
+      const across = (box.width > room.width + 1 && controls) || box;
+      const edges = [room.left - (across.left - dx), room.right - (across.right - dx), ...(across === box ? [0] : [])];
       // The board column clips, so a control past one of its edges can take focus and not be seen.
       const next = {
-        left: Math.min(0, Math.round(room.left - anchorLeft)),
-        right: Math.max(0, Math.round(room.right - box.width - anchorLeft)),
-        top: Math.min(0, Math.round(room.top - anchorTop)),
-        bottom: Math.max(0, Math.round(room.bottom - box.height - anchorTop)),
+        left: Math.round(Math.min(...edges)),
+        right: Math.round(Math.max(...edges)),
+        top: Math.min(0, Math.round(room.top - (box.top - dy))),
+        bottom: Math.max(0, Math.round(room.bottom - (box.bottom - dy))),
       };
       setLimits((prev) => (prev && prev.left === next.left && prev.right === next.right
         && prev.top === next.top && prev.bottom === next.bottom ? prev : next));
@@ -40,6 +43,9 @@ export function useRailDragBounds(enabled: boolean): WidgetReleaseLimits | undef
     const schedule = () => { frame ||= requestAnimationFrame(measure); };
     const observer = new ResizeObserver(schedule);
     observer.observe(rail);
+    // A full-width rail keeps its size while its controls change theirs.
+    const controls = rail.querySelector("[data-mobile-action-right]");
+    if (controls) observer.observe(controls);
     observer.observe(board);
     observer.observe(document.documentElement);
     // Flex Layout scales the rail with a transform, which resizes nothing; it arrives as a style write.

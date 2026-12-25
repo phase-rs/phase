@@ -535,6 +535,10 @@ test("a rail dragged to the bottom edge and saved keeps End turn on the board", 
   await page.mouse.move(start.x, 1079, { steps: 6 });
   await page.mouse.up();
   await page.getByRole("button", { name: "Done", exact: true }).click();
+  // The drag happened, and what was saved is where the rail stands.
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.widgets.actionRail);
+  expect(saved.dy).toBeGreaterThan(0);
+  await expect.poll(() => railOffset(page)).toEqual(saved);
 
   expect(await tabToEndTurn(page)).toEqual(seen);
   expect(await scrolledBoxes(page)).toEqual([]);
@@ -565,3 +569,39 @@ test("a rail saved inside the board stays where it was saved", async ({ page }) 
   await expect(page.getByRole("button", { name: /^End turn/ })).toBeEnabled();
   await expect.poll(() => railOffset(page)).toEqual({ dx: -300, dy: -200 });
 });
+
+test.describe("an enlarged rail on a phone held upright", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  for (const dx of [0, -210]) test(`keeps End turn on the board when saved ${dx} px sideways`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await load(page, 7, 0, { flexLayout: { widgets: { actionRail: { dx, dy: 0 } }, scales: { actionRail: 2 } } });
+    expect(await tabToEndTurn(page)).toEqual(seen);
+    expect(await scrolledBoxes(page)).toEqual([]);
+    // A place that already shows it is left alone.
+    if (dx !== 0) expect((await railOffset(page)).dx).toBe(dx);
+  });
+});
+
+/** Whether every button of the widget in `zone` is inside the board column. */
+function buttonsOnBoard(page: Page, zone: string) {
+  return page.locator(`[data-flex-zone='${zone}']`).evaluate((widget) => {
+    const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+    const boxes = Array.from(widget.querySelectorAll("button"), (button) => button.getBoundingClientRect())
+      .filter((box) => box.width > 0 && box.height > 0);
+    return boxes.length > 0 && boxes.every((box) => box.left >= column.left - 1 && box.right <= column.right + 1
+      && box.top >= column.top - 1 && box.bottom <= column.bottom + 1);
+  });
+}
+
+for (const [zone, saved] of [
+  ["playerPiles", { widgets: { playerPiles: { dx: -900, dy: 900 } } }],
+  ["opponentPiles", { widgets: { opponentPiles: { dx: 900, dy: -2000 } } }],
+  ["opponentHud", { opponentHudByTableSize: { oneVsOne: { dx: 2500, dy: -2000 } } }],
+] as const) {
+  test(`${zone} saved off the screen is drawn with its buttons on the board`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await load(page, 7, 0, { flexLayout: saved });
+    await expect.poll(() => buttonsOnBoard(page, zone)).toBe(true);
+    expect(await scrolledBoxes(page)).toEqual([]);
+  });
+}

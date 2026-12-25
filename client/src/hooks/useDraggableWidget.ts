@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type MotionStyle, type MotionValue, type PanInfo, useMotionValue } from "framer-motion";
 
 import { useUiStore } from "../stores/uiStore.ts";
@@ -70,6 +70,65 @@ function useTargetOffset(target: DraggableTarget): WidgetOffset | undefined {
   );
 }
 
+/** The offsets along one axis that keep the span `from`–`to` inside the board. The dock (0) is always
+ *  allowed; a span larger than the board stays docked. */
+function keptOffsets(from: number, to: number, boardFrom: number, boardTo: number): [number, number] {
+  if (to - from > boardTo - boardFrom) return [0, 0];
+  return [Math.min(0, Math.round(boardFrom - from)), Math.max(0, Math.round(boardTo - to))];
+}
+
+/**
+ * Release limits for a widget with none of its own: its buttons stay inside the board column, which
+ * clips, so that none can take focus unseen. Measured on the buttons, not the widget's box, which
+ * may span far more than it draws.
+ */
+function useOwnReleaseLimits(
+  ref: React.RefObject<HTMLDivElement | null>, enabled: boolean,
+): WidgetReleaseLimits | undefined {
+  const [limits, setLimits] = useState<WidgetReleaseLimits>();
+  useEffect(() => {
+    const el = ref.current;
+    const board = el?.closest<HTMLElement>("[data-game-board-column]");
+    if (!enabled || !el || !board || typeof ResizeObserver === "undefined") return;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const boxes = Array.from(el.querySelectorAll("button, a[href], input, select, [tabindex]:not([tabindex='-1'])"))
+        .map((control) => control.getBoundingClientRect())
+        .filter((box) => box.width > 0 && box.height > 0);
+      if (!boxes.length) return setLimits(undefined);
+      const room = board.getBoundingClientRect();
+      const { transform } = getComputedStyle(el);
+      const { e: dx, f: dy } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+      const [left, right] = keptOffsets(
+        Math.min(...boxes.map((box) => box.left)) - dx, Math.max(...boxes.map((box) => box.right)) - dx,
+        room.left, room.right,
+      );
+      const [top, bottom] = keptOffsets(
+        Math.min(...boxes.map((box) => box.top)) - dy, Math.max(...boxes.map((box) => box.bottom)) - dy,
+        room.top, room.bottom,
+      );
+      setLimits((prev) => (prev && prev.left === left && prev.right === right
+        && prev.top === top && prev.bottom === bottom ? prev : { left, right, top, bottom }));
+    };
+    const schedule = () => { frame ||= requestAnimationFrame(measure); };
+    // Sizes only, not every change inside: a popover opening must not move the widget under the pointer.
+    const observer = new ResizeObserver(schedule);
+    for (const watched of [el, board, ...el.children]) observer.observe(watched);
+    // Buttons that arrive later (a pile that fills) come as added nodes; a scale arrives as a style write.
+    const changed = new MutationObserver(schedule);
+    changed.observe(el, { childList: true, subtree: true });
+    changed.observe(el, { attributes: true, attributeFilter: ["style"] });
+    schedule();
+    return () => {
+      observer.disconnect();
+      changed.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [ref, enabled]);
+  return enabled ? limits : undefined;
+}
+
 /** Widgets that support a whole-box `transform: scale()` (the ones with a scale
  *  stepper in the edit toolbar). Their keys are both `FlexWidgetKey` and
  *  `FlexScaleKey`, so the lookup below narrows safely. */
@@ -111,10 +170,12 @@ export function useDraggableWidget(
     screenX: number; screenY: number;
   } | null>(null);
   const { left, right, top, bottom } = offsetBounds ?? {};
-  const limitLeft = releaseLimits?.left;
-  const limitRight = releaseLimits?.right;
-  const limitTop = releaseLimits?.top;
-  const limitBottom = releaseLimits?.bottom;
+  const ownLimits = useOwnReleaseLimits(ref, offsetBounds === undefined && releaseLimits === undefined);
+  const limits = releaseLimits ?? ownLimits;
+  const limitLeft = limits?.left;
+  const limitRight = limits?.right;
+  const limitTop = limits?.top;
+  const limitBottom = limits?.bottom;
   const bounded = offsetBounds !== undefined;
   const measureAnchor = useCallback(() => {
     const el = ref.current;
