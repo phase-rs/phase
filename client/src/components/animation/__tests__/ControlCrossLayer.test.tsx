@@ -1,7 +1,11 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent, GameObject, GameState, ObjectId, PlayerId } from "../../../adapter/types.ts";
+import { CROSS_MS, CROSS_PICTURE_WAIT_MS } from "../../../animation/controlCross.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { getSeatColor } from "../../../hooks/useSeatColor.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -46,21 +50,21 @@ interface TileProps {
   /** Where each seat's row is; by default each seat has its own. */
   top?: (controller: PlayerId) => number;
   grouped?: string;
-  turning?: boolean;
+  /** Whether the seat is held behind a fitting trial's still copy. */
+  held?: boolean;
   tapAngle?: number;
   attached?: ObjectId;
 }
 
-function Tile({ id, top = (seat) => 500 - seat * 200, grouped, turning, tapAngle, attached }: TileProps) {
+function Tile({ id, top = (seat) => 500 - seat * 200, grouped, held, tapAngle, attached }: TileProps) {
   const object = useGameStore((s) => s.gameState?.objects[id]);
   if (!object || object.zone !== "Battlefield") return null;
   const box = `box:${id * 200},${top(object.controller)},120,90`;
-  return (
+  const content = (
     <div
       key={object.controller}
       data-permanent-card={id}
       data-grouped-ids={grouped}
-      data-card-turning={turning ? "" : undefined}
       data-tap-angle={tapAngle}
       title={box}
     >
@@ -75,6 +79,7 @@ function Tile({ id, top = (seat) => 500 - seat * 200, grouped, turning, tapAngle
       {attached !== undefined && <Tile id={attached} top={() => top(object.controller) + 20} />}
     </div>
   );
+  return held ? <div data-seat-held="" style={{ opacity: 0 }}>{content}</div> : content;
 }
 
 const tile = (id: ObjectId = 1) => document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!;
@@ -251,14 +256,6 @@ describe("ControlCrossLayer", () => {
     expect(glows()).toHaveLength(1);
   });
 
-  it("only glows on a tile that is turning its card", () => {
-    show(board(card(1, 0)), [{ id: 1, turning: true }]);
-    commit(board(card(1, 1)), [changed(1)]);
-
-    expect(flights()).toHaveLength(0);
-    expect(glows()).toHaveLength(1);
-  });
-
   it("takes one card out of a pile without the pile's counts, onto a pile it leaves painted", () => {
     show(board(card(1, 0)), [{ id: 1, grouped: "1 2 3" }]);
     commit(board(card(1, 1)), [changed(1)]);
@@ -275,7 +272,59 @@ describe("ControlCrossLayer", () => {
     show(board(card(1, 0), card(2, 0)), [{ id: 1, grouped: "1 2" }]);
     commit(board(card(1, 1), card(2, 1)), [changed(1), changed(2)]);
 
+    expect(flights()).toHaveLength(1);
     expect(flights()[0].textContent).toContain("Goaded");
+  });
+
+  it("takes the card's picture from a held seat as painted", () => {
+    show(board(card(1, 0)), [{ id: 1, held: true }]);
+    commit(board(card(1, 1)), [changed(1)]);
+
+    expect(flights()).toHaveLength(1);
+    const picture = (flights()[0].firstElementChild as HTMLElement).firstElementChild as HTMLElement;
+    expect(picture.style.opacity).toBe("1");
+  });
+
+  it("crosses at most six cards at once and only glows the rest", () => {
+    const ids = [1, 2, 3, 4, 5, 6, 7];
+    show(board(...ids.map((id) => card(id, 0))), ids.map((id) => ({ id })));
+    commit(board(...ids.map((id) => card(id, 1))), ids.map((id) => changed(id)));
+
+    expect(flights()).toHaveLength(6);
+    expect(glows()).toHaveLength(1);
+  });
+
+  it("leaves the landing tile clickable while the copy is in the air", () => {
+    show(board(card(1, 0)));
+    commit(board(card(1, 1)), [changed(1)]);
+
+    const layer = flights()[0];
+    expect(layer).toHaveAttribute("inert");
+    expect(layer.style.pointerEvents).toBe("none");
+    expect(tile()).toHaveAttribute("data-control-crossing");
+    const clicked = vi.fn();
+    tile().addEventListener("click", clicked);
+    tile().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(clicked).toHaveBeenCalledOnce();
+  });
+
+  it("gives up waiting for the landing picture after 1.5 s and glows", async () => {
+    show(board(card(1, 0)));
+    // Subscribed after the layer: the old tile's picture is read while it is still there.
+    const off = useGameStore.subscribe(() => {
+      picturesLoaded = false;
+      off();
+    });
+    commit(board(card(1, 1)), [changed(1)]);
+
+    const limit = CROSS_MS + CROSS_PICTURE_WAIT_MS;
+    await pass(limit - 30);
+    expect(flights()).toHaveLength(1);
+    expect(tile()).toHaveAttribute("data-control-crossing");
+
+    await pass(60);
+    expect(flights()).toHaveLength(0);
+    expect(glows()).toHaveLength(1);
   });
 
   it("keeps the old picture until the tile on the new side has its own", async () => {
@@ -364,5 +413,22 @@ describe("ControlCrossLayer", () => {
 
   it("holds the update back for no beat of its own", () => {
     expect(normalizeEvents([changed(1)])).toEqual([]);
+  });
+
+  describe("stylesheet", () => {
+    const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+
+    it("keeps the still rules out of the seat-fit probe", () => {
+      const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, selectors]) => selectors.includes("[data-control-still]"));
+      const selectors = rules.flatMap(([, list]) => list.split(",").map((selector) => selector.trim()).filter(Boolean));
+      expect(selectors.length).toBeGreaterThanOrEqual(8);
+      for (const selector of selectors) expect(selector).toContain(":not([data-seat-fit-probe] *)");
+    });
+
+    it("hides a crossing tile with opacity alone, not visibility", () => {
+      const rule = /\[data-control-crossing\]\s*\{([^}]*)\}/.exec(css);
+      expect(rule?.[1]).toContain("opacity: 0");
+      expect(rule?.[1]).not.toMatch(/visibility|pointer-events|display/);
+    });
   });
 });

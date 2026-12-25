@@ -22,6 +22,9 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { permanentSurface, type CardPose } from "./cardVfx/cardAnchors.ts";
 
+/** The most cards one update lets cross; the rest only glow. */
+const MAX_FLIGHTS = 6;
+
 /** A permanent this update moves to another player. */
 interface Change {
   id: ObjectId;
@@ -127,12 +130,6 @@ export function ControlCrossLayer() {
           effect.end();
           return;
         }
-        // Another effect has taken the tile over to turn the card.
-        if (current.hasAttribute("data-card-turning")) {
-          effect.end();
-          glow(change, current, pace);
-          return;
-        }
         // The tile's own picture, with what the new side shows on it, once it has loaded.
         if (!repictured && pictured(current)) {
           current.removeAttribute(CROSSING_ATTRIBUTE);
@@ -177,8 +174,7 @@ export function ControlCrossLayer() {
         const host = tile.parentElement?.closest<HTMLElement>("[data-permanent-card]");
         if (host && moving.has(Number(host.dataset.permanentCard))) continue;
         taken.add(tile);
-        if (!from || tile.hasAttribute("data-card-turning")
-          || Math.hypot(to.x - from.pose.x, to.y - from.pose.y) < to.w / 4) glow(change, tile, pace);
+        if (!from || Math.hypot(to.x - from.pose.x, to.y - from.pose.y) < to.w / 4) glow(change, tile, pace);
         else cross(change, from, tile, pace);
       }
     };
@@ -204,26 +200,26 @@ export function ControlCrossLayer() {
         || !before || !after || crossPace() === null) return;
       const movedZone = new Set(next.events.flatMap((event) => (event.type === "ZoneChanged" ? [event.data.object_id] : [])));
       const changed = new Set(next.events.flatMap((event) => (event.type === "ControllerChanged" ? [event.data.object_id] : [])));
+      const flying = new Set<HTMLElement>();
       departures = [...changed].flatMap((id) => {
         const old = before.objects[id];
         const object = after.objects[id];
         if (movedZone.has(id) || old?.zone !== "Battlefield" || object?.zone !== "Battlefield"
           || (old.incarnation ?? 0) !== (object.incarnation ?? 0) || old.controller === object.controller) return [];
-        // Before the tile is copied: a running effect would be copied with it.
-        running.get(id)?.end();
         // The board has not repainted yet: the tile is still on its old side.
         const tile = permanentSurface(id);
         const pose = tile && tilePose(tile);
-        return [{
-          id,
-          incarnation: object.incarnation ?? 0,
-          controller: object.controller,
-          from: tile && pose ? {
+        // Decided before the picture is taken, which is what costs: beyond the limit a card only glows.
+        let from: Departure["from"] = null;
+        if (tile && pose && !flying.has(tile) && flying.size < MAX_FLIGHTS) {
+          flying.add(tile);
+          from = {
             pose,
             picture: pictureOf(tile, (member) => changed.has(member) && after.objects[member]?.controller === object.controller),
             pictured: pictured(tile),
-          } : null,
-        }];
+          };
+        }
+        return [{ id, incarnation: object.incarnation ?? 0, controller: object.controller, from }];
       });
     });
 

@@ -2957,20 +2957,20 @@ button.permanent-count-badge:hover {
 
 /* The board glides a permanent to its new seat by its layoutId; the card in the air replaces that. !important beats the
    inline transform, so the tilt is repeated here for each tap angle (tapGeometry.ts). */
-[data-control-still],
-[data-control-still] [data-permanent-card] {
+[data-control-still]:not([data-seat-fit-probe] *),
+[data-control-still]:not([data-seat-fit-probe] *) [data-permanent-card] {
   transform: none !important;
 }
-[data-control-still][data-tap-angle="8"],
-[data-control-still] [data-permanent-card][data-tap-angle="8"] {
+[data-control-still]:not([data-seat-fit-probe] *)[data-tap-angle="8"],
+[data-control-still]:not([data-seat-fit-probe] *) [data-permanent-card][data-tap-angle="8"] {
   transform: rotate(8deg) !important;
 }
-[data-control-still][data-tap-angle="12"],
-[data-control-still] [data-permanent-card][data-tap-angle="12"] {
+[data-control-still]:not([data-seat-fit-probe] *)[data-tap-angle="12"],
+[data-control-still]:not([data-seat-fit-probe] *) [data-permanent-card][data-tap-angle="12"] {
   transform: rotate(12deg) !important;
 }
-[data-control-still][data-tap-angle="90"],
-[data-control-still] [data-permanent-card][data-tap-angle="90"] {
+[data-control-still]:not([data-seat-fit-probe] *)[data-tap-angle="90"],
+[data-control-still]:not([data-seat-fit-probe] *) [data-permanent-card][data-tap-angle="90"] {
   transform: rotate(90deg) !important;
 }
 
