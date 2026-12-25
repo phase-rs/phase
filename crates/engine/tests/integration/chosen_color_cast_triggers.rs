@@ -2656,6 +2656,6 @@ fn conceding_at_a_fractured_identity_host_prompt_keeps_the_next_players_copy() {
             counters.values().sum::<u32>(),
         ),
         (P2, Some(other_host), 1),
-        "claim: P2's one copy, its host and its sleight counter"
+        "claim: P2's one copy, its host and its one counter"
     );
 }
