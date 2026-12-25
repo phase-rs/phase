@@ -111,6 +111,12 @@ describe("the server's awaited-seat list", () => {
   });
 });
 
+it("still waits for a seat with no seconds left, but shows no countdown", () => {
+  expect(replace([[1, 0], [2, 60]])).toBe(true);
+  expect(awaited()).toEqual([1, 2]);
+  expect(countdowns()).toEqual([playerToastKey(2)]);
+});
+
 it("names the seat in a running countdown once its name is known", () => {
   replace([[1, 60]]);
   replace([[1, 60]], () => "Ann is away");

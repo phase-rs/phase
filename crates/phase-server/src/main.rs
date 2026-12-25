@@ -3258,7 +3258,8 @@ async fn depart_full_seat_while_session_locked(
 ///
 /// The list travels on its own because a game state can be withheld, or folded
 /// into a later one. The queue to a socket is in order and the list follows
-/// every change and every attach, so the last one a client reads is right.
+/// every such change and every attach to a game that already exists, so the
+/// last one a client reads is right.
 async fn send_awaited_seats(
     state: &SharedState,
     connections: &SharedConnections,
@@ -8524,9 +8525,9 @@ struct DisconnectTerminals {
     ended_elsewhere: HashMap<String, EndedElsewhere>,
 }
 
-/// Whether the table may be told `player` is back. A client holds one waiting
-/// notice whichever seat it was raised for, so an out seat's return must not
-/// clear the one a seat still in the game is owed.
+/// Whether the table may be told `player` is back. An out seat's return is not
+/// announced while a seat still in the game is away. The wait itself is
+/// `AwaitedSeats`; this notice does not end it.
 fn may_announce_return(session: &GameSession, player: PlayerId) -> bool {
     !session.is_out_of_running_game(player)
         || session.human_seats().into_iter().all(|seat| {
@@ -8595,8 +8596,8 @@ async fn stand_down_out_seats(state: &SharedState, connections: &SharedConnectio
 /// Tells the table, after a takeback, whom it is waiting for and until when.
 ///
 /// Every absent seat still in is named with its record's own deadline, the
-/// soonest last: a client that holds one notice is left with the deadline the
-/// game would end on.
+/// soonest last. The countdowns come from `AwaitedSeats`, not from these
+/// notices.
 async fn announce_revived_seats(
     mgr: &mut SessionManager,
     connections: &SharedConnections,
