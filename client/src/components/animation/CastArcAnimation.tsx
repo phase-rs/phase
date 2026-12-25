@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { type Ref, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS,
@@ -27,9 +27,10 @@ interface CastArcAnimationProps {
   onComplete: () => void;
 }
 
-function CardTileFallback({ cardName }: { cardName: string | null }) {
+function CardTileFallback({ cardName, ref }: { cardName: string | null; ref?: Ref<HTMLDivElement> }) {
   return (
     <div
+      ref={ref}
       style={{
         width: "100%",
         height: "100%",
@@ -87,8 +88,9 @@ export function CastArcAnimation({
   const arrivalRef = useRef<HTMLDivElement>(null);
   const ownArrivalRef = useRef<HTMLDivElement>(null);
   const landingCopyRef = useRef<HTMLImageElement>(null);
-  /** The name the landing writes, shown in place of the flight's own tile when neither has a picture. */
-  const [rowLabel, setRowLabel] = useState<string | null>(null);
+  /** A tile with the name the landing writes, shown in place of the flight's own when neither has a picture.
+   *  Each frame writes it directly, so that the name is on screen with the frame that reads it. */
+  const rowTileRef = useRef<HTMLDivElement>(null);
   const departureRef = useRef<HTMLDivElement>(null);
   const rowOwnerId = board.opponentRow === true ? board.ownerId ?? board.flight?.route.ownerId : undefined;
   const { stripRef, clipRef, paint: paintOpponentRow, turn } = useOpponentRowFlight(board.opponentRow === true, rowOwnerId);
@@ -105,6 +107,10 @@ export function CastArcAnimation({
       && (board.arrivalImageSize !== departureSize || board.endFace !== snapshot);
     // Set once the flight arrives with a copy of the picture it lands on, its own not having decoded.
     let usesLandingCopy = false;
+    // Set once it arrives as the tile that carries the landing's name.
+    let usesRowLabel = false;
+    // Whether the last painted frame changed that name.
+    let renamed = false;
     const fadeMs = duration * ARRIVAL_FADE_SHARE;
     let fadeFrom: number | undefined;
     let fading = false;
@@ -148,11 +154,18 @@ export function CastArcAnimation({
       if (copy) copy.style.visibility = usesLandingCopy ? "inherit" : "hidden";
       // A landing drawn without a picture is matched by a tile with the name it writes.
       const blank = !!landing && !(landing instanceof HTMLImageElement);
-      // Like the choice of picture, the name holds once the fade has begun, whatever the landing does then.
+      // Like the choice of picture, the choice of tile holds once the fade has begun, whatever the landing does then.
       if (fadeFrom === undefined) {
-        const label = blank && !ownImage ? landing.label : null;
-        setRowLabel(label);
-        if (ownArrivalRef.current) ownArrivalRef.current.style.visibility = label === null ? "inherit" : "hidden";
+        usesRowLabel = blank && !ownImage;
+        if (ownArrivalRef.current) ownArrivalRef.current.style.visibility = usesRowLabel ? "hidden" : "inherit";
+      }
+      // The name follows the landing's for as long as it writes one: a translation can load during the fade.
+      const rowTile = rowTileRef.current;
+      if (rowTile) rowTile.style.visibility = usesRowLabel ? "inherit" : "hidden";
+      renamed = false;
+      if (rowTile && usesRowLabel && blank && rowTile.textContent !== landing.label) {
+        rowTile.textContent = landing.label;
+        renamed = true;
       }
       const arrivalDecoded = fadeFrom !== undefined || usesLandingCopy
         || (ownImage ? cardImageDecoded(ownImage) : blank);
@@ -205,8 +218,8 @@ export function CastArcAnimation({
       let done = false;
       if (landed && (board.timing || landedShown)) {
         const held = board.holdLanding?.() === true;
-        // A picture still crossing over must have been on screen alone before the flight goes.
-        const crossing = fading || (!!board.arrivalPicture?.() && fadeBefore < 1);
+        // A picture still crossing over must have been on screen alone before the flight goes, and a new name shown.
+        const crossing = fading || renamed || (!!board.arrivalPicture?.() && fadeBefore < 1);
         done = board.landingOver?.() === true || (!held && !crossing);
       }
       if (done) onComplete();
@@ -233,13 +246,11 @@ export function CastArcAnimation({
         <div ref={ownArrivalRef} style={fill}>
           <CastCardImage snapshot={board.endFace} sleeve={board.endBack} size={board.arrivalImageSize ?? board.imageSize} />
         </div>
-        {rowLabel !== null && (
-          <div style={{ position: "absolute", inset: 0 }}><CardTileFallback cardName={rowLabel} /></div>
-        )}
-        {board.arrivalPicture && (
+        {board.arrivalPicture && (<>
+          <div style={{ position: "absolute", inset: 0 }}><CardTileFallback ref={rowTileRef} cardName={null} /></div>
           <img ref={landingCopyRef} alt="" draggable={false}
             style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover", visibility: "hidden" }} />
-        )}
+        </>)}
       </div>
       <div ref={departureRef} style={{ position: "absolute", inset: 0 }}>
         <CastCardImage snapshot={snapshot} sleeve={board.startBack} size={board.imageSize} />

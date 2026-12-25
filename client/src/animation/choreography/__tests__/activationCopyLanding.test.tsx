@@ -209,17 +209,26 @@ function arrives(url: string): void {
   for (const resolve of waiting) resolve();
 }
 
+const flightLayers = () =>
+  Array.from(document.querySelector("[data-board-card-flight]")!.firstElementChild!.children) as HTMLElement[];
+
+/** The words a layer of the flight writes where nothing hides them. */
+function visibleWords(layer: HTMLElement): string {
+  return Array.from(layer.querySelectorAll<HTMLElement>("*"))
+    .filter((element) => !element.children.length && !hiddenInFlight(element)).map((element) => element.textContent).join("");
+}
+
+function hiddenInFlight(element: HTMLElement | null): boolean {
+  return element !== null && !element.hasAttribute("data-board-card-flight")
+    && (element.style.visibility === "hidden" || hiddenInFlight(element.parentElement));
+}
+
 /** What the flight shows: its upper layer while that can be seen, else the one under it. */
 function onScreenPicture(): string {
-  const flight = document.querySelector("[data-board-card-flight]")!;
-  const [under, over] = Array.from(flight.firstElementChild!.children) as HTMLElement[];
+  const [under, over] = flightLayers();
   const layer = over.style.visibility !== "hidden" && over.style.opacity !== "0" ? over : under;
-  const hidden = (element: HTMLElement | null): boolean =>
-    element !== null && element !== flight && (element.style.visibility === "hidden" || hidden(element.parentElement));
-  const images = Array.from(layer.querySelectorAll("img")).filter((image) => !hidden(image) && image.getAttribute("src"));
-  const words = Array.from(layer.querySelectorAll<HTMLElement>("*"))
-    .filter((element) => !element.children.length && !hidden(element)).map((element) => element.textContent);
-  return images.at(-1)?.getAttribute("src") ?? words.join("");
+  const images = Array.from(layer.querySelectorAll("img")).filter((image) => !hiddenInFlight(image) && image.getAttribute("src"));
+  return images.at(-1)?.getAttribute("src") ?? visibleWords(layer);
 }
 
 /** The picture the arriving layer would show, whatever covers it. */
@@ -259,7 +268,9 @@ describe("the handover to the stack row", () => {
     const row = render(<StackEntry entry={stackEntry} index={0} isTop isPending={false} cardSize={{ width: 112, height: 156 }} />);
     const element = row.container.querySelector<HTMLElement>("[data-stack-entry]")!;
     element.getBoundingClientRect = () => new DOMRect(600, 100, 112, 156);
-    return { ...copy, element };
+    /** Draws the row again, as when something it reads has loaded. */
+    const redraw = () => row.rerender(<StackEntry entry={stackEntry} index={0} isTop isPending={false} cardSize={{ width: 112, height: 156 }} />);
+    return { ...copy, element, redraw };
   }
 
   /** Runs the flight as the app does: it is gone as soon as it says it is done. */
@@ -275,10 +286,11 @@ describe("the handover to the stack row", () => {
         const frame = pending;
         pending = undefined;
         frame?.(clock);
+        // What the frame itself put on screen: React may commit later than the next one.
+        if (doneAt === undefined) shown = onScreenPicture();
         await Promise.resolve();
       });
-      if (doneAt === undefined) shown = onScreenPicture();
-      else break;
+      if (doneAt !== undefined) break;
     }
     flight.unmount();
     return { shown, doneAt, askedAt };
@@ -359,16 +371,53 @@ describe("the handover to the stack row", () => {
     expect(shown).toBe("Klon");
   });
 
-  it("goes on fading to the name when the stack collapses during the fade", async () => {
+  it("writes the row's name when its translation loads during the fade", async () => {
     lookup.noPicture = "Clone";
     const copy = cloneActivates();
+    let translated = false;
+    const { shown } = await fly(copy, () => {
+      if (translated || !document.querySelector("[data-board-card-flight]")) return;
+      const [arriving, leaving] = flightLayers();
+      const opacity = Number(leaving.style.opacity || 1);
+      if (opacity === 0 || opacity === 1) return;
+      expect(visibleWords(arriving)).toBe("Clone");
+      translated = true;
+      lookup.localized = { Clone: "Klon" };
+      copy.redraw();
+    });
+    expect(translated).toBe(true);
+    expect(copy.element.textContent).toContain("Klon");
+    expect(shown).toBe("Klon");
+  });
+
+  it("shows a translation that loads as the flight is about to go", async () => {
+    lookup.noPicture = "Clone";
+    const copy = cloneActivates();
+    const landedAt = Math.ceil((10 + ACTIVATION_COPY_MS) / 10) * 10;
+    const { shown, doneAt } = await fly(copy, () => {
+      // Drawn once the landed frame has been painted, and so first read by the frame the flight would go on.
+      if (clock !== landedAt) return;
+      expect(onScreenPicture()).toBe("Clone");
+      lookup.localized = { Clone: "Klon" };
+      copy.redraw();
+    });
+    expect(shown).toBe("Klon");
+    expect(doneAt).toBe(landedAt + 20);
+  });
+
+  it("goes on fading to the row's name when the stack collapses during the fade", async () => {
+    lookup.noPicture = "Clone";
+    lookup.localized = { Clone: "Klon" };
+    const copy = cloneActivates();
     const leaving: number[] = [];
+    const names: string[] = [];
     let collapsed = false;
     await fly(copy, () => {
       const flight = document.querySelector("[data-board-card-flight]");
       if (!flight) return;
       const opacity = Number((flight.firstElementChild!.children[1] as HTMLElement).style.opacity || 1);
       leaving.push(opacity);
+      if (collapsed) names.push(visibleWords(flightLayers()[0]));
       if (!collapsed && opacity > 0 && opacity < 1) {
         collapsed = true;
         const tab = document.createElement("div");
@@ -379,6 +428,8 @@ describe("the handover to the stack row", () => {
     });
     expect(collapsed).toBe(true);
     expect(leaving).toEqual([...leaving].sort((a, b) => b - a));
+    expect(names.length).toBeGreaterThan(1);
+    expect(new Set(names)).toEqual(new Set(["Klon"]));
   });
 
   it("ends the hold and a late fade at the same deadline", async () => {
