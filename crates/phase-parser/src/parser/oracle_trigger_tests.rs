@@ -4432,6 +4432,20 @@ fn relative_pt_trigger_filters_bind_trigger_event_source() {
         Comparator::LT,
         false,
     );
+    assert_trigger_relative_pt_source(
+        "Shadowfax, Lord of Horses",
+        "Horses you control have haste. (They can attack and {T} as soon as they come under your control.)\nWhenever Shadowfax attacks, you may put a creature card with lesser power from your hand onto the battlefield tapped and attacking.",
+        PtStat::Power,
+        Comparator::LT,
+        false,
+    );
+    assert_trigger_relative_pt_source(
+        "Bane, Lord of Darkness",
+        "As long as your life total is less than or equal to half your starting life total, Bane has indestructible.\nWhenever another nontoken creature you control dies, target opponent may have you draw a card. If they don't, you may put a creature card with equal or lesser toughness from your hand onto the battlefield.",
+        PtStat::Toughness,
+        Comparator::LE,
+        false,
+    );
 }
 
 /// Every effect the trigger reaches, its delayed payloads and modes included.
@@ -12163,9 +12177,8 @@ fn mirror_march_flip_win_effect_folds_copy_haste_exile_on_last_created() {
 }
 
 /// CR 705.2 + CR 608.2c: the fixed-count sibling has the same per-win rider
-/// boundary as Mirror March. The present-tense form is used by cards such as
-/// Yusri, Fortune's Flame; once lowered, the copied token's haste/exile riders
-/// must be part of `FlipCoins.win_effect`, not post-loop siblings.
+/// boundary as Mirror March. The copied token's haste/exile riders must be part
+/// of `FlipCoins.win_effect`, not post-loop siblings.
 #[test]
 fn flip_coins_present_tense_win_effect_folds_last_created_riders() {
     let text = "Whenever a nontoken creature you control enters, flip two coins. \
