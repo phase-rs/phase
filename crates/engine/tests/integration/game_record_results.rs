@@ -2170,6 +2170,39 @@ fn an_emblem_is_shown_as_the_card_that_made_it() {
     );
 }
 
+/// CR 114.3: Chandra's emblem triggers on the Shock and kills before it resolves; the final blow is
+/// the card that made the emblem.
+#[test]
+fn an_emblems_last_hit_names_the_card_that_made_it() {
+    let mut scenario = duel();
+    let chandra = on_board(&mut scenario, P0, "Chandra, Torch of Defiance");
+    let shock = in_hand(&mut scenario, P0, "Shock");
+    let mut runner = scenario.build();
+    let plus_two_red = two_red_mana_ability(&runner, chandra);
+    let ultimate = emblem_ability(&runner, chandra);
+    for _ in 0..3 {
+        runner.activate(chandra, plus_two_red).resolve();
+        next_turn_of(&mut runner, P1);
+        next_turn_of(&mut runner, P0);
+    }
+    runner.activate(chandra, ultimate).resolve();
+    set_life(&mut runner, &[P1], 5);
+    cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P1));
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert_eq!(hit_amounts(state, shock, P1), Vec::<u32>::new());
+    assert_eq!(
+        final_blow(state, P1),
+        blow(
+            "Chandra, Torch of Defiance",
+            P0,
+            BlowCause::Damage,
+            5,
+            Some(P1)
+        )
+    );
+}
+
 /// CR 114.3 + CR 608.2h: an emblem made by a copy of Chandra credits Chandra
 /// with her picture, and the copy never appears in the published record.
 #[test]
@@ -4563,8 +4596,9 @@ fn a_repeated_mode_keeps_both_hits_while_another_player_leaves() {
 }
 
 /// A life loss that itself waits for a choice keeps its source through a save, and only the engine
-/// knows it. Bloodletter of Aclazotz is the nearest printed card that changes the amount of a life
-/// loss; this pair of replacements isolates the loss that then waits for an order.
+/// knows it. No printed cards make the engine ask for an order here: the nearest, Bloodletter of
+/// Aclazotz, doubles a life loss, and two doublings give the same result in either order. So these
+/// two replacements are made up.
 #[test]
 fn a_waiting_life_loss_keeps_its_source_to_itself() {
     let mut scenario = duel();

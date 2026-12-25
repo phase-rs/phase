@@ -2636,11 +2636,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         filtered.pending_replacement = None;
     } else if let Some(pending) = &mut filtered.pending_replacement {
         pending.damage_delivery_owner = None;
-        if let crate::types::proposed_event::ProposedEvent::LifeLoss { dealer, .. } =
-            &mut pending.proposed
-        {
-            *dealer = Default::default();
-        }
+        pending.redact_loss_dealer();
         pending.redact_terminal_spell_report();
         pending.redact_copied_faces();
     }

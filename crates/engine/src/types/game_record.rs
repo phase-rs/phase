@@ -225,9 +225,16 @@ pub struct LossNotes {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LossNote {
     pub total: LossTotal,
-    /// The total had not reached its limit before the first change noted here.
-    pub was_safe: bool,
+    /// Where the total stood before the first change noted here.
+    pub before: TotalBefore,
     pub by: NotedSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TotalBefore {
+    Safe,
+    /// It already meant a loss, which something held back.
+    AtLimit,
 }
 
 /// A total a loss is checked against.

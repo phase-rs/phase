@@ -15,7 +15,7 @@ use crate::types::events::LossReason;
 use crate::types::game_record::{
     BlowCause, DamageCount, DamageDealer, DamageTally, DepartedPlayer, FinalBlow, FinishedGame,
     GameDeparture, GameRecord, GameStanding, LethalCommander, LossNote, LossNotes, LossTotal,
-    NotedSource, SeenCommanderHit, ShownCard, TopCard,
+    NotedSource, SeenCommanderHit, ShownCard, TopCard, TotalBefore,
 };
 use crate::types::game_state::{
     DamageRecord, GameState, TriggerSourceContext, WaitingFor, ZoneChangeRecord,
@@ -124,7 +124,7 @@ fn final_blow(
             };
             let note = notes
                 .iter()
-                .find(|note| note.total == total && note.was_safe)?;
+                .find(|note| note.total == total && note.before == TotalBefore::Safe)?;
             if !behind.contains(&note) {
                 behind.push(note);
             }
@@ -200,7 +200,11 @@ pub(super) fn note_life_loss(
     note_loss(
         state,
         LossTotal::Life(first),
-        pool.to_threshold > 0,
+        if pool.to_threshold > 0 {
+            TotalBefore::Safe
+        } else {
+            TotalBefore::AtLimit
+        },
         player,
         dealer,
     );
@@ -214,15 +218,20 @@ pub(super) fn note_commander_damage(
     dealer: Option<DamageDealer>,
 ) {
     let total = LossTotal::Commander { player, commander };
-    let was_safe = sba::commander_damage_at_limit(state)
-        .all(|entry| entry.player != player || entry.commander != commander);
-    note_loss(state, total, was_safe, player, dealer);
+    let at_limit = sba::commander_damage_at_limit(state)
+        .any(|entry| entry.player == player && entry.commander == commander);
+    let before = if at_limit {
+        TotalBefore::AtLimit
+    } else {
+        TotalBefore::Safe
+    };
+    note_loss(state, total, before, player, dealer);
 }
 
 fn note_loss(
     state: &mut GameState,
     total: LossTotal,
-    was_safe: bool,
+    before: TotalBefore,
     player: PlayerId,
     dealer: Option<DamageDealer>,
 ) {
@@ -253,11 +262,7 @@ fn note_loss(
     let notes = &mut Arc::make_mut(&mut kept).notes;
     match notes.iter_mut().find(|note| note.total == total) {
         Some(note) => note.by = joined(&note.by, by),
-        None => notes.push(LossNote {
-            total,
-            was_safe,
-            by,
-        }),
+        None => notes.push(LossNote { total, before, by }),
     }
     state.loss_notes = DisplayOnly::new(Some(kept));
 }

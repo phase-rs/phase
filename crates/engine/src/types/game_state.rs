@@ -46597,12 +46597,7 @@ impl PendingReplacement {
     /// CR 708.5: the source of a parked token event may be face down by now, so the choosing
     /// player's view must not name the card it copied.
     pub(crate) fn redact_copied_faces(&mut self) {
-        let boundary = self.delivery_boundary.as_deref_mut().map(|boundary| {
-            let (ReplacementBoundary::Event(event)
-            | ReplacementBoundary::FinalSpellMove { event, .. }) = boundary;
-            event
-        });
-        for event in std::iter::once(&mut self.proposed).chain(boundary) {
+        for event in self.events_mut() {
             if let ProposedEvent::CreateToken { spec, appended, .. } = event {
                 spec.copied_face = None;
                 for batch in appended {
@@ -46610,6 +46605,25 @@ impl PendingReplacement {
                 }
             }
         }
+    }
+
+    /// The damage behind a waiting life loss is for the engine alone.
+    pub(crate) fn redact_loss_dealer(&mut self) {
+        for event in self.events_mut() {
+            if let ProposedEvent::LifeLoss { dealer, .. } = event {
+                *dealer = Default::default();
+            }
+        }
+    }
+
+    /// The mutable proposal and its pinned boundary.
+    fn events_mut(&mut self) -> impl Iterator<Item = &mut ProposedEvent> {
+        let boundary = self.delivery_boundary.as_deref_mut().map(|boundary| {
+            let (ReplacementBoundary::Event(event)
+            | ReplacementBoundary::FinalSpellMove { event, .. }) = boundary;
+            event
+        });
+        std::iter::once(&mut self.proposed).chain(boundary)
     }
 
     /// CR 730.3c: the mutable proposal or its pinned boundary can name a
