@@ -1,7 +1,8 @@
 /**
  * The activation copy of a REAL face-down permanent with a granted ability, fed
  * the controller's and the opponent's projections from the built engine.
- * CR 708.2a: the board shows a face-down permanent's public marker or back.
+ * CR 708.2a gives the default face-down characteristics. The client displays a
+ * public marker or card back.
  * CR 708.5: its controller may look at it, so their projection carries the
  * concealed card, and the flight must not use it.
  *
