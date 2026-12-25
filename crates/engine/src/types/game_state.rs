@@ -29357,8 +29357,10 @@ impl Serialize for PersistedGameState {
 /// without `candidate_filter`, doesn't record that, and neither can be told from
 /// the rest of the prompt: "each player votes" and "each opponent chooses" look
 /// the same. A ballot being carried out without `current_voter` can't be reseated
-/// (CR 800.4g). Only the live prompt and frames are read. The journal's record of
-/// a finished vote in the old shape asks nobody anything, so it still restores.
+/// (CR 800.4g). Only the live prompt and typed frames are read here; the v1 wire's
+/// own ballot field is refused by its reader (`LegacyVoteBallotWire`). The
+/// journal's record of a finished vote in the old shape asks nobody anything, so
+/// it still restores.
 fn reject_legacy_open_vote(state: &serde_json::Value) -> Result<(), String> {
     let missing = |value: &serde_json::Value, field: &str| value[field].is_null();
     let waiting_for = &state["waiting_for"];
@@ -29377,14 +29379,7 @@ fn reject_legacy_open_vote(state: &serde_json::Value) -> Result<(), String> {
         .into_iter()
         .flatten()
         .filter(|frame| frame["type"] == "VoteBallot")
-        .map(|frame| &frame["data"])
-        // The resolution wire's first version kept the ballot in its own field.
-        .chain(
-            state
-                .get("pending_vote_ballot_iteration")
-                .filter(|ballot| !ballot.is_null()),
-        )
-        .any(|ballot| missing(ballot, "current_voter"));
+        .any(|frame| missing(&frame["data"], "current_voter"));
 
     if prompt_is_legacy || ballot_is_legacy {
         return Err(LEGACY_OPEN_VOTE_ERROR.to_string());
@@ -41770,7 +41765,7 @@ const LEGACY_SPELLS_CAST_LAST_TURN_ERROR: &str =
 const LEGACY_DEFERRED_SPELL_DELIVERY_ERROR: &str =
     "legacy deferred_spell_delivery snapshot cannot prove which on-resolution hooks already ran; restore a save taken after the spell's free-cast window closed";
 
-const LEGACY_OPEN_VOTE_ERROR: &str =
+pub(crate) const LEGACY_OPEN_VOTE_ERROR: &str =
     "legacy open vote snapshot does not record who votes, what may be voted for, or whose ballot is being carried out; restore a save taken before the vote began or after it finished";
 
 const LEGACY_DEFERRED_RANDOM_DISCARD_COST_ERROR: &str =

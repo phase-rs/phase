@@ -9764,8 +9764,18 @@ impl LegacyPerPlayerZoneChoiceWire {
 }
 
 impl LegacyVoteBallotWire {
+    /// CR 800.4g: a ballot without `current_voter` can't be reseated if its
+    /// chooser leaves, so a save that still has one open is refused.
     fn from_value(value: &Value) -> Result<Self, String> {
-        read_legacy_sidecar(value)
+        let wire: Self = read_legacy_sidecar(value)?;
+        if wire
+            .pending_vote_ballot_iteration
+            .as_ref()
+            .is_some_and(|ballot| ballot.current_voter.is_none())
+        {
+            return Err(crate::types::game_state::LEGACY_OPEN_VOTE_ERROR.to_string());
+        }
+        Ok(wire)
     }
 
     fn into_frame(self) -> Option<PendingVoteBallotIteration> {

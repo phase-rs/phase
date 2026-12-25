@@ -1274,6 +1274,19 @@ fn strip(value: &mut serde_json::Value, tag: &str, fields: &[&str]) -> usize {
 const VOTE_FIELDS: &[&str] = &["voter_scope", "candidate_filter", "withdrawn_candidates"];
 const OPEN_VOTE_REFUSAL: &str = "legacy open vote snapshot";
 
+/// Expropriate's voting is over and P1's money ballot is being carried out.
+fn open_ballot_board() -> GameRunner {
+    let (mut scenario, spell) = scenario(3, "Expropriate", EXPROPRIATE);
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    let mut runner = scenario.build();
+    runner.cast(spell).resolve();
+    for (voter, choice) in [(P0, "time"), (P1, "money"), (P2, "time")] {
+        vote(&mut runner, voter, choice, &mut Vec::new());
+    }
+    permanent_choice(&runner);
+    runner
+}
+
 /// A save an older build took during a vote doesn't record what a departure needs:
 /// what may be voted for (CR 608.2d), whether it is a vote at all (CR 701.38c), or
 /// whose ballot is being carried out (CR 800.4g). Every such save is refused, and
@@ -1290,14 +1303,7 @@ fn a_save_an_older_build_took_during_a_vote_is_refused() {
     let (mut labels, spell, _) = regnas_sanction_board();
     labels.cast(spell).resolve();
 
-    let (mut scenario, spell) = scenario(3, "Expropriate", EXPROPRIATE);
-    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
-    let mut ballot = scenario.build();
-    ballot.cast(spell).resolve();
-    for (voter, choice) in [(P0, "time"), (P1, "money"), (P2, "time")] {
-        vote(&mut ballot, voter, choice, &mut Vec::new());
-    }
-    permanent_choice(&ballot);
+    let ballot = open_ballot_board();
 
     for (name, runner, tag, fields) in [
         ("object vote", &object_vote, "VoteChoice", VOTE_FIELDS),
@@ -1317,6 +1323,47 @@ fn a_save_an_older_build_took_during_a_vote_is_refused() {
             let error = restore(&save).expect_err(name);
             assert!(error.contains(OPEN_VOTE_REFUSAL), "{name}: {error}");
         }
+    }
+}
+
+/// The resolution wire's first version kept the ballot being carried out in a
+/// field of its own, not in a typed frame. Saved without its voter it is refused
+/// too, by the reader of that version, for a save that declares the version and
+/// for one that predates the declaration.
+#[test]
+fn a_version_1_save_with_an_open_ballot_needs_its_voter() {
+    let runner = open_ballot_board();
+    let mut v1 = serde_json::to_value(runner.state()).expect("the game serializes");
+    let ballot = v1
+        .as_object_mut()
+        .and_then(|state| state.remove("resolution_stack"))
+        .and_then(|stack| {
+            stack["frames"]
+                .as_array()?
+                .iter()
+                .find(|frame| frame["type"] == "VoteBallot")
+                .map(|frame| frame["data"].clone())
+        })
+        .expect("the ballot is open");
+    v1["pending_vote_ballot_iteration"] = ballot;
+
+    for version in [Some(1), None] {
+        let mut save = v1.clone();
+        if let Some(version) = version {
+            save["resolution_state_version"] = version.into();
+        }
+        let read = |save: &serde_json::Value| {
+            serde_json::from_value::<PersistedGameState>(save.clone())
+                .map_err(|error| error.to_string())
+        };
+        read(&save).unwrap_or_else(|error| panic!("{version:?} with its voter: {error}"));
+        save["pending_vote_ballot_iteration"]
+            .as_object_mut()
+            .expect("the ballot is an object")
+            .remove("current_voter")
+            .expect("reach guard: this build records the voter");
+        let error = read(&save).map(|_| ()).expect_err("no voter");
+        assert!(error.contains(OPEN_VOTE_REFUSAL), "{version:?}: {error}");
     }
 }
 
