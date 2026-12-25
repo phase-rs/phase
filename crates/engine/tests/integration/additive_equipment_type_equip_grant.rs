@@ -1425,11 +1425,8 @@ fn old_replay_refuses_a_cogwork_copy_of_sturdy_shield_at_its_granted_equip() {
     );
 
     assert_equip_numbering_refusal(replay_one(&runner, OLD, activation(copy, slot)));
-    // A recording from the equip format itself plays too, whatever came after it.
-    for format in [EQUIP_NUMBERING_FORMAT_VERSION, NEW] {
-        let state = assert_replays(replay_one(&runner, format, activation(copy, slot)));
-        assert_activation_pending(&state, copy);
-    }
+    let state = assert_replays(replay_one(&runner, NEW, activation(copy, slot)));
+    assert_activation_pending(&state, copy);
 }
 
 /// R-C2 (CR 707.2): Sculpting Steel ("You may have this artifact enter as a

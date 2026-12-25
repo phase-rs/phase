@@ -2284,6 +2284,19 @@ fn apply_copy_token_batch_on_board(
         crate::game::layers::mark_layers_full(state);
         crate::game::layers::flush_layers(state);
 
+        // CR 607.2d: this seam does not ask for a copied "as this enters, choose a
+        // color" yet (CR 614.12a), so a token that owes the choice is marked apart
+        // from one that made none (CR 607.5a).
+        let owes_color = {
+            let board = crate::game::replacement::copy_entry_board(state, token_id);
+            crate::game::replacement::current_self_enter_color_choice(&board, token_id).is_some()
+        };
+        if owes_color {
+            if let Some(token) = state.objects.get_mut(&token_id) {
+                token.linked_color = LinkedColor::Legacy;
+            }
+        }
+
         // CR 707.9b/9c + CR 614.12: the entrant as it will exist AFTER the copy
         // exceptions, not the bare copied body. Both CR 614.12 readings below —
         // which copied "enters with" counters it keeps, and its CR 303.4f/g host —
@@ -2431,27 +2444,6 @@ fn apply_copy_token_batch_on_board(
                     },
                 ],
             );
-            return CopyTokenApplyStatus {
-                created_ids,
-                completion: CopyTokenApplyCompletion::Paused,
-            };
-        }
-
-        // CR 614.12a + CR 707.6: a copied "as this enters, choose a color"
-        // (Littjara Mirrorlake copying Diamond Mare) is answered before the entry
-        // too, and pauses at the same point for the same reason.
-        if crate::game::engine_replacement::surface_placed_copy_color_choice(
-            state,
-            token_id,
-            &[
-                PendingCounterPostAction::ContinueNonLiminalCopyTokenAfterEntryPayment {
-                    object_id: token_id,
-                    tail: Box::new(tail.clone()),
-                },
-            ],
-            events,
-        ) {
-            state.last_created_token_ids = created_ids.clone();
             return CopyTokenApplyStatus {
                 created_ids,
                 completion: CopyTokenApplyCompletion::Paused,
@@ -2940,63 +2932,9 @@ pub(crate) fn continue_copy_token_entry_after_aura_host(
     )
 }
 
-/// CR 614.12a + CR 800.4a: retire a token copy whose as-enters choice nobody will
-/// answer, when its resolution is abandoned: the rest of its entry, what waits below
-/// it to create further tokens (the rest of a token event that a replacement such as
-/// Peregrin Took extended, and the copy batch), and the token. The token is on the battlefield before its
-/// birth is recorded, so it has not entered and does not leave.
-pub(crate) fn abandon_unentered_copy_token(state: &mut GameState) {
-    let entrant = state
-        .active_counter_additions()
-        .and_then(|queue| queue.completion.as_ref())
-        .and_then(|completion| {
-            completion
-                .post_actions
-                .iter()
-                .find_map(|action| match action {
-                    PendingCounterPostAction::ContinueNonLiminalCopyTokenAfterEntryPayment {
-                        object_id,
-                        tail,
-                    } => Some((*object_id, tail.owner)),
-                    _ => None,
-                })
-        });
-    let Some((token_id, owner)) = entrant else {
-        return;
-    };
-    let _ = state.take_active_counter_additions();
-    loop {
-        if state.active_copy_token().is_some() {
-            let _ = state.take_active_copy_token();
-        } else if active_frame_continues_token_event(state) {
-            let _ = state.take_active_counter_additions();
-        } else {
-            break;
-        }
-    }
-    super::token::uncreate_unentered_aura_token(state, token_id, owner);
-    crate::game::layers::mark_layers_full(state);
-}
-
-/// CR 614.1a: whether the active frame holds the batches of a token event that come
-/// after the one that paused.
-fn active_frame_continues_token_event(state: &GameState) -> bool {
-    state
-        .active_counter_additions()
-        .and_then(|queue| queue.completion.as_ref())
-        .is_some_and(|completion| {
-            completion.post_actions.iter().any(|action| {
-                matches!(
-                    action,
-                    PendingCounterPostAction::ContinueTokenEventDelivery { .. }
-                )
-            })
-        })
-}
-
 /// CR 614.12a + CR 707.2: resume a non-liminal copy-token entry that paused on
-/// its copied as-enters life payment or color choice. The answer is already
-/// latched onto the live entrant; everything the loop
+/// its copied as-enters life payment. The funnel's completion tail already
+/// latched the answered amount onto the live entrant; everything the loop
 /// would have run after the surface call — consult, birth record (carrying
 /// the answer), aura attach, copy exceptions, entry counters, entry events —
 /// plus the rest of the batch runs here. The consult/record/aura/finish
@@ -3009,28 +2947,18 @@ pub(crate) fn continue_copy_token_after_entry_payment(
     tail: CopyTokenEntryTail,
     events: &mut Vec<GameEvent>,
 ) -> bool {
-    // The answer handler latched exactly one `Number` (payment) or `Color`
-    // answer onto the entrant's `chosen_attributes`. A missing entrant — or one
-    // with no latch — voids this entry (nothing moves the paused entrant during
-    // its own prompt, so this is defensive); the batch still continues below.
+    // The funnel latched exactly one `Number` answer onto the entrant (its
+    // completion tail extends `chosen_attributes` with the parked amount). A
+    // missing entrant — or one with no latch — voids this entry (nothing
+    // moves the paused entrant during its own prompt, so this is defensive);
+    // the batch still continues below.
     let answered = state.objects.get(&token_id).and_then(|token| {
-        token
-            .chosen_attributes
-            .iter()
-            .find(|attr| matches!(attr, ChosenAttribute::Number(_) | ChosenAttribute::Color(_)))
-            .cloned()
+        token.chosen_attributes.iter().find_map(|attr| match attr {
+            ChosenAttribute::Number(amount) => Some(*amount),
+            _ => None,
+        })
     });
     if let Some(answer) = answered {
-        // CR 607.2d + CR 707.6: the color belongs to the token's own linked pair.
-        // Its object is already placed, so the answer handler does not record it.
-        if let ChosenAttribute::Color(color) = &answer {
-            if let Some(token) = state.objects.get_mut(&token_id) {
-                token.linked_color = LinkedColor::Chosen {
-                    color: *color,
-                    set: token.characteristic_set(),
-                };
-            }
-        }
         // Redo the loop's projection + consult against the realized
         // post-payment entrant.
         let all_creature_types = state.all_creature_types.clone();
@@ -3064,7 +2992,7 @@ pub(crate) fn continue_copy_token_after_entry_payment(
             // here is identical.
             super::token::uncreate_unentered_aura_token(state, token_id, tail.owner);
         } else {
-            // CR 733: journal the birth with the answer. Timestamp
+            // CR 733: journal the birth with the answered amount. Timestamp
             // and turn are read off the entrant itself (written at
             // materialize, so they match the token exactly); the high-water
             // mark reads the live allocator (nothing allocates between the
@@ -3098,7 +3026,7 @@ pub(crate) fn continue_copy_token_after_entry_payment(
                         modifications: body_modifications,
                     },
                     resulting_tapped: tail.enter_tapped.resolve(tail.copy.tapped),
-                    entry_choices: vec![answer],
+                    entry_choices: vec![ChosenAttribute::Number(answer)],
                     resulting_next_object_id: state.next_object_id,
                     entry_zone: None,
                     cause,

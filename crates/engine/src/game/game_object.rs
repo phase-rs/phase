@@ -548,9 +548,10 @@ pub enum LinkedColor {
     /// CR 607.5a: no choice was made, so the chosen color is undefined.
     Undefined,
     /// The permanent has no record although a color was or should have been
-    /// chosen: it was loaded from a save written before this record existed, or
-    /// conjured onto the battlefield, which does not ask for the color yet. The
-    /// linked ability ignores the color, as it did before the record existed.
+    /// chosen: it was loaded from a save written before this record existed, or it
+    /// entered in a way that does not ask for the color yet (conjured, or as a
+    /// token copy that enters with counters). The linked ability ignores the
+    /// color, as it did before the record existed.
     /// Written as a missing key.
     Legacy,
 }

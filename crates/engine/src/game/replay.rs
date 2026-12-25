@@ -19,8 +19,8 @@ use crate::game::engine_payment_choices::draw_payment_is_parked;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::replacement::departed_choice_sits_in_surviving_work;
 use crate::types::ability::{
-    AbilityDefinition, AbilityProvenance, AbilityTag, CharacteristicSetRef, ChoiceType,
-    ContinuousModification, Effect, EffectKind, ResolvedAbility,
+    AbilityDefinition, AbilityProvenance, AbilityTag, CharacteristicSetRef, ContinuousModification,
+    Effect, EffectKind, ResolvedAbility,
 };
 use crate::types::actions::GameAction;
 use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
@@ -37,9 +37,8 @@ use crate::types::replay::{
     CARD_IDENTITY_FORMAT_VERSION, COMBAT_DAMAGE_WINDOW_FORMAT_VERSION,
     COPIED_CARD_DATA_FORMAT_VERSION, EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
     EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
-    OWNED_PRIORITY_PASS_FORMAT_VERSION, PLACED_COPY_COLOR_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
-    SIMULTANEOUS_FLIP_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
-    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
+    OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
+    STICKER_SELECTION_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
 use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
 use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
@@ -496,7 +495,6 @@ impl ReplayPlayer {
                 &applied.events,
                 recorded,
             )?;
-            reject_pre_placed_copy_color_recording(self.log.format_version, &state, recorded.seq)?;
             reject_pre_face_only_coin_recording(
                 self.log.format_version,
                 &applied.events,
@@ -557,11 +555,6 @@ impl ReplayPlayer {
                     &state,
                     &fast_forward.events,
                     recorded,
-                )?;
-                reject_pre_placed_copy_color_recording(
-                    self.log.format_version,
-                    &state,
-                    recorded.seq,
                 )?;
                 reject_pre_face_only_coin_recording(
                     self.log.format_version,
@@ -1335,61 +1328,6 @@ fn reject_pre_explore_completion_recording(
         }),
         None => Ok(()),
     }
-}
-
-/// CR 614.12a + CR 707.6: a recording made before
-/// `PLACED_COPY_COLOR_FORMAT_VERSION` created a token copy that enters with
-/// counters without asking for its copied color choice, so it has no answer for
-/// the prompt that is open now. Every other color prompt was recorded with its
-/// answer and replays.
-fn reject_pre_placed_copy_color_recording(
-    format_version: Option<u32>,
-    state: &GameState,
-    index: u32,
-) -> Result<(), ReplayError> {
-    if format_version.is_some_and(|version| version < PLACED_COPY_COLOR_FORMAT_VERSION)
-        && placed_copy_color_prompt_is_open(state)
-    {
-        return Err(ReplayError::Desync {
-            index,
-            message: format!(
-                "recording predates replay format version {PLACED_COPY_COLOR_FORMAT_VERSION}: a \
-                 token copy that enters with counters was created without choosing its color, \
-                 and now asks for it (CR 614.12a, CR 707.6)"
-            ),
-        });
-    }
-    Ok(())
-}
-
-/// Whether the open prompt is the color choice of a token copy whose entry waits
-/// behind it (`engine_replacement::surface_placed_copy_color_choice`).
-fn placed_copy_color_prompt_is_open(state: &GameState) -> bool {
-    let WaitingFor::NamedChoice {
-        choice_type: ChoiceType::Color { .. },
-        source: Some(source),
-        ..
-    } = &state.waiting_for
-    else {
-        return false;
-    };
-    let entrant = source.prompt.identity.reference.object_id;
-    state.resolution_stack.iter().any(|frame| {
-        let ResolutionFrame::CounterAdditions(queue) = frame else {
-            return false;
-        };
-        queue.completion.as_ref().is_some_and(|completion| {
-            completion.post_actions.iter().any(|action| {
-                matches!(
-                    action,
-                    PendingCounterPostAction::ContinueNonLiminalCopyTokenAfterEntryPayment {
-                        object_id,
-                        ..
-                    } if *object_id == entrant
-                )
-            })
-        })
-    })
 }
 
 /// The `(source, ability index)` a recorded action names in its source's

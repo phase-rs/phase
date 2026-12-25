@@ -15,7 +15,6 @@ use engine::game::effects::token::apply_resolved_token_creation;
 use engine::game::game_object::GameObject;
 use engine::game::merge::MergeSide;
 use engine::game::object_reads::Reader;
-use engine::game::replay::{ReplayError, ReplayPlayer};
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::{rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization};
@@ -35,11 +34,6 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::replay::{
-    ReplayHeader, ReplayLog, EQUIP_NUMBERING_FORMAT_VERSION, PLACED_COPY_COLOR_FORMAT_VERSION,
-    REPLAY_FORMAT_VERSION,
-};
-use engine::types::resolution::FrameKind;
 use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
@@ -1723,136 +1717,47 @@ fn token_count(runner: &GameRunner) -> usize {
         .count()
 }
 
-/// CR 614.12a + CR 707.6: Littjara Mirrorlake's token enters with a counter, and
-/// still chooses its own color first. The cost is paid once, and the token enters
-/// once.
+/// Littjara Mirrorlake's token enters with a counter. That path does not ask for the
+/// token's color yet, so the token's trigger ignores the color instead of going
+/// silent, also after a reload. P1, the second of three players, makes the token.
 #[test]
-fn mirrorlake_token_chooses_a_color_and_enters_once() {
-    let mut scenario = real_board();
-    let mare = in_hand(&mut scenario, MARE);
-    let lake = scenario.add_real_card(P0, "Littjara Mirrorlake", Zone::Battlefield, db());
-    scenario.add_real_card(P0, "Soul Warden", Zone::Battlefield, db());
-    let probes = probe_set(&mut scenario);
-    let mut runner = scenario.build();
-    enter_real(&mut runner, mare, "Red");
-    let (life, mana) = (runner.life(P0), runner.state().players[0].mana_pool.total());
-    copy_with_mirrorlake(&mut runner, lake, mare);
-    let token = only_token(&runner);
-    assert_eq!(
-        color_prompt(&runner),
-        Some((P0, token)),
-        "claim: the token's controller is asked for its color"
-    );
-    choose(&mut runner, "Green");
-    assert_eq!(drive(&mut runner, None, &[]), []);
-    let facts = (
-        token_count(&runner),
-        growth(&runner, token),
-        runner.life(P0) - life,
-        mana - runner.state().players[0].mana_pool.total(),
-    );
-    assert_eq!(
-        facts,
-        (1, 1, 1, 5),
-        "claim: one token, one counter, one Soul Warden life, five mana"
-    );
-    assert_eq!(
-        reading(
-            &mut runner,
-            "entered",
-            probes,
-            &[("Mare", mare), ("token", token)]
-        ),
-        ["entered: Mare R", "entered: token G"],
-        "claim: the token reads its own answer"
-    );
-}
-
-/// Two tokens choose one after the other. The game is saved and loaded at each
-/// prompt.
-#[test]
-fn doubled_mirrorlake_tokens_choose_in_turn_across_reloads() {
-    let mut scenario = real_board();
-    let mare = in_hand(&mut scenario, MARE);
-    let lake = scenario.add_real_card(P0, "Littjara Mirrorlake", Zone::Battlefield, db());
-    scenario.add_real_card(P0, "Parallel Lives", Zone::Battlefield, db());
-    scenario.add_real_card(P0, "Soul Warden", Zone::Battlefield, db());
-    let probes = probe_set(&mut scenario);
-    let mut runner = scenario.build();
-    enter_real(&mut runner, mare, "Red");
-    let life = runner.life(P0);
-    copy_with_mirrorlake(&mut runner, lake, mare);
-
-    let mut tokens = Vec::new();
-    for color in ["Green", "Blue"] {
-        runner = load(save(&mut runner));
-        let prompt = color_prompt(&runner);
-        assert_eq!(
-            prompt.map(|(player, _)| player),
-            Some(P0),
-            "claim: P0 is asked for {color}"
-        );
-        tokens.extend(prompt.map(|(_, token)| token));
-        choose(&mut runner, color);
-    }
-    assert_eq!(drive(&mut runner, None, &[]), []);
-    let [first, second] = tokens[..] else {
-        panic!("two prompts: {tokens:?}");
-    };
-    assert_ne!(first, second, "claim: each token is asked for");
-    assert_eq!(
-        (
-            token_count(&runner),
-            growth(&runner, first),
-            growth(&runner, second),
-            runner.life(P0) - life,
-        ),
-        (2, 1, 1, 2),
-        "claim: two tokens, a counter on each, two Soul Warden life"
-    );
-    assert_eq!(
-        reading(
-            &mut runner,
-            "entered",
-            probes,
-            &[("Mare", mare), ("first", first), ("second", second)]
-        ),
-        ["entered: Mare R", "entered: first G", "entered: second U"],
-        "claim: each token reads its own answer"
-    );
-}
-
-/// CR 109.5: the token's controller chooses, here the second of three players.
-#[test]
-fn mirrorlake_asks_the_tokens_controller_with_three_players() {
+fn mirrorlake_token_is_not_asked_and_fires_on_every_color() {
     let mut scenario = stocked(GameScenario::new_n_player(3, 42), &[P0, P1, P2], P1);
     let mare = scenario.add_real_card(P1, MARE, Zone::Hand, db());
     let lake = scenario.add_real_card(P1, "Littjara Mirrorlake", Zone::Battlefield, db());
-    let probes = probe_set_of(&mut scenario, P1);
+    scenario.add_real_card(P1, "Soul Warden", Zone::Battlefield, db());
+    let probes = [
+        probe_set_of(&mut scenario, P1),
+        probe_set_of(&mut scenario, P1),
+    ];
     let mut runner = scenario.build();
     let state = runner.state_mut();
     state.active_player = P1;
     state.priority_player = P1;
     state.waiting_for = WaitingFor::Priority { player: P1 };
     enter_real(&mut runner, mare, "Red");
+    let life = runner.life(P1);
     copy_with_mirrorlake(&mut runner, lake, mare);
+    assert_eq!(color_prompt(&runner), None, "claim: no color prompt");
     let token = only_token(&runner);
     assert_eq!(
-        color_prompt(&runner),
-        Some((P1, token)),
-        "claim: the token's controller is asked for its color"
+        (growth(&runner, token), runner.life(P1) - life),
+        (1, 1),
+        "claim: one counter, one Soul Warden life"
     );
-    choose(&mut runner, "Green");
-    assert_eq!(drive(&mut runner, None, &[]), []);
+    let sources = [("Mare", mare), ("token", token)];
+    let mut seen = reading(&mut runner, "entered", probes[0], &sources);
+    let mut runner = load(save(&mut runner));
+    seen.extend(reading(&mut runner, "loaded", probes[1], &sources));
     assert_eq!(
-        reading(
-            &mut runner,
-            "entered",
-            probes,
-            &[("Mare", mare), ("token", token)]
-        ),
-        ["entered: Mare R", "entered: token G"],
-        "claim: the token reads its own answer"
+        seen,
+        [
+            "entered: Mare R",
+            "entered: token RGUC",
+            "loaded: Mare R",
+            "loaded: token RGUC",
+        ],
+        "claim: the token's trigger ignores the color"
     );
 }
 
@@ -1905,101 +1810,6 @@ fn only_token(runner: &GameRunner) -> ObjectId {
         .collect();
     assert_eq!(tokens.len(), 1, "reached: one token");
     tokens[0]
-}
-
-/// A recording made before the token was asked has no answer for the prompt, so
-/// playback stops there and says why. A current one plays through, and so does an
-/// old one whose color prompt already existed (Quasiduplicate).
-#[test]
-fn an_old_recording_stops_at_the_new_color_prompt() {
-    let outcome = |with_mirrorlake: bool, version: u32| {
-        let mut scenario = real_board();
-        let mare = in_hand(&mut scenario, MARE);
-        let quasiduplicate = in_hand(&mut scenario, "Quasiduplicate");
-        let lake = scenario.add_real_card(P0, "Littjara Mirrorlake", Zone::Battlefield, db());
-        let mut runner = scenario.build();
-        enter_real(&mut runner, mare, "Red");
-        untap(&mut runner, lake);
-        let checkpoint = runner.state().clone();
-
-        let first = if with_mirrorlake {
-            GameAction::ActivateAbility {
-                source_id: lake,
-                ability_index: runner.state().objects[&lake]
-                    .abilities
-                    .iter()
-                    .position(|ability| matches!(&*ability.effect, Effect::CopyTokenOf { .. }))
-                    .expect("the copy ability"),
-                payment_mode: Default::default(),
-            }
-        } else {
-            GameAction::CastSpell {
-                object_id: quasiduplicate,
-                card_id: runner.state().objects[&quasiduplicate].card_id,
-                targets: Vec::new(),
-                payment_mode: Default::default(),
-            }
-        };
-        runner.act(first.clone()).expect("start the copy");
-        let mut played = vec![(P0, first)];
-        play_on(&mut runner, mare, &mut played);
-        let prompt_step = played.len() - 1;
-        let Some((P0, token)) = color_prompt(&runner) else {
-            panic!("reached: the recorded game asks P0 for the color");
-        };
-        choose(&mut runner, "Green");
-        played.push((
-            P0,
-            GameAction::ChooseOption {
-                choice: "Green".to_string(),
-            },
-        ));
-
-        let mut log = ReplayLog::new(ReplayHeader {
-            format_config: checkpoint.format_config.clone(),
-            match_config: checkpoint.match_config,
-            player_count: 2,
-            first_player: Some(0),
-            seed: 42,
-            deck_data: None,
-            accepted_registrations: None,
-        });
-        log.format_version = Some(version);
-        for (actor, action) in played {
-            log.push_action(actor, action);
-        }
-        let mut player = ReplayPlayer::from_test_checkpoint(log, checkpoint);
-        let end = player.len();
-        let outcome = match player.seek(end) {
-            Ok(state) => format!("{:?}", state.objects[&token].chosen_color()),
-            Err(ReplayError::Desync { index, message }) => {
-                assert_eq!(index as usize, prompt_step, "claim: it stops there");
-                assert!(
-                    message.contains("choosing its color"),
-                    "claim: it says why: {message}"
-                );
-                "stopped at the prompt".to_string()
-            }
-            Err(other) => panic!("{other}"),
-        };
-        outcome
-    };
-    assert_eq!(
-        [
-            outcome(true, EQUIP_NUMBERING_FORMAT_VERSION - 1),
-            outcome(true, PLACED_COPY_COLOR_FORMAT_VERSION - 1),
-            outcome(true, REPLAY_FORMAT_VERSION),
-            outcome(false, PLACED_COPY_COLOR_FORMAT_VERSION - 1),
-        ],
-        [
-            "stopped at the prompt",
-            "stopped at the prompt",
-            "Some(Green)",
-            "Some(Green)"
-        ],
-        "claim: Mirrorlake before the equip format, Mirrorlake from the last format \
-         before this one, current Mirrorlake, old Quasiduplicate"
-    );
 }
 
 /// The one Diamond Mare on the battlefield besides `original`.
@@ -2088,7 +1898,7 @@ fn mare_conjured_under_dress_down_never_fires() {
 }
 
 /// Control: counters another permanent adds ride the token's own entry, which
-/// already asked for the color before Mirrorlake's token did.
+/// asks for the color.
 #[test]
 fn quasiduplicate_token_with_grumgully_chooses_a_color() {
     let mut scenario = real_board();
@@ -2665,135 +2475,6 @@ fn p1_leaves_and_the_others_play_on(board: &mut ColorPromptBoard) -> i32 {
         );
     }
     gained
-}
-
-/// CR 800.4a: the token's controller leaves instead of choosing its color. The
-/// token never entered, so no Soul Warden sees it.
-#[test]
-fn conceding_at_the_mirrorlake_color_prompt_leaves_nothing_behind() {
-    let mut board = color_prompt_board(&[(P1, "Littjara Mirrorlake", Zone::Battlefield)]);
-    copy_with_mirrorlake(&mut board.runner, board.cards[0], board.mare);
-    assert_eq!(p1_leaves_and_the_others_play_on(&mut board), 0);
-}
-
-/// The same at the second of two tokens, with the first already entered.
-#[test]
-fn conceding_at_the_second_mirrorlake_color_prompt_leaves_nothing_behind() {
-    let mut board = color_prompt_board(&[
-        (P1, "Littjara Mirrorlake", Zone::Battlefield),
-        (P1, "Parallel Lives", Zone::Battlefield),
-    ]);
-    copy_with_mirrorlake(&mut board.runner, board.cards[0], board.mare);
-    let first = asked_token(&board.runner);
-    choose(&mut board.runner, "Green");
-    assert_ne!(asked_token(&board.runner), first, "reached: second prompt");
-    assert_eq!(p1_leaves_and_the_others_play_on(&mut board), 1);
-}
-
-/// What the open prompt waits on, from the outside in.
-fn frame_kinds(runner: &GameRunner) -> Vec<FrameKind> {
-    runner
-        .state()
-        .resolution_stack
-        .iter()
-        .map(|frame| frame.kind())
-        .collect()
-}
-
-/// Peregrin Took adds a Food to the event that creates Mirrorlake's token. The Food
-/// is created first, so the event owes nothing more at the prompt.
-#[test]
-fn conceding_at_the_mirrorlake_color_prompt_with_an_added_token_leaves_nothing_behind() {
-    let mut board = color_prompt_board(&[
-        (P1, "Littjara Mirrorlake", Zone::Battlefield),
-        (P1, "Peregrin Took", Zone::Battlefield),
-    ]);
-    copy_with_mirrorlake(&mut board.runner, board.cards[0], board.mare);
-    assert_eq!(token_count(&board.runner), 2, "reached: the Food is there");
-    assert_eq!(
-        frame_kinds(&board.runner),
-        [FrameKind::CopyToken, FrameKind::CounterAdditions]
-    );
-    assert_eq!(p1_leaves_and_the_others_play_on(&mut board), 0);
-}
-
-/// Mystic Reflection turns Printlifter Ooze's token, which enters with counters,
-/// into a copy of the Mare, and Peregrin Took adds a Food to that event. The event
-/// still owes its end below the token's own entry at the prompt.
-#[test]
-fn conceding_at_a_reflected_token_color_prompt_leaves_nothing_behind() {
-    let mut board = color_prompt_board(&[
-        (P1, "Peregrin Took", Zone::Battlefield),
-        (P1, "Printlifter Ooze", Zone::Hand),
-        (P1, "Mystic Reflection", Zone::Hand),
-    ]);
-    let (ooze, reflection) = (board.cards[1], board.cards[2]);
-    let runner = &mut board.runner;
-    let card_id = runner.state().objects[&ooze].card_id;
-    runner
-        .act(GameAction::PlayFaceDown {
-            object_id: ooze,
-            card_id,
-        })
-        .expect("cast the Ooze face down");
-    play_on(runner, board.mare, &mut Vec::new());
-    begin_cast(runner, reflection);
-    play_on(runner, board.mare, &mut Vec::new());
-    runner
-        .act(GameAction::TurnFaceUp {
-            object_id: ooze,
-            x: Some(0),
-        })
-        .expect("turn the Ooze face up");
-    for _ in 0..40 {
-        let action = match &runner.state().waiting_for {
-            WaitingFor::NamedChoice { .. } => break,
-            WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
-            _ => GameAction::PassPriority,
-        };
-        runner.act(action).expect("resolve the Ooze's trigger");
-    }
-    let token = asked_token(runner);
-    let asked = &runner.state().objects[&token];
-    assert_eq!(
-        (asked.name.as_str(), asked.is_token),
-        (MARE, true),
-        "reached: the Ooze token is a copy of the Mare"
-    );
-    assert_eq!(
-        frame_kinds(runner),
-        [FrameKind::CounterAdditions, FrameKind::CounterAdditions]
-    );
-    assert_eq!(p1_leaves_and_the_others_play_on(&mut board), 0);
-}
-
-/// Another player leaves at the prompt: the choice and the token's entry stand.
-#[test]
-fn another_player_conceding_at_the_mirrorlake_color_prompt_changes_nothing() {
-    let mut board = color_prompt_board(&[(P1, "Littjara Mirrorlake", Zone::Battlefield)]);
-    let runner = &mut board.runner;
-    copy_with_mirrorlake(runner, board.cards[0], board.mare);
-    let token = asked_token(runner);
-    let life = runner.life(P2);
-    runner
-        .act(GameAction::Concede { player_id: P0 })
-        .expect("concede");
-    assert_eq!(asked_token(runner), token, "claim: P1 is still asked");
-    choose(runner, "Green");
-    drive(runner, None, &[]);
-    assert_eq!(
-        (
-            only_token(runner),
-            growth(runner, token),
-            runner.life(P2) - life
-        ),
-        (token, 1, 1),
-        "claim: one token, one counter, one Soul Warden life"
-    );
-    assert_eq!(
-        runner.state().objects[&token].chosen_color(),
-        Some(ManaColor::Green)
-    );
 }
 
 /// Quasiduplicate's tokens ask through their own entry: the controller leaves at

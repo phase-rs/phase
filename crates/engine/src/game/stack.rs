@@ -224,7 +224,6 @@ pub(super) fn abandon_active_resolution_carrier(
             state.pending_liminal_entry_resume = None;
         }
     }
-    super::effects::token_copy::abandon_unentered_copy_token(state);
     // CR 800.4a: so does the copy-token instruction whose token asked the abandoned
     // as-enters question (CR 614.12a).
     if state.active_copy_token().is_some() {

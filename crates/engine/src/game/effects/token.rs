@@ -2464,27 +2464,12 @@ pub fn apply_resolved_token_creation(
     // mirrors both live token births (`token.rs` Spec loop, `token_copy.rs`
     // finish); `flush_layers` escalates when the token sources effects or
     // carries counters.
-    let token = state
+    state
         .objects
         .get_mut(&object_id)
-        .expect("the token was materialized above");
-    token
+        .expect("the token was materialized above")
         .chosen_attributes
         .extend(command.entry_choices.iter().cloned());
-    // CR 607.2d: a recorded color is the answer of the token's own linked pair.
-    if let Some(color) = command
-        .entry_choices
-        .iter()
-        .find_map(|choice| match choice {
-            ChosenAttribute::Color(color) => Some(*color),
-            _ => None,
-        })
-    {
-        token.linked_color = crate::game::game_object::LinkedColor::Chosen {
-            color,
-            set: token.characteristic_set(),
-        };
-    }
     if command.entry_zone.is_none() {
         crate::game::layers::mark_layers_entered(state, object_id);
     }
@@ -3193,8 +3178,7 @@ pub(crate) fn continue_liminal_copy_token_batch_after_counter_pause(
 }
 
 /// CR 303.4g / CR 303.4i: undo a token battlefield entry the Aura-entry rules
-/// say was never created. A token copy whose as-enters choice is abandoned (CR
-/// 800.4a) is undone the same way.
+/// say was never created.
 ///
 /// The ONLY unhosted-entry disposition the liminal seam has, because the only
 /// entrant that seam can hold is a [`crate::types::game_state::TokenProjection`]

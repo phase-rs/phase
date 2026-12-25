@@ -95,16 +95,7 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// formats dropped them; an older recording is rejected at such a departure unless it ends
 /// the game. Every other recording replays: within a turn, a single flip, several flips
 /// with no branch to follow, and any other flip-until-you-lose run are unchanged.
-/// Version 18 asks for a copied "as this enters, choose a color" when a token
-/// copy enters with counters (Littjara Mirrorlake copying Diamond Mare; CR
-/// 614.12a + CR 707.6). Earlier versions created the token without asking, so
-/// `ReplayPlayer` rejects an older recording at the step that opens the prompt
-/// (see `PLACED_COPY_COLOR_FORMAT_VERSION`).
-pub const REPLAY_FORMAT_VERSION: u32 = PLACED_COPY_COLOR_FORMAT_VERSION;
-
-/// First format version in which a token copy that enters with counters asks for
-/// its copied color choice.
-pub const PLACED_COPY_COLOR_FORMAT_VERSION: u32 = 18;
+pub const REPLAY_FORMAT_VERSION: u32 = SIMULTANEOUS_FLIP_FORMAT_VERSION;
 
 /// First format version whose multi-coin instructions flip every coin at once.
 pub const SIMULTANEOUS_FLIP_FORMAT_VERSION: u32 = 17;
