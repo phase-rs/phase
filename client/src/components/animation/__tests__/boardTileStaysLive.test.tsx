@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CombatState, GameEvent, GameObject, GameState, ObjectId, TargetRef } from "../../../adapter/types.ts";
-import { faceKey, LANDING_ATTRIBUTE, LIVE_PARTS, RING_ATTRIBUTE, TURN_HIT_ATTRIBUTE, TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
+import { faceKey, LANDING_ATTRIBUTE, LIVE_PARTS, RING_ATTRIBUTE, TURN_OVERHANG_ATTRIBUTE, TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
 import { flashCardArrival } from "../../../animation/cardLanding.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
@@ -305,9 +305,9 @@ describe("a card on the board stays live", () => {
       expect(tile(TRICKSTER)).toHaveAttribute(RING_ATTRIBUTE);
       expect(movedWith(tile(TRICKSTER))).toEqual([]);
       expectChooses(TRICKSTER);
-      expect(hit()).not.toBeNull();
+      expect(tile(TRICKSTER)).toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
     };
-    const hit = () => tile(TRICKSTER).querySelector<HTMLElement>(`[${TURN_HIT_ATTRIBUTE}]`);
+    const grown = (property: string) => tile(TRICKSTER).style.getPropertyValue(property);
     const rect = (left: number, top: number, right: number, bottom: number) => ({
       left, top, right, bottom, x: left, y: top, width: right - left, height: bottom - top, toJSON: () => ({}),
     }) as DOMRect;
@@ -315,7 +315,7 @@ describe("a card on the board stays live", () => {
     vi.spyOn(tile(TRICKSTER), "getBoundingClientRect").mockReturnValue(rect(100, 100, 200, 175));
     vi.spyOn(tile(TRICKSTER).querySelector<HTMLElement>("[data-permanent-pt]")!, "getBoundingClientRect")
       .mockReturnValue(rect(150, 150, 203, 178));
-    expect(hit()).toBeNull();
+    expect(tile(TRICKSTER)).not.toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
     expect(copy(TRICKSTER)!.textContent).not.toContain("Rancor");
     expect(tile(TRICKSTER)).not.toHaveAttribute(RING_ATTRIBUTE);
     expectStill();
@@ -325,10 +325,9 @@ describe("a card on the board stays live", () => {
     expect(turns("y 0deg").map(({ element }) => element)).toContain(copy(TRICKSTER));
     expect(lifts().length).toBeGreaterThan(0);
     expectFaceHeld();
-    expect(hit()!.style.left).toBe("50px");
-    expect(hit()!.style.top).toBe("50px");
-    expect(hit()!.style.width).toBe("53px");
-    expect(hit()!.style.height).toBe("28px");
+    // Grown by the 3 px overhang; the P/T box is 53×28 at 50,50 of the tile.
+    expect(grown("--turn-hit-outset")).toBe("-3px");
+    expect(grown("--turn-hit-clip")).toContain("M53 53h53v28h-53Z");
     expectStill();
 
     finish("y 0deg");
@@ -338,7 +337,8 @@ describe("a card on the board stays live", () => {
 
     finish("y -90deg");
     expect(tile(TRICKSTER)).not.toHaveAttribute(RING_ATTRIBUTE);
-    expect(hit()).toBeNull();
+    expect(tile(TRICKSTER)).not.toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
+    expect(grown("--turn-hit-clip")).toBe("");
   });
 
   it("turns an attached card on its own tile when it turns while its host is still turning", async () => {
@@ -370,6 +370,8 @@ describe("a card on the board stays live", () => {
     await pass(50);
     const delverClosings = () => played.filter(({ element, from }) => element === delverCopy && from.rotate === "y 0deg").length;
     expect(delverCopy.textContent).toContain("Delver of Secrets");
+    expect(delverCopy.textContent).not.toContain("Neglected Heirloom");
+    expect(movedWith(tile(HEIRLOOM))).toEqual([]);
     expect(delverClosings()).toBe(1);
     expect(copy(HEIRLOOM)).toBeNull();
 

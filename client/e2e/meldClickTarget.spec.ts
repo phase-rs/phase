@@ -27,7 +27,7 @@ const FOREST = 300;
 const TOWNSHIP = "Hanweir, the Writhing Township";
 const TRICKSTER = "Coral Trickster";
 
-function permanent(id: number, name: string, coreType: "Land" | "Creature" | "Enchantment", subtypes: string[], stats: [number, number] | null, overrides: Record<string, unknown> = {}) {
+function permanent(id: number, name: string, coreType: "Land" | "Creature" | "Enchantment" | "Planeswalker", subtypes: string[], stats: [number, number] | null, overrides: Record<string, unknown> = {}) {
   const types = { supertypes: [], core_types: [coreType], subtypes };
   const [power, toughness] = stats ?? [null, null];
   return {
@@ -445,6 +445,33 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     await tap(edge, RANCOR, "after the turn");
   });
 
+  for (const spot of ["inside the tile", "on the overhang"] as const) {
+    test(`a mouse press on the art-crop P/T box ${spot} that outlasts the turn clicks the host`, async ({ page }) => {
+      await holdTurn(page);
+      const { deliver, picks } = await join(page, boardState([
+        permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor,
+      ], false), TRICKSTER);
+      const { face: [outside, y] } = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-card-label="power"]`);
+      const edge = await edgeMidpoint(page);
+      const x = spot === "on the overhang" ? outside : edge[0] - 4;
+      deliver(boardState([
+        permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
+          color: ["Blue"], base_color: ["Blue"], power: 4, attachments: [RANCOR],
+        }), rancor,
+      ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
+
+      await turnTo(page, "closing", 0.99);
+      await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
+      await turnTo(page, "opening", 0.5);
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
+      await page.waitForFunction(() => document.querySelector("[data-card-turn-ring]") === null, undefined, { polling: "raf" });
+      await page.mouse.up();
+      await expect.poll(picks, "the press still clicks the host").toEqual([{ Object: CARD }]);
+    });
+  }
+
   test("a tap on the art-crop loyalty badge's overhang picks the turning host, not the Aura behind it", async ({ page }) => {
     // Garruk Relentless // Garruk, the Veil-Cursed, a planeswalker that transforms in place;
     // Faith's Fetters is an Aura with "Enchant permanent".
@@ -455,7 +482,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     });
     const garruk = (name: string, overrides: Record<string, unknown> = {}) =>
       permanent(CARD, name, "Planeswalker", ["Garruk"], null, {
-        color: ["Green"], base_color: ["Green"], loyalty: 3, attachments: [RANCOR],
+        color: ["Green"], base_color: ["Green"], loyalty: 2, attachments: [RANCOR],
         card_types: garrukTypes, base_card_types: garrukTypes, ...overrides,
       });
     await holdTurn(page);

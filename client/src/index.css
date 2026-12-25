@@ -744,14 +744,14 @@ html.game-viewport-lock #root {
 /* A tile turning over (animation/cardTurn.ts): the copy of its old side lies on
    top while what it covers is transparent, yet keeps focus and hits. Live marks,
    such as a target outline, are seen above the copy. */
-[data-card-turning] > :not(.card-turn-copy, .card-turn-ring, [data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark], [data-card-turn-hit]) {
+[data-card-turning] > :not(.card-turn-copy, .card-turn-ring, [data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark]) {
   opacity: 0 !important;
 }
 
 /* A tile whose picture is still loading behind a meld's finished card
    (MeldForgeAnimation): only its live parts are seen, such as its legal-choice
    outline, its attack arrow and cards attached to it, yet it keeps focus and hits. */
-[data-tile-unpainted] > :not([data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark], [data-card-turn-hit]) {
+[data-tile-unpainted] > :not([data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark]) {
   opacity: 0 !important;
 }
 
@@ -762,7 +762,7 @@ html.game-viewport-lock #root {
   z-index: 60 !important;
 }
 
-[data-tile-landing] > :not(.card-turn-copy, [data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark], [data-card-turn-hit]) {
+[data-tile-landing] > :not(.card-turn-copy, [data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark]) {
   opacity: 0 !important;
 }
 
@@ -795,10 +795,13 @@ html.game-viewport-lock #root {
   border-radius: inherit;
 }
 
-/* A face mark's resting box, kept hittable past the tile's border while the face turns. */
-[data-card-turn-hit] {
-  position: absolute;
-  z-index: 11;
+/* Marks of the face that stick out past the tile, such as art crop's P/T box, stay
+   part of its click area: grown over them and clipped to the tile and the marks
+   (animation/cardTurn.ts). The clip carries the tile's corners, so no radius. */
+[data-card-turn-ring][data-card-turn-overhang]::before {
+  inset: var(--turn-hit-outset);
+  border-radius: 0;
+  clip-path: var(--turn-hit-clip);
 }
 
 /* A copied picture is a canvas; size it as the base styles size an `img`. */

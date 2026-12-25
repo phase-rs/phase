@@ -6,6 +6,7 @@ import {
   animateTileParts,
   cloneTileCopy,
   copyTileFace,
+  dropOverhangHits,
   dropPileParts,
   faceKey,
   findTurnTile,
@@ -16,7 +17,6 @@ import {
   occurrenceKey,
   RING_ATTRIBUTE,
   ringTile,
-  TURN_HIT_ATTRIBUTE,
   TURN_PICTURE_WAIT_MS,
   tileMembers,
   tilePaintsFace,
@@ -126,8 +126,10 @@ export function CardTurnLayer() {
       if (turn.frame !== undefined) cancelAnimationFrame(turn.frame);
       for (const animation of turn.animations) animation.cancel();
       turn.ring?.remove();
-      if (turn.tile) for (const hit of turn.tile.querySelectorAll(`[${TURN_HIT_ATTRIBUTE}]`)) hit.remove();
-      if (turn.tile && owners.get(turn.tile) === turn) turn.tile.removeAttribute(RING_ATTRIBUTE);
+      if (turn.tile && owners.get(turn.tile) === turn) {
+        turn.tile.removeAttribute(RING_ATTRIBUTE);
+        dropOverhangHits(turn.tile);
+      }
       disown(turn);
     };
     const releaseAll = () => {

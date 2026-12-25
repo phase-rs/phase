@@ -24,11 +24,12 @@ export const TURNING_ATTRIBUTE = "data-card-turning";
  *  direct part of the tile that `PermanentCard` marks. It is about the card on
  *  the board, not the face, so no copy holds it, and it neither hides nor turns. */
 const LIVE_MARK = "[data-live-mark]";
-/** Transparent hit areas for face marks that stick out past the tile at rest. */
-export const TURN_HIT_ATTRIBUTE = "data-card-turn-hit";
+/** A turning tile whose face has marks sticking out past it at rest: `index.css`
+ *  grows its click area over them. */
+export const TURN_OVERHANG_ATTRIBUTE = "data-card-turn-overhang";
 /** Parts that stand still while the card turns and lifts: other cards, each with a
  *  tile of its own to click and turn, the attack arrow and the live marks. */
-const STILL_PARTS = `[data-attach-peek], [data-exile-ghost], [data-attack-arrow], ${LIVE_MARK}, [${TURN_HIT_ATTRIBUTE}]`;
+const STILL_PARTS = `[data-attach-peek], [data-exile-ghost], [data-attack-arrow], ${LIVE_MARK}`;
 /** The face's own marks that can sit past the tile's edges at rest. */
 const OVERHANG_MARKS = `[data-permanent-pt], [data-loyalty-badge], [data-card-devotion]`;
 /** Parts that stay live, so no copy holds them. The three rules in `index.css` that
@@ -247,8 +248,19 @@ export function mirrorTilePaint(tile: HTMLElement, ring: HTMLElement): void {
   tile.setAttribute(RING_ATTRIBUTE, "");
 }
 
-/** Adds a transparent hit area for each face mark that lies outside the tile at rest. */
+/** Forgets the grown click area of a tile. */
+export function dropOverhangHits(tile: HTMLElement): void {
+  tile.removeAttribute(TURN_OVERHANG_ATTRIBUTE);
+  tile.style.removeProperty("--turn-hit-outset");
+  tile.style.removeProperty("--turn-hit-clip");
+}
+
+/** Keeps the face's marks that lie past the tile at rest inside its click area:
+ *  the area grows by the largest overhang and is clipped to the tile and those
+ *  marks, so what peeks out beside them stays free. No node is added, so a press
+ *  that outlasts the turn still clicks the tile. */
 function addOverhangHits(tile: HTMLElement): void {
+  dropOverhangHits(tile);
   const marks = [...tile.querySelectorAll<HTMLElement>(OVERHANG_MARKS)].filter((mark) =>
     mark.closest("[data-permanent-card]") === tile
     && mark.closest(`[data-attach-peek], [data-exile-ghost], .${TURN_COPY_CLASS}`) === null);
@@ -258,8 +270,8 @@ function addOverhangHits(tile: HTMLElement): void {
   const transform = tile.style.transform;
   tile.style.transform = "none";
   const tileBox = tile.getBoundingClientRect();
-  const tileWidth = tileBox.width / zoom;
-  const tileHeight = tileBox.height / zoom;
+  const width = tileBox.width / zoom;
+  const height = tileBox.height / zoom;
   const boxes = marks.map((mark) => {
     const box = mark.getBoundingClientRect();
     return {
@@ -270,19 +282,30 @@ function addOverhangHits(tile: HTMLElement): void {
     };
   });
   tile.style.transform = transform;
-  for (const box of boxes) {
-    if (!(box.width > 0 && box.height > 0)) continue;
-    if (box.left >= 0 && box.top >= 0 && box.left + box.width <= tileWidth && box.top + box.height <= tileHeight) continue;
-    const hit = document.createElement("div");
-    hit.setAttribute(TURN_HIT_ATTRIBUTE, "");
-    hit.style.cssText = `position:absolute;left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px;z-index:11;background:transparent;`;
-    tile.append(hit);
-  }
+  const past = (box: (typeof boxes)[number]) =>
+    Math.max(-box.left, -box.top, box.left + box.width - width, box.top + box.height - height);
+  const over = boxes.filter((box) => box.width > 0 && box.height > 0 && past(box) > 0);
+  if (over.length === 0) return;
+  const out = Math.max(...over.map(past));
+  const px = (value: number) => Math.round(value * 100) / 100;
+  // The tile's own rounded corners, then each mark, all drawn clockwise so they add up.
+  const radius = px(Number.parseFloat(window.getComputedStyle(tile).borderTopLeftRadius) || 0);
+  const near = px(out);
+  const right = px(out + width);
+  const bottom = px(out + height);
+  const corner = (x: number, y: number) => `A${radius} ${radius} 0 0 1 ${px(x)} ${px(y)}`;
+  const face = `M${px(near + radius)} ${near}H${px(right - radius)}${corner(right, near + radius)}`
+    + `V${px(bottom - radius)}${corner(right - radius, bottom)}H${px(near + radius)}${corner(near, bottom - radius)}`
+    + `V${px(near + radius)}${corner(near + radius, near)}Z`;
+  const rects = over.map((box) =>
+    `M${px(out + box.left)} ${px(out + box.top)}h${px(box.width)}v${px(box.height)}h${px(-box.width)}Z`);
+  tile.style.setProperty("--turn-hit-outset", `${px(-out)}px`);
+  tile.style.setProperty("--turn-hit-clip", `path("${face}${rects.join("")}")`);
+  tile.setAttribute(TURN_OVERHANG_ATTRIBUTE, "");
 }
 
 /** A part of the tile that paints its glow and outline, so they turn with it. */
 export function ringTile(tile: HTMLElement): HTMLElement {
-  for (const stale of tile.querySelectorAll(`[${TURN_HIT_ATTRIBUTE}]`)) stale.remove();
   const ring = document.createElement("div");
   ring.className = TURN_RING_CLASS;
   ring.setAttribute("aria-hidden", "true");
