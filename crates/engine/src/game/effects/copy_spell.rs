@@ -730,7 +730,8 @@ fn resolve_copier_player(
 /// CR 608.2h + CR 707.10: "that spell" is named by the resolving ability's trigger event, and
 /// is read as it last existed if it has left the stack. A parked repetition of a plain copy
 /// instruction gets that event back. A copy with a condition or another instruction attached
-/// resumes without it, which is not a rules statement but the current limit of this helper.
+/// resumes without it, which is not a rules statement but the current limit of this helper
+/// (follow-up #12703).
 pub(super) fn push_plain_copy_trigger_context(
     state: &mut GameState,
     parked: &ResolvedAbility,
