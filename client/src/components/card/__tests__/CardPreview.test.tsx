@@ -632,6 +632,61 @@ describe("CardPreview chosen attributes", () => {
     }
   });
 
+  it("keeps full size when switching while the zoom is still moving vertically", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [201, 202].map((id) => battlefieldObject({ id, zone: "Hand", name: `Card ${id}` }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 203 }),
+      spellCosts: {},
+    });
+    const sources = cards.map((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      // Start 6px above the bottom so the first switch leaves less than 5px to travel.
+      source.getBoundingClientRect = () => new DOMRect(700 + 150 * index, window.innerHeight - 174, 120, 168);
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+      return source;
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const manualTiming = MotionGlobalConfig.useManualTiming;
+    MotionGlobalConfig.useManualTiming = true;
+    const advance = () => { frameData.timestamp += 1000 / 60; };
+    const seen: string[] = [];
+    let frames = 0;
+    let switchedBack = false;
+    const { container, rerender, unmount } = render(preview(0));
+    const zoom = container.querySelector<HTMLElement>("[data-card-preview]")!;
+    const inspect = () => {
+      const transform = zoom.style.transform;
+      frames++;
+      if (switchedBack) seen.push(transform);
+      else if (frames === 4) act(() => rerender(preview(1)));
+      else if (frames > 4 && !transform.includes("scale(") && transform.includes("translateY(")) {
+        switchedBack = true;
+        act(() => rerender(preview(0)));
+      }
+    };
+    // Read after the zoom is painted so the switch can start its glide in the same frame.
+    const sample = () => { frame.render(inspect, false, true); };
+    try {
+      frame.setup(advance, true);
+      frame.render(sample, true);
+      await waitFor(() => expect(seen.length).toBeGreaterThanOrEqual(6));
+      expect(seen.filter((transform) => transform.includes("scale("))).toEqual([]);
+    } finally {
+      cancelFrame(sample);
+      cancelFrame(inspect);
+      cancelFrame(advance);
+      MotionGlobalConfig.useManualTiming = manualTiming;
+      unmount();
+      for (const source of sources) source.remove();
+    }
+  });
+
   it("glides the mouse's zoom to the next hand card at full size, from where it was", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
     const cards = [201, 202].map((id) => battlefieldObject({
