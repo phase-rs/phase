@@ -334,9 +334,10 @@ impl WasmBroker {
 
     /// Socket-close teardown: release the connection's seat reservations and
     /// remove any lobby entry it hosted. Player-count rebroadcast is shell-owned.
-    pub fn on_disconnect(&mut self, conn_json: &str) -> String {
+    pub fn on_disconnect(&mut self, conn_json: &str, now_ms: u64) -> String {
         let mut conn: ConnState = serde_json::from_str(conn_json).unwrap_or_default();
-        let outbounds = self.inner.on_disconnect(&mut conn);
+        let env = WorkerEnv { now_ms };
+        let outbounds = self.inner.on_disconnect(&mut conn, &env);
         // A close releases reservations / removes a hosted entry — treat as a
         // mutation so the shell snapshots (cheap: close is low-frequency).
         result_json(CallResult {

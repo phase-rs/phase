@@ -380,6 +380,16 @@
     "static": "Always available",
     "rotating": "Rotates weekly",
     "waiting": "waiting",
-    "playAiWhileWaiting": "Play vs AI while waiting"
+    "playAiWhileWaiting": "Play vs AI while waiting",
+    "promptHost": "Opponent found — host the table?",
+    "promptGuest": "Opponent found — join the table?",
+    "promptWaiting": "Opponent found — waiting for the room code…",
+    "play": "Play",
+    "connectFailed": "Could not connect to the lobby",
+    "joinFailed": "Could not join the queue",
+    "joinTimeout": "Timed out joining the queue",
+    "connectionLost": "Lobby connection lost — left the queue",
+    "matchExpired": "Queue match timed out — queue again",
+    "opponentLeft": "Opponent left the queue — still waiting"
   }
 }

@@ -1,9 +1,18 @@
+import i18n from "i18next";
 import { create } from "zustand";
 
 import type { GameFormat, QueueMatchView } from "../adapter/types";
+import type { PhaseSocketTransport } from "../services/openPhaseSocket";
 import { useMultiplayerStore, type AmbientLobbyFrame } from "./multiplayerStore";
 
-export type QueueStatus = "idle" | "queued" | "matched";
+export type QueueStatus = "idle" | "joining" | "queued" | "matched";
+
+export interface QueueHostHandoff {
+  format: GameFormat;
+  originUrl: string;
+  pairId: string;
+  claimToken: string;
+}
 
 interface QueueState {
   status: QueueStatus;
@@ -15,14 +24,70 @@ interface QueueState {
   role: "host" | "guest" | null;
   gameCode: string | null;
   counts: Record<string, number>;
+  hostHandoffPending: boolean;
   detachLobby: (() => void) | null;
   detachAmbient: (() => void) | null;
-  join: (format: GameFormat, originUrl: string) => Promise<void>;
+  join: (format: GameFormat, originUrl: string) => Promise<boolean>;
   leave: () => void;
-  acceptMatch: () => void;
+  acceptMatch: () => string | null;
+  consumeHostHandoff: () => QueueHostHandoff | null;
   dismissMatch: () => void;
   clearLocal: () => void;
+  watchCounts: (originUrl: string) => () => void;
   handleFrame: (frame: AmbientLobbyFrame) => void;
+}
+
+interface ActiveJoin {
+  originUrl: string;
+  format: GameFormat;
+  socket: PhaseSocketTransport | null;
+  detachLobby: (() => void) | null;
+  detachAmbient: (() => void) | null;
+  detachClose: (() => void) | null;
+  onMessage: ((event: MessageEvent<string>) => void) | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  resolve: ((admitted: boolean) => void) | null;
+  admitted: boolean;
+}
+
+let activeJoin: ActiveJoin | null = null;
+
+type QueueToastKey =
+  | "queue.connectFailed"
+  | "queue.joinFailed"
+  | "queue.joinTimeout"
+  | "queue.connectionLost"
+  | "queue.matchExpired"
+  | "queue.opponentLeft";
+
+const QUEUE_TOAST_KEYS = {
+  "queue.connectFailed": "multiplayer:queue.connectFailed",
+  "queue.joinFailed": "multiplayer:queue.joinFailed",
+  "queue.joinTimeout": "multiplayer:queue.joinTimeout",
+  "queue.connectionLost": "multiplayer:queue.connectionLost",
+  "queue.matchExpired": "multiplayer:queue.matchExpired",
+  "queue.opponentLeft": "multiplayer:queue.opponentLeft",
+} as const satisfies Record<QueueToastKey, string>;
+
+function toast(key: QueueToastKey): void {
+  useMultiplayerStore.getState().showToast(i18n.t(QUEUE_TOAST_KEYS[key]));
+}
+
+function cleanupJoin(attempt: ActiveJoin): void {
+  if (attempt.timer !== null) clearTimeout(attempt.timer);
+  attempt.detachLobby?.();
+  attempt.detachAmbient?.();
+  attempt.detachClose?.();
+  if (attempt.socket && attempt.onMessage) {
+    attempt.socket.removeEventListener("message", attempt.onMessage);
+  }
+  if (activeJoin === attempt) activeJoin = null;
+}
+
+function countsFromFrame(frame: Extract<AmbientLobbyFrame, { kind: "queueUpdate" }>): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const row of frame.queues) counts[row.format] = row.waiting;
+  return counts;
 }
 
 export const useQueueStore = create<QueueState>((set, get) => ({
@@ -35,22 +100,14 @@ export const useQueueStore = create<QueueState>((set, get) => ({
   role: null,
   gameCode: null,
   counts: {},
+  hostHandoffPending: false,
   detachLobby: null,
   detachAmbient: null,
 
   join: async (format, originUrl) => {
-    const mp = useMultiplayerStore.getState();
-    const socket = await mp.ensureSubscriptionSocket(originUrl);
-    if (!socket) {
-      mp.showToast("Could not connect to the lobby");
-      return;
-    }
-    const detachLobby = await mp.subscribeLobby(() => {});
-    const detachAmbient = mp.subscribeAmbientLobby((frame, source) => {
-      if (source.url === originUrl) get().handleFrame(frame);
-    });
+    if (get().status !== "idle") return false;
     set({
-      status: "queued",
+      status: "joining",
       format,
       originUrl,
       queueId: null,
@@ -58,19 +115,153 @@ export const useQueueStore = create<QueueState>((set, get) => ({
       pairId: null,
       role: null,
       gameCode: null,
-      detachLobby,
-      detachAmbient,
+      hostHandoffPending: false,
+      detachLobby: null,
+      detachAmbient: null,
     });
-    socket.ws.send(
-      JSON.stringify({
-        type: "JoinQueue",
-        data: { format, display_name: mp.displayName || "Player" },
-      }),
-    );
+
+    const attempt: ActiveJoin = {
+      originUrl,
+      format,
+      socket: null,
+      detachLobby: null,
+      detachAmbient: null,
+      detachClose: null,
+      onMessage: null,
+      timer: null,
+      resolve: null,
+      admitted: false,
+    };
+    activeJoin = attempt;
+
+    return await new Promise<boolean>((resolve) => {
+      attempt.resolve = resolve;
+      const fail = (key: QueueToastKey) => {
+        if (activeJoin !== attempt) return;
+        cleanupJoin(attempt);
+        set({
+          status: "idle",
+          format: null,
+          originUrl: null,
+          queueId: null,
+          claimToken: null,
+          pairId: null,
+          role: null,
+          gameCode: null,
+          hostHandoffPending: false,
+          detachLobby: null,
+          detachAmbient: null,
+        });
+        toast(key);
+        resolve(false);
+      };
+
+      attempt.timer = setTimeout(() => fail("queue.joinTimeout"), 10_000);
+
+      void (async () => {
+        const mp = useMultiplayerStore.getState();
+        const socket = await mp.ensureSubscriptionSocket(originUrl);
+        if (activeJoin !== attempt) return;
+        if (!socket) {
+          fail("queue.connectFailed");
+          return;
+        }
+        attempt.socket = socket.ws;
+
+        const detachLobby = await mp.subscribeLobby(() => {});
+        if (activeJoin !== attempt) {
+          detachLobby?.();
+          return;
+        }
+        attempt.detachLobby = detachLobby;
+
+        const detachAmbient = mp.subscribeAmbientLobby((frame, source) => {
+          if (source.url === originUrl) get().handleFrame(frame);
+        });
+        attempt.detachAmbient = detachAmbient;
+
+        const onMessage = (event: MessageEvent<string>) => {
+          if (activeJoin !== attempt) return;
+          let parsed: { type?: string; data?: Record<string, unknown> } | null = null;
+          try {
+            parsed = JSON.parse(String(event.data)) as {
+              type?: string;
+              data?: Record<string, unknown>;
+            };
+          } catch {
+            return;
+          }
+          if (parsed?.type === "QueueJoined") {
+            const data = parsed.data ?? {};
+            if (data.format !== format) return;
+            if (attempt.timer !== null) {
+              clearTimeout(attempt.timer);
+              attempt.timer = null;
+            }
+            attempt.admitted = true;
+            const admit = attempt.resolve;
+            attempt.resolve = null;
+            set({
+              status: "queued",
+              queueId: typeof data.queue_id === "string" ? data.queue_id : null,
+              claimToken: typeof data.claim_token === "string" ? data.claim_token : null,
+            });
+            admit?.(true);
+          } else if (parsed?.type === "Error" && !attempt.admitted) {
+            fail("queue.joinFailed");
+          }
+        };
+        attempt.onMessage = onMessage;
+        socket.ws.addEventListener("message", onMessage);
+
+        const onClose = () => {
+          if (activeJoin !== attempt) return;
+          if (attempt.admitted) {
+            cleanupJoin(attempt);
+            set({
+              status: "idle",
+              format: null,
+              originUrl: null,
+              queueId: null,
+              claimToken: null,
+              pairId: null,
+              role: null,
+              gameCode: null,
+              hostHandoffPending: false,
+              detachLobby: null,
+              detachAmbient: null,
+            });
+            toast("queue.connectionLost");
+          } else {
+            fail("queue.connectionLost");
+          }
+        };
+        attempt.detachClose = () => socket.ws.removeEventListener("close", onClose);
+        socket.ws.addEventListener("close", onClose);
+
+        if (socket.ws.readyState !== WebSocket.OPEN) {
+          fail("queue.connectFailed");
+          return;
+        }
+        socket.ws.send(
+          JSON.stringify({
+            type: "JoinQueue",
+            data: { format, display_name: mp.displayName || "Player" },
+          }),
+        );
+      })().catch(() => fail("queue.connectFailed"));
+    });
   },
 
   leave: () => {
     const s = get();
+    if (activeJoin) {
+      const attempt = activeJoin;
+      cleanupJoin(attempt);
+      const resolve = attempt.resolve;
+      attempt.resolve = null;
+      resolve?.(false);
+    }
     if (s.originUrl) {
       void useMultiplayerStore
         .getState()
@@ -86,18 +277,38 @@ export const useQueueStore = create<QueueState>((set, get) => ({
 
   acceptMatch: () => {
     const s = get();
-    if (s.status !== "matched" || !s.pairId || !s.format || !s.originUrl) return;
+    if (s.status !== "matched" || !s.pairId || !s.format || !s.originUrl) return null;
     if (s.role === "guest") {
-      if (!s.gameCode) return;
+      if (!s.gameCode) return null;
       const url = `/multiplayer?join=${encodeURIComponent(s.gameCode)}@${encodeURIComponent(s.originUrl)}`;
       // The guest's queue entry is still server-side; leave it before joining.
       get().leave();
-      window.location.assign(url);
-      return;
+      return url;
     }
-    window.location.assign(
-      `/multiplayer?queueHost=${encodeURIComponent(s.format)}&pair=${encodeURIComponent(s.pairId)}`,
-    );
+    set({ hostHandoffPending: true });
+    return "/multiplayer";
+  },
+
+  consumeHostHandoff: () => {
+    const s = get();
+    if (
+      !s.hostHandoffPending
+      || s.status !== "matched"
+      || s.role !== "host"
+      || !s.pairId
+      || !s.claimToken
+      || !s.format
+      || !s.originUrl
+    ) {
+      return null;
+    }
+    set({ hostHandoffPending: false });
+    return {
+      format: s.format,
+      originUrl: s.originUrl,
+      pairId: s.pairId,
+      claimToken: s.claimToken,
+    };
   },
 
   dismissMatch: () => {
@@ -105,6 +316,13 @@ export const useQueueStore = create<QueueState>((set, get) => ({
   },
 
   clearLocal: () => {
+    if (activeJoin) {
+      const attempt = activeJoin;
+      cleanupJoin(attempt);
+      const resolve = attempt.resolve;
+      attempt.resolve = null;
+      resolve?.(false);
+    }
     const s = get();
     s.detachLobby?.();
     s.detachAmbient?.();
@@ -117,25 +335,40 @@ export const useQueueStore = create<QueueState>((set, get) => ({
       pairId: null,
       role: null,
       gameCode: null,
+      counts: {},
+      hostHandoffPending: false,
       detachLobby: null,
       detachAmbient: null,
     });
+  },
+
+  watchCounts: (originUrl) => {
+    set({ counts: {} });
+    const detach = useMultiplayerStore.getState().subscribeAmbientLobby((frame, source) => {
+      if (source.url !== originUrl) return;
+      if (frame.kind === "queueUpdate") set({ counts: countsFromFrame(frame) });
+    });
+    return () => {
+      detach();
+      set({ counts: {} });
+    };
   },
 
   handleFrame: (frame) => {
     const s = get();
     switch (frame.kind) {
       case "queueJoined":
-        if (s.status === "queued" && s.format === frame.format) {
-          set({ queueId: frame.queueId, claimToken: frame.claimToken });
+        if (
+          (s.status === "joining" || s.status === "queued")
+          && s.format === frame.format
+          && s.queueId === null
+        ) {
+          set({ status: "queued", queueId: frame.queueId, claimToken: frame.claimToken });
         }
         break;
-      case "queueUpdate": {
-        const counts: Record<string, number> = {};
-        for (const row of frame.queues) counts[row.format] = row.waiting;
-        set({ counts });
+      case "queueUpdate":
+        set({ counts: countsFromFrame(frame) });
         break;
-      }
       case "queueMatched": {
         const pair: QueueMatchView = frame.pair;
         if (pair.host_queue_id === s.queueId) {
@@ -145,6 +378,11 @@ export const useQueueStore = create<QueueState>((set, get) => ({
             role: "host",
             gameCode: pair.game_code ?? null,
           });
+          if (pair.game_code) {
+            // The claim consumed both queue memberships; release the queue
+            // connection's stale owner id so the host can queue again.
+            get().leave();
+          }
         } else if (pair.guest_queue_id === s.queueId) {
           set({
             status: "matched",
@@ -159,10 +397,10 @@ export const useQueueStore = create<QueueState>((set, get) => ({
         if (frame.pairId === s.pairId) {
           if (frame.reason === "expired") {
             get().leave();
-            useMultiplayerStore.getState().showToast("Queue match timed out — queue again");
+            toast("queue.matchExpired");
           } else {
             set({ status: "queued", pairId: null, role: null, gameCode: null });
-            useMultiplayerStore.getState().showToast("Opponent left the queue — still waiting");
+            toast("queue.opponentLeft");
           }
         }
         break;

@@ -54,6 +54,7 @@ describe("QueuePanel", () => {
         <QueuePanel enabled={false} onPlay={() => {}} />
       </MemoryRouter>,
     );
-    expect(container.textContent).not.toContain("Play now");
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(container.textContent).toBe("");
   });
 });

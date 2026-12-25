@@ -22,6 +22,7 @@ use crate::protocol::{
     code_in_use_message, LobbyClientMessage, LobbyGame, LobbyServerMessage, ServerErrorCode,
     ServerMode, TournamentRequestId, TournamentView,
 };
+use crate::queue::{ClaimHostError, QueueLeaveOutcome};
 use crate::reservation_auth::{
     consume_owned_reservation, release_owned_reservation, ReservationConsume, ReservationRelease,
     NOT_OWNED_RESERVATION,
@@ -573,7 +574,7 @@ impl Broker {
     /// alarm alive. A boundary layer that recomputed this would drift the
     /// moment a third registry is added.
     pub fn is_empty(&self) -> bool {
-        self.lobby.is_empty() && self.tournaments.is_empty()
+        self.lobby.is_empty() && self.tournaments.is_empty() && self.queues.is_empty()
     }
 
     /// Every tournament as a wire summary, ordered by code.
@@ -798,6 +799,7 @@ impl Broker {
         let checkpoint = Checkpoint {
             lobby: self.lobby.clone(),
             tournaments: self.tournaments.clone(),
+            queues: self.queues.clone(),
             conn: conn.clone(),
         };
         let mut tournament_to_host = None;
@@ -891,16 +893,19 @@ impl Broker {
         let Checkpoint {
             mut lobby,
             mut tournaments,
+            mut queues,
             conn: prior_conn,
         } = checkpoint;
         std::mem::swap(&mut self.lobby, &mut lobby);
         std::mem::swap(&mut self.tournaments, &mut tournaments);
+        std::mem::swap(&mut self.queues, &mut queues);
         let (actual_before, committed_before) = self.accounting();
         // Equal stored size is the only case a no-op can hide in; compare the
         // stored text itself (the one authority) only then.
         let before_text = (actual_after == actual_before).then(|| self.snapshot_json());
         std::mem::swap(&mut self.lobby, &mut lobby);
         std::mem::swap(&mut self.tournaments, &mut tournaments);
+        std::mem::swap(&mut self.queues, &mut queues);
         if let Some(before_text) = before_text {
             if self.snapshot_json() == before_text {
                 return Ok(PersistedChange::Unchanged);
@@ -915,6 +920,7 @@ impl Broker {
         // Refused: put the checkpoint back (it is in the locals after the swap back).
         std::mem::swap(&mut self.lobby, &mut lobby);
         std::mem::swap(&mut self.tournaments, &mut tournaments);
+        std::mem::swap(&mut self.queues, &mut queues);
         *conn = prior_conn;
         Err(format!(
             "Refused: the server's persisted tournament state is at capacity \
@@ -978,6 +984,9 @@ impl Broker {
                     Outbound::AddSubscriber,
                     Outbound::ToSelf(LobbyServerMessage::LobbyUpdate { games }),
                     Outbound::ToSelf(LobbyServerMessage::TournamentListUpdate { tournaments }),
+                    Outbound::ToSelf(LobbyServerMessage::QueueUpdate {
+                        queues: self.queues.counts(),
+                    }),
                     Outbound::SendPlayerCountToSelf,
                 ]
             }
@@ -997,7 +1006,8 @@ impl Broker {
                         "already queued",
                     ))];
                 }
-                match self.queues.join(format, display_name, env) {
+                let build_commit = conn.hello_build_commit().to_string();
+                match self.queues.join(format, display_name, build_commit, env) {
                     Ok(outcome) => {
                         conn.queue_id = Some(outcome.entry.queue_id.clone());
                         let mut out = vec![
@@ -1025,46 +1035,90 @@ impl Broker {
                 let Some(queue_id) = conn.queue_id.take() else {
                     return vec![];
                 };
-                let outcome = self.queues.leave(&queue_id);
-                let mut out = Vec::new();
-                if let Some(pair) = outcome.cancelled_pair {
-                    out.push(Outbound::ToSubscribers(
-                        LobbyServerMessage::QueuePairCancelled {
-                            pair_id: pair.pair_id,
-                            reason: crate::protocol::QueueCancelReason::OpponentLeft,
-                        },
-                    ));
-                }
-                if outcome.removed {
-                    out.push(Outbound::ToSubscribers(LobbyServerMessage::QueueUpdate {
-                        queues: self.queues.counts(),
-                    }));
-                }
-                out
+                let outcome = self.queues.leave(&queue_id, env);
+                self.queue_leave_outbounds(outcome)
             }
 
             LobbyClientMessage::ClaimQueueMatch {
                 pair_id,
                 claim_token,
                 game_code,
-            } => match self.queues.claim_host(&pair_id, &claim_token, &game_code) {
-                Ok(pair) => {
-                    // The host's queue entry was consumed by the claim; free the
-                    // connection so it can queue again for the next match.
-                    if conn.queue_id.as_deref() == Some(pair.host_queue_id.as_str()) {
-                        conn.queue_id = None;
-                    }
-                    vec![
-                        Outbound::ToSubscribers(LobbyServerMessage::QueueMatched {
-                            pair: pair.view(),
-                        }),
-                        Outbound::ToSubscribers(LobbyServerMessage::QueueUpdate {
-                            queues: self.queues.counts(),
-                        }),
-                    ]
+            } => {
+                let Some(pair) = self.queues.pair(&pair_id).cloned() else {
+                    return vec![Outbound::ToSelf(LobbyServerMessage::error(
+                        "queue match not found",
+                    ))];
+                };
+                if !self.hosts_current(conn, &game_code) {
+                    return vec![Outbound::ToSelf(LobbyServerMessage::error(
+                        "queue match claim requires hosting its game room",
+                    ))];
                 }
-                Err(reason) => vec![Outbound::ToSelf(LobbyServerMessage::error(reason))],
-            },
+                let Some(info) = self.lobby.join_target_info(&game_code) else {
+                    return vec![Outbound::ToSelf(LobbyServerMessage::error(
+                        "queue match claim requires hosting its game room",
+                    ))];
+                };
+                let matches_pair = info.is_p2p
+                    && info.max_players == 2
+                    && info
+                        .format_config
+                        .as_ref()
+                        .is_some_and(|config| config.format == pair.format);
+                if !matches_pair {
+                    return vec![Outbound::ToSelf(LobbyServerMessage::error(
+                        "queue match claim requires a matching two-player room",
+                    ))];
+                }
+                match self
+                    .queues
+                    .claim_host(&pair_id, &claim_token, &game_code, env.now_ms())
+                {
+                    Ok(pair) => {
+                        // The claim consumed both queue memberships; free this
+                        // connection when it is the queued host so it can queue
+                        // again for the next match.
+                        if conn.queue_id.as_deref() == Some(pair.host_queue_id.as_str())
+                            || conn.queue_id.as_deref() == Some(pair.guest_queue_id.as_str())
+                        {
+                            conn.queue_id = None;
+                        }
+                        vec![
+                            Outbound::ToSubscribers(LobbyServerMessage::QueueMatched {
+                                pair: pair.view(),
+                            }),
+                            Outbound::ToSubscribers(LobbyServerMessage::QueueUpdate {
+                                queues: self.queues.counts(),
+                            }),
+                        ]
+                    }
+                    Err(err) => {
+                        let mut out = Vec::new();
+                        if let ClaimHostError::Expired(pair) = &err {
+                            // The expiry removed the pair (and its entries) before
+                            // the sweep could see it; the queued players still need
+                            // the cancellation and any same-connection membership
+                            // must be freed so a re-queue is not rejected.
+                            if conn.queue_id.as_deref() == Some(pair.host_queue_id.as_str())
+                                || conn.queue_id.as_deref() == Some(pair.guest_queue_id.as_str())
+                            {
+                                conn.queue_id = None;
+                            }
+                            out.push(Outbound::ToSubscribers(
+                                LobbyServerMessage::QueuePairCancelled {
+                                    pair_id: pair.pair_id.clone(),
+                                    reason: crate::protocol::QueueCancelReason::Expired,
+                                },
+                            ));
+                            out.push(Outbound::ToSubscribers(LobbyServerMessage::QueueUpdate {
+                                queues: self.queues.counts(),
+                            }));
+                        }
+                        out.push(Outbound::ToSelf(LobbyServerMessage::error(err.message())));
+                        out
+                    }
+                }
+            }
 
             LobbyClientMessage::CreateGameWithSettings {
                 deck: _,
@@ -1271,28 +1325,47 @@ impl Broker {
         }
     }
 
+    /// Translate a queue removal into its subscriber broadcasts. The old
+    /// cancellation is published before any replacement match, so clients never
+    /// see the new pair before learning the old one ended.
+    fn queue_leave_outbounds(&self, outcome: QueueLeaveOutcome) -> Vec<Outbound> {
+        let QueueLeaveOutcome::Removed {
+            cancelled_pair,
+            replacement_pair,
+        } = outcome
+        else {
+            return vec![];
+        };
+        let mut out = Vec::new();
+        if let Some(pair) = cancelled_pair {
+            out.push(Outbound::ToSubscribers(
+                LobbyServerMessage::QueuePairCancelled {
+                    pair_id: pair.pair_id,
+                    reason: crate::protocol::QueueCancelReason::OpponentLeft,
+                },
+            ));
+        }
+        if let Some(pair) = replacement_pair {
+            out.push(Outbound::ToSubscribers(LobbyServerMessage::QueueMatched {
+                pair: pair.view(),
+            }));
+        }
+        out.push(Outbound::ToSubscribers(LobbyServerMessage::QueueUpdate {
+            queues: self.queues.counts(),
+        }));
+        out
+    }
+
     /// Socket-close teardown. Emits, in order: for each held reservation a
     /// `LobbyGameUpdated` (released seat frees capacity); then, if this conn
     /// owned a host entry, a `LobbyGameRemoved`. Does NOT emit player-count —
     /// that decrement+broadcast is shell-owned (unconditional on close).
-    pub fn on_disconnect(&mut self, conn: &mut ConnState) -> Vec<Outbound> {
+    pub fn on_disconnect(&mut self, conn: &mut ConnState, env: &impl BrokerEnv) -> Vec<Outbound> {
         let mut out = Vec::new();
 
         if let Some(queue_id) = conn.queue_id.take() {
-            let outcome = self.queues.leave(&queue_id);
-            if let Some(pair) = outcome.cancelled_pair {
-                out.push(Outbound::ToSubscribers(
-                    LobbyServerMessage::QueuePairCancelled {
-                        pair_id: pair.pair_id,
-                        reason: crate::protocol::QueueCancelReason::OpponentLeft,
-                    },
-                ));
-            }
-            if outcome.removed {
-                out.push(Outbound::ToSubscribers(LobbyServerMessage::QueueUpdate {
-                    queues: self.queues.counts(),
-                }));
-            }
+            let outcome = self.queues.leave(&queue_id, env);
+            out.extend(self.queue_leave_outbounds(outcome));
         }
 
         if !conn.reservations.is_empty() {
@@ -2575,6 +2648,7 @@ fn unused_event_reserve(meta: &TournamentMeta) -> usize {
 struct Checkpoint {
     lobby: LobbyManager,
     tournaments: TournamentManager,
+    queues: crate::queue::QueueManager,
     conn: ConnState,
 }
 
@@ -2958,7 +3032,7 @@ mod tests {
     fn a_reaped_hosts_disconnect_leaves_the_code_reclaimer_listed() {
         let (_env, mut broker, mut a, b) = reaped_then_reclaimed();
 
-        let out = broker.on_disconnect(&mut a);
+        let out = broker.on_disconnect(&mut a, &_env);
 
         assert!(
             !removes(&out, "BOTAB1"),
@@ -3163,7 +3237,7 @@ mod tests {
         let mut a = ConnState::default();
         hello(&mut a, &mut broker, &env);
         create_requesting(&mut a, &mut broker, &env, Some("BOTAB1"));
-        let out = broker.on_disconnect(&mut a);
+        let out = broker.on_disconnect(&mut a, &env);
         assert!(removes(&out, "BOTAB1"));
         assert!(!broker.lobby().has_game("BOTAB1"));
 
@@ -3864,6 +3938,30 @@ mod tests {
     }
 
     #[test]
+    fn subscribe_snapshot_seeds_existing_queue_counts() {
+        let env = FakeEnv::new();
+        let mut broker = Broker::new();
+        let mut waiter = ConnState::default();
+        hello(&mut waiter, &mut broker, &env);
+        broker.handle(
+            &mut waiter,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Waiter".into(),
+            },
+            &env,
+        );
+        let mut viewer = ConnState::default();
+        hello(&mut viewer, &mut broker, &env);
+        let out = broker.handle(&mut viewer, LobbyClientMessage::SubscribeLobby, &env);
+        assert!(out.iter().any(|o| matches!(
+            o,
+            Outbound::ToSelf(LobbyServerMessage::QueueUpdate { queues })
+                if queues.iter().any(|row| row.format == engine::types::format::GameFormat::Standard && row.waiting == 1)
+        )));
+    }
+
+    #[test]
     fn subscribe_emits_add_then_update_then_tournaments_then_count() {
         let env = FakeEnv::new();
         let mut broker = Broker::new();
@@ -3884,8 +3982,12 @@ mod tests {
             }
             other => panic!("expected an empty TournamentListUpdate, got {other:?}"),
         }
-        assert_eq!(out[3], Outbound::SendPlayerCountToSelf);
-        assert_eq!(out.len(), 4);
+        assert_eq!(
+            out[3],
+            Outbound::ToSelf(LobbyServerMessage::QueueUpdate { queues: vec![] })
+        );
+        assert_eq!(out[4], Outbound::SendPlayerCountToSelf);
+        assert_eq!(out.len(), 5);
         assert!(conn.subscribed);
     }
 
@@ -4098,7 +4200,7 @@ mod tests {
         assert_eq!(guest.reservations.len(), 1);
 
         // Guest disconnects with a held reservation → LobbyGameUpdated.
-        let guest_out = broker.on_disconnect(&mut guest);
+        let guest_out = broker.on_disconnect(&mut guest, &env);
         assert_eq!(
             guest_out
                 .iter()
@@ -4113,7 +4215,7 @@ mod tests {
         assert!(guest.reservations.is_empty());
 
         // Host disconnects → LobbyGameRemoved for its owned entry.
-        let host_out = broker.on_disconnect(&mut host);
+        let host_out = broker.on_disconnect(&mut host, &env);
         assert!(
             host_out.contains(&Outbound::ToSubscribers(
                 LobbyServerMessage::LobbyGameRemoved {
@@ -4155,7 +4257,7 @@ mod tests {
             &env,
         );
 
-        let out = broker.on_disconnect(&mut conn);
+        let out = broker.on_disconnect(&mut conn, &env);
         // First: the reservation-release LobbyGameUpdated(s).
         assert!(
             matches!(
@@ -6811,7 +6913,7 @@ mod tests {
             started_event(&mut original, &mut broker, &env);
 
         // Simulate the socket closing entirely.
-        let teardown = broker.on_disconnect(&mut original);
+        let teardown = broker.on_disconnect(&mut original, &env);
         assert!(
             !teardown.iter().any(|ob| matches!(
                 ob,
@@ -8298,6 +8400,47 @@ mod tests {
             assert!(broker.committed_bytes() <= MAX_SNAPSHOT_ENCODED_BYTES);
         }
 
+        /// Queue growth is snapshot growth: at the ceiling a JoinQueue is
+        /// refused with the queue registry, connection attachment and snapshot
+        /// restored, and the admitted write survives a snapshot round-trip.
+        #[test]
+        fn queue_growth_past_the_ceiling_is_refused_and_restores_queue_state() {
+            let env = FakeEnv::new();
+            let mut broker = Broker::new();
+            let mut filler = fill_to_headroom(&mut broker, &env, 40);
+            let before = serialized(&broker);
+            let mut conn = ConnState::default();
+            let before_conn = conn.clone();
+            let out = broker.handle(
+                &mut conn,
+                LobbyClientMessage::JoinQueue {
+                    format: engine::types::format::GameFormat::Standard,
+                    display_name: "Alice".into(),
+                },
+                &env,
+            );
+            assert_refused_intact(&out, &before, &broker, &before_conn, &conn);
+            assert!(broker.queues.is_empty());
+            assert!(broker.queues.counts().is_empty());
+
+            filler.release(&mut broker, 5_000);
+            let out = broker.handle(
+                &mut conn,
+                LobbyClientMessage::JoinQueue {
+                    format: engine::types::format::GameFormat::Standard,
+                    display_name: "Alice".into(),
+                },
+                &env,
+            );
+            assert!(out
+                .iter()
+                .any(|o| matches!(o, Outbound::ToSelf(LobbyServerMessage::QueueJoined { .. }))));
+            assert!(conn.queue_id.is_some());
+            let restored: Broker = serde_json::from_str(&serialized(&broker)).expect("restore");
+            assert_eq!(restored.queues.counts().len(), 1);
+            assert!(broker.committed_bytes() <= MAX_SNAPSHOT_ENCODED_BYTES);
+        }
+
         /// Creation is admitted only while the new event's reservation fits: one
         /// byte short is refused with nothing stored; exactly enough is admitted.
         #[test]
@@ -9267,6 +9410,8 @@ mod tests {
         let mut broker = Broker::new();
         let mut alice = ConnState::default();
         let mut bob = ConnState::default();
+        hello(&mut alice, &mut broker, &env);
+        hello(&mut bob, &mut broker, &env);
         let out = broker.handle(
             &mut alice,
             LobbyClientMessage::JoinQueue {
@@ -9304,6 +9449,31 @@ mod tests {
             })
             .expect("matched");
         assert_eq!(pair.host_queue_id, queue_id);
+        let created = broker.handle(
+            &mut alice,
+            LobbyClientMessage::CreateGameWithSettings {
+                deck: test_deck(),
+                display_name: "Alice".into(),
+                public: true,
+                password: None,
+                timer_seconds: None,
+                player_count: 2,
+                match_config: Default::default(),
+                format_config: Some(engine::types::format::FormatConfig::standard()),
+                room_name: None,
+                host_peer_id: Some("peer-alice".into()),
+                draft_metadata: None,
+                start_when_full: true,
+                ranked: false,
+                requested_code: Some("ABC123".into()),
+            },
+            &env,
+        );
+        assert!(created.iter().any(|o| matches!(
+            o,
+            Outbound::ToSelf(LobbyServerMessage::GameCreated { game_code, .. })
+                if game_code == "ABC123"
+        )));
         let out = broker.handle(
             &mut alice,
             LobbyClientMessage::ClaimQueueMatch {
@@ -9330,5 +9500,747 @@ mod tests {
         assert!(out
             .iter()
             .any(|o| matches!(o, Outbound::ToSelf(LobbyServerMessage::QueueJoined { .. }))));
+        let joined = broker.handle(
+            &mut bob,
+            LobbyClientMessage::JoinGameWithPassword {
+                game_code: "ABC123".into(),
+                deck: test_deck(),
+                display_name: "Bob".into(),
+                password: None,
+                reservation_token: None,
+            },
+            &env,
+        );
+        assert!(matches!(
+            joined.as_slice(),
+            [Outbound::ToSelf(LobbyServerMessage::PeerInfo { .. })]
+        ));
+    }
+
+    #[test]
+    fn queue_claim_requires_a_current_matching_room_owned_by_the_claimant() {
+        let env = FakeEnv::new();
+        let mut broker = Broker::new();
+        let mut alice = ConnState::default();
+        let mut bob = ConnState::default();
+        hello(&mut alice, &mut broker, &env);
+        hello(&mut bob, &mut broker, &env);
+        let alice_join = broker.handle(
+            &mut alice,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Alice".into(),
+            },
+            &env,
+        );
+        let (_, claim_token) = alice_join
+            .iter()
+            .find_map(|o| match o {
+                Outbound::ToSelf(LobbyServerMessage::QueueJoined {
+                    queue_id,
+                    claim_token,
+                    ..
+                }) => Some((queue_id.clone(), claim_token.clone())),
+                _ => None,
+            })
+            .expect("alice joined");
+        let bob_join = broker.handle(
+            &mut bob,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Bob".into(),
+            },
+            &env,
+        );
+        let pair = bob_join
+            .iter()
+            .find_map(|o| match o {
+                Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair }) => {
+                    Some(pair.clone())
+                }
+                _ => None,
+            })
+            .expect("matched");
+
+        // No room registered yet: the claim must not settle the pair.
+        let refused = broker.handle(
+            &mut alice,
+            LobbyClientMessage::ClaimQueueMatch {
+                pair_id: pair.pair_id.clone(),
+                claim_token: claim_token.clone(),
+                game_code: "ABC123".into(),
+            },
+            &env,
+        );
+        assert!(matches!(
+            refused.as_slice(),
+            [Outbound::ToSelf(LobbyServerMessage::Error { .. })]
+        ));
+        assert!(broker.queues.pair(&pair.pair_id).is_some());
+        assert!(broker
+            .queues
+            .pair(&pair.pair_id)
+            .unwrap()
+            .game_code
+            .is_none());
+
+        // A room owned by Bob (not the claimant) is not enough.
+        let created = broker.handle(
+            &mut bob,
+            LobbyClientMessage::CreateGameWithSettings {
+                deck: test_deck(),
+                display_name: "Bob".into(),
+                public: true,
+                password: None,
+                timer_seconds: None,
+                player_count: 2,
+                match_config: Default::default(),
+                format_config: Some(engine::types::format::FormatConfig::standard()),
+                room_name: None,
+                host_peer_id: Some("peer-bob".into()),
+                draft_metadata: None,
+                start_when_full: true,
+                ranked: false,
+                requested_code: Some("ABC123".into()),
+            },
+            &env,
+        );
+        assert!(created.iter().any(|o| matches!(
+            o,
+            Outbound::ToSelf(LobbyServerMessage::GameCreated { game_code, .. })
+                if game_code == "ABC123"
+        )));
+        let refused = broker.handle(
+            &mut alice,
+            LobbyClientMessage::ClaimQueueMatch {
+                pair_id: pair.pair_id.clone(),
+                claim_token: claim_token.clone(),
+                game_code: "ABC123".into(),
+            },
+            &env,
+        );
+        assert!(matches!(
+            refused.as_slice(),
+            [Outbound::ToSelf(LobbyServerMessage::Error { .. })]
+        ));
+        assert!(broker
+            .queues
+            .pair(&pair.pair_id)
+            .unwrap()
+            .game_code
+            .is_none());
+
+        // Alice's incompatible room is not enough either.
+        let created = broker.handle(
+            &mut alice,
+            LobbyClientMessage::CreateGameWithSettings {
+                deck: test_deck(),
+                display_name: "Alice".into(),
+                public: true,
+                password: None,
+                timer_seconds: None,
+                player_count: 2,
+                match_config: Default::default(),
+                format_config: Some(engine::types::format::FormatConfig::modern()),
+                room_name: None,
+                host_peer_id: Some("peer-alice".into()),
+                draft_metadata: None,
+                start_when_full: true,
+                ranked: false,
+                requested_code: Some("ABC125".into()),
+            },
+            &env,
+        );
+        assert!(created.iter().any(|o| matches!(
+            o,
+            Outbound::ToSelf(LobbyServerMessage::GameCreated { game_code, .. })
+                if game_code == "ABC125"
+        )));
+        let refused = broker.handle(
+            &mut alice,
+            LobbyClientMessage::ClaimQueueMatch {
+                pair_id: pair.pair_id.clone(),
+                claim_token: claim_token.clone(),
+                game_code: "ABC125".into(),
+            },
+            &env,
+        );
+        assert!(matches!(
+            refused.as_slice(),
+            [Outbound::ToSelf(LobbyServerMessage::Error { .. })]
+        ));
+        assert!(broker
+            .queues
+            .pair(&pair.pair_id)
+            .unwrap()
+            .game_code
+            .is_none());
+
+        // Alice registers a matching room and the claim settles the pair.
+        let created = broker.handle(
+            &mut alice,
+            LobbyClientMessage::CreateGameWithSettings {
+                deck: test_deck(),
+                display_name: "Alice".into(),
+                public: true,
+                password: None,
+                timer_seconds: None,
+                player_count: 2,
+                match_config: Default::default(),
+                format_config: Some(engine::types::format::FormatConfig::standard()),
+                room_name: None,
+                host_peer_id: Some("peer-alice".into()),
+                draft_metadata: None,
+                start_when_full: true,
+                ranked: false,
+                requested_code: Some("ABC124".into()),
+            },
+            &env,
+        );
+        assert!(created.iter().any(|o| matches!(
+            o,
+            Outbound::ToSelf(LobbyServerMessage::GameCreated { game_code, .. })
+                if game_code == "ABC124"
+        )));
+        let accepted = broker.handle(
+            &mut alice,
+            LobbyClientMessage::ClaimQueueMatch {
+                pair_id: pair.pair_id.clone(),
+                claim_token,
+                game_code: "ABC124".into(),
+            },
+            &env,
+        );
+        assert!(accepted.iter().any(|o| matches!(
+            o,
+            Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair })
+                if pair.game_code.as_deref() == Some("ABC124")
+        )));
+    }
+
+    #[test]
+    fn queue_claim_past_deadline_notifies_subscribers_and_clears_claimant_queue_id() {
+        let env = FakeEnv::new();
+        let mut broker = Broker::new();
+        let mut alice = ConnState::default();
+        let mut bob = ConnState::default();
+        hello(&mut alice, &mut broker, &env);
+        hello(&mut bob, &mut broker, &env);
+        let alice_join = broker.handle(
+            &mut alice,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Alice".into(),
+            },
+            &env,
+        );
+        let claim_token = alice_join
+            .iter()
+            .find_map(|o| match o {
+                Outbound::ToSelf(LobbyServerMessage::QueueJoined { claim_token, .. }) => {
+                    Some(claim_token.clone())
+                }
+                _ => None,
+            })
+            .expect("alice joined");
+        let bob_join = broker.handle(
+            &mut bob,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Bob".into(),
+            },
+            &env,
+        );
+        let pair = bob_join
+            .iter()
+            .find_map(|o| match o {
+                Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair }) => {
+                    Some(pair.clone())
+                }
+                _ => None,
+            })
+            .expect("matched");
+        broker.handle(
+            &mut alice,
+            LobbyClientMessage::CreateGameWithSettings {
+                deck: test_deck(),
+                display_name: "Alice".into(),
+                public: true,
+                password: None,
+                timer_seconds: None,
+                player_count: 2,
+                match_config: Default::default(),
+                format_config: Some(engine::types::format::FormatConfig::standard()),
+                room_name: None,
+                host_peer_id: Some("peer-alice".into()),
+                draft_metadata: None,
+                start_when_full: true,
+                ranked: false,
+                requested_code: Some("ABC129".into()),
+            },
+            &env,
+        );
+        env.advance_secs(45);
+        let expired = broker.handle(
+            &mut alice,
+            LobbyClientMessage::ClaimQueueMatch {
+                pair_id: pair.pair_id.clone(),
+                claim_token,
+                game_code: "ABC129".into(),
+            },
+            &env,
+        );
+        assert!(expired.iter().any(|o| matches!(
+            o,
+            Outbound::ToSubscribers(LobbyServerMessage::QueuePairCancelled {
+                reason: crate::protocol::QueueCancelReason::Expired,
+                ..
+            })
+        )));
+        assert!(expired.iter().any(|o| matches!(
+            o,
+            Outbound::ToSubscribers(LobbyServerMessage::QueueUpdate { .. })
+        )));
+        assert!(expired
+            .iter()
+            .any(|o| matches!(o, Outbound::ToSelf(LobbyServerMessage::Error { .. }))));
+        assert!(alice.queue_id.is_none());
+        assert!(broker.queues.is_empty());
+    }
+
+    #[test]
+    fn queue_claim_rejects_non_p2p_and_wrong_seat_rooms() {
+        let env = FakeEnv::new();
+        let mut broker = Broker::new();
+        let mut alice = ConnState::default();
+        let mut bob = ConnState::default();
+        hello(&mut alice, &mut broker, &env);
+        hello(&mut bob, &mut broker, &env);
+        let alice_join = broker.handle(
+            &mut alice,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Alice".into(),
+            },
+            &env,
+        );
+        let claim_token = alice_join
+            .iter()
+            .find_map(|o| match o {
+                Outbound::ToSelf(LobbyServerMessage::QueueJoined { claim_token, .. }) => {
+                    Some(claim_token.clone())
+                }
+                _ => None,
+            })
+            .expect("alice joined");
+        let bob_join = broker.handle(
+            &mut bob,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Bob".into(),
+            },
+            &env,
+        );
+        let pair = bob_join
+            .iter()
+            .find_map(|o| match o {
+                Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair }) => {
+                    Some(pair.clone())
+                }
+                _ => None,
+            })
+            .expect("matched");
+
+        let request = |host_peer_id: &str, max_players: u32| RegisterGameRequest {
+            host_name: "Alice".into(),
+            public: true,
+            password: None,
+            timer_seconds: None,
+            host_version: String::new(),
+            host_build_commit: String::new(),
+            current_players: 1,
+            max_players,
+            format_config: Some(engine::types::format::FormatConfig::standard()),
+            match_config: Default::default(),
+            room_name: None,
+            host_peer_id: host_peer_id.into(),
+            draft_metadata: None,
+            ranked: false,
+        };
+        for (code, host_peer_id, max_players) in [("BAD001", "", 2), ("BAD002", "peer-alice", 3)] {
+            let registration =
+                broker
+                    .lobby
+                    .register_game(code, request(host_peer_id, max_players), &env);
+            alice.host_game = Some(registration);
+            let refused = broker.handle(
+                &mut alice,
+                LobbyClientMessage::ClaimQueueMatch {
+                    pair_id: pair.pair_id.clone(),
+                    claim_token: claim_token.clone(),
+                    game_code: code.into(),
+                },
+                &env,
+            );
+            assert!(
+                matches!(
+                    refused.as_slice(),
+                    [Outbound::ToSelf(LobbyServerMessage::Error { .. })]
+                ),
+                "{code} must be refused: {refused:?}"
+            );
+            assert!(broker
+                .queues
+                .pair(&pair.pair_id)
+                .unwrap()
+                .game_code
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn queue_claim_on_a_separate_registration_connection_broadcasts_and_leave_clears_queue_id() {
+        let env = FakeEnv::new();
+        let mut broker = Broker::new();
+        let mut alice = ConnState::default();
+        let mut bob = ConnState::default();
+        let mut host = ConnState::default();
+        hello(&mut alice, &mut broker, &env);
+        hello(&mut bob, &mut broker, &env);
+        hello(&mut host, &mut broker, &env);
+        let alice_join = broker.handle(
+            &mut alice,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Alice".into(),
+            },
+            &env,
+        );
+        let claim_token = alice_join
+            .iter()
+            .find_map(|o| match o {
+                Outbound::ToSelf(LobbyServerMessage::QueueJoined { claim_token, .. }) => {
+                    Some(claim_token.clone())
+                }
+                _ => None,
+            })
+            .expect("alice joined");
+        let bob_join = broker.handle(
+            &mut bob,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Bob".into(),
+            },
+            &env,
+        );
+        let pair = bob_join
+            .iter()
+            .find_map(|o| match o {
+                Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair }) => {
+                    Some(pair.clone())
+                }
+                _ => None,
+            })
+            .expect("matched");
+        broker.handle(
+            &mut host,
+            LobbyClientMessage::CreateGameWithSettings {
+                deck: test_deck(),
+                display_name: "Alice".into(),
+                public: true,
+                password: None,
+                timer_seconds: None,
+                player_count: 2,
+                match_config: Default::default(),
+                format_config: Some(engine::types::format::FormatConfig::standard()),
+                room_name: None,
+                host_peer_id: Some("peer-host".into()),
+                draft_metadata: None,
+                start_when_full: true,
+                ranked: false,
+                requested_code: Some("ABC126".into()),
+            },
+            &env,
+        );
+        let out = broker.handle(
+            &mut host,
+            LobbyClientMessage::ClaimQueueMatch {
+                pair_id: pair.pair_id.clone(),
+                claim_token,
+                game_code: "ABC126".into(),
+            },
+            &env,
+        );
+        assert!(out.iter().any(|o| matches!(
+            o,
+            Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair })
+                if pair.game_code.as_deref() == Some("ABC126")
+        )));
+        assert!(alice.queue_id.is_some(), "claim is on another connection");
+        assert!(
+            broker.queues.counts().is_empty(),
+            "claim settles both queue memberships"
+        );
+        let left = broker.handle(&mut alice, LobbyClientMessage::LeaveQueue, &env);
+        assert!(left.is_empty());
+        assert!(alice.queue_id.is_none());
+        let again = broker.handle(
+            &mut alice,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Alice".into(),
+            },
+            &env,
+        );
+        assert!(again
+            .iter()
+            .any(|o| matches!(o, Outbound::ToSelf(LobbyServerMessage::QueueJoined { .. }))));
+    }
+
+    #[test]
+    fn queue_refuses_unsupported_formats_without_queuing() {
+        let env = FakeEnv::new();
+        let mut broker = Broker::new();
+        let mut conn = ConnState::default();
+        hello(&mut conn, &mut broker, &env);
+        let out = broker.handle(
+            &mut conn,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Limited,
+                display_name: "Alice".into(),
+            },
+            &env,
+        );
+        assert!(matches!(
+            out.as_slice(),
+            [Outbound::ToSelf(LobbyServerMessage::Error { .. })]
+        ));
+        assert!(conn.queue_id.is_none());
+        assert!(broker.queues.is_empty());
+    }
+
+    #[test]
+    fn queue_only_broker_stays_non_empty_until_pairs_expire() {
+        let env = FakeEnv::new();
+        let mut broker = Broker::new();
+        let mut alice = ConnState::default();
+        let mut bob = ConnState::default();
+        hello(&mut alice, &mut broker, &env);
+        hello(&mut bob, &mut broker, &env);
+        broker.handle(
+            &mut alice,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Alice".into(),
+            },
+            &env,
+        );
+        broker.handle(
+            &mut bob,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Bob".into(),
+            },
+            &env,
+        );
+        assert!(
+            !broker.is_empty(),
+            "a queue-only pair keeps the alarm alive"
+        );
+        env.advance_secs(45);
+        let reaped = broker.reap_expired(300, &env);
+        assert!(reaped.iter().any(|o| matches!(
+            o,
+            Outbound::ToSubscribers(LobbyServerMessage::QueuePairCancelled {
+                reason: crate::protocol::QueueCancelReason::Expired,
+                ..
+            })
+        )));
+        assert!(broker.is_empty(), "the sweep expires the queue-only pair");
+    }
+
+    #[test]
+    fn claimed_pair_past_ttl_is_dropped_without_expiry_cancellation() {
+        let env = FakeEnv::new();
+        let mut broker = Broker::new();
+        let mut alice = ConnState::default();
+        let mut bob = ConnState::default();
+        hello(&mut alice, &mut broker, &env);
+        hello(&mut bob, &mut broker, &env);
+        let alice_join = broker.handle(
+            &mut alice,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Alice".into(),
+            },
+            &env,
+        );
+        let claim_token = alice_join
+            .iter()
+            .find_map(|o| match o {
+                Outbound::ToSelf(LobbyServerMessage::QueueJoined { claim_token, .. }) => {
+                    Some(claim_token.clone())
+                }
+                _ => None,
+            })
+            .expect("alice joined");
+        let bob_join = broker.handle(
+            &mut bob,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Bob".into(),
+            },
+            &env,
+        );
+        let pair = bob_join
+            .iter()
+            .find_map(|o| match o {
+                Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair }) => {
+                    Some(pair.clone())
+                }
+                _ => None,
+            })
+            .expect("matched");
+        broker.handle(
+            &mut alice,
+            LobbyClientMessage::CreateGameWithSettings {
+                deck: test_deck(),
+                display_name: "Alice".into(),
+                public: true,
+                password: None,
+                timer_seconds: None,
+                player_count: 2,
+                match_config: Default::default(),
+                format_config: Some(engine::types::format::FormatConfig::standard()),
+                room_name: None,
+                host_peer_id: Some("peer-alice".into()),
+                draft_metadata: None,
+                start_when_full: true,
+                ranked: false,
+                requested_code: Some("ABC130".into()),
+            },
+            &env,
+        );
+        let claimed = broker.handle(
+            &mut alice,
+            LobbyClientMessage::ClaimQueueMatch {
+                pair_id: pair.pair_id.clone(),
+                claim_token: claim_token.clone(),
+                game_code: "ABC130".into(),
+            },
+            &env,
+        );
+        assert!(claimed.iter().any(|o| matches!(
+            o,
+            Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair })
+                if pair.game_code.as_deref() == Some("ABC130")
+        )));
+        env.advance_secs(45);
+        let duplicate = broker.handle(
+            &mut alice,
+            LobbyClientMessage::ClaimQueueMatch {
+                pair_id: pair.pair_id.clone(),
+                claim_token,
+                game_code: "ABC130".into(),
+            },
+            &env,
+        );
+        assert!(duplicate.iter().any(|o| matches!(
+            o,
+            Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair })
+                if pair.game_code.as_deref() == Some("ABC130")
+        )));
+        assert!(!duplicate.iter().any(|o| matches!(
+            o,
+            Outbound::ToSubscribers(LobbyServerMessage::QueuePairCancelled { .. })
+        )));
+        let reaped = broker.reap_expired(300, &env);
+        assert!(!reaped.iter().any(|o| matches!(
+            o,
+            Outbound::ToSubscribers(LobbyServerMessage::QueuePairCancelled { .. })
+        )));
+        assert!(broker.queues.is_empty());
+    }
+
+    #[test]
+    fn queue_disconnect_requeues_survivor_and_publishes_replacement_after_cancellation() {
+        let env = FakeEnv::new();
+        let mut broker = Broker::new();
+        let mut alice = ConnState::default();
+        let mut bob = ConnState::default();
+        let mut carol = ConnState::default();
+        hello(&mut alice, &mut broker, &env);
+        hello(&mut bob, &mut broker, &env);
+        hello(&mut carol, &mut broker, &env);
+        broker.handle(
+            &mut alice,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Alice".into(),
+            },
+            &env,
+        );
+        let bob_out = broker.handle(
+            &mut bob,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Bob".into(),
+            },
+            &env,
+        );
+        let old_pair_id = bob_out
+            .iter()
+            .find_map(|o| match o {
+                Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair }) => {
+                    Some(pair.pair_id.clone())
+                }
+                _ => None,
+            })
+            .expect("Alice and Bob matched");
+        broker.handle(
+            &mut carol,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Carol".into(),
+            },
+            &env,
+        );
+
+        let out = broker.on_disconnect(&mut bob, &env);
+        let cancelled_at = out.iter().position(|o| {
+            matches!(
+                o,
+                Outbound::ToSubscribers(LobbyServerMessage::QueuePairCancelled { pair_id, .. })
+                    if pair_id == &old_pair_id
+            )
+        });
+        let replacement_pair = out.iter().find_map(|o| match o {
+            Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair })
+                if pair.host_name == "Alice" && pair.guest_name == "Carol" =>
+            {
+                Some(pair.clone())
+            }
+            _ => None,
+        });
+        let replacement_at = out.iter().position(|o| {
+            matches!(
+                o,
+                Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair })
+                    if pair.host_name == "Alice" && pair.guest_name == "Carol"
+            )
+        });
+        assert!(cancelled_at.is_some(), "old pair cancellation broadcast");
+        assert!(replacement_at.is_some(), "replacement pair broadcast");
+        assert!(
+            cancelled_at.unwrap() < replacement_at.unwrap(),
+            "cancellation precedes the replacement match"
+        );
+        let replacement = replacement_pair.expect("replacement pair outbound");
+        let stored = broker
+            .queues
+            .pair(&replacement.pair_id)
+            .expect("replacement pair stored");
+        assert_eq!(stored.host_name, "Alice");
+        assert_eq!(stored.guest_name, "Carol");
     }
 }

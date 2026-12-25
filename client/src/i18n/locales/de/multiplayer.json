@@ -375,11 +375,21 @@
     "receiptUnsent": "Die dauerhafte Empfangsbestätigung für das Endergebnis konnte nicht gesendet werden; warte auf erneute Zustellung"
   },
   "queue": {
-    "title": "Play now",
-    "leave": "Leave queue",
-    "static": "Always available",
-    "rotating": "Rotates weekly",
-    "waiting": "waiting",
-    "playAiWhileWaiting": "Play vs AI while waiting"
+    "title": "Jetzt spielen",
+    "leave": "Warteschlange verlassen",
+    "static": "Immer verfügbar",
+    "rotating": "Wechselt wöchentlich",
+    "waiting": "wartend",
+    "playAiWhileWaiting": "Während des Wartens gegen KI spielen",
+    "promptHost": "Gegner gefunden — Tisch hosten?",
+    "promptGuest": "Gegner gefunden — Tisch beitreten?",
+    "promptWaiting": "Gegner gefunden — warte auf den Raumcode…",
+    "play": "Spielen",
+    "connectFailed": "Verbindung zur Lobby fehlgeschlagen",
+    "joinFailed": "Beitritt zur Warteschlange fehlgeschlagen",
+    "joinTimeout": "Zeitüberschreitung beim Beitritt zur Warteschlange",
+    "connectionLost": "Lobbyverbindung verloren — Warteschlange verlassen",
+    "matchExpired": "Zeitüberschreitung beim Match — erneut suchen",
+    "opponentLeft": "Gegner hat die Warteschlange verlassen — du wartest weiter"
   }
 }

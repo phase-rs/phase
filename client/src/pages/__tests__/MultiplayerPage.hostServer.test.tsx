@@ -205,6 +205,7 @@ import { FORMAT_DEFAULTS, useMultiplayerStore } from "../../stores/multiplayerSt
 import { LOBBY_PROTOCOL_VERSION, PROTOCOL_VERSION } from "../../adapter/ws-adapter";
 import multiplayerEn from "../../i18n/locales/en/multiplayer.json";
 import { usePreferencesStore } from "../../stores/preferencesStore";
+import { useQueueStore } from "../../stores/queueStore";
 const realHosting = {
   startHosting: useMultiplayerStore.getState().startHosting,
   startP2PHostingSession: useMultiplayerStore.getState().startP2PHostingSession,
@@ -782,6 +783,58 @@ describe("MultiplayerPage host server", () => {
       { brokerUrl: OFFICIAL_MULTIPLAYER_SERVER_URL, roomName: "Test room" },
     );
     expect(startHosting).not.toHaveBeenCalled();
+  });
+
+  it("hosts a queue match on the originating broker with the pair credentials", async () => {
+    const origin = "wss://queue-broker.example/ws";
+    ensureSubscriptionSocket.mockImplementation(async (url: string) => ({
+      serverInfo: {
+        version: "test",
+        buildCommit: "test",
+        mode: url === origin ? "LobbyOnly" : "Full",
+        protocolVersion: PROTOCOL_VERSION,
+        lobbyProtocolVersion: LOBBY_PROTOCOL_VERSION,
+      },
+    }));
+    useMultiplayerStore.setState({
+      sourceStatus: new Map([[origin, {
+        state: "open",
+        playerCount: 0,
+        serverInfo: {
+          version: "test",
+          buildCommit: "test",
+          mode: "LobbyOnly",
+          protocolVersion: PROTOCOL_VERSION,
+          lobbyProtocolVersion: LOBBY_PROTOCOL_VERSION,
+        },
+      }]]),
+    });
+    useQueueStore.setState({
+      status: "matched",
+      format: "Standard",
+      originUrl: origin,
+      queueId: "host-q",
+      claimToken: "claim-token",
+      pairId: "pair-1",
+      role: "host",
+      gameCode: null,
+      hostHandoffPending: true,
+    });
+
+    renderPage();
+
+    await waitFor(() => expect(startP2PHostingSession).toHaveBeenCalledOnce());
+    expect(startHosting).not.toHaveBeenCalled();
+    const settings = startP2PHostingSession.mock.calls[0][0] as {
+      queuePairId?: string;
+      queueClaimToken?: string;
+      formatConfig: { format: string; max_players: number };
+    };
+    expect(settings.queuePairId).toBe("pair-1");
+    expect(settings.queueClaimToken).toBe("claim-token");
+    expect(settings.formatConfig).toMatchObject({ format: "Standard", max_players: 2 });
+    expect(startP2PHostingSession.mock.calls[0][2]).toMatchObject({ brokerUrl: origin });
+    expect(useQueueStore.getState().hostHandoffPending).toBe(false);
   });
 
   it("probes and hosts on the chosen server, never on the anchor", async () => {

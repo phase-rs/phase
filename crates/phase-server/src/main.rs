@@ -6741,7 +6741,7 @@ async fn handle_socket(
     {
         let mut conn = identity.to_conn_state();
         let mut broker = lobby.lock().await;
-        let outbounds = broker.on_disconnect(&mut conn);
+        let outbounds = broker.on_disconnect(&mut conn, &SysEnv);
         identity.absorb_conn_state(conn);
         apply_outbounds(
             &broker,

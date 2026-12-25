@@ -375,11 +375,21 @@
     "receiptUnsent": "Impossibile inviare la ricevuta persistente del risultato finale; in attesa di una nuova consegna"
   },
   "queue": {
-    "title": "Play now",
-    "leave": "Leave queue",
-    "static": "Always available",
-    "rotating": "Rotates weekly",
-    "waiting": "waiting",
-    "playAiWhileWaiting": "Play vs AI while waiting"
+    "title": "Gioca ora",
+    "leave": "Lascia la coda",
+    "static": "Sempre disponibile",
+    "rotating": "Cambia ogni settimana",
+    "waiting": "in attesa",
+    "playAiWhileWaiting": "Gioca contro l'IA mentre attendi",
+    "promptHost": "Avversario trovato — ospitare il tavolo?",
+    "promptGuest": "Avversario trovato — unirsi al tavolo?",
+    "promptWaiting": "Avversario trovato — in attesa del codice stanza…",
+    "play": "Gioca",
+    "connectFailed": "Impossibile connettersi alla lobby",
+    "joinFailed": "Impossibile entrare in coda",
+    "joinTimeout": "Tempo scaduto per entrare in coda",
+    "connectionLost": "Connessione alla lobby persa — coda lasciata",
+    "matchExpired": "Tempo scaduto per il match — cerca di nuovo",
+    "opponentLeft": "L'avversario ha lasciato la coda — stai ancora aspettando"
   }
 }

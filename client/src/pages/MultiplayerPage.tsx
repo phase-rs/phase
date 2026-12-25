@@ -160,6 +160,8 @@ type PendingAction =
        * rather than to a value captured at submit time.
        */
       serverUrl: string | null;
+      /** The broker that paired a queue match; the host must register there. */
+      queueBrokerUrl?: string;
     }
   | {
       type: "join";
@@ -463,7 +465,10 @@ function MultiplayerPageContent({
       const pending = executeAction(action, name);
       const attempt = preparationAttempt.current;
       void pending.then((ok) => {
-        if (ok && attempt === preparationAttempt.current) setPendingAction(null);
+        if (ok && attempt === preparationAttempt.current) {
+          setPendingAction(null);
+          if (action.type === "queue") setView(deckSelectReturn);
+        }
       });
       return;
     }
@@ -708,8 +713,7 @@ function MultiplayerPageContent({
       }
 
       if (action.type === "queue") {
-        void useQueueStore.getState().join(action.format, action.originUrl);
-        return true;
+        return await useQueueStore.getState().join(action.format, action.originUrl);
       }
 
       if (action.type === "host") {
@@ -760,9 +764,10 @@ function MultiplayerPageContent({
         // guest links name.
         const resolved = action.connectionMode === "p2p"
           ? await store.resolveP2PBroker(
-              action.settings.requestedCode !== undefined
-                ? OFFICIAL_MULTIPLAYER_SERVER_URL
-                : store.hostingServer,
+              action.queueBrokerUrl
+                ?? (action.settings.requestedCode !== undefined
+                  ? OFFICIAL_MULTIPLAYER_SERVER_URL
+                  : store.hostingServer),
             )
           : {
               url: action.serverUrl,
@@ -848,11 +853,16 @@ function MultiplayerPageContent({
 
   // Host setup complete → execute immediately if a deck exists or the format supplies it, otherwise prompt
   const handleHostSetupComplete = useCallback(
-    async (settings: HostSettings, serverUrl: string | null): Promise<boolean> => {
+    async (
+      settings: HostSettings,
+      serverUrl: string | null,
+      queueBrokerUrl?: string,
+    ): Promise<boolean> => {
       preparationAttempt.current += 1;
       const action: PendingAction = {
         type: "host", settings, serverUrl,
         connectionMode: serverUrl === null ? "p2p" : "server",
+        queueBrokerUrl,
       };
       if (activeDeckName || isSuppliedFormat(settings.formatConfig.format)) {
         return executeAction(action, activeDeckName);
@@ -879,17 +889,16 @@ function MultiplayerPageContent({
   );
 
   // Host side of a queue match: the older queued player auto-hosts a normal
-  // P2P room, then claims the pair with the private token from QueueJoined.
+  // P2P room on the originating broker, then claims the pair with the private
+  // token from QueueJoined. The handoff stays in this document so the queue
+  // store keeps the live subscription and can settle its membership on claim.
+  const queueHostHandoffPending = useQueueStore((s) => s.hostHandoffPending);
   useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const format = params.get("queueHost");
-    const pairId = params.get("pair");
-    if (!format || !pairId) return;
-    const q = useQueueStore.getState();
-    if (q.pairId !== pairId || q.role !== "host" || !q.claimToken) return;
-    const formatConfig = FORMAT_DEFAULTS[format as GameFormat];
+    if (!queueHostHandoffPending) return;
+    const handoff = useQueueStore.getState().consumeHostHandoff();
+    if (!handoff) return;
+    const formatConfig = FORMAT_DEFAULTS[handoff.format];
     if (!formatConfig) return;
-    navigate(location.pathname, { replace: true });
     const mp = useMultiplayerStore.getState();
     const settings: HostSettings = {
       displayName: mp.displayName || "Player",
@@ -903,12 +912,11 @@ function MultiplayerPageContent({
       startWhenFull: true,
       ranked: false,
       roomName: null,
-      queuePairId: pairId,
-      queueClaimToken: q.claimToken,
+      queuePairId: handoff.pairId,
+      queueClaimToken: handoff.claimToken,
     };
-    useQueueStore.getState().clearLocal();
-    void handleHostSetupComplete(settings, null);
-  }, [location.search, location.pathname, navigate, handleHostSetupComplete]);
+    void handleHostSetupComplete(settings, null, handoff.originUrl);
+  }, [queueHostHandoffPending, handleHostSetupComplete]);
 
   // Host Draft follows the player's transport choice, as Host Game does. A
   // player-hosted or unmade choice opens the multiplayer draft setup page. A

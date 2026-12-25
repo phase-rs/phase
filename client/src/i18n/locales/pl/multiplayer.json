@@ -375,11 +375,21 @@
     "receiptUnsent": "Nie udało się wysłać trwałego potwierdzenia odbioru wyniku końcowego; oczekiwanie na ponowne dostarczenie"
   },
   "queue": {
-    "title": "Play now",
-    "leave": "Leave queue",
-    "static": "Always available",
-    "rotating": "Rotates weekly",
-    "waiting": "waiting",
-    "playAiWhileWaiting": "Play vs AI while waiting"
+    "title": "Zagraj teraz",
+    "leave": "Opuść kolejkę",
+    "static": "Zawsze dostępne",
+    "rotating": "Zmienia się co tydzień",
+    "waiting": "oczekujących",
+    "playAiWhileWaiting": "Graj z AI w czasie oczekiwania",
+    "promptHost": "Znaleziono przeciwnika — hostować stół?",
+    "promptGuest": "Znaleziono przeciwnika — dołączyć do stołu?",
+    "promptWaiting": "Znaleziono przeciwnika — czekam na kod pokoju…",
+    "play": "Graj",
+    "connectFailed": "Nie udało się połączyć z lobby",
+    "joinFailed": "Nie udało się dołączyć do kolejki",
+    "joinTimeout": "Przekroczono czas dołączania do kolejki",
+    "connectionLost": "Utracono połączenie z lobby — opuszczono kolejkę",
+    "matchExpired": "Upłynął czas dopasowania — spróbuj ponownie",
+    "opponentLeft": "Przeciwnik opuścił kolejkę — nadal czekasz"
   }
 }

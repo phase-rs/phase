@@ -189,6 +189,7 @@ const DEFAULT_CONN: ConnAttachment = {
   client_hello: null,
   subscribed: false,
   host_game: null,
+  queue_id: null,
   reservations: [],
   organized_tournaments: [],
   joined_tournaments: [],
@@ -395,7 +396,9 @@ export class LobbyDO {
     // Releases the connection's reservations + removes any hosted entry; emits
     // LobbyGameUpdated/Removed to the remaining subscribers (the closing socket
     // is already excluded from getWebSockets()).
-    const result = JSON.parse(broker.on_disconnect(JSON.stringify(conn))) as CallResult;
+    const result = JSON.parse(
+      broker.on_disconnect(JSON.stringify(conn), Date.now()),
+    ) as CallResult;
     this.interpret(ws, result.outbounds);
     await this.persistSnapshotIfFits(broker);
     // Player-count decrement+broadcast is shell-owned on close (the broker

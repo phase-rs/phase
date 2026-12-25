@@ -375,11 +375,21 @@
     "receiptUnsent": "无法发送持久的终局回执；正在等待重新投递"
   },
   "queue": {
-    "title": "Play now",
-    "leave": "Leave queue",
-    "static": "Always available",
-    "rotating": "Rotates weekly",
-    "waiting": "waiting",
-    "playAiWhileWaiting": "Play vs AI while waiting"
+    "title": "立即开始",
+    "leave": "离开队列",
+    "static": "随时可用",
+    "rotating": "每周轮换",
+    "waiting": "等待中",
+    "playAiWhileWaiting": "等待时与 AI 对战",
+    "promptHost": "已找到对手 — 要主持牌桌吗？",
+    "promptGuest": "已找到对手 — 要加入牌桌吗？",
+    "promptWaiting": "已找到对手 — 正在等待房间代码…",
+    "play": "开始",
+    "connectFailed": "无法连接到大厅",
+    "joinFailed": "无法加入队列",
+    "joinTimeout": "加入队列超时",
+    "connectionLost": "大厅连接已断开 — 已离开队列",
+    "matchExpired": "匹配超时 — 请重新排队",
+    "opponentLeft": "对手已离开队列 — 仍在等待"
   }
 }

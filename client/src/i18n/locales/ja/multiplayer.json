@@ -375,11 +375,21 @@
     "receiptUnsent": "最終結果の永続的な受領確認を送信できませんでした。再配信を待っています"
   },
   "queue": {
-    "title": "Play now",
-    "leave": "Leave queue",
-    "static": "Always available",
-    "rotating": "Rotates weekly",
-    "waiting": "waiting",
-    "playAiWhileWaiting": "Play vs AI while waiting"
+    "title": "今すぐプレイ",
+    "leave": "キューを離れる",
+    "static": "常時利用可能",
+    "rotating": "毎週ローテーション",
+    "waiting": "待機中",
+    "playAiWhileWaiting": "待機中はAIと対戦",
+    "promptHost": "対戦相手が見つかりました — テーブルをホストしますか？",
+    "promptGuest": "対戦相手が見つかりました — テーブルに参加しますか？",
+    "promptWaiting": "対戦相手が見つかりました — ルームコードを待っています…",
+    "play": "プレイ",
+    "connectFailed": "ロビーに接続できませんでした",
+    "joinFailed": "キューに参加できませんでした",
+    "joinTimeout": "キューの参加がタイムアウトしました",
+    "connectionLost": "ロビー接続が切れました — キューを離れました",
+    "matchExpired": "マッチがタイムアウトしました — もう一度キューに入ってください",
+    "opponentLeft": "対戦相手がキューを離れました — 引き続き待機中"
   }
 }

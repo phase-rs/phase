@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 
@@ -20,6 +21,11 @@ export function QueuePanel({ enabled, onPlay }: QueuePanelProps) {
   const format = useQueueStore((s) => s.format);
   const counts = useQueueStore((s) => s.counts);
   const leave = useQueueStore((s) => s.leave);
+  const watchCounts = useQueueStore((s) => s.watchCounts);
+  useEffect(() => {
+    if (!originUrl) return;
+    return watchCounts(originUrl);
+  }, [originUrl, watchCounts]);
   if (!enabled || !originUrl) return null;
   const rotating = rotatingQueueFormat();
   const formats = [...STATIC_QUEUE_FORMATS, rotating];

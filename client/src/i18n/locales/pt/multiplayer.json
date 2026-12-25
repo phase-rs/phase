@@ -375,11 +375,21 @@
     "receiptUnsent": "Não foi possível enviar o recibo durável do resultado final; aguardando nova entrega"
   },
   "queue": {
-    "title": "Play now",
-    "leave": "Leave queue",
-    "static": "Always available",
-    "rotating": "Rotates weekly",
-    "waiting": "waiting",
-    "playAiWhileWaiting": "Play vs AI while waiting"
+    "title": "Jogar agora",
+    "leave": "Sair da fila",
+    "static": "Sempre disponível",
+    "rotating": "Muda semanalmente",
+    "waiting": "aguardando",
+    "playAiWhileWaiting": "Jogue contra a IA enquanto espera",
+    "promptHost": "Oponente encontrado — hospedar a mesa?",
+    "promptGuest": "Oponente encontrado — entrar na mesa?",
+    "promptWaiting": "Oponente encontrado — aguardando o código da sala…",
+    "play": "Jogar",
+    "connectFailed": "Não foi possível conectar ao lobby",
+    "joinFailed": "Não foi possível entrar na fila",
+    "joinTimeout": "Tempo esgotado ao entrar na fila",
+    "connectionLost": "Conexão com o lobby perdida — saiu da fila",
+    "matchExpired": "Tempo do pareamento esgotado — entre na fila novamente",
+    "opponentLeft": "O oponente saiu da fila — você continua esperando"
   }
 }
