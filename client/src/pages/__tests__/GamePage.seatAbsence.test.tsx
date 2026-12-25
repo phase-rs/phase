@@ -29,7 +29,8 @@ vi.mock("../../providers/GameProvider.tsx", () => ({
     return <>{props.children}</>;
   },
 }));
-vi.mock("../../game/dispatch.ts", () => ({
+vi.mock("../../game/dispatch.ts", async (original) => ({
+  ...(await original<typeof import("../../game/dispatch.ts")>()),
   dispatchAction: vi.fn(), dispatchResolveAll: vi.fn(), processRemoteUpdate: vi.fn(),
   restoreGameState: vi.fn(), currentSnapshot: new Map(),
 }));
@@ -285,6 +286,10 @@ describe("GamePage — absent seats of a server game", () => {
     expect(awaited()).toEqual([]);
     expect(toast(3)).toBeUndefined();
     expect(popup()).toBeNull();
+
+    // The page is still there, and waits in the next game.
+    leaves(2);
+    expect(popup()).toBeInTheDocument();
   });
 
   it("takes a knocked-out viewer's popup down when the game goes on with everyone in it back", () => {
