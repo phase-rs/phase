@@ -795,6 +795,8 @@ fn chalice_of_the_void_is_not_offered_with_too_few_counters() {
         // With no counter to remove, Mage-Ring Network only adds {C}.
         (1, "Mage-Ring Network", ("storage", 0)),
         (0, "Bottomless Vault", ("storage", 0)),
+        // It adds {R}, or {R}{R} for {R}, which the Plains can't pay.
+        (1, "Arena of Glory", ("storage", 0)),
     ] {
         let (runner, (chalice, _)) = chalice_beside_counters(lands, source, counters);
         assert!(!offered(&runner, chalice), "{lands} lands, {source}");

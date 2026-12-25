@@ -3377,12 +3377,12 @@ fn has_no_counter_to_choose(
 }
 
 /// CR 118.3 + CR 605.3a: whether the payment planner sizes all the mana one activation for
-/// `cost` can add: {T}, {Q}, mana, life, energy, a sacrifice, other permanents to tap and
-/// counters of its source, each in a fixed amount. An amount chosen on payment is sized
+/// `cost` can add: {T}, {Q}, exert, mana, life, energy, a sacrifice, other permanents to
+/// tap and counters of its source, each in a fixed amount. An amount chosen on payment is sized
 /// as 0, and any other component isn't sized.
 fn auto_cost_is_sized(cost: &AbilityCost) -> bool {
     match cost {
-        AbilityCost::Tap | AbilityCost::Untap => true,
+        AbilityCost::Tap | AbilityCost::Untap | AbilityCost::Exert => true,
         AbilityCost::Mana { cost } => !super::casting_costs::cost_has_x(cost),
         AbilityCost::PayLife { amount } | AbilityCost::PayEnergy { amount } => {
             matches!(amount, QuantityExpr::Fixed { .. })
@@ -3419,7 +3419,6 @@ fn auto_cost_is_sized(cost: &AbilityCost) -> bool {
         | AbilityCost::Unattach
         | AbilityCost::UnattachFrom { .. }
         | AbilityCost::Mill { .. }
-        | AbilityCost::Exert
         | AbilityCost::Blight { .. }
         | AbilityCost::Reveal { .. }
         | AbilityCost::Behold { .. }
