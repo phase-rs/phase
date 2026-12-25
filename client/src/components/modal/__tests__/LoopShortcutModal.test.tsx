@@ -3100,7 +3100,7 @@ describe("LoopShortcutModal period statement", () => {
   });
 });
 
-const IN_FLIGHT = "Applying the answer…";
+const IN_FLIGHT = "Updating the game…";
 const SHORTEN_EXPLAIN =
   "If you shorten it, the place you name becomes the new ending point. If the shortcut ends there, you must make a different game choice than the one proposed; you don't have to choose it now.";
 
