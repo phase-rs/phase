@@ -1142,7 +1142,7 @@ describe("DamageDealt under reduced motion", () => {
   });
 });
 
-// Under the New style, without a bolt (no card effects, or they decline) a spell's hit must not lift its card off the stack.
+// Without a bolt (no card effects, or they decline) a spell's hit must not lift its card off the stack, in either style.
 describe.each([["without card effects", "none"], ["when the card effects decline", "decline"]] as const)(
   "a spell's hit %s",
   (_name, mode) => {
@@ -1208,15 +1208,16 @@ describe.each([["without card effects", "none"], ["when the card effects decline
       expect(calls).toContain(landed);
     });
 
-    it.each(targets)("still swings the stack card for a player who picked Classic, at %s", (_target, target, landed) => {
+    // Phones default to the Classic style, which draws no card effects of its own.
+    it.each(targets)("leaves the stack card in place under Classic too, at %s", (_target, target, landed, burst) => {
       usePreferencesStore.setState({ cardAnimationStyle: "classic" });
       casting(damageSource, damageTarget, boardObject(TOKEN));
       vi.mocked(applyCardSlam).mockClear();
 
       const { calls } = run(hit(target), mode, { cardElement: (id) => (id === X ? onStack() : boardObjectElement()) });
 
-      expect(applyCardSlam).toHaveBeenCalledTimes(1);
-      expect(calls).toContain(landed);
+      expect(applyCardSlam).not.toHaveBeenCalled();
+      expect(calls.filter((call) => !call.startsWith("sfx:"))).toEqual([burst, landed]);
     });
 
     it.each(targets)("still swings a source on the battlefield at %s", (_target, target, landed) => {
