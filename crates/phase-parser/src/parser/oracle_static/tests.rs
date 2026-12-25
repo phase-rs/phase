@@ -25852,6 +25852,44 @@ fn creatures_you_control_that_are_enchanted() {
 }
 
 #[test]
+fn creatures_you_control_that_are_zombies_and_or_tokens() {
+    // CR 111.1 + CR 205.3m: On Wings of Gold restricts the anthem to creatures
+    // that are Zombies, tokens, or both.
+    let def = parse_static_line(
+        "Creatures you control that are Zombies and/or tokens get +1/+1 and have flying.",
+    )
+    .unwrap();
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(
+        def.affected,
+        Some(TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .subtype("Zombie".to_string())
+                        .controller(ControllerRef::You),
+                ),
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(ControllerRef::You)
+                        .properties(vec![FilterProp::Token]),
+                ),
+            ],
+        })
+    );
+    assert_eq!(
+        def.modifications,
+        vec![
+            ContinuousModification::AddPower { value: 1 },
+            ContinuousModification::AddToughness { value: 1 },
+            ContinuousModification::AddKeyword {
+                keyword: Keyword::Flying,
+            },
+        ]
+    );
+}
+
+#[test]
 fn creatures_you_control_that_are_enchanted_or_equipped_have_keyword() {
     let def = parse_static_line(
         "Creatures you control that are enchanted or equipped have double strike.",

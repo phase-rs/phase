@@ -520,7 +520,6 @@ per-player target announcement.
 - Offspring's Revenge
 - Olog-hai Crusher
 - Omega, Heartless Evolution
-- On Wings of Gold
 - Only the Best
 - Oracle of Tragedy
 - Orcish Veteran
