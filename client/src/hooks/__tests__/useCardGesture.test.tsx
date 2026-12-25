@@ -208,7 +208,7 @@ describe("useCardGesture", () => {
     expect(afterReorderFlight(hovered)).not.toBeNull();
     const calledOff = vi.fn();
     afterReorderFlight(calledOff)?.();
-    // The pointer has gone on to a card on the board: its preview opens at once.
+    // A board inspection request is accepted while hand hover waits.
     act(() => useUiStore.getState().inspectObject(77));
     expect(useUiStore.getState().inspectedObjectId).toBe(77);
     expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
