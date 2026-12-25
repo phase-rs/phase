@@ -499,6 +499,7 @@ mod crowd_control_warden_dual_counters;
 mod cruel_calculations_mill_count;
 mod cruel_revival_destroy_and_return_5281;
 mod cryptex_collect_evidence_mana_ability;
+mod cryptic_pursuit_face_down_dies_card_gate;
 mod crystalline_giant_random_counter_kind;
 mod culling_scales_lowest_mana_value_target;
 mod cultivate_split_destination;
