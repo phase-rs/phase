@@ -30,11 +30,11 @@ use crate::types::ability::{
     filter_recipient_read, quantity_ref_object_scope_read, AbilityCondition, AbilityCost,
     AbilityDefinition, AggregateFunction, BasicLandType, CardTypeSetSource, CastManaObjectScope,
     CastManaSpentMetric, CastPermissionConstraint, CastingPermission, CombatHistoryScope,
-    ContinuousModification, ControllerRef, CountScope, DamageChannel, Duration, Effect, FilterProp,
-    ModalSelectionCondition, ModalSelectionConstraint, NameStickerSet, ObjectProperty, ObjectScope,
-    ObjectScopeRead, ParsedCondition, PlayerFilter, PlayerScope, PossessionAxis, QuantityExpr,
-    QuantityRef, RecipientRead, RepeatContinuation, ResolvedAbility, RoundingMode,
-    SpellCastingOption, StaticCondition, StaticDefinition, SubtypeExclusion,
+    ContinuousModification, ControllerRef, CountScope, CrewRelation, DamageChannel, Duration,
+    Effect, FilterProp, ModalSelectionCondition, ModalSelectionConstraint, NameStickerSet,
+    ObjectProperty, ObjectScope, ObjectScopeRead, ParsedCondition, PlayerFilter, PlayerScope,
+    PossessionAxis, QuantityExpr, QuantityRef, RecipientRead, RepeatContinuation, ResolvedAbility,
+    RoundingMode, SpellCastingOption, StaticCondition, StaticDefinition, SubtypeExclusion,
     TargetDamageSourceBinding, TargetFilter, TargetRef, ThisWayCause, TrackedAnaphorSource,
     TriggerCondition, TriggerDefinition, TurnJournalKind, TurnWindow, TypeFilter, TypedFilter,
     ZoneChangeOccurrence, ZoneRef,
@@ -2728,10 +2728,12 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
@@ -3085,10 +3087,12 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CommanderCastFromCommandZoneCount => false,
     }
@@ -3426,12 +3430,14 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         // CR 903.4: color identity is fixed by the printed card.
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => CharacteristicKinds::EMPTY,
     }
 }
@@ -3730,10 +3736,12 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CommanderCastFromCommandZoneCount => false,
     }
@@ -7318,6 +7326,15 @@ fn resolve_ref_exact(
                 .filter(|&&result| filter.matches(result))
                 .count(),
         ),
+        // CR 705.2 + CR 608.2c: count the kept flips of this resolution's most
+        // recent coin-flip instruction that match `filter`.
+        QuantityRef::CoinFlipCount { filter } => usize_to_i32_saturating(
+            state
+                .coin_flips_this_resolution
+                .iter()
+                .filter(|flip| flip.matches(*filter))
+                .count(),
+        ),
         // CR 305.6: Count distinct basic land types among lands controlled by
         // the referenced player. Domain counts distinct land subtypes, not
         // lands, so multiple Forests still contribute one.
@@ -8106,6 +8123,31 @@ fn resolve_ref_exact(
                         .map(|object| read(&object.additional_cost_payments))
                 })
                 .unwrap_or(0)
+        }
+        // CR 702.122c + CR 400.7: count the crew ledger's pairs on `relation`'s side of
+        // the source incarnation; the ledger keeps pairs whose other object has left.
+        QuantityRef::CrewHistoryCount { relation } => {
+            crate::game::filter::ability_source_incarnation(
+                state,
+                ctx.trigger_source.as_ref(),
+                ability,
+                ctx.source,
+            )
+            .map_or(0, |source| {
+                usize_to_i32_saturating(
+                    state
+                        .crew_history_this_turn
+                        .iter()
+                        .filter(|pair| {
+                            let side = match relation {
+                                CrewRelation::CrewedSource => pair.vehicle,
+                                CrewRelation::CrewedBySource => pair.crewer,
+                            };
+                            side == source
+                        })
+                        .count(),
+                )
+            })
         }
         QuantityRef::ConvokedCreatureCount => ctx
             .trigger_source
@@ -31536,7 +31578,7 @@ mod tests {
             &mut state,
             pending,
             None,
-            vec![true],
+            vec![crate::types::ability::CoinFlipResult::Won],
             &mut events,
         )
         .expect("resuming after the keep choice must not error");

@@ -17090,6 +17090,7 @@ mod omniscience_alt_cost_2432 {
             shards: vec![ManaCostShard::Blue],
             generic: 1,
         }));
+        obj.base_keywords = obj.keywords.clone();
         obj_id
     }
 
@@ -40790,6 +40791,7 @@ mod alt_cost_reduction_509 {
         obj.mana_cost = printed.clone();
         obj.base_mana_cost = printed;
         obj.keywords.push(Keyword::Warp(warp));
+        obj.base_keywords = obj.keywords.clone();
         obj_id
     }
 
@@ -41042,8 +41044,8 @@ mod alt_cost_reduction_509 {
 
     /// Test 3 — auto-skip `normal_affordable && !alt_affordable`. The reduced
     /// printed cost is affordable but the warp cost is not, so the cast
-    /// auto-routes to the normal path via `handle_warp_cost_choice(Normal)`
-    /// with no prompt.
+    /// goes ahead as the sole payable option, `CastingVariant::Normal`, with no
+    /// prompt.
     #[test]
     fn warp_auto_skips_to_normal_when_only_printed_affordable() {
         let mut state = setup_game_at_main_phase();
