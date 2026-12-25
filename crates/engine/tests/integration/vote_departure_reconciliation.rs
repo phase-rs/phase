@@ -19,8 +19,14 @@
 //! and after the voting, and the remaining friend-or-foe labels
 //! (`VoteActor::Delegated`). A permanent that left can't be voted for
 //! (CR 608.2d), and choices that aren't votes report no vote (CR 701.38c).
+//!
+//! How many votes a player gets, and who is an opponent being asked, depend on
+//! the board too. A departure can change both, so they are read again for every
+//! ballot not cast yet (CR 611.3b + CR 109.5).
 
+use engine::game::effects::attach::attach_to;
 use engine::game::engine::apply;
+use engine::game::layers::flush_layers;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{ContinuousModification, Duration, TargetFilter};
@@ -61,9 +67,16 @@ const GRUDGE_KEEPER: &str = "Whenever players finish voting, each opponent who v
 /// Ballot Broker {2}{W} Creature — Human Advisor 2/3 (Scryfall Oracle text).
 const BALLOT_BROKER: &str = "While voting, you may vote an additional time. (The votes can be for different choices or for the same choice.)";
 
+/// Control Magic {2}{U}{U} Enchantment — Aura (MTGJSON Oracle text).
+const CONTROL_MAGIC: &str = "Enchant creature\nYou control enchanted creature.";
+
+/// Humility {2}{W}{W} Enchantment (MTGJSON Oracle text).
+const HUMILITY: &str = "All creatures lose all abilities and have base power and toughness 1/1.";
+
 const TIME: u32 = 0;
 const FRIEND: u32 = 0;
 const FOE: u32 = 1;
+const FORTUNE: u32 = 1;
 
 /// A precombat-main board with `seats` players, P0 active, where P0 holds
 /// `spell`. Every seat holds two cards in hand and ten in its library.
@@ -1145,6 +1158,187 @@ fn an_additional_vote_applies_to_an_actual_vote_only() {
     };
     assert_eq!(votes("Expropriate", EXPROPRIATE, &[(P0, "time")]), 2);
     assert_eq!(votes("Seize the Spotlight", SEIZE_THE_SPOTLIGHT, &[]), 1);
+}
+
+/// Expropriate cast by P0 on a three-player board where `owner` owns Ballot
+/// Broker and `thief` controls it with Control Magic.
+fn stolen_broker_board(owner: PlayerId, thief: PlayerId) -> (GameRunner, ObjectId, Vec<GameEvent>) {
+    let (mut scenario, spell) = scenario(3, "Expropriate", EXPROPRIATE);
+    let broker = scenario
+        .add_creature_from_oracle(owner, "Ballot Broker", 2, 3, BALLOT_BROKER)
+        .id();
+    let control = scenario
+        .add_enchantment_from_oracle(thief, "Control Magic", CONTROL_MAGIC)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let mut runner = scenario.build();
+    attach_to(runner.state_mut(), control, broker);
+    flush_layers(runner.state_mut());
+    assert_eq!(
+        runner.state().objects[&broker].controller,
+        thief,
+        "reach guard: Control Magic gives the thief Ballot Broker"
+    );
+    let log = runner.cast(spell).resolve().events().to_vec();
+    (runner, spell, log)
+}
+
+/// The open vote prompt's voter and how many votes they still have.
+fn votes_left(runner: &GameRunner) -> (PlayerId, u32) {
+    match runner.state().waiting_for {
+        WaitingFor::VoteChoice {
+            player,
+            remaining_votes,
+            ..
+        } => (player, remaining_votes),
+        ref other => panic!("expected an open vote, got {other:?}"),
+    }
+}
+
+/// P1's Ballot Broker, stolen by P2, leaves with P1 (CR 800.4a), and its static
+/// ability stops applying (CR 611.3b). P2, still queued, votes once.
+#[test]
+fn a_queued_voter_loses_the_extra_vote_of_a_departed_permanent() {
+    let (mut runner, spell, mut log) = stolen_broker_board(P1, P2);
+    vote(&mut runner, P0, "time", &mut log);
+    concede(&mut runner, P1, &mut log);
+    assert_eq!(votes_left(&runner), (P2, 1));
+
+    vote(&mut runner, P2, "time", &mut log);
+    assert_eq!(
+        vote_resolutions(&log),
+        vec![tally(&[("time", 2), ("money", 0)])]
+    );
+    assert_expropriate_finished(&runner, &log, spell, 2);
+}
+
+/// The same departure while P2's own prompt is open. Before P2 votes, one vote is
+/// left of the two. After P2's first vote, none is: that ballot stands and the
+/// vote ends.
+#[test]
+fn a_current_voter_loses_the_extra_vote_of_a_departed_permanent() {
+    for cast_first in [false, true] {
+        let (mut runner, spell, mut log) = stolen_broker_board(P1, P2);
+        vote(&mut runner, P0, "time", &mut log);
+        vote(&mut runner, P1, "time", &mut log);
+        assert_eq!(votes_left(&runner), (P2, 2), "reach guard: two votes");
+        if cast_first {
+            vote(&mut runner, P2, "time", &mut log);
+            concede(&mut runner, P1, &mut log);
+        } else {
+            concede(&mut runner, P1, &mut log);
+            assert_eq!(votes_left(&runner), (P2, 1));
+            vote(&mut runner, P2, "time", &mut log);
+        }
+        assert_eq!(
+            vote_resolutions(&log),
+            vec![tally(&[("time", 3), ("money", 0)])],
+            "P0, P1 and P2 voted once each"
+        );
+        assert_expropriate_finished(&runner, &log, spell, 3);
+    }
+}
+
+/// The other way around: P1 stole P2's Ballot Broker. Control Magic leaves with
+/// P1, so P2 controls Ballot Broker again when their turn to vote comes.
+#[test]
+fn a_queued_voter_gains_the_extra_vote_of_a_returned_permanent() {
+    let (mut runner, spell, mut log) = stolen_broker_board(P2, P1);
+    vote(&mut runner, P0, "time", &mut log);
+    assert_eq!(votes_left(&runner), (P1, 2), "reach guard: two votes");
+    concede(&mut runner, P1, &mut log);
+    assert_eq!(votes_left(&runner), (P2, 2));
+
+    vote(&mut runner, P2, "time", &mut log);
+    vote(&mut runner, P2, "time", &mut log);
+    assert_eq!(
+        vote_resolutions(&log),
+        vec![tally(&[("time", 3), ("money", 0)])]
+    );
+    assert_expropriate_finished(&runner, &log, spell, 3);
+}
+
+/// P1 controls a Humility P2 owns (played with Praetor's Grasp, so no control
+/// effect ends). It is exiled last when P1 leaves (CR 800.4a), and P2's Ballot
+/// Broker has its ability back when P2's votes are counted (CR 613.1f).
+#[test]
+fn votes_are_counted_on_the_board_the_departure_leaves_behind() {
+    let (mut scenario, spell) = scenario(3, "Expropriate", EXPROPRIATE);
+    scenario.add_creature_from_oracle(P2, "Ballot Broker", 2, 3, BALLOT_BROKER);
+    let humility = scenario
+        .add_enchantment_from_oracle(P2, "Humility", HUMILITY)
+        .id();
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        let object = state.objects.get_mut(&humility).expect("Humility exists");
+        object.base_controller = Some(P1);
+        object.controller = P1;
+        state.layers_dirty.mark_full();
+        flush_layers(state);
+    }
+    let mut log = runner.cast(spell).resolve().events().to_vec();
+    let WaitingFor::VoteChoice {
+        ref remaining_voters,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected an open vote");
+    };
+    assert_eq!(
+        remaining_voters,
+        &vec![(P1, 1), (P2, 1)],
+        "reach guard: Humility removes Ballot Broker's ability"
+    );
+
+    vote(&mut runner, P0, "time", &mut log);
+    concede(&mut runner, P1, &mut log);
+    assert_eq!(runner.state().objects[&humility].zone, Zone::Exile);
+    assert_eq!(votes_left(&runner), (P2, 2));
+}
+
+/// "Each opponent chooses" asks opponents of the spell's controller. P1 took
+/// Seize the Spotlight with Commandeer, so P2, P3 and P0 choose. When P1 leaves,
+/// the spell is P0's again (CR 800.4a + CR 109.5): P0 is no longer an opponent
+/// and isn't asked, whether P0 is still queued or is choosing right then.
+#[test]
+fn a_player_who_becomes_the_controller_is_not_asked_as_an_opponent() {
+    for asked_already in [false, true] {
+        let (mut scenario, spell) = scenario(4, "Seize the Spotlight", SEIZE_THE_SPOTLIGHT);
+        let commandeer = scenario
+            .add_spell_to_hand_from_oracle(P1, "Commandeer", true, COMMANDEER)
+            .id();
+        let mut runner = scenario.build();
+        let mut log = Vec::new();
+        resolve_under_thief(&mut runner, spell, commandeer, P1);
+        let (subject, _, queue, _, _) = vote_prompt(&runner);
+        assert_eq!((subject, queue), (P2, vec![P3, P0]));
+
+        if asked_already {
+            vote(&mut runner, P2, "fortune", &mut log);
+            vote(&mut runner, P3, "fortune", &mut log);
+            assert_eq!(vote_prompt(&runner).0, P0, "reach guard: P0 is asked");
+            concede(&mut runner, P1, &mut log);
+        } else {
+            concede(&mut runner, P1, &mut log);
+            let (subject, _, queue, _, _) = vote_prompt(&runner);
+            assert_eq!((subject, queue), (P2, vec![P3]));
+            vote(&mut runner, P2, "fortune", &mut log);
+            vote(&mut runner, P3, "fortune", &mut log);
+        }
+        assert_vote_finished(&runner);
+        assert_eq!(stack_resolved_count(&log, spell), 1);
+        assert_eq!(
+            runner
+                .state()
+                .last_vote_ballots
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![(P2, FORTUNE), (P3, FORTUNE)],
+            "only P2 and P3 chose"
+        );
+    }
 }
 
 /// The vote is over and its per-ballot bodies are being carried out

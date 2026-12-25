@@ -32616,8 +32616,9 @@ pub enum WaitingFor {
         option_labels: Vec<String>,
         /// Players still awaiting their first vote, in APNAP order from the
         /// starting voter. Each entry is `(player_id, total_votes)` where
-        /// `total_votes` is computed at vote-session start (CR 701.38d: extra
-        /// votes resolve at the same time the player would otherwise vote).
+        /// `total_votes` is computed when the vote opens and again when a player
+        /// leaves the game (CR 701.38d: extra votes resolve at the same time the
+        /// player would otherwise vote).
         remaining_voters: Vec<(PlayerId, u32)>,
         /// Vote tallies indexed parallel to `options`. `tallies[i]` is the
         /// number of votes cast for `options[i]` so far.

@@ -41,9 +41,8 @@ use crate::game::players;
 
 /// CR 701.38a + CR 101.4: Initiate a vote. Builds the APNAP voter queue
 /// starting from `starting_with` (resolved against the ability controller),
-/// computes each voter's total votes (1 + extra-vote grants from
-/// `Player::extra_votes_per_session`), and parks on `WaitingFor::VoteChoice`
-/// for the first voter.
+/// computes each voter's total votes ([`votes_due`]), and parks on
+/// `WaitingFor::VoteChoice` for the first voter.
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -148,20 +147,12 @@ pub fn resolve(
     // voter queue. If every opponent has left the game, the queue is empty
     // and the resolver emits `EffectResolved` with no tally so the chain
     // continues — there is no choice for the controller to delegate.
-    let voters_in_order: Vec<PlayerId> = apnap_order_from(state, starting_player)
+    let voter_queue: Vec<(PlayerId, u32)> = apnap_order_from(state, starting_player)
         .into_iter()
-        .filter(|pid| match scope {
-            VoterScope::AllPlayers => true,
-            VoterScope::EachOpponent | VoterScope::AnOpponent => *pid != controller,
-            // CR 101.4: `ControllerLabels` cycles the SUBJECT (labeled player)
-            // through every non-eliminated player in APNAP order from the
-            // controller. The ACTOR is always the controller; that gets pinned
-            // via the `actor` field on the WaitingFor below (invariant:
-            // `actor != player` except on the controller's own labeling step).
-            VoterScope::ControllerLabels => true,
-        })
+        .map(|voter| (voter, votes_due(state, scope, controller, voter)))
+        .filter(|(_, votes)| *votes > 0)
         .collect();
-    if voters_in_order.is_empty() {
+    if voter_queue.is_empty() {
         // No eligible voters (e.g., everyone eliminated, or `EachOpponent`
         // in a 1-player game). Emit EffectResolved and let the chain continue.
         events.push(GameEvent::EffectResolved {
@@ -171,20 +162,6 @@ pub fn resolve(
         });
         return Ok(());
     }
-
-    // CR 701.38c + CR 701.38d: "While voting, you may vote an additional time"
-    // (`GrantsExtraVote`) applies to an actual vote only. A friend-or-foe label
-    // or an "each opponent chooses" pick is made once.
-    let voter_queue: Vec<(PlayerId, u32)> = voters_in_order
-        .into_iter()
-        .map(|pid| {
-            if scope.is_vote() {
-                (pid, votes_per_session_for(state, pid))
-            } else {
-                (pid, 1)
-            }
-        })
-        .collect();
 
     let (first_player, first_votes) = voter_queue[0];
     let remaining_voters = voter_queue[1..].to_vec();
@@ -751,15 +728,49 @@ fn apnap_order_from(state: &GameState, start: PlayerId) -> Vec<PlayerId> {
         .collect()
 }
 
+/// How many ballots a round of `scope` asks of `voter` on the board as it is
+/// now: 0 for a player it doesn't ask. The single authority for who takes part
+/// and how often, read when the round opens and again after each departure
+/// (`VoteRoundState::reconcile_after_departure`).
+pub(crate) fn votes_due(
+    state: &GameState,
+    scope: VoterScope,
+    controller: PlayerId,
+    voter: PlayerId,
+) -> u32 {
+    let takes_part = match scope {
+        VoterScope::AllPlayers => true,
+        // CR 109.5: "each opponent" means the opponents of the player who
+        // controls the spell or ability.
+        VoterScope::EachOpponent | VoterScope::AnOpponent => voter != controller,
+        // CR 101.4: `ControllerLabels` cycles the SUBJECT (labeled player)
+        // through every non-eliminated player in APNAP order from the
+        // controller. The ACTOR is the controller; `resolve` pins that via the
+        // `actor` field on the WaitingFor (invariant: `actor != player` except
+        // on the controller's own labeling step).
+        VoterScope::ControllerLabels => true,
+    };
+    // CR 800.4a: a player who left the game isn't asked.
+    if !takes_part || !players::is_alive(state, voter) {
+        return 0;
+    }
+    // CR 701.38c + CR 701.38d: "While voting, you may vote an additional time"
+    // (`GrantsExtraVote`) applies to an actual vote only. A friend-or-foe label
+    // or an "each opponent chooses" pick is made once.
+    if scope.is_vote() {
+        votes_per_session_for(state, voter)
+    } else {
+        1
+    }
+}
+
 /// CR 701.38d: A player's total votes for one Council's dilemma session is
 /// 1 plus the count of `StaticMode::GrantsExtraVote` permanents the player
 /// currently controls (Tivit, Seller of Secrets — "While voting, you may vote
 /// an additional time").
 ///
-/// Snapshotted once at vote-session start (CR 701.38d: extra votes happen at
-/// the same time the player would otherwise have voted), so granting
-/// permanents that enter or leave mid-session do not retroactively change
-/// vote counts.
+/// CR 611.3b: the static ability applies only while its permanent is on the
+/// battlefield, so [`votes_due`] counts again after a departure.
 fn votes_per_session_for(state: &GameState, player: PlayerId) -> u32 {
     use crate::game::functioning_abilities::active_static_definitions;
     use crate::types::statics::StaticMode;

@@ -3545,15 +3545,36 @@ impl VoteRoundState {
     }
 
     /// CR 109.5 + CR 608.2d + CR 800.4a: bring the round back in line with the
-    /// game after a player left it. Its controller is the resolving object's
-    /// controller now, and an object-pool vote offers what that player's
-    /// instruction can name now: a permanent that left, or that the controller
-    /// has come to control, is withdrawn in place, and one that has become
-    /// eligible is added at the end. No index changes meaning, so every ballot
-    /// already cast still names the object it was cast for.
+    /// game after a player left it. Everything the round read from the board when
+    /// it opened, and still has to act on, is read again here; ballots already
+    /// cast are left alone.
+    ///
+    /// * Its controller is the resolving object's controller now.
+    /// * Who is still asked, and for how many votes, is counted again
+    ///   (`effects::vote::votes_due`). A player who left, or who is no longer an
+    ///   opponent of the controller, is not asked, and an extra vote lasts only as
+    ///   long as the permanent granting it (CR 611.3b). The current voter's
+    ///   ballots so far count against their new total.
+    /// * An object-pool vote offers what the controller's instruction can name
+    ///   now: a permanent that left, or that the controller has come to control,
+    ///   is withdrawn in place, and one that has become eligible is added at the
+    ///   end. No index changes meaning, so every ballot already cast still names
+    ///   the object it was cast for.
     fn reconcile_after_departure(&mut self, state: &GameState) {
         self.controller =
             effects::vote::live_vote_controller(state, self.source_id, self.controller);
+        let (scope, controller) = (self.voter_scope, self.controller);
+        let votes_due = |voter| effects::vote::votes_due(state, scope, controller, voter);
+        let votes_cast = self
+            .ballots
+            .iter()
+            .filter(|(voter, _)| *voter == self.player)
+            .count() as u32;
+        self.remaining_votes = votes_due(self.player).saturating_sub(votes_cast);
+        self.remaining_voters.retain_mut(|(voter, votes)| {
+            *votes = votes_due(*voter);
+            *votes > 0
+        });
         let Some(filter) = self.candidate_filter.as_deref() else {
             return;
         };
@@ -3679,22 +3700,21 @@ fn append_vote_ballot_and_advance(
 /// authority, shared by a cast ballot ([`append_vote_ballot_and_advance`]) and
 /// a departure ([`settle_vote_choice_after_departure`]). The current voter casts
 /// any votes they still have (CR 701.38d); otherwise the next voter in turn
-/// order is asked (CR 101.4). Voters who have left the game are pruned from the
-/// queue and cast no ballot (CR 800.4a): no prompt is ever put to them, and no
-/// choice is made in their place. A departed friend-or-foe labeler is different:
-/// the players still to be labeled are in the game, so a substitute labels them
-/// ([`VoteRoundState::seat_labeler`]). Once no voter is left, or nothing is left
-/// to vote for (CR 608.2d), the vote is finalized from the ballots already cast.
+/// order is asked (CR 101.4). A departure has already brought the round's voters
+/// and vote counts up to date ([`VoteRoundState::reconcile_after_departure`]), so
+/// voters who have left the game cast no ballot (CR 800.4a): no prompt is ever put
+/// to them, and no choice is made in their place. A departed friend-or-foe
+/// labeler is different: the players still to be labeled are in the game, so a
+/// substitute labels them ([`VoteRoundState::seat_labeler`]). Once no voter is
+/// left, or nothing is left to vote for (CR 608.2d), the vote is finalized from
+/// the ballots already cast.
 fn advance_vote_round(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     mut round: VoteRoundState,
 ) -> ResolutionChoiceOutcome {
-    round
-        .remaining_voters
-        .retain(|(voter, _)| super::players::is_alive(state, *voter));
     // CR 701.38d: the same player goes on while they still have votes to cast.
-    if round.remaining_votes == 0 || !super::players::is_alive(state, round.player) {
+    if round.remaining_votes == 0 {
         if round.remaining_voters.is_empty() {
             return finalize_vote(state, events, round);
         }
@@ -3802,7 +3822,7 @@ fn finalize_vote(
 ///   unchanged. The next live voter is asked, or, when none remains, the vote is
 ///   finalized from the ballots already cast and the post-Vote continuation
 ///   resumes.
-/// * The round's controller and candidates are read again
+/// * The round's controller, vote counts and candidates are read again
 ///   ([`VoteRoundState::reconcile_after_departure`]), and a departed
 ///   friend-or-foe labeler is replaced ([`VoteRoundState::seat_labeler`]).
 /// * Once the voting is over, the ballots being carried out keep going under a

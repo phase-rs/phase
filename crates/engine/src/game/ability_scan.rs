@@ -15885,9 +15885,10 @@ mod tests {
     /// `BecomeCopy` as Census for these reads. Signal (a) catches `become_copy.rs`
     /// through its separate linked-exile donor lookup.
     /// Bounded raw-iter / O(1) reads stay out of `CLASSIFIED` to keep set equality
-    /// over the idiom-matched files: `vote.rs` (`votes_per_session_for` is snapshotted
-    /// at session start) and `switch_pt.rs` (O(1) `state.battlefield.contains()` over
-    /// the effect's own `ids`). Their variants correctly RELAX in the oracle.
+    /// over the idiom-matched files: `vote.rs` (`votes_per_session_for` is read
+    /// when the round opens and when a player leaves) and `switch_pt.rs` (O(1)
+    /// `state.battlefield.contains()` over the effect's own `ids`). Their variants
+    /// correctly RELAX in the oracle.
     ///
     /// NON-VACUITY: (i) deleting/adding any file in `CLASSIFIED` makes
     /// `matched != curated`; (ii) reverting a census-tag drops the variant from the
