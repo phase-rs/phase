@@ -8497,14 +8497,18 @@ pub(crate) mod tests {
 
         fn verdict(&self, context: &PolicyContext<'_>) -> PolicyVerdict {
             let reason = PolicyReason::new("land_reply_test");
-            match (self.0, &context.candidate.action) {
-                (
-                    LandReplyVerdict::Scores { land, delta },
-                    GameAction::PlayLand { object_id, .. },
-                ) if *object_id == land => PolicyVerdict::score(delta, reason),
-                (LandReplyVerdict::RejectsLands, GameAction::PlayLand { .. })
-                | (LandReplyVerdict::RejectsEverything, _) => PolicyVerdict::reject(reason),
-                _ => PolicyVerdict::neutral(reason),
+            let action = &context.candidate.action;
+            match self.0 {
+                LandReplyVerdict::Scores { land, delta } if matches!(action, GameAction::PlayLand { object_id, .. } if *object_id == land) => {
+                    PolicyVerdict::score(delta, reason)
+                }
+                LandReplyVerdict::RejectsLands if matches!(action, GameAction::PlayLand { .. }) => {
+                    PolicyVerdict::reject(reason)
+                }
+                LandReplyVerdict::RejectsEverything => PolicyVerdict::reject(reason),
+                LandReplyVerdict::Neutral
+                | LandReplyVerdict::Scores { .. }
+                | LandReplyVerdict::RejectsLands => PolicyVerdict::neutral(reason),
             }
         }
     }
