@@ -1,6 +1,7 @@
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  getRegenerationRingsSnapshot,
   REGENERATION_RING_GAP_PX,
   REGENERATION_RING_STROKE_PX,
   type RegenerationRingCue,
@@ -10,6 +11,8 @@ import { permanentSurface, viewportCardPose, type CardPose } from "./cardVfx/car
 
 const RING_PAD = REGENERATION_RING_GAP_PX + REGENERATION_RING_STROKE_PX;
 const RING_RADIUS = 10;
+/** Cards narrower than this show the ring without the word, which would spill over. */
+export const REGENERATION_CHIP_MIN_CARD_PX = 60;
 
 const ROOT_STYLE: CSSProperties = {
   position: "fixed",
@@ -76,10 +79,20 @@ function paintRing(
     stroke.style.strokeDashoffset = String(1 - progress);
   }
   if (chip) {
+    chip.style.display = pose.w < REGENERATION_CHIP_MIN_CARD_PX ? "none" : "";
     chip.style.transform = `translate(-50%, -50%) rotate(${-pose.angleDeg}deg)`;
     // The word fades in while the ring draws, and out with it.
     chip.style.opacity = String(Math.min(1, Math.max(0, elapsed / (durationMs * 0.2))));
   }
+}
+
+/** A collapsed pile's one card stands in for every member: only the first of
+ *  them that has a ring draws it, so the rings do not stack. */
+function drawsFor(card: Element, objectId: number): boolean {
+  const grouped = card.getAttribute("data-grouped-ids")?.split(" ");
+  if (!grouped) return true;
+  const first = getRegenerationRingsSnapshot().find((cue) => grouped.includes(String(cue.objectId)));
+  return !first || first.objectId === objectId;
 }
 
 /**
@@ -119,6 +132,7 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
       // A veiled card keeps its layout while an effect stands in for it; a ring there
       // would circle nothing.
       const pose = card && onBattlefield && getComputedStyle(card).visibility !== "hidden"
+        && drawsFor(card, cue.objectId)
         ? viewportCardPose(card)
         : null;
       if (!pose) {

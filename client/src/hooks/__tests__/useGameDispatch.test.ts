@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent } from "../../adapter/types";
-import { normalizeEvents } from "../../animation/eventNormalizer";
+import { normalizeEventsWithCollected } from "../../animation/eventNormalizer";
 import { useAnimationStore } from "../../stores/animationStore";
 import { dispatchActionWithOutcome } from "../../game/dispatch";
 import { useGameStore } from "../../stores/gameStore";
@@ -27,11 +27,12 @@ vi.mock("../../audio/AudioManager", () => ({
 
 // Mock the normalizer
 vi.mock("../../animation/eventNormalizer", () => ({
-  normalizeEvents: vi.fn((events: GameEvent[]) =>
-    events.length > 0
+  normalizeEventsWithCollected: vi.fn((events: GameEvent[]) => ({
+    steps: events.length > 0
       ? [{ effects: [{ event: { type: "DamageDealt", data: { source_id: 1, target: { Object: 2 }, amount: 3 } }, duration: 100 }], duration: 100 }]
       : [],
-  ),
+    collected: [],
+  })),
 }));
 
 const mockEvents: GameEvent[] = [
@@ -198,7 +199,7 @@ describe("useGameDispatch", () => {
   });
 
   it("does not play immediate scheduled SFX for grouped flurry or displayOnly life effects", async () => {
-    vi.mocked(normalizeEvents).mockReturnValueOnce([
+    vi.mocked(normalizeEventsWithCollected).mockReturnValueOnce({ steps: [
       {
         duration: 100,
         effects: [
@@ -216,7 +217,7 @@ describe("useGameDispatch", () => {
           },
         ],
       },
-    ]);
+    ], collected: [] });
 
     const { result } = renderHook(() => useGameDispatch());
 

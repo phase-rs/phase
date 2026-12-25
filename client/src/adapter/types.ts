@@ -4416,11 +4416,6 @@ export type GameEvent =
   | { type: "CardsDrawn"; data: { player_id: PlayerId; count: number; hand_slot?: number } }
   | { type: "CardDrawn"; data: { player_id: PlayerId; object_id: ObjectId; nth_in_turn: number; nth_in_step: number } }
   | { type: "PermanentUntapped"; data: { object_id: ObjectId } }
-  // CR 702.26b: a permanent phased out. `indirect` is true when it phased out
-  // because a host it was attached to phased out (CR 702.26g).
-  | { type: "PermanentPhasedOut"; data: { object_id: ObjectId; indirect: boolean } }
-  // CR 702.26c: a permanent phased in.
-  | { type: "PermanentPhasedIn"; data: { object_id: ObjectId } }
   | { type: "LandPlayed"; data: { object_id: ObjectId; player_id: PlayerId; from_zone: Zone } }
   | { type: "StackPushed"; data: { object_id: ObjectId } }
   // CR 603.2: a triggered ability triggered (pushed, or `stack_entry: null`

@@ -9,7 +9,7 @@ import { clearAutomaticPassHolds, isAutomaticPassHeld } from "./automaticPassHol
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEventsWithCollected, type CollectedEvent } from "../animation/eventNormalizer";
-import { startRegenerationRings, type RegenerationRingStart } from "../animation/regenerationRings";
+import { startRegenerationRings } from "../animation/regenerationRings";
 import { splitTrailingReports } from "../animation/choreography/targetsIllegal";
 import { announcedSince, arrivedNow, type EventArrival, type UpdateArrival } from "../animation/announcedEvents";
 import { endTargetsIllegalHolds, targetsIllegalClearCount } from "../animation/targetsIllegalCues";
@@ -326,17 +326,9 @@ function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.hidden;
 }
 
-/** One ring per regenerated object in a batch, with whether its card turns. */
-function regenerationRingsFrom(
-  collected: readonly CollectedEvent[],
-  preState: GameState | null | undefined,
-): RegenerationRingStart[] {
-  const starts = new Map<ObjectId, boolean>();
-  for (const event of collected) {
-    if (event.type !== "Regenerated" || starts.has(event.data.object_id)) continue;
-    starts.set(event.data.object_id, preState?.objects[String(event.data.object_id)]?.tapped === true);
-  }
-  return [...starts].map(([objectId, tappedBefore]) => ({ objectId, tappedBefore }));
+/** The objects that regenerated in a batch, once each. */
+function regeneratedObjects(collected: readonly CollectedEvent[]): ObjectId[] {
+  return [...new Set(collected.map((event) => event.data.object_id))];
 }
 
 /**
@@ -908,7 +900,7 @@ async function runAction(
   let boardPresented = false;
   // Steps 5-7 for this dispatch's own board, at most once (`boardPresented`).
   // `committed`: the store already shows the board, so its beats sound at once, as at instant speed, and nothing moves.
-  const presentOwnBoard = async (events: GameEvent[], snapshot: EngineSnapshot, committed: boolean): Promise<RegenerationRingStart[]> => {
+  const presentOwnBoard = async (events: GameEvent[], snapshot: EngineSnapshot, committed: boolean): Promise<ObjectId[]> => {
     boardPresented = true;
     const newState = snapshot.state;
     const turnEvent = events.filter((e) => e.type === "TurnStarted").at(-1);
@@ -949,7 +941,7 @@ async function runAction(
     // A board already in the store (`committed`) or a stale reply is not this dispatch's to show.
     const pendingRegenerationRings = committed || !normalized || result.stale
       ? []
-      : regenerationRingsFrom(normalized.collected, gameState);
+      : regeneratedObjects(normalized.collected);
 
     // 7. Play animations through the Director, which owns the one clock. It
     //    applies speed × stack pressure once (so the snapshot cannot commit
@@ -1848,7 +1840,7 @@ async function processRemoteUpdateInner(
       });
   const steps = normalized?.steps ?? [];
   const pendingRegenerationRings = normalized
-    ? regenerationRingsFrom(normalized.collected, preEventState)
+    ? regeneratedObjects(normalized.collected)
     : [];
 
   // 4. Play animations through the Director (the one clock, paced by speed ×

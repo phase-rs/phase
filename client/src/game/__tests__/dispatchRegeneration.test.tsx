@@ -359,18 +359,29 @@ describe("regeneration ring after a committed batch", () => {
     expect(rings()).toEqual([]);
   });
 
-  it("waits for the 220 ms card turn when the card was untapped before the batch", async () => {
-    useGameStore.setState({ gameState: board(false, BOA), waitingFor: buildGameState().waiting_for, lastCommittedSeq: 0 });
-    mountCard(BOA);
+  it("draws one ring on a collapsed pile's card when several of its members regenerate", async () => {
+    useGameStore.setState({ gameState: board(true, BOA, BOA + 1), waitingFor: buildGameState().waiting_for, lastCommittedSeq: 0 });
+    const { card } = mountCard(BOA);
+    card.setAttribute("data-grouped-ids", `${BOA} ${BOA + 1}`);
+    render(<AnimationOverlay containerRef={containerRef} />);
+
+    await deliver(board(true, BOA, BOA + 1), [REGENERATED(BOA), REGENERATED(BOA + 1)]);
+    await advanceFrames(64);
+
+    expect(getRegenerationRingsSnapshot()).toHaveLength(2);
+    expect(rings()).toHaveLength(1);
+  });
+
+  it("leaves the word off a card too narrow to hold it", async () => {
+    useGameStore.setState({ gameState: board(true, BOA), waitingFor: buildGameState().waiting_for, lastCommittedSeq: 0 });
+    mountCard(BOA, 400, 200, 48, 67);
     render(<AnimationOverlay containerRef={containerRef} />);
 
     await deliver(board(true, BOA), [REGENERATED(BOA)]);
-    expect(getRegenerationRingsSnapshot()).toEqual([]);
+    await advanceFrames(64);
 
-    await advanceFrames(219);
-    expect(getRegenerationRingsSnapshot()).toEqual([]);
-    await advanceFrames(1);
-    expect(getRegenerationRingsSnapshot().map((cue) => cue.objectId)).toEqual([BOA]);
+    expect(rings()).toHaveLength(1);
+    expect(rings()[0]!.querySelector<HTMLElement>("[data-regeneration-chip]")!.style.display).toBe("none");
   });
 
   it("shows no ring at animation speed 0", async () => {
@@ -402,6 +413,7 @@ describe("regeneration ring after a committed batch", () => {
     render(<AnimationOverlay containerRef={containerRef} />);
     await deliver(pickedUp(BOA), [REGENERATED(BOA)]);
     await advanceFrames(64);
+    expect(getRegenerationRingsSnapshot()).toHaveLength(1);
     expect(rings()).toEqual([]);
   });
 

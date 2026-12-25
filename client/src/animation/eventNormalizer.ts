@@ -110,13 +110,9 @@ function isNonVisualEvent(event: GameEvent): boolean {
 }
 
 /** Events the normalizer takes out of the timed stream and hands back for a
- *  later presenter: a regeneration shield consumed (CR 701.19a), a permanent
- *  phased out (CR 702.26b) or back in (CR 702.26c). They add no step, take no
- *  time, and never close or split the open beat. */
-export type CollectedEvent = Extract<
-  GameEvent,
-  { type: "Regenerated" | "PermanentPhasedOut" | "PermanentPhasedIn" }
->;
+ *  later presenter: a regeneration shield consumed (CR 701.19a). They add no
+ *  step, take no time, and never close or split the open beat. */
+export type CollectedEvent = Extract<GameEvent, { type: "Regenerated" }>;
 
 /** The timed steps and collected events from one normalization pass. */
 export interface NormalizedEventsResult {
@@ -125,9 +121,7 @@ export interface NormalizedEventsResult {
 }
 
 function isCollectedEvent(event: GameEvent): event is CollectedEvent {
-  return event.type === "Regenerated"
-    || event.type === "PermanentPhasedOut"
-    || event.type === "PermanentPhasedIn";
+  return event.type === "Regenerated";
 }
 
 /** Events that always begin a new step, regardless of context. */

@@ -318,7 +318,7 @@ async function runScenario(page: Page, speed: number): Promise<Scenario> {
   await expect(boa.locator("[data-permanent-pt]")).toHaveText("2/1");
   if (speed > 0) {
     // Wait for the ring to mount, then poll for its removal instead of timing
-    // the 220 ms turn plus 850 ms ring; keep sampling to record the silence.
+    // the 850 ms ring; keep sampling to record the silence.
     const ring = page.locator(RING);
     await expect(ring).toHaveCount(1, { timeout: 5_000 });
     await expect(ring).toHaveCount(0, { timeout: 5_000 });
@@ -356,6 +356,8 @@ for (const device of VIEWPORTS) {
       expect(tail, "the ring is gone before the trace ends").toBeGreaterThan(250);
       expect(trace.frames.at(-1)?.ring ?? null, "the ring is removed, not left hidden").toBeNull();
 
+      const cardWidth = await page.locator(`[data-permanent-card="${BOA}"]`)
+        .evaluate((card) => (card as HTMLElement).offsetWidth);
       for (const frame of shown) {
         const ring = frame.ring!;
         expect(frame.tapped, "the board is tapped under the ring").toBe(true);
@@ -363,8 +365,9 @@ for (const device of VIEWPORTS) {
         expect(frame.cardVisible, "the Boa is on screen under the ring").toBe(true);
         expect(ring.green, "the ring paints green").toBe(true);
         expect(ring.chip?.text, "the chip reads ↻ Regenerated").toBe(CHIP);
-        expect(ring.chip?.visible, "the chip is visible").toBe(true);
-        expect(ring.chip?.onScreen, "the chip is on screen").toBe(true);
+        // A card narrower than 60 px wears the ring without the word.
+        expect(ring.chip?.visible, "the chip shows on a card wide enough for it").toBe(cardWidth >= 60);
+        if (cardWidth >= 60) expect(ring.chip?.onScreen, "the chip is on screen").toBe(true);
         expect(aroundBoa(ring.box, frame.card), "the ring is centred on the Boa").toBe(true);
         expect(boxOnScreen(ring.box, trace.viewport), "the ring is on screen").toBe(true);
       }
