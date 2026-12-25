@@ -1189,7 +1189,11 @@ describe("CardVfxLayer present contract", () => {
     expect(veiled(X)).toBe(true);
     expect(noDustSeen()).toBe(true);
 
-    await advance(SETTLE_MS + 5 * FRAME_MS);
+    // Frame by frame to the release, which drops the veil: the dust is raised in that frame.
+    for (let i = 0; i < 20 && veiled(X); i += 1) {
+      expect(noDustSeen()).toBe(true);
+      await frames(1);
+    }
     expect(veiled(X)).toBe(false);
 
     // The mana value is absent, so the default landing raises 70 specks.
@@ -1993,7 +1997,11 @@ describe("CardVfxLayer landing dust", () => {
       expect(veiled(X)).toBe(true);
       expect(noDustSeen()).toBe(true);
 
-      await advance(SETTLE_MS + 5 * FRAME_MS);
+      // Frame by frame to the release, which drops the veil: the dust is raised in that frame.
+      for (let i = 0; i < 20 && veiled(X); i += 1) {
+        expect(noDustSeen()).toBe(true);
+        await frames(1);
+      }
       expect(veiled(X)).toBe(false);
       expect(classic).not.toHaveBeenCalled();
       expect(dustSpecks()).toBe(arrival.specks);
