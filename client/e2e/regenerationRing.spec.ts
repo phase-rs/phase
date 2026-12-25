@@ -55,6 +55,9 @@ function fixtureCard(key: string): Json {
 fixtureCard("river boa");
 fixtureCard("lightning bolt");
 fixtureCard("sol ring");
+fixtureCard("reknit");
+fixtureCard("shatter");
+fixtureCard("fathom mage");
 
 const fixed = (value: unknown) => {
   if (value == null) return null;
@@ -366,17 +369,27 @@ async function runScenario(page: Page, speed: number): Promise<Scenario> {
 const settledFirst = (trace: ProbeTrace): number =>
   trace.frames.findIndex((frame) => frame.tapped && frame.pt === "2/1" && frame.cardVisible);
 
+/** `state` with this permanent beside the ones it has. */
+function alsoOnBoard(state: Json, permanent: Json): Json {
+  return {
+    ...state,
+    objects: { ...(state.objects as Json), [permanent.id as number]: permanent },
+    battlefield: [...(state.battlefield as number[]), permanent.id],
+  };
+}
+
 /** A board with the Boa's ring up, slowed so it can be probed while it shows. */
-async function ringUp(page: Page, waitingFor?: Json) {
+async function ringUp(page: Page, waitingFor?: Json, extra?: Json) {
+  const withExtra = (state: Json) => (extra ? alsoOnBoard(state, extra) : state);
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.route("https://cards.scryfall.io/**", (route) => route.abort());
-  const { deliver } = await openOnlineFixture(page, boardState(false), {
+  const { deliver } = await openOnlineFixture(page, withExtra(boardState(false)), {
     database: {}, playerCount: 2, preferences: { animationSpeedMultiplier: 6 },
   });
   const boa = page.locator(`[data-permanent-card="${BOA}"]`);
   await expect(boa).toBeVisible({ timeout: 20_000 });
   await page.waitForTimeout(1200);
-  deliver({ ...boardState(true), ...(waitingFor ? { waiting_for: waitingFor } : {}) }, [
+  deliver({ ...withExtra(boardState(true)), ...(waitingFor ? { waiting_for: waitingFor } : {}) }, [
     { type: "Regenerated", data: { object_id: BOA } },
   ]);
   await expect(page.locator(RING)).toHaveCount(1, { timeout: 8_000 });
@@ -414,6 +427,9 @@ async function coverWithRing(page: Page, target: Locator) {
 }
 
 const SOL_RING = 102;
+const FATHOM_MAGE = 107;
+const REKNIT = 108;
+const SHATTER = 109;
 /** Enough Boas that the row shows them as one pile. */
 const PILE = [BOA, 103, 104, 105, 106];
 
@@ -512,6 +528,10 @@ for (const device of VIEWPORTS) {
         expect(boxOnScreen(ring.box, trace.viewport), "the ring is on screen").toBe(true);
       }
 
+      // A card with clear room for the word shows it.
+      if (shown[0].ring!.chip!.naturalWidth + 12 <= cardWidth) {
+        expect(shown.some((frame) => frame.ring!.chip?.visible), "the word shows on a card with room for it").toBe(true);
+      }
       const boa = page.locator(`[data-permanent-card="${BOA}"]`);
       await expect(boa).toHaveAttribute("data-tap-angle", /.+/);
       await expect(boa.locator("[data-permanent-pt]")).toHaveText("2/1");
@@ -536,7 +556,9 @@ for (const device of VIEWPORTS) {
     });
 
     test("the ring lies over a dialog and takes none of its clicks", async ({ page }) => {
-      await ringUp(page, { type: "OptionalEffectChoice", data: { player: 0, source_id: BOA, description: "Draw a card." } });
+      // Fathom Mage: "Whenever a +1/+1 counter is put on this creature, you may draw a card."
+      await ringUp(page, { type: "OptionalEffectChoice", data: { player: 0, source_id: FATHOM_MAGE, description: "Draw a card." } },
+        gameObject("fathom mage", FATHOM_MAGE, 0, "Battlefield"));
       const button = page.getByRole("dialog").getByRole("button", { name: "Yes", exact: true });
       await expect(button).toBeVisible();
       const point = await coverWithRing(page, button);
@@ -561,15 +583,34 @@ for (const device of VIEWPORTS) {
 
     test("a Sol Ring in the open support drawer wears the ring, and the drawer still closes", async ({ page }) => {
       const solRing = (tapped: boolean) => gameObject("sol ring", SOL_RING, 0, "Battlefield", { tapped });
+      // Reknit ("Regenerate target permanent.") protects it, then Shatter ("Destroy target artifact.")
+      // resolves: it regenerates, tapped, with both spells in the graveyard.
+      const resolved = (): Json => {
+        const state = boardWith(solRing(true));
+        return {
+          ...state,
+          objects: { ...(state.objects as Json),
+            [REKNIT]: gameObject("reknit", REKNIT, 0, "Graveyard"),
+            [SHATTER]: gameObject("shatter", SHATTER, 0, "Graveyard") },
+          players: (state.players as Json[]).map((player) => player.id === 0
+            ? { ...player, graveyard: [BOLT, REKNIT, SHATTER] } : player),
+        };
+      };
       const { deliver } = await openSlowed(page, boardWith(solRing(false)), { collapseSupport: "on" });
       await page.getByTestId("player-area-0").locator("[data-zone-summary] > button").first().click({ timeout: 20_000 });
       const card = `[data-battlefield-drawer] [data-permanent-card="${SOL_RING}"]`;
       await expect(page.locator(card)).toBeVisible();
       await page.waitForTimeout(600);
-      deliver(boardWith(solRing(true)), [{ type: "Regenerated", data: { object_id: SOL_RING } }]);
+      deliver(resolved(), [{ type: "Regenerated", data: { object_id: SOL_RING } }]);
       await expect(page.locator(RING)).toHaveCount(1, { timeout: 8_000 });
       await expect(page.locator(RING)).toBeVisible();
       await expectRingAbove(page, card);
+      // A real click at the ring's middle reaches the card under it.
+      await page.locator(card).evaluate((node) =>
+        node.addEventListener("click", () => node.setAttribute("data-clicked-under-ring", ""), { capture: true }));
+      const box = (await page.locator(RING).boundingBox())!;
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(page.locator(`${card}[data-clicked-under-ring]`)).toHaveCount(1);
       await expect(page.locator(RING), "the ring is still up at the click").toHaveCount(1);
       await page.locator("[data-battlefield-drawer] button").first().click();
       await expect(page.locator("[data-battlefield-drawer]")).toHaveCount(0);
@@ -588,7 +629,11 @@ for (const device of VIEWPORTS) {
         const hidden = PILE.filter((id) => id !== top);
         await expect(page.locator(`[data-permanent-card="${hidden[0]}"]`)).toHaveCount(0);
         await page.waitForTimeout(1200);
-        deliver(pile, hidden.slice(0, members).map((id): GameEvent => ({ type: "Regenerated", data: { object_id: id } })));
+        // Each of these tapped Boas has a regeneration shield and takes Lightning Bolt.
+        deliver(pile, hidden.slice(0, members).flatMap((id): GameEvent[] => [
+          { type: "DamageDealt", data: { source_id: BOLT, target: { Object: id }, amount: 3, is_combat: false } },
+          { type: "Regenerated", data: { object_id: id } },
+        ]));
         await expect(page.locator(RING)).toHaveCount(1, { timeout: 8_000 });
         // Watched over several frames: a second ring would mount beside the first.
         await page.waitForTimeout(500);

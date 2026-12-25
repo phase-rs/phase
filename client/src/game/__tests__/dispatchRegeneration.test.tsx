@@ -184,7 +184,7 @@ describe("regeneration ring after a committed batch", () => {
   it("starts after commit, once per object, for a batch containing only Regenerated", async () => {
     useGameStore.setState({ gameState: board(true, BOA, BEAR), waitingFor: buildGameState().waiting_for, lastCommittedSeq: 0 });
     mountCard(BOA);
-    mountCard(BEAR);
+    mountCard(BEAR, 600);
     render(<AnimationOverlay containerRef={containerRef} />);
     const post = board(true, BOA, BEAR);
     let atCommit: number | undefined;
@@ -470,7 +470,12 @@ describe("regeneration ring after a committed batch", () => {
     const drawer = document.createElement("div");
     drawer.setAttribute("data-battlefield-drawer", "right");
     document.body.appendChild(drawer);
-    drawer.appendChild(mountCard(BOA, 900, 200).card);
+    // The drawer's scroll box starts part way down the card.
+    const scroller = document.createElement("div");
+    scroller.setAttribute("data-card-swing-clip", "");
+    scroller.getBoundingClientRect = () => new DOMRect(850, 230, 150, 300);
+    drawer.appendChild(scroller);
+    scroller.appendChild(mountCard(BOA, 900, 200).card);
     render(<AnimationOverlay containerRef={containerRef} />);
 
     await deliver(board(true, BOA), [REGENERATED(BOA)]);
@@ -479,11 +484,35 @@ describe("regeneration ring after a committed batch", () => {
     expect(rings()).toHaveLength(1);
     expect(Number.parseFloat(rings()[0].style.left)).toBeGreaterThan(800);
     // Over the drawer (58), under the damage numbers (60).
-    expect(Number(rings()[0].style.zIndex)).toBe(59);
+    expect(Number(rings()[0].parentElement!.style.zIndex)).toBe(59);
+    expect(rings()[0].parentElement!.style.clipPath)
+      .toBe(`inset(230px ${window.innerWidth - 1000}px ${window.innerHeight - 530}px 850px)`);
     await act(async () => { drawer.remove(); });
     await advanceFrames(32);
     expect(Number.parseFloat(rings()[0].style.left)).toBeLessThan(500);
-    expect(Number(rings()[0].style.zIndex)).toBe(56);
+    expect(Number(rings()[0].parentElement!.style.zIndex)).toBe(56);
+    expect(rings()[0].parentElement!.style.clipPath).toBe("");
+  });
+
+  it("circles the card spread out in an open attachment fan, above the fan", async () => {
+    useGameStore.setState({ gameState: board(true, BOA), waitingFor: buildGameState().waiting_for, lastCommittedSeq: 0 });
+    mountCard(BOA);
+    const fan = document.createElement("div");
+    fan.setAttribute("data-attachment-fan", "");
+    document.body.appendChild(fan);
+    // A fan card is marked by its object, not as a permanent.
+    const shown = mountCard(BOA, 900, 200).card;
+    shown.removeAttribute("data-permanent-card");
+    shown.setAttribute("data-object-id", String(BOA));
+    fan.appendChild(shown);
+    render(<AnimationOverlay containerRef={containerRef} />);
+
+    await deliver(board(true, BOA), [REGENERATED(BOA)]);
+    await advanceFrames(64);
+
+    expect(rings()).toHaveLength(1);
+    expect(Number.parseFloat(rings()[0].style.left)).toBeGreaterThan(800);
+    expect(Number(rings()[0].parentElement!.style.zIndex)).toBe(121);
   });
 
   // [case, card layout width, height, how the card stands, the word's display]
@@ -618,7 +647,9 @@ describe("regeneration ring after a committed batch", () => {
     await advanceFrames(64);
 
     const ring = rings()[0]!;
-    expect(ring.querySelector("rect")).toHaveAttribute("stroke-dashoffset", "0");
+    const rect = ring.querySelector("rect")!;
+    // The painted offset: a style set per frame would override the attribute.
+    expect([rect.getAttribute("stroke-dashoffset"), rect.style.strokeDashoffset]).toEqual(["0", "0"]);
     expect(ring.querySelector("[data-regeneration-chip]")?.textContent).toBe(CHIP);
   });
 });

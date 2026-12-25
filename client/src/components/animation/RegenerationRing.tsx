@@ -16,6 +16,29 @@ const RING_RADIUS = 10;
 const RING_Z = 56;
 /** Above an open battlefield drawer (58), for a card that is shown in it. */
 const DRAWER_RING_Z = 59;
+/** Above an open attachment fan (120), for a card that is spread out in it. */
+const FAN_RING_Z = 121;
+
+/** The layer one ring stacks in. It covers the viewport, so its clip is in viewport coordinates
+ *  and holds for a turned ring as well. */
+const LAYER_STYLE: CSSProperties = { position: "fixed", inset: 0, pointerEvents: "none", zIndex: RING_Z };
+
+/** Where one ring stacks, and what of it may show. */
+interface RingLayer {
+  zIndex: number;
+  clipPath: string;
+}
+
+/** A card in the drawer keeps its ring inside the drawer's scroll box, off the header. */
+function layerFor(card: Element): RingLayer {
+  if (card.closest("[data-attachment-fan]")) return { zIndex: FAN_RING_Z, clipPath: "" };
+  if (!card.closest("[data-battlefield-drawer]")) return { zIndex: RING_Z, clipPath: "" };
+  const { top, right, bottom, left } = scrollportClip(card);
+  return {
+    zIndex: DRAWER_RING_Z,
+    clipPath: `inset(${top}px ${window.innerWidth - right}px ${window.innerHeight - bottom}px ${left}px)`,
+  };
+}
 /** Clear card the word needs on each side; a card without that room wears the ring alone. */
 const CHIP_MARGIN_PX = 2;
 
@@ -24,7 +47,6 @@ const ROOT_STYLE: CSSProperties = {
   pointerEvents: "none",
   transformOrigin: "50% 50%",
   opacity: 0,
-  zIndex: RING_Z,
   willChange: "left, top, width, height, transform, opacity",
 };
 const SVG_STYLE: CSSProperties = {
@@ -61,7 +83,7 @@ function paintRing(
   durationMs: number,
   chipFits: boolean,
   reduceMotion: boolean,
-  zIndex: number,
+  layer: RingLayer,
 ): void {
   const width = pose.w + RING_PAD * 2;
   const height = pose.h + RING_PAD * 2;
@@ -77,7 +99,10 @@ function paintRing(
   const fadeMs = Math.max(1, durationMs * 0.25);
   const opacity = elapsed <= fadeStart ? 1 : Math.max(0, 1 - (elapsed - fadeStart) / fadeMs);
   node.style.opacity = String(opacity);
-  node.style.zIndex = String(zIndex);
+  if (node.parentElement) {
+    node.parentElement.style.zIndex = String(layer.zIndex);
+    node.parentElement.style.clipPath = layer.clipPath;
+  }
 
   if (stroke) {
     stroke.setAttribute("x", String(REGENERATION_RING_STROKE_PX / 2));
@@ -104,10 +129,11 @@ function wordFits(chip: { width: number; height: number }, { w, h, angleDeg }: C
   return half * cos + (chip.height / 2) * sin <= w / 2 && half * sin + (chip.height / 2) * cos <= h / 2;
 }
 
-/** The card to circle. An open drawer lies over the board, so a member shown
- *  there is taken from there. */
+/** The card to circle. An open attachment fan or drawer lies over the board, so
+ *  a card shown there is taken from there. */
 function ringSurface(objectId: number): HTMLElement | null {
-  return firstRendered(`[data-battlefield-drawer] [data-permanent-card="${objectId}"]`)
+  return firstRendered(`[data-attachment-fan] [data-object-id="${objectId}"]`)
+    ?? firstRendered(`[data-battlefield-drawer] [data-permanent-card="${objectId}"]`)
     ?? firstRendered(`[data-battlefield-drawer] [data-permanent-card][data-grouped-ids~="${objectId}"]`)
     ?? permanentSurface(objectId);
 }
@@ -141,7 +167,7 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
   const strokeRef = useRef<SVGRectElement>(null);
   const chipRef = useRef<HTMLDivElement>(null);
   const poseRef = useRef<CardPose | null>(null);
-  const zRef = useRef(RING_Z);
+  const layerRef = useRef<RingLayer>({ zIndex: RING_Z, clipPath: "" });
   const shownRef = useRef(false);
   // The word's own size, read while it is laid out, and whether it shows.
   const chipSizeRef = useRef<{ width: number; height: number } | null>(null);
@@ -194,7 +220,7 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
         return;
       }
       poseRef.current = pose;
-      zRef.current = card!.closest("[data-battlefield-drawer]") ? DRAWER_RING_Z : RING_Z;
+      layerRef.current = layerFor(card!);
       if (!shownRef.current) {
         shownRef.current = true;
         setMounted(true);
@@ -211,7 +237,7 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
           cue.durationMs,
           chipFitsNow(pose),
           reduceMotionRef.current,
-          zRef.current,
+          layerRef.current,
         );
       }
       raf = requestAnimationFrame(tick);
@@ -237,30 +263,32 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
       cue.durationMs,
       chipFitsNow(pose),
       reduceMotion,
-      zRef.current,
+      layerRef.current,
     );
   }, [mounted, cue, reduceMotion]);
 
   if (!mounted) return null;
   return (
-    <div ref={rootRef} data-regeneration-ring="" aria-hidden="true" style={ROOT_STYLE}>
-      <svg aria-hidden="true" focusable="false" style={SVG_STYLE}>
-        <rect
-          ref={strokeRef}
-          x={REGENERATION_RING_STROKE_PX / 2}
-          y={REGENERATION_RING_STROKE_PX / 2}
-          rx={RING_RADIUS}
-          fill="none"
-          stroke="#4ade80"
-          strokeWidth={REGENERATION_RING_STROKE_PX}
-          strokeLinecap="round"
-          pathLength={1}
-          strokeDasharray="1"
-          strokeDashoffset={reduceMotion ? 0 : 1}
-        />
-      </svg>
-      <div ref={chipRef} data-regeneration-chip="" style={CHIP_STYLE}>
-        {`↻ ${t("animation.regenerated")}`}
+    <div style={LAYER_STYLE}>
+      <div ref={rootRef} data-regeneration-ring="" aria-hidden="true" style={ROOT_STYLE}>
+        <svg aria-hidden="true" focusable="false" style={SVG_STYLE}>
+          <rect
+            ref={strokeRef}
+            x={REGENERATION_RING_STROKE_PX / 2}
+            y={REGENERATION_RING_STROKE_PX / 2}
+            rx={RING_RADIUS}
+            fill="none"
+            stroke="#4ade80"
+            strokeWidth={REGENERATION_RING_STROKE_PX}
+            strokeLinecap="round"
+            pathLength={1}
+            strokeDasharray="1"
+            strokeDashoffset={reduceMotion ? 0 : 1}
+          />
+        </svg>
+        <div ref={chipRef} data-regeneration-chip="" style={CHIP_STYLE}>
+          {`↻ ${t("animation.regenerated")}`}
+        </div>
       </div>
     </div>
   );
