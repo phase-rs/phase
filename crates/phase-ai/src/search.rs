@@ -747,8 +747,8 @@ fn choose_action_with_session_inner(
         // HashSet/HashMap allocation order.
         scored.sort_by(|a, b| a.0.cmp_stable(&b.0));
         let sampled = softmax_select_index_with(&scored, config.temperature, || draw.uniform(rng))?;
-        let land_selection = root_scoring.land_selection;
-        let index = preferred_land_index(&scored, sampled, land_selection);
+        let land_selection = root_scoring.land_selection.clone();
+        let index = preferred_land_index(&scored, sampled, &land_selection);
         Some(ScoredPick {
             scored,
             sampled,
@@ -798,7 +798,7 @@ fn choose_action_with_session_inner(
                         &scored,
                         sampled,
                         index,
-                        land_selection,
+                        &land_selection,
                         config.temperature,
                         selected.clone(),
                     )
@@ -809,28 +809,41 @@ fn choose_action_with_session_inner(
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum LandSelection {
     #[default]
     Ordinary,
-    PreferHighest,
+    /// The lands the preference ranked. Every other land keeps the ordinary draw.
+    PreferHighest(Vec<ObjectId>),
 }
 
-/// Keep a sampled maximum, including ties. A lower land moves to the
-/// first maximum in the selector's stable order.
+impl LandSelection {
+    /// Whether `action` plays a land the preference ranked.
+    pub(crate) fn ranks(&self, action: &GameAction) -> bool {
+        match (self, action) {
+            (Self::PreferHighest(ranked), GameAction::PlayLand { object_id, .. }) => {
+                ranked.contains(object_id)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Keep a sampled maximum among the ranked lands, including ties. A lower
+/// ranked land moves to the first such maximum in the selector's stable order.
+/// A land the preference didn't rank is neither moved nor moved to: its score
+/// differs from a ranked land's only by the search continuation.
 pub(crate) fn preferred_land_index(
     scored: &[(GameAction, f64)],
     sampled: usize,
-    land_selection: LandSelection,
+    land_selection: &LandSelection,
 ) -> usize {
-    if land_selection == LandSelection::Ordinary
-        || !matches!(scored[sampled].0, GameAction::PlayLand { .. })
-    {
+    if !land_selection.ranks(&scored[sampled].0) {
         return sampled;
     }
     let mut best = sampled;
     for (index, (action, score)) in scored.iter().enumerate() {
-        if matches!(action, GameAction::PlayLand { .. }) && *score > scored[best].1 {
+        if land_selection.ranks(action) && *score > scored[best].1 {
             best = index;
         }
     }
@@ -4657,7 +4670,7 @@ fn score_candidates_core_for_root(
             Ok(result) => {
                 #[cfg(test)]
                 root_scoring.accepted_depths.push(result.accepted_depth);
-                if sweep.land_preference.is_some() {
+                if let Some(preference) = &sweep.land_preference {
                     if result.accepted_depth.is_none() {
                         // Admission can change both the beam and its tactical floor.
                         // Rebuild under the same deadline without the tie-break.
@@ -4674,7 +4687,8 @@ fn score_candidates_core_for_root(
                             },
                         );
                     }
-                    root_scoring.land_selection = LandSelection::PreferHighest;
+                    root_scoring.land_selection =
+                        LandSelection::PreferHighest(preference.ranked_lands());
                 }
                 result.scores
             }
@@ -31635,15 +31649,22 @@ mod land_root_tests {
         assert_eq!(scored.len(), 3);
         scored[0].1 = 1.0;
         scored.push((GameAction::PassPriority, 3.0));
+        let land = |index: usize| match scored[index].0 {
+            GameAction::PlayLand { object_id, .. } => object_id,
+            _ => unreachable!(),
+        };
+        let all = LandSelection::PreferHighest(vec![land(0), land(1), land(2)]);
+        // The second land isn't ranked: it keeps its draw and attracts none.
+        let partial = LandSelection::PreferHighest(vec![land(0), land(2)]);
         for (draw, expected) in [1, 1, 2, 3].into_iter().enumerate() {
             assert_eq!(
-                preferred_land_index(&scored, draw, LandSelection::Ordinary),
+                preferred_land_index(&scored, draw, &LandSelection::Ordinary),
                 draw
             );
-            assert_eq!(
-                preferred_land_index(&scored, draw, LandSelection::PreferHighest),
-                expected
-            );
+            assert_eq!(preferred_land_index(&scored, draw, &all), expected);
+        }
+        for (draw, expected) in [2, 1, 2, 3].into_iter().enumerate() {
+            assert_eq!(preferred_land_index(&scored, draw, &partial), expected);
         }
     }
 

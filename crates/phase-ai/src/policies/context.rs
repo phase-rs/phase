@@ -62,6 +62,12 @@ pub(crate) struct LandPreference {
     pub(super) best: LandKey,
 }
 
+impl LandPreference {
+    pub(crate) fn ranked_lands(&self) -> Vec<ObjectId> {
+        self.keys.iter().map(|&(land, _)| land).collect()
+    }
+}
+
 /// What every option of one sacrifice payment is judged against.
 #[derive(Clone, Copy)]
 pub(crate) struct SacrificePayment<'a> {
@@ -97,15 +103,17 @@ impl<'a> PolicySweep<'a> {
 
     /// Only searched roots, including parallel workers, use this tie-break
     /// under the search continuation. Without an accepted rung the scorer
-    /// rebuilds the ordinary floor. Only the canonical chooser redirects land draws.
+    /// rebuilds the ordinary floor. Only the canonical chooser redirects land draws,
+    /// and only from one ranked land to another.
     /// The score-only worker selector uses ordinary softmax and ranked_receipt.
     /// Candidate traces build a fresh sweep and show the old card-local verdict.
     /// On the last drop, rank at least two forecastable plays among two to
     /// seven issued hand lands. Prefer more castable hand or commander sources
     /// (zero with the land's own trigger pending), then fewer forecastable taplands left,
     /// then untapped entry. Plays changing active battlefield statics or player
-    /// designations and unsupported entries keep their local verdict, as does a
-    /// land likely to leave play at once (`leaves_play_at_once`). If the root
+    /// designations and unsupported entries keep their local verdict and their
+    /// ordinary draw, as does a land likely to leave play at once
+    /// (`leaves_play_at_once`). If the root
     /// offers more than mana, passing and land plays, don't prefer tapped
     /// entry over a ranked untapped alternative.
     ///

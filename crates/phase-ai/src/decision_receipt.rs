@@ -158,7 +158,7 @@ pub(crate) fn chooser_receipt(
     scored: &[(GameAction, f64)],
     sampled: usize,
     selected: usize,
-    land_selection: crate::search::LandSelection,
+    land_selection: &crate::search::LandSelection,
     temperature: f64,
     selected_action: GameAction,
 ) -> AiDecisionDiagnosticReceipt {
@@ -169,7 +169,7 @@ pub(crate) fn chooser_receipt(
         temperature,
         selected_action,
     );
-    if land_selection == crate::search::LandSelection::Ordinary
+    if *land_selection == crate::search::LandSelection::Ordinary
         || scored
             .iter()
             .filter(|(a, _)| matches!(a, GameAction::PlayLand { .. }))
@@ -194,17 +194,17 @@ pub(crate) fn chooser_receipt(
             }
         }
     }
-    if sampled == selected && !matches!(scored[sampled].0, GameAction::PlayLand { .. }) {
-        receipt
-            .selection_explanation
-            .push_str(" Lower-scored land draws are redistributed to a highest-scored land.");
+    if sampled == selected && !land_selection.ranks(&scored[sampled].0) {
+        receipt.selection_explanation.push_str(
+            " Lower-scored ranked land draws are redistributed to a highest-scored ranked land.",
+        );
         return receipt;
     }
     let committed = rows[selected].probability.expect("normalized distribution") * 100.0;
     receipt.selection_explanation = if sampled != selected {
-        format!("Softmax sampled land rank {} ({drawn:.1}%) and redirected it to the highest-scored land at rank {} ({committed:.1}% final probability).",rows[sampled].rank.unwrap(),rows[selected].rank.unwrap())
+        format!("Softmax sampled land rank {} ({drawn:.1}%) and redirected it to the highest-scored ranked land at rank {} ({committed:.1}% final probability).",rows[sampled].rank.unwrap(),rows[selected].rank.unwrap())
     } else {
-        format!("Softmax sampled a highest-scored land ({drawn:.1}%) and selected it directly ({committed:.1}% final probability).")
+        format!("Softmax sampled a highest-scored ranked land ({drawn:.1}%) and selected it directly ({committed:.1}% final probability).")
     };
     receipt
 }
@@ -325,13 +325,18 @@ mod tests {
             (GameAction::PassPriority, 2.0_f64.ln()),
         ];
         let contract = contract(scored.iter().map(|(a, _)| a.clone()).collect());
+        let ranked = crate::search::LandSelection::PreferHighest(vec![
+            ObjectId(1),
+            ObjectId(2),
+            ObjectId(3),
+        ]);
         for (sampled, selected) in [0, 1, 0, 3].into_iter().enumerate() {
             let receipt = chooser_receipt(
                 &contract,
                 &scored,
                 sampled,
                 selected,
-                crate::search::LandSelection::PreferHighest,
+                &ranked,
                 1.0,
                 scored[selected].0.clone(),
             );
@@ -347,7 +352,7 @@ mod tests {
                 &scored,
                 sampled,
                 sampled,
-                crate::search::LandSelection::Ordinary,
+                &crate::search::LandSelection::Ordinary,
                 1.0,
                 scored[sampled].0.clone(),
             );
@@ -388,7 +393,7 @@ mod tests {
                 &scored,
                 sampled,
                 selected,
-                crate::search::LandSelection::PreferHighest,
+                &ranked,
                 0.0,
                 scored[selected].0.clone(),
             );

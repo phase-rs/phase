@@ -42,6 +42,15 @@ impl Row {
             4
         }
     }
+    /// A hand land whose entry the change doesn't forecast. It keeps the
+    /// ordinary draw, so these rows judge only the other lands.
+    fn unranked(&self) -> &'static [&'static str] {
+        if self.name == "partial_cast" {
+            &["Blood Crypt"]
+        } else {
+            &[]
+        }
+    }
 }
 
 // This table is also compiled on the base checkout. Keep it independent of
@@ -280,12 +289,15 @@ fn run(row: &Row, report: bool) {
         scores.sort_by(|a, b| b.1.total_cmp(&a.1));
         let mut counts = [0usize; 3];
         let mut below_max = 0;
+        let ranked = |a: &GameAction| {
+            land(a).filter(|id| !row.unranked().contains(&s.objects[id].name.as_str()))
+        };
         let best_score = scores
             .iter()
-            .find(|(a, _)| land(a).is_some())
+            .find(|(a, _)| ranked(a).is_some())
             .map(|(_, v)| *v);
         if row.label == Control && row.best.is_empty() {
-            let mut tied = scores.iter().filter(|(a, _)| land(a).is_some());
+            let mut tied = scores.iter().filter(|(a, _)| ranked(a).is_some());
             assert!(
                 tied.all(|(_, v)| Some(*v) == best_score),
                 "{} {scores:?}",
@@ -294,7 +306,7 @@ fn run(row: &Row, report: bool) {
         }
         let max_is_inferior = scores.iter().any(|(a, v)| {
             Some(*v) == best_score
-                && land(a).is_some_and(|id| {
+                && ranked(a).is_some_and(|id| {
                     !row.best.is_empty() && !row.best.contains(&s.objects[&id].name.as_str())
                 })
         });
@@ -328,12 +340,12 @@ fn run(row: &Row, report: bool) {
                 );
             }
             let selected = land(&choice);
-            let inferior = selected.is_some_and(|id| {
+            let inferior = ranked(&choice).is_some_and(|id| {
                 !row.best.is_empty() && !row.best.contains(&s.objects[&id].name.as_str())
             });
             counts[usize::from(selected.is_none())] += 1;
             counts[2] += usize::from(inferior);
-            if selected.is_some()
+            if ranked(&choice).is_some()
                 && !scores
                     .iter()
                     .any(|(a, v)| a == &choice && Some(*v) == best_score)
