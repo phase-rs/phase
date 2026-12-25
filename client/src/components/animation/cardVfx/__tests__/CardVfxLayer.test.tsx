@@ -1987,6 +1987,10 @@ describe("CardVfxLayer landing dust", () => {
       expect(unveilSpy).toHaveBeenCalledWith(X);
       expect(veiled(X)).toBe(false);
       expect(classic).not.toHaveBeenCalled();
+      // An abandoned flight unveils too, but fades where it stopped: this one reached the pane's card.
+      const arrived = last(flightRenders())?.children?.find((child) => child.name === "card-flight");
+      expect(arrived?.position[0]).toBeCloseTo(331.5, 1);
+      expect(arrived?.position[1]).toBeCloseTo(-444, 1);
       expect(noDustSeen()).toBe(true);
     },
   );
