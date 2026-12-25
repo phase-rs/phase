@@ -566,6 +566,19 @@ pub(crate) fn finish_object_departure(
         }
         state.layers_dirty.mark_full();
     }
+    // CR 400.7 + CR 707.2: a spell that became a copy (Kallist Rhoka) and leaves the
+    // stack without resolving onto the battlefield is its printed card again. CR
+    // 400.7a keeps the copy only for the permanent a permanent spell becomes.
+    if from == Zone::Stack && !matches!(to, Zone::Stack | Zone::Battlefield) {
+        if let Some(object) = state
+            .objects
+            .get_mut(&object_id)
+            .filter(|object| object.layer1_copy_effect.is_some())
+        {
+            object.revert_layered_characteristics_to_base();
+            state.layers_dirty.mark_full();
+        }
+    }
 }
 
 /// CR 400.7: the departing object's own state, and the per-object tables keyed
@@ -1551,12 +1564,23 @@ fn retire_cast_counterprohibition_on_stack_exit(object: &mut GameObject, from: Z
     if from != Zone::Stack || to == Zone::Stack {
         return;
     }
-    let canonical = StaticDefinition::new(StaticMode::CantBeCountered);
-    if !object.base_static_definitions.contains(&canonical) {
+    if let Some(prohibition) = cast_counterprohibition(object) {
         object
             .static_definitions
-            .retain(|definition| *definition != canonical);
+            .retain(|definition| *definition != prohibition);
     }
+}
+
+/// CR 101.2: the "can't be countered" rules prohibition a cast bound to this spell
+/// (Cavern of Souls' mana), as opposed to one its own text prints.
+pub(crate) fn cast_counterprohibition(object: &GameObject) -> Option<StaticDefinition> {
+    let canonical = StaticDefinition::new(StaticMode::CantBeCountered);
+    (object
+        .static_definitions
+        .iter_all()
+        .any(|definition| *definition == canonical)
+        && !object.base_static_definitions.contains(&canonical))
+    .then_some(canonical)
 }
 
 pub fn apply_resolved_zone_change(

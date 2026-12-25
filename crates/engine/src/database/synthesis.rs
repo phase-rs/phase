@@ -1,4 +1,5 @@
 use std::str::FromStr;
+use std::sync::Arc;
 
 use crate::database::mtgjson::{parse_mtgjson_mana_cost, AtomicCard};
 use crate::game::printed_cards::derive_colors_from_mana_cost;
@@ -617,6 +618,36 @@ pub(crate) fn equip_ability_for_keyword(keyword: &Keyword) -> Option<AbilityDefi
     // the parser's `try_parse_equip` path).
     def.ability_tag = Some(AbilityTag::Equip);
     Some(def)
+}
+
+/// CR 707.9a + CR 702.6a: the equip ability that goes with an equip keyword a
+/// copy exception adds (The Miniaturizer: "Its equip cost is equal to its mana
+/// cost"). Card load synthesizes the ability for every printed equip keyword, so
+/// a copy exception must do the same: both are then copiable values, and a
+/// characteristic equip keyword always has its ability in the same set.
+///
+/// The mana cost is a copiable value set by the same copy, so the ability's cost
+/// is written out here rather than left as a `SelfManaCost` placeholder. CR
+/// 118.6: with no mana cost the equip cost is unpayable, so no ability is
+/// installed; a `ManaCost::NoCost` cost would be read as free.
+pub(crate) fn install_copy_exception_equip_ability(
+    keyword: &Keyword,
+    mana_cost: &ManaCost,
+    abilities: &mut Arc<Vec<AbilityDefinition>>,
+) {
+    let Keyword::Equip(cost) = keyword else {
+        return;
+    };
+    let cost = match (cost, mana_cost) {
+        (ManaCost::SelfManaCost, ManaCost::NoCost) => return,
+        (ManaCost::SelfManaCost, mana_cost) => mana_cost.clone(),
+        (cost, _) => cost.clone(),
+    };
+    if let Some(ability) = equip_ability_for_keyword(&Keyword::Equip(cost)) {
+        if !abilities.contains(&ability) {
+            Arc::make_mut(abilities).push(ability);
+        }
+    }
 }
 
 pub fn synthesize_equip(face: &mut CardFace) {
