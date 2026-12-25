@@ -1373,27 +1373,41 @@ mod tests {
         }
     }
 
+    /// CR 732.2a: the suite drives each configured affinity-mirror mode, and only Interactive
+    /// records play and confirms spans.
     #[test]
-    fn the_interactive_scenario_records_play_that_off_does_not() {
-        let interactive = default_scenarios()
+    fn the_suite_records_play_and_confirmations_only_in_its_interactive_scenario() {
+        let db = crate::test_support::shared_integration_card_db();
+        let scenarios: Vec<PerfScenario> = default_scenarios()
             .into_iter()
-            .find(|s| s.loop_detection == LoopDetectionMode::Interactive)
-            .expect("an Interactive scenario");
-        let db = CardDatabase::from_json_str("{}").expect("empty card db");
-        let run = |mode| {
-            run_perf_scenario(
-                &db,
-                &DeckPayload::default(),
-                PERF_BASE_SEED,
-                PERF_ACTION_CAP,
-                mode,
-            )
-        };
-        let on = run(interactive.loop_detection);
-        let off = run(LoopDetectionMode::Off);
-        assert!(off.state_clone_for_legality > 0, "the Off game must run");
-        assert_eq!(off.play_trace_actions_recorded, 0);
-        assert!(on.play_trace_actions_recorded > 0);
+            .filter(|s| s.matchup == "affinity-mirror")
+            .collect();
+        assert_eq!(
+            scenarios
+                .iter()
+                .map(|s| s.loop_detection)
+                .collect::<Vec<_>>(),
+            [LoopDetectionMode::Off, LoopDetectionMode::Interactive]
+        );
+        for scenario in &scenarios {
+            let report = run_perf_suite(db, PERF_BASE_SEED, 20, std::slice::from_ref(scenario));
+            let counter = |key: &str| report.counters.0.get(key).copied().unwrap_or(0);
+            assert!(
+                counter("state_clone_for_legality") > 0,
+                "reach: {scenario} must run"
+            );
+            let recorded = [
+                counter("play_trace_actions_recorded"),
+                counter("period_confirm_replays"),
+            ];
+            match scenario.loop_detection {
+                LoopDetectionMode::Off => assert_eq!(recorded, [0, 0], "{scenario}"),
+                LoopDetectionMode::Interactive => {
+                    assert!(recorded.iter().all(|&n| n > 0), "{scenario}: {recorded:?}")
+                }
+                LoopDetectionMode::Tournament => panic!("{scenario} is not a perf gate mode"),
+            }
+        }
     }
 
     // Matrix 9 (reframed — addendum r1 Decision 1): a NON-asserting in-process

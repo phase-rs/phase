@@ -66,7 +66,8 @@ fn spike_offer_timed(bears: u32) -> (GameState, f64) {
                     return (runner.state().clone(), started.elapsed().as_secs_f64());
                 }
                 WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
-                _ => {}
+                WaitingFor::Priority { .. } => {}
+                other => panic!("the Spike Feeder loop prompts only for priority, not {other:?}"),
             }
             started = Instant::now();
             runner.act(GameAction::PassPriority).unwrap();

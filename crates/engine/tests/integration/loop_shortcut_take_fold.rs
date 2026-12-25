@@ -23,10 +23,15 @@ use engine::types::zones::Zone;
 /// The Spike Feeder board with `bears` Grizzly Bears and the `beside` cards, at its loop-shortcut
 /// offer.
 fn offer(bears: u32, beside: &[&str]) -> GameState {
+    offer_at_life(20, bears, beside)
+}
+
+/// [`offer`] with the activating player at `life`.
+fn offer_at_life(life: i32, bears: u32, beside: &[&str]) -> GameState {
     let db = shared_card_db().expect("card db");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.with_life(P0, 20);
+    scenario.with_life(P0, life);
     let feeder = scenario.add_real_card(P0, "Spike Feeder", Zone::Battlefield, db);
     scenario.add_real_card(P0, "Archangel of Thune", Zone::Battlefield, db);
     for _ in 0..bears {
@@ -64,7 +69,8 @@ fn offer(bears: u32, beside: &[&str]) -> GameState {
             match &runner.state().waiting_for {
                 WaitingFor::LoopShortcut { .. } => return runner.state().clone(),
                 WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
-                _ => {}
+                WaitingFor::Priority { .. } => {}
+                other => panic!("the Spike Feeder loop prompts only for priority, not {other:?}"),
             }
             runner.act(GameAction::PassPriority).unwrap();
         }
@@ -265,4 +271,41 @@ fn a_power_basis_board_reads_every_survival_at_every_boundary() {
         batch.margins_read
     });
     assert!(hundred > 2 * fifty, "{fifty} vs {hundred}");
+}
+
+/// CR 732.2a: certifying the period finds each counter balance's growth in work linear in the
+/// creature count, at the offer and at a take of 20.
+#[test]
+fn a_certification_finds_balance_growth_in_work_linear_in_the_creature_count() {
+    let [fifty, hundred] = [50, 100].map(|bears| {
+        let (offered, at_offer) = metered_offer(bears, &[]);
+        let taken = take(&offered, 20);
+        assert_eq!(taken.batch.folded, 15, "reach: {bears}: {:?}", taken.batch);
+        [at_offer.balance_lookups, taken.batch.balance_lookups]
+    });
+    for (fifty, hundred) in fifty.into_iter().zip(hundred) {
+        assert!(fifty >= 50, "reach: {fifty}");
+        assert!(hundred <= 2 * fifty, "{fifty} vs {hundred}");
+    }
+}
+
+/// CR 119.3: beside Burning-Tree Shaman ("Whenever a player activates an ability that isn't a
+/// mana ability, this creature deals 1 damage to that player.") each repetition loses 1 life and
+/// gains 2; a take near the life limit reaches what performing every repetition reaches, and
+/// folds only while its summed gains cannot reach the limit.
+#[test]
+fn a_take_near_the_life_limit_reaches_what_performing_every_repetition_reaches() {
+    for (life, count, folded, end) in [
+        (20, 39, 34, 60),
+        (i32::MAX - 40, 22, 17, i32::MAX - 17),
+        (i32::MAX - 40, 39, 0, i32::MAX),
+    ] {
+        let offer = offer_at_life(life, 0, &["Burning-Tree Shaman"]);
+        let before = period_batch_counters();
+        let (state, _, _) =
+            crate::loop_shortcut::taken_both_ways(&offer, |state| declare_and_accept(state, count));
+        let batch = period_batch_counters().since(before);
+        assert_eq!(batch.folded, folded, "{life}, {count}");
+        assert_eq!(state.players[0].life, end, "{life}, {count}");
+    }
 }

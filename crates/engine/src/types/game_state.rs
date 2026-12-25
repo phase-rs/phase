@@ -5049,15 +5049,18 @@ pub struct CounterAddedLedger {
 impl CounterAddedLedger {
     /// Records `repeats` identical placement events.
     pub fn insert(&mut self, record: CounterAddedRecord, repeats: std::num::NonZeroU32) {
-        if records_each_counter_placement() {
-            for _ in 0..repeats.get() {
-                self.entries.push_back(CounterAddedEntry {
-                    record: record.clone(),
-                    repeats: one_event(),
-                });
+        match counter_placement_recording() {
+            CounterPlacementRecording::PerEvent => {
+                for _ in 0..repeats.get() {
+                    self.entries.push_back(CounterAddedEntry {
+                        record: record.clone(),
+                        repeats: one_event(),
+                    });
+                }
+                self.index = None;
+                return;
             }
-            self.index = None;
-            return;
+            CounterPlacementRecording::Coalesced => {}
         }
         let entries = &self.entries;
         let index = self.index.get_or_insert_with(|| {
@@ -5135,37 +5138,50 @@ impl std::fmt::Debug for CounterAddedLedger {
     }
 }
 
+/// How the counter-added ledger records identical placement events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CounterPlacementRecording {
+    /// One entry per distinct record, with a repeat count.
+    Coalesced,
+    /// One entry per event.
+    PerEvent,
+}
+
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    static RECORD_EACH_COUNTER_PLACEMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static COUNTER_PLACEMENT_RECORDING: std::cell::Cell<CounterPlacementRecording> =
+        const { std::cell::Cell::new(CounterPlacementRecording::Coalesced) };
 }
 
 /// While held, the counter-added ledger keeps one entry per event on this thread.
 #[cfg(any(test, feature = "test-support"))]
-pub struct RecordEachCounterPlacement(bool);
+pub struct RecordEachCounterPlacement(CounterPlacementRecording);
 
 #[cfg(any(test, feature = "test-support"))]
 impl RecordEachCounterPlacement {
     pub fn enter() -> Self {
-        Self(RECORD_EACH_COUNTER_PLACEMENT.with(|each| each.replace(true)))
+        Self(
+            COUNTER_PLACEMENT_RECORDING
+                .with(|recording| recording.replace(CounterPlacementRecording::PerEvent)),
+        )
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for RecordEachCounterPlacement {
     fn drop(&mut self) {
-        RECORD_EACH_COUNTER_PLACEMENT.with(|each| each.set(self.0));
+        COUNTER_PLACEMENT_RECORDING.with(|recording| recording.set(self.0));
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn records_each_counter_placement() -> bool {
-    RECORD_EACH_COUNTER_PLACEMENT.with(std::cell::Cell::get)
+fn counter_placement_recording() -> CounterPlacementRecording {
+    COUNTER_PLACEMENT_RECORDING.with(std::cell::Cell::get)
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
-fn records_each_counter_placement() -> bool {
-    false
+fn counter_placement_recording() -> CounterPlacementRecording {
+    CounterPlacementRecording::Coalesced
 }
 
 #[cfg(feature = "test-support")]

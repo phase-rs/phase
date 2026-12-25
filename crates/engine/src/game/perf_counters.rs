@@ -1083,6 +1083,7 @@ thread_local! {
             crossings_read: 0,
             pairs_tested: 0,
             ledger_compares: 0,
+            balance_lookups: 0,
         })
     };
     #[cfg(feature = "test-support")]
@@ -2218,6 +2219,8 @@ pub struct PeriodBatchCounters {
     pub pairs_tested: u64,
     /// Counter-added ledger entries an insertion compared its record with.
     pub ledger_compares: u64,
+    /// Growth balances a certification's accumulation or lookup examined; a keyed access counts one.
+    pub balance_lookups: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -2236,6 +2239,7 @@ impl PeriodBatchCounters {
             crossings_read: self.crossings_read - earlier.crossings_read,
             pairs_tested: self.pairs_tested - earlier.pairs_tested,
             ledger_compares: self.ledger_compares - earlier.ledger_compares,
+            balance_lookups: self.balance_lookups - earlier.balance_lookups,
         }
     }
 }

@@ -695,7 +695,7 @@ fn apply_summed(
     skipped: u64,
 ) -> Result<(), BatchRefusal> {
     use crate::types::resolved_commands::{
-        ResolvedLedgerEdit as L, ResolvedLedgerEditCommand, ResolvedObjectCounterEdit as O,
+        ResolvedLedgerEdit as L, ResolvedObjectCounterEdit as O, ResolvedPlayerEdit as P,
         ResolvedPlayerEditCommand, ResolvedTallyChange,
     };
     use ResolvedRulesCommand as C;
@@ -714,7 +714,7 @@ fn apply_summed(
         match (&a.command, &b.command) {
             (Some(C::PlayerEdit(x)), Some(C::PlayerEdit(y))) => {
                 let (edit, sum) = summed_player_edit(&x.edit, &y.edit, total).ok_or(REFUSED)?;
-                let command = C::PlayerEdit(ResolvedPlayerEditCommand {
+                let command = Summed::Player(ResolvedPlayerEditCommand {
                     player: x.player,
                     edit,
                     cause: x.cause,
@@ -725,21 +725,27 @@ fn apply_summed(
                     _ => {}
                 }
             }
-            (Some(C::ObjectCounter(x)), Some(C::ObjectCounter(y))) => match (&x.edit, &y.edit) {
-                (O::Add { count: n, .. }, O::Add { count: m, .. })
-                    if n == m && x.object == y.object =>
-                {
+            (Some(C::ObjectCounter(x)), Some(C::ObjectCounter(y))) => match &x.edit {
+                O::Add { count: n, .. } => {
+                    let O::Add { count: m, .. } = &y.edit else {
+                        return Err(REFUSED);
+                    };
+                    if n != m || x.object != y.object {
+                        return Err(REFUSED);
+                    }
                     placements.push((ordinal, x.clone()));
                 }
-                (O::Remove { count: n }, O::Remove { count: m }) => {
+                O::Remove { count: n } => {
+                    let O::Remove { count: m } = &y.edit else {
+                        return Err(REFUSED);
+                    };
                     let count = total((*n).into(), (*m).into())
                         .and_then(|sum| u32::try_from(sum).ok())
                         .ok_or(REFUSED)?;
                     let mut command = x.clone();
                     command.edit = O::Remove { count };
-                    decreases.push((ordinal, C::ObjectCounter(command)));
+                    decreases.push((ordinal, Summed::Removal(command)));
                 }
-                _ => return Err(REFUSED),
             },
             (Some(C::LedgerEdit(x)), Some(C::LedgerEdit(y))) => match (&x.edit, &y.edit) {
                 (
@@ -754,15 +760,12 @@ fn apply_summed(
                     let by = total((*n).into(), (*m).into())
                         .and_then(|sum| u32::try_from(sum).ok())
                         .ok_or(REFUSED)?;
-                    let command = C::LedgerEdit(ResolvedLedgerEditCommand {
-                        edit: L::TurnTally {
-                            tally: *tally,
-                            expected_old: 0,
-                            by,
-                            change: *change,
-                        },
+                    let command = Summed::Tally {
+                        tally: *tally,
+                        by,
+                        change: *change,
                         cause: x.cause,
-                    });
+                    };
                     match change {
                         ResolvedTallyChange::Increase => increases.push((ordinal, command)),
                         ResolvedTallyChange::Decrease => decreases.push((ordinal, command)),
@@ -771,6 +774,31 @@ fn apply_summed(
                 _ => return Err(REFUSED),
             },
             _ => return Err(REFUSED),
+        }
+    }
+    let life = |summed: &Summed| match summed {
+        Summed::Player(ResolvedPlayerEditCommand {
+            player,
+            edit: P::Life { delta },
+            ..
+        }) => Some((*player, i64::from(*delta))),
+        Summed::Player(ResolvedPlayerEditCommand {
+            edit: P::Energy { .. } | P::Counter { .. } | P::Speed { .. },
+            ..
+        })
+        | Summed::Removal(_)
+        | Summed::Tally { .. } => None,
+    };
+    // Life stops at `i32::MAX` and a fold applies gains before losses, so the gains alone must fit.
+    let gains: Vec<_> = increases
+        .iter()
+        .filter_map(|(_, summed)| life(summed))
+        .collect();
+    let raised: i64 = gains.iter().map(|(_, delta)| delta).sum();
+    for (player, _) in &gains {
+        let fields = super::players::life_change_fields(state, *player);
+        if super::players::life_fields_total(state, &fields) + raised > i64::from(i32::MAX) {
+            return Err(REFUSED);
         }
     }
     let refused = |ordinal: ResolvedCommandOrdinal| {
@@ -787,25 +815,53 @@ fn apply_summed(
         super::effects::counters::apply_resolved_counter_edits(state, &command, repeats)
             .map_err(|refusal| refused(ordinal)(CommandRefusal::ObjectCounter(refusal)))?;
     }
-    for (ordinal, mut command) in increases.into_iter().chain(decreases) {
+    for (ordinal, summed) in increases.into_iter().chain(decreases) {
         #[cfg(feature = "test-support")]
         crate::game::perf_counters::record_period_batch(|c| c.slice_commands += 1);
-        match &mut command {
-            C::ObjectCounter(counter) => counter.expected_old = live_counter(state, counter)?,
-            C::LedgerEdit(ResolvedLedgerEditCommand {
-                edit:
-                    L::TurnTally {
-                        tally,
-                        expected_old,
-                        ..
-                    },
-                ..
-            }) => *expected_old = super::ledger::turn_tally_count(state, *tally),
-            _ => {}
-        }
+        let command = summed.command(state)?;
         apply_command(state, &command).map_err(refused(ordinal))?;
     }
     Ok(())
+}
+
+/// A fold's summed increase or decrease, before its live prior value is read.
+enum Summed {
+    Player(crate::types::resolved_commands::ResolvedPlayerEditCommand),
+    Removal(ResolvedObjectCounterCommand),
+    Tally {
+        tally: crate::types::resolved_commands::ResolvedTurnTally,
+        by: u32,
+        change: crate::types::resolved_commands::ResolvedTallyChange,
+        cause: RulesExecutionNodeRef,
+    },
+}
+
+impl Summed {
+    /// The command, with the live prior value a removal or tally edit expects.
+    fn command(self, state: &GameState) -> Result<ResolvedRulesCommand, BatchRefusal> {
+        use crate::types::resolved_commands::{ResolvedLedgerEdit, ResolvedLedgerEditCommand};
+        Ok(match self {
+            Self::Player(command) => ResolvedRulesCommand::PlayerEdit(command),
+            Self::Removal(mut command) => {
+                command.expected_old = live_counter(state, &command)?;
+                ResolvedRulesCommand::ObjectCounter(command)
+            }
+            Self::Tally {
+                tally,
+                by,
+                change,
+                cause,
+            } => ResolvedRulesCommand::LedgerEdit(ResolvedLedgerEditCommand {
+                edit: ResolvedLedgerEdit::TurnTally {
+                    tally,
+                    expected_old: super::ledger::turn_tally_count(state, tally),
+                    by,
+                    change,
+                },
+                cause,
+            }),
+        })
+    }
 }
 
 /// `first`'s player edit with its delta the `total` of `first`'s and `last`'s, and that delta;
@@ -817,26 +873,36 @@ fn summed_player_edit(
 ) -> Option<(ResolvedPlayerEdit, i32)> {
     use ResolvedPlayerEdit as P;
     let sum = |x: i32, y: i32| i32::try_from(total(x.into(), y.into())?).ok();
-    match (first, last) {
-        (P::Life { delta: x }, P::Life { delta: y }) => {
+    match first {
+        P::Life { delta: x } => {
+            let P::Life { delta: y } = last else {
+                return None;
+            };
             let delta = sum(*x, *y)?;
             Some((P::Life { delta }, delta))
         }
-        (P::Energy { delta: x }, P::Energy { delta: y }) => {
+        P::Energy { delta: x } => {
+            let P::Energy { delta: y } = last else {
+                return None;
+            };
             let delta = sum(*x, *y)?;
             Some((P::Energy { delta }, delta))
         }
-        (
-            P::Counter { kind, delta: x },
-            P::Counter {
+        P::Counter { kind, delta: x } => {
+            let P::Counter {
                 kind: other,
                 delta: y,
-            },
-        ) if kind == other => {
+            } = last
+            else {
+                return None;
+            };
+            if kind != other {
+                return None;
+            }
             let delta = sum(*x, *y)?;
             Some((P::Counter { kind: *kind, delta }, delta))
         }
-        _ => None,
+        P::Speed { .. } => None,
     }
 }
 

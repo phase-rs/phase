@@ -1803,7 +1803,7 @@ pub(crate) enum ResourceKey {
 }
 
 /// A resource balance a reading reads or an amount moves: whose, and of what.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Balance {
     Life(PlayerId),
     /// CR 122.1: counters with the same name are interchangeable, so an object holds one balance
@@ -8500,16 +8500,15 @@ fn growths(
     slice: &mut RepetitionSlice,
     positional: &[ObjectId],
     plan: &[Planned],
-) -> Vec<(Balance, i128)> {
+) -> BTreeMap<Balance, i128> {
     let mut tracks = Vec::new();
     value_slots(slice, positional, |_, track, _, _| tracks.push(track));
-    let mut growth: Vec<(Balance, i128)> = Vec::new();
-    for (planned, track) in plan.iter().zip(&tracks) {
+    let mut growth = BTreeMap::new();
+    for (planned, track) in plan.iter().zip(tracks) {
         if let Some(Track::Moves(moved, sign)) = track {
-            match growth.iter_mut().find(|(balance, _)| balance == moved) {
-                Some((_, by)) => *by += sign * planned.by,
-                None => growth.push((moved.clone(), sign * planned.by)),
-            }
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_period_batch(|c| c.balance_lookups += 1);
+            *growth.entry(moved).or_insert(0) += sign * planned.by;
         }
     }
     growth
@@ -8522,15 +8521,14 @@ fn advance_slots(
     slice: &mut RepetitionSlice,
     positional: &[ObjectId],
     plan: &[Planned],
-    growth: &[(Balance, i128)],
+    growth: &BTreeMap<Balance, i128>,
     repetition: i128,
     steps: i128,
 ) -> Result<(), BatchRefusal> {
     let growth = |balance: &Balance| -> i128 {
-        growth
-            .iter()
-            .find(|(moved, _)| moved == balance)
-            .map_or(0, |(_, by)| *by)
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_period_batch(|c| c.balance_lookups += 1);
+        growth.get(balance).copied().unwrap_or(0)
     };
     // The indices `repetition - steps + 1 ..= repetition` summed.
     let indices = repetition
@@ -11617,36 +11615,13 @@ fn written(operand: &Operand<'_>) -> Option<Written> {
     }
 }
 
-impl Watch {
-    /// Whether a write naming `written` can move this watch's margin.
-    fn moved_by(&self, written: &Written) -> bool {
-        match (&self.key, written) {
-            (
-                WatchKey::Survival(id) | WatchKey::Pool(Pool::Counters(id, _)),
-                Written::Object(object),
-            ) => id == object,
-            (WatchKey::Pool(pool), Written::Balance(balance)) => match (pool, balance) {
-                (Pool::Counters(id, kind), Balance::Counters(object, counter)) => {
-                    id == object && kind == counter
-                }
-                (Pool::Energy(p), Balance::Energy(q)) => p == q,
-                (Pool::PlayerCounter(p, k), Balance::PlayerCounters(q, j)) => p == q && k == j,
-                (
-                    Pool::Counters(..),
-                    Balance::Life(_) | Balance::Energy(_) | Balance::PlayerCounters(..),
-                )
-                | (
-                    Pool::Energy(_),
-                    Balance::Life(_) | Balance::Counters(..) | Balance::PlayerCounters(..),
-                )
-                | (
-                    Pool::PlayerCounter(..),
-                    Balance::Life(_) | Balance::Counters(..) | Balance::Energy(_),
-                ) => false,
-            },
-            (WatchKey::Condition(_), _)
-            | (WatchKey::Survival(_), Written::Balance(_))
-            | (WatchKey::Pool(_), Written::Object(_)) => false,
+impl Pool {
+    /// The balance this pool spends from.
+    fn balance(&self) -> Balance {
+        match self {
+            Self::Counters(id, kind) => Balance::Counters(*id, kind.clone()),
+            Self::Energy(player) => Balance::Energy(*player),
+            Self::PlayerCounter(player, kind) => Balance::PlayerCounters(*player, *kind),
         }
     }
 }
@@ -11658,7 +11633,7 @@ impl Watch {
 /// A lethal-damage-by-power basis also moves every survival; [`Sampler::sample`] adds those.
 fn boundary_reads(watches: &[Watch], slice: &RepetitionSlice) -> Vec<Vec<usize>> {
     let mut by_object: BTreeMap<ObjectId, Vec<usize>> = BTreeMap::new();
-    let mut balances = Vec::new();
+    let mut by_balance: BTreeMap<Balance, Vec<usize>> = BTreeMap::new();
     let mut survivals = Vec::new();
     let mut conditions = Vec::new();
     for (at, watch) in watches.iter().enumerate() {
@@ -11668,11 +11643,12 @@ fn boundary_reads(watches: &[Watch], slice: &RepetitionSlice) -> Vec<Vec<usize>>
                 survivals.push(at);
                 by_object.entry(*id).or_default().push(at);
             }
-            WatchKey::Pool(Pool::Counters(id, _)) => {
-                by_object.entry(*id).or_default().push(at);
-                balances.push(at);
+            WatchKey::Pool(pool) => {
+                if let Pool::Counters(id, _) = pool {
+                    by_object.entry(*id).or_default().push(at);
+                }
+                by_balance.entry(pool.balance()).or_default().push(at);
             }
-            WatchKey::Pool(Pool::Energy(_) | Pool::PlayerCounter(..)) => balances.push(at),
         }
     }
     let mut settles = slice.settles.iter().copied().peekable();
@@ -11692,12 +11668,8 @@ fn boundary_reads(watches: &[Watch], slice: &RepetitionSlice) -> Vec<Vec<usize>>
                     Some(Written::Object(id)) => {
                         reads.extend(by_object.get(&id).into_iter().flatten());
                     }
-                    Some(balance @ Written::Balance(_)) => {
-                        reads.extend(
-                            balances
-                                .iter()
-                                .filter(|at| watches[**at].moved_by(&balance)),
-                        );
+                    Some(Written::Balance(balance)) => {
+                        reads.extend(by_balance.get(&balance).into_iter().flatten());
                     }
                     None => {}
                 });
@@ -11715,8 +11687,8 @@ struct Sampler<'a> {
     /// Per watch, `(boundary, margin)` at its start (boundary 0) and wherever it changed.
     changes: Vec<Vec<(u32, Option<i64>)>>,
     boundaries: u32,
-    /// CR 613.11: whether the previous boundary had a lethal-damage-by-power static.
-    power_basis: bool,
+    /// CR 613.11: the previous boundary's survival reads.
+    survival_reads: SurvivalReads,
     lives: Vec<i32>,
     legs: Vec<GameState>,
 }
@@ -11732,7 +11704,7 @@ impl<'a> Sampler<'a> {
             reads: boundary_reads(watches, slice),
             changes: watches.iter().map(|w| vec![(0, w.margin(start))]).collect(),
             boundaries: 0,
-            power_basis: lethal_basis_is_live(start),
+            survival_reads: SurvivalReads::of(start),
             lives: start.players.iter().map(|p| p.life).collect(),
             legs: Vec::new(),
         }
@@ -11741,11 +11713,13 @@ impl<'a> Sampler<'a> {
     /// CR 704.3: a boundary of the application, a superset of the repetition's priority points;
     /// the state is kept wherever a seat's life changed.
     fn sample(&mut self, state: &GameState) {
-        // CR 120.6 + CR 613.11: under a power basis a survival margin reads the whole board.
-        let power_basis = lethal_basis_is_live(state);
-        let every_survival = power_basis || self.power_basis;
-        self.power_basis = power_basis;
-        let dense = reads_densely();
+        let survival_reads = SurvivalReads::of(state);
+        let every_survival = [survival_reads, self.survival_reads].contains(&SurvivalReads::Every);
+        self.survival_reads = survival_reads;
+        let dense = match breakpoint_reading() {
+            BreakpointReading::Selective => false,
+            BreakpointReading::Dense => true,
+        };
         let Sampler {
             watches,
             reads,
@@ -11788,6 +11762,25 @@ impl<'a> Sampler<'a> {
     }
 }
 
+/// Which survival watches a boundary reads beyond its listed ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SurvivalReads {
+    Listed,
+    Every,
+}
+
+impl SurvivalReads {
+    /// CR 120.6 + CR 613.11: under a lethal-damage-by-power static a survival margin reads the
+    /// whole board.
+    fn of(state: &GameState) -> Self {
+        if lethal_basis_is_live(state) {
+            Self::Every
+        } else {
+            Self::Listed
+        }
+    }
+}
+
 /// CR 613.11: whether a lethal-damage-by-power static is present on `state`.
 fn lethal_basis_is_live(state: &GameState) -> bool {
     crate::game::functioning_abilities::static_kind_present(
@@ -11796,38 +11789,48 @@ fn lethal_basis_is_live(state: &GameState) -> bool {
     )
 }
 
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static DENSE_BREAKPOINT_READING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+/// Which watches certification samples at each boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BreakpointReading {
+    /// The watches a boundary can move.
+    Selective,
+    /// Every watch at every boundary, one offset pair per boundary, panicking where a margin
+    /// changes at a boundary whose reads omit it.
+    Dense,
 }
 
-/// While held, certification on this thread samples every watch at every boundary, keeps one
-/// offset pair per boundary, and panics where a margin changes at a boundary whose reads omit it.
 #[cfg(any(test, feature = "test-support"))]
-pub struct DenseBreakpointReading(bool);
+thread_local! {
+    static BREAKPOINT_READING: std::cell::Cell<BreakpointReading> =
+        const { std::cell::Cell::new(BreakpointReading::Selective) };
+}
+
+/// While held, certification on this thread reads breakpoints [`BreakpointReading::Dense`]ly.
+#[cfg(any(test, feature = "test-support"))]
+pub struct DenseBreakpointReading(BreakpointReading);
 
 #[cfg(any(test, feature = "test-support"))]
 impl DenseBreakpointReading {
     pub fn enter() -> Self {
-        Self(DENSE_BREAKPOINT_READING.with(|dense| dense.replace(true)))
+        Self(BREAKPOINT_READING.with(|reading| reading.replace(BreakpointReading::Dense)))
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for DenseBreakpointReading {
     fn drop(&mut self) {
-        DENSE_BREAKPOINT_READING.with(|dense| dense.set(self.0));
+        BREAKPOINT_READING.with(|reading| reading.set(self.0));
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn reads_densely() -> bool {
-    DENSE_BREAKPOINT_READING.with(std::cell::Cell::get)
+fn breakpoint_reading() -> BreakpointReading {
+    BREAKPOINT_READING.with(std::cell::Cell::get)
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
-fn reads_densely() -> bool {
-    false
+fn breakpoint_reading() -> BreakpointReading {
+    BreakpointReading::Selective
 }
 
 /// CR 732.2a: a watch's offset pairs `[o(−1), o(0)]` over the boundaries of its two applied
@@ -11853,8 +11856,9 @@ fn offset_pairs(
         let a = first.map_or(b - v1 + v0, |first| value(first, at));
         [a - v0, b - v1]
     };
-    if reads_densely() {
-        return (0..=boundaries).map(pair).collect();
+    match breakpoint_reading() {
+        BreakpointReading::Dense => return (0..=boundaries).map(pair).collect(),
+        BreakpointReading::Selective => {}
     }
     let mut pairs: Vec<[i64; 2]> = points.into_iter().map(pair).collect();
     pairs.sort_unstable();
@@ -12594,7 +12598,7 @@ pub(crate) struct Advancing<'a>(Next<'a>);
 pub(crate) struct Carry<'a> {
     records: RepetitionSlice,
     plan: Vec<Planned>,
-    growth: Vec<(Balance, i128)>,
+    growth: BTreeMap<Balance, i128>,
     marks: Marks,
     strides: &'a Strides,
     repetition: i128,
