@@ -19,18 +19,23 @@ const PERSPECTIVE = "700px";
 export const TURN_COPY_CLASS = "card-turn-copy";
 /** Set on a tile while the copy lies over it; `index.css` hides what it covers. */
 export const TURNING_ATTRIBUTE = "data-card-turning";
-/** Parts that stay live during a turn: their own cards, or passing effects. */
-const LIVE_PARTS = "[data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash]";
+/** What the player may do with the card now, and what is chosen or attacked: a
+ *  direct part of the tile that `PermanentCard` marks. It is about the card on
+ *  the board, not the face, so no copy holds it, and it neither hides nor turns. */
+const LIVE_MARK = "[data-live-mark]";
+/** Parts that stay live during a turn: their own cards, passing effects and live marks. */
+const LIVE_PARTS = `[data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], ${LIVE_MARK}`;
 /** Keyword and status markers: styles that name their place in the tile, and
  *  measured fits in data attributes, decide how they look. */
 const MARKERS = ".permanent-keyword-trigger, .counted-keyword-strip, .permanent-status-lane";
-const PILE_PART_CLASS = "card-turn-pile-part";
 export const TURN_RING_CLASS = "card-turn-ring";
 /** Set on a tile whose ring paints its shadow and outline; `index.css` stops
  *  the tile's own box from painting them. */
 export const RING_ATTRIBUTE = "data-card-turn-ring";
 /** Marks a tile that something else paints for. Unlike a veiled one it takes hits. */
 export const UNPAINTED_ATTRIBUTE = "data-tile-unpainted";
+/** Marks a tile whose picture still slides in from a meld; see `copyTilePicture`. */
+export const LANDING_ATTRIBUTE = "data-tile-landing";
 export const TURN_CANVAS_CLASS = "card-turn-canvas";
 
 export interface TurningObject {
@@ -181,7 +186,6 @@ export function copyTileFace(tile: HTMLElement): HTMLElement {
     let clone = child.cloneNode(true) as Element;
     const originals = [child, ...child.querySelectorAll("*")];
     for (const [index, element] of [clone, ...clone.querySelectorAll("*")].entries()) {
-      if (element.matches("[data-pile-ring]")) element.classList.add(PILE_PART_CLASS);
       for (const { name } of [...element.attributes]) {
         // The foil layers over a picture are styled by their data attributes.
         if (name === "data-card-foil" || name === "data-foil-motion") continue;
@@ -197,6 +201,13 @@ export function copyTileFace(tile: HTMLElement): HTMLElement {
     copy.append(clone);
   }
   copy.append(markers);
+  return copy;
+}
+
+/** The copy without the tile's markers, which stay where the tile is. */
+export function copyTilePicture(tile: HTMLElement): HTMLElement {
+  const copy = copyTileFace(tile);
+  copy.querySelector(".card-turn-markers")?.remove();
   return copy;
 }
 
@@ -243,10 +254,8 @@ export function ringTile(tile: HTMLElement): HTMLElement {
   return ring;
 }
 
-/** A card that left its pile must not keep the pile's outline, nor a status
- *  that only some of the pile had. */
+/** A card that left its pile must not keep a status that only some of the pile had. */
 export function dropPileParts(copy: HTMLElement): void {
-  for (const part of copy.querySelectorAll(`.${PILE_PART_CLASS}`)) part.remove();
   for (const count of copy.querySelectorAll(".permanent-status-count")) count.closest(".permanent-status-pill")?.remove();
 }
 
@@ -272,7 +281,8 @@ function ownTranslate(element: HTMLElement): [number, number] {
 }
 
 /**
- * Animates what is inside the tile, every part around the tile's own centre.
+ * Animates what is inside the tile, every part around the tile's own centre,
+ * but not its live marks: a target outline must not go edge-on with the card.
  * The tile's box never moves, so a resting pointer stays on the card and the
  * board's measurements stay true. The individual `rotate` and `scale`
  * properties compose with whatever `transform` a part already has.
@@ -284,7 +294,7 @@ export function animateTileParts(
   options: KeyframeAnimationOptions,
 ): Animation[] {
   return Array.from(tile.children).flatMap((child) => {
-    if (!(child instanceof HTMLElement) || typeof child.animate !== "function") return [];
+    if (!(child instanceof HTMLElement) || typeof child.animate !== "function" || child.matches(LIVE_MARK)) return [];
     const [x, y] = ownTranslate(child);
     // Markers undo the board's zoom: their offsets and their origin count in their own pixels.
     const zoom = (child.currentCSSZoom || 1) / (tile.currentCSSZoom || 1);

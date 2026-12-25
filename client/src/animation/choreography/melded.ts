@@ -56,7 +56,7 @@ export const presentMelded: Choreography = (effect, context) => {
   // What a card's tile paints now, to stand for it while its picture loads.
   const standIn = (tile: HTMLElement): MeldStandIn => {
     const node = copyTileFace(tile);
-    // One card leaves, so its copy must not carry a pile's outline.
+    // One card leaves, so its copy must not carry a status only some of its pile has.
     dropPileParts(node);
     const { offsetWidth: width, offsetHeight: height } = tile;
     const paint = window.getComputedStyle(tile);

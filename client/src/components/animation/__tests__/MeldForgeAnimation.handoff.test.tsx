@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject, GameState } from "../../../adapter/types.ts";
-import { faceKey, tilePictureRequest, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
+import { faceKey, LANDING_ATTRIBUTE, tilePictureRequest, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
 import { presentMelded } from "../../../animation/choreography/melded.ts";
 import type { ForgeCues, MeldForgeRequest } from "../../../animation/presenters/types.ts";
 import { cancelDrawTails, cancelPresentationTails } from "../../../animation/presentationTail.ts";
@@ -53,6 +53,8 @@ const LENGTH = 3200;
 
 interface Played {
   element: HTMLElement;
+  /** Its first keyframe. */
+  from: Keyframe;
   animation: { onfinish: (() => void) | null; cancel: ReturnType<typeof vi.fn> };
 }
 let played: Played[] = [];
@@ -79,6 +81,9 @@ const tile = () => document.querySelector<HTMLElement>(`[data-permanent-card="${
 async function pass(ms: number) {
   await act(() => vi.advanceTimersByTimeAsync(ms));
 }
+
+/** The picture that slides from the forge to the tile. */
+const sliding = () => tile().querySelector<HTMLElement>(".card-turn-copy");
 
 /** The melded tile's picture loads and decodes. */
 async function arrive() {
@@ -139,9 +144,9 @@ beforeEach(() => {
   motionPreference.reduced = false;
   Object.defineProperty(HTMLElement.prototype, "animate", {
     configurable: true,
-    value(this: HTMLElement) {
+    value(this: HTMLElement, [from]: Keyframe[]) {
       const animation = { onfinish: null, cancel: vi.fn() };
-      played.push({ element: this, animation });
+      played.push({ element: this, from, animation });
       return animation;
     },
   });
@@ -174,7 +179,7 @@ describe("MeldForgeAnimation handoff", () => {
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
-  it("then fades as the tile moves to its place, once the tile has painted", async () => {
+  it("then fades as a picture of the tile moves to the tile's place, once the tile has painted", async () => {
     const { onComplete, cues } = forge();
 
     commit();
@@ -184,8 +189,12 @@ describe("MeldForgeAnimation handoff", () => {
     await pass(100);
 
     expect(veiled()).toEqual([]);
-    expect(played.map(({ element }) => element)).toEqual([screen.getByTestId("meld-forge-animation"), tile()]);
+    expect(sliding()).not.toBeNull();
+    expect(tile()).toHaveAttribute(LANDING_ATTRIBUTE);
+    expect(played.map(({ element }) => element)).toEqual([screen.getByTestId("meld-forge-animation"), sliding()]);
     act(() => { played[1].animation.onfinish?.(); });
+    expect(sliding()).toBeNull();
+    expect(tile()).not.toHaveAttribute(LANDING_ATTRIBUTE);
     expect(onComplete).toHaveBeenCalledTimes(1);
     expect(cues.cancelled).toBe(false);
   });
@@ -255,12 +264,14 @@ describe("MeldForgeAnimation handoff", () => {
     await arrive();
     await pass(50);
     const landing = tile();
+    const picture = sliding()!;
     expect(played).toHaveLength(2);
 
     act(() => { useGameStore.setState({ gameState: stateWith(melded({ controller: 1 })) }); });
     expect(tile()).not.toBe(landing);
     await pass(20);
 
+    expect(landing.contains(picture)).toBe(false);
     expect(played.every(({ animation }) => animation.cancel.mock.calls.length > 0)).toBe(true);
     expect(onComplete).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("meld-forge-animation")).not.toBeVisible();
@@ -281,7 +292,8 @@ describe("MeldForgeAnimation handoff", () => {
     expect(onComplete).not.toHaveBeenCalled();
     await arrive();
     await pass(50);
-    expect(played.map(({ element }) => element)).toContain(tile());
+    expect(sliding()).not.toBeNull();
+    expect(played.map(({ element }) => element)).toContain(sliding());
   });
 
   // Ending takes the fade back, and React removes the forge only after the next paint.
@@ -306,13 +318,29 @@ describe("MeldForgeAnimation handoff", () => {
     expect(screen.getByTestId("meld-forge-animation")).not.toBeVisible();
   });
 
-  it("leaves only the legal-choice outline of a tile whose picture is loading", () => {
+  it("slides the picture of a tapped tile from the same spot on the screen", async () => {
+    forge();
+    commit();
+    await pass(50);
+    // 100 px left of and below the forge's middle, a quarter turn, no board zoom.
+    tile().dataset.tapAngle = "90";
+    vi.spyOn(tile(), "getBoundingClientRect").mockReturnValue(new DOMRect(50, 250, 100, 100));
+    await arrive();
+    await pass(50);
+
+    const [x, y] = String(played[1].from.translate).split(" ").map(Number.parseFloat);
+    // Turned with the tile this is 100 px right and 100 px up again.
+    expect(x).toBeCloseTo(-100);
+    expect(y).toBeCloseTo(-100);
+  });
+
+  it("leaves only the live marks of a tile whose picture is loading", () => {
     const css = readFileSync(join(__dirname, "../../../index.css"), "utf8");
     const selector = /^(\[data-tile-unpainted\][^{]*)\{\s*opacity: 0 !important;/m.exec(css)![1].trim();
     render(
       <div data-tile-unpainted="">
         <div data-testid="face" />
-        <div data-testid="outline" data-card-affordance-highlight="true" />
+        <div data-testid="outline" data-card-affordance-highlight="true" data-live-mark="" />
       </div>,
     );
 
@@ -505,7 +533,7 @@ describe("MeldForgeAnimation handoff", () => {
   it("leaves a pile's outline, and a status only some of it has, on the board when one of its cards melds", () => {
     seedPair();
     boardTile();
-    tile().insertAdjacentHTML("beforeend", `<div data-pile-ring>ring</div><div class="permanent-status-lane"
+    tile().insertAdjacentHTML("beforeend", `<div data-pile-ring data-live-mark>ring</div><div class="permanent-status-lane"
       ><span class="permanent-status-pill">goaded<span class="permanent-status-count">×1</span></span></div>`);
     const { node } = present().request.source.standIn!;
 

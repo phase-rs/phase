@@ -742,15 +742,26 @@ html.game-viewport-lock #root {
 }
 
 /* A tile turning over (animation/cardTurn.ts): the copy of its old side lies on
-   top while what it covers is transparent, yet keeps focus and hits. */
-[data-card-turning] > :not(.card-turn-copy, .card-turn-ring, [data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash]) {
+   top while what it covers is transparent, yet keeps focus and hits. Live marks,
+   such as a target outline, are seen above the copy. */
+[data-card-turning] > :not(.card-turn-copy, .card-turn-ring, [data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark]) {
   opacity: 0 !important;
 }
 
 /* A tile whose picture is still loading behind a meld's finished card
-   (MeldForgeAnimation): only its legal-choice outline is seen, yet it keeps
-   focus and hits. */
-[data-tile-unpainted] > :not([data-card-affordance-highlight]) {
+   (MeldForgeAnimation): only its live marks are seen, such as its legal-choice
+   outline, yet it keeps focus and hits. */
+[data-tile-unpainted] > :not([data-live-mark]) {
+  opacity: 0 !important;
+}
+
+/* The melded tile once its picture is there: a copy of the picture slides in from
+   the forge, over the other cards, to the tile, which stands in its place. */
+[data-tile-landing] {
+  z-index: 60 !important;
+}
+
+[data-tile-landing] > :not(.card-turn-copy, [data-live-mark], .permanent-keyword-trigger, .counted-keyword-strip, .permanent-status-lane) {
   opacity: 0 !important;
 }
 

@@ -5,7 +5,7 @@
  */
 import { useEffect, useLayoutEffect, useState, type SyntheticEvent } from "react";
 
-import type { GameObject } from "../../adapter/types.ts";
+import type { GameObject, GameState } from "../../adapter/types.ts";
 import { skipsDrawMotion } from "../../animation/cardFlightTiming.ts";
 import { faceKey } from "../../animation/cardTurn.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -34,11 +34,15 @@ export function tileFaceOf(object: GameObject): TileFace {
  *  card changes rows. */
 const shown = new Map<string, { face: string; src: string | null }>();
 let shownSession: number | undefined;
+/** The board those permanents were last checked against. */
+let checkedObjects: GameState["objects"] | undefined;
 
-/** Drops the permanents that left, so tokens and blinks do not pile up. */
+/** Drops the permanents that left, so tokens and blinks do not pile up. Once per
+ *  board, however many of its tiles paint. */
 function forgetDeparted(): void {
   const objects = useGameStore.getState().gameState?.objects;
-  if (!objects) return;
+  if (!objects || objects === checkedObjects) return;
+  checkedObjects = objects;
   for (const occurrence of shown.keys()) {
     const [id, incarnation] = occurrence.split(":").map(Number);
     const object = objects[id];
@@ -50,8 +54,9 @@ function remember({ session, occurrence, face }: TileFace, src: string | null): 
   if (session !== shownSession) {
     shown.clear();
     shownSession = session;
+    checkedObjects = undefined;
   }
-  if (!shown.has(occurrence)) forgetDeparted();
+  forgetDeparted();
   shown.set(occurrence, { face, src });
 }
 
