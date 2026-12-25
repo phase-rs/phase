@@ -320,15 +320,15 @@ async function turnTo(page: Page, half: "closing" | "opening", share: number) {
 /** The resting points of the same part while its turn is held edge-on, for a tile the row has resized. */
 type Probes = { high: [number, number]; above: [number, number] };
 
-/** Waits until the tile has stood at one size for two frames in a row. */
+/** Waits until the tile has stood at one place and size for two frames in a row. */
 async function settled(page: Page, selector: string) {
   await page.waitForFunction((wanted) => new Promise<boolean>((done) => {
-    const size = () => {
-      const box = document.querySelector(wanted)!.getBoundingClientRect();
-      return `${box.width}x${box.height}`;
+    const stance = () => {
+      const { x, y, width, height } = document.querySelector(wanted)!.getBoundingClientRect();
+      return `${x},${y} ${width}x${height}`;
     };
-    const first = size();
-    requestAnimationFrame(() => requestAnimationFrame(() => done(size() === first)));
+    const first = stance();
+    requestAnimationFrame(() => requestAnimationFrame(() => done(stance() === first)));
   }), selector, { timeout: 30_000 });
 }
 
@@ -519,6 +519,9 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     picked.push({ Object: CARD });
     await expect.poll(picks, "card CARD near the top of its new overhang").toEqual(picked);
     await page.waitForTimeout(250);
+    expect(await page.evaluate(([x, y]) =>
+      Number(document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-permanent-card]")?.dataset.permanentCard),
+    at.above), "what lies just above the box").toBe(RANCOR);
     await page.touchscreen.tap(...at.above);
     picked.push({ Object: RANCOR });
     await expect.poll(picks, "card RANCOR just above the box").toEqual(picked);
@@ -715,7 +718,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
   });
 });
 
-test("a melded permanent stays hit while its picture loads and slides in, and a Rancor cast afterwards peeks out", async ({ page }) => {
+test("a Rancor cast while a melded permanent's picture slides in ends the slide at once and peeks out", async ({ page }) => {
   await watchTile(page, 2);
   const { deliver } = await join(page, boardState([
     permanent(CARD, "Hanweir Battlements", "Land", [], null),
@@ -732,10 +735,8 @@ test("a melded permanent stays hit while its picture loads and slides in, and a 
   await placeOnce(page, "data-tile-landing");
   // Rancor is cast on the Township in a later update, while that slide is still running.
   deliver(boardState([township({ power: 9, attachments: [RANCOR] }), rancor], true), []);
-  expect(await hitsWhile(page, "[data-tile-landing]"), "sliding").toMatchObject({ face: CARD, peek: RANCOR });
-
-  await page.locator(`[data-permanent-card="${CARD}"] > .card-turn-copy`)
-    .evaluate((copy) => { for (const animation of copy.getAnimations()) animation.play(); });
+  // The picture is a still with the old power, so the card takes over.
   await expect(page.locator("[data-tile-landing]")).toHaveCount(0);
+  await expect(page.locator(`[data-permanent-card="${CARD}"] > .card-turn-copy`)).toHaveCount(0);
   expect(await hitsWhile(page, ""), "at rest").toMatchObject({ face: CARD, peek: RANCOR });
 });
