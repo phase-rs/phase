@@ -14608,6 +14608,41 @@ fn split_trigger_variants(norm: &str) -> Option<Vec<String>> {
     None
 }
 
+fn self_combat_trigger_head(input: &str) -> nom::IResult<&str, &str> {
+    nom::sequence::terminated(
+        alt((tag("whenever"), tag("when"))),
+        tag(" ~ attack or block,"),
+    )
+    .parse(input)
+}
+
+// CR 603.1b: a single printed "attack or block" trigger can be represented by
+// two events. An Unknown event retains its description, so text alone cannot
+// establish that the parser kept both branches.
+fn split_self_combat_trigger<'a>(
+    keyword: &str,
+    body: &str,
+    card_name_lower: &str,
+    elements: &'a [ParsedElement<'a>],
+) -> Option<Vec<&'a ParsedElement<'a>>> {
+    [
+        ("attack", TriggerMode::Attacks),
+        ("block", TriggerMode::Blocks),
+    ]
+    .into_iter()
+    .map(|(verb, mode)| {
+        let expected = format!("{keyword} ~ {verb},{body}");
+        elements.iter().find(|element| {
+            matches!(element, ParsedElement::Trigger(t)
+                    if t.mode == mode && t.valid_card == Some(TargetFilter::SelfRef))
+                && element
+                    .description_lower()
+                    .is_some_and(|desc| normalize_for_matching(&desc, card_name_lower) == expected)
+        })
+    })
+    .collect()
+}
+
 fn mana_color_word(color: ManaColor) -> &'static str {
     match color {
         ManaColor::White => "white",
@@ -14792,25 +14827,41 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
         let norm = normalize_for_matching(&effective_lower, &card_name_lower);
         // --- Match this line to parsed element(s) ---
         let mut matched_via_split = false;
-        let mut matched: Vec<&ParsedElement<'_>> = elements
-            .iter()
-            .filter(|e| {
-                if let Some(desc) = e.description_lower() {
-                    // Try both raw and normalized matching against the effective text.
-                    // Also normalize the description side to handle cases where the
-                    // description has card-name references that norm also replaced.
-                    let desc_norm = normalize_for_matching(&desc, &card_name_lower);
-                    desc.contains(effective_lower.as_str())
-                        || effective_lower.contains(desc.as_str())
-                        || desc.contains(&norm)
-                        || norm.contains(desc.as_str())
-                        || desc_norm.contains(&norm)
-                        || norm.contains(desc_norm.as_str())
-                } else {
-                    false
-                }
-            })
-            .collect();
+        let mut matched: Vec<&ParsedElement<'_>> = if let Ok((body, keyword)) =
+            self_combat_trigger_head(&norm)
+        {
+            // A surviving branch can retain the full printed line. Require both
+            // typed events before any generic description can credit the line.
+            let Some(pair) = split_self_combat_trigger(keyword, body, &card_name_lower, &elements)
+            else {
+                findings.push(SemanticFinding::SilentDrop {
+                    oracle_line: line.to_string(),
+                });
+                continue;
+            };
+            matched_via_split = true;
+            pair
+        } else {
+            elements
+                .iter()
+                .filter(|e| {
+                    if let Some(desc) = e.description_lower() {
+                        // Try both raw and normalized matching against the effective text.
+                        // Also normalize the description side to handle cases where the
+                        // description has card-name references that norm also replaced.
+                        let desc_norm = normalize_for_matching(&desc, &card_name_lower);
+                        desc.contains(effective_lower.as_str())
+                            || effective_lower.contains(desc.as_str())
+                            || desc.contains(&norm)
+                            || norm.contains(desc.as_str())
+                            || desc_norm.contains(&norm)
+                            || norm.contains(desc_norm.as_str())
+                    } else {
+                        false
+                    }
+                })
+                .collect()
+        };
         if matched.is_empty() {
             if let Some(variants) = split_trigger_variants(&norm) {
                 let split_matched: Vec<&ParsedElement<'_>> = variants
@@ -29373,6 +29424,55 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         assert!(is_keyword_line(
             "firebending x, where x is this creature's power."
         ));
+    }
+
+    #[test]
+    fn audit_requires_both_self_combat_events() {
+        const NAME: &str = "Bebop & Rocksteady";
+        const ORACLE: &str =
+            "Whenever Bebop & Rocksteady attack or block, sacrifice a permanent unless you discard a card.";
+        let parsed =
+            crate::parser::parse_oracle_text(ORACLE, NAME, &[], &["Creature".to_string()], &[]);
+        let mut face = make_face();
+        face.name = NAME.to_string();
+        face.oracle_text = Some(ORACLE.to_string());
+        face.triggers = parsed.triggers;
+        assert_eq!(face.triggers.len(), 2);
+        let findings = audit_card_lines(ORACLE, &face);
+        assert!(findings.is_empty(), "{findings:?}");
+
+        let assert_drop = |broken: &CardFace| {
+            let findings = audit_card_lines(ORACLE, broken);
+            assert!(
+                findings
+                    .iter()
+                    .any(|f| matches!(f, SemanticFinding::SilentDrop { .. })),
+                "{findings:?}"
+            );
+        };
+        for mode in [TriggerMode::Attacks, TriggerMode::Blocks] {
+            let mut broken = face.clone();
+            let index = broken.triggers.iter().position(|t| t.mode == mode).unwrap();
+            broken.triggers[index].mode = TriggerMode::Unknown("unrecognized event".to_string());
+            assert_drop(&broken);
+            broken.triggers.remove(index);
+            assert_drop(&broken);
+
+            let survivor = &mut broken.triggers[0];
+            survivor.description = Some(ORACLE.to_string());
+            survivor.execute.as_mut().unwrap().description = None;
+            assert_drop(&broken);
+
+            let mut wrong_subject = face.clone();
+            wrong_subject.triggers[index].valid_card = Some(TargetFilter::Any);
+            assert_drop(&wrong_subject);
+
+            let mut wrong_description = face.clone();
+            let branch = &mut wrong_description.triggers[index];
+            branch.description = Some(ORACLE.to_string());
+            branch.execute.as_mut().unwrap().description = None;
+            assert_drop(&wrong_description);
+        }
     }
 
     #[test]

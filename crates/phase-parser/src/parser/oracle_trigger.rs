@@ -16542,12 +16542,16 @@ fn trigger_object_pronoun_ref_for_condition(
 }
 
 /// CR 509.3a: a terminal intransitive "blocks" ("~ blocks", "~ attacks or
-/// blocks") — the condition names no object other than its subject. Rejects
+/// blocks") or "block" ("~ attack or block") names only its subject. Rejects
 /// "blocks a creature", "blocks or becomes blocked" and every other form with a
 /// trailing object or qualifier, because only end of input (optionally after the
 /// condition's closing comma) may follow.
 fn parse_intransitive_blocks(input: &str) -> OracleResult<'_, ()> {
-    value((), terminated(tag("blocks"), (opt(tag(",")), eof))).parse(input)
+    value(
+        (),
+        terminated(alt((tag("blocks"), tag("block"))), (opt(tag(",")), eof)),
+    )
+    .parse(input)
 }
 
 /// CR 509.3c + CR 608.2k: the object a bare-pronoun pin names, where the pinned
@@ -19018,7 +19022,17 @@ fn try_parse_event(
     // (bare), High-Rise Sawjack (filtered). CR 509.3b: capture the
     // "a <filter> creature" attacker-side qualifier so a filtered "blocks"
     // trigger fires only against a matching attacker.
-    if let Ok((after_blocks, _)) = tag::<_, _, OracleError<'_>>("blocks").parse(rest) {
+    // Plural names use "block" in the split "attack or block" event. Require
+    // a terminal self event so an aggregate like "one or more creatures block"
+    // cannot acquire per-blocker semantics.
+    if let Ok((after_blocks, _)) = alt((
+        value((), tag("blocks")),
+        verify(parse_intransitive_blocks, |_| {
+            matches!(subject, TargetFilter::SelfRef)
+        }),
+    ))
+    .parse(rest)
+    {
         // CR 509.3e: a minimum blocked-creature count is part of the event,
         // not the source's permission to block additional creatures.
         // Keep recognized but unrepresentable counts terminally unsupported.

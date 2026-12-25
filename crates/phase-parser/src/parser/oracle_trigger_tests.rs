@@ -48297,12 +48297,41 @@ fn defiant_vanguard_destroys_itself_and_creatures_it_blocked_this_turn() {
     assert_eq!(sub.duration, None);
 }
 
+#[test]
+fn plural_block_requires_a_complete_event() {
+    let mut ctx = ParseContext::default();
+    // Bebop & Rocksteady: the second event of "Whenever Bebop & Rocksteady attack or block".
+    let (mode, def) = parse_trigger_condition("~ block", &mut ctx);
+    assert_eq!(mode, TriggerMode::Blocks);
+    assert_eq!(def.valid_card, Some(TargetFilter::SelfRef));
+    assert_eq!(def.valid_target, None);
+
+    for condition in [
+        // These three unprinted variants of Bebop & Rocksteady check that the
+        // verb ends the event, with no object, suffix or count after it.
+        "~ block a creature",
+        "~ blocked",
+        "~ block two creatures",
+        // Tide of War: "Whenever one or more creatures block, flip a coin."
+        "one or more creatures block",
+    ] {
+        let (mode, _) = parse_trigger_condition(condition, &mut ParseContext::default());
+        assert!(matches!(mode, TriggerMode::Unknown(_)), "{condition}");
+    }
+}
+
 /// P6 — CR 509.3a + CR 608.2k: the self-subject intransitive block condition
 /// pins a bare "it" to the source. Conditions that name another object, fuse
 /// "becomes blocked", have a typed subject, or are not block conditions do not.
 #[test]
 fn self_subject_intransitive_block_condition_pins_it_to_source() {
-    for condition in ["When ~ blocks", "Whenever ~ attacks or blocks"] {
+    for condition in [
+        "When ~ blocks",
+        "Whenever ~ attacks or blocks",
+        // No printed plural pair refers back with "it". The nearest example
+        // is Zephyr Spirit: "When this creature blocks, return it to its owner's hand."
+        "Whenever ~ attack or block",
+    ] {
         assert_eq!(
             trigger_object_pronoun_ref_for_condition(condition, &TargetFilter::SelfRef),
             Some((TargetFilter::SelfRef, ObjectPronounRole::SubjectAndObject)),
@@ -48311,6 +48340,8 @@ fn self_subject_intransitive_block_condition_pins_it_to_source() {
     }
     for (condition, subject) in [
         ("Whenever ~ blocks a creature", TargetFilter::SelfRef),
+        // Unprinted variant of Zephyr Spirit: an explicit object makes "it" ambiguous.
+        ("Whenever ~ block a creature", TargetFilter::SelfRef),
         (
             "Whenever ~ blocks or becomes blocked",
             TargetFilter::SelfRef,
