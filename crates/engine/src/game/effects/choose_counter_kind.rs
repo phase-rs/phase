@@ -2,7 +2,7 @@
 //!
 //! Resolves `Effect::ChooseCounterKind` ("choose a counter on it" — The Caves
 //! of Androzani II/III). The distinct counter kinds present on the resolved
-//! target object are enumerated at resolution time, then:
+//! target object or player are enumerated at resolution time, then:
 //!   * 0 kinds → no-op (CR 608.2d: a player can't choose an impossible option),
 //!   * 1 kind  → auto-select (bind directly, no prompt),
 //!   * 2+ kinds → an interactive `WaitingFor::NamedChoice` reusing the shared
@@ -24,7 +24,7 @@ use crate::types::game_state::RandomDraw;
 use crate::types::game_state::{GameState, WaitingFor};
 use crate::types::player::{Player, PlayerId};
 
-/// CR 608.2b + CR 122.1: The player that "that permanent or player" names when
+/// CR 608.2c + CR 122.1: The player that "that permanent or player" names when
 /// the ability's declared target is a player still in the game. An ability that
 /// also carries an object keeps the object as its referent: the player there is
 /// some other role (a chooser), not the thing with the counters.

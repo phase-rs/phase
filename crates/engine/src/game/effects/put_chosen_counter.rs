@@ -6,10 +6,12 @@
 //! the single counter-placement
 //! authority (`counters::resolve_add`) via a synthetic `Effect::PutCounter` so
 //! all counter placement — replacement effects, evolve triggers, distribution —
-//! flows through one code path.
+//! flows through one code path. A player referent (Animation Module) instead goes
+//! through `counters::apply_counter_addition_plan_item`, the player-counter and
+//! energy replacement path.
 //!
 //! No-op when no counter kind was chosen (the `ChooseCounterKind` was skipped
-//! because the object had no counters, per CR 608.2d).
+//! because the object or player had no counters, per CR 608.2d).
 
 use super::choose_counter_kind::player_referent;
 use super::player_counter::PlayerCounterSource;

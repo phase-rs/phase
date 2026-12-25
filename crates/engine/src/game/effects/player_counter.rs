@@ -65,7 +65,7 @@ impl PlayerCounterSource {
     }
 
     /// The addition of `count` of these counters to `player_id` by a resolving
-    /// effect of `actor` (CR 614.16).
+    /// effect of `actor`. CR 122.1 + CR 614.1a: replacement effects can modify it.
     pub(super) fn addition(
         self,
         actor: PlayerId,
