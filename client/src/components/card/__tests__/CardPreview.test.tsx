@@ -571,6 +571,67 @@ describe("CardPreview chosen attributes", () => {
     }
   });
 
+  it("keeps growing at the same pace when the next card is picked mid-entrance", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [201, 202].map((id) => battlefieldObject({ id, zone: "Hand", name: `Card ${id}` }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 203 }),
+      spellCosts: {},
+    });
+    const sources = cards.map((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      source.getBoundingClientRect = () => new DOMRect(700 + 150 * index, 580, 120, 168);
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+      return source;
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const entrance = async (switchCard: boolean) => {
+      const { container, rerender, unmount } = render(preview(0));
+      const zoom = container.querySelector<HTMLElement>("[data-card-preview]")!;
+      const scales: number[] = [];
+      const advance = () => { frameData.timestamp += 1000 / 60; };
+      const sample = () => {
+        scales.push(Number(/scale\(([^)]+)\)/.exec(zoom.style.transform)?.[1] ?? 1));
+        if (switchCard && scales.length === 4) act(() => rerender(preview(1)));
+        if (scales.length === 8) {
+          cancelFrame(sample);
+          cancelFrame(advance);
+        }
+      };
+      try {
+        frame.setup(advance, true);
+        frame.postRender(sample, true);
+        await waitFor(() => expect(scales).toHaveLength(8));
+        if (switchCard) expect(zoom.querySelector('[alt="Card 202"]')).not.toBeNull();
+        return scales;
+      } finally {
+        cancelFrame(sample);
+        cancelFrame(advance);
+        unmount();
+      }
+    };
+
+    const manualTiming = MotionGlobalConfig.useManualTiming;
+    MotionGlobalConfig.useManualTiming = true;
+    try {
+      const uninterrupted = await entrance(false);
+      const switched = await entrance(true);
+      expect(uninterrupted[7] - uninterrupted[3]).toBeGreaterThan(0.1);
+      switched.forEach((scale, index) => {
+        // Motion estimates speed from the last two frames when it starts the new spring.
+        expect(Math.abs(scale - uninterrupted[index]), `scale on frame ${index + 1}`).toBeLessThan(0.02);
+      });
+    } finally {
+      MotionGlobalConfig.useManualTiming = manualTiming;
+      for (const source of sources) source.remove();
+    }
+  });
+
   it("glides the mouse's zoom to the next hand card at full size, from where it was", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
     const cards = [201, 202].map((id) => battlefieldObject({

@@ -1234,16 +1234,17 @@ function CardPreviewInner({
       const glide = () => {
         glideFromRef.current = null;
         const pose = previewRestingPose(handPreviewLeft, enterDuration, mouseZoomSpeed);
-        // Only the sideways travel carries its speed on. A zoom switched on the frame its
-        // entrance ends still holds a little speed in its size, and would grow past full size.
-        const still = { ...springAtSpeed(SLIM_HAND_SPRING, mouseZoomSpeed), velocity: 0 };
+        const transform = previewRef.current?.style.transform;
+        // The zoom can still have a little speed on the frame it reaches full size.
+        const atRest = transform != null && !transform.includes("scale(") && !transform.includes("translateY(");
+        const spring = springAtSpeed(SLIM_HAND_SPRING, mouseZoomSpeed);
+        const still = { ...spring, velocity: 0 };
         void previewControls.start({
           ...pose,
           transition: {
             ...pose.transition,
-            scale: still,
-            y: still,
-            x: { ...springAtSpeed(SLIM_HAND_SPRING, mouseZoomSpeed), ...(from && { velocity: from.velocity }) },
+            ...(atRest && { scale: still, y: still }),
+            x: { ...spring, ...(from && { velocity: from.velocity }) },
           },
         });
       };
