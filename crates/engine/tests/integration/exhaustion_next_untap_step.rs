@@ -7,8 +7,8 @@
 //!
 //! CR 502.3: effects can keep permanents from untapping. CR 611.2c: this one modifies the rules of
 //! the game, so it reaches permanents it did not affect when it began. CR 608.2h: the player it
-//! names is fixed as it resolves. CR 500.4 + CR 614.10a: it ends in that player's next untap step
-//! that isn't skipped.
+//! names is fixed as it resolves. CR 611.2a + CR 502.3 + CR 614.10a: it applies during that
+//! player's first untap step that isn't skipped and is retired after the untap action.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
