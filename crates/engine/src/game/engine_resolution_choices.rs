@@ -7889,6 +7889,27 @@ pub(super) fn handle_resolution_choice(
                     card_ids: chosen_ids.clone(),
                     card_names,
                 });
+            } else if stage.choices_are_public() && !chosen_ids.is_empty() {
+                // CR 701.20a: Stage 1 already revealed these outside-game cards
+                // to all players (emitting `GameEvent::CardsRevealed`). Once the
+                // chosen card materializes into a destination zone (e.g., the
+                // owner's hand), publish durable public reveal identity knowledge
+                // for every player and unseated spectator without emitting a
+                // duplicate `CardsRevealed` event.
+                state.last_revealed_ids = chosen_ids.clone();
+                for &card_id in &chosen_ids {
+                    state.revealed_cards.insert(card_id);
+                }
+                state
+                    .resolve_and_apply_information(
+                        &chosen_ids,
+                        ResolvedInformationAudience::Public,
+                        ResolvedInformationLifetime::UntilZoneChange,
+                        ResolvedInformationEdit::Reveal,
+                    )
+                    .expect("chosen revealed outside-game cards must be live and distinct");
+                let audience: Vec<_> = state.players.iter().map(|player| player.id).collect();
+                state.remember_card_identities(audience, &chosen_ids);
             } else {
                 state.last_revealed_ids.clear();
             }

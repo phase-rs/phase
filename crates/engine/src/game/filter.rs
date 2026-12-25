@@ -15494,7 +15494,7 @@ pub(crate) fn face_effective_mana_value(face: &CardFace) -> u32 {
         .unwrap_or_else(|| face.mana_cost.mana_value())
 }
 
-/// CR 201.2 + CR 202.3d + CR 709.4b + CR 709.4c + CR 712.8a + CR 208.1 + CR 702.73a:
+/// CR 109.3 + CR 201.2 + CR 202.3d + CR 709.4b + CR 709.4c + CR 712.8a + CR 208.1 + CR 702.73a:
 /// Shared-quality extractor for a bare `CardFace` (sideboard, revealed companion,
 /// or opened booster pack card outside the game). Delegates directly to the
 /// single `shared_quality_values` authority so all 10 `SharedQuality` variants
@@ -15548,7 +15548,7 @@ pub(crate) fn face_shared_quality_values(
     };
     shared_quality_values(
         SharedQualitySource {
-            name: &face.name,
+            name: &eff.name,
             power: resolve_pt(&eff.power),
             toughness: resolve_pt(&eff.toughness),
             mana_value: face_effective_mana_value(face),

@@ -24860,15 +24860,28 @@ mod tests {
             other => panic!("expected SearchOutsideGame, got {other:?}"),
         }
 
-        // Negative fail-closed guard: an unrecognized post-owner qualifier
-        // (Spike, Tournament Grinder's banned/restricted wording) must NOT be
+        // Paired positive reach-guard: the bare base phrase reaches
+        // `parse_search_outside_game_ast` and parses to `SearchOutsideGame`,
+        // proving Spike's rejection below is caused specifically by the
+        // unmodeled banned/restricted qualifier rather than an upstream
+        // verb mismatch.
+        let bare_outside_game = super::super::parse_effect(
+            "reveal a card you own from outside the game and put it into your hand",
+        );
+        assert!(
+            matches!(bare_outside_game, Effect::SearchOutsideGame { .. }),
+            "bare outside-game reveal must reach parse_search_outside_game_ast, got {bare_outside_game:?}"
+        );
+
+        // Negative fail-closed guard: Spike, Tournament Grinder's verbatim
+        // Oracle text (unmodeled banned/restricted qualifier) must NOT be
         // silently swallowed into `SearchOutsideGame`.
         let spike = super::super::parse_effect(
-            "choose a card you own from outside the game that has been banned or restricted in a constructed format, reveal that card, and put it into your hand",
+            "reveal a card you own from outside the game that has been banned or restricted in a constructed format and put it into your hand",
         );
         assert!(
             !matches!(spike, Effect::SearchOutsideGame { .. }),
-            "unrecognized post-owner qualifier must fail closed, got {spike:?}"
+            "Spike's unmodeled banned/restricted qualifier must fail closed, got {spike:?}"
         );
         let spike_inline = super::super::parse_effect(
             "reveal a card you own that was banned in constructed from outside the game",

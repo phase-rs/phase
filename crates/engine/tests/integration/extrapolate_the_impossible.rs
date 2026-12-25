@@ -10,8 +10,10 @@ use std::sync::Arc;
 
 use engine::ai_support;
 use engine::game::deck_loading::DeckEntry;
-use engine::game::filter_state_for_viewer;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::visibility::{
+    filter_state_for_unseated_viewer, filter_state_for_viewer, HIDDEN_CARD_NAME,
+};
 use engine::types::ability::{Chooser, EffectKind};
 use engine::types::actions::{GameAction, OutsideGameSelection};
 use engine::types::card::CardFace;
@@ -827,6 +829,16 @@ fn vm8_visibility_redaction_stage1_private_vs_stage1_5_and_stage2_public() {
         ]),
         ..Default::default()
     }];
+    // Place an unrevealed control card in P0's hand so post-Stage-2 checks prove
+    // that public reveal identity applies specifically to the revealed outside-game
+    // card and does NOT unhide unrelated cards in P0's hand.
+    let unrevealed_hand_card = engine::game::zones::create_object(
+        runner.state_mut(),
+        CardId(999),
+        P0,
+        "Island".to_string(),
+        Zone::Hand,
+    );
     add_mana_for_extrapolate(&mut runner, P0);
     let p2 = PlayerId(2);
 
@@ -903,6 +915,95 @@ fn vm8_visibility_redaction_stage1_private_vs_stage1_5_and_stage2_public() {
                 panic!("expected public Stage 2 OutsideGameChoice for {viewer:?}, got {other:?}")
             }
         }
+    }
+
+    // Post-Stage-2 (CR 701.20a): P2 chooses Dark Ritual (index 1) into P0's hand.
+    // No duplicate CardsRevealed event is emitted (Stage 1 already revealed it),
+    // and P1, P2, AND an unseated spectator all still identify Dark Ritual in
+    // P0's hand while the unrevealed control card stays hidden.
+    let stage2_result = runner
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![OutsideGameSelection::Sideboard { sideboard_index: 1 }],
+        })
+        .expect("Stage 2 valid pick by P2 should succeed");
+    assert!(
+        !stage2_result
+            .events
+            .iter()
+            .any(|ev| matches!(ev, GameEvent::CardsRevealed { .. })),
+        "Stage 2 must not emit a duplicate CardsRevealed event, got {:?}",
+        stage2_result.events
+    );
+    let dark_ritual_id = runner.state().players[P0.0 as usize]
+        .hand
+        .iter()
+        .copied()
+        .find(|id| {
+            runner
+                .state()
+                .objects
+                .get(id)
+                .is_some_and(|obj| obj.name == "Dark Ritual")
+        })
+        .expect("Dark Ritual must enter P0's hand after Stage 2");
+
+    for (label, view) in [
+        ("P1", filter_state_for_viewer(runner.state(), P1)),
+        ("P2", filter_state_for_viewer(runner.state(), p2)),
+        (
+            "spectator",
+            filter_state_for_unseated_viewer(runner.state()),
+        ),
+    ] {
+        assert_eq!(
+            view.objects
+                .get(&dark_ritual_id)
+                .map(|obj| obj.name.as_str()),
+            Some("Dark Ritual"),
+            "CR 701.20a: {label} must still identify publicly revealed Dark Ritual in P0's hand"
+        );
+        assert_eq!(
+            view.objects
+                .get(&unrevealed_hand_card)
+                .map(|obj| obj.name.as_str()),
+            Some(HIDDEN_CARD_NAME),
+            "reach-guard: {label} must still see unrelated unrevealed card in P0's hand as hidden"
+        );
+    }
+
+    // CR 701.20a + CR 800.4a (#12655): if P0 subsequently concedes while P1 and P2
+    // remain in the game, Dark Ritual was already publicly known so it is NOT
+    // redacted on departure, whereas the unrevealed hand card is redacted.
+    runner
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("P0 concession in 3P should succeed");
+    assert!(
+        runner.state().exile.contains(&dark_ritual_id)
+            && runner.state().exile.contains(&unrevealed_hand_card),
+        "CR 800.4a: both cards owned by departed P0 must leave the game to exile"
+    );
+    for (label, view) in [
+        ("P1", filter_state_for_viewer(runner.state(), P1)),
+        ("P2", filter_state_for_viewer(runner.state(), p2)),
+        (
+            "spectator",
+            filter_state_for_unseated_viewer(runner.state()),
+        ),
+    ] {
+        assert_eq!(
+            view.objects
+                .get(&dark_ritual_id)
+                .map(|obj| obj.name.as_str()),
+            Some("Dark Ritual"),
+            "CR 701.20a + CR 800.4a: {label} must still identify Dark Ritual after P0 departs"
+        );
+        assert_eq!(
+            view.objects
+                .get(&unrevealed_hand_card)
+                .map(|obj| obj.name.as_str()),
+            Some(HIDDEN_CARD_NAME),
+            "CR 800.4a reach-guard: {label} must still see P0's unrevealed hand card redacted after departure"
+        );
     }
 }
 
