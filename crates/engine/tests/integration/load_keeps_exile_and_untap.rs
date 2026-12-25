@@ -13,7 +13,9 @@ use engine::game::printed_cards::{
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{ReplacementCondition, ReplacementDefinition, RestrictionExpiry};
+use engine::types::ability::{
+    ReplacementCondition, ReplacementDefinition, RestrictionExpiry, TargetRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{
     GameState, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
@@ -339,9 +341,106 @@ fn phased_out_creature_keeps_its_exile_clause() {
     }
 }
 
+/// CR 400.7: a load keeps the clause on permanents only. Grafdigger's Cage ("Creature cards in
+/// graveyards and libraries can't enter the battlefield.") stops the unearth, but its last step
+/// still puts the clause on the card in the graveyard. Raise Dead returns the Zombie to the hand
+/// and P0 casts it: that card was never unearthed, so it enters, and Murder puts it into the
+/// graveyard.
+///
+/// KNOWN FAULT, written down as it is today: without a load the clause stays, and it exiles the
+/// Zombie as it would enter. A load prints the card again and ends the fault, in the graveyard and
+/// in the hand.
+#[test]
+fn load_drops_the_clause_of_a_card_that_never_entered() {
+    let (mut runner, ids) = board(&[
+        (P0, "Dregscape Zombie", Zone::Graveyard),
+        (P0, "Grafdigger's Cage", Zone::Battlefield),
+        (P0, "Raise Dead", Zone::Hand),
+        (P0, "Murder", Zone::Hand),
+    ]);
+    let zombie = ids[0];
+    fund(&mut runner);
+    runner.activate(zombie, 0).resolve();
+    settle(&mut runner);
+    assert_eq!(zone(&runner, zombie), Zone::Graveyard);
+    assert_eq!(count(&runner, zombie, is_exile_clause), (1, 1));
+
+    for (in_graveyard, mut game) in with_loads(&runner) {
+        cast(&mut game, ids[2], &[zombie]);
+        assert_eq!(zone(&game, zombie), Zone::Hand);
+        for (in_hand, mut game) in with_loads(&game) {
+            let loads = format!("{in_graveyard} loads in the graveyard, {in_hand} in the hand");
+            let left = count(&game, zombie, is_exile_clause);
+            cast(&mut game, zombie, &[]);
+            if in_graveyard + in_hand == 0 {
+                assert_eq!(left, (1, 1), "{loads}");
+                assert_eq!(zone(&game, zombie), Zone::Exile, "{loads}");
+                continue;
+            }
+            assert_eq!(left, (0, 0), "{loads}");
+            assert_eq!(zone(&game, zombie), Zone::Battlefield, "{loads}");
+            cast(&mut game, ids[3], &[zombie]);
+            assert_eq!(zone(&game, zombie), Zone::Graveyard, "{loads}");
+        }
+    }
+}
+
+/// CR 614.12: Gruesome Encore returns Clone, and the entry waits for P0 to say whether and what it
+/// copies. The clause is put on Clone only after it has entered, so loads at these prompts, while
+/// the card may still be outside the battlefield, lose nothing.
+///
+/// The check is on the stored clause. KNOWN FAULT, with or without a load: the copy effect replaces
+/// the effects in force, so the stored clause doesn't apply to a Clone that copies something.
+#[test]
+fn loads_while_a_creature_is_entering_keep_its_exile_clause() {
+    let (runner, ids) = board(&[
+        (P1, "Clone", Zone::Graveyard),
+        (P1, "Grizzly Bears", Zone::Battlefield),
+        (P0, "Gruesome Encore", Zone::Hand),
+    ]);
+    let (clone, bears) = (ids[0], ids[1]);
+    for loads in 0..3 {
+        let mut game = GameRunner::from_state(runner.state().clone());
+        fund(&mut game);
+        game.cast(ids[2]).target_object(clone).commit();
+        let mut prompts = Vec::new();
+        for _ in 0..12 {
+            for _ in 0..loads {
+                game = GameRunner::from_state(load(game.state()));
+            }
+            let action = match &game.state().waiting_for {
+                WaitingFor::Priority { .. } if game.state().stack.is_empty() => break,
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                WaitingFor::ReplacementChoice { .. } => {
+                    prompts.push("whether");
+                    GameAction::ChooseReplacement { index: 0 }
+                }
+                WaitingFor::CopyTargetChoice { .. } => {
+                    prompts.push("what");
+                    GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(bears)),
+                    }
+                }
+                other => panic!("{other:?}"),
+            };
+            if !matches!(action, GameAction::PassPriority) {
+                assert_eq!(count(&game, clone, is_exile_clause), (0, 0), "{prompts:?}");
+            }
+            game.act(action).expect("the action is accepted");
+        }
+        settle(&mut game);
+        assert_eq!(prompts, ["whether", "what"], "{loads} loads");
+        assert_eq!(game.state().objects[&clone].name, "Grizzly Bears");
+        assert_eq!(zone(&game, clone), Zone::Battlefield);
+        assert_eq!(count(&game, clone, is_exile_clause).0, 1, "{loads} loads");
+    }
+}
+
 /// CR 708.8: Cyber Conversion turns Weathered Bodyguards face down, and its morph cost turns it
 /// face up again. The clause still applies then. A load during the face-down time never lost it;
 /// the load after it did.
+///
+/// KNOWN LIMIT: while it is face down the engine doesn't apply the clause, with or without a load.
 #[test]
 fn exile_clause_survives_loads_around_a_face_down_time() {
     let (mut runner, guards, spells) =
@@ -548,8 +647,8 @@ fn double_faced_card_keeps_a_lock_on_its_back_face() {
     }
 }
 
-/// KNOWN FAULT, written down as it is today: it needs no load, and a load doesn't change it. The
-/// locked Insectile Aberration dies. The card turns to its front first, so the lock is in the
+/// KNOWN FAULT, written down as it is today: it needs no load, and a load before the creature dies
+/// doesn't change it. The locked Insectile Aberration dies. The card turns to its front first, so the lock is in the
 /// stored face when the effects of the old object are removed, and it stays there. Gruesome Encore
 /// returns the card and Moonmist transforms it: the new object is locked again. By CR 400.7 it
 /// isn't the creature Spider-Woman tapped, and Hijack ("Untap it.") should untap it.

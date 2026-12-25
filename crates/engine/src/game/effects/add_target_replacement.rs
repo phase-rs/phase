@@ -763,9 +763,11 @@ pub fn resolve(
                     // exception: the three lapse prunes (control swap, source
                     // leave-play, host leave-play) remove this def on every
                     // CR 611.2b lapse, so base never accumulates a stale runtime
-                    // rider. printed_cards.rs is the only intrinsic base-write
-                    // precedent, and this is the only additive-runtime base push in
-                    // the tree, so the exception is documented here.
+                    // rider. This is the only place that installs a runtime entry in
+                    // base; the load refresh
+                    // (`printed_cards::restore_runtime_base_replacements`) puts the
+                    // same entries back after it rewrites base. The exception is
+                    // documented here.
                     //
                     // Everything that is NOT one of these base-resident classes goes
                     // through `GameObject::install_resolution_replacement` instead

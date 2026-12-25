@@ -916,7 +916,7 @@ pub(crate) fn is_runtime_host_lifetime_replacement(def: &ReplacementDefinition) 
 /// the BASE store of the object it is attached to: the "for as long as you control ~"
 /// lock and the "if it would leave the battlefield, exile it instead" rider. The base
 /// store otherwise holds printed text only, so whatever rewrites it from the card data
-/// has to keep these. Every other runtime replacement lives in the live store alone.
+/// has to keep these on a permanent. Every other runtime replacement lives in the live store alone.
 pub(crate) fn is_runtime_base_resident_replacement(def: &ReplacementDefinition) -> bool {
     is_runtime_control_gated_replacement(def) || is_runtime_host_lifetime_replacement(def)
 }
@@ -925,8 +925,15 @@ pub(crate) fn is_runtime_non_copiable_replacement(def: &ReplacementDefinition) -
     is_runtime_base_resident_replacement(def) || is_runtime_target_die_exile_replacement(def)
 }
 
-/// The base-resident runtime replacements of an object, in their stored order.
+/// The base-resident runtime replacements of a permanent, in their stored order.
+///
+/// CR 400.7 + CR 403.3: they belong to a permanent, so one on a card in any other zone
+/// is left over from an entry that never happened (an unearth stopped by Grafdigger's
+/// Cage) and is not collected. CR 702.26d: a phased-out permanent has not changed zones.
 fn runtime_base_replacements(obj: &GameObject) -> Vec<ReplacementDefinition> {
+    if obj.zone != Zone::Battlefield {
+        return Vec::new();
+    }
     obj.base_replacement_definitions
         .iter()
         .filter(|def| is_runtime_base_resident_replacement(def))
@@ -2407,8 +2414,8 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                     // revive it.
                     crate::game::casting::clear_prototype_form(obj);
                 }
-                // CR 611.2b + CR 702.84a: a load or an undo ends no effect. The refresh
-                // above wrote the printed replacements only.
+                // CR 611.2b + CR 702.84a: a load or an undo must not end these two
+                // effects. The refresh above wrote the printed replacements only.
                 restore_runtime_base_replacements(obj, runtime_replacements);
                 // CR 702.103b: Rehydration re-stamps printed characteristics from
                 // card-data.json, which clobbers the synthesized Aura subtype while
