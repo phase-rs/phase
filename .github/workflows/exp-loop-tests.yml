@@ -32,7 +32,7 @@ jobs:
       - name: Compile
         run: cargo nextest run --no-run -p phase-engine --features proptest --test integration --test integration_4
       - name: Run loop tests
-        run: cargo nextest run --profile ci -p phase-engine --features proptest --test integration --test integration_4 -E 'test(/mandatory_loop_draws::|loop_shortcut::|loop_period|fantastic_four/)' --status-level fail --final-status-level slow
+        run: cargo nextest run --profile ci -p phase-engine --features proptest --test integration --test integration_4 -E 'test(/mandatory_loop_draws::|loop_shortcut::|loop_period|period_confirm_rows::|fantastic_four/)' --status-level fail --final-status-level slow
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

@@ -3441,9 +3441,23 @@ fn replay_cycle_ordered(
     let mut judge = Judge::of(replay, end);
     let started = seats(replay);
     let mut done = vec![false; items.len()];
+    let exp_t = std::time::Instant::now();
+    let exp_outer = EXP_WOULD.with(|would| would.replace((None, None)));
+    let exp_declared = declared.is_some();
     let out = replay_cycle_judged(
         replay, items, end, choices, frames, events, stop, declared, &mut judge, &mut done,
     );
+    let (exp_any, exp_would) = EXP_WOULD.with(|would| would.replace(exp_outer));
+    if exp_any.is_some() || out.is_err() {
+        let ended = match &out {
+            Ok(_) => "CameRound".to_string(),
+            Err(refusal) => {
+                let ended = stopped(replay, end.holder, &started, refusal.clone());
+                format!("{ended:?}/performed={}", ended.performed())
+            }
+        };
+        exp_log(format!("SHADOW\tms={}\tany={exp_any:?}\twould={exp_would:?}\tended={ended}\tjudged={}\tdeclared={exp_declared}\ttake={}\titems={}", exp_t.elapsed().as_millis(), judge.is_some(), crate::game::engine_casting::in_confirmed_take(), items.len()));
+    }
     end.stop.set(
         out.is_err()
             .then(|| done.iter().position(|made| !made).unwrap_or(items.len())),
@@ -3488,6 +3502,10 @@ fn replay_cycle_judged(
     let mut stacked: BTreeSet<ObjectId> = replay.stack.iter().map(|entry| entry.id).collect();
     let mut pushed = 0;
     let exp_t = std::time::Instant::now();
+    let exp_shadow = (end.reach == PeriodReach::InStep
+        && end.answers == UnaskedAnswers::Pending
+        && stop.is_none())
+    .then(|| crate::analysis::resource::ResourceVector::snapshot(replay));
     let (mut exp_rounds, mut exp_done, mut exp_done_beat) = (Vec::new(), 0usize, 0usize);
     for beat in 0.. {
         let exp_now = done.iter().filter(|made| **made).count();
@@ -3582,6 +3600,26 @@ fn replay_cycle_judged(
                 last_priority = Some(replay.clone());
             } else if beat > 0 && end.reached(start, replay) {
                 exp_rounds.push(beat);
+                if let Some(begun) = exp_shadow.as_ref().filter(|_| !cycle_complete(items, done)) {
+                    let saved = exp_saved(replay, items, done);
+                    let recurs = end.base.recurs_at(&replay.stack);
+                    let no_loss = crate::game::engine::has_no_loss_axis(
+                        &crate::analysis::resource::ResourceVector::delta(
+                            begun,
+                            &crate::analysis::resource::ResourceVector::snapshot(replay),
+                        ),
+                    );
+                    EXP_WOULD.with(|would| {
+                        let mut would = would.borrow_mut();
+                        if would.0.is_none() && saved && recurs && !end.departed(replay) {
+                            would.0 = Some(beat);
+                        }
+                        if would.1.is_none() && saved && recurs && !end.departed(replay) && no_loss
+                        {
+                            would.1 = Some((beat, exp_t.elapsed().as_millis()));
+                        }
+                    });
+                }
                 OUTCOMES.with(|record| {
                     if let Some(record) = record.borrow_mut().as_mut() {
                         end.came_round(replay, record);
@@ -6887,6 +6925,49 @@ fn point_key(labels: &[Label]) -> Vec<Label> {
 /// before each point; a frame is covered when the recorded road's certification, with each
 /// frame's floor and, under `certificate`, what the outcomes wrote stripped, equates it with a
 /// node at the same point.
+thread_local! {
+    static EXP_WOULD: std::cell::RefCell<(Option<usize>, Option<(usize, u128)>)> = const { std::cell::RefCell::new((None, None)) };
+}
+/// Whether every unmade item is a trigger order a saved order of its seat covers.
+fn exp_saved(state: &GameState, items: &[PeriodItem], done: &[bool]) -> bool {
+    use crate::analysis::decision_template::DecisionKind;
+    items
+        .iter()
+        .zip(done)
+        .filter(|(_, made)| !**made)
+        .all(|(item, _)| {
+            let Some(labels) = item
+                .ordered
+                .as_ref()
+                .filter(|_| matches!(item.action, GameAction::OrderTriggers { .. }))
+            else {
+                return false;
+            };
+            labels.iter().all(|(_, rank)| *rank == 0)
+                && state.decision_templates.iter().any(|template| {
+                    template.owner == item.seat
+                        && template.key.kind == DecisionKind::TriggerOrdering
+                        && template.key.is_persistent()
+                        && template.key.sources.len() >= labels.len()
+                        && labels.iter().all(|(occurrence, _)| {
+                            template.key.sources.iter().any(|(source, _)| match source {
+                                YieldTarget::AllCopies {
+                                    card_id,
+                                    trigger_description,
+                                } => {
+                                    occurrence.description.as_deref().map(str::trim)
+                                        == trigger_description.as_deref()
+                                        && state.objects.values().any(|object| {
+                                            object.card_id == *card_id
+                                                && object.name == occurrence.source_name
+                                        })
+                                }
+                                _ => false,
+                            })
+                        })
+                })
+        })
+}
 pub(crate) fn exp_log(line: String) {
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new()
