@@ -1,3 +1,4 @@
+import * as wasmAdapter from "../adapter/wasm-adapter";
 import { evaluateDeckCompatibility, type UnsupportedCard } from "./deckCompatibility";
 
 /** The engine's support verdict for one card name. */
@@ -19,6 +20,7 @@ const lookups = new Map<string, Promise<CardSupport>>();
 const resolved = new Map<string, CardSupport>();
 const listeners = new Map<string, Set<SupportListener>>();
 const recoveryListeners = new Set<RecoveryListener>();
+let unsubscribeCardDbReady: (() => void) | null = null;
 let pending = new Map<string, PendingLookup>();
 let batchScheduled = false;
 let cacheGeneration = 0;
@@ -32,6 +34,30 @@ function notifySupport(name: string, support: CardSupport): void {
 function notifyRecovery(): void {
   if (recoveryListeners.size === 0) return;
   for (const listener of [...recoveryListeners]) listener();
+}
+
+function attachCardDbRecovery(): void {
+  if (unsubscribeCardDbReady !== null) return;
+  if (
+    "subscribeSharedCardDbReady" in wasmAdapter
+    && typeof wasmAdapter.subscribeSharedCardDbReady === "function"
+  ) {
+    unsubscribeCardDbReady = wasmAdapter.subscribeSharedCardDbReady(notifyRecovery);
+    return;
+  }
+  const adapter = "getSharedAdapter" in wasmAdapter
+    && typeof wasmAdapter.getSharedAdapter === "function"
+    ? wasmAdapter.getSharedAdapter()
+    : null;
+  if (typeof adapter?.subscribeCardDbReady === "function") {
+    unsubscribeCardDbReady = adapter.subscribeCardDbReady(notifyRecovery);
+  }
+}
+
+function detachCardDbRecovery(): void {
+  if (unsubscribeCardDbReady === null) return;
+  unsubscribeCardDbReady();
+  unsubscribeCardDbReady = null;
 }
 
 async function flush(): Promise<void> {
@@ -92,11 +118,16 @@ export function subscribeCardSupport(name: string, listener: SupportListener): (
   };
 }
 
-/** Subscribe to any later successful support batch so failed mounted lookups can retry. */
+/**
+ * Subscribe to any later successful support batch or shared card-database load
+ * so failed mounted lookups can retry.
+ */
 export function subscribeCardSupportRecovery(listener: RecoveryListener): () => void {
   recoveryListeners.add(listener);
+  attachCardDbRecovery();
   return () => {
     recoveryListeners.delete(listener);
+    if (recoveryListeners.size === 0) detachCardDbRecovery();
   };
 }
 
@@ -107,6 +138,7 @@ export function resetCardSupportCache(): void {
   resolved.clear();
   listeners.clear();
   recoveryListeners.clear();
+  detachCardDbRecovery();
   pending.clear();
   batchScheduled = false;
 }

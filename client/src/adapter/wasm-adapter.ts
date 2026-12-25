@@ -224,6 +224,32 @@ function withDeadline<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
  */
 let sharedAdapter: WasmAdapter | null = null;
 
+type CardDbReadyListener = () => void;
+const sharedCardDbReadyListeners = new Set<CardDbReadyListener>();
+
+function notifySharedCardDbReady(): void {
+  if (sharedCardDbReadyListeners.size === 0) return;
+  for (const listener of [...sharedCardDbReadyListeners]) {
+    try {
+      listener();
+    } catch (err) {
+      console.warn("Shared card-DB ready listener failed:", err);
+    }
+  }
+}
+
+/**
+ * Subscribe to the shared WasmAdapter's card database transitioning to loaded.
+ * Fires whenever the active shared adapter finishes loading its card database
+ * (including after an earlier failed load or after disposal and recreation).
+ */
+export function subscribeSharedCardDbReady(listener: CardDbReadyListener): () => void {
+  sharedCardDbReadyListeners.add(listener);
+  return () => {
+    sharedCardDbReadyListeners.delete(listener);
+  };
+}
+
 /** Opaque caller-held identity for a main-thread multiplayer host lease. */
 export type HostSessionOwner = symbol;
 
@@ -375,6 +401,7 @@ export class WasmAdapter
   private readonly receiptByToken = new Map<string, AiDecisionDiagnosticReceipt>();
   private readonly tokenBySemanticOwner = new Map<PlayerId, string>();
   private readonly aiDecisionDiagnosticListeners = new Set<(receipt: AiDecisionDiagnosticReceipt) => void>();
+  private readonly cardDbReadyListeners = new Set<CardDbReadyListener>();
 
   // ── #7920: pod-issued whole-match concede ──────────────────────────────
   // Mirrors the P2P adapters' conditional MatchConcedeCapability: the duck-
@@ -406,6 +433,28 @@ export class WasmAdapter
   subscribeAiDecisionDiagnostics(listener: (receipt: AiDecisionDiagnosticReceipt) => void): () => void {
     this.aiDecisionDiagnosticListeners.add(listener);
     return () => this.aiDecisionDiagnosticListeners.delete(listener);
+  }
+
+  /**
+   * Subscribe to this adapter's card database transitioning to loaded.
+   * Does not fire synchronously if already loaded; callers check `cardDbLoaded` first.
+   */
+  subscribeCardDbReady(listener: CardDbReadyListener): () => void {
+    this.cardDbReadyListeners.add(listener);
+    return () => {
+      this.cardDbReadyListeners.delete(listener);
+    };
+  }
+
+  private notifyCardDbReady(): void {
+    if (this.cardDbReadyListeners.size === 0) return;
+    for (const listener of [...this.cardDbReadyListeners]) {
+      try {
+        listener();
+      } catch (err) {
+        console.warn("Card-DB ready listener failed:", err);
+      }
+    }
   }
 
   private retainAiDecisionDiagnostic(
@@ -507,6 +556,7 @@ export class WasmAdapter
   private ensureCardDb(): Promise<void> {
     if (this.cardDbLoaded) return Promise.resolve();
     if (this.cardDbPromise) return this.cardDbPromise;
+    let becameReady = false;
     const pending = (async () => {
       try {
         if (this.engine) {
@@ -516,7 +566,9 @@ export class WasmAdapter
           const count = await this.fallback.ensureCardDatabase();
           console.log(`Card database loaded: ${count} cards`);
         }
+        if (this.disposed) return;
         this.cardDbLoaded = true;
+        becameReady = true;
         if (this.engine && this.aiPool && !this.aiPool.isCardDbLoaded) {
           await this.ensureAiPool();
         }
@@ -531,6 +583,12 @@ export class WasmAdapter
     // short-circuits on the `cardDbLoaded` latch above and never re-enters.
     this.cardDbPromise = pending.finally(() => {
       this.cardDbPromise = null;
+      if (becameReady && !this.disposed) {
+        this.notifyCardDbReady();
+        if (!this.disposed && sharedAdapter === this) {
+          notifySharedCardDbReady();
+        }
+      }
     });
     return this.cardDbPromise;
   }
@@ -1760,6 +1818,7 @@ export class WasmAdapter
     this.unregisterDiagnostics = null;
     this.setAiDecisionDiagnosticsEnabled(false);
     this.aiDecisionDiagnosticListeners.clear();
+    this.cardDbReadyListeners.clear();
     this.lifecycleGeneration += 1;
     this.aiPoolGeneration += 1;
     // Clear the singleton reference so getSharedAdapter() creates a fresh

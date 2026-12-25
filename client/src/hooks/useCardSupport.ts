@@ -12,9 +12,9 @@ const RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
 
 /**
  * The engine's support verdict for a card; null until it answers.
- * Recovers after a transient database load failure both via bounded retries
- * and whenever a subsequent support lookup succeeds, while preserving
- * unmount and stale-name guards.
+ * Recovers after a transient database load failure via bounded retries,
+ * whenever the shared card database becomes ready, or whenever a subsequent
+ * support lookup succeeds, while preserving unmount and stale-name guards.
  */
 export function useCardSupport(cardName: string): CardSupport | null {
   const [answer, setAnswer] = useState<{ name: string; support: CardSupport } | null>(() => {

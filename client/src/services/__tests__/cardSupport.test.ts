@@ -8,9 +8,16 @@ import {
   subscribeCardSupportRecovery,
 } from "../cardSupport";
 
+const cardDbReadyListeners = vi.hoisted(() => new Set<() => void>());
 const adapterStub = vi.hoisted(() => ({
   cardDbLoaded: true,
   checkDeckCompatibility: vi.fn(),
+  subscribeCardDbReady: vi.fn((listener: () => void) => {
+    cardDbReadyListeners.add(listener);
+    return () => {
+      cardDbReadyListeners.delete(listener);
+    };
+  }),
 }));
 
 vi.mock("../../adapter/wasm-adapter", () => ({
@@ -74,8 +81,10 @@ function engineCompatibilityResponse(
 
 beforeEach(() => {
   resetCardSupportCache();
+  cardDbReadyListeners.clear();
   adapterStub.cardDbLoaded = true;
   adapterStub.checkDeckCompatibility.mockReset();
+  adapterStub.subscribeCardDbReady.mockClear();
 });
 
 describe("lookupCardSupport through evaluateDeckCompatibility", () => {
@@ -150,5 +159,25 @@ describe("lookupCardSupport through evaluateDeckCompatibility", () => {
 
     unsubSupport();
     unsubRecovery();
+  });
+
+  it("notifies recovery subscribers when the shared card database becomes ready and detaches when empty", () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const unsubFirst = subscribeCardSupportRecovery(first);
+    const unsubSecond = subscribeCardSupportRecovery(second);
+
+    // One shared adapter subscription serves all waiting recovery listeners.
+    expect(adapterStub.subscribeCardDbReady).toHaveBeenCalledTimes(1);
+    expect(cardDbReadyListeners.size).toBe(1);
+
+    for (const listener of [...cardDbReadyListeners]) listener();
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+
+    unsubFirst();
+    expect(cardDbReadyListeners.size).toBe(1);
+    unsubSecond();
+    expect(cardDbReadyListeners.size).toBe(0);
   });
 });
