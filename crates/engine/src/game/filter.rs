@@ -10541,6 +10541,12 @@ pub(crate) fn feasible_behold_creature_types(
         .collect()
 }
 
+/// CR 406.3a: a card exiled face down has no characteristics, so the type and
+/// keyword filters can't read its stored ones.
+fn is_exiled_face_down(obj: &GameObject) -> bool {
+    obj.zone == Zone::Exile && obj.face_down
+}
+
 /// Check if an object matches a TypeFilter variant.
 /// Check if an object's card types match a `TypeFilter`.
 /// CR 205.2a: Each card type has its own rules for how it behaves.
@@ -10559,7 +10565,7 @@ pub fn type_filter_matches(
     // Negation and disjunction keep their ordinary truth tables over that
     // characteristic-free reading: "noncreature" matches, and a characteristic-
     // free disjunct can still match.
-    if obj.zone == Zone::Exile && obj.face_down {
+    if is_exiled_face_down(obj) {
         return match tf {
             TypeFilter::Card | TypeFilter::Any => true,
             TypeFilter::Non(inner) => !type_filter_matches(inner, obj, all_creature_types),
@@ -13488,7 +13494,9 @@ fn matches_filter_prop(
             obj.card_types.core_types.contains(&CoreType::Creature)
                 && !combat::has_summoning_sickness(obj)
         }
-        FilterProp::WithKeyword { value } => obj.has_keyword(value),
+        // CR 406.3a: a card exiled face down has no keywords, here and in the
+        // three sibling arms below.
+        FilterProp::WithKeyword { value } => !is_exiled_face_down(obj) && obj.has_keyword(value),
         // CR 115.1 + CR 707.10: Zada — "creature you control that the spell could target".
         FilterProp::CouldBeTargetedByTriggeringSpell => {
             crate::game::targeting::object_could_be_targeted_by_triggering_spell(state, object_id)
@@ -13514,12 +13522,14 @@ fn matches_filter_prop(
         // holds, the same object WithKeyword reads; a Live door adds the live
         // object's off-zone grants.
         FilterProp::HasKeywordKind { value } => {
-            crate::game::keywords::effective_keyword_kind_of(state, obj, held, *value)
+            !is_exiled_face_down(obj)
+                && crate::game::keywords::effective_keyword_kind_of(state, obj, held, *value)
         }
         // CR 702: "without [keyword]" — negated keyword filter.
-        FilterProp::WithoutKeyword { value } => !obj.has_keyword(value),
+        FilterProp::WithoutKeyword { value } => is_exiled_face_down(obj) || !obj.has_keyword(value),
         FilterProp::WithoutKeywordKind { value } => {
-            !crate::game::keywords::effective_keyword_kind_of(state, obj, held, *value)
+            is_exiled_face_down(obj)
+                || !crate::game::keywords::effective_keyword_kind_of(state, obj, held, *value)
         }
         // CR 122.1: Counter count threshold over `counters` (a specific type or
         // any type, summed). Dynamic thresholds (`QuantityRef::Variable { "X" }`)
@@ -18850,6 +18860,65 @@ mod tests {
         // Face-up control.
         state.objects.get_mut(&hidden).unwrap().face_down = false;
         assert!(matches_target_filter(&state, hidden, &creature, source));
+    }
+
+    /// CR 406.3a: a card exiled face down has no keywords, so "with" filters
+    /// miss it and "without" filters match it.
+    #[test]
+    fn face_down_exile_has_no_keywords_for_keyword_filters() {
+        use crate::types::keywords::KeywordKind;
+
+        let mut state = setup();
+        let source = add_creature(&mut state, PlayerId(0), "Source");
+        let hidden = create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(0),
+            "Ornithopter".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&hidden).unwrap();
+            obj.keywords.push(Keyword::Flying);
+            obj.base_keywords.push(Keyword::Flying);
+        }
+
+        for face_down in [true, false] {
+            state.objects.get_mut(&hidden).unwrap().face_down = face_down;
+            for (prop, matches_face_up) in [
+                (
+                    FilterProp::WithKeyword {
+                        value: Keyword::Flying,
+                    },
+                    true,
+                ),
+                (
+                    FilterProp::HasKeywordKind {
+                        value: KeywordKind::Flying,
+                    },
+                    true,
+                ),
+                (
+                    FilterProp::WithoutKeyword {
+                        value: Keyword::Flying,
+                    },
+                    false,
+                ),
+                (
+                    FilterProp::WithoutKeywordKind {
+                        value: KeywordKind::Flying,
+                    },
+                    false,
+                ),
+            ] {
+                let filter = TargetFilter::Typed(TypedFilter::card().properties(vec![prop]));
+                assert_eq!(
+                    matches_target_filter(&state, hidden, &filter, source),
+                    matches_face_up != face_down,
+                    "{filter:?}, face down: {face_down}"
+                );
+            }
+        }
     }
 
     /// CR 205.1: the `type_filters` conjunction, pinned at all three arities

@@ -10,7 +10,7 @@ use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 use engine::types::PlayerId;
@@ -21,6 +21,7 @@ const PARALLAX_INHIBITOR: &str = "{1}, {T}, Sacrifice this artifact: Put a fade 
 const BLASTODERM: &str = "Shroud (This creature can't be the target of spells or abilities.)\nFading 3 (This creature enters with three fade counters on it. At the beginning of your upkeep, remove a fade counter from it. If you can't, sacrifice it.)";
 const BLADE_OF_THE_SWARM: &str = "When this creature enters, choose one \u{2014}\n\u{2022} Put two +1/+1 counters on this creature.\n\u{2022} Put target exiled card with warp on the bottom of its owner's library.";
 const BYGONE_COLOSSUS: &str = "Warp {3} (You may cast this card from your hand for its warp cost. Exile this creature at the beginning of the next end step, then you may cast it from exile on a later turn.)";
+const BOMAT_COURIER: &str = "Haste\nWhenever this creature attacks, exile the top card of your library face down. (You can't look at it.)\n{R}, Discard your hand, Sacrifice this creature: Put all cards exiled with this creature into their owners' hands.";
 const JACOB_FRYE: &str = "Partner with Evie Frye (When this creature enters, target player may put Evie into their hand from their library, then shuffle.)\nWhenever one or more Assassins you control deal combat damage to a player, exile up to one target Assassin card or card with freerunning from your graveyard. If you do, copy it. You may cast the copy.";
 const EAGLE_VISION: &str = "Freerunning {1}{U} (You may cast this spell for its freerunning cost if you dealt combat damage to a player this turn with an Assassin or commander.)\nDraw three cards.";
 const ROYAL_ASSASSIN: &str = "{T}: Destroy target tapped creature.";
@@ -249,6 +250,74 @@ fn blade_of_the_swarm_targets_only_exiled_cards_with_warp() {
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().objects[&opposing].zone, Zone::Library);
     assert_eq!(runner.state().objects[&own].zone, Zone::Exile);
+}
+
+// CR 406.3a: a card exiled face down has no characteristics, so it isn't a card
+// with warp.
+#[test]
+fn blade_of_the_swarm_cannot_target_a_card_exiled_face_down() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let courier = scenario
+        .add_creature(P1, "Bomat Courier", 1, 1)
+        .as_artifact_creature()
+        .with_subtypes(vec!["Construct"])
+        .from_oracle_text_with_keywords(&["Haste"], BOMAT_COURIER)
+        .id();
+    let hidden = scenario
+        .add_creature_to_library_top(P1, "Bygone Colossus", 9, 9)
+        .as_artifact_creature()
+        .from_oracle_text_with_keywords(&["Warp"], BYGONE_COLOSSUS)
+        .id();
+    // Two face-up cards, since a lone legal target is chosen without a prompt.
+    let face_up = [P0, P1].map(|player| {
+        scenario
+            .add_creature_to_exile(player, "Bygone Colossus", 9, 9)
+            .as_artifact_creature()
+            .from_oracle_text_with_keywords(&["Warp"], BYGONE_COLOSSUS)
+            .id()
+    });
+    // P0's draw for the turn after the attack.
+    scenario.with_library_top(P0, &["Ornithopter"]);
+    let blade = scenario
+        .add_creature_to_hand_from_oracle(P0, "Blade of the Swarm", 3, 1, BLADE_OF_THE_SWARM)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 3,
+        })
+        .id();
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::Black);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(courier, AttackTarget::Player(P0))])
+        .expect("Bomat Courier attacks");
+    runner.resolve_top();
+    let exiled = &runner.state().objects[&hidden];
+    assert_eq!((exiled.zone, exiled.face_down), (Zone::Exile, true));
+
+    for _ in 0..40 {
+        let state = runner.state();
+        if (state.active_player, state.phase) == (P0, Phase::PreCombatMain) {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("players pass until P0's main phase");
+    }
+    assert_eq!(
+        (runner.state().active_player, runner.state().phase),
+        (P0, Phase::PreCombatMain)
+    );
+    runner.cast(blade).commit();
+
+    assert_eq!(offered_trigger_targets(&mut runner, Some(1)), face_up);
 }
 
 // CR 702.1d + CR 115.1d: only the exile clause's targets are checked; "copy it.
