@@ -8897,6 +8897,7 @@ fn refuse_legacy_tracked_set_pick(state: &GameState) -> Result<(), String> {
 const LEGACY_TRACKED_SET_RETURN_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_TRACKED_SET_RETURN: This saved game was made by an earlier version of the game while a spell or ability was still going to return a group of cards to the battlefield. That version could include a card whose earlier return was replaced (for example, a card exiled instead of entering), so that card could come back when it should not. Load a save from before that spell or ability resolved or start a new game.";
 
 /// CR 614.6 + CR 406.7: an older writer kept a member whose return was replaced among "those cards", so a pending read of that set could return it.
+/// The refusal reads every pending ability carrier through [`GameState::for_each_loop_ability_carrier`], never one container.
 fn refuse_legacy_tracked_set_return(state: &GameState) -> Result<(), String> {
     let holds_members = |set: TrackedSetId| {
         state
@@ -8915,14 +8916,14 @@ fn refuse_legacy_tracked_set_return(state: &GameState) -> Result<(), String> {
                     .pending_forwarded_zone_result
                     .is_some()
             });
-    let pending_delayed_return = state.delayed_triggers.iter().any(|delayed| {
-        delayed
-            .ability
+    let mut pending_return = false;
+    state.for_each_loop_ability_carrier(&mut |_, ability| {
+        pending_return |= ability
             .effect
             .zone_move_tracked_set_id()
-            .is_some_and(holds_members)
+            .is_some_and(holds_members);
     });
-    if paused_return || pending_delayed_return {
+    if paused_return || pending_return {
         return Err(LEGACY_TRACKED_SET_RETURN_RESTORE_ERROR.to_string());
     }
     Ok(())

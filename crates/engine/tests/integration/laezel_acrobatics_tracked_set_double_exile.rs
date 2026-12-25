@@ -948,7 +948,7 @@ fn a_v29_save_paused_at_a_tracked_set_returns_replacement_choice_is_refused() {
 fn a_v29_save_after_a_replaced_tracked_set_return_settled_is_refused() {
     let mut wire = frozen_return_choice();
     wire["state"]["resolution_state_version"] = RESOLUTION_STATE_WIRE_VERSION.into();
-    // The current reader resumes a marker without `source_set` exactly as the old writer did.
+    // A marker without `source_set` keeps the replaced member in the set, as the old writer did.
     let mut runner = GameRunner::from_state(restore(wire));
     let (triskelion, priest, bolt) = (ObjectId(1), ObjectId(2), ObjectId(4));
     for (id, name) in [
@@ -987,7 +987,32 @@ fn a_v29_save_after_a_replaced_tracked_set_return_settled_is_refused() {
         .expect("the end-step return names its set");
     assert!(state.tracked_object_sets[&set].contains(&triskelion));
 
-    let mut state = state.clone();
+    assert_refused_as_legacy_return(state.clone());
+
+    runner.advance_to_end_step();
+    let state = runner.state();
+    assert_eq!(state.phase, Phase::End);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(state.delayed_triggers.iter().all(|delayed| delayed
+        .ability
+        .effect
+        .zone_move_tracked_set_id()
+        .is_none()));
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!(
+        state.stack[0]
+            .ability()
+            .and_then(|ability| ability.effect.zone_move_tracked_set_id()),
+        Some(set)
+    );
+    assert!(state.tracked_object_sets[&set].contains(&triskelion));
+    assert_refused_as_legacy_return(state.clone());
+}
+
+fn assert_refused_as_legacy_return(mut state: engine::types::game_state::GameState) {
     state.capture_rng_word_pos();
     let wire = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
     for version in [29, 30] {
