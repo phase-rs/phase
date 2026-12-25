@@ -189,7 +189,9 @@ function shieldTarget({ event, prevented }: StepEffect): TargetRef | null {
   return event.type === "DamageDealt" ? event.data.target : null;
 }
 
-/** The shields that land together on a target share the time until the next one lands there, so none is late for its hit. */
+let lastShieldHit = 0;
+
+/** The shields that land together on a target are one hit's, and share the time until the next one lands there. */
 export function shareShieldTime(steps: readonly AnimationStep[]): void {
   let start = 0;
   const shields = steps.flatMap(({ effects, duration }) => {
@@ -203,7 +205,8 @@ export function shareShieldTime(steps: readonly AnimationStep[]): void {
   for (const { effect, target, landsAt } of shields) {
     const here = shields.filter((other) => sameTarget(other.target, target));
     const next = Math.min(...here.filter((other) => other.landsAt > landsAt).map((other) => other.landsAt));
-    const sharing = here.filter((other) => other.landsAt === landsAt).reduce((sum, other) => sum + other.count, 0);
-    if (next < Infinity) effect.shieldMs = (next - landsAt) / sharing;
+    const together = here.filter((other) => other.landsAt === landsAt);
+    effect.shieldHit = together[0]!.effect.shieldHit ?? (lastShieldHit += 1);
+    if (next < Infinity) effect.shieldMs = (next - landsAt) / together.reduce((sum, other) => sum + other.count, 0);
   }
 }

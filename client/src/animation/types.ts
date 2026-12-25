@@ -102,6 +102,8 @@ export interface StepEffect {
   prevented?: readonly number[];
   /** How long each of its shields has before the next one on the same target, before pace; absent when none follows (`shareShieldTime`). */
   shieldMs?: number;
+  /** Shields with the same number land together, so they take turns; a later hit's take the place of an earlier one's (`shareShieldTime`). */
+  shieldHit?: number;
 }
 
 export interface AnimationStep {

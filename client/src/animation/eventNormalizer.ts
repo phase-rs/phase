@@ -1462,7 +1462,6 @@ export function normalizeEvents(
     steps.push({ effects: [effect], duration: effect.duration });
   }
 
-  shareShieldTime(steps);
   const drawPace = options?.skipDrawMotion ? 0 : pacingMultipliers.effects;
   for (const step of steps) {
     for (const effect of step.effects) {
@@ -1497,6 +1496,8 @@ export function normalizeEvents(
     }
     step.duration = stepDuration(step.effects);
   }
+  // Last: it reads when each step starts.
+  shareShieldTime(steps);
 
   return holdNamedGainsInReportOrder(
     attachTargetsIllegalReports(events, steps, targetsIllegalReports, pacingMultipliers),

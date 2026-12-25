@@ -518,6 +518,15 @@ describe("shareShieldTime", () => {
     expect(there).not.toHaveProperty("shieldMs");
   });
 
+  it("makes shields that land together one hit's, and any other landing a hit of its own", () => {
+    const [first, together, elsewhere, later] = [ME, ME, OTHER, ME].map((target) => damageEffect(target, [1]));
+
+    shareShieldTime([stepOf(500, first!, together!, elsewhere!), stepOf(500, later!)]);
+
+    expect(together!.shieldHit).toBe(first!.shieldHit);
+    expect(new Set([first, elsewhere, later].map((effect) => effect!.shieldHit)).size).toBe(3);
+  });
+
   it("counts a flurry's shields for its player", () => {
     const flurry: StepEffect = {
       event: { type: "GroupedDamageFlurry", data: { player_id: 1, source_ids: [3], total_damage: 0, hit_count: 3 } },

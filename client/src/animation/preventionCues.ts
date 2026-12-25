@@ -16,7 +16,9 @@ export interface PreventionCue {
   id: number;
   /** Who was protected: a target shows one shield at a time. */
   target: TargetRef;
-  /** How long it stands before the next shield on its target may take its place. */
+  /** The hit it belongs to (`StepEffect.shieldHit`). */
+  hit?: number;
+  /** How long it stands before the next shield of its hit takes its place. */
   holdMs: number;
   at: Point;
   /** The protected card: its shield stays on it while it swings or returns. */
@@ -31,7 +33,7 @@ export interface PreventionCue {
   froms: Point[];
   size: number;
   speed: number;
-  /** How long the shield waits for the one before it on its target. */
+  /** How long the shield waits for the one before it of the same hit. */
   waitMs: number;
   /** When it stamps, on the `performance.now` clock. */
   stampsAt: number;
@@ -40,7 +42,7 @@ export interface PreventionCue {
 interface PreventionCueStore {
   cues: PreventionCue[];
   show: (cue: Omit<PreventionCue, "id" | "waitMs" | "stampsAt">) => void;
-  /** The shield stamps: it takes the place of the one before it on its target. */
+  /** The shield stamps: it takes the place of every one before it on its target, also of one still waiting. */
   stamp: (id: number) => void;
   remove: (id: number) => void;
   clear: () => void;
@@ -57,7 +59,8 @@ export const usePreventionCues = create<PreventionCueStore>((set) => ({
   show: (cue) => set(({ cues }) => {
     const now = performance.now();
     const streakMs = streakMsOf(cue);
-    const free = cues.filter(({ target }) => sameTarget(target, cue.target)).map(({ stampsAt, holdMs }) => stampsAt + holdMs);
+    // Never for an earlier hit's shields: the moment of its own hit counts, also when that hit came in an earlier batch.
+    const free = cues.filter(({ hit, target }) => hit === cue.hit && sameTarget(target, cue.target)).map(({ stampsAt, holdMs }) => stampsAt + holdMs);
     const stampsAt = Math.max(now + streakMs, ...free);
     return { cues: [...cues, { ...cue, id: (nextId += 1), waitMs: stampsAt - streakMs - now, stampsAt }] };
   }),

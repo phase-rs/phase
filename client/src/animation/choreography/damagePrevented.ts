@@ -10,5 +10,5 @@ export const presentDamagePrevented: Choreography = (effect, context) => {
   const { event } = effect;
   if (event.type !== "DamagePrevented") return;
   const { target, amount } = event.data;
-  showPreventionShield(context, target, { prevented: [amount], shieldMs: effect.shieldMs });
+  showPreventionShield(context, target, { ...effect, prevented: [amount] });
 };

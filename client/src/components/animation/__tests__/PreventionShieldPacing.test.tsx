@@ -350,6 +350,36 @@ describe("prevention shield pacing", () => {
     }
   });
 
+  it("stamps on its own hit when the hit before came in an earlier engine response", () => {
+    const specs = [61, 62, 63, 64].map((source) => ({ source, power: 1 }));
+    // One response each, as first strike, then regular damage, then triggers report theirs.
+    const responses = specs.map(({ source }, index) => normalizeEvents([
+      shieldReport({ Player: 1 }, source, index + 1, 1),
+      // The third hit has a second shield, which would still be waiting when the fourth lands.
+      ...(index === 2 ? [shieldReport({ Player: 1 }, source, 9, 1, 100)] : []),
+    ], { preEventState: stateWithAttackers(specs), pacingMultipliers: PACING }));
+    const steps = responses.flat();
+    expect(steps).toHaveLength(4);
+
+    const source = sourceElement();
+    const { container } = render(<PreventionShieldLayer />);
+    try {
+      const timeline = play(steps, container, source);
+      const gaps = timeline.landings.slice(1).map((landing, index) => landing - timeline.landings[index]!);
+      // Nothing in a response tells its last shield about the next hit, so each asks for its full time.
+      for (const gap of gaps) expect(gap).toBeLessThan(PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE);
+      expect(timeline.samples.every((sample) => sample.readable.length <= 1)).toBe(true);
+      const readable = readableCueIds(timeline.samples).map((id) => cuesCreated(timeline.samples).find((cue) => cue.id === id)!);
+      expect(readable.map(({ amount }) => amount)).toEqual([1, 2, 3, 4]);
+      for (const [index, cue] of readable.entries()) {
+        expect(cue.stampsAt - timeline.origin).toBeGreaterThanOrEqual(timeline.landings[index]!);
+        expect(cue.stampsAt - timeline.origin).toBeLessThanOrEqual(timeline.landings[index]! + 10);
+      }
+    } finally {
+      source.remove();
+    }
+  });
+
   it("lets two different targets keep their own shields and takes neither away", () => {
     const specs = [
       { source: 41, power: 2 },

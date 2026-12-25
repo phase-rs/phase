@@ -14,15 +14,16 @@ type ShieldContext = Pick<ChoreographyContext, "classic" | "pace" | "reduceMotio
 
 /**
  * CR 615: the shields over a creature or player whose damage was prevented, one
- * after another, each with its reported amount struck through. The next one waits
- * until the one before fades, or gives way to a hit that lands sooner (`shieldMs`).
+ * after another, each with its reported amount struck through. Those of one hit take
+ * turns: each waits until the one before fades, or sooner when another hit follows
+ * (`shieldMs`). A later hit's shield never waits.
  * `streaksFrom` names sources nothing else showed on their way: each sends a
  * streak with the first shield.
  */
 export function showPreventionShield(
   { classic, pace, reduceMotion }: ShieldContext,
   target: TargetRef,
-  { prevented = [], shieldMs = Infinity }: Pick<StepEffect, "prevented" | "shieldMs">,
+  { prevented = [], shieldMs = Infinity, shieldHit }: Pick<StepEffect, "prevented" | "shieldMs" | "shieldHit">,
   streaksFrom: readonly ObjectId[] = [],
 ): void {
   if (!(pace > 0)) return;
@@ -38,6 +39,6 @@ export function showPreventionShield(
   const size = card ? Math.max(MIN_SIZE, Math.min(MAX_SIZE, Math.min(card.width, card.height * 1.6) / 2)) : PLAYER_SIZE;
   const holdMs = Math.min(PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE, shieldMs) * pace;
   prevented.filter((amount) => amount > 0).forEach((amount, index) => {
-    usePreventionCues.getState().show({ target, holdMs, at, ...("Object" in target && { on: target.Object }), drop: card ? card.height * CARD_DROP : 0, underBar: "Player" in target, amount, froms: index === 0 ? froms : [], size, speed: pace });
+    usePreventionCues.getState().show({ target, hit: shieldHit, holdMs, at, ...("Object" in target && { on: target.Object }), drop: card ? card.height * CARD_DROP : 0, underBar: "Player" in target, amount, froms: index === 0 ? froms : [], size, speed: pace });
   });
 }
