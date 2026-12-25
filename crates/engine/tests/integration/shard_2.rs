@@ -32,6 +32,7 @@ mod activation_cost_committed_cancel;
 mod activation_cost_reduction_election;
 mod activation_cost_target_settlement;
 mod activation_manual_mana_payment;
+mod activation_prohibition_other_zones;
 mod activation_tally_announced_carrier;
 mod ad_nauseam_repeat;
 mod adamant_enters_with_leading_if_gate;
