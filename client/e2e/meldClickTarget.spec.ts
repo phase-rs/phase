@@ -523,11 +523,17 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     picked.push({ Object: CARD });
     await expect.poll(picks, "card CARD near the top of its new overhang").toEqual(picked);
     await page.waitForTimeout(250);
-    expect(await page.evaluate(([x, y]) =>
-      Number(document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-permanent-card]")?.dataset.permanentCard),
-    at.above), "what lies just above the box").toBe(RANCOR);
-    // No tap there: one pixel from the tile's edge the browser moves a touch onto the tile.
-    await page.touchscreen.tap(...edge);
+    const ownerAt = (point: [number, number]) => page.evaluate(([x, y]) =>
+      Number(document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-permanent-card]")?.dataset.permanentCard), point);
+    expect(await ownerAt(at.above), "what lies just above the box").toBe(RANCOR);
+    expect(await ownerAt(edge), "what lies on the exposed strip").toBe(RANCOR);
+    // The taps go one pixel further out than those points: a touch has a radius, and at this size the
+    // browser gives one that starts a pixel from the edge to the grown click area.
+    await page.touchscreen.tap(at.above[0] + 1, at.above[1]);
+    picked.push({ Object: RANCOR });
+    await expect.poll(picks, "card RANCOR beside the tile, above the box").toEqual(picked);
+    await page.waitForTimeout(250);
+    await page.touchscreen.tap(edge[0] + 1, edge[1]);
     picked.push({ Object: RANCOR });
     await expect.poll(picks, "card RANCOR on the exposed strip").toEqual(picked);
   });
