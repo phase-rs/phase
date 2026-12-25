@@ -2,7 +2,6 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import {
-  BOARD_CAST_MS,
   BOARD_LAND_MS,
   BOARD_LAND_PRESS_PEAK_MS,
   boardFlightMs,
