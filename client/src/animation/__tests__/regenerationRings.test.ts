@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { defaultPacingMultipliers } from "../../adapter/types.ts";
+import { defaultPacingMultipliers } from "../types.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { cancelPresentationTails } from "../presentationTail.ts";
 import {
