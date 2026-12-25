@@ -385,11 +385,14 @@ async function ringUp(page: Page, waitingFor?: Json) {
 /** Slides the Boa under the centre of `target`, then reports what is painted there, with the
  *  ring made hittable for one look and untouched again after it. */
 async function coverWithRing(page: Page, target: Locator) {
+  // A dialog still sliding in would leave the point behind: wait until the target holds still.
+  await target.click({ trial: true });
   await target.evaluate((node, boa) => {
     const card = document.querySelector<HTMLElement>(`[data-permanent-card="${boa}"]`)!;
     const to = node.getBoundingClientRect();
     const from = card.getBoundingClientRect();
     card.style.translate = `${to.x + to.width / 2 - (from.x + from.width / 2)}px ${to.y + to.height / 2 - (from.y + from.height / 2)}px`;
+    node.setAttribute("data-click-target", "");
     node.addEventListener("click", () => { node.setAttribute("data-clicked-under-ring", ""); }, { capture: true });
   }, BOA);
   const box = (await target.boundingBox())!;
@@ -401,8 +404,11 @@ async function coverWithRing(page: Page, target: Locator) {
     ring.style.pointerEvents = "auto";
     const top = document.elementFromPoint(x, y);
     ring.style.pointerEvents = own;
-    return top?.closest(ringSelector) ? "ring" : "under something";
-  }, { ...point, ringSelector: RING }), { message: "the ring paints above it", timeout: 3_000 }).toBe("ring");
+    if (!top?.closest(ringSelector)) return "under something";
+    const reached = document.elementFromPoint(x, y)?.closest("[data-click-target]");
+    return reached ? "ring above, click reaches it" : "ring above, click lands elsewhere";
+  }, { ...point, ringSelector: RING }), { message: "the ring paints above it and takes no click", timeout: 3_000 })
+    .toBe("ring above, click reaches it");
   return point;
 }
 
