@@ -780,6 +780,101 @@ for (const [name, width, height, hasTouch] of [
   });
 }
 
+/** Keep the first new order of the hand from the engine until `releaseReorder` is called. */
+async function holdFirstReorder(page: Page) {
+  await page.addInitScript(() => {
+    const send = Worker.prototype.postMessage as (...args: unknown[]) => void;
+    let seen = false;
+    const held: (() => void)[] = [];
+    Object.assign(window, { heldReorders: held, releaseReorder: () => held.forEach((post) => post()) });
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      const message = args[0] as { type?: string; request?: { command?: { kind?: string; action?: { type?: string } } } } | null;
+      const command = message?.type === "mutateLocal" ? message.request?.command : undefined;
+      if (!seen && command?.kind === "action" && command.action?.type === "ReorderHand") {
+        seen = true;
+        held.push(() => send.apply(this, args));
+        return;
+      }
+      send.apply(this, args);
+    } as typeof Worker.prototype.postMessage;
+  });
+}
+
+test.describe("desktop, a second drop during the first flight", () => {
+  test.use({ viewport: { width: 1920, height: 1080 } });
+
+  test("a card still on its way goes straight to the slot a second drop gives it", async ({ page }) => {
+    // Stepped frame by frame, so that a slow machine still makes the second drop in time.
+    await page.clock.install();
+    await holdFirstReorder(page);
+    await loadHand(page, 2);
+    const order = await shownHand(page);
+    const [first, second, third, other, flying] = order;
+    const cardWidth = (await restingBox(page, flying)).width;
+    /** The middle of a card's face, across the hand. */
+    const faceX = (id: number) => page.evaluate((id) => {
+      const face = document.querySelector(`[data-hand-card][data-object-id="${id}"] [data-hand-card-face]`)!.getBoundingClientRect();
+      return face.left + face.width / 2 - document.querySelector("[data-player-hand]")!.getBoundingClientRect().left;
+    }, id);
+    const centre = async (id: number) => {
+      const box = (await page.locator(`[data-hand-card][data-object-id="${id}"] [data-hand-card-face]`).boundingBox())!;
+      return box.x + box.width / 2;
+    };
+    await restingBox(page, third);
+    const thirdSlot = await faceX(third);
+
+    // Held at its left edge just short of the middle of the second card, it has a long way left to go.
+    const from = await pointOn(page, flying);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(await centre(second) - 5, from.y, { steps: 12 });
+    await page.waitForTimeout(500);
+    await page.mouse.move(await centre(second) - 5, from.y, { steps: 4 });
+    await page.waitForTimeout(500);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
+
+    /** Let go, and step to the frame that shows the new order. The card's place one frame before it. */
+    const drop = async (expected: number[]) => {
+      await page.mouse.up();
+      let before = await faceX(flying);
+      for (let i = 0; i < 10 && (await shownHand(page)).join() !== expected.join(); i++) {
+        before = await faceX(flying);
+        await page.clock.runFor(16);
+      }
+      expect(await shownHand(page)).toEqual(expected);
+      return before;
+    };
+    await drop([first, flying, second, third, other]);
+    const grab = await pointOn(page, other);
+    // Just short of the middle of the first card, so in front of it.
+    const target = await centre(first) - 5;
+    await page.mouse.move(grab.x, grab.y);
+    await page.mouse.down();
+    for (const part of [0.5, 1]) {
+      await page.mouse.move(grab.x + (target - grab.x) * part, grab.y);
+      await page.clock.runFor(16);
+    }
+    const before = await drop([other, first, flying, second, third]);
+
+    const path = [await faceX(flying)];
+    expect(Math.abs(path[0] - before), "it starts from where it is painted").toBeLessThan(cardWidth / 4);
+    for (let i = 0; i < 90; i++) {
+      await page.clock.runFor(16);
+      path.push(await faceX(flying));
+    }
+    const walked = path.slice(1).reduce((sum, x, i) => sum + Math.abs(x - path[i]), 0);
+    expect(walked - Math.abs(path[path.length - 1] - path[0]), "it turned round on its way").toBeLessThan(cardWidth / 10);
+    expect(Math.abs(path[path.length - 1] - thirdSlot), "it rests in its latest slot").toBeLessThan(2);
+
+    // All of it before the engine answered the first drop. That answer changes nothing on screen.
+    expect(await page.evaluate(() => (window as unknown as { heldReorders: unknown[] }).heldReorders.length)).toBe(1);
+    await page.clock.resume();
+    await page.evaluate(() => (window as unknown as { releaseReorder: () => void }).releaseReorder());
+    await page.waitForTimeout(1000);
+    expect(await shownHand(page)).toEqual([other, first, flying, second, third]);
+  });
+});
+
 for (const seats of [2, 4]) {
   test.describe(`${seats} players, iPad portrait, touch hold`, () => {
     test.use({ viewport: { width: 768, height: 1024 }, hasTouch: true });

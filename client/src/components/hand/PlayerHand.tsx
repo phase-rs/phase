@@ -595,9 +595,9 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   );
 
   const commitHandReorder = useCallback(
-    (objectId: number, point: { x: number; y: number }) => {
+    (objectId: number, point: { x: number; y: number }): boolean => {
       const container = handContainerRef.current;
-      if (!hand || !container) return;
+      if (!hand || !container) return false;
       const targetSlot = computeHandInsertionSlot(readHandRects(container), point.x, objectId);
       // Reorder is suppressed while a cast is in progress (`pendingObjectId`)
       // OR while the hand is sorted/filtered (`organizeActive`): in both cases
@@ -646,7 +646,9 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
           void dispatchAction({ type: "ReorderHand", data: { order } }, playerId).then(answered, answered);
         };
         if (orders.sent === null) send(nextOrder);
+        return true;
       }
+      return false;
     },
     [hand, playerId, reorderLocked, organizeActive, motionEnabled, insertionSlotMV],
   );
@@ -1236,8 +1238,8 @@ interface HandCardProps {
   ) => CardRelease;
   /** The card's play submission, with its settlement (null = choice modal). */
   commitPlay: (objectId: number) => Promise<DispatchOutcome | null>;
-  /** The hand reorder commit (no settlement: the gesture ends at once). */
-  commitReorder: (objectId: number, point: { x: number; y: number }) => void;
+  /** The hand reorder commit (no settlement: the gesture ends at once). Whether it changed the order. */
+  commitReorder: (objectId: number, point: { x: number; y: number }) => boolean;
   /** A board choice overlay owns the board. */
   disabled: boolean;
   onDrag: (objectId: number, info: PanInfo) => void;
