@@ -7643,8 +7643,18 @@ impl ResolvedAbility {
                 bind(child, actor, cause);
             }
         }
-        let cause = self.context.resolving_controller.unwrap_or(self.controller);
+        let cause = self.cause_controller();
         bind(self, player, cause);
+    }
+
+    /// CR 109.5 + CR 608.2: The controller of the resolving spell or ability,
+    /// who is the cause of everything this instruction makes a player do.
+    /// `controller` names the acting player instead once an instruction is
+    /// bound to a participant (`bind_resolution_actor_recursive`), so every
+    /// "spells and abilities your opponents control can't cause you to ..."
+    /// check reads the cause here.
+    pub(crate) fn cause_controller(&self) -> PlayerId {
+        self.context.resolving_controller.unwrap_or(self.controller)
     }
 
     /// CR 608.2: Rebind the acting controller across this ability and every

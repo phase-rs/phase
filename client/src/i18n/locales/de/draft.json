@@ -163,6 +163,18 @@
     "draftSet": "{{name}} draften",
     "fillRemaining_one": "Letzten Booster mit {{name}} füllen",
     "fillRemaining_other": "Restliche {{count}} Booster mit {{name}} füllen",
+    "searchPlaceholder": "Nach Setname oder -kürzel suchen",
+    "filterLabel": "Sets filtern",
+    "noMatches": "Keine passenden Sets.",
+    "categories": {
+      "all": "Alle",
+      "recent": "Neueste",
+      "standard": "Standard",
+      "masters": "Masters",
+      "remastered": "Remastered"
+    },
+    "fillTile": "{{count}}× füllen",
+    "fillOpenPacks": "{{count}} offene Booster mit {{name}} füllen",
     "startDraft": "Draft starten",
     "startSealed": "Sealed starten"
   },

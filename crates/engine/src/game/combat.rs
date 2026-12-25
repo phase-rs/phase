@@ -14056,6 +14056,26 @@ pub fn prune_attackers_not_in_play(state: &mut GameState) {
     }
 }
 
+/// CR 702.3b: the creatures `player` controls that defender doesn't keep from
+/// attacking. Tapped and summoning-sick creatures are included. CR 702.26b: a
+/// phased-out creature is treated as though it doesn't exist.
+pub fn creatures_not_held_by_defender(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
+    let gates = CombatStaticGates::compute(state);
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            state.objects.get(id).is_some_and(|obj| {
+                obj.controller == player
+                    && obj.card_types.core_types.contains(&CoreType::Creature)
+                    && !obj.is_phased_out()
+                    && creature_can_attack_despite_defender(state, obj, &gates, None)
+            })
+        })
+        .collect()
+}
+
 /// Check if the active player controls any creatures that could legally attack.
 pub fn has_potential_attackers(state: &GameState) -> bool {
     let active = state.active_player;
@@ -14087,6 +14107,7 @@ pub fn has_potential_attackers(state: &GameState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::game_object::{PhaseOutCause, PhaseStatus};
     use crate::game::zones::create_object;
     use crate::parser::oracle_static::{parse_static_line, parse_static_line_multi};
     use crate::types::ability::{
@@ -17498,12 +17519,12 @@ mod tests {
     }
 
     /// THE STANDING INVARIANT: every caller of
-    /// `creature_can_attack_despite_defender` is enumerated; **exactly four pass
+    /// `creature_can_attack_despite_defender` is enumerated; **exactly five pass
     /// the literal `None`, exactly one passes any other expression, and that one
     /// lies inside `fn attacker_can_attack_target`.**
     ///
     /// The row counts the COMPLEMENT of `None`, not occurrences of `Some(` — the
-    /// drift shape it must catch is a FIFTH site written
+    /// drift shape it must catch is a NEW site written
     /// `creature_can_attack_despite_defender(state, obj, gates, maybe_target)`
     /// with a bound `Option<AttackTarget>`, which contains no literal `Some(` at
     /// all. Any argument expression that is not the literal `None` is a
@@ -17520,6 +17541,7 @@ mod tests {
     /// | `creature_must_attack_with_attackable_targets_gated` | literal `None` |
     /// | `team_eligible_attacker_ids` | literal `None` |
     /// | `has_potential_attackers` | literal `None` |
+    /// | `creatures_not_held_by_defender` | literal `None` |
     /// | `attacker_can_attack_target` | **`Some(target)`** |
     #[test]
     fn exactly_one_defender_permission_caller_binds_a_target() {
@@ -17549,8 +17571,8 @@ mod tests {
         // (a) the total.
         assert_eq!(
             calls.len(),
-            5,
-            "exactly five call sites must exist; got {calls:?}"
+            6,
+            "exactly six call sites must exist; got {calls:?}"
         );
         for (_, args) in &calls {
             assert_eq!(
@@ -17568,13 +17590,13 @@ mod tests {
         // (b) + (c).
         assert_eq!(
             creature_level.len(),
-            4,
-            "exactly FOUR creature-level sites must pass the literal `None`; got {calls:?}"
+            5,
+            "exactly FIVE creature-level sites must pass the literal `None`; got {calls:?}"
         );
         assert_eq!(
             binding.len(),
             1,
-            "exactly ONE site may bind a target — a fifth would reconstitute the \
+            "exactly ONE site may bind a target — a second would reconstitute the \
              second pairability predicate PR #8900 removed; got {binding:?}"
         );
         // (d) and it is the per-pairing authority.
@@ -17611,6 +17633,51 @@ mod tests {
         assert_ne!(
             model.legal_targets[&wall], attackable,
             "control: the per-pairing authority really narrowed the target set"
+        );
+    }
+
+    /// CR 702.3b: defender keeps a creature out of the list unless a permission
+    /// covers it; being tapped doesn't. CR 702.26b: phased out does.
+    #[test]
+    fn creatures_not_held_by_defender_honours_attack_permissions() {
+        let player = PlayerId(0);
+        let mut state = setup();
+        let wall = dp_create_defender(&mut state, player, "Wall of Omens");
+        let permitted = dp_create_defender(&mut state, player, "Demon Wall");
+        let bears = create_creature(&mut state, player, "Grizzly Bears", 2, 2);
+        create_creature(&mut state, PlayerId(1), "Hill Giant", 3, 3);
+        state.objects.get_mut(&bears).unwrap().tapped = true;
+        assert_eq!(creatures_not_held_by_defender(&state, player), [bears]);
+
+        // Assault Formation's activated grant: the permission sits on its target.
+        dp_push_static(&mut state, permitted, dp_intrinsic_permission(None));
+        crate::game::layers::evaluate_layers(&mut state);
+        assert_eq!(
+            creatures_not_held_by_defender(&state, player),
+            [permitted, bears]
+        );
+
+        let felothar = create_creature(&mut state, player, "Felothar the Steadfast", 0, 5);
+        dp_push_static(
+            &mut state,
+            felothar,
+            parse_static_line(
+                "Creatures you control can attack as though they didn't have defender.",
+            )
+            .expect("Felothar's permission parses"),
+        );
+        crate::game::layers::evaluate_layers(&mut state);
+        assert_eq!(
+            creatures_not_held_by_defender(&state, player),
+            [wall, permitted, bears, felothar]
+        );
+
+        state.objects.get_mut(&bears).unwrap().phase_status = PhaseStatus::PhasedOut {
+            cause: PhaseOutCause::Directly,
+        };
+        assert_eq!(
+            creatures_not_held_by_defender(&state, player),
+            [wall, permitted, felothar]
         );
     }
 
