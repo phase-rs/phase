@@ -16,13 +16,22 @@ use crate::types::ability::{AbilityTag, AggregateFunction, ObjectProperty, PtVal
 use crate::types::card_type::CoreType;
 use crate::types::counter::{CounterType, KEYWORD_COUNTERS};
 use crate::types::keywords::KeywordKind;
-use crate::types::mana::{ManaCost, ManaCostShard};
+use crate::types::mana::{ManaCost, ManaCostShard, ManaType};
 use crate::types::player::PlayerCounterKind;
 
 pub use crate::types::text_grammar::parse_color;
 use crate::types::text_grammar::parse_digit_number;
 pub use crate::types::text_grammar::parse_number;
 pub(crate) use crate::types::text_grammar::parse_your_commanders_color_identity;
+
+/// CR 106.1b: a mana type word names one of the five colors or colorless.
+pub(crate) fn parse_mana_type_word(input: &str) -> OracleResult<'_, ManaType> {
+    alt((
+        value(ManaType::Colorless, tag("colorless")),
+        map(parse_color, ManaType::from),
+    ))
+    .parse(input)
+}
 
 /// CR 702.8a: Flash is a static ability that functions in every zone from
 /// which its card could be played.
