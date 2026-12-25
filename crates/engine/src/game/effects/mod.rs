@@ -45717,7 +45717,7 @@ mod tests {
             crate::types::ability::CastManaSpentMetric::Total,
             crate::types::ability::CastManaSpentMetric::DistinctColors,
             crate::types::ability::CastManaSpentMetric::OfColor {
-                color: crate::types::mana::ManaColor::Green,
+                color: crate::types::mana::ManaType::Green,
             },
             crate::types::ability::CastManaSpentMetric::FromSource {
                 source_filter: TargetFilter::Typed(TypedFilter::land()),

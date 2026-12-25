@@ -64,11 +64,7 @@ pub(crate) fn try_parse_transform_unspent_mana_static(
         let (input, _) =
             tag::<_, _, OracleError<'_>>("if you would lose unspent mana, that mana becomes ")
                 .parse(input)?;
-        let (input, to) = alt((
-            value(ManaType::Colorless, tag("colorless")),
-            map(nom_primitives::parse_color, ManaType::from),
-        ))
-        .parse(input)?;
+        let (input, to) = nom_primitives::parse_mana_type_word(input)?;
         let (input, _) = tag(" instead").parse(input)?;
         let (input, _) = opt(tag(".")).parse(input)?;
         eof(input)?;
