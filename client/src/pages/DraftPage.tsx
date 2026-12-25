@@ -734,7 +734,9 @@ export function DraftPage() {
   }), [handleWorkspacePreferencesChange, workspacePreferences]);
 
   return (
-    <div ref={scrollRootRef} className={`menu-scene relative flex flex-col ${scrollsInPage && fillEmbeddedHeight ? "overflow-y-auto" : "overflow-hidden"} ${fillEmbeddedHeight ? "h-full min-h-0 flex-1" : phoneLayout && phase === "drafting" && introDismissed ? "h-dvh min-h-0 overscroll-none" : tabletLayout && phase === "drafting" && introDismissed ? "h-full min-h-0" : "min-h-screen"}`}>
+    // Setup clips only sideways: `overflow-hidden` would make this a scroll
+    // container and unstick the set picker's pack bar.
+    <div ref={scrollRootRef} className={`menu-scene relative flex flex-col ${scrollsInPage && fillEmbeddedHeight ? "overflow-y-auto" : phase === "setup" ? "overflow-x-clip" : "overflow-hidden"} ${fillEmbeddedHeight ? "h-full min-h-0 flex-1" : phoneLayout && phase === "drafting" && introDismissed ? "h-dvh min-h-0 overscroll-none" : tabletLayout && phase === "drafting" && introDismissed ? "h-full min-h-0" : "min-h-screen"}`}>
       <ScreenChrome onBack={() => navigate("/draft")} />
       {phase === "drafting" && introDismissed && (
         <HoverCardPreview

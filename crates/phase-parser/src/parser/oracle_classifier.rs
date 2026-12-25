@@ -704,6 +704,13 @@ pub(crate) fn is_static_pattern(lower: &str) -> bool {
         return true;
     }
 
+    // CR 611.3a + CR 613.1d: "<permanents you control> and <type> cards you own
+    // that aren't on the battlefield are <subtype>s in addition to their other
+    // types" (Dune Chanter) is a continuous type change, not a spell effect.
+    if super::oracle_static::is_compound_owned_card_type_static(lower) {
+        return true;
+    }
+
     if STATIC_CONTAINS_PATTERNS
         .iter()
         .any(|pattern| scan_contains(lower, pattern))
