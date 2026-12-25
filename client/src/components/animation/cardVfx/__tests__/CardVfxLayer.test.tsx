@@ -29,6 +29,7 @@ import {
   RESOLVE_FLIGHT_MS,
   SETTLE_MS,
 } from "../cardFlight.ts";
+import type { CardPose } from "../cardAnchors.ts";
 import type { CardFlightRoute, CardFlightSpec, SweepSpec } from "../cardFlightSpecs.ts";
 import { QUIET_REMOVAL_DRAIN_MS, QUIET_REMOVAL_FLIGHT_MS, QUIET_REMOVAL_GROW, QUIET_REMOVAL_LEAD_MS,
   QUIET_REMOVAL_LIFT_MS, QUIET_REMOVAL_LIFT_PX } from "../../../../animation/quietRemoval.ts";
@@ -227,11 +228,15 @@ function drawSpec(objectId: number, cardName = "Forest"): CardFlightSpec {
   };
 }
 
-function committedBoard(specification: CardFlightSpec, mode: NonNullable<CardFlightSpec["board"]>["mode"]) {
+function committedBoard(
+  specification: CardFlightSpec,
+  mode: NonNullable<CardFlightSpec["board"]>["mode"],
+  destination?: CardPose,
+) {
   const controller = new AbortController();
   const complete = vi.fn();
   const from = { x: 70, y: 140, w: 80, h: 112, angleDeg: 0 };
-  const to = { x: 270, y: 360, w: 98, h: 63, angleDeg: 90 };
+  const to = { ...(destination ?? { x: 270, y: 360, w: 98, h: 63, angleDeg: 90 }) };
   const board = { mode, from, aim: () => to, signal: controller.signal, complete };
   return { flight: { ...specification, board }, to, controller, complete };
 }
@@ -298,6 +303,56 @@ const hasVisible = (call: RendererCall, name: string) =>
   call.children?.some((child) => child.name === name && child.visible) ?? false;
 
 const flightRenders = () => calls("render").filter((call) => hasVisible(call, "card-flight"));
+
+function visibleDust(call: RendererCall | undefined) {
+  return call?.children?.filter((child) => child.name === "landing-dust" && child.visible) ?? [];
+}
+
+function dustRenders() {
+  return calls("render").filter((call) => hasVisible(call, "landing-dust"));
+}
+
+function dustSpecks(): number | undefined {
+  const call = [...calls("render")].reverse().find((entry) => hasVisible(entry, "landing-dust"));
+  if (!call) return undefined;
+  return visibleDust(call).reduce(
+    (total, child) => total + (child.object as Points).geometry.getAttribute("position").count,
+    0,
+  );
+}
+
+function dustClouds(): number {
+  return new Set(dustRenders().flatMap((call) => visibleDust(call).map((child) => child.object))).size;
+}
+
+/** The CSS-space centre and spans of the newest visible dust's sampled outline. */
+function dustFootprint() {
+  const call = [...calls("render")].reverse().find((entry) => hasVisible(entry, "landing-dust"));
+  const dust = call ? visibleDust(call)[0] : undefined;
+  if (!dust) throw new Error("no landing dust");
+  const positions = (dust.object as Points).geometry.getAttribute("position");
+  let x = 0;
+  let y = 0;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < positions.count; i += 1) {
+    const px = positions.getX(i);
+    const py = -positions.getY(i);
+    x += px;
+    y += py;
+    minX = Math.min(minX, px);
+    maxX = Math.max(maxX, px);
+    minY = Math.min(minY, py);
+    maxY = Math.max(maxY, py);
+  }
+  return { x: x / positions.count, y: y / positions.count, width: maxX - minX, height: maxY - minY };
+}
+
+function noDustSeen(): boolean {
+  return !calls("render").some((call) => hasVisible(call, "landing-dust"));
+}
 
 function veiled(objectId: number) {
   return useAnimationStore.getState().flightVeiledObjectIds.has(objectId);
@@ -1159,13 +1214,26 @@ describe("CardVfxLayer present contract", () => {
         lastCommittedSeq: state.lastCommittedSeq + 1,
       }));
     });
-    await advance(RESOLVE_FLIGHT_MS + SETTLE_MS + 5 * FRAME_MS);
+    // Under the veil, in the middle of the settle: nothing has been kicked up yet.
+    await advance(RESOLVE_FLIGHT_MS + 3 * FRAME_MS);
+    expect(veiled(X)).toBe(true);
+    expect(noDustSeen()).toBe(true);
+
+    // Frame by frame to the release, which drops the veil: the dust is raised in that frame.
+    for (let i = 0; i < 20 && veiled(X); i += 1) {
+      expect(noDustSeen()).toBe(true);
+      await frames(1);
+    }
     expect(veiled(X)).toBe(false);
 
-    const dustRenders = calls("render").filter((call) => hasVisible(call, "landing-dust"));
-    expect(dustRenders.length > 0).toBe(dusty);
+    // The mana value is absent, so the default landing raises 70 specks.
+    expect(dustRenders().length > 0).toBe(dusty);
+    if (dusty) {
+      expect(dustClouds()).toBe(1);
+      expect(dustSpecks()).toBe(70);
+    }
     // One landing, one dust cloud; it clears itself and the loop goes idle.
-    for (const call of dustRenders) {
+    for (const call of dustRenders()) {
       expect(call.children?.filter((child) => child.name === "landing-dust")).toHaveLength(1);
     }
     await advance(1000);
@@ -1775,31 +1843,14 @@ describe("CardVfxLayer landing dust", () => {
   // Frames from a flight's first drawn frame (elapsed 0) to its touchdown and release.
   const TOUCHDOWN_FRAME = Math.ceil(BOARD_LAND_MS / FRAME_MS);
   const RELEASE_FRAME = Math.ceil((BOARD_LAND_MS + BOARD_LAND_PRESS_MS) / FRAME_MS);
-
-  function visibleDust(call: RendererCall | undefined) {
-    return call?.children?.filter((child) => child.name === "landing-dust" && child.visible) ?? [];
-  }
-
-  function dustRenders() {
-    return calls("render").filter((call) => hasVisible(call, "landing-dust"));
-  }
-
-  function dustSpecks(): number | undefined {
-    const call = [...calls("render")].reverse().find((entry) => hasVisible(entry, "landing-dust"));
-    if (!call) return undefined;
-    return visibleDust(call).reduce(
-      (total, child) => total + (child.object as Points).geometry.getAttribute("position").count,
-      0,
-    );
-  }
-
-  function dustClouds(): number {
-    return new Set(dustRenders().flatMap((call) => visibleDust(call).map((child) => child.object))).size;
-  }
-
-  function noDustSeen(): boolean {
-    return !calls("render").some((call) => hasVisible(call, "landing-dust"));
-  }
+  type Arrival = { kind: "library" | "token" | "effect-put"; route: CardFlightRoute; name: string; manaValue: number; specks: number };
+  const ARRIVALS: Arrival[] = [
+    // Colossal Dreadmaw — {4}{G}{G}. Raise the Alarm's Soldier token is a 1/1 with mana value 0.
+    { kind: "library", route: { from: "Library", to: "Battlefield", ownerId: 0 }, name: "Colossal Dreadmaw", manaValue: 6, specks: 150 },
+    { kind: "token", route: { from: "Stack", to: "Battlefield", ownerId: 0 }, name: "Soldier", manaValue: 0, specks: 70 },
+    // Hill Giant — {3}{R}. An effect puts it onto the battlefield from exile.
+    { kind: "effect-put", route: { from: "Exile", to: "Battlefield", ownerId: 0 }, name: "Hill Giant", manaValue: 4, specks: 110 },
+  ];
 
   function seedTable(
     objectId: number,
@@ -1824,13 +1875,14 @@ describe("CardVfxLayer landing dust", () => {
   /** Presents a committed board landing and waits for its first drawn frame (elapsed 0). */
   async function boardLanding(
     present: Present,
-    { id = X, name, manaValue, controller = 0, players = [0, 1] as number[] }:
-      { id?: number; name: string; manaValue: number; controller?: number; players?: number[] },
+    { id = X, name, manaValue, controller = 0, players = [0, 1] as number[], destination }:
+      { id?: number; name: string; manaValue: number; controller?: number; players?: number[]; destination?: CardPose },
   ) {
     seedTable(id, { manaValue, controller, players });
-    const { flight, controller: abort, complete } = committedBoard(
+    const { flight, controller: abort, complete, to } = committedBoard(
       spec(id, RESOLVE, { startFace: face(id, name), endFace: face(id, name) }, 0),
       "resolve-permanent",
+      destination,
     );
     commitEngine();
     canvas().getBoundingClientRect = () => new DOMRect(10, 20, 800, 600);
@@ -1840,7 +1892,7 @@ describe("CardVfxLayer landing dust", () => {
     if (!loader) throw new Error("no face loader");
     await act(async () => { fireEvent.load(loader); });
     await frames(1);
-    return { abort, classic, complete };
+    return { abort, classic, complete, to };
   }
 
   it("raises one dust cloud on the touchdown frame of a resolve-permanent flight, and none when aborted", async () => {
@@ -1882,6 +1934,119 @@ describe("CardVfxLayer landing dust", () => {
     expect(dustClouds()).toBe(1);
   });
 
+  it("places a resolve-permanent landing's dust at the footprint of the touchdown frame when the target moves after the last travel frame", async () => {
+    // A committed board flight captures a pose at touchdown; if the target
+    // moved after the last travel frame, dust must start under the new one.
+    const { present } = await readyLayer();
+    const landed = await boardLanding(present, {
+      id: X, name: "Colossal Dreadmaw", manaValue: 6,
+      destination: { x: 270, y: 360, w: 98, h: 63, angleDeg: 90 },
+    });
+    await frames(TOUCHDOWN_FRAME - 1);
+    expect(noDustSeen()).toBe(true);
+
+    // Move the destination between the last travel frame and touchdown.
+    landed.to.x = 520;
+    landed.to.y = 180;
+    await frames(1);
+
+    expect(noDustSeen()).toBe(false);
+    const footprint = dustFootprint();
+    // Canvas origin is (10, 20): the new local footprint is (510, 160) CSS y.
+    expect(Math.abs(footprint.x - 510)).toBeLessThan(35);
+    expect(Math.abs(footprint.y - 160)).toBeLessThan(35);
+    expect(Math.hypot(footprint.x - 260, footprint.y - 340)).toBeGreaterThan(100);
+    // A 98 × 63 target turned 90°: its dust outline spans 63 across and 98 down.
+    expect(footprint.width).toBeGreaterThan(56);
+    expect(footprint.width).toBeLessThanOrEqual(63.01);
+    expect(footprint.height).toBeGreaterThan(88);
+    expect(footprint.height).toBeLessThanOrEqual(98.01);
+    const card = last(flightRenders())?.children?.find((child) => child.name === "card-flight");
+    expect(card?.position[0]).toBeCloseTo(510, 1);
+    expect(-(card?.position[1] ?? NaN)).toBeCloseTo(160, 1);
+  });
+
+  it.each(ARRIVALS)(
+    "gives a $kind arrival on a 4:3 art-crop tile one dust cloud of its mana value's size on the first unveiled frame",
+    async (arrival) => {
+      const split = document.createElement("div");
+      split.setAttribute("data-split-seats", "");
+      document.body.appendChild(split);
+      split.appendChild(anchor({ "data-play-surface": "0" }, 50, 100));
+      split.appendChild(anchor({ "data-play-surface": "2" }, 150, 100));
+      const ownArea = anchor({ "data-play-surface": "1" }, 50, 400);
+      document.body.appendChild(ownArea);
+      // The default battlefield display is a 4:3 art-crop tile, not a card slot.
+      const tile = anchor({ "data-permanent-card": String(X) }, 300, 400);
+      stubBox(tile, 120, 90);
+      tile.getBoundingClientRect = () => new DOMRect(300, 400, 120, 90);
+      addFace(tile);
+      ownArea.appendChild(tile);
+      const { present } = await readyLayer();
+
+      const { classic } = await presentArrival(present, arrival);
+      expect(classic).not.toHaveBeenCalled();
+      let waited = 0;
+      while (veiled(X) && waited < 80) {
+        expect(noDustSeen()).toBe(true);
+        await frames(1);
+        waited += 1;
+      }
+      expect(veiled(X)).toBe(false);
+      expect(classic).not.toHaveBeenCalled();
+      // The first unveiled frame raises exactly one cloud of the card's weight.
+      expect(dustRenders().length).toBeGreaterThan(0);
+      expect(dustSpecks()).toBe(arrival.specks);
+      expect(dustClouds()).toBe(1);
+      const footprint = dustFootprint();
+      expect(Math.abs(footprint.x - 360)).toBeLessThan(35);
+      expect(Math.abs(footprint.y - 445)).toBeLessThan(35);
+      // The card visibly lands on the art-crop tile and stays drawn while it fades.
+      const landed = last(calls("render"))?.children?.find((child) => child.name === "card-flight" && child.visible);
+      expect(landed?.position[0]).toBeCloseTo(360, 1);
+      expect(-(landed?.position[1] ?? NaN)).toBeCloseTo(445, 1);
+      await frames(1);
+      const fading = last(calls("render"))?.children?.find((child) => child.name === "card-flight" && child.visible);
+      expect(fading?.position[0]).toBeCloseTo(360, 1);
+      expect(-(fading?.position[1] ?? NaN)).toBeCloseTo(445, 1);
+      expect(dustClouds()).toBe(1);
+    },
+  );
+
+  it("presses an art-crop resolve-permanent tile at the tile's size and place, then completes once", async () => {
+    const { present } = await readyLayer();
+    // Serra Angel — {3}{W}{W}; the default display is a 4:3 art-crop tile.
+    const destination: CardPose = { x: 360, y: 445, w: 120, h: 90, angleDeg: 0 };
+    const { complete } = await boardLanding(present, {
+      id: X, name: "Serra Angel", manaValue: 5, destination,
+    });
+    const flightChild = () => last(flightRenders())?.children?.find((child) => child.name === "card-flight");
+    expect(flightChild()?.position).toEqual([60, -120, 0]);
+
+    await frames(TOUCHDOWN_FRAME - 1);
+    expect(noDustSeen()).toBe(true);
+    await frames(1);
+    // Touchdown is under the tile, with its 110 specks.
+    expect(dustSpecks()).toBe(110);
+    expect(flightChild()?.position).toEqual([350, -425, 0]);
+    expect(Math.abs(dustFootprint().x - 350)).toBeLessThan(35);
+    expect(Math.abs(dustFootprint().y - 425)).toBeLessThan(35);
+
+    // 24 ms into the 110 ms press: 0.8 of the way to the medium card's press.
+    await frames(1);
+    const pressing = flightChild();
+    expect(pressing?.position).toEqual([350, -425, 0]);
+    expect(pressing?.object.scale.x).toBeCloseTo(120 * (1 + 0.8 * (1.03 - 1)), 2);
+    expect(pressing?.object.scale.y).toBeCloseTo(90 * (1 + 0.8 * (0.95 - 1)), 2);
+    expect(complete).not.toHaveBeenCalled();
+
+    await frames(RELEASE_FRAME - 1 - TOUCHDOWN_FRAME - 1);
+    expect(complete).not.toHaveBeenCalled();
+    await frames(1);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(dustClouds()).toBe(1);
+  });
+
   it("raises no dust when a resolve-permanent lands in a split opponent row", async () => {
     const split = document.createElement("div");
     split.setAttribute("data-split-seats", "");
@@ -1904,6 +2069,21 @@ describe("CardVfxLayer landing dust", () => {
     expect(noDustSeen()).toBe(true);
   });
 
+  it("visibly lands a board flight at reduced tier with no dust", async () => {
+    const { present } = await readyLayer({ tier: "reduced" });
+    const { complete, classic } = await boardLanding(present, { id: X, name: "Colossal Dreadmaw", manaValue: 6 });
+    expect(flightRenders().length).toBeGreaterThan(0);
+    await frames(RELEASE_FRAME - 1);
+    const arrived = last(flightRenders())?.children?.find((child) => child.name === "card-flight");
+    expect(arrived?.position).toEqual([260, -340, 0]);
+    expect(complete).not.toHaveBeenCalled();
+    await frames(1);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(classic).not.toHaveBeenCalled();
+    await frames(8);
+    expect(noDustSeen()).toBe(true);
+  });
+
   it("raises seat 1's own permanent dust on touchdown in a 3-player split board", async () => {
     const split = document.createElement("div");
     split.setAttribute("data-split-seats", "");
@@ -1922,20 +2102,15 @@ describe("CardVfxLayer landing dust", () => {
     expect(dustSpecks()).toBe(150);
   });
 
-  type Arrival = { kind: "library" | "token"; route: CardFlightRoute; name: string; manaValue: number; specks: number };
-  const ARRIVALS: Arrival[] = [
-    // Colossal Dreadmaw — {4}{G}{G}. Raise the Alarm's Soldier token is a 1/1 with mana value 0.
-    { kind: "library", route: { from: "Library", to: "Battlefield", ownerId: 0 }, name: "Colossal Dreadmaw", manaValue: 6, specks: 150 },
-    { kind: "token", route: { from: "Stack", to: "Battlefield", ownerId: 0 }, name: "Soldier", manaValue: 0, specks: 70 },
-  ];
-
   async function presentArrival(present: Present, { kind, route, name, manaValue }: Arrival, controller = 1) {
     seedTable(X, { manaValue, controller, players: [0, 1, 2], isToken: kind === "token" });
     if (kind === "library") anchor({ "data-library-pile": "0" }, 40, 700);
-    else anchor({ "data-stack-entry": String(Y) }, 700, 200);
+    else if (kind === "token") anchor({ "data-stack-entry": String(Y) }, 700, 200);
+    else anchor({ "data-exile-pile": "0" }, 40, 700);
+    const token = kind === "token";
     const faces = kind === "library"
       ? { startFace: null, endFace: face(X, name) }
-      : { startFace: face(X, name, true), endFace: face(X, name, true) };
+      : { startFace: face(X, name, token), endFace: face(X, name, token) };
     const arrival: CardFlightSpec = {
       ...spec(X, route, faces),
       ...(kind === "token" && { sourceId: Y }),
@@ -1964,7 +2139,17 @@ describe("CardVfxLayer landing dust", () => {
       const { present } = await readyLayer();
 
       const { classic } = await presentArrival(present, arrival);
-      await advance(RESOLVE_FLIGHT_MS + SETTLE_MS + 10 * FRAME_MS);
+      // Still squashing in its settle under the veil: dust waits for the release.
+      await advance(RESOLVE_FLIGHT_MS + 3 * FRAME_MS);
+      expect(veiled(X)).toBe(true);
+      expect(noDustSeen()).toBe(true);
+
+      // Frame by frame to the release, which drops the veil: the dust is raised in that frame.
+      for (let i = 0; i < 20 && veiled(X); i += 1) {
+        expect(noDustSeen()).toBe(true);
+        await frames(1);
+      }
+      expect(veiled(X)).toBe(false);
       expect(classic).not.toHaveBeenCalled();
       expect(dustSpecks()).toBe(arrival.specks);
       expect(dustClouds()).toBe(1);
@@ -1981,12 +2166,32 @@ describe("CardVfxLayer landing dust", () => {
       split.appendChild(pane);
       pane.appendChild(anchor({ "data-permanent-card": String(X) }, 300, 400));
       document.body.appendChild(anchor({ "data-play-surface": "1" }, 50, 400));
+      const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
       const { present } = await readyLayer();
+      const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene;
+      const releases: string[] = [];
+      const start = scene.startCardFlight.bind(scene);
+      vi.spyOn(scene, "startCardFlight").mockImplementation((request) => {
+        const onRelease = request.onRelease;
+        request.onRelease = (reason) => {
+          releases.push(reason);
+          onRelease(reason);
+        };
+        return start(request);
+      });
 
       const { classic } = await presentArrival(present, arrival, 2);
       expect(veiled(X)).toBe(true);
       expect(flightRenders().length).toBeGreaterThan(0);
-      await advance(RESOLVE_FLIGHT_MS + SETTLE_MS + 10 * FRAME_MS);
+      // The flight reaches its destination and squashes through the settle
+      // under the veil; only the settle's end releases it, with a land.
+      await advance(RESOLVE_FLIGHT_MS + 3 * FRAME_MS);
+      expect(veiled(X)).toBe(true);
+      expect(unveilSpy).not.toHaveBeenCalled();
+      expect(releases).toEqual([]);
+
+      await advance(SETTLE_MS + 5 * FRAME_MS);
+      expect(releases).toEqual(["land"]);
       expect(unveilSpy).toHaveBeenCalledWith(X);
       expect(veiled(X)).toBe(false);
       expect(classic).not.toHaveBeenCalled();
