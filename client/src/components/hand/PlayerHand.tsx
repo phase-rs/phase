@@ -248,7 +248,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     [dropped, dropShown, handAreaIds],
   );
   // A card left out of the fan shifts every slot after it, so a drop would name the wrong place.
-  const reorderLocked = pendingObjectId != null
+  // A watcher moves nobody's cards.
+  const reorderLocked = isSpectating || pendingObjectId != null
     || (stillPendingId != null && (player?.hand.includes(stillPendingId) ?? false));
 
   useEffect(() => {
@@ -592,7 +593,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         source: "hand",
         offset,
         insideHand,
-        reorderAllowed: hand != null && !isSpectating && !reorderLocked && !organizeActive,
+        reorderAllowed: hand != null && !reorderLocked && !organizeActive,
         eligible: hasPriority && playableObjectIds.has(objectId),
         disabled: interactionDisabled,
       });
