@@ -1089,9 +1089,9 @@ fn samut_split_second_refuses_equip_station_and_saddle() {
     );
 }
 
-/// CR 702.61a + CR 608.2n: a split-second spell is still on the stack while it
-/// resolves, even though `resolve_top` pops it off `state.stack` into
-/// `resolving_stack_entry` and it continues to resolve fully (CR 608.2m).
+/// CR 702.61a + CR 608.2n: Electrodominance stays on the rules stack until the
+/// final part of resolution. `resolve_top` stores its entry in
+/// `resolving_stack_entry` while it resolves.
 /// CR 608.2g + CR 702.61a: Electrodominance's resolution-time cast offer filters
 /// out the hand spell while the prohibition holds; once it leaves the stack,
 /// Bolt is castable again.
