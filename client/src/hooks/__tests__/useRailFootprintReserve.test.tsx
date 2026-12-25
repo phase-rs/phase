@@ -12,7 +12,7 @@ let board: { area: DOMRect; row: DOMRect; line: DOMRect; card: DOMRect; second: 
 let frames: FrameRequestCallback[] = [];
 let resized: () => void = () => undefined;
 
-function Seat({ permanents, opened, rail = true, lower = false }: { permanents: string; opened?: number; rail?: boolean; lower?: boolean }) {
+function Seat({ permanents, opened, rail = true, lower = false, transform }: { permanents: string; opened?: number; rail?: boolean; lower?: boolean; transform?: string }) {
   const area = useRef<HTMLDivElement>(null);
   useRailFootprintReserve(area, true, 0, permanents);
   return (
@@ -20,7 +20,7 @@ function Seat({ permanents, opened, rail = true, lower = false }: { permanents: 
       <div ref={area} data-part="area">
         <div data-rail-yield="" data-part="row">
           <div data-battlefield-row="" data-part="line" data-expanded-groups={opened}>
-            <div data-permanent-card="" data-part="card" />
+            <div data-permanent-card="" data-part="card" data-tap-angle={transform ? 8 : undefined} style={{ transform }} />
             <div data-permanent-card="" data-part="second" />
           </div>
         </div>
@@ -128,6 +128,32 @@ describe("useRailFootprintReserve", () => {
     view.rerender(<Seat permanents="1,2" />);
     look();
     expect(padding()).toBe("");
+  });
+
+  it("judges a gliding card where it comes to rest, turn and all, and writes nothing to one already there", () => {
+    const gliding = "translate3d(0px, 200px, 0px) scale(1.2, 1.2) rotate(8deg)";
+    const read: string[] = [];
+    const boxes = vi.mocked(Element.prototype.getBoundingClientRect);
+    const base = boxes.getMockImplementation()!;
+    boxes.mockImplementation(function (this: Element) {
+      if ((this as HTMLElement).dataset.part !== "card") return base.call(this);
+      const { transform } = (this as HTMLElement).style;
+      read.push(transform);
+      // On its way it is drawn clear of the rail; where it comes to rest it lies under it.
+      return transform.includes("translate3d") ? rect(600, 450, 100, 90) : board.card;
+    });
+
+    render(<Seat permanents="1" transform={gliding} />);
+    look();
+    const card = document.querySelector<HTMLElement>("[data-part='card']")!;
+    expect(padding()).toBe("208px");
+    expect(read).toContain("rotate(8deg)");
+    expect(card.style.transform).toBe(gliding);
+
+    card.style.transform = "rotate(8deg)";
+    const written = vi.spyOn(card.style, "setProperty");
+    look();
+    expect(written).not.toHaveBeenCalled();
   });
 
   it("asks a row without room on every pass, so cards that grow under the rail get it", () => {

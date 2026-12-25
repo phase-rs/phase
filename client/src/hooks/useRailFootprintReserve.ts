@@ -24,6 +24,25 @@ function painted(card: Element): { left: number; right: number; top: number; bot
 }
 
 /**
+ * A row's cards as they will be painted once they have come to rest. A card gliding to its place is drawn through the
+ * layout animation's passing transform, which is taken away for the length of the measurement: only a tapped card's turn
+ * stays. All of it happens within one task, so no frame shows it.
+ */
+function paintedAtRest(row: HTMLElement, cards: Iterable<Element>): ReturnType<typeof painted>[] {
+  const moving = Array.from(row.querySelectorAll<HTMLElement>("[data-permanent-card]"), (card) => ({
+    card,
+    was: card.style.transform,
+    rest: card.dataset.tapAngle ? `rotate(${card.dataset.tapAngle}deg)` : "none",
+  })).filter(({ was, rest }) => was && was !== rest);
+  try {
+    for (const { card, rest } of moving) card.style.setProperty("transform", rest, "important");
+    return Array.from(cards, painted);
+  } finally {
+    for (const { card, was } of moving) card.style.transform = was;
+  }
+}
+
+/**
  * The rail's parts that can lie on the board, each where the player has put the rail. Docked, only
  * the parts on the right-hand side count (the portrait phone rail runs across the bottom); dragged
  * away, any part over the board does. Docked on the narrow rail they count at their unscaled size.
@@ -179,7 +198,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         // A zoomed seat (split view) paints its pixels smaller than it lays them out.
         const zoom = row.offsetWidth ? row.getBoundingClientRect().width / row.offsetWidth : 1;
         // A padded row is past asking whether a card would be under the rail: only its own extent can ask for more.
-        const boxes = asked ? [] : Array.from(cards, painted);
+        const boxes = asked ? [] : paintedAtRest(row, cards);
         const under = asked || footprints.some((part) => boxes.some((card) =>
           card.right > part.left - RAIL_GAP_PX && card.left < part.right && card.top < part.bottom && card.bottom > part.top));
         // Then make room for every part level with the row, wherever its cards move to: on whichever
