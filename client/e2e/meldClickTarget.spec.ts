@@ -22,11 +22,12 @@ const nativePlayerDefaults = (nativeDefaults.players as Record<string, unknown>[
 
 const CARD = 200;
 const PARTNER = 201;
+const RANCOR = 202;
 const FOREST = 300;
 const TOWNSHIP = "Hanweir, the Writhing Township";
 const TRICKSTER = "Coral Trickster";
 
-function permanent(id: number, name: string, coreType: "Land" | "Creature", subtypes: string[], stats: [number, number] | null, overrides: Record<string, unknown> = {}) {
+function permanent(id: number, name: string, coreType: "Land" | "Creature" | "Enchantment", subtypes: string[], stats: [number, number] | null, overrides: Record<string, unknown> = {}) {
   const types = { supertypes: [], core_types: [coreType], subtypes };
   const [power, toughness] = stats ?? [null, null];
   return {
@@ -44,10 +45,10 @@ const lands = ["Forest", "Island", "Swamp"].map((name, index) => {
   return { ...land, card_types: types, base_card_types: types };
 });
 
-/** The viewer's board; with `choosing`, they pick a target among the card under test and the Forest. */
+/** The viewer's board; with `choosing`, they pick a target among the cards under test and the Forest. */
 function boardState(cards: ReturnType<typeof permanent>[], choosing: boolean) {
   const objects = [...cards, ...lands];
-  const legal = [{ Object: CARD }, { Object: FOREST }];
+  const legal = [...cards.map(({ id }) => ({ Object: id })), { Object: FOREST }];
   return {
     ...nativeDefaults,
     rng_seed: 1, turn_number: 3, active_player: 0, phase: "PreCombatMain",
@@ -251,4 +252,129 @@ test("Coral Trickster shows its own target outline and is picked while its old f
 
   await expect(tile.locator(":scope > .card-turn-copy")).toHaveCount(0);
   await expect(tile).toContainText(TRICKSTER);
+});
+
+// Rancor {G}, "Enchant creature", lies behind the card it is on and peeks out past its right edge.
+const rancor = permanent(RANCOR, "Rancor", "Enchantment", ["Aura"], null, {
+  color: ["Green"], base_color: ["Green"], attached_to: { type: "Object", data: CARD },
+});
+
+interface Hits { face: number | null; peek: number | null; at: { face: [number, number]; peek: [number, number] } }
+
+/** The cards a pointer meets at the middle of the host and where Rancor peeks out, as soon as the host's tile matches `state`. */
+async function hitsWhile(page: Page, state: string): Promise<Hits> {
+  const found = await page.waitForFunction(({ host, aura }) => {
+    const face = document.querySelector(host)?.getBoundingClientRect();
+    const behind = document.querySelector(aura)?.getBoundingClientRect();
+    if (!face || !behind) return null;
+    const y = face.top + face.height / 2;
+    const at = { face: [face.left + face.width / 2, y], peek: [(face.right + behind.right) / 2, y] } as Hits["at"];
+    const cardAt = ([x, top]: [number, number]) => {
+      const card = document.elementFromPoint(x, top)?.closest<HTMLElement>("[data-permanent-card]");
+      return card ? Number(card.dataset.permanentCard) : null;
+    };
+    return { face: cardAt(at.face), peek: cardAt(at.peek), at };
+  }, {
+    host: `[data-permanent-card="${CARD}"]${state}`, aura: `[data-permanent-card="${RANCOR}"]`,
+  }, { polling: "raf", timeout: 30_000 });
+  return (await found.jsonValue())!;
+}
+
+type Turning = Window & { __turn: Animation[]; __half: "closing" | "opening" | null };
+
+/** Stops each half of the card's turn as it starts. The turn sets its ring's attribute then, and again in every frame. */
+async function holdTurn(page: Page) {
+  await page.addInitScript(({ selector }) => {
+    const seen = window as unknown as Turning;
+    seen.__turn = [];
+    seen.__half = null;
+    const known = new Set<Animation>();
+    const rotation = (animation: Animation) => (animation.effect instanceof KeyframeEffect
+      ? animation.effect.getKeyframes().find((frame) => "rotate" in frame)?.rotate : undefined);
+    new MutationObserver((changes) => {
+      const tile = changes.map(({ target }) => target as HTMLElement).find((target) => target.matches(selector));
+      const fresh = Array.from(tile?.children ?? []).flatMap((part) => part.getAnimations())
+        .filter((animation) => !known.has(animation) && rotation(animation) !== undefined);
+      if (fresh.length === 0) return;
+      for (const animation of fresh) {
+        known.add(animation);
+        animation.pause();
+      }
+      seen.__turn = fresh;
+      seen.__half = String(rotation(fresh[0])).includes("-90") ? "opening" : "closing";
+    }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-card-turn-ring"] });
+  }, { selector: `[data-permanent-card="${CARD}"]` });
+}
+
+/** Sets the held half to a share of its length. */
+async function turnTo(page: Page, half: "closing" | "opening", share: number) {
+  await page.waitForFunction((wanted) => (window as unknown as Turning).__half === wanted, half, { polling: "raf", timeout: 30_000 });
+  await page.evaluate((part) => {
+    for (const animation of (window as unknown as Turning).__turn) {
+      animation.currentTime = Number(animation.effect!.getTiming().duration) * part;
+    }
+  }, share);
+}
+
+for (const pointer of ["mouse", "touch"] as const) {
+  test.describe(`with ${pointer}`, () => {
+    test.use({ hasTouch: pointer === "touch" });
+
+    test("Coral Trickster and the Rancor on it are picked at the same points all through its turn", async ({ page }) => {
+      await holdTurn(page);
+      const { deliver, picks } = await join(page, boardState([
+        permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor,
+      ], false), TRICKSTER);
+      const before = await hitsWhile(page, "");
+      expect(before).toMatchObject({ face: CARD, peek: RANCOR });
+
+      deliver(boardState([
+        permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
+          color: ["Blue"], base_color: ["Blue"], power: 4, attachments: [RANCOR],
+        }), rancor,
+      ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
+
+      const picked: { Object: number }[] = [];
+      const press = async ([x, y]: [number, number], card: number, moment: string) => {
+        if (pointer === "touch") await page.touchscreen.tap(x, y);
+        else await page.mouse.click(x, y);
+        picked.push({ Object: card });
+        await expect.poll(picks, `card ${card} ${moment}`).toEqual(picked);
+        // The answer to this pick is in, so the next one is sent.
+        await page.waitForTimeout(250);
+      };
+      for (const [moment, half, share] of [
+        ["in the first quarter", "closing", 0.5], ["edge-on", "closing", 0.99], ["in the second quarter", "opening", 0.5],
+      ] as const) {
+        await turnTo(page, half, share);
+        await press(before.at.face, CARD, moment);
+        await press(before.at.peek, RANCOR, moment);
+        if (share === 0.99 || half === "opening") {
+          await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
+        }
+      }
+      await expect(page.locator("[data-card-turn-ring]")).toHaveCount(0);
+      expect(await hitsWhile(page, "")).toMatchObject({ face: CARD, peek: RANCOR });
+    });
+  });
+}
+
+test("a melded permanent and the Rancor on it are hit at the same points while its picture loads, slides in and rests", async ({ page }) => {
+  await watchTile(page, 2);
+  const { deliver } = await join(page, boardState([
+    permanent(CARD, "Hanweir Battlements", "Land", [], null),
+    permanent(PARTNER, "Hanweir Garrison", "Creature", ["Human", "Soldier"], [2, 3], { color: ["Red"], base_color: ["Red"] }),
+  ], false), TOWNSHIP);
+  const types = { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Eldrazi", "Ooze"] };
+  deliver(boardState([permanent(CARD, TOWNSHIP, "Creature", [], [7, 4], {
+    incarnation: 2, merge_kind: "Meld", merged_components: [CARD, PARTNER], card_types: types, base_card_types: types,
+    power: 9, attachments: [RANCOR],
+  }), rancor], true), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
+
+  expect(await hitsWhile(page, "[data-tile-unpainted]"), "waiting").toMatchObject({ face: CARD, peek: RANCOR });
+  expect(await hitsWhile(page, "[data-tile-landing]"), "sliding").toMatchObject({ face: CARD, peek: RANCOR });
+  await page.locator(`[data-permanent-card="${CARD}"] > .card-turn-copy`)
+    .evaluate((copy) => { for (const animation of copy.getAnimations()) animation.play(); });
+  await expect(page.locator("[data-tile-landing]")).toHaveCount(0);
+  expect(await hitsWhile(page, ""), "at rest").toMatchObject({ face: CARD, peek: RANCOR });
 });

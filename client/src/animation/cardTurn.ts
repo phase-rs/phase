@@ -252,6 +252,19 @@ export function ringTile(tile: HTMLElement): HTMLElement {
   return ring;
 }
 
+/** The tile's click area at rest, for as long as its picture turns: every point picks
+ *  the card it picks before and after the turn, and not one attached to it or exiled
+ *  with it that lies behind the face. A live mark, so it stands still. Its hits bubble
+ *  to the tile as the face's do. */
+export function holdTileHits(tile: HTMLElement): HTMLElement {
+  const surface = document.createElement("div");
+  surface.className = "card-turn-hits";
+  surface.dataset.liveMark = "";
+  surface.setAttribute("aria-hidden", "true");
+  tile.append(surface);
+  return surface;
+}
+
 /** A card that left its pile must not keep a status that only some of the pile had. */
 export function dropPileParts(copy: HTMLElement): void {
   for (const count of copy.querySelectorAll(".permanent-status-count")) count.closest(".permanent-status-pill")?.remove();
@@ -282,8 +295,8 @@ function ownTranslate(element: HTMLElement): [number, number] {
  * Animates what is inside the tile, every part around the tile's own centre,
  * but those that are not of the card's face: a target outline or an attached card
  * must not go edge-on with it.
- * The tile's box never moves, so a resting pointer stays on the card and the
- * board's measurements stay true. The individual `rotate` and `scale`
+ * The tile's box never moves, so the board's measurements stay true. A resting
+ * pointer stays on the card only with `holdTileHits`: the face turns from under it. The individual `rotate` and `scale`
  * properties compose with whatever `transform` a part already has.
  */
 export function animateTileParts(

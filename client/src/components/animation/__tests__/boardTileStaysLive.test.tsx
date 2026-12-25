@@ -292,18 +292,34 @@ describe("a card on the board stays live", () => {
       expect(outline(RANCOR)).toHaveClass("ring-lime-300");
       expectChooses(RANCOR);
     };
+    const hits = () => part(TRICKSTER, ".card-turn-hits");
+    /** The Trickster's click area lies still over its face's place, and takes its pick. */
+    const expectFaceHeld = () => {
+      expect(movedWith(hits())).toEqual([]);
+      vi.mocked(dispatchAction).mockClear();
+      fireEvent.click(hits());
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "ChooseTarget", data: { target: { Object: TRICKSTER } } });
+    };
     expect(copy(TRICKSTER)!.textContent).not.toContain("Rancor");
+    expect(hits()).toBeNull();
     expectStill();
 
     await arrive(TRICKSTER);
     await pass(50);
     expect(turns("y 0deg").map(({ element }) => element)).toContain(copy(TRICKSTER));
     expect(lifts().length).toBeGreaterThan(0);
+    expect(hits()).not.toBeNull();
+    expectFaceHeld();
     expectStill();
 
     finish("y 0deg");
     expect(turns("y -90deg").length).toBeGreaterThan(0);
+    expect(hits()).not.toBeNull();
+    expectFaceHeld();
     expectStill();
+
+    finish("y -90deg");
+    expect(hits()).toBeNull();
   });
 
   it("turns an attached card on its own tile when it turns in the same update as its host", async () => {

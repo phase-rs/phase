@@ -782,6 +782,15 @@ html.game-viewport-lock #root {
   pointer-events: none;
 }
 
+/* The face's own place, over the face (z-10) and what lies behind it, under the
+   tile's marks and buttons. An attached card stays free where it peeks out. */
+.card-turn-hits {
+  position: absolute;
+  inset: 0;
+  z-index: 11;
+  border-radius: inherit;
+}
+
 /* A copied picture is a canvas; size it as the base styles size an `img`. */
 @layer base {
   :where(.card-turn-canvas) {

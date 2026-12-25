@@ -11,6 +11,7 @@ import {
   findTurnTile,
   fitMarkers,
   giveDepth,
+  holdTileHits,
   liftTileParts,
   mirrorTilePaint,
   occurrenceKey,
@@ -47,6 +48,8 @@ interface Turn extends TurningObject {
   tile: HTMLElement | null;
   /** Paints the tile's glow and outline while its parts move. */
   ring?: HTMLElement;
+  /** Keeps the tile's click area at rest while its picture turns. */
+  hits?: HTMLElement;
   /** The picture wait is over and the tile's parts are moving. */
   moving: boolean;
   frame?: number;
@@ -125,6 +128,7 @@ export function CardTurnLayer() {
       if (turn.frame !== undefined) cancelAnimationFrame(turn.frame);
       for (const animation of turn.animations) animation.cancel();
       turn.ring?.remove();
+      turn.hits?.remove();
       if (turn.tile && owners.get(turn.tile) === turn) turn.tile.removeAttribute(RING_ATTRIBUTE);
       disown(turn);
     };
@@ -169,6 +173,7 @@ export function CardTurnLayer() {
       turn.moving = true;
       // Before the parts are animated, so the ring is one of them.
       turn.ring = ringTile(tile);
+      turn.hits = holdTileHits(tile);
       const closing = animateTileParts(tile, "rotate", ["y 0deg", "y 90deg"], {
         duration: closeMs, easing: CLOSE_EASING, fill: "forwards",
       });
