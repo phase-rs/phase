@@ -36,32 +36,33 @@
 //!   {W} to end this effect", which with a `Permanent` duration is the only way
 //!   the loss ever ends.
 //!
-//! Flanking Licid prints the same predicate and gets the same modification,
-//! but its clause also states a type-set exclusion the animation grammar cannot
-//! perform ("… that reads \"Enchanted creature gains flanking\" instead of a
-//! creature"), so the CR 611.2a `Permanent` promotion is withheld from it and it
-//! keeps the duration it had before this unit. Covered by
-//! `flanking_licid_type_exclusion_is_not_promoted_to_permanent` in
+//! Flanking Licid prints the same predicate, but its clause also states a
+//! type-set exclusion the animation grammar cannot perform ("… that reads
+//! \"Enchanted creature gains flanking\" instead of a creature"), so it gets no
+//! removal. Covered by `flanking_licid_type_exclusion_gets_no_removal` in
 //! `parser/oracle_effect/tests.rs`.
 
 use crate::support::shared_card_db;
 use engine::ai_support::legal_actions_for_viewer;
 use engine::game::game_object::AttachTarget;
+use engine::game::mana_abilities::is_mana_ability;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, Duration, Effect,
-    GrantedAbilityScope, TargetFilter, TargetRef,
+    AbilityDefinition, ContinuousModification, Duration, Effect, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, GameState, PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaCost, ManaType, ManaUnit};
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::resolution::RESOLUTION_STATE_WIRE_VERSION;
 use engine::types::zones::Zone;
 
 /// DEFERRED(Unit 2) — see the module docs. Identical to the printed card except
@@ -80,10 +81,6 @@ effect.\nEnchanted creature can't attack.";
 const NURTURING_LICID: &str = "{G}, {T}: This creature loses this ability and becomes an Aura \
 enchantment with enchant creature. Attach it to target creature. You may pay {G} to end this \
 effect.\n{G}: Regenerate enchanted creature.";
-
-/// A recipient's own printed activated ability, so a printed-slot identity has
-/// something at live index 0 to delete by mistake.
-const PUMPER: &str = "{0}: This creature gets +1/+1 until end of turn.";
 
 fn mana(color: ManaType, count: usize) -> Vec<ManaUnit> {
     (0..count)
@@ -126,10 +123,10 @@ fn battlefield_has_named(runner: &GameRunner, name: &str) -> bool {
 }
 
 /// Build the Great Fang Chroniclers board: the activator, a second
-/// non-activating copy (the multi-authority hostile fixture), and enough mana
+/// non-activating copy (the multi-authority hostile fixture), enough mana
 /// for TWO activations so affordability can never be the reason the second one
-/// is refused.
-fn chroniclers_board() -> Option<(GameRunner, ObjectId, ObjectId)> {
+/// is refused, and `extra_p0` printed cards on P0's battlefield.
+fn chroniclers_board(extra_p0: &[&str]) -> Option<(GameRunner, ObjectId, ObjectId)> {
     let db = shared_card_db()?;
     let petroglyphs = db.get_face_by_name("Muraganda Petroglyphs")?.clone();
 
@@ -144,88 +141,15 @@ fn chroniclers_board() -> Option<(GameRunner, ObjectId, ObjectId)> {
         .add_creature(P0, "Great Fang Chroniclers", 2, 2)
         .from_oracle_text_with_keywords(&["Double team"], GREAT_FANG_CHRONICLERS)
         .id();
+    for name in extra_p0 {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
     let mut runner = scenario.build();
     // Conjure reads the outside-the-game face registry; a scenario-built card
     // carries no printed ref, so seed it exactly as production rehydration does.
     std::sync::Arc::make_mut(&mut runner.state_mut().card_face_registry)
         .insert("muraganda petroglyphs".to_string(), petroglyphs);
     Some((runner, activator, bystander))
-}
-
-/// A recipient that has GAINED Calming Licid's activated ability through the
-/// production grant path, plus `own_oracle`'s printed ability of its own.
-///
-/// The donor carries the Licid text and a `{0}:` ability that donates all its
-/// OTHER abilities (`GrantedAbilityScope::AllOther` — Quicksilver Elemental /
-/// Agatha's Soul Cauldron class); that donation is driven through
-/// `runner.activate`, so the gained ability arrives on the recipient the way
-/// `layers.rs`'s `GrantAllActivatedAbilitiesOf` expansion delivers it, carrying
-/// the donor's stamped printed slot verbatim.
-///
-/// Returns the recipient, the live index of its OWN ability (0 when
-/// `own_oracle` is empty, which is then unused), the live index of the GAINED
-/// Licid ability, and a host creature for the Licid's attach target.
-fn gained_licid_board(own_oracle: &str) -> (GameRunner, ObjectId, usize, usize, ObjectId) {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    scenario.with_mana_pool(P0, mana(ManaType::White, 4));
-    let recipient = {
-        let mut builder = scenario.add_creature(P0, "Recipient", 2, 2);
-        if !own_oracle.is_empty() {
-            builder.from_oracle_text(own_oracle);
-        }
-        builder.id()
-    };
-    let donor = scenario
-        .add_creature_from_oracle(P0, "Calming Licid", 1, 1, CALMING_LICID)
-        .with_ability_definition(
-            AbilityDefinition::new(
-                AbilityKind::Activated,
-                Effect::GainActivatedAbilitiesOfTarget {
-                    target: TargetFilter::SelfRef,
-                    recipient: TargetFilter::SpecificObject { id: recipient },
-                    scope: GrantedAbilityScope::AllOther,
-                    duration: Some(Duration::UntilEndOfTurn),
-                    mana_spend_concession: None,
-                },
-            )
-            .cost(AbilityCost::Mana {
-                cost: ManaCost::generic(0),
-            }),
-        )
-        .id();
-    let host = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
-    let mut runner = scenario.build();
-
-    let donate_index = runner.state().objects[&donor]
-        .abilities
-        .iter()
-        .position(|a| {
-            matches!(
-                a.effect.as_ref(),
-                Effect::GainActivatedAbilitiesOfTarget { .. }
-            )
-        })
-        .expect("the synthetic donation ability");
-    runner.activate(donor, donate_index).resolve();
-    runner.advance_until_stack_empty();
-
-    let gained_index = runner.state().objects[&recipient]
-        .abilities
-        .iter()
-        .position(|a| matches!(a.effect.as_ref(), Effect::GenericEffect { .. }))
-        .unwrap_or_else(|| {
-            panic!(
-                "reach: the recipient must have GAINED the Licid ability, got {:?}",
-                runner.state().objects[&recipient].abilities
-            )
-        });
-    let own_index = runner.state().objects[&recipient]
-        .abilities
-        .iter()
-        .position(|a| matches!(a.effect.as_ref(), Effect::Pump { .. }))
-        .unwrap_or(0);
-    (runner, recipient, own_index, gained_index, host)
 }
 
 /// THE DISCRIMINATING TEST. Activating the printed ability conjures, then
@@ -238,7 +162,7 @@ fn gained_licid_board(own_oracle: &str) -> (GameRunner, ObjectId, usize, usize, 
 /// team rows fail.
 #[test]
 fn great_fang_chroniclers_loses_only_its_own_activated_ability() {
-    let Some((mut runner, activator, bystander)) = chroniclers_board() else {
+    let Some((mut runner, activator, bystander)) = chroniclers_board(&[]) else {
         eprintln!("skipping: card-data fixture not generated");
         return;
     };
@@ -304,7 +228,7 @@ fn great_fang_chroniclers_loses_only_its_own_activated_ability() {
 /// would pass without ever reaching a cleanup step.
 #[test]
 fn great_fang_chroniclers_ability_loss_outlives_the_turn() {
-    let Some((mut runner, activator, _bystander)) = chroniclers_board() else {
+    let Some((mut runner, activator, _bystander)) = chroniclers_board(&[]) else {
         eprintln!("skipping: card-data fixture not generated");
         return;
     };
@@ -443,80 +367,6 @@ fn calming_licid_loses_its_own_ability_when_it_becomes_an_aura() {
             .core_types
             .contains(&CoreType::Enchantment),
         "reach: the pay-to-end action ended the whole continuous effect"
-    );
-}
-
-/// CR 608.2c + CR 113.10: "this ability" is the ability that RESOLVED, so a
-/// GAINED ability is the one removed — the recipient's own printed ability at
-/// the same live slot number is not touched.
-///
-/// This is the Agatha's Soul Cauldron / Quicksilver Elemental / Experiment Kraj
-/// family at runtime: the donated definition's `RemoveSourceAbility` travels
-/// verbatim with the donor's stamped printed slot (`layers.rs`'s
-/// `GrantAllActivatedAbilitiesOf` expansion re-sources it to the recipient), so
-/// a printed-slot identity would delete `{0}: +1/+1` — the recipient's OWN
-/// first printed ability — permanently, and leave the gained Licid ability
-/// activatable.
-///
-/// Revert probe: identify the removal by `base_abilities[ability_index]` instead
-/// of by the resolution snapshot and the two assertions swap outcomes.
-#[test]
-fn a_gained_loses_this_ability_removes_the_gained_ability_not_the_recipients_own() {
-    let (mut runner, recipient, own_index, gained_index, host) = gained_licid_board(PUMPER);
-    // Reach-guards: both abilities are activatable before anything resolves, so
-    // neither assertion below can pass vacuously.
-    assert!(activation_is_legal(&runner, recipient, own_index));
-    assert!(activation_is_legal(&runner, recipient, gained_index));
-
-    runner
-        .activate(recipient, gained_index)
-        .target_objects(&[host])
-        .resolve();
-    runner.advance_until_stack_empty();
-
-    // CR 113.10: the GAINED ability is gone.
-    assert!(
-        !runner.state().objects[&recipient]
-            .abilities
-            .iter()
-            .any(|a| matches!(a.effect.as_ref(), Effect::GenericEffect { .. })),
-        "the gained Licid ability must be removed, got {:?}",
-        runner.state().objects[&recipient].abilities
-    );
-    // THE LOAD-BEARING ASSERTION: the recipient's OWN printed ability survives,
-    // read off the production legality surface.
-    assert!(
-        activation_is_legal(&runner, recipient, own_index),
-        "the recipient's own printed ability must be untouched — a printed-slot \
-         identity would have deleted it"
-    );
-}
-
-/// CR 609.3 + CR 608.2c: the Necrotic Ooze shape — a recipient whose printed
-/// activated-ability list is EMPTY still loses the gained ability. A
-/// printed-slot identity can only no-op here, leaving the Ooze with an ability
-/// CR 113.10 says it loses.
-///
-/// Revert probe: identify the removal by `base_abilities[ability_index]` and
-/// `base_abilities` is empty, so the assertion below fails.
-#[test]
-fn a_gained_loses_this_ability_works_on_a_recipient_with_no_printed_abilities() {
-    let (mut runner, recipient, _own_index, gained_index, host) = gained_licid_board("");
-    assert!(
-        runner.state().objects[&recipient].base_abilities.is_empty(),
-        "reach: the recipient prints no activated ability at all"
-    );
-    assert!(activation_is_legal(&runner, recipient, gained_index));
-
-    runner
-        .activate(recipient, gained_index)
-        .target_objects(&[host])
-        .resolve();
-    runner.advance_until_stack_empty();
-    assert!(
-        runner.state().objects[&recipient].abilities.is_empty(),
-        "CR 113.10: the gained ability is lost even with no printed track, got {:?}",
-        runner.state().objects[&recipient].abilities
     );
 }
 
@@ -1345,5 +1195,502 @@ fn a_lithoform_copy_counts_toward_ashlings_resolutions() {
         runner.state().objects[&ashling].zone,
         Zone::Graveyard,
         "Ashling took 3 damage"
+    );
+}
+
+/// Calming Licid as printed: a 2/2 Licid from its verbatim Oracle text.
+fn calming_licid(scenario: &mut GameScenario, owner: PlayerId, zone: Zone) -> ObjectId {
+    let mut builder = match zone {
+        Zone::Graveyard => scenario.add_creature_to_graveyard(owner, "Calming Licid", 2, 2),
+        _ => scenario.add_creature(owner, "Calming Licid", 2, 2),
+    };
+    builder
+        .with_subtypes(vec!["Licid"])
+        .from_oracle_text(CALMING_LICID);
+    builder.id()
+}
+
+fn is_gain(effect: &Effect) -> bool {
+    matches!(effect, Effect::GainActivatedAbilitiesOfTarget { .. })
+}
+
+fn is_licid(effect: &Effect) -> bool {
+    matches!(effect, Effect::GenericEffect { .. })
+}
+
+fn licid_instances(runner: &GameRunner, holder: ObjectId) -> usize {
+    runner.state().objects[&holder]
+        .abilities
+        .iter()
+        .filter(|a| is_licid(a.effect.as_ref()))
+        .count()
+}
+
+/// CR 113.10: Quicksilver Elemental loses the Calming Licid ability it gained,
+/// and its own printed ability stays.
+///
+/// Revert probe: drop the `RemoveSourceAbility` apply arm in `layers.rs` and the
+/// gained ability stays.
+#[test]
+fn a_gained_loses_this_ability_removes_the_gained_ability_not_the_recipients_own() {
+    let Some(db) = shared_card_db() else {
+        eprintln!("skipping: card-data fixture not generated");
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::Blue, 3));
+    scenario.with_mana_pool(P0, mana(ManaType::White, 1));
+    let elemental = scenario.add_real_card(P0, "Quicksilver Elemental", Zone::Battlefield, db);
+    let licid = calming_licid(&mut scenario, P1, Zone::Battlefield);
+    let host = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    let own = ability_position(&runner, elemental, is_gain).expect("reach: its own ability");
+    runner
+        .activate(elemental, own)
+        .target_objects(&[licid])
+        .resolve();
+    runner.advance_until_stack_empty();
+    let gained =
+        ability_position(&runner, elemental, is_licid).expect("reach: the gained Licid ability");
+    assert!(activation_is_legal(&runner, elemental, own));
+    assert!(activation_is_legal(&runner, elemental, gained));
+
+    runner
+        .activate(elemental, gained)
+        .target_objects(&[host])
+        .resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        licid_instances(&runner, elemental),
+        0,
+        "CR 113.10: the gained ability is removed, got {:?}",
+        runner.state().objects[&elemental].abilities
+    );
+    let own_after = ability_position(&runner, elemental, is_gain).expect("its own ability stays");
+    assert!(
+        activation_is_legal(&runner, elemental, own_after),
+        "its own printed ability is still activatable"
+    );
+}
+
+/// CR 113.10b: Quicksilver Elemental holds Calming Licid's ability twice, from
+/// the Licid and re-donated through Experiment Kraj, and loses both.
+///
+/// Revert probe: compare full definitions in the `RemoveSourceAbility` arm (drop
+/// `without_acquisition`) and the other instance survives.
+///
+/// Drana and Linvala's payment rider is not covered: it gains no Licid ability here.
+#[test]
+fn quicksilver_loses_a_licid_ability_held_directly_and_through_experiment_kraj() {
+    let Some(db) = shared_card_db() else {
+        eprintln!("skipping: card-data fixture not generated");
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::Blue, 3));
+    scenario.with_mana_pool(P0, mana(ManaType::White, 2));
+    let elemental = scenario.add_real_card(P0, "Quicksilver Elemental", Zone::Battlefield, db);
+    let kraj = scenario.add_real_card(P0, "Experiment Kraj", Zone::Battlefield, db);
+    let licid = calming_licid(&mut scenario, P0, Zone::Battlefield);
+    let mut runner = scenario.build();
+
+    let counter = costed_ability(&runner, kraj).expect("reach: Experiment Kraj's {T} ability");
+    runner
+        .activate(kraj, counter)
+        .target_objects(&[licid])
+        .resolve();
+    runner.advance_until_stack_empty();
+    let gain = ability_position(&runner, elemental, is_gain).expect("reach: its own ability");
+    for donor in [kraj, licid] {
+        runner
+            .activate(elemental, gain)
+            .target_objects(&[donor])
+            .resolve();
+        runner.advance_until_stack_empty();
+    }
+    let held: Vec<_> = runner.state().objects[&elemental]
+        .abilities
+        .iter()
+        .filter(|a| is_licid(a.effect.as_ref()))
+        .collect();
+    assert_eq!(held.len(), 2, "reach: two acquisitions, got {held:?}");
+    assert_ne!(
+        (held[0].granting_object, &held[0].grant_chain),
+        (held[1].granting_object, &held[1].grant_chain),
+        "reach: the instances record different acquisitions"
+    );
+
+    let licid_index = ability_position(&runner, elemental, is_licid).expect("reach");
+    runner
+        .activate(elemental, licid_index)
+        .target_objects(&[kraj])
+        .resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&elemental].attached_to,
+        Some(AttachTarget::Object(kraj)),
+        "reach: the Licid ability resolved"
+    );
+    assert_eq!(
+        licid_instances(&runner, elemental),
+        0,
+        "CR 113.10b: every acquisition of the ability is removed, got {:?}",
+        runner.state().objects[&elemental].abilities
+    );
+}
+
+/// CR 400.2: Quicksilver Elemental loses a Calming Licid ability gained through
+/// Necrotic Ooze from a Licid in P1's graveyard; once Elixir of Immortality
+/// shuffles that card into P1's library, no view links the removal to it.
+///
+/// Revert probe: bind the announced ability without `without_acquisition` and
+/// the removal names the library card.
+#[test]
+fn elixir_shuffle_leaves_no_trace_of_the_hidden_licid_in_any_view() {
+    let Some(db) = shared_card_db() else {
+        eprintln!("skipping: card-data fixture not generated");
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::Blue, 1));
+    scenario.with_mana_pool(P0, mana(ManaType::White, 1));
+    scenario.with_mana_pool(P1, mana(ManaType::Colorless, 2));
+    let elemental = scenario.add_real_card(P0, "Quicksilver Elemental", Zone::Battlefield, db);
+    let ooze = scenario
+        .add_creature(P0, "Necrotic Ooze", 4, 3)
+        .with_subtypes(vec!["Ooze"])
+        .from_oracle_text(NECROTIC_OOZE)
+        .id();
+    let licid = calming_licid(&mut scenario, P1, Zone::Graveyard);
+    let elixir = scenario.add_real_card(P1, "Elixir of Immortality", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    let names_licid = |def: &AbilityDefinition| {
+        def.granting_object.is_some_and(|r| r.object_id == licid)
+            || def.grant_chain.iter().any(|r| r.object_id == licid)
+    };
+    let gain = ability_position(&runner, elemental, is_gain).expect("reach: its own ability");
+    runner
+        .activate(elemental, gain)
+        .target_objects(&[ooze])
+        .resolve();
+    runner.advance_until_stack_empty();
+    let gained = ability_position(&runner, elemental, is_licid).expect("reach: gained");
+    assert!(
+        names_licid(&runner.state().objects[&elemental].abilities[gained]),
+        "reach: the gained instance records the graveyard Licid, got {:?}",
+        runner.state().objects[&elemental].abilities[gained]
+    );
+    runner
+        .activate(elemental, gained)
+        .target_objects(&[ooze])
+        .resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        licid_instances(&runner, elemental),
+        0,
+        "CR 113.10: the gained ability is removed"
+    );
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes so P1 may activate");
+    let shuffle = costed_ability(&runner, elixir).expect("reach: Elixir's ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: elixir,
+            ability_index: shuffle,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 activates Elixir of Immortality");
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&licid].zone,
+        Zone::Library,
+        "reach: the Licid card is in a hidden zone"
+    );
+    assert_eq!(
+        licid_instances(&runner, elemental),
+        0,
+        "CR 113.10: the ability stays removed after the shuffle"
+    );
+
+    let bound_removals = |state: &GameState| -> Vec<AbilityDefinition> {
+        state
+            .transient_continuous_effects
+            .iter()
+            .flat_map(|tce| tce.modifications.iter())
+            .filter_map(|m| match m {
+                ContinuousModification::RemoveSourceAbility {
+                    ability: Some(def), ..
+                } => Some((**def).clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    for (viewer, state) in [
+        ("authority", runner.state().clone()),
+        ("P1", filter_state_for_viewer(runner.state(), P1)),
+        (
+            "unseated",
+            filter_state_for_viewer(runner.state(), PlayerId(9)),
+        ),
+    ] {
+        let removals = bound_removals(&state);
+        assert!(
+            !removals.is_empty(),
+            "{viewer}: reach: the removal is visible"
+        );
+        assert!(
+            !removals.iter().any(&names_licid),
+            "{viewer}: CR 400.2: the removal names the library card, got {removals:?}"
+        );
+    }
+}
+
+/// The save the production writer produces.
+fn capture_save(runner: &GameRunner) -> serde_json::Value {
+    serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the persisted state serializes")
+}
+
+/// `wire` as an earlier writer would have saved it: its one resolution count
+/// keyed by `source` and `slot`, under resolution wire `version`.
+fn as_slot_keyed_save(
+    mut wire: serde_json::Value,
+    source: ObjectId,
+    slot: usize,
+    version: u64,
+) -> serde_json::Value {
+    let counts = wire["state"]["ability_resolutions_this_turn"]
+        .as_object_mut()
+        .expect("the save carries its resolution counts");
+    let count = counts.values().next().cloned().expect("one count");
+    counts.clear();
+    counts.insert(format!("{}_{slot}", source.0), count);
+    wire["state"]["resolution_state_version"] = serde_json::Value::from(version);
+    wire
+}
+
+/// The production restore, with a refusal as its message.
+fn restore_save(wire: serde_json::Value) -> Result<GameState, String> {
+    serde_json::from_value::<PersistedGameState>(wire)
+        .map_err(|error| error.to_string())?
+        .into_game_state()
+        .map_err(|error| error.to_string())
+}
+
+/// CR 602.2a + CR 113.2c: an earlier writer's slot-keyed count of Ashling the
+/// Pilgrim's activated ability is refused at load, whether the ability is on
+/// Ashling, on the stack, or its source is gone; the current save keeps the count.
+///
+/// Revert probe: remove the `refuse_legacy_slot_keyed_activated_resolution_counts`
+/// call in `ResolutionStateWire::from_value` and the restamped saves load.
+#[test]
+fn an_older_writers_slot_keyed_ashling_count_is_refused() {
+    let Some(db) = shared_card_db() else {
+        eprintln!("skipping: card-data fixture not generated");
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::Red, 8));
+    scenario.with_mana_pool(P1, mana(ManaType::Blue, 2));
+    let ashling = scenario
+        .add_creature(P0, "Ashling the Pilgrim", 1, 1)
+        .as_legendary()
+        .with_subtypes(vec!["Elemental", "Shaman"])
+        .from_oracle_text(ASHLING_THE_PILGRIM)
+        .id();
+    let frog = scenario.add_real_card(P1, "Turn to Frog", Zone::Hand, db);
+    let mut runner = scenario.build();
+    activate_and_resolve(&mut runner, ashling, 0);
+    activate_and_resolve(&mut runner, ashling, 0);
+
+    let save = capture_save(&runner);
+    let counts = save["state"]["ability_resolutions_this_turn"]
+        .as_object()
+        .expect("reach: the save carries its resolution counts");
+    assert!(
+        counts.len() == 1 && counts.keys().all(|key| key.contains('#')),
+        "reach: one count, under an activated key, got {counts:?}"
+    );
+    assert_eq!(
+        save["state"]["resolution_state_version"],
+        serde_json::Value::from(RESOLUTION_STATE_WIRE_VERSION),
+        "reach: the current writer"
+    );
+
+    let mut restored =
+        GameRunner::from_state(restore_save(save.clone()).expect("a current save loads"));
+    activate_and_resolve(&mut restored, ashling, 0);
+    assert_eq!(
+        (restored.life(P0), restored.life(P1)),
+        (17, 17),
+        "control: the third resolution deals 3 damage to each player"
+    );
+
+    let assert_refused = |wire: serde_json::Value, what: &str| {
+        let error = restore_save(wire).map(|_| ()).expect_err(what);
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_SLOT_KEYED_RESOLUTION_COUNT"),
+            "{what}: {error}"
+        );
+    };
+    assert_refused(
+        as_slot_keyed_save(save.clone(), ashling, 0, 30),
+        "the ability is on Ashling",
+    );
+    let absent = ObjectId(runner.state().objects.keys().map(|id| id.0).max().unwrap() + 1000);
+    assert_refused(
+        as_slot_keyed_save(save, absent, 0, 30),
+        "the source is gone",
+    );
+
+    activate_onto_stack(&mut runner, ashling, 0, ashling);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes so P1 can respond");
+    runner.cast(frog).target_object(ashling).commit();
+    runner.resolve_top();
+    assert!(
+        runner.state().objects[&ashling].abilities.is_empty()
+            && runner
+                .state()
+                .stack
+                .iter()
+                .filter_map(|entry| entry.ability())
+                .any(|ability| ability.source_id == ashling),
+        "reach: Turn to Frog emptied Ashling's abilities with its third activation on the stack"
+    );
+    assert_refused(
+        as_slot_keyed_save(capture_save(&runner), ashling, 0, 30),
+        "the ability is on the stack",
+    );
+}
+
+/// CR 613.1f + CR 613.7: Great Fang Chroniclers losing its printed ability moves
+/// the boundary in front of Cryptolith Rite's earlier grant down with it.
+///
+/// Revert probe: delete the `saturating_sub` line in the `RemoveSourceAbility`
+/// arm and the activator's boundary stays at 1.
+#[test]
+fn chroniclers_losing_its_printed_ability_shifts_the_cryptolith_rite_boundary() {
+    let Some((mut runner, activator, bystander)) = chroniclers_board(&["Cryptolith Rite"]) else {
+        eprintln!("skipping: card-data fixture not generated");
+        return;
+    };
+    runner.state_mut().layers_dirty.mark_full();
+    engine::game::layers::flush_layers(runner.state_mut());
+    let is_conjure = |a: &AbilityDefinition| matches!(a.effect.as_ref(), Effect::Conjure { .. });
+    for id in [activator, bystander] {
+        let obj = &runner.state().objects[&id];
+        assert!(
+            obj.granted_abilities_from == Some(1)
+                && obj.abilities.len() == 2
+                && is_conjure(&obj.abilities[0])
+                && is_mana_ability(&obj.abilities[1]),
+            "reach: the printed conjure ability, then Cryptolith Rite's grant, got {:?} from {:?}",
+            obj.abilities,
+            obj.granted_abilities_from
+        );
+    }
+
+    runner.activate(activator, 0).resolve();
+    runner.advance_until_stack_empty();
+    assert!(
+        battlefield_has_named(&runner, "Muraganda Petroglyphs"),
+        "reach: the conjure ability resolved"
+    );
+    let obj = &runner.state().objects[&activator];
+    assert!(
+        obj.abilities.len() == 1 && is_mana_ability(&obj.abilities[0]),
+        "only Cryptolith Rite's grant is left, got {:?}",
+        obj.abilities
+    );
+    assert_eq!(
+        obj.granted_abilities_from,
+        Some(0),
+        "CR 613.1f: the boundary moves down with the removed slot"
+    );
+    let other = &runner.state().objects[&bystander];
+    assert_eq!(
+        (other.granted_abilities_from, other.abilities.len()),
+        (Some(1), 2),
+        "the other copy keeps its boundary and both abilities"
+    );
+}
+
+/// CR 113.10: Grizzly Bears, which prints no activated ability, loses the
+/// Calming Licid ability Agatha's Soul Cauldron gives it.
+#[test]
+fn a_gained_loses_this_ability_works_on_a_recipient_with_no_printed_abilities() {
+    let Some(db) = shared_card_db() else {
+        eprintln!("skipping: card-data fixture not generated");
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::White, 2));
+    let cauldron = scenario.add_real_card(P0, "Agatha's Soul Cauldron", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let host = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let licid = calming_licid(&mut scenario, P0, Zone::Graveyard);
+    let mut runner = scenario.build();
+
+    let exile = costed_ability(&runner, cauldron).expect("reach: the Cauldron's {T} ability");
+    runner
+        .activate(cauldron, exile)
+        .target_objects(&[licid, bears])
+        .resolve();
+    for _ in 0..8 {
+        match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(bears)),
+                    })
+                    .expect("the Bears are a legal counter target");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => runner.advance_until_stack_empty(),
+            other => panic!("unexpected prompt {other:?}"),
+        }
+    }
+    let obj = &runner.state().objects[&bears];
+    assert!(
+        obj.base_abilities.is_empty()
+            && obj
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .is_some_and(|n| *n == 1),
+        "reach: the Bears print no activated ability and got the counter"
+    );
+    let gained = ability_position(&runner, bears, is_licid).unwrap_or_else(|| {
+        panic!(
+            "reach: the Bears hold the exiled Licid's ability, got {:?}",
+            runner.state().objects[&bears].abilities
+        )
+    });
+    assert!(activation_is_legal(&runner, bears, gained));
+
+    runner
+        .activate(bears, gained)
+        .target_objects(&[host])
+        .resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&bears].attached_to,
+        Some(AttachTarget::Object(host)),
+        "reach: the Licid ability resolved"
+    );
+    assert!(
+        runner.state().objects[&bears].abilities.is_empty(),
+        "CR 113.10: the gained ability is lost, got {:?}",
+        runner.state().objects[&bears].abilities
     );
 }

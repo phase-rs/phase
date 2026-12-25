@@ -1503,8 +1503,9 @@ pub(super) fn parse_continuous_modifications_for(
                 modifications.push(ContinuousModification::RemoveAllAbilities);
             }
             // CR 113.10 + CR 602.1: "loses this ability" removes exactly the
-            // activated ability the clause belongs to — the thirteen Licids
-            // today; Great Fang Chroniclers' ", then" tail is not yet chunked
+            // activated ability the clause belongs to — twelve Licids today,
+            // Flanking Licid's being stripped by `build_continuous_clause`;
+            // Great Fang Chroniclers' ", then" tail is not yet chunked
             // and does not reach here. The printed slot
             // is not known here — this parser has no document position — so the
             // index is left unbound and resolved post-assembly by

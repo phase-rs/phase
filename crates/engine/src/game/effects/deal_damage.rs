@@ -10747,6 +10747,8 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
         }
     }
 
+    /// No printed card reads an announced key after a parked damage node; Comet, Stellar
+    /// Pup's 4–5 row is the nearest printed parking.
     #[test]
     fn parked_damage_node_keeps_the_chain_ability_identity() {
         use crate::types::game_state::AbilityUsageKey;

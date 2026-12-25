@@ -11735,6 +11735,7 @@ impl<'a> FilterTypeLineReads<'a> {
             | ContinuousModification::GrantTrigger { .. }
             | ContinuousModification::GrantReplacement { .. }
             | ContinuousModification::RemoveAllAbilities
+            | ContinuousModification::RemoveSourceAbility { .. }
             | ContinuousModification::SetDynamicPower { .. }
             | ContinuousModification::SetDynamicToughness { .. }
             | ContinuousModification::SetPowerDynamic { .. }
@@ -15512,8 +15513,8 @@ fn apply_continuous_effect_filtered(
             // ability. CR 113.10 is the authorizing rule — "an effect that
             // removes an ability will state that the object 'loses' that
             // ability" — and CR 613.1f is the layer it applies in. Written by
-            // "<object> loses this ability" (the thirteen Licids; Great Fang
-            // Chroniclers once its ", then" tail is chunked).
+            // "<object> loses this ability" (twelve Licids, not Flanking Licid;
+            // Great Fang Chroniclers once its ", then" tail is chunked).
             //
             // CR 602.2a + CR 113.7a: the identity is the activated ability as it
             // was ANNOUNCED, bound into the modification on the stack object by
@@ -16293,6 +16294,7 @@ fn land_type_set_by<'a>(
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -19558,85 +19560,14 @@ mod tests {
         }
     }
 
-    /// CR 613.1f + CR 611.2c: `RemoveSourceAbility` strips exactly the named
-    /// printed slot and nothing else — the sibling printed ability, the
-    /// keywords, the granted tail and the OTHER object all survive — and the
-    /// removal is stable across consecutive layer passes (each pass reseeds
-    /// `abilities` from `base_abilities` and reapplies it).
-    ///
-    /// Revert probe: make the apply arm clear `obj.abilities` (the
-    /// `RemoveAllAbilities` behaviour) and the sibling/keyword rows fail; drop
-    /// the arm entirely and the removal rows fail.
-    #[test]
-    fn remove_source_ability_strips_one_printed_slot_only() {
-        let mut state = setup();
-        let host =
-            creature_with_abilities(&mut state, "Host", vec![draw_ability(1), draw_ability(2)]);
-        let bystander = creature_with_abilities(
-            &mut state,
-            "Bystander",
-            vec![draw_ability(1), draw_ability(2)],
-        );
-        {
-            let obj = state.objects.get_mut(&host).unwrap();
-            obj.base_keywords = vec![Keyword::Flying];
-            obj.keywords = vec![Keyword::Flying];
-        }
-        // A layer-6 grant installed BEFORE the removal: it must survive, and
-        // the characteristic/granted boundary must stay aligned after the
-        // printed slot in front of it is removed (CR 613.1f).
-        install_until_end_of_turn(
-            &mut state,
-            host,
-            ContinuousModification::GrantAbility {
-                definition: Box::new(draw_ability(9)),
-            },
-        );
-        install_until_end_of_turn(&mut state, host, removal_of(draw_ability(1)));
-        relayer(&mut state);
-
-        let obj = &state.objects[&host];
-        assert_eq!(
-            obj.abilities.as_slice(),
-            &[draw_ability(2), draw_ability(9)],
-            "only printed slot 0 is removed; the sibling and the grant survive"
-        );
-        assert_eq!(
-            obj.granted_abilities_from,
-            Some(1),
-            "CR 613.1f: the granted boundary shifts down with the removed slot"
-        );
-        assert_eq!(
-            obj.keywords,
-            vec![Keyword::Flying],
-            "CR 613.1f: a one-ability removal is not RemoveAllAbilities"
-        );
-        // CR 611.2c: the effect named ONE object; the other copy keeps both.
-        assert_eq!(state.objects[&bystander].abilities.len(), 2);
-
-        // Stable across a second pass (the reset reseeds from base_abilities).
-        relayer(&mut state);
-        assert_eq!(
-            state.objects[&host].abilities.as_slice(),
-            &[draw_ability(2), draw_ability(9)],
-            "the removal is idempotent across layer passes"
-        );
-
-        // Reach-guard: once the effect ends, the printed slot comes back.
-        prune_end_of_turn_effects(&mut state);
-        relayer(&mut state);
-        assert_eq!(
-            state.objects[&host].abilities.as_slice(),
-            &[draw_ability(1), draw_ability(2)],
-            "reach: the fixture's removal was live, not a no-op"
-        );
-    }
-
     /// CR 609.3: a removal that never reached the resolution snapshot — a
     /// printed static carrying the modification, a card-data value, or a
     /// triggered ability's "this ability" (which lives in
     /// `base_trigger_definitions`, CR 603.1, and leaves `ability_index` unbound)
     /// — removes nothing rather than stripping a slot by number.
+    ///
+    /// No printed card leaves an announced removal unbound: only an announced activated
+    /// ability is bound, and no printed static says 'loses this ability'.
     #[test]
     fn remove_source_ability_without_a_resolution_snapshot_is_a_no_op() {
         let mut state = setup();
@@ -19669,52 +19600,6 @@ mod tests {
         );
     }
 
-    /// CR 609.3: a snapshot the object no longer carries removes nothing. This
-    /// is the layer-1 copy case — a copy effect replaced the characteristic
-    /// ability set, so the ability the resolution named is not there any more —
-    /// and it is why the arm matches STRUCTURALLY instead of by slot number.
-    ///
-    /// Paired with the matching positive on the SAME fixture, so deleting the
-    /// whole apply arm fails this test instead of leaving it green.
-    #[test]
-    fn remove_source_ability_with_an_unmatched_snapshot_is_a_no_op() {
-        let mut state = setup();
-        let host = creature_with_abilities(&mut state, "Host", vec![draw_ability(1)]);
-        let donor =
-            creature_with_abilities(&mut state, "Donor", vec![draw_ability(3), draw_ability(4)]);
-        let donor_values =
-            crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&donor]);
-        // Layer 1 replaces the host's ability set wholesale; the removal's
-        // snapshot (the host's own printed ability) is no longer present.
-        install_until_end_of_turn(
-            &mut state,
-            host,
-            ContinuousModification::CopyValues {
-                values: Box::new(donor_values),
-                display: Default::default(),
-            },
-        );
-        install_until_end_of_turn(&mut state, host, removal_of(draw_ability(1)));
-        relayer(&mut state);
-        assert_eq!(
-            state.objects[&host].abilities.as_slice(),
-            &[draw_ability(3), draw_ability(4)],
-            "reach: the copy applied, and the unmatched removal took nothing \
-             from the copied set"
-        );
-
-        // Paired positive: the same fixture whose snapshot IS present loses it.
-        let mut state = setup();
-        let host = creature_with_abilities(&mut state, "Host", vec![draw_ability(1)]);
-        install_until_end_of_turn(&mut state, host, removal_of(draw_ability(1)));
-        relayer(&mut state);
-        assert!(
-            state.objects[&host].abilities.is_empty(),
-            "reach: the fixture's removal machinery is live, so the unmatched \
-             negative above is not vacuous"
-        );
-    }
-
     /// CR 608.2c + CR 113.10: the snapshot is the ability of the effect's OWN
     /// source, so an effect whose affected set reaches a DIFFERENT object
     /// removes nothing there — even when that object carries a structurally
@@ -19722,6 +19607,8 @@ mod tests {
     ///
     /// Revert probe: delete the `id != effect.source_id` guard in the apply arm
     /// and the bystander loses its matching ability.
+    ///
+    /// No printed card's removal affects an object other than its source.
     #[test]
     fn remove_source_ability_refuses_an_affected_object_that_is_not_its_source() {
         let mut state = setup();
@@ -19763,155 +19650,6 @@ mod tests {
         assert!(
             state.objects[&source].abilities.is_empty(),
             "reach: the gate admits the source itself"
-        );
-    }
-
-    /// CR 113.10b: "Effects that remove an ability remove all instances of it."
-    /// An object carrying the same activated ability twice loses both.
-    ///
-    /// Revert probe: swap the `retain` back to a single `position`/`remove` and
-    /// the second instance survives.
-    #[test]
-    fn remove_source_ability_removes_every_instance_of_the_named_ability() {
-        let mut state = setup();
-        let host = creature_with_abilities(
-            &mut state,
-            "Host",
-            vec![draw_ability(1), draw_ability(1), draw_ability(2)],
-        );
-        install_until_end_of_turn(&mut state, host, removal_of(draw_ability(1)));
-        relayer(&mut state);
-        assert_eq!(
-            state.objects[&host].abilities.as_slice(),
-            &[draw_ability(2)],
-            "CR 113.10b: both instances of the named ability go, the other stays"
-        );
-    }
-
-    /// CR 113.10b + CR 113.10a: every acquisition of the named ability goes,
-    /// whatever provider stamp, re-donation lineage or payment rider records it,
-    /// while an instance whose grant added a use restriction is another ability.
-    #[test]
-    fn remove_source_ability_removes_every_acquisition_of_the_named_ability() {
-        use crate::types::ability::{ManaSpendConcession, ManaSpendPermission};
-        let stamp = |n| ObjectIncarnationRef::of(ObjectId(n), 0);
-        let mut state = setup();
-        let host =
-            creature_with_abilities(&mut state, "Host", vec![draw_ability(1), draw_ability(2)]);
-        // Necrotic Ooze's provider stamp.
-        let from_provider = AbilityDefinition {
-            granting_object: Some(stamp(70)),
-            ..draw_ability(1)
-        };
-        // Experiment Kraj re-donating an ability a Necrotic Ooze holds.
-        let redonated = AbilityDefinition {
-            granting_object: Some(stamp(71)),
-            grant_chain: vec![stamp(70)],
-            ..draw_ability(1)
-        };
-        // Grell Philosopher's payment rider, which the `GrantAbility` arm binds.
-        let with_rider = AbilityDefinition {
-            activation_mana_spend_concession: Some(ManaSpendConcession {
-                input_type: None,
-                permission: ManaSpendPermission::AnyColor,
-            }),
-            ..draw_ability(1)
-        };
-        // Mairsil, the Pretender's "only once each turn".
-        let restricted = AbilityDefinition {
-            activation_restrictions: vec![ActivationRestriction::OnlyOnceEachTurn],
-            ..draw_ability(1)
-        };
-        for definition in [from_provider, redonated, with_rider, restricted.clone()] {
-            install_until_end_of_turn(
-                &mut state,
-                host,
-                ContinuousModification::GrantAbility {
-                    definition: Box::new(definition),
-                },
-            );
-        }
-        relayer(&mut state);
-        let obj = &state.objects[&host];
-        assert_eq!(obj.abilities.len(), 6, "reach: two printed, four granted");
-        assert!(
-            obj.abilities[4].activated_ability_grant.is_some(),
-            "reach: the rider is bound to its installed grant"
-        );
-
-        install_until_end_of_turn(
-            &mut state,
-            host,
-            removal_of(AbilityDefinition {
-                granting_object: Some(stamp(72)),
-                ..draw_ability(1)
-            }),
-        );
-        relayer(&mut state);
-        let obj = &state.objects[&host];
-        assert_eq!(obj.abilities.as_slice(), &[draw_ability(2), restricted]);
-        assert_eq!(obj.granted_abilities_from, Some(1));
-    }
-
-    /// CR 608.2c: the identity is the ability that RESOLVED, not a printed slot
-    /// number — so a GAINED ability is removed and the recipient's own printed
-    /// ability at the same live index is not.
-    ///
-    /// This is the Agatha's Soul Cauldron / Necrotic Ooze / Experiment Kraj
-    /// shape at the layer level: the donated definition occupies live slot 1
-    /// here while the recipient's own printed ability sits at slot 0, and the
-    /// snapshot names the donated one.
-    ///
-    /// Revert probe: identify the removal by `base_abilities[ability_index]`
-    /// (the pre-fix design) and this deletes `draw_ability(1)` — the
-    /// recipient's own ability — while leaving the gained one in place.
-    #[test]
-    fn remove_source_ability_names_a_gained_ability_not_a_printed_slot() {
-        let mut state = setup();
-        let recipient = creature_with_abilities(&mut state, "Recipient", vec![draw_ability(1)]);
-        install_until_end_of_turn(
-            &mut state,
-            recipient,
-            ContinuousModification::GrantAbility {
-                definition: Box::new(draw_ability(7)),
-            },
-        );
-        // `ability_index: Some(0)` is the donor's printed slot and rides along
-        // verbatim with a donated ability; the snapshot is what must decide.
-        install_until_end_of_turn(&mut state, recipient, removal_of(draw_ability(7)));
-        relayer(&mut state);
-        assert_eq!(
-            state.objects[&recipient].abilities.as_slice(),
-            &[draw_ability(1)],
-            "the GAINED ability is removed and the recipient's own survives"
-        );
-    }
-
-    /// CR 609.3 + CR 608.2c: an object with an EMPTY printed list still loses a
-    /// gained ability — the Necrotic Ooze shape, where every activated ability
-    /// comes from elsewhere and a printed-slot identity could only no-op.
-    #[test]
-    fn remove_source_ability_works_with_an_empty_printed_ability_list() {
-        let mut state = setup();
-        let ooze = creature_with_abilities(&mut state, "Ooze", vec![]);
-        install_until_end_of_turn(
-            &mut state,
-            ooze,
-            ContinuousModification::GrantAbility {
-                definition: Box::new(draw_ability(5)),
-            },
-        );
-        relayer(&mut state);
-        assert_eq!(
-            state.objects[&ooze].abilities.as_slice(),
-            &[draw_ability(5)],
-            "reach: the grant is the object's only ability"
-        );
-        install_until_end_of_turn(&mut state, ooze, removal_of(draw_ability(5)));
-        relayer(&mut state);
-        assert!(
-            state.objects[&ooze].abilities.is_empty(),
-            "CR 113.10: the gained ability is lost even with no printed track"
         );
     }
 

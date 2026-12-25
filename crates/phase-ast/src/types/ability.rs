@@ -50251,10 +50251,10 @@ pub enum ContinuousModification {
     /// remove all instances of it") is why the apply arm strips every
     /// structurally-equal instance rather than one position.
     ///
-    /// Written by "<object> loses this ability": the thirteen Licids ("This
+    /// Written by "<object> loses this ability": twelve Licids ("This
     /// creature loses this ability and becomes an Aura enchantment with enchant
-    /// creature", Flanking Licid's "becomes a creature enchantment that reads
-    /// \"…\" instead of a creature" variant included). Great Fang Chroniclers
+    /// creature"); Flanking Licid's "instead of a creature" clause gets none
+    /// until its type exclusion is modelled. Great Fang Chroniclers
     /// prints the same clause as an intra-sentence ", then this creature loses
     /// this ability" tail, which `split_comma_clause_boundary` does not yet cut,
     /// so that card produces nothing today and is covered only by the

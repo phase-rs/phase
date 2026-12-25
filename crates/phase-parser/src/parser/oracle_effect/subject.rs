@@ -6648,21 +6648,8 @@ fn build_pt_choice_clause(
 /// category; it is cited here for the classification, not for any claim about
 /// what the replacement does.)
 ///
-/// Consumed by exactly one caller: the CR 611.2a `Duration::Permanent`
-/// promotion for a removal clause that states no duration. Withholding the
-/// promotion leaves such a clause at its pre-existing `None` duration, so the
-/// half-modelled state it installs still reverts at the cleanup step (CR 514.2)
-/// rather than lasting until the end of the game.
-///
-/// It deliberately does NOT decline the clause outright. That was measured and
-/// is worse: the CR 116.2c termination permission ("You may pay {R} to end this
-/// effect") rides on the `GenericEffect`'s `end_cost`, so with no
-/// `GenericEffect` the sentence falls back to a MANDATORY resolution-time
-/// `Effect::PayCost` — the force-paid behaviour the `end_cost` design exists to
-/// prevent (issue #4000; `issue_605_calming_licid.rs` pins it for all thirteen
-/// cards in the class). Fixing the `becomes <type> enchantment that reads "…"
-/// instead of a creature` lowering is a separate unit; this guard only keeps the
-/// present unit from making the existing gap permanent.
+/// Consumed by exactly one caller: `build_continuous_clause` strips
+/// `RemoveSourceAbility` from such a clause.
 ///
 /// Keyed on the grammatical exclusion — the `instead of a[n]` qualifier plus a
 /// `CoreType` word recognized by the shared animation type vocabulary — never on
@@ -6670,7 +6657,7 @@ fn build_pt_choice_clause(
 ///
 /// # Death condition
 ///
-/// This helper and the conjunct it feeds must be DELETED with the gap they
+/// This helper and the strip it feeds must be DELETED with the gap they
 /// proxy. `flanking_licid_type_exclusion_gap_tripwire`
 /// (`oracle_effect/tests.rs`) asserts the GAP itself — that the lowering still
 /// keeps the excluded type — so it FAILS the moment the
@@ -6813,7 +6800,11 @@ fn build_continuous_clause(
         });
     }
 
-    let modifications = parse_continuous_modifications(predicate_text);
+    let mut modifications = parse_continuous_modifications(predicate_text);
+    // CR 205.1a: a half-modelled type-exclusion clause gets no ability removal.
+    if predicate_states_unmodeled_type_exclusion(predicate_text) {
+        modifications.retain(|m| !matches!(m, ContinuousModification::RemoveSourceAbility { .. }));
+    }
     if modifications.is_empty() {
         return None;
     }
@@ -6858,18 +6849,11 @@ fn build_continuous_clause(
     // ("enchanted creature loses this ability") therefore removes nothing, and
     // promoting the rest of its grant to `Permanent` on the strength of a
     // removal that never happens would be wrong. No corpus card has that shape.
-    //
-    // Gated a second time on the clause being FULLY modelled — see
-    // [`predicate_states_unmodeled_type_exclusion`]. Promoting a clause the
-    // grammar only half-lowered would make a board state we already know is
-    // wrong last until the end of the game instead of reverting at the cleanup
-    // step, which is strictly worse than leaving it as it is.
     let duration = if duration.is_none()
         && matches!(
             static_affected_for_application(&application),
             TargetFilter::SelfRef
         )
-        && !predicate_states_unmodeled_type_exclusion(predicate_text)
         && modifications
             .iter()
             .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. }))

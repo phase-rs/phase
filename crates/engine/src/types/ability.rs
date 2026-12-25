@@ -6576,6 +6576,9 @@ impl ResolvedAbility {
     /// (`ability_index: Some(_)`) is bound; `None` is the parser's "names no
     /// activated ability" verdict and stays inert (CR 609.3). An existing
     /// binding is never overwritten: the earliest announcement wins.
+    ///
+    /// CR 400.2: bound without its acquisition records, which the layer arm
+    /// ignores and which could name a card now in a hidden zone.
     pub fn bind_source_ability_removal_recursive(&mut self, announced: &AbilityDefinition) {
         if let Effect::GenericEffect {
             static_abilities, ..
@@ -6590,7 +6593,7 @@ impl ResolvedAbility {
                     ability: binding @ None,
                 } = modification
                 {
-                    *binding = Some(Box::new(announced.clone()));
+                    *binding = Some(Box::new(announced.clone().without_acquisition()));
                 }
             }
         }

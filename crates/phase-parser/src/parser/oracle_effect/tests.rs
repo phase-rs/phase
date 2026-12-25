@@ -38853,22 +38853,14 @@ fn loses_this_ability_tail_does_not_forward_the_conjured_card() {
     );
 }
 
-/// CR 205.1a + CR 611.2a: the `Duration::Permanent` promotion must not reach a
-/// clause the grammar only HALF lowered.
+/// CR 205.1a + CR 611.2a: Flanking Licid's clause states a type-set exclusion
+/// ("… instead of a creature") the grammar cannot perform, so it gets no
+/// `RemoveSourceAbility`; a fully modelled Licid clause keeps it, permanently.
 ///
-/// Flanking Licid states a type-set exclusion ("becomes a creature enchantment
-/// that reads \"Enchanted creature gains flanking\" INSTEAD OF A CREATURE") that
-/// `parse_continuous_modifications` cannot perform — it emits
-/// `SetCardTypes{[Creature, Enchantment]}`, keeping the very type the clause
-/// removes. Promoting that clause to `Permanent` would make a board state we
-/// already know is wrong last until the end of the game instead of reverting at
-/// the cleanup step, so the promotion is withheld and the card keeps the `None`
-/// duration it had before this unit.
-///
-/// Revert probe: drop the `!predicate_states_unmodeled_type_exclusion(...)`
-/// conjunct and Flanking Licid's duration becomes `Some(Permanent)`.
+/// Revert probe: drop the strip in `build_continuous_clause` and Flanking
+/// Licid's clause carries the removal again.
 #[test]
-fn flanking_licid_type_exclusion_is_not_promoted_to_permanent() {
+fn flanking_licid_type_exclusion_gets_no_removal() {
     let parsed = crate::parser::oracle::parse_oracle_text(
         "{R}, {T}: Flanking Licid loses this ability and becomes a creature \
          enchantment that reads \"Enchanted creature gains flanking\" instead of a \
@@ -38881,27 +38873,55 @@ fn flanking_licid_type_exclusion_is_not_promoted_to_permanent() {
     );
     let def = &parsed.abilities[0];
     let Effect::GenericEffect {
-        static_abilities,
-        duration,
-        ..
+        static_abilities, ..
     } = def.effect.as_ref()
     else {
         panic!("expected the animation GenericEffect, got {:?}", def.effect);
     };
-    // Reach-guard: the removal modification IS produced here, so the duration
-    // assertion below is about the promotion being withheld and nothing else.
+    let modifications = &static_abilities[0].modifications;
+    assert!(
+        modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::SetCardTypes { .. })),
+        "reach: the clause was produced with its animation, got {modifications:?}"
+    );
+    assert!(
+        !modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. })),
+        "a half-modelled clause gets no removal, got {modifications:?}"
+    );
+
+    // Paired positive on the same parser path: Calming Licid's verbatim clause.
+    let calming = crate::parser::oracle::parse_oracle_text(
+        "{W}, {T}: This creature loses this ability and becomes an Aura enchantment \
+         with enchant creature. Attach it to target creature. You may pay {W} to end \
+         this effect.\nEnchanted creature can't attack.",
+        "Calming Licid",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let Effect::GenericEffect {
+        static_abilities,
+        duration,
+        ..
+    } = calming.abilities[0].effect.as_ref()
+    else {
+        panic!(
+            "expected the animation GenericEffect, got {:?}",
+            calming.abilities[0].effect
+        );
+    };
     assert!(
         static_abilities[0]
             .modifications
             .iter()
             .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. })),
-        "reach: the removal conjunct is produced, got {:?}",
+        "Calming Licid's clause carries the removal, got {:?}",
         static_abilities[0].modifications
     );
-    assert_eq!(
-        *duration, None,
-        "a half-modelled clause keeps its pre-existing duration"
-    );
+    assert_eq!(*duration, Some(Duration::Permanent));
 
     // Paired positive, on a modification set with NO attachable subtype: the
     // Great Fang Chroniclers tail lowers to a lone `RemoveSourceAbility`, so the
@@ -38943,18 +38963,18 @@ fn flanking_licid_type_exclusion_is_not_promoted_to_permanent() {
 }
 
 /// TRIPWIRE — delete this test together with
-/// `subject::predicate_states_unmodeled_type_exclusion` and the duration
-/// conjunct it feeds.
+/// `subject::predicate_states_unmodeled_type_exclusion` and the removal strip
+/// it feeds.
 ///
 /// It asserts the GAP, not the behaviour: Flanking Licid's clause still lowers
 /// to `SetCardTypes{[Creature, Enchantment]}`, keeping the very Creature type
 /// "instead of a creature" removes (CR 205.1a), and the CR 612.1 text change
 /// still has no modification. The moment that lowering is fixed this test FAILS,
-/// which is the signal that the guard withholding `Duration::Permanent` from
+/// which is the signal that the strip withholding `RemoveSourceAbility` from
 /// this clause has nothing left to catch and must be removed with it.
 ///
-/// Without this row the guard would outlive its gap silently, withholding
-/// permanence from a clause that had become correct.
+/// Without this row the strip would outlive its gap silently, withholding the
+/// removal from a clause that had become correct.
 #[test]
 fn flanking_licid_type_exclusion_gap_tripwire() {
     let parsed = crate::parser::oracle::parse_oracle_text(
@@ -38987,8 +39007,8 @@ fn flanking_licid_type_exclusion_gap_tripwire() {
         kept_creature,
         "GAP TRIPWIRE: the lowering no longer keeps the excluded Creature type, \
          so the `instead of a <type>` exclusion is now modelled — delete \
-         `predicate_states_unmodeled_type_exclusion`, its duration conjunct, and \
-         this test. Modifications: {:?}",
+         `predicate_states_unmodeled_type_exclusion`, its removal strip in \
+         `build_continuous_clause`, and this test. Modifications: {:?}",
         static_abilities[0].modifications
     );
 }
