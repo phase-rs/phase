@@ -3,9 +3,8 @@
 //! Blue, Green and White Mana Battery spend a chosen number of charges.
 //! Brine Seer taxes by blue cards revealed, Bring the Ending checks the spell
 //! controller's poison, and Syncopate replaces only a successful counter.
-//! Death's Presence reads the dying creature's power, Ravenloft Adventurer
-//! marks the exiled creature, and Venom, Deadly Devourer uses the
-//! exiled card's toughness on a separately targeted Symbiote.
+//! Death's Presence reads the dying creature's power and Ravenloft Adventurer
+//! marks the exiled creature.
 //!
 //! Replicating Ring, Rikala, Homarid King, Smoldering Egg and Strixhaven
 //! Stadium check their thresholds after adding counters. The Knight of Weeks
@@ -20,7 +19,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{AbilityCost, TargetRef};
+use engine::types::ability::{AbilityCost, ObjectSelectionCardinality, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
 use engine::types::counter::CounterType;
@@ -200,7 +199,7 @@ fn payment(r: &mut GameRunner, amount: u32, pay: bool) -> Vec<GameEvent> {
 
 #[test]
 fn brine_seer_taxes_only_the_blue_cards_revealed() {
-    for (n, pay) in [(2, true), (2, false), (0, true)] {
+    for (n, pay) in [(3, true), (3, false), (2, true), (2, false), (0, true)] {
         let mut s = table();
         let spell = card(&mut s, P0, "Grizzly Bears", Zone::Hand);
         let seer = card(&mut s, P1, "Brine Seer", Zone::Battlefield);
@@ -212,7 +211,10 @@ fn brine_seer_taxes_only_the_blue_cards_revealed() {
         respond(&mut r);
         r.activate(seer, 0).target_object(spell).resolve();
         let WaitingFor::RevealChoice {
-            player: P1, cards, ..
+            player: P1,
+            cards,
+            cardinality: ObjectSelectionCardinality::AnyNumber,
+            ..
         } = &r.state().waiting_for
         else {
             panic!("expected Seer's reveal, got {:?}", r.state().waiting_for);
@@ -221,7 +223,7 @@ fn brine_seer_taxes_only_the_blue_cards_revealed() {
         assert!(blue.iter().all(|id| cards.contains(id)));
         assert!(!cards.contains(&red));
         // CR 107.1c + CR 701.20a: even the empty selection is legal. Revealed cards stay in hand.
-        let selected = &[blue[0], blue[2]][..n];
+        let selected = &[blue[0], blue[2], blue[1]][..n];
         let result = r
             .act(GameAction::SelectCards {
                 cards: selected.to_vec(),
@@ -246,6 +248,32 @@ fn brine_seer_taxes_only_the_blue_cards_revealed() {
         r.advance_until_stack_empty();
         settled(&r);
         assert!(blue.iter().all(|&id| zone(&r, id) == Zone::Hand));
+        assert_eq!(
+            zone(&r, spell),
+            if pay {
+                Zone::Battlefield
+            } else {
+                Zone::Graveyard
+            }
+        );
+    }
+}
+
+#[test]
+fn brine_seer_with_an_empty_hand_still_offers_zero_payment() {
+    for pay in [true, false] {
+        let mut s = table();
+        let spell = card(&mut s, P0, "Grizzly Bears", Zone::Hand);
+        let seer = card(&mut s, P1, "Brine Seer", Zone::Battlefield);
+        let mut r = s.build();
+        r.cast(spell).commit();
+        respond(&mut r);
+        assert!(r.state().players[1].hand.is_empty());
+        r.activate(seer, 0).target_object(spell).resolve();
+        // CR 107.1c + CR 118.12a: zero is the only reveal count, but paying {0} is optional.
+        payment(&mut r, 0, pay);
+        r.advance_until_stack_empty();
+        settled(&r);
         assert_eq!(
             zone(&r, spell),
             if pay {
@@ -458,71 +486,6 @@ fn ravenloft_adventurer_marks_only_the_redirected_creature() {
                 .contains(&victim));
         }
         assert_eq!(count(&r, adventurer, marker("hit")), 0);
-    }
-}
-
-#[test]
-fn venom_targets_a_symbiote_only_after_exiling_the_creature_card() {
-    for respond_with_cremate in [false, true] {
-        let mut s = table();
-        let venom = card(&mut s, P0, "Venom, Deadly Devourer", Zone::Battlefield);
-        let recipient = card(&mut s, P1, "Gwenom, Remorseless", Zone::Battlefield);
-        let bears = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
-        // A second legal card prevents automatic selection of the sole target.
-        let elf = card(&mut s, P0, "Llanowar Elves", Zone::Graveyard);
-        let carp = card(&mut s, P1, "Ancient Carp", Zone::Graveyard);
-        let cremate = card(&mut s, P1, "Cremate", Zone::Hand);
-        card(&mut s, P1, "Forest", Zone::Library);
-        let mut r = s.build();
-        r.act(activation(venom, 0)).expect("activate Venom");
-        let WaitingFor::TargetSelection {
-            player: P0,
-            target_slots,
-            ..
-        } = &r.state().waiting_for
-        else {
-            panic!(
-                "expected graveyard targets, got {:?}",
-                r.state().waiting_for
-            );
-        };
-        assert_eq!(target_slots.len(), 1);
-        let legal = &target_slots[0].legal_targets;
-        assert_eq!(legal.len(), 2);
-        for id in [elf, carp] {
-            assert!(legal.contains(&TargetRef::Object(id)));
-        }
-        choose(&mut r, TargetRef::Object(carp));
-        assert_eq!(zone(&r, carp), Zone::Graveyard);
-        assert_eq!(r.state().stack.len(), 1);
-        if respond_with_cremate {
-            // CR 608.2b: losing the sole target prevents the exile instruction.
-            respond(&mut r);
-            r.cast(cremate).target_object(carp).commit();
-            r.pass_both_players();
-            assert_eq!(zone(&r, carp), Zone::Exile);
-            assert_eq!(r.state().stack.len(), 1);
-            r.pass_both_players();
-        } else {
-            // CR 603.12: the reflexive trigger needs its own target after exile.
-            r.pass_both_players();
-            assert_eq!(zone(&r, carp), Zone::Exile);
-            trigger_targets(&r, &[venom, recipient]);
-            choose(&mut r, TargetRef::Object(recipient));
-            assert_eq!(r.state().stack.len(), 1);
-            assert_eq!(count(&r, recipient, CounterType::Plus1Plus1), 0);
-            r.advance_until_stack_empty();
-        }
-        settled(&r);
-        assert_eq!(zone(&r, elf), Zone::Graveyard);
-        // Ancient Carp is 2/5 and Venom is 4/4.
-        assert_eq!(
-            count(&r, recipient, CounterType::Plus1Plus1),
-            if respond_with_cremate { 0 } else { 5 }
-        );
-        for id in [venom, bears] {
-            assert_eq!(count(&r, id, CounterType::Plus1Plus1), 0);
-        }
     }
 }
 

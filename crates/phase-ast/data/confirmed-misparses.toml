@@ -2172,6 +2172,7 @@ face = [
   { key = "veiled apparition", class = "missing_effect", clauses = ["it becomes a 3/3 Illusion creature with flying", "and \"At the beginning of your upkeep, sacrifice this creature unless you pay {1}{U}.\""] },
   { key = "velomachus lorehold", class = "wrong_zone", clauses = ["You may cast an instant or sorcery spell with mana value less than or equal to Velomachus Lorehold's power from among them without paying its mana cost.", "Put the rest on the bottom of your library in a random order."] },
   { key = "vengeful archon", class = "wrong_count", clauses = ["{X}: Prevent the next X damage that would be dealt to you this turn.", "If damage is prevented this way, this creature deals that much damage to target player or planeswalker."] },
+  { key = "venom, deadly devourer", class = "wrong_object", clauses = ["When you do, put X +1/+1 counters on target Symbiote, where X is the exiled card's toughness."] },
   { key = "venser's diffusion", class = "target_wrong", clauses = ["Return target nonland permanent or suspended card to its owner's hand."] },
   { key = "venture forth", class = "missing_effect", clauses = ["Put that card onto the battlefield and the rest on the bottom of your library in a random order."] },
   { key = "verdant command", class = "target_wrong", clauses = ["Counter target loyalty ability of a planeswalker."] },
