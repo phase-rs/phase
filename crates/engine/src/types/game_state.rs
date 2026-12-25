@@ -537,6 +537,11 @@ pub(crate) struct ProductKnowledgeState {
     /// not durable ProductKnowledge authority and is redacted from viewers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) zone_change_library_knowledge_stamps: Vec<ZoneChangeLibraryKnowledgeStamp>,
+    /// CR 400.2 + CR 406.3 + CR 800.4a: the exile occurrences of cards that left the game with
+    /// their owner from a hand, a library or face down in exile. Who may identify one is in
+    /// `facts`. Projection authority only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) departed_hidden_cards: Vec<ObjectIncarnationRef>,
 }
 
 /// Serde module for a `(ObjectId, usize) -> u32` map — JSON requires string keys,
@@ -38108,6 +38113,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, static_mode_presence) => {};
     ($view:ident, $live:ident, attribution) => {};
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
+    ($view:ident, $live:ident, started_static_effects) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
     ($view:ident, $live:ident, replacement_destructions) => {};
     ($view:ident, $live:ident, detached_staged_entry) => {};
@@ -38786,8 +38792,9 @@ declare_game_state! {
     /// Per-object source-attribution side-table, rebuilt fresh every layers
     /// pass. Records which continuous effects contributed grants/removals to
     /// each object so the frontend can display "Flying — from Akroma's
-    /// Memorial" without inferring source by name-diffing. Display metadata
-    /// only — never read by game logic. Empty objects skip serialization.
+    /// Memorial" without inferring source by name-diffing. The layer pass also
+    /// reads the last pass's record (see `ObjectAttribution`). Empty objects
+    /// skip serialization.
     #[serde(default, skip_serializing_if = "im::HashMap::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map")]
     pub attribution: im::HashMap<ObjectId, ObjectAttribution>,
@@ -38805,6 +38812,17 @@ declare_game_state! {
     /// It is intentionally excluded from equality like the other layer caches.
     #[serde(skip, default)]
     pub(crate) remote_type_layer_recipients: im::HashSet<ObjectId>,
+
+    /// CR 613.6: the static abilities (source, definition index) whose effect
+    /// started to apply in the last full layer pass, also when it had nothing to
+    /// apply to or its condition was false (a permanent that enters can make it
+    /// true). The entry check reads it to tell whether the effect of an ability
+    /// its source has lost still applies to a permanent that enters.
+    ///
+    /// Replaced by every full pass and never written by an incremental one. It is
+    /// derived and excluded from equality like the other layer caches.
+    #[serde(skip, default)]
+    pub(crate) started_static_effects: im::HashSet<(ObjectIncarnationRef, usize)>,
 
     // Day/night tracking
     #[serde(default)]
@@ -39468,6 +39486,11 @@ declare_game_state! {
     /// construct this result; see `match_flow::apply_trusted_match_forfeit`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_forfeit_result: Option<MatchForfeitResult>,
+    /// Who left the game on the board and how the match's finished games ended; `None`
+    /// until there is something to record. Written only by `game::game_record`.
+    /// No rule reads it, so it is display-only and never part of state identity.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+    pub game_record: DisplayOnly<Option<Arc<super::game_record::GameRecord>>>,
     #[serde(default = "default_game_number")]
     pub game_number: u8,
     #[serde(default)]
@@ -50893,6 +50916,10 @@ impl GameState {
     ///
     /// Exile is likewise retired: it may be face down (CR 406.3), and every
     /// other destination is a public zone whose identity is already visible.
+    /// A card that leaves the game hidden with its owner (CR 800.4a), from a hand,
+    /// a library or face down in exile, is the exception:
+    /// `exile_owned_objects_on_player_left_game` writes the facts again for its
+    /// exile occurrence and marks it in `departed_hidden_cards`.
     pub(crate) fn clear_revealed_information_on_zone_exit(
         &mut self,
         occurrence: ObjectIncarnationRef,
@@ -52341,6 +52368,7 @@ impl GameState {
             next_end_effect_group_id: 1,
             attribution: im::HashMap::new(),
             remote_type_layer_recipients: im::HashSet::new(),
+            started_static_effects: im::HashSet::new(),
             day_night: None,
             spells_cast_this_turn: 0,
             most_spells_cast_by_one_previous_active_player: None,
@@ -52404,6 +52432,7 @@ impl GameState {
             match_phase: MatchPhase::InGame,
             match_score: MatchScore::default(),
             match_forfeit_result: None,
+            game_record: Default::default(),
             game_number: default_game_number(),
             current_starting_player: starting_player,
             next_game_chooser: None,
@@ -54448,6 +54477,7 @@ impl GameState {
             })
             .collect();
         clone.product_knowledge_state.library_epochs.clear();
+        clone.product_knowledge_state.departed_hidden_cards.clear();
         // Private shortcut capabilities are live interaction state, never part
         // of a CR 104.4b position sample.
         clone.precast_shortcut_runtime = PrecastShortcutRuntime::default();
@@ -57239,6 +57269,7 @@ impl GameState {
             next_end_effect_group_id: _,
             attribution: _,
             remote_type_layer_recipients: _,
+            started_static_effects: _,
             day_night: _,
             most_spells_cast_by_one_previous_active_player: _,
             spells_cast_this_turn: _,
@@ -57306,6 +57337,7 @@ impl GameState {
             match_phase: _,
             match_score: _,
             match_forfeit_result: _,
+            game_record: _,
             game_number: _,
             current_starting_player: _,
             next_game_chooser: _,
@@ -58674,6 +58706,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         next_end_effect_group_id: _,
         attribution: _,
         remote_type_layer_recipients: _,
+        started_static_effects: _,
         day_night: _,
         spells_cast_this_turn: _,
         most_spells_cast_by_one_previous_active_player: _,
@@ -58754,6 +58787,9 @@ fn _gamestate_partition_is_total(s: &GameState) {
         match_phase: _,
         match_score: _,
         match_forfeit_result: _,
+        // `game_record`: EXCLUDED (display-only history). What it says of the position, who is
+        // out and which game of the match it is, is compared through its own fields.
+        game_record: _,
         game_number: _,
         current_starting_player: _,
         next_game_chooser: _,
@@ -74443,6 +74479,38 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(
             !normalized_equal(&state, &tapped),
             "control: tapping still differs"
+        );
+    }
+
+    /// CR 400.2 + CR 104.4b: who knows a card that left the game with its owner is not position.
+    #[test]
+    fn normalize_for_loop_clears_who_knows_a_departed_card() {
+        let mut state = GameState::new(FormatConfig::standard(), 3, 7);
+        let card = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(1),
+            "Departed Card".to_string(),
+            Zone::Exile,
+        );
+        let mut marked = state.clone();
+        let occurrence = ObjectIncarnationRef::from_object(&marked.objects[&card]);
+        marked
+            .product_knowledge_state
+            .departed_hidden_cards
+            .push(occurrence);
+        assert_ne!(state, marked, "reach: the mark alone is a raw difference");
+        assert!(normalized_equal(&state, &marked));
+        marked.remember_card_identities([PlayerId(0)], &[card]);
+        assert!(
+            marked.viewer_knows_card_identity(PlayerId(0), card),
+            "reach: the fact is current"
+        );
+        assert!(normalized_equal(&state, &marked));
+        marked.players[0].life -= 1;
+        assert!(
+            !normalized_equal(&state, &marked),
+            "control: a life total still differs"
         );
     }
 
