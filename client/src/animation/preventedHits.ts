@@ -182,7 +182,7 @@ export function withPreventedHits(reported: GameEvent[], combat?: CombatState | 
 }
 
 /** Who the shields of `effect` stand on, or null when it shows none. */
-function shieldTarget({ event, prevented }: StepEffect): TargetRef | null {
+export function shieldTarget({ event, prevented }: StepEffect): TargetRef | null {
   if (event.type === "DamagePrevented") return event.data.target;
   if (!prevented?.length) return null;
   if (event.type === "GroupedDamageFlurry") return { Player: event.data.player_id };

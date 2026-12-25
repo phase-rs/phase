@@ -30,7 +30,7 @@ import { presentDamageDealt } from "./damageDealt.ts";
 import { presentDamagePrevented } from "./damagePrevented.ts";
 import { presentDestruction } from "./destruction.ts";
 import { presentGroupedDamageFlurry } from "./groupedDamageFlurry.ts";
-import { showPreventionShield } from "./preventionShield.ts";
+import { makeWayForShield, showPreventionShield } from "./preventionShield.ts";
 import { presentLifeChanged } from "./lifeChanged.ts";
 import { presentMelded } from "./melded.ts";
 import { presentPowerToughnessChanged } from "./powerToughnessChanged.ts";
@@ -164,6 +164,7 @@ function drawPresentation(effect: StepEffect, context: ChoreographyContext): Dra
 export function presentEffect(effect: StepEffect, context: ChoreographyContext): boolean {
   const { event } = effect;
   if (event.type === "StackResolved") return presentTargetsIllegal(effect, context);
+  makeWayForShield(effect, context.pace);
   const landings = stepLandings(context.stepEffects);
   // Combat blows swing the card from its painted pose (damageDealt.ts); they still report through this step's landings.
   if (event.type === "DamageDealt" && event.data.is_combat) {

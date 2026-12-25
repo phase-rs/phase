@@ -355,7 +355,7 @@ describe("prevention shield pacing", () => {
     // One response each, as first strike, then regular damage, then triggers report theirs.
     const responses = specs.map(({ source }, index) => normalizeEvents([
       shieldReport({ Player: 1 }, source, index + 1, 1),
-      // The third hit has a second shield, which would still be waiting when the fourth lands.
+      // The third hit has a second shield: asked for its full time, it would still wait when the fourth lands.
       ...(index === 2 ? [shieldReport({ Player: 1 }, source, 9, 1, 100)] : []),
     ], { preEventState: stateWithAttackers(specs), pacingMultipliers: PACING }));
     const steps = responses.flat();
@@ -370,8 +370,12 @@ describe("prevention shield pacing", () => {
       for (const gap of gaps) expect(gap).toBeLessThan(PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE);
       expect(timeline.samples.every((sample) => sample.readable.length <= 1)).toBe(true);
       const readable = readableCueIds(timeline.samples).map((id) => cuesCreated(timeline.samples).find((cue) => cue.id === id)!);
-      expect(readable.map(({ amount }) => amount)).toEqual([1, 2, 3, 4]);
-      for (const [index, cue] of readable.entries()) {
+      // Every amount is seen, the third hit's second one before the fourth lands.
+      expect(readable.map(({ amount }) => amount)).toEqual([1, 2, 3, 9, 4]);
+      const second = readable[3]!;
+      expect(readableSpan(timeline.samples, readable[2]!.id)).toBeGreaterThanOrEqual(100);
+      expect(readableSpan(timeline.samples, second.id)).toBeGreaterThanOrEqual(100);
+      for (const [index, cue] of readable.filter((cue) => cue !== second).entries()) {
         expect(cue.stampsAt - timeline.origin).toBeGreaterThanOrEqual(timeline.landings[index]!);
         expect(cue.stampsAt - timeline.origin).toBeLessThanOrEqual(timeline.landings[index]! + 10);
       }

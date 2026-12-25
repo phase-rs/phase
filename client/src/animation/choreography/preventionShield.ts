@@ -1,7 +1,8 @@
 import type { ObjectId, TargetRef } from "../../adapter/types.ts";
 import type { ChoreographyContext, Point } from "../presenters/types.ts";
+import { shieldTarget } from "../preventedHits.ts";
 import { PREVENTION_SHIELD_FADE, PREVENTION_SHIELD_MS, usePreventionCues } from "../preventionCues.ts";
-import type { StepEffect } from "../types.ts";
+import { damageLandingMs, type StepEffect } from "../types.ts";
 
 const MIN_SIZE = 40;
 const MAX_SIZE = 92;
@@ -11,6 +12,12 @@ const PLAYER_SIZE = 76;
 const CARD_DROP = 0.18;
 
 type ShieldContext = Pick<ChoreographyContext, "classic" | "pace" | "reduceMotion">;
+
+/** `effect` starts: if it will show a shield, those still waiting on its target get their turn before it lands. */
+export function makeWayForShield(effect: StepEffect, pace: number): void {
+  const target = shieldTarget(effect);
+  if (target) usePreventionCues.getState().hurry(target, damageLandingMs(effect, null) * pace);
+}
 
 /**
  * CR 615: the shields over a creature or player whose damage was prevented, one

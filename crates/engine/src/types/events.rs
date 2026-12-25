@@ -1359,8 +1359,8 @@ impl LibraryPileDisclosure {
     }
 }
 
-/// CR 615.13: one source's share, of one kind, of the damage a
-/// [`GameEvent::DamagePrevented`] reports. Display only.
+/// One source's share, of one kind, of the damage a [`GameEvent::DamagePrevented`]
+/// reports. Display only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreventedHit {
     pub source_id: ObjectId,

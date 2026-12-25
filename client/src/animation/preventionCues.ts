@@ -42,6 +42,8 @@ export interface PreventionCue {
 interface PreventionCueStore {
   cues: PreventionCue[];
   show: (cue: Omit<PreventionCue, "id" | "waitMs" | "stampsAt">) => void;
+  /** The next hit on `target` lands in `ms`: the shields still waiting there share that time, so each is seen before it. */
+  hurry: (target: TargetRef, ms: number) => void;
   /** The shield stamps: it takes the place of every one before it on its target, also of one still waiting. */
   stamp: (id: number) => void;
   remove: (id: number) => void;
@@ -63,6 +65,16 @@ export const usePreventionCues = create<PreventionCueStore>((set) => ({
     const free = cues.filter(({ hit, target }) => hit === cue.hit && sameTarget(target, cue.target)).map(({ stampsAt, holdMs }) => stampsAt + holdMs);
     const stampsAt = Math.max(now + streakMs, ...free);
     return { cues: [...cues, { ...cue, id: (nextId += 1), waitMs: stampsAt - streakMs - now, stampsAt }] };
+  }),
+  hurry: (target, ms) => set(({ cues }) => {
+    const now = performance.now();
+    const waiting = cues.filter((cue) => cue.stampsAt > now && sameTarget(cue.target, target));
+    const turn = (cue: PreventionCue) => Math.min(cue.stampsAt, now + (ms * (waiting.indexOf(cue) + 1)) / (waiting.length + 1));
+    if (!(ms > 0) || waiting.every((cue) => turn(cue) === cue.stampsAt)) return {};
+    // A new id draws it afresh, with its new times.
+    return { cues: cues.map((cue) => waiting.includes(cue)
+      ? { ...cue, id: (nextId += 1), froms: [], waitMs: turn(cue) - now, stampsAt: turn(cue) }
+      : cue) };
   }),
   stamp: (id) => set(({ cues }) => {
     const stamped = cues.find((cue) => cue.id === id);
