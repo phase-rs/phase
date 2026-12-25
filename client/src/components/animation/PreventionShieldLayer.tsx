@@ -91,7 +91,7 @@ function Shield({ cue }: { cue: PreventionCue }) {
         <span className="relative text-slate-900">
           {cue.amount}
           {/* Struck through on a slant, thick enough that the number cannot read as damage dealt. */}
-          <span className="absolute left-[-35%] top-1/2 h-[0.16em] w-[170%] -translate-y-1/2 -rotate-[28deg] rounded-full bg-red-600" />
+          <span data-prevention-strike className="absolute left-[-35%] top-1/2 h-[0.16em] w-[170%] -translate-y-1/2 -rotate-[28deg] rounded-full bg-red-600" />
         </span>
       </motion.div>
       </div>

@@ -40,11 +40,13 @@ const presentedHits = (events: GameEvent[], preEventState?: GameState | null) =>
         : []));
 
 const cards = buildObjectMap(
-  buildGameObject({ id: 1, name: "Garruk's Companion", power: 3, toughness: 2 }),
-  buildGameObject({ id: 2, name: "Grizzly Bears", power: 2, toughness: 2 }),
-  buildGameObject({ id: 3, name: "Grizzly Bears", power: 2, toughness: 2 }),
-  buildGameObject({ id: 8, name: "Hill Giant", power: 3, toughness: 3 }),
+  buildGameObject({ id: 1, name: "Garruk's Companion", power: 3, toughness: 2, controller: 1 }),
+  buildGameObject({ id: 2, name: "Grizzly Bears", power: 2, toughness: 2, controller: 0 }),
+  buildGameObject({ id: 3, name: "Grizzly Bears", power: 2, toughness: 2, controller: 0 }),
+  buildGameObject({ id: 8, name: "Hill Giant", power: 3, toughness: 3, controller: 1 }),
   buildGameObject({ id: 9, name: "Comeuppance" }),
+  buildGameObject({ id: 10, name: "Refraction Trap" }),
+  buildGameObject({ id: 20, name: "Jace Beleren" }),
   buildGameObject({ id: 99, name: "Safe Passage" }),
 );
 
@@ -158,10 +160,10 @@ describe("prevented hits", () => {
   });
 
   it("swing attackers in attack order, not source id order", () => {
-    const preEventState = buildGameState({ objects: cards, combat: combatState([8, 3]) });
+    const preEventState = buildGameState({ objects: cards, combat: combatState([8, 1]) });
 
-    expect(hitsOf([prevented(ME, [[3, 2], [8, 3]])], preEventState))
-      .toEqual([[[8, 0, 3]], [[3, 0, 2]]]);
+    expect(hitsOf([prevented(ME, [[1, 2], [8, 3]])], preEventState))
+      .toEqual([[[8, 0, 3]], [[1, 0, 2]]]);
   });
 
   it("split a mixed event by each hit's kind", () => {
@@ -182,28 +184,42 @@ describe("prevented hits", () => {
     expect(normalizeEvents([event], { preEventState })[0].effects[0].event).toBe(event);
   });
 
+  it("split a mixed event on the attacked player", () => {
+    const preEventState = buildGameState({ objects: cards, combat: combatState([1]) });
+
+    expect(presentedHits([prevented(ME, [[1, 2], [9, 1]], null)], preEventState))
+      .toEqual([[1, 0, true, 2], [9, 0, false, 1]]);
+  });
+
+  it("split a mixed event on a blocking creature hit by the attacker", () => {
+    const preEventState = buildGameState({ objects: cards, combat: combatState([1], { "2": [1] }) });
+
+    expect(presentedHits([prevented({ Object: 2 }, [[1, 2], [9, 1]], null)], preEventState))
+      .toEqual([[1, 0, true, 2], [9, 0, false, 1]]);
+  });
+
   it("read attack order from AttackersDeclared in the same batch", () => {
     const preEventState = buildGameState({ objects: cards });
     const declared: Extract<GameEvent, { type: "AttackersDeclared" }> = {
       type: "AttackersDeclared",
       data: {
-        attacker_ids: [8, 3],
+        attacker_ids: [8, 1],
         defending_player: 0,
-        attacks: [[8, { type: "Player", data: 0 }], [3, { type: "Player", data: 0 }]],
+        attacks: [[8, { type: "Player", data: 0 }], [1, { type: "Player", data: 0 }]],
       },
     };
 
-    expect(hitsOf([declared, prevented(ME, [[3, 2], [8, 3]])], preEventState))
-      .toEqual([[[8, 0, 3]], [[3, 0, 2]]]);
+    expect(hitsOf([declared, prevented(ME, [[1, 2], [8, 3]])], preEventState))
+      .toEqual([[[8, 0, 3]], [[1, 0, 2]]]);
   });
 
   it("leave the reported hits unchanged", () => {
-    const event = prevented(ME, [[3, 2], [8, 3]]);
+    const event = prevented(ME, [[1, 2], [8, 3]]);
     const hits = event.data.hits;
-    hitsOf([event], buildGameState({ objects: cards, combat: combatState([8, 3]) }));
+    hitsOf([event], buildGameState({ objects: cards, combat: combatState([8, 1]) }));
 
     expect(event.data.hits).toBe(hits);
-    expect(hits).toEqual([{ source_id: 3, amount: 2 }, { source_id: 8, amount: 3 }]);
+    expect(hits).toEqual([{ source_id: 1, amount: 2 }, { source_id: 8, amount: 3 }]);
   });
 
   it("use BlockersDeclared from the batch when the state's combat has no blocks", () => {
@@ -234,8 +250,30 @@ describe("prevented hits", () => {
       },
     });
 
-    expect(presentedHits([prevented({ Object: 20 }, [[1, 3], [9, 1]], null)], preEventState))
-      .toEqual([[1, 0, true, 3], [9, 0, false, 1]]);
+    expect(presentedHits([prevented({ Object: 20 }, [[1, 3], [10, 1]], null)], preEventState))
+      .toEqual([[1, 0, true, 3], [10, 0, false, 1]]);
+  });
+
+  it.each([
+    { first: "Safe Passage", order: [1, 0] },
+    { first: "Comeuppance", order: [0, 1] },
+  ])("play a blocked trampler's blows before what Comeuppance deals back, $first cast first", ({ order }) => {
+    const preEventState = buildGameState({ objects: cards, combat: combatState([1], { "2": [1] }) });
+    // The engine reports the shields in the order they were set up.
+    const shields = [prevented(ME, [[1, 1]]), prevented({ Object: 1 }, [[2, 2], [9, 1]], null)];
+    const events = [dealt(1, { Object: 2 }, 2), ...order.map((index) => shields[index])];
+
+    expect(hitsOf(events, preEventState)).toEqual([
+      [[1, 2, undefined], [2, 0, 2]],
+      [[1, 0, 1]],
+      [[9, 0, 1]],
+    ]);
+    expect(presentedHits(events, preEventState)).toEqual([
+      [1, 2, true, undefined],
+      [2, 0, true, 2],
+      [1, 0, true, 1],
+      [9, 0, false, 1],
+    ]);
   });
 
   it("leave a mixed event as reported when the facts recognise no combat hit", () => {

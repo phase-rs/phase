@@ -867,6 +867,25 @@ describe("cardVfxSpecFor damage", () => {
     expect(cardVfxSpecFor(damage({ Object: 99 }), context(pre, pre))).toBeNull();
     expect(cardVfxSpecFor(damage({ Player: 1 }), context(pre, pre, 0))).toBeNull();
   });
+
+  it("a hit of 0 with prevented damage offers a caught strike of the prevented amount", () => {
+    const hit: AnimationEvent = {
+      type: "DamageDealt",
+      data: { source_id: SPELL, target: { Player: 1 }, amount: 0, is_combat: false },
+    };
+
+    expect(cardVfxSpecFor(hit, { ...context(pre, pre), prevented: 2 })).toEqual({
+      kind: "damage",
+      snapshotSeq: 1,
+      cause: "fire",
+      origin: { zone: "Stack", objectId: SPELL, ownerId: 0 },
+      target: { kind: "player", playerId: 1 },
+      amount: 2,
+      caught: true,
+      pace: 1,
+      owningStepMs: 500,
+    });
+  });
 });
 
 describe("a counter", () => {

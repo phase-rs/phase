@@ -154,7 +154,7 @@ function swingIndex(events: readonly GameEvent[], target: TargetRef, isCombat: b
 }
 
 /**
- * CR 615.1: prevented damage never happens, but the attack or spell that would
+ * CR 615.6: prevented damage never happens, but the attack or spell that would
  * have dealt it still plays. Each hit the engine names becomes a hit of 0, so it
  * swings, pairs and is timed like any other; a partly prevented hit keeps its
  * own event, and shields that share a hit share its swing. CR 120.8 means the engine never reports a real hit of 0.

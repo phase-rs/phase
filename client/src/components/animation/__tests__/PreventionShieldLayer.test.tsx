@@ -18,12 +18,28 @@ afterEach(() => {
 
 describe("PreventionShieldLayer", () => {
   it("shows the amount prevented and then takes the shield away", () => {
-    render(<PreventionShieldLayer />);
+    const { container } = render(<PreventionShieldLayer />);
     act(() => usePreventionCues.getState().show({ at: { x: 10, y: 10 }, underBar: false, amount: 3, froms: [], size: 60, speed: 1 }));
     expect(screen.getByText("3")).toBeInTheDocument();
+    expect(container.querySelector("[data-prevention-shield] [data-prevention-strike]")).not.toBeNull();
 
     act(() => vi.advanceTimersByTime(PREVENTION_SHIELD_MS));
     expect(screen.queryByText("3")).not.toBeInTheDocument();
+  });
+
+  it("stands lower with its drop than without one", () => {
+    const { container } = render(<PreventionShieldLayer />);
+    const topFor = (drop?: number) => {
+      act(() => usePreventionCues.setState({
+        cues: [{ id: 1, at: { x: 200, y: 200 }, underBar: false, amount: 3, froms: [], size: 60, speed: 1, ...(drop === undefined ? {} : { drop }) }],
+      }));
+      return parseFloat(container.querySelector<HTMLElement>("[data-prevention-shield]")!.style.top);
+    };
+    const without = topFor();
+    const withDrop = topFor(24);
+
+    expect(withDrop).toBeGreaterThan(without);
+    expect(withDrop - without).toBeCloseTo(24);
   });
 
   it("hangs a player's shield under their plate, or above it at the bottom of the screen", () => {

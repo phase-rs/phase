@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent, TargetRef } from "../../../adapter/types.ts";
 import type { ChoreographyContext, ClassicPresenter } from "../../presenters/types.ts";
+import { createCardVfxPresenter } from "../../presenters/cardVfx.ts";
 import { usePreventionCues } from "../../preventionCues.ts";
 import { presentDamagePrevented } from "../damagePrevented.ts";
 import { normalizeEvents } from "../../eventNormalizer.ts";
+import { presentEffect } from "../index.ts";
 
 const prevented = (source_id: number, target: TargetRef, amount: number) => ({
   event: { type: "DamagePrevented", data: { source_id, target, amount } } as GameEvent,
@@ -49,5 +51,32 @@ describe("prevented damage", () => {
 
   it("shows nothing at speed 0", () => {
     expect(play([prevented(1, { Object: 9 }, 3)], { pace: 0 })).toEqual([]);
+  });
+
+  it("shows an older host's bare event as one shield through the real presenter", () => {
+    const bare: GameEvent = { type: "DamagePrevented", data: { source_id: 1, target: { Object: 9 }, amount: 3 } };
+    const [step] = normalizeEvents([bare]);
+    const classic = {
+      damageTargetPosition: vi.fn().mockReturnValue({ x: 100, y: 200 }),
+      objectPosition: vi.fn(() => ({ x: 0, y: 0 })),
+      objectRect: vi.fn().mockReturnValue({ width: 120, height: 168 }),
+      snapshotRect: vi.fn(),
+      center: vi.fn(),
+    } as unknown as ClassicPresenter;
+    const context: ChoreographyContext = {
+      stepEffects: step.effects,
+      owningStepMs: 500,
+      snapshotSeq: 1,
+      pace: 1,
+      vfxQuality: "full",
+      reduceMotion: false,
+      classic,
+      cardVfx: createCardVfxPresenter(() => null),
+    };
+
+    expect(presentEffect(step.effects[0], context)).toBe(true);
+    const cues = usePreventionCues.getState().cues;
+    expect(cues).toHaveLength(1);
+    expect(cues[0]).toMatchObject({ amount: 3, froms: [], underBar: false });
   });
 });

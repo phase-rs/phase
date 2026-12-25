@@ -166,6 +166,14 @@ describe("GamePage starting-player choice", () => {
     });
   });
 
+  it("draws the layer that shows prevented damage", async () => {
+    showPrompt(startingPlayerPrompt(0, [0, 1]), [0, 1]);
+    const { container } = renderGamePage();
+
+    expect(await screen.findByText(TITLE)).toBeInTheDocument();
+    expect(container.querySelector("[data-prevention-shield-layer]")).not.toBeNull();
+  });
+
   it("chooser dispatches the chosen seat", async () => {
     showPrompt(startingPlayerPrompt(0, [0, 1]), [0, 1]);
     renderGamePage();

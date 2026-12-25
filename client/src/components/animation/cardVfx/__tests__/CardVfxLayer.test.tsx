@@ -2491,6 +2491,33 @@ describe("CardVfxLayer damage strike", () => {
     expect(classic).not.toHaveBeenCalled();
   });
 
+  it("V10-21: a caught strike at a permanent lands once without rendering a damage hit", async () => {
+    const { present } = await readyLayer();
+    anchor({ "data-stack-entry": String(SPELL) }, 600, 300);
+    anchor({ "data-permanent-card": String(X) }, 300, 100);
+    const onImpact = vi.fn();
+    const create = vi.spyOn(damageStrike, "createDamageStrike");
+
+    const classic = present({ ...atPermanent(), amount: 2, caught: true }, vi.fn(), onImpact);
+    await frames(2);
+
+    expect(create.mock.calls.at(-1)?.[1]).toMatchObject({ caught: "permanent", hit: null });
+    expect(strikeRenders().length).toBeGreaterThan(0);
+    expect(hitRenders()).toHaveLength(0);
+    expect(veiled(X)).toBe(false);
+    await advance(DAMAGE_CAUSE_IMPACT_MS - 4 * FRAME_MS);
+    expect(onImpact).not.toHaveBeenCalled();
+    await advance(4 * FRAME_MS);
+    expect(onImpact).toHaveBeenCalledTimes(1);
+    expect(hitRenders()).toHaveLength(0);
+    expect(veiled(X)).toBe(false);
+    expect(classic).not.toHaveBeenCalled();
+
+    await advance(HIT_S * 1000 + 2 * FRAME_MS);
+    expect(onImpact).toHaveBeenCalledTimes(1);
+    expect(hitRenders()).toHaveLength(0);
+  });
+
   it("V10-9: no source, no target, or a target face that is not shown presents Classic and never lands", async () => {
     const { present } = await readyLayer();
     const onImpact = vi.fn();
