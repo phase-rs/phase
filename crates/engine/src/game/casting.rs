@@ -27688,7 +27688,8 @@ fn prepared_at_lowest_x(
 /// hand). A "no" that isn't final leaves the offer to `unannounced`, the cost with its
 /// {X}, which no cost floor (Trinisphere) has raised.
 ///
-/// Always final at a printed X floor and where `unannounced` is the same price.
+/// Always final at a printed X floor, and where no floor raised a price: `unannounced` is
+/// the same one, and no Defiler reduction can bring it under the floor.
 pub(super) fn lowest_x_refusal_is_final(
     state: &GameState,
     player: PlayerId,
@@ -27702,7 +27703,8 @@ pub(super) fn lowest_x_refusal_is_final(
     let mut without_floor = unannounced.clone();
     without_floor.concretize_x(x);
     x > 0
-        || without_floor == *total
+        || (without_floor == *total
+            && casting_costs::defiler_reduction_entry_alongside(state, player, spell, 0).is_none())
         || usable_mana_coverage(state, player, spell, total) == ManaCoverage::Complete
 }
 

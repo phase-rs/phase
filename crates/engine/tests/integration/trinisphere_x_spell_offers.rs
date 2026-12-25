@@ -646,6 +646,16 @@ fn x_spells_are_offered_when_repeated_or_hand_mana_abilities_pay_three() {
                 ("Phyrexian Altar", Battlefield),
             ],
         ),
+        // {X}{2}{G}, which Trinisphere doesn't raise, less Defiler of Vigor's {G}, which it does.
+        (
+            "Fractal Harness",
+            (0, RED),
+            1,
+            &[
+                ("Defiler of Vigor", Battlefield),
+                ("Ashnod's Altar", Battlefield),
+            ],
+        ),
         // Blood Pet taps for one mana and is then sacrificed for {B}.
         (
             chalice,
