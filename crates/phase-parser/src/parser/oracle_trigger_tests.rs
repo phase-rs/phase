@@ -4432,6 +4432,20 @@ fn relative_pt_trigger_filters_bind_trigger_event_source() {
         Comparator::LT,
         false,
     );
+    assert_trigger_relative_pt_source(
+        "Shadowfax, Lord of Horses",
+        "Horses you control have haste. (They can attack and {T} as soon as they come under your control.)\nWhenever Shadowfax attacks, you may put a creature card with lesser power from your hand onto the battlefield tapped and attacking.",
+        PtStat::Power,
+        Comparator::LT,
+        false,
+    );
+    assert_trigger_relative_pt_source(
+        "Bane, Lord of Darkness",
+        "As long as your life total is less than or equal to half your starting life total, Bane has indestructible.\nWhenever another nontoken creature you control dies, target opponent may have you draw a card. If they don't, you may put a creature card with equal or lesser toughness from your hand onto the battlefield.",
+        PtStat::Toughness,
+        Comparator::LE,
+        false,
+    );
 }
 
 /// Every effect the trigger reaches, its delayed payloads and modes included.
