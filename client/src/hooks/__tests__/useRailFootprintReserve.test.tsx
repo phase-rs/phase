@@ -2,7 +2,7 @@ import { cleanup, render } from "@testing-library/react";
 import { useLayoutEffect, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { addRailSolver } from "../railSolvers.ts";
+import { addRailSolver, railSolversIn } from "../railSolvers.ts";
 import { useRailFootprintReserve } from "../useRailFootprintReserve.ts";
 
 const rect = (left: number, top: number, width: number, height: number) =>
@@ -191,6 +191,55 @@ describe("useRailFootprintReserve", () => {
     board = { ...board, rail: [board.rail[0], rect(800, 500, 200, 40)] };
     look();
     expect(padding()).toBe("208px");
+  });
+
+  it("does not size the row again when a card in it turns", () => {
+    shrinking();
+    const view = render(<Seat permanents="1" />);
+    look();
+    view.rerender(<Seat permanents="1" transform="rotate(8deg)" />);
+    look();
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true]);
+  });
+
+  it("sizes the row afresh before it believes a remembered card that would give room back", () => {
+    shrinking();
+    render(<Seat permanents="1" />);
+    look();
+    // The rail moves clear of the remembered card, but the card has since grown under it.
+    board = { ...board, rail: [board.rail[0], rect(800, 560, 200, 40)], card: rect(850, 500, 120, 90) };
+    look();
+    expect(padding()).toBe("208px");
+  });
+
+  it("puts a row's scroll back after reading its box without its room", () => {
+    shrinking();
+    const view = render(<Seat permanents="1" />);
+    look();
+    const line = element("line");
+    line.className = "overflow-y-auto";
+    line.scrollTop = 40;
+    const boxes = vi.mocked(Element.prototype.getBoundingClientRect);
+    const base = boxes.getMockImplementation()!;
+    boxes.mockImplementation(function (this: Element) {
+      // Without its room the row is shorter, and the browser cuts the position.
+      if ((this as HTMLElement).dataset.part === "row" && !(this as HTMLElement).style.paddingRight) line.scrollTop = 0;
+      return base.call(this);
+    });
+    view.rerender(<Seat permanents="1" cards="1,3" />);
+    look();
+    expect(line.scrollTop).toBe(40);
+  });
+
+  it("keeps the newer solver when the older one of the same element is removed", () => {
+    const row = document.createElement("div");
+    const older = () => () => undefined;
+    const newer = () => () => undefined;
+    const removeOlder = addRailSolver(row, older);
+    addRailSolver(row, newer);
+    removeOlder();
+    expect(railSolversIn(row)).toEqual([newer]);
   });
 
   it("gives the room back when the player drags the rail away", () => {

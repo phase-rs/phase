@@ -128,10 +128,28 @@ function rowKey(row: HTMLElement, box: DOMRect): string {
     ...Array.from(row.querySelectorAll<HTMLElement>("[data-flex-zone], [data-debug-label='Middle Row'] > *"),
       (column) => `${column.className} ${column.style.flexGrow}`),
     ...Array.from(row.querySelectorAll("[data-expanded-groups]"), (line) => line.getAttribute("data-expanded-groups")),
-    // The cards, piles and tiles drawn, in order, and which are turned.
+    // The cards, piles and tiles drawn, in order. A turned card is not in it: a tap must not size the row again.
     ...Array.from(row.querySelectorAll("[data-object-id], [data-zone-summary], [data-exile-ghost], [data-group-shell], [data-staggered-group]"),
-      (part) => `${part.getAttribute("data-object-id") ?? ""}/${part.getAttribute("data-tap-angle") ?? ""}`),
+      (part) => part.getAttribute("data-object-id") ?? ""),
   ].join();
+}
+
+/**
+ * The scroll positions in and around a row. Reading its box without its room can shorten what scrolls, and the browser
+ * then cuts the position, which does not come back by itself.
+ */
+function keepScroll(row: HTMLElement): () => void {
+  const scrollers = () => {
+    const found: Element[] = [row, ...row.querySelectorAll("[class*='overflow-'], [style*='overflow']")];
+    for (let node = row.parentElement; node; node = node.parentElement) found.push(node);
+    return found;
+  };
+  const was = scrollers().map((element) => [element.scrollTop, element.scrollLeft]);
+  return () => scrollers().forEach((element, index) => {
+    const [top, left] = was[index] ?? [0, 0];
+    if (top && element.scrollTop !== top) element.scrollTop = top;
+    if (left && element.scrollLeft !== left) element.scrollLeft = left;
+  });
 }
 
 interface Room { side: "paddingLeft" | "paddingRight"; padding: string }
@@ -185,9 +203,9 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     let frame = 0;
     // What each row with room was judged by: its cards at full size.
     const judged = new WeakMap<HTMLElement, { key: string; cards: ReturnType<typeof painted>[] }>();
-    let pressed = false;
+    const pressed = new Set<number>();
     /** A press on a card must keep its card, and a held seat its picture: nothing is changed until they are over. */
-    const busy = () => pressed || area.closest("[data-seat-held]") !== null;
+    const busy = () => pressed.size > 0 || area.closest("[data-seat-held]") !== null;
     const schedule = () => {
       frame ||= window.requestAnimationFrame(() => {
         frame = 0;
@@ -221,38 +239,50 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       // From the bottom row up. A row that makes room can grow taller (its support cards wrap), which lifts the rows
       // above it: they are judged where that leaves them.
       for (const row of Array.from(rows()).reverse()) {
-        resized.observe(row);
-        const cards = () => {
-          const found = row.querySelectorAll(CARD_SURFACES);
-          for (const card of found) resized.observe(card);
-          return found;
-        };
-        const held = row.dataset.railPadded !== undefined;
-        const give = held ? takeRoom(row) : undefined;
-        const box = row.getBoundingClientRect();
-        const memo = judged.get(row);
-        const known = held && memo?.key === `${settingsRef.current},${rowKey(row, box)}` ? memo : undefined;
-        give?.();
-        if (known) {
-          const room = roomNeeded(row, box, known.cards, footprints);
-          if (row.style[room.side] === room.padding && room.padding) continue;
-          if (busy()) continue;
-          takeRoom(row);
-          place(row, room, known.cards);
-          continue;
-        }
-        // A row without room has its cards at full size already: look there first.
-        if (!held && !roomNeeded(row, box, paintedAtRest(row, cards()), footprints).padding) continue;
-        if (busy()) continue;
-        // Solve first, clear after: the layout animation pictures each card at the first change, and must see it
-        // where it stands.
-        const restore = takeRoom(row);
-        solve(row, false, restore);
-        takeRoom(row);
-        const full = paintedAtRest(row, cards());
-        place(row, roomNeeded(row, row.getBoundingClientRect(), full, footprints), full);
+        const restoreScroll = keepScroll(row);
+        judge(row, footprints);
+        restoreScroll();
       }
       shiftPlate();
+    };
+    /** Gives one row the room its cards at full size need from where the rail is now. */
+    const judge = (row: HTMLElement, footprints: Footprint[]) => {
+      resized.observe(row);
+      const cards = () => {
+        const found = row.querySelectorAll(CARD_SURFACES);
+        for (const card of found) resized.observe(card);
+        return found;
+      };
+      const held = row.dataset.railPadded !== undefined;
+      const give = held ? takeRoom(row) : undefined;
+      const box = row.getBoundingClientRect();
+      const memo = judged.get(row);
+      const known = held && memo?.key === `${settingsRef.current},${rowKey(row, box)}` ? memo : undefined;
+      give?.();
+      if (known) {
+        const room = roomNeeded(row, box, known.cards, footprints);
+        const now = Number.parseFloat(row.style[room.side]) || 0;
+        const next = Number.parseFloat(room.padding) || 0;
+        if (now && next === now) return;
+        if (busy()) return;
+        if (now && next > now) {
+          takeRoom(row);
+          place(row, room, known.cards);
+          return;
+        }
+        // Less room, none, or the other side: judged afresh, as a tap since may have turned the remembered cards.
+      } else if (!held && !roomNeeded(row, box, paintedAtRest(row, cards()), footprints).padding) {
+        // A row without room has its cards at full size already.
+        return;
+      }
+      if (busy()) return;
+      // Solve first, clear after: the layout animation pictures each card at the first change, and must see it
+      // where it stands.
+      const restore = takeRoom(row);
+      solve(row, false, restore);
+      takeRoom(row);
+      const full = paintedAtRest(row, cards());
+      place(row, roomNeeded(row, row.getBoundingClientRect(), full, footprints), full);
     };
     /** Gives a row without room the room it needs, sizes its cards for that and keeps what it was judged by. */
     const place = (row: HTMLElement, room: Room, full: ReturnType<typeof painted>[]) => {
@@ -338,11 +368,9 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       settle = window.setTimeout(schedule, SETTLE_MS);
     });
     arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "data-seat-held"] });
-    const press = () => { pressed = true; };
-    const lift = () => {
-      if (!pressed) return;
-      pressed = false;
-      schedule();
+    const press = (event: PointerEvent) => { pressed.add(event.pointerId); };
+    const lift = (event: PointerEvent) => {
+      if (pressed.delete(event.pointerId) && !pressed.size) schedule();
     };
     area.addEventListener("pointerdown", press, true);
     window.addEventListener("pointerup", lift, true);

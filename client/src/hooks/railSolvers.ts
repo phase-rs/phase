@@ -13,6 +13,8 @@ export function addRailSolver(element: Element, solver: RailSolver): () => void 
   element.setAttribute(MARK, "");
   solvers.set(element, solver);
   return () => {
+    // One element can change hands (the creature row drawn another way), and the new solver registers first.
+    if (solvers.get(element) !== solver) return;
     element.removeAttribute(MARK);
     solvers.delete(element);
   };

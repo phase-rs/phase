@@ -772,3 +772,56 @@ test("a press held on a creature while the rail moves still selects it", async (
   await expect.poll(async () => card.locator("[data-card-affordance-highlight]")
     .evaluateAll((els) => els.some((el) => el.classList.contains("ring-white")))).toBe(true);
 });
+
+// Past twelve piles the creature row draws itself another way; the rail measure must still be able to size it.
+test("a creature row that grows past twelve piles and shrinks again never goes out and back", async ({ page }) => {
+  test.setTimeout(900_000);
+  const table = (creatures: number): Seat[] => [{ lands: 7, artifacts: 7, creatures, tokens: 0, commander: true }, { lands: 3, creatures: 2, tokens: 0 }];
+  await loadBoard(page, table(12));
+  await page.waitForTimeout(3000);
+  for (const creatures of [13, 16, 20, 19, 13, 12, 20]) {
+    const seen = await paddingsThrough(page, table(creatures));
+    console.log(`FLICK grow ${creatures}: ${seen.join(" then ")}`);
+    expect.soft(seen.length - new Set(seen).size, `${creatures}: returns to a padding it left: ${seen.join(" then ")}`).toBe(0);
+    await still(page, `grown to ${creatures}`);
+  }
+});
+
+test("a tap on creatures beside the rail keeps the cards it drew", async ({ page }) => {
+  test.setTimeout(420_000);
+  await loadBoard(page, BOARD(24));
+  await page.waitForTimeout(3000);
+  const creatures = page.locator('[data-testid="player-area-0"] [data-debug-label="Creatures"] [data-permanent-card]');
+  const drawn = await creatures.evaluateAll((cards) => cards.map((card) => { (card as HTMLElement & { drawn?: boolean }).drawn = true; }).length);
+  const tapped = boardState(BOARD(24));
+  for (const object of Object.values(tapped.objects) as unknown as { id: number; tapped: boolean }[]) {
+    if (object.id >= 1050 && object.id < 1056) object.tapped = true;
+  }
+  await restoreState(page, tapped);
+  await page.waitForTimeout(3000);
+  const kept = await creatures.evaluateAll((cards) => cards.filter((card) => (card as HTMLElement & { drawn?: boolean }).drawn).length);
+  console.log(`FLICK tap cards: kept ${kept} of ${drawn}`);
+  expect.soft(kept, "cards drawn anew by the tap").toBe(drawn);
+});
+
+test("a scrolled part of the board stays where the player scrolled it", async ({ page }) => {
+  test.setTimeout(420_000);
+  await loadBoard(page, BOARD(24), { width: 844, height: 390 });
+  await page.waitForTimeout(3000);
+  const scrolled = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] *'))
+    .filter((part) => part.scrollHeight > part.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(part).overflowY))
+    .map((part) => {
+      part.scrollTop = part.scrollHeight;
+      part.dataset.testScrolled = "";
+      return part.scrollTop;
+    }));
+  console.log(`FLICK scroll: ${scrolled.join()}`);
+  expect.soft(scrolled.some((top) => top > 0), "a part of the board scrolls here").toBe(true);
+  // A land tapped elsewhere in the seat: the rail measure looks again.
+  const state = boardState(BOARD(24));
+  (state.objects as unknown as Record<string, { tapped: boolean }>)[1000].tapped = true;
+  await restoreState(page, state);
+  await page.waitForTimeout(3000);
+  const after = await page.locator("[data-test-scrolled]").evaluateAll((parts) => parts.map((part) => part.scrollTop));
+  expect.soft(after, "scroll positions after the look").toEqual(scrolled);
+});
