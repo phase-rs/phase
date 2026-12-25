@@ -80,6 +80,11 @@ export function stackNameTagMaxWidthStyle(cardHeight: number, rowMaxWidth?: stri
   return rowMaxWidth === undefined ? `min(${cap}, ${share})` : `min(${cap}, ${share}, ${rowMaxWidth})`;
 }
 
+/** The same cap in px, for a name in a row narrower than its card: a covered copy's. */
+export function stackNameTagMaxWidthInRowPx(cardWidth: number, cardHeight: number): number {
+  return Math.min(stackNameTagMaxWidthPx(cardHeight), Math.round(cardWidth * STACK_NAME_TAG_CARD_WIDTH_SHARE));
+}
+
 /** Text of the smaller chips and corner badges on a card (targets, paid, Next, xN): one size
  *  below the name, never below the 10px they have always had, so they grow with the card too. */
 export function stackChipFontPx(cardHeight: number): number {

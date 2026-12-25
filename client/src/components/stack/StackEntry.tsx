@@ -37,7 +37,7 @@ import { TargetsIllegalMark } from "./TargetsIllegalMark.tsx";
 import { tabbableElements, tabStopAfter } from "../ui/focusTarget.ts";
 import {
   stackCalloutFontPx, stackCalloutWidthPx, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
-  stackNameTagMaxWidthStyle, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
+  stackNameTagMaxWidthInRowPx, stackNameTagMaxWidthStyle, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
   stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx, stackCopyTagTopPx, stackCornerBadgeStyle,
   stackCalloutToggleBox, stackCalloutToggleHitBox, stackNameTagLeftPx, stackSpellTargetsLeftPx, stackSpellTargetsRightInsetPx, stackToggleClearRightPx, STACK_NAME_TAG_LEFT_PX,
 } from "./stackLayout.ts";
@@ -901,7 +901,23 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     </div>
   );
 
-  // The name tag's button. Alone it is positioned on the card; beside the X chip it is a flex item of that row.
+  // A card with others on it shows only its top strip, so the tag moves up there, into the name's row.
+  const copyTagInRow = isSpellCopy && !isTop;
+  // No card represents a copy: say so for as long as it is on the stack.
+  const copyTag = isSpellCopy && (
+    <span
+      data-testid="stack-copy-badge"
+      className={`pointer-events-none z-20 rounded-full bg-indigo-600/95 px-2 py-0.5 font-bold leading-none text-white shadow-md ${isTop ? "absolute bottom-1 left-1/2 -translate-x-1/2" : "ml-auto shrink-0"}`}
+      style={{
+        fontSize: stackChipFontPx(cardSize.height),
+        marginTop: isTop ? undefined : stackCopyTagTopPx(cardSize.width, cardSize.height) - stackNameTagHitTopPx(cardSize.height),
+      }}
+    >
+      {t("cardChoice.legend.identityCopy")}
+    </span>
+  );
+
+  // The name tag's button. Alone it is positioned on the card; on a copy or beside the X chip it is a flex item of that row.
   const nameTagButton = (inRow: boolean) => (
     <button
       type="button"
@@ -919,7 +935,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       onBlur={() => setShowControllerName(false)}
       className={`group z-20 flex items-start bg-transparent p-0 outline-none ${inRow ? `${held ? "pointer-events-none" : "pointer-events-auto"} relative min-w-0` : "absolute"}`}
       style={{
-        ...(inRow ? {} : {
+        ...(inRow ? (isSpellCopy ? { maxWidth: stackNameTagMaxWidthInRowPx(cardSize.width, cardSize.height) } : {}) : {
           left: nameTagLeft,
           top: stackNameTagHitTopPx(cardSize.height),
           maxWidth: nameRowClearRight === STACK_NAME_TAG_LEFT_PX
@@ -1077,17 +1093,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           same badge is shown here from the same engine-provided projection. */}
       <UnimplementedMechanicsBadge mechanics={sourceObj?.unimplemented_mechanics} variant="corner" />
 
-      {/* No card represents a copy: say so for as long as it is on the stack. */}
-      {isSpellCopy && (
-        <span
-          data-testid="stack-copy-badge"
-          // A card with others on it shows only its top strip, so the tag moves up there.
-          className={`pointer-events-none absolute z-20 rounded-full bg-indigo-600/95 px-2 py-0.5 font-bold leading-none text-white shadow-md ${isTop ? "bottom-1 left-1/2 -translate-x-1/2" : "right-1"}`}
-          style={{ fontSize: stackChipFontPx(cardSize.height), top: isTop ? undefined : stackCopyTagTopPx(cardSize.width, cardSize.height) }}
-        >
-          {t("cardChoice.legend.identityCopy")}
-        </span>
-      )}
+      {isTop && copyTag}
 
       {/* Badge: ×N coalesce count for engine-grouped mass triggers. */}
       {groupCount > 1 && (
@@ -1225,8 +1231,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           a gutter above the fan step; the visible tag is the flat pill inside it. Player names
           remain engine/lobby data. When X was chosen, its chip sits to the left of the pill on the
           same row, the same height and text size, so it never covers the card's printed name,
-          the cost pips or the pill. */}
-      {xValue === undefined ? nameTagButton(false) : (
+          the cost pips or the pill. A covered copy's tag ends the row: the name gives way to it.
+          A copy's name stays in the row when nothing covers it, so its button keeps the focus. */}
+      {xValue === undefined && !isSpellCopy ? nameTagButton(false) : (
         <div
           className="pointer-events-none absolute z-20 flex items-start gap-1"
           style={{
@@ -1236,10 +1243,11 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             // The X chip never shrinks; the name truncates only past the card's width less both
             // margins. Only a spell has an X chip (the paid snapshot is a cast's), and a spell's
             // row has no bolt to clear, so this is main's calc(100% - 14px).
-            maxWidth: nameRowMaxWidth,
+            // The copy tag stands 4px from the card's right edge.
+            ...(copyTagInRow ? { width: `calc(100% - ${nameTagLeft + 4}px)` } : { maxWidth: nameRowMaxWidth }),
           }}
         >
-          <span
+          {xValue !== undefined && <span
             data-testid="stack-x-badge"
             className="shrink-0 rounded-full bg-purple-600 text-center font-bold text-white shadow"
             style={{
@@ -1253,8 +1261,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             title={xChipText}
           >
             {xChipText}
-          </span>
+          </span>}
           {nameTagButton(true)}
+          {copyTagInRow && copyTag}
         </div>
       )}
       {singleTargetsIllegal && (

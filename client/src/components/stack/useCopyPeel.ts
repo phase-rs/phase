@@ -23,28 +23,34 @@ export const COPY_PEEL_ATTRIBUTE = "data-copy-peel";
 
 /** The announcements already flown, so a card drawn again does not fly again. */
 const flown = new WeakSet<GameEvent>();
-/** When each announcement was published, to a visible page. */
-const published = new WeakMap<GameEvent, number>();
+/** When each copy that may fly was shown, on a visible page. */
+const shown = new WeakMap<GameEvent, number>();
+/**
+ * The spells copied since a player last had priority. One effect can make its copies
+ * over several updates, with a choice of targets after each: only the first of them flies.
+ */
+const beingCopied = new Set<ObjectId>();
 /** The boxes opened for flights in progress: how many flights need each, and its inline value before. */
 const openNodes = new WeakMap<HTMLElement, { owners: number; was: string }>();
 
 useGameStore.subscribe((state, previous) => {
-  if (state.announcedEvents === previous.announcedEvents || document.hidden) return;
-  for (const event of state.announcedEvents ?? []) {
-    if (event.type === "SpellCopied" && !published.has(event)) published.set(event, performance.now());
+  if (state.announcedEvents !== previous.announcedEvents) {
+    for (const event of state.announcedEvents ?? []) {
+      if (event.type !== "SpellCopied" || beingCopied.has(event.data.original_id)) continue;
+      beingCopied.add(event.data.original_id);
+      // An update caught up on without its animations, as after a hidden tab, is not in `presentedEvents`.
+      if (!document.hidden && state.presentedEvents?.has(event) && !shown.has(event)) shown.set(event, performance.now());
+    }
   }
+  // Players get priority only once the copying effect has finished.
+  if (!state.gameState || state.gameState.waiting_for.type === "Priority") beingCopied.clear();
 });
 
-/**
- * The announcement that this entry is a new copy. Of several copies of one spell
- * in a batch only the first flies: the rest arrive as any entry does.
- */
+/** The announcement that this entry is a new copy, if it is one that flies. Any other arrives as any entry does. */
 function newCopy(entryId: ObjectId): SpellCopied | null {
-  const events = useGameStore.getState().announcedEvents ?? [];
-  const own = events.find((event): event is SpellCopied => event.type === "SpellCopied" && event.data.object_id === entryId);
-  if (!own || flown.has(own) || !(performance.now() - (published.get(own) ?? -Infinity) < FRESH_MS)) return null;
-  const first = events.find((event) => event.type === "SpellCopied" && event.data.original_id === own.data.original_id);
-  return first === own ? own : null;
+  const own = (useGameStore.getState().announcedEvents ?? [])
+    .find((event): event is SpellCopied => event.type === "SpellCopied" && event.data.object_id === entryId);
+  return own && !flown.has(own) && performance.now() - (shown.get(own) ?? -Infinity) < FRESH_MS ? own : null;
 }
 
 /**
