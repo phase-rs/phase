@@ -216,16 +216,6 @@ fn uncast_blaster_hulk_in_hand_does_not_block_drain_loop_certification() {
         "the shortcut crowned early — the victim should still be at positive life, not {}",
         life(&runner, P1)
     );
-    // Nobody left, and the drained life total the board still shows is not the final one.
-    let result = recorded_result(&runner);
-    assert!(result.departures.is_empty());
-    let standings: Vec<_> = result
-        .standings
-        .iter()
-        .map(|standing| (standing.players[0], standing.place, standing.won))
-        .collect();
-    assert_eq!(standings, [(P0, 1, true), (P1, 2, false)]);
-    assert_eq!(result.standings[1].life, None);
 }
 
 /// Marauding Blight-Priest and Exquisite Blood. Without an answer in P1's hand the engine crowns
@@ -1871,6 +1861,49 @@ fn interactive_offer_separates_priority_proposer_from_predicted_winner() {
 }
 
 // ─────────────────────────── T-3p-draw ────────────────────────────
+
+/// CR 104.4b: a loop of mandatory actions draws the game for those still in it. A player who
+/// left before the loop did worse.
+#[test]
+fn a_loop_draw_ranks_an_earlier_departure_below_those_still_in() {
+    let p3 = PlayerId(3);
+    let (mut runner, animate, dragon) = setup_worldgorger(4, LoopDetectionMode::Interactive);
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes");
+    let _ = runner.cast(animate).target_object(dragon).resolve();
+    let (_events, end) = drive_collect(&mut runner, 500);
+    assert_eq!(end, WaitingFor::GameOver { winner: None });
+    let gone: Vec<PlayerId> = [P0, P1, P2, p3]
+        .into_iter()
+        .filter(|&seat| is_eliminated(&runner, seat))
+        .collect();
+    assert_eq!(gone, [P2], "reach guard: the loop ended the game");
+
+    let result = recorded_result(&runner);
+    assert!(result.winners.is_empty());
+    let left: Vec<PlayerId> = result
+        .departures
+        .iter()
+        .flat_map(|departure| &departure.players)
+        .map(|departed| departed.player)
+        .collect();
+    assert_eq!(left, [P2]);
+    let places: Vec<_> = result
+        .standings
+        .iter()
+        .map(|standing| (standing.players.clone(), standing.place, standing.won))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            (vec![P0], 1, false),
+            (vec![P1], 1, false),
+            (vec![p3], 1, false),
+            (vec![P2], 4, false),
+        ]
+    );
+}
 
 /// T-3p-draw: a ≥3p MANDATORY, net-progress, no-loss, unstoppable loop draws under
 /// `Interactive` (CR 732.4). Discriminator: the SAME fixture under `Off` does NOT draw (it

@@ -308,20 +308,6 @@ mod tests {
             .collect()
     }
 
-    /// CR 104.4b: a mandatory loop draws the game for those still in it. A player who left
-    /// earlier did worse.
-    #[test]
-    fn a_loop_draw_ranks_an_earlier_departure_below_those_still_in() {
-        let mut state = GameState::new(FormatConfig::free_for_all(), 3, 1);
-        state.turn_number = 2;
-        let _ = concede(&mut state, P1, &mut Vec::new());
-        end_game(&mut state, None, &mut Vec::new());
-        assert_eq!(
-            places(&state),
-            [(P0, 1, false), (P2, 1, false), (P1, 3, false)]
-        );
-    }
-
     #[test]
     fn unbounded_life_is_left_out() {
         let mut state = GameState::new(FormatConfig::free_for_all(), 2, 1);
