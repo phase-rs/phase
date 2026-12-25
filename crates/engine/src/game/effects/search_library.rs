@@ -681,10 +681,7 @@ fn search_participants(
         Some(filter) if searcher_is_library_owner(filter) => searched_zone_owner,
         _ => ability.controller,
     };
-    let cause_controller = ability
-        .context
-        .resolving_controller
-        .unwrap_or(ability.controller);
+    let cause_controller = ability.cause_controller();
     let library_prohibited = source_zones.contains(&Zone::Library)
         && is_library_search_prohibited(state, searcher, searched_zone_owner, cause_controller);
     Some((searcher, searched_zone_owner, library_prohibited))
@@ -1306,6 +1303,7 @@ mod tests {
         )
         .sub_ability(top);
         guarded.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Mana {
                 cost: ManaCost::generic(1),
             },

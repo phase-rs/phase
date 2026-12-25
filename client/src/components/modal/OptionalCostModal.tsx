@@ -99,6 +99,25 @@ function keywordOptions(
       if (times_kicked !== 0 || (cost.data.repeatable !== undefined && cost.data.repeatable !== false)
         || "declared" in family || "next_total" in family || "keyword" in family) return;
       const operand = family.cost;
+      if (operand?.type === "Casualty" || operand?.type === "Teamwork") {
+        const { power } = operand;
+        if (origin !== operand.type || !Number.isSafeInteger(power) || power <= 0 || power > 2147483647
+          || Object.keys(question).length !== 2 || Object.keys(family).length !== 2
+          || Object.keys(operand).length !== 2) return;
+        if (operand.type === "Teamwork") return prompt(t("optionalCost.teamwork.question", { power }), {
+          Accept: t("optionalCost.teamwork.pay", { power }), Decline: t("optionalCost.teamwork.without"),
+        }, t("optionalCost.teamwork.description", { power }));
+        return prompt(t("optionalCost.casualty.question", { power }), {
+          Accept: t("optionalCost.casualty.pay", { power }), Decline: t("optionalCost.casualty.without"),
+        }, t("optionalCost.casualty.description", { power }));
+      }
+      if (operand?.type === "Conspire") {
+        if (origin !== "Conspire" || Object.keys(operand).length !== 1
+          || Object.keys(question).length !== 2 || Object.keys(family).length !== 2) return;
+        return prompt(t("optionalCost.conspire.question"), {
+          Accept: t("optionalCost.conspire.pay"), Decline: t("optionalCost.conspire.without"),
+        }, t("optionalCost.conspire.description"));
+      }
       if (operand?.type === "Bargain") {
         if (origin !== "Bargain" || Object.keys(operand).length !== 1
           || Object.keys(question).length !== 2 || Object.keys(family).length !== 2) return;

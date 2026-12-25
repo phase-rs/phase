@@ -61,9 +61,9 @@ use crate::types::game_state::{
 use crate::types::game_state::{
     CostResume, DamageOption, DamageRow, DistributionScope, ExploreCompletion, GameRng, GameState,
     InsertedPhaseResume, ManaAbilityResume, ManaChoiceContext, MayTriggerAutoChoiceKey,
-    PendingCast, PendingCounterPostAction, PendingManaAbility, PendingTriggerSummary,
-    ReplacementCandidateSummary, ResolvingTriggerContext, TargetSelectionProgress,
-    TargetSelectionSlot, WaitingFor,
+    ParentTargetOccurrences, PendingCast, PendingCounterPostAction, PendingManaAbility,
+    PendingTriggerSummary, ReplacementCandidateSummary, ResolvingTriggerContext,
+    TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerOrigin, ObjectId, ObjectIdentityBinding,
@@ -77,8 +77,8 @@ use crate::types::object_map::ObjectMap;
 use crate::types::player::{Player, PlayerCounterKind, PlayerId};
 use crate::types::replacements::ReplacementEvent;
 use crate::types::resolution::{
-    CapturedDeclarationPayload, OptionalEffectFrame, ParkedOpponentMayPoll, PendingDieRoll,
-    PendingProliferateActions, ResolutionFrame,
+    CapturedDeclarationPayload, FlipBranchContext, OptionalEffectFrame, ParkedOpponentMayPoll,
+    PendingCoinFlip, PendingDieRoll, PendingProliferateActions, ResolutionFrame,
 };
 use crate::types::resolved_commands::{
     CastStamp, DrawnResult, ManaPaymentRecipient, ObjectProvenanceEdit, PoolUnitEdit,
@@ -567,6 +567,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         active_top_of_library_cast_latch,
         active_paid_resolution_offer_tail,
         active_spend_only_on_x_count,
+        active_cast_cost_x,
         ingress_life_window,
         released_entry_rows,
         replacement_quantity_overflow,
@@ -652,6 +653,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         attribution: _,
         // CR 613.1: a layer cache, rebuilt by `layers::evaluate_layers`.
         remote_type_layer_recipients: _,
+        // CR 613.6: a layer cache, rebuilt by `layers::evaluate_layers`.
+        started_static_effects: _,
         day_night,
         spells_cast_this_turn,
         most_spells_cast_by_one_previous_active_player,
@@ -727,6 +730,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         match_phase,
         match_score,
         match_forfeit_result,
+        // Display-only history (likewise omitted from `PartialEq for GameState`).
+        game_record: _,
         game_number,
         current_starting_player,
         next_game_chooser,
@@ -876,6 +881,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         card_face_registry,
         meld_pair_registry,
         card_db,
+        card_identity_rules,
         copied_card_data,
         booster_shelf,
         booster_pack_pool,
@@ -896,6 +902,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         exile_rider_countered_ids,
         last_vote_ballots,
         die_results_this_resolution,
+        coin_flips_this_resolution,
         player_actions_this_way,
         settled_discards_this_way,
         last_effect_amount,
@@ -1027,7 +1034,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         active_rules_execution_node, active_copy_token_resolution_tokens,
         active_casting_permission_index, active_exile_cast_route, active_graveyard_permission_latch,
         active_top_of_library_cast_latch, active_paid_resolution_offer_tail,
-        active_spend_only_on_x_count, ingress_life_window,
+        active_spend_only_on_x_count, active_cast_cost_x, ingress_life_window,
         released_entry_rows, replacement_quantity_overflow, active_auto_tap_row_policy, battlefield,
         stack, exile, command_zone, rng_seed, combat, waiting_for, game_end,
         next_resolve_all_consent_epoch, viewer_projection, resolve_all_consent_run,
@@ -1081,14 +1088,14 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         chosen_counter_kind_this_resolution, chosen_color_this_resolution,
         named_color_this_resolution, named_label_this_resolution, named_card_name_this_resolution,
         placed_sticker_this_resolution, noted_numbers_this_resolution, last_chosen_damage_source,
-        all_creature_types, all_card_names, copied_card_data, booster_shelf, booster_pack_pool,
-        log_player_names,
+        all_creature_types, all_card_names, card_identity_rules, copied_card_data, booster_shelf,
+        booster_pack_pool, log_player_names,
         last_created_token_ids, last_revealed_ids, revealed_publications,
         private_library_piles, unindexed_library_pile_reveals,
         last_parent_target_missing_reason, last_searched_zone_owner, private_look_ids,
         private_look_player, last_zone_changed_ids, last_put_at_library_position_arrived,
         exile_rider_countered_ids, last_vote_ballots, die_results_this_resolution,
-        last_effect_amount,
+        coin_flips_this_resolution, last_effect_amount,
         last_effect_excess_amount, die_result_this_resolution, die_result_publication,
         last_effect_count, control_change_captures, next_control_change_capture_id,
         control_change_observations, next_control_change_observation_id,
@@ -3746,6 +3753,8 @@ impl AdvanceOperands for ResolutionFrame {
             // CR 706.3b + CR 608.2h: a parked roll keeps its source and the resolving trigger's
             // context, which name the repetition's objects.
             Self::DieRoll(frame) => frame.operands(f),
+            // CR 608.2c + CR 608.2h: so does a coin-flip run parked beneath one of its branches.
+            Self::CoinFlip(frame) => frame.operands(f),
             Self::Proliferate(frame) => frame.operands(f),
             Self::CounterAdditions(queue) => {
                 if let Some(completion) = &mut queue.completion {
@@ -3773,7 +3782,6 @@ impl AdvanceOperands for ResolutionFrame {
             | Self::VoteBallot(_)
             | Self::PerPlayerZoneChoice(_)
             | Self::PerCategoryZoneChoice(_)
-            | Self::CoinFlip(_)
             | Self::MultiDraw(_)
             | Self::Discard(_)
             | Self::ConniveReentry(_)
@@ -3841,6 +3849,45 @@ impl AdvanceOperands for PendingDieRoll {
         local_target_pins.operands(f);
         keyed_target_incarnations.operands(f);
         chain_tracked_set_id.operands(f);
+    }
+}
+
+impl AdvanceOperands for PendingCoinFlip {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            source_id,
+            controller: _,
+            flipper: _,
+            win_effect,
+            lose_effect,
+            // Coin results and flip counts.
+            kind: _,
+            chain_root_targets,
+            branch_context,
+            trigger_context,
+        } = self;
+        source_id.operands(f);
+        for branch in [win_effect, lose_effect].into_iter().flatten() {
+            ability_operands(branch, false, f);
+        }
+        chain_root_targets.operands(f);
+        branch_context.operands(f);
+        trigger_context.operands(f);
+    }
+}
+
+impl AdvanceOperands for FlipBranchContext {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            chosen_players: _,
+            parent_occurrences,
+            forwarded_result_context,
+            parent_target_missing_reason: _,
+        } = self;
+        let ParentTargetOccurrences { targets, pins } = parent_occurrences;
+        targets.operands(f);
+        pins.operands(f);
+        forwarded_result_context.operands(f);
     }
 }
 
@@ -4765,6 +4812,7 @@ impl AdvanceOperands for TransientContinuousEffect {
             end_permission,
             granting_object,
             source_name: _,
+            public_source_name: _, // Display only; contains no advancing operands.
             bound_actor: _,
         } = self;
         f(Operand::Id(Allocator::ContinuousEffect, id));
@@ -7033,6 +7081,8 @@ impl AdvanceOperands for GameEvent {
                 source_id,
                 target,
                 amount,
+                hits: _,
+                is_combat: _,
             } => {
                 source_id.operands(f);
                 target.operands(f);
@@ -7060,6 +7110,7 @@ impl AdvanceOperands for GameEvent {
                 count,
                 actor: _,
                 instruction_lead: _,
+                zone: _,
                 battlefield_incarnation: _, // DisplayOnly: no part of the position
             }
             | Self::CounterRemoved {
@@ -7067,6 +7118,7 @@ impl AdvanceOperands for GameEvent {
                 counter_type: _,
                 count,
                 instruction_lead: _,
+                zone: _,
                 battlefield_incarnation: _, // DisplayOnly: no part of the position
             } => {
                 object_id.operands(f);
@@ -14485,7 +14537,7 @@ mod tests {
                 row.origins = Some(vec![(
                     card,
                     TrackedMemberOrigin {
-                        departed_from: Zone::Library,
+                        departed_from: Some(Zone::Library),
                         departure_incarnation: 0,
                     },
                 )]);
@@ -14528,7 +14580,7 @@ mod tests {
             origins: Some(vec![(
                 successor,
                 TrackedMemberOrigin {
-                    departed_from: Zone::Library,
+                    departed_from: Some(Zone::Library),
                     departure_incarnation: 3,
                 },
             )]),
@@ -14618,7 +14670,7 @@ mod tests {
             (
                 id,
                 TrackedMemberOrigin {
-                    departed_from,
+                    departed_from: Some(departed_from),
                     departure_incarnation: state.objects[&id].incarnation,
                 },
             )
@@ -14709,7 +14761,7 @@ mod tests {
 
         let (kept, card, successor) = (ObjectId(10), ObjectId(30), ObjectId(5));
         let origin = |departure_incarnation| TrackedMemberOrigin {
-            departed_from: Zone::Library,
+            departed_from: Some(Zone::Library),
             departure_incarnation,
         };
         let mut recorded = s1.clone();
@@ -14912,7 +14964,7 @@ mod tests {
         let strides = Strides::measure(&start, &end).expect("every mark moved forward");
 
         let origin = |departure_incarnation| TrackedMemberOrigin {
-            departed_from: Zone::Library,
+            departed_from: Some(Zone::Library),
             departure_incarnation,
         };
         let mut recorded = start.clone();

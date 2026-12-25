@@ -195,6 +195,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "Engine Parse",
     "altKey": "Alt",
+    "pageKeys": "PgUp / PgDn",
     "parse": "Parse",
     "rulings": "Rulings",
     "rulingCount_one": "{{count}} ruling",
@@ -204,6 +205,8 @@
     "showMore": "Show {{count}} more",
     "showLess": "Show less",
     "fromSource": "(from {{source}})",
+    "fromCloak": "(from being cloaked)",
+    "fromDisguise": "(from disguise)",
     "basePT": "(base {{power}}/{{toughness}})",
     "damage": "Damage: {{amount}}",
     "activateCost": "Activate — {{cost}}",
@@ -365,6 +368,34 @@
       "on": "Always on",
       "off": "Always off"
     }
+  },
+  "markers": {
+    "keywords": "Keywords",
+    "statuses": "Statuses",
+    "keywordsOf": "Keywords of {{name}}",
+    "statusesOf": "Statuses of {{name}}",
+    "statusesWithAffected": "Statuses of {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} of {{total}}",
+    "affectedMembers_many": "{{count}} of {{total}}",
+    "affectedMembers_one": "{{count}} of {{total}}",
+    "affectedMembers_other": "{{count}} of {{total}}",
+    "close": "Close",
+    "printed": "Printed",
+    "granted": "Granted",
+    "goaded": "Goaded",
+    "goadedBy": "Goaded by {{players}}",
+    "playerAtSeat": "{{name}} (Seat {{seat}})",
+    "suspected": "Suspected",
+    "solved": "Case solved",
+    "unsolved": "Case unsolved",
+    "phasedOut": "Phased out",
+    "ringBearer": "Ring-bearer",
+    "unblockable": "Can't be blocked",
+    "paired": "Paired",
+    "fanMember": "{{name}} #{{position}}",
+    "classLevels": "Class level",
+    "classLevel": "Class level {{level}}"
   },
   "permanent": {
     "expandGroup": "Expand {{name}} group",
@@ -1361,6 +1392,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Only for {{spellType}} spells or abilities of {{spellType}}s.",
       "onlyForTypeSpellsOrAbilitiesAny": "Only for {{spellType}} spells or abilities.",
       "onlyForActivation": "Only for activating abilities.",
+      "onlyForActivationOfTypeSources": "Only for activating abilities of {{spellType}} sources.",
+      "forMana": "{{mana}}: {{restrictions}}",
       "onlyForTaggedActivation": "Only for activating {{tag}} abilities.",
       "onlyForXCosts": "Only for costs containing X.",
       "onlyForSpellWithKeywordKind": "Only for spells with {{keyword}}.",
@@ -1996,9 +2029,11 @@
       "titleExact_one": "Discard a card",
       "titleExact_other": "Discard {{count}} cards",
       "titleWard": "Ward — Discard a card",
+      "titleUnless": "Unless — Discard a card",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Ward",
+        "unless": "Unless",
         "connive": "Connive",
         "additionalCost": "Additional cost",
         "manaAbility": "Mana ability"
@@ -2328,6 +2363,24 @@
       },
       "more": "Pay once more ({{total}} total)",
       "stop": "Stop at {{declared}}"
+    },
+    "teamwork": {
+      "question": "Use teamwork {{power}}?",
+      "pay": "Use teamwork {{power}}",
+      "description": "Tap any number of creatures you control with total power {{power}} or more",
+      "without": "Continue without teamwork"
+    },
+    "conspire": {
+      "question": "Conspire?",
+      "pay": "Conspire",
+      "description": "Tap two untapped creatures you control that each share a color with this spell",
+      "without": "Continue without conspiring"
+    },
+    "casualty": {
+      "question": "Pay casualty {{power}}?",
+      "pay": "Pay casualty {{power}}",
+      "description": "Sacrifice a creature with power {{power}} or greater",
+      "without": "Continue without casualty"
     },
     "bargain": {
       "question": "Bargain this spell?",
@@ -3063,7 +3116,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Keep one of the coins and ignore the rest.",
+      "subtitle_few": "All {{count}} flips are on the table. Keep one coin of each and ignore the rest.",
+      "subtitle_many": "All {{count}} flips are on the table. Keep one coin of each and ignore the rest.",
+      "subtitle_other": "All {{count}} flips are on the table. Keep one coin of each and ignore the rest.",
+      "flipLabel": "Flip {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },

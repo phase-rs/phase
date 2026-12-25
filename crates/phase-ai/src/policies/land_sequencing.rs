@@ -562,6 +562,7 @@ mod tests {
     fn unless_pay_sacrifice() -> TriggerDefinition {
         TriggerDefinition {
             unless_pay: Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::Mana {
                     cost: ManaCost::generic(1),
                 },

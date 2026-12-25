@@ -1749,7 +1749,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                 CopyRecipient::Target(filter) | CopyRecipient::Untargeted(filter) => {
                     acc = acc.or(scan_target_filter(filter, target_ctx, mode));
                 }
-                CopyRecipient::Source => {}
+                CopyRecipient::Source | CopyRecipient::Exchange => {}
             }
             if let Some(d) = duration {
                 acc = acc.or(scan_duration(d, mode));
@@ -4502,6 +4502,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             measure: _,
         } => Axes::NONE,
         QuantityRef::ConvokedCreatureCount => Axes::NONE,
+        QuantityRef::CrewHistoryCount { relation: _ } => Axes::NONE,
         QuantityRef::TimesCostPaidThisResolution => Axes {
             event: true,
             sibling: SiblingReads::None,
@@ -4602,6 +4603,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
         }
         QuantityRef::VoteCount { choice_index: _ } => Axes::NONE,
         QuantityRef::DieResultCount { filter: _ } => Axes::NONE,
+        QuantityRef::CoinFlipCount { filter: _ } => Axes::NONE,
     }
 }
 
@@ -5793,7 +5795,12 @@ fn scan_trigger_definition(
     if let Some(c) = constraint {
         acc = acc.or(scan_trigger_constraint(c, mode));
     }
-    if let Some(UnlessPayModifier { cost, payer }) = unless_pay {
+    if let Some(UnlessPayModifier {
+        cost,
+        payer,
+        kind: _,
+    }) = unless_pay
+    {
         acc = acc.or(scan_ability_cost(cost, mode));
         // CR 118.12: `payer` names WHO PAYS — a player selector, not a board
         // census; nothing here counts objects. Same field class as
@@ -6029,6 +6036,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             that_player: false,
         },
         TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::AttackersDeclaredCount {
             subject: AttackersDeclaredCountSubject::CurrentCombat { exclude_source: _ },
             comparator: _,
@@ -8315,7 +8323,12 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
     // Conservative fail-closed for cost/filter payloads:
     // an `unless pay {1} for each artifact` or a divide/distribute filter can each
     // express a board-scoped read.
-    if let Some(UnlessPayModifier { cost, payer }) = unless_pay {
+    if let Some(UnlessPayModifier {
+        cost,
+        payer,
+        kind: _,
+    }) = unless_pay
+    {
         acc = acc.or(Axes::CONSERVATIVE
             .or(scan_ability_cost(cost, mode))
             .or(scan_target_filter(
@@ -10249,6 +10262,7 @@ pub(crate) fn transient_effect_history(
         end_permission: _,
         granting_object: _,
         source_name: _,
+        public_source_name: _, // Display only; no rules reads.
     } = effect;
     let mode = ScanMode::LoopFirewall;
     let mut acc = scan_duration(duration, mode).or(scan_target_filter(
@@ -12170,6 +12184,7 @@ pub(crate) fn trigger_condition_comparators(
         | TriggerCondition::DuringPlayersTurn { .. }
         | TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::ChoseOtherRingBearer
         | TriggerCondition::ChoseRingBearer
         | TriggerCondition::EchoDue
@@ -12549,7 +12564,7 @@ mod tests {
     use crate::types::events::ActivatedAbilityKind;
     use crate::types::identifiers::{ExtraPhaseId, ObjectId};
     use crate::types::keywords::CostBearingKeywordKind;
-    use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost};
+    use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost, ManaType};
     use crate::types::player::{PlayerCounterKind, PlayerId};
     use crate::types::replacements::ReplacementEvent;
     use crate::types::statics::StaticMode;
@@ -12721,6 +12736,7 @@ mod tests {
                 "unless_pay",
                 edited_pridemate(|def| {
                     def.unless_pay = Some(UnlessPayModifier {
+                        kind: Default::default(),
                         cost: AbilityCost::Tap,
                         payer: TargetFilter::Controller,
                     })
@@ -16384,7 +16400,7 @@ mod tests {
                 qty: QuantityRef::ManaSpentToCast {
                     scope: CastManaObjectScope::SelfObject,
                     metric: CastManaSpentMetric::OfColor {
-                        color: ManaColor::Red,
+                        color: ManaType::Red,
                     },
                 },
             },
@@ -17724,6 +17740,7 @@ mod tests {
         nondegenerate!(&f);
         let def = TriggerDefinition {
             unless_pay: Some(UnlessPayModifier {
+                kind: Default::default(),
                 // Read-free cost, so this row isolates the `payer` sub-surface.
                 cost: AbilityCost::Tap,
                 payer: f,
@@ -17743,6 +17760,7 @@ mod tests {
     fn b1b_p7b_unless_pay_cost_is_scanned() {
         let def = TriggerDefinition {
             unless_pay: Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::ManaDynamic {
                     printed: None,
                     quantity: object_count(),
@@ -18979,6 +18997,7 @@ mod comparator_query_tests {
             // Unless-pay cost and payer.
             let mut unless_pay_cost = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
             unless_pay_cost.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::PayLife {
                     amount: ltd_expr(window),
                 },
@@ -18990,6 +19009,7 @@ mod comparator_query_tests {
             );
             let mut unless_pay_payer = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
             unless_pay_payer.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::Tap,
                 payer: ltd_filter(window),
             });

@@ -1340,8 +1340,8 @@ fn published_exile_arrival(
     let departure = ObjectIncarnationRef::of(member, origin.departure_incarnation);
     let record = state.incarnation_departure_record(departure)?;
     // An exile action can be redirected. Check where this exact departure landed.
-    if origin.departed_from == Zone::Exile
-        || record.from_zone != Some(origin.departed_from)
+    if origin.departed_from? == Zone::Exile
+        || record.from_zone != origin.departed_from
         || record.to_zone != Zone::Exile
     {
         return None;

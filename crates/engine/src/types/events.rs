@@ -9,8 +9,8 @@ use crate::types::ability::AttackRelationReading;
 
 use super::ability::{
     AbilityCost, AbilityDefinition, AbilityTag, AttachmentKind, CoinFace, CoinFlipCall,
-    CoinFlipResult, CostPaidObjectSnapshot, EffectKind, FilterProp, TargetFilter, TargetRef,
-    ThisWayCause, TriggerDefinitionRef, TypeFilter, TypedFilter,
+    CoinFlipFilter, CoinFlipResult, CostPaidObjectSnapshot, EffectKind, FilterProp, TargetFilter,
+    TargetRef, ThisWayCause, TriggerDefinitionRef, TypeFilter, TypedFilter,
 };
 use super::card::PrintedCardRef;
 use super::card_printing::SharedPrinting;
@@ -1357,6 +1357,21 @@ impl LibraryPileDisclosure {
     }
 }
 
+/// CR 615.13: one source's share of the damage a [`GameEvent::DamagePrevented`]
+/// reports. Display only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreventedHit {
+    pub source_id: ObjectId,
+    pub amount: u32,
+}
+
+impl PreventedHit {
+    /// The breakdown of a prevention that stopped one source's damage.
+    pub(crate) fn alone(source_id: ObjectId, amount: u32) -> DisplayOnly<im::Vector<Self>> {
+        DisplayOnly::new(im::vector![Self { source_id, amount }])
+    }
+}
+
 /// Digital-only (no CR entry for conjure): whether the instruction itself tells
 /// every player which card it conjures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1410,6 +1425,18 @@ pub enum CoinFlipReading {
 }
 
 impl CoinFlipReading {
+    /// CR 705.2 + CR 705.3: whether this flip is one that `filter` counts.
+    pub(crate) fn matches(self, filter: CoinFlipFilter) -> bool {
+        match (filter, self) {
+            (CoinFlipFilter::Result(wanted), Self::Called { result }) => result == wanted,
+            (CoinFlipFilter::Result(wanted), Self::FaceOnly { result, .. }) => {
+                result == Some(wanted)
+            }
+            (CoinFlipFilter::Face(wanted), Self::FaceOnly { face, .. }) => face == wanted,
+            (CoinFlipFilter::Face(_), Self::Called { .. }) => false,
+        }
+    }
+
     pub(crate) fn from_outcome(
         call: CoinFlipCall,
         won_or_heads: bool,
@@ -1999,6 +2026,15 @@ pub enum GameEvent {
         source_id: ObjectId,
         target: TargetRef,
         amount: u32,
+        /// Display only: who would have dealt this damage, and how much each. Empty
+        /// or adds up to `amount`; empty on events saved before the field existed.
+        /// No rule reads it: `source_id` and `amount` stay what rules see.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_empty")]
+        hits: DisplayOnly<im::Vector<PreventedHit>>,
+        /// Display only: CR 510 combat damage or not. Absent when unknown, and when one
+        /// event covers both kinds.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        is_combat: DisplayOnly<Option<bool>>,
     },
     SpellCountered {
         object_id: ObjectId,
@@ -2038,6 +2074,10 @@ pub enum GameEvent {
         /// repeat; such placements are indistinguishable and group together.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instruction_lead: Option<InstructionLead>,
+        /// CR 109.2 + CR 603.10: the zone the object was in when its counters
+        /// changed. `None` only on an event serialized before this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone: Option<Zone>,
         /// CR 400.7: the incarnation of the permanent that received the counters,
         /// read as they were put on it, so a display can tell it from a later
         /// object under the same id. Absent for a recipient off the battlefield
@@ -2145,6 +2185,10 @@ pub enum GameEvent {
         /// are indistinguishable and group together.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instruction_lead: Option<InstructionLead>,
+        /// CR 109.2 + CR 603.10: the zone the object was in when its counters
+        /// changed. `None` only on an event serialized before this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone: Option<Zone>,
         /// CR 400.7: the incarnation of the permanent that lost the counters,
         /// under the same terms as on [`GameEvent::CounterAdded`]. Also absent on
         /// a trigger's combined removal unless every member has the same number:
@@ -3372,6 +3416,7 @@ mod tests {
             count: 1,
             actor: PlayerId(1),
             instruction_lead: Some(InstructionLead(0)),
+            zone: Some(Zone::Battlefield),
             battlefield_incarnation: Default::default(),
         };
         let mut json = serde_json::to_value(&event).unwrap();

@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { clear as idbClear, createStore } from "idb-keyval";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -93,7 +93,7 @@ import type { PairingView } from "../../adapter/draft-adapter";
 import { EMPTY_DRAFT_POOL_GROUPS } from "../../adapter/draft-adapter";
 import { repoRoot } from "../../adapter/__tests__/rustEnumVariants";
 import { ServerDraftAdapter, type ServerDraftAdapterEvent } from "../../adapter/server-draft-adapter";
-import type { ObjectAction } from "../../adapter/types";
+import type { CardType, Keyword, ObjectAction } from "../../adapter/types";
 import { PROTOCOL_VERSION } from "../../adapter/ws-adapter";
 import { dispatchAction, isDispatchIdle } from "../../game/dispatch";
 import {
@@ -117,7 +117,7 @@ import { useGameStore } from "../../stores/gameStore";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { useUiStore } from "../../stores/uiStore";
-import { buildGameObject } from "../../test/factories/gameObjectFactory";
+import { buildGameObject, gameObjectFactory } from "../../test/factories/gameObjectFactory";
 import { buildGameState, gameStateFactory } from "../../test/factories/gameStateFactory";
 import { DraftLandingPage } from "../DraftLandingPage";
 import { DraftPodPage } from "../DraftPodPage";
@@ -1306,6 +1306,36 @@ describe("a native match that ends by its terminal", () => {
     await waitFor(() => expect(pathname).toBe("/draft-pod"));
     expect(store().transport).toBe("native");
     expect(ws.close).not.toHaveBeenCalled();
+  });
+
+  it("opens a board delivered in the old terminal format with Serra Angel's keyword origins unknown", async () => {
+    const { ws } = await hostPlaying();
+    const entry = readFileSync(resolve(repoRoot(), "crates/engine/tests/fixtures/integration_cards/s.jsonl"), "utf8")
+      .split("\n").find((line) => line.startsWith('{"key":"serra angel",'));
+    if (!entry) throw new Error("Serra Angel is missing from the integration card fixture");
+    const { card } = JSON.parse(entry) as { card: { name: string; card_type: CardType; keywords: Keyword[] } };
+    const serra = gameObjectFactory.creature(4, 4).onBattlefield().ownedBy(1).named(card.name)
+      .withCost(["White", "White"], 3).colored("White")
+      .params({ card_types: card.card_type, keywords: card.keywords, base_keywords: card.keywords }).build();
+    const finalView = {
+      ...gameStateFactory.withPlayers(0, 1).withObjects(serra).gameOver(1).build(),
+      derived: { battlefield_keyword_badges: { [serra.id]: card.keywords } },
+    };
+    const opened = MockWebSocket.opened.length;
+
+    receive(ws, "TerminalResult", { delivery: terminalDelivery(1, "Match conceded", { finalView }) });
+    const { socket } = await terminalRequest(opened, "AckTerminalDelivery");
+    receive(socket, "TerminalDeliveryAcknowledged", { delivery_id: "del-1" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "View Board" }));
+    const trigger = await screen.findByRole("button", { name: "Keywords of Serra Angel" });
+    expect(within(trigger).getByRole("img", { name: "Flying" }).firstElementChild)
+      .toHaveAttribute("data-marker-shape", "diamond");
+    expect(within(trigger).getByRole("img", { name: "Vigilance" }).firstElementChild)
+      .toHaveAttribute("data-marker-shape", "diamond");
+    fireEvent.click(trigger);
+    const rows = within(screen.getByRole("dialog", { name: "Keywords of Serra Angel" })).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual(["FlyingUnknown", "VigilanceUnknown"]);
   });
 
   it("a game ended by play is shown once and acknowledged", async () => {

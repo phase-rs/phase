@@ -37,6 +37,7 @@ import { presentBatchOnce } from "../game/batchPresentation";
 import { handleOwnedLocalEngineFailure, isEnginePanic } from "../game/engineRecovery";
 import { getPlayerId } from "../hooks/usePlayerId";
 import i18n from "../i18n";
+import { normalizeTerminalFinalView } from "../services/terminalView";
 import { loadCheckpoints, loadGameForRecovery, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints, saveOwnedLocalGame } from "../services/gamePersistence";
 import { claimEngine, currentEngineClaim, isEngineRecovering, isStateLostError } from "./engineRecoveryGate";
 import { resetStackThroughput } from "../utils/stackThroughput";
@@ -553,7 +554,19 @@ interface GameStoreActions {
       localResume?: LocalSavedResume;
       /** The in-flight local claim allowed to publish its own verified live pair. */
       localRecovery?: LocalInstallAttempt;
-    },
+    } & (
+      | { deliveries?: undefined }
+      | {
+          events?: undefined;
+          logEntries?: undefined;
+          /**
+           * Replaces `events` and `logEntries` on a route that can hand the store the same
+           * transition twice (an authority answers a command and also publishes it). Each
+           * delivery is recorded by the first commit that carries it and skipped by any other.
+           */
+          deliveries: readonly EngineDelivery[];
+        }
+    ),
   ) => boolean;
   setGameMode: (mode: GameMode) => void;
   setEngineMode: (mode: "native" | "wasm" | null, fallbackReason?: string | null) => void;
@@ -563,6 +576,20 @@ interface GameStoreActions {
   clearManaPaymentPreview: () => void;
   /** Clear the starting-player contest after the overlay has consumed it. */
   clearStartingContest: () => void;
+}
+
+/** The events and log lines of one engine transition, as one message carried them. */
+export interface EngineDelivery {
+  events: GameEvent[];
+  logEntries?: GameLogEntry[];
+}
+
+/** Deliveries already in the history, by the event list that carries each one. */
+const recordedDeliveries = new WeakSet<GameEvent[]>();
+
+/** Whether a commit has already put this delivery in the history. */
+export function isDeliveryRecorded({ events }: EngineDelivery): boolean {
+  return recordedDeliveries.has(events);
 }
 
 let latestGameSessionGeneration = 0;
@@ -1956,6 +1983,19 @@ export const useGameStore = create<GameStore>()(
       if (!installation && binding?.delivery.length && !batch && position?.installation === binding.installation
         && position.position !== previous.localPosition?.position) return false;
 
+      // Claimed here, past every refusal: a commit that records nothing must leave
+      // the delivery to the other route.
+      if (opts?.deliveries) {
+        const unrecorded = opts.deliveries.filter((delivery) => !isDeliveryRecorded(delivery));
+        for (const { events } of unrecorded) recordedDeliveries.add(events);
+        opts = {
+          ...opts,
+          deliveries: undefined,
+          events: unrecorded.length > 0 ? unrecorded.flatMap(({ events }) => events) : undefined,
+          logEntries: unrecorded.flatMap(({ logEntries }) => logEntries ?? []),
+        };
+      }
+
       const live = accepted ? snapshot.localPosition : previous.localPosition;
       const retired = accepted && (previous.localPosition?.scope !== live?.scope
         || previous.localPosition?.gameNumber !== live?.gameNumber);
@@ -2037,7 +2077,10 @@ export const useGameStore = create<GameStore>()(
           // 1. The engine pair â€” gated.
           ...(accepted
             ? {
-                gameState: snapshot.state,
+                // P2P retains/authenticates the original snapshot; only its
+                // terminal board presentation gets the compatibility view.
+                gameState: snapshot.state.waiting_for.type === "GameOver"
+                  ? normalizeTerminalFinalView(snapshot.state) : snapshot.state,
                 localPosition: snapshot.localPosition,
                 waitingFor: snapshot.state.waiting_for,
                 ...legalResultState(snapshot.legalResult),

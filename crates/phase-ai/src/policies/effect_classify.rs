@@ -42,7 +42,7 @@ pub(crate) enum EffectPolarity {
 }
 
 /// Flip a polarity. `Contextual` stays put — there's no opposite of "unknown."
-fn invert(polarity: EffectPolarity) -> EffectPolarity {
+pub(crate) fn invert(polarity: EffectPolarity) -> EffectPolarity {
     match polarity {
         EffectPolarity::Beneficial => EffectPolarity::Harmful,
         EffectPolarity::Harmful => EffectPolarity::Beneficial,
@@ -1803,7 +1803,7 @@ fn object_matches_effect_filter(
     }
 }
 
-fn player_impact(
+pub(crate) fn player_impact(
     state: Option<&GameState>,
     source_controller: Option<PlayerId>,
     source_id: Option<ObjectId>,
@@ -5654,6 +5654,7 @@ mod live_quantity_targeting_tests {
         );
         assert_ineligible_on_root_and_fixed_child!("unless_pay", |node: &mut ResolvedAbility| {
             node.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::Tap,
                 payer: TargetFilter::Any,
             });

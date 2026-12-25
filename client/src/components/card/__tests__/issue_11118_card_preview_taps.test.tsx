@@ -5,6 +5,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { buildKeywordViews } from "../../../test/factories/keywordViews.ts";
 import { CardPreview } from "../CardPreview.tsx";
 
 // Issue #11118: a tap no longer opens gameplay tooltips, so a tap on Resolve
@@ -39,8 +40,6 @@ function renderFlyingPreview() {
     card_id: 1,
     zone: "Battlefield",
     name: "Serra Angel",
-    keywords: ["Flying"],
-    base_keywords: ["Flying"],
     counters: { charge: 2 },
   });
   const gameState = buildGameState({
@@ -48,9 +47,11 @@ function renderFlyingPreview() {
     next_object_id: 102,
     battlefield: [object.id],
     next_timestamp: 2,
+    derived: {
+      ...buildKeywordViews({ [object.id]: [{ keyword: "Flying", origin: { kind: "printed" } }] }),
+      counter_display: { [object.id]: { pills: [{ counter: "charge", count: 2 }] } },
+    },
   });
-  // The engine's counter projection is the one source of the preview's counter rows.
-  gameState.derived = { counter_display: { [object.id]: { pills: [{ counter: "charge", count: 2 }] } } };
   useGameStore.setState({ gameState, spellCosts: {} });
   useUiStore.setState({ inspectedObjectId: object.id, altHeld: false });
 

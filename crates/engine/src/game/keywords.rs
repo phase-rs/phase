@@ -15,6 +15,7 @@ use crate::types::keywords::{
     BestowCost, BlitzCost, EmbalmCost, EmergeCost, EternalizeCost, EvokeCost, FlashbackCost,
     GiftKind, Keyword, KeywordGrantPolicy, KeywordKind, MatchedProtectionQuality,
     ProtectionColorSet, ProtectionColorlessness, ProtectionPlayerScope, ProtectionTarget,
+    SuspendCount,
 };
 use crate::types::mana::{ManaColor, ManaCost};
 use crate::types::phase::Phase;
@@ -175,13 +176,22 @@ pub fn object_has_effective_keyword_kind(
 
 /// CR 702.61a: True when any spell on the stack has split second. While true,
 /// players can't cast spells or activate abilities that aren't mana abilities.
+/// CR 608.2n: `resolve_top` pops the resolving spell out of `state.stack` into
+/// `state.resolving_stack_entry` while it is still on the stack; include that
+/// carrier while `resolving_spell_is_still_on_the_stack` says it is still there
+/// (left-stack/recast cases are handled by that authority).
 pub fn stack_has_split_second(state: &GameState) -> bool {
-    state.stack.iter().any(|entry| {
+    let has_split_second = |id: ObjectId| {
         state
             .objects
-            .get(&entry.id)
+            .get(&id)
             .is_some_and(|obj| has_keyword(obj, &Keyword::SplitSecond))
-    })
+    };
+    state.stack.iter().any(|entry| has_split_second(entry.id))
+        || state.resolving_stack_entry.as_ref().is_some_and(|entry| {
+            super::stack::resolving_spell_is_still_on_the_stack(state, entry.id)
+                && has_split_second(entry.id)
+        })
 }
 
 pub fn effective_flashback_cost(state: &GameState, object_id: ObjectId) -> Option<FlashbackCost> {
@@ -402,6 +412,26 @@ pub fn effective_suspend_cost(state: &GameState, object_id: ObjectId) -> Option<
     }
 }
 
+/// CR 107.3 + CR 702.62a: the lowest X an object's "Suspend X—[cost]" lets a player
+/// choose ("X can't be 0."), when `paid` is that suspend cost.
+pub(super) fn effective_suspend_x_floor(
+    state: &GameState,
+    object_id: ObjectId,
+    paid: &ManaCost,
+) -> Option<u32> {
+    let Keyword::Suspend { count, cost } =
+        effective_keyword_for_object(state, object_id, KeywordKind::Suspend)?
+    else {
+        return None;
+    };
+    match count {
+        SuspendCount::X { min } => {
+            (resolve_keyword_mana_cost(state, object_id, &cost) == *paid).then_some(min)
+        }
+        SuspendCount::Fixed(_) => None,
+    }
+}
+
 /// CR 118.9 + CR 702.62a: Single authority for
 /// `AbilityCost::KeywordCostOfCastSpell`. Maps a keyword kind whose alternative
 /// cost is a single `ManaCost` to that cost on `object_id`. Returns `None` for
@@ -442,17 +472,19 @@ fn effective_keyword_for_object(
 
 /// CR 113.2c + CR 601.2b: the casting methods whose cast elects one keyword
 /// instance — a card can have several distinct instances of that keyword
-/// (Deep Analysis' printed flashback and Lier's granted one), each its own
-/// alternative cost, and the caster announces which one they pay. `Some` of
+/// (Deep Analysis' printed flashback and Lier's granted one; Mechanozoa's
+/// printed warp and Tannuk's granted one), each its own alternative cost, and
+/// the caster announces which one they pay. `Some` of
 /// the keyword kind for those methods; `None` for every other method, which
 /// keeps its single-instance read.
 pub fn instance_elected_kind(variant: CastingVariant) -> Option<KeywordKind> {
     match variant {
-        CastingVariant::Flashback | CastingVariant::Escape => variant.cast_keyword(),
+        CastingVariant::Flashback | CastingVariant::Escape | CastingVariant::Warp => {
+            variant.cast_keyword()
+        }
         CastingVariant::Normal
         | CastingVariant::Adventure
         | CastingVariant::Omen
-        | CastingVariant::Warp
         | CastingVariant::Retrace
         | CastingVariant::Harmonize
         | CastingVariant::Mayhem
@@ -508,16 +540,20 @@ pub(crate) fn default_keyword_instance(
 pub fn has_alternative_cost_instance_choice(state: &GameState, object_id: ObjectId) -> bool {
     let effective =
         crate::game::off_zone_characteristics::effective_off_zone_keywords(state, object_id);
-    [CastingVariant::Flashback, CastingVariant::Escape]
-        .into_iter()
-        .filter_map(instance_elected_kind)
-        .any(|kind| {
-            effective
-                .iter()
-                .filter(|keyword| keyword.kind() == kind)
-                .count()
-                > 1
-        })
+    [
+        CastingVariant::Flashback,
+        CastingVariant::Escape,
+        CastingVariant::Warp,
+    ]
+    .into_iter()
+    .filter_map(instance_elected_kind)
+    .any(|kind| {
+        effective
+            .iter()
+            .filter(|keyword| keyword.kind() == kind)
+            .count()
+            > 1
+    })
 }
 
 /// CR 113.2c: every effective instance of `kind` on `object_id`, in keyword-list
@@ -626,7 +662,7 @@ pub(crate) fn grant_keyword_instance_into<T>(
     incoming: T,
     keyword_of: impl Fn(&T) -> &Keyword,
     redundant: RedundantGrant,
-) {
+) -> bool {
     let keyword = keyword_of(&incoming);
     match keyword.grant_policy() {
         KeywordGrantPolicy::Accumulate => {}
@@ -640,7 +676,7 @@ pub(crate) fn grant_keyword_instance_into<T>(
                 .position(|entry| keyword_of(entry) == keyword)
             {
                 match redundant {
-                    RedundantGrant::KeepEarlier => return,
+                    RedundantGrant::KeepEarlier => return false,
                     RedundantGrant::KeepLater => {
                         entries.remove(index);
                     }
@@ -649,6 +685,7 @@ pub(crate) fn grant_keyword_instance_into<T>(
         }
     }
     entries.push(incoming);
+    true
 }
 
 /// CR 601.2f + CR 118.9c: Single authority for concretizing a granted keyword's
@@ -4619,7 +4656,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.keywords.push(Keyword::Suspend {
-                count: 4,
+                count: crate::types::keywords::SuspendCount::Fixed(4),
                 cost: suspend_cost.clone(),
             });
             obj.base_keywords = obj.keywords.clone();

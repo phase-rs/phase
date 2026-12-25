@@ -221,7 +221,7 @@ function scrollingAncestors(element: Element): readonly ScrollingAncestor[] {
 /** The part of `rect` that shows inside the window and every scrolling
  *  ancestor, or `null` when none does (a creature scrolled out of its crowded
  *  grid is laid out but not seen, so an arrow must use the next anchor). */
-function visiblePart(element: Element, rect: LiveRect): LiveRect | null {
+export function visiblePart(element: Element, rect: LiveRect): LiveRect | null {
   let left = rect.left;
   let top = rect.top;
   let right = rect.left + rect.width;
@@ -289,7 +289,7 @@ const AMBIENT_SELECTOR = "[data-ambient-motion]";
 
 /** True for a mutation that moves no card or plate: an arrow overlay drawing itself, or
  *  an endless decoration's next frame. */
-function isOverlayMutation(record: MutationRecord): boolean {
+export function isOverlayMutation(record: MutationRecord): boolean {
   if (record.type === "attributes" && record.target instanceof Element && record.target.closest(AMBIENT_SELECTOR)) return true;
   if (record.target instanceof Element && record.target.closest(OVERLAY_SELECTOR)) {
     return true;

@@ -7,14 +7,14 @@
 //! the declared target; no other opponent is asked or affected.
 //!
 //! Cards (printed, added through `add_real_card` on the curated card
-//! database): Bane, Lord of Darkness (its printed "equal or lesser toughness"
-//! put limit is not parsed, a pre-existing `dropped_qualifier`); Combustible
-//! Gearhulk; Palantír of Orthanc; Terrapact Intimidator; Risk Factor. Tell Me
-//! What You See, the sixth member, lives in `tell_me_what_you_see_etb.rs`; its
+//! database): Bane, Lord of Darkness; Combustible Gearhulk; Palantír of
+//! Orthanc; Terrapact Intimidator; Risk Factor. Tell Me What You See, the
+//! sixth member, lives in `tell_me_what_you_see_etb.rs`; its
 //! causative draw now checks the controller's draw allowance (CR 121.2b + CR
 //! 121.3a), but its separate dilemma observer still has a confirmed misparse.
 //! Printed costs are made payable by adding basic lands; the other hand and
-//! library cards are textless builder fillers.
+//! library cards are textless builder fillers. Bane's toughness-limit rows
+//! instead parse its Oracle text live and use a zero-cost Lightning Bolt.
 //!
 //! Three further printed decline witnesses live in this file: Braids's
 //! Frightful Return (a Read-ahead Saga whose chapter III asks ONE target
@@ -265,9 +265,9 @@ struct BaneBoard {
 /// printed {R}) under P0; P0 holds the printed bolt, two 2/2 creature cards
 /// (C0, C0b, so the put raises a choice) and a land; P1 and P2 each hold a 2/2
 /// creature card (C1, C2), so a hand-owner misreading shows up in the
-/// zone-choice candidates themselves. Bane's printed "equal or lesser
-/// toughness" put limit is a pre-existing confirmed `dropped_qualifier` and is
-/// not asserted here; the 2/2 hand cards and the 2/2 Bears satisfy it anyway.
+/// zone-choice candidates themselves. Every 2/2 hand card satisfies Bane's
+/// "equal or lesser toughness" against the dying 2/2 Bears; the limit itself is
+/// tested on `bane_toughness_board`.
 fn bane_board(db: &CardDatabase, leylines: &[PlayerId]) -> BaneBoard {
     let mut scenario = three_players();
     scenario.add_basic_land(P0, ManaColor::Red);
@@ -411,6 +411,110 @@ fn assert_zone_choice_is_p0_hand(record: &Record, board: &BaneBoard) {
     assert_eq!(
         cards, expected,
         "only the controller's hand is a candidate pool"
+    );
+}
+
+// Bane's own abilities, parsed live so the toughness limit is tested on the
+// current parser rather than on the committed fixture row.
+const BANE: &str = "As long as your life total is less than or equal to half your starting life total, Bane has indestructible.\nWhenever another nontoken creature you control dies, target opponent may have you draw a card. If they don't, you may put a creature card with equal or lesser toughness from your hand onto the battlefield.";
+const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+
+struct BaneToughnessBoard {
+    runner: GameRunner,
+    dying: ObjectId,
+    bolt: ObjectId,
+    hand: Vec<ObjectId>,
+}
+
+/// Bane (printed 5/2) and a nontoken 1/2 with a +1/+1 counter (a 2/3) under P0,
+/// who holds a free Lightning Bolt and one creature card per `(power,
+/// toughness)` in `hand`.
+fn bane_toughness_board(hand: &[(i32, i32)]) -> BaneToughnessBoard {
+    let mut scenario = three_players();
+    scenario.add_creature_from_oracle(P0, "Bane, Lord of Darkness", 5, 2, BANE);
+    let dying = scenario
+        .add_creature(P0, "Dying Creature", 1, 2)
+        .with_plus_counters(1)
+        .id();
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let hand = hand
+        .iter()
+        .map(|&(power, toughness)| {
+            scenario
+                .add_creature_to_hand(P0, &format!("Hand {power}/{toughness}"), power, toughness)
+                .id()
+        })
+        .collect();
+    BaneToughnessBoard {
+        runner: scenario.build(),
+        dying,
+        bolt,
+        hand,
+    }
+}
+
+/// P0 bolts its own 2/3, then the trigger is driven with P2 as its target.
+fn bane_kill_countered_creature(board: &mut BaneToughnessBoard, mut answers: Answers) -> Record {
+    answers.targets.push_front(TargetRef::Object(board.dying));
+    announce_cast(&mut board.runner, board.bolt);
+    assert_eq!(
+        board.runner.state().objects[&board.dying].toughness(Reader::Outside),
+        Some(3),
+        "REACH: the counter is counted while it is on the battlefield"
+    );
+    let record = drive(&mut board.runner, answers);
+    let dying = &board.runner.state().objects[&board.dying];
+    assert_eq!(dying.zone, Zone::Graveyard, "REACH: the creature died");
+    assert_eq!(dying.toughness(Reader::Outside), Some(2));
+    record
+}
+
+/// CR 603.10a + CR 608.2h: "equal or lesser toughness" compares with the
+/// toughness the dead creature last had, 3 with its counter. The 5/3 is legal
+/// only under that reading: Bane's toughness, the graveyard card's toughness and
+/// the dead creature's power are all 2. The 1/4 is over the limit. P2's decline
+/// comes first, so the comparison survives another player's choice.
+#[test]
+fn bane_offers_only_cards_within_the_dead_creatures_last_known_toughness() {
+    let mut board = bane_toughness_board(&[(5, 3), (4, 1), (1, 4)]);
+    let [equal, lesser, greater] = board.hand[..] else {
+        panic!("three hand cards");
+    };
+    let mut answers = Answers::new(&[TargetRef::Player(P2)], &[false, true]);
+    answers.zone_picks.push_back(vec![equal]);
+    let record = bane_kill_countered_creature(&mut board, answers);
+
+    assert_eq!(record.optional_actors, vec![P2, P0]);
+    let [(player, cards)] = record.zone_choices.as_slice() else {
+        panic!("expected exactly one zone choice: {record:?}");
+    };
+    assert_eq!(*player, P0);
+    let mut offered = cards.clone();
+    offered.sort();
+    let mut expected = vec![equal, lesser];
+    expected.sort();
+    assert_eq!(offered, expected, "the cards with toughness 3 or less");
+    let objects = &board.runner.state().objects;
+    assert_eq!(objects[&equal].zone, Zone::Battlefield);
+    assert_eq!(objects[&lesser].zone, Zone::Hand);
+    assert_eq!(objects[&greater].zone, Zone::Hand);
+}
+
+/// CR 608.2d: when every creature card in hand has greater toughness, the put is
+/// impossible and P0 is not asked; P2 still makes its own choice.
+#[test]
+fn bane_makes_no_put_offer_without_a_qualifying_card() {
+    let mut board = bane_toughness_board(&[(1, 4)]);
+    let record =
+        bane_kill_countered_creature(&mut board, Answers::new(&[TargetRef::Player(P2)], &[false]));
+    assert_eq!(record.optional_actors, vec![P2]);
+    assert!(record.zone_choices.is_empty(), "{record:?}");
+    assert_eq!(
+        board.runner.state().objects[&board.hand[0]].zone,
+        Zone::Hand
     );
 }
 
@@ -2281,12 +2385,11 @@ fn minn_illusion_death_puts_only_from_the_controllers_hand() {
 /// Registry hygiene — the census rows of this class end as the runtime rows
 /// above leave them. Shakedown Heavy keeps its `wrong_object` row (its accept
 /// branch still binds "untap this creature" to the draw's parent target),
-/// Bane keeps `dropped_qualifier` (the "equal or lesser toughness" qualifier is
-/// not witnessed), and Palantír of Orthanc is marked `wrong_object` (its "total
-/// mana value of those cards" also counts the card itself, see the Palantír
-/// rows). Each committed row must agree with the regenerated integration
-/// fixture's face, and coverage must report the matching misparse gap, so a row
-/// deleted or a fixture left stale is caught. The unmarked members of the class
+/// and Palantír of Orthanc is marked `wrong_object` (its "total mana value of
+/// those cards" also counts the card itself, see the Palantír rows). Each
+/// committed row must agree with the regenerated integration fixture's face,
+/// and coverage must report the matching misparse gap, so a row deleted or a
+/// fixture left stale is caught. The unmarked members of the class
 /// are the paired positive control that the same readers report no misparse gap
 /// for a face that is claimed. Braids's Frightful Return sits with them
 /// because it has no registry row, so its fixture face must carry no marker.
@@ -2307,11 +2410,6 @@ fn the_census_rows_of_the_class_agree_with_the_regenerated_fixture() {
             "shakedown heavy",
             "Shakedown Heavy",
             MisparseClass::WrongObject,
-        ),
-        (
-            "bane, lord of darkness",
-            "Bane, Lord of Darkness",
-            MisparseClass::DroppedQualifier,
         ),
         (
             "palantír of orthanc",
@@ -2362,6 +2460,7 @@ fn the_census_rows_of_the_class_agree_with_the_regenerated_fixture() {
         );
     }
     for name in [
+        "Bane, Lord of Darkness",
         "Braids's Frightful Return",
         "Combustible Gearhulk",
         "Terrapact Intimidator",
@@ -2370,6 +2469,11 @@ fn the_census_rows_of_the_class_agree_with_the_regenerated_fixture() {
         let face = db
             .get_face_by_name(name)
             .unwrap_or_else(|| panic!("{name} is in the integration fixture"));
+        assert_eq!(
+            registry.class_of(&name.to_lowercase()),
+            None,
+            "registry row {name}"
+        );
         assert_eq!(face.metadata.confirmed_misparse, None, "{name}");
         assert!(
             !card_face_gaps(face)

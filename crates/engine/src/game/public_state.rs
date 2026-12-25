@@ -1313,6 +1313,7 @@ mod tests {
                 counter_type: CounterType::Generic("depletion".to_string()),
                 count: 1,
                 instruction_lead: None,
+                zone: None,
                 battlefield_incarnation: Default::default(),
             }],
         );

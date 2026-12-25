@@ -519,13 +519,14 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
     for field in [
         "static_gate_truth",
         "remote_type_layer_recipients",
+        "started_static_effects",
         "card_face_registry",
         "meld_pair_registry",
         "pending_taps_for_mana_overrides",
         "combat_prevention_tally",
     ] {
         let shape = match field {
-            "remote_type_layer_recipients" => "im::HashSet",
+            "remote_type_layer_recipients" | "started_static_effects" => "im::HashSet",
             "card_face_registry" | "meld_pair_registry" => "Arc<HashMap>",
             "combat_prevention_tally" => "Option<HashMap>",
             "static_gate_truth" => "im::HashMap",
@@ -1099,6 +1100,27 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         "applied",
         "HashSet",
         Classification::Canonical(HASH_SET),
+    );
+
+    let id = owner_id(
+        "src/game/combat.rs",
+        "BattlefieldGoadSources",
+        None,
+        "transients",
+    );
+    assert!(
+        specs
+            .insert(
+                id.clone(),
+                OwnerSpec {
+                    shape: "HashMap",
+                    classification: Classification::DeserializeOnlyOrRuntime,
+                    map_key_types: &["ObjectId"],
+                    numeric_deserializer: None,
+                },
+            )
+            .is_none(),
+        "duplicate owner spec: {id}"
     );
 
     for owner in NUMERIC_MAP_ROUND_TRIP_OWNERS {
@@ -2015,14 +2037,14 @@ fn build_all_direct_numeric_maps_state() -> GameState {
                 (
                     ObjectId(11),
                     TrackedMemberOrigin {
-                        departed_from: Zone::Battlefield,
+                        departed_from: Some(Zone::Battlefield),
                         departure_incarnation: 7,
                     },
                 ),
                 (
                     ObjectId(12),
                     TrackedMemberOrigin {
-                        departed_from: Zone::Graveyard,
+                        departed_from: Some(Zone::Graveyard),
                         departure_incarnation: 9,
                     },
                 ),
@@ -2034,14 +2056,14 @@ fn build_all_direct_numeric_maps_state() -> GameState {
                 (
                     ObjectId(21),
                     TrackedMemberOrigin {
-                        departed_from: Zone::Hand,
+                        departed_from: Some(Zone::Hand),
                         departure_incarnation: 3,
                     },
                 ),
                 (
                     ObjectId(22),
                     TrackedMemberOrigin {
-                        departed_from: Zone::Exile,
+                        departed_from: Some(Zone::Exile),
                         departure_incarnation: 5,
                     },
                 ),
