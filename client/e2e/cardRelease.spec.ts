@@ -780,7 +780,24 @@ for (const [name, width, height, hasTouch] of [
   });
 }
 
-interface GapFrame { at: number; fading: boolean; places: string; faces: number[]; own: { x: number; y: number; width: number; opacity: number } }
+/** Stop the installed clock, to step it from here on. */
+async function stopClock(page: Page) {
+  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
+  // A real clock moves on within a frame. Motion drops a render asked for twice at one timestamp, so on a
+  // frozen clock it leaves the transform it cleared for measuring at "none".
+  await page.evaluate(() => {
+    const now = performance.now.bind(performance);
+    let last = -1;
+    let calls = 0;
+    performance.now = () => {
+      const time = now();
+      if (time !== last) { last = time; calls = 0; }
+      return time + Math.min(++calls * 0.001, 8);
+    };
+  });
+}
+
+interface GapFrame { fading: boolean; places: string; own: { x: number; y: number; width: number; opacity: number } }
 
 /** Plays the Forest at `index` by a flick. Per frame: where the other cards' slots are, counted from the hand's middle, and
  *  where the played card's slot is while it is still shown. */
@@ -803,23 +820,18 @@ async function playForest(page: Page, index: number, height: number): Promise<Ga
     const frame = () => {
       const middle = place(hand).left + hand.offsetWidth / 2;
       const others: number[] = [];
-      const faces: number[] = [];
       let own = seen.at(-1)?.own ?? { x: 0, y: 0, width: 0, opacity: 1 };
       let fading = false;
       document.querySelectorAll<HTMLElement>("[data-hand-card]").forEach((card) => {
         if (card.dataset.objectId !== String(forest)) {
           others.push(Math.round(place(card).left - middle));
-          // Where it is painted, transforms included, from the hand's middle: its edges move when a card leaves.
-          const face = card.querySelector("[data-hand-card-face]")!.getBoundingClientRect();
-          const box = hand.getBoundingClientRect();
-          faces.push(face.left + face.width / 2 - (box.left + box.width / 2));
           return;
         }
         fading = true;
         const { left, top } = place(card);
         own = { x: left - middle, y: top + card.offsetHeight, width: card.offsetWidth, opacity: Number(getComputedStyle(card).opacity) };
       });
-      seen.push({ at: performance.now(), fading, places: others.join(), faces, own });
+      seen.push({ fading, places: others.join(), own });
       requestAnimationFrame(frame);
     };
     frame();
@@ -841,18 +853,7 @@ for (const [name, width, height] of [["desktop", 1920, 1080], ["small window", 1
         const seen = await playForest(page, hand.indexOf("forest"), height);
         const last = seen.findLastIndex(({ fading }) => fading);
         expect(seen[last].own.opacity, "the played card was seen fading").toBeLessThan(0.9);
-        if (hand.length > 1) {
-          expect(seen[last].places, "the hand got new places").not.toBe(seen[0].places);
-          const travels = seen[0].faces.map((face, i) => seen.at(-1)!.faces[i] - face);
-          expect(Math.max(...travels.map(Math.abs)), "a painted card moved").toBeGreaterThan(5);
-          // By the clock, not by when the played card goes: that can be long after its fade starts.
-          const begun = seen.find(({ own }) => own.opacity < 1)!.at;
-          const early = seen.find(({ at }) => at >= begun + 250)!;
-          travels.forEach((travel, i) => {
-            if (Math.abs(travel) <= 5) return;
-            expect((early.faces[i] - seen[0].faces[i]) / travel, "a painted card is well on its way 250 ms into the fade").toBeGreaterThan(0.5);
-          });
-        }
+        if (hand.length > 1) expect(seen[last].places, "the hand got new places").not.toBe(seen[0].places);
         const starts = seen.findIndex(({ own }) => own.opacity < 1);
         expect(new Set(seen.slice(starts, last + 1).map(({ places }) => places)).size, "all have their places when its fade starts").toBe(1);
         expect(new Set(seen.slice(last).map(({ places }) => places)).size, "no place changes once the played card is gone").toBe(1);
@@ -863,6 +864,56 @@ for (const [name, width, height] of [["desktop", 1920, 1080], ["small window", 1
         }
       });
     }
+  });
+}
+
+for (const [name, width, height] of [["desktop", 1920, 1080], ["small window", 1100, 700], ["low window, wide fan", 1200, 480]] as const) {
+  test.describe(`${name}, a played card's fade`, () => {
+    test.use({ viewport: { width, height } });
+
+    test("the others' painted cards slide while the played card fades", async ({ page }) => {
+      // Stepped frame by frame: how far a card has got is read off the clock, not off a machine's speed.
+      await page.clock.install();
+      await loadHand(page, 2);
+      const [, forest] = await shownHand(page);
+      await restingBox(page, forest);
+      const from = await pointOn(page, forest);
+      /** Where the other cards are painted, from the hand's middle: its edges move when a card leaves. */
+      const painted = () => page.evaluate((forest) => {
+        const hand = document.querySelector("[data-player-hand]")!.getBoundingClientRect();
+        return Array.from(document.querySelectorAll("[data-hand-card]:not([data-object-id='" + forest + "']) [data-hand-card-face]"), (face) => {
+          const box = face.getBoundingClientRect();
+          return box.left + box.width / 2 - (hand.left + hand.width / 2);
+        });
+      }, forest);
+      const before = await painted();
+      await stopClock(page);
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      for (const part of [0.5, 1]) {
+        await page.mouse.move(from.x, from.y - height * 0.45 * part);
+        await page.clock.runFor(16);
+      }
+      await page.mouse.up();
+      // The engine answers in real time; the fade starts with its answer.
+      await expect.poll(async () => {
+        await page.clock.runFor(16);
+        return page.locator(`[inert] [data-hand-card][data-object-id="${forest}"]`).count();
+      }, { intervals: [50] }).toBe(1);
+      const start = await painted();
+      await page.clock.runFor(250);
+      const later = await painted();
+      await page.clock.runFor(1_000);
+      const end = await painted();
+
+      const travels = before.map((x, i) => end[i] - x);
+      expect(Math.max(...travels.map(Math.abs)), "a painted card moved").toBeGreaterThan(5);
+      travels.forEach((travel, i) => {
+        if (Math.abs(travel) <= 5) return;
+        expect((start[i] - before[i]) / travel, "a painted card starts from its old place").toBeLessThan(0.5);
+        expect((later[i] - before[i]) / travel, "a painted card is well on its way 250 ms into the fade").toBeGreaterThan(0.5);
+      });
+    });
   });
 }
 
@@ -977,19 +1028,7 @@ test.describe("desktop, a second drop during the first flight", () => {
     await page.mouse.down();
     await page.mouse.move(await centre(second) - 5, from.y, { steps: 12 });
     await page.waitForTimeout(500);
-    await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
-    // A real clock moves on within a frame. Motion drops a render asked for twice at one timestamp, so on a
-    // frozen clock it leaves the transform it cleared for measuring at "none".
-    await page.evaluate(() => {
-      const now = performance.now.bind(performance);
-      let last = -1;
-      let calls = 0;
-      performance.now = () => {
-        const time = now();
-        if (time !== last) { last = time; calls = 0; }
-        return time + Math.min(++calls * 0.001, 8);
-      };
-    });
+    await stopClock(page);
 
     /** Let go, and step to the frame that shows the new order. The card's place one frame before it. */
     const drop = async (expected: number[]) => {
