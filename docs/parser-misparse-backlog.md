@@ -629,7 +629,6 @@ per-player target announcement.
 - Serene Remembrance
 - Serra Inquisitors
 - Shadow of the Grave
-- Shadowfax, Lord of Horses
 - Shaile, Dean of Radiance
 - Shaun, Father of Synths
 - Sheoldred's Terror

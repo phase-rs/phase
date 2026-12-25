@@ -1156,11 +1156,8 @@ fn codec_spectator_resync_authority() {
                 let mut session = crate::lock_session(&table.app.sessions, &table.key.game_code)
                     .await
                     .unwrap();
-                session.player_tokens.swap(0, 1);
-                assert_ne!(
-                    session.player_for_token(&table.tokens[0]),
-                    Some(PlayerId(0))
-                );
+                session.player_tokens[0].clear();
+                assert_eq!(session.player_for_token(&table.tokens[0]), None);
             }
             let built = table
                 .app
@@ -1183,7 +1180,7 @@ fn codec_spectator_resync_authority() {
                 let mut session = crate::lock_session(&table.app.sessions, &table.key.game_code)
                     .await
                     .unwrap();
-                session.player_tokens.swap(0, 1);
+                session.player_tokens[0] = table.tokens[0].clone();
             }
             table
                 .app
@@ -1265,8 +1262,8 @@ fn codec_resync_rejects_stale_routes() {
                 .denial(crate::FULL_SOCKET_AUTHORITY_REJECTION)
                 .await;
             unattached.fence(false).await;
-            // A current channel is insufficient when its token no longer resolves
-            // to that seat in the SAME session.
+            // A current channel is insufficient when its token now holds a seat
+            // whose route is another socket.
             {
                 let mut session = crate::lock_session(&table.app.sessions, &table.key.game_code)
                     .await

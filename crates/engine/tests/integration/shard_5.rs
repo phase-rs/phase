@@ -164,6 +164,7 @@ mod sepulchral_primordial_11616;
 mod serpent_society_ward_poison_cost;
 mod serras_emissary_chosen_card_type_protection;
 mod sewer_nemesis_chosen_caster;
+mod shadowfax_lesser_power_put;
 mod shakedown_heavy;
 mod shared_budget_pile_election_gap;
 mod shared_quality_target_choice_768;
