@@ -1418,9 +1418,9 @@ fn stun_counters(r: &GameRunner, id: ObjectId) -> u32 {
 
 /// The other printed wording of the fan-out, "for each opponent, tap up to one target nonland
 /// permanent that opponent controls". P0's Omega targets P1's Grizzly Bears, and P1 copies the
-/// trigger and keeps the target. P1 is not its own opponent (CR 102.2), so the copy's only target is
-/// illegal and the copy does not resolve (CR 608.2b): nothing is tapped or stunned, and P1, whose
-/// Tropical Island would make X 1, gains no life.
+/// trigger and keeps the target. P1 is not its own opponent in this free-for-all (CR 806.1), so the
+/// copy's only target is illegal and the copy does not resolve (CR 608.2b): nothing is tapped or
+/// stunned, and P1, whose Tropical Island would make X 1, gains no life.
 #[test]
 fn omega_copy_cannot_tap_its_own_controllers_permanent() {
     let (mut r, (t, favor, bears)) = table(|s| {
