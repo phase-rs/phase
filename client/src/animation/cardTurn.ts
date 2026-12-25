@@ -259,7 +259,7 @@ export function dropOverhangHits(tile: HTMLElement): void {
 }
 
 /** What the grown click area was measured at, to draw it again when the tile's layout changes. */
-interface Overhang {
+export interface Overhang {
   layoutWidth: number;
   layoutHeight: number;
   width: number;
@@ -320,16 +320,13 @@ export function refitOverhangHits(tile: HTMLElement): void {
   drawOverhang(tile, measured, tile.offsetWidth / measured.layoutWidth, tile.offsetHeight / measured.layoutHeight);
 }
 
-/** Keeps the face's marks that lie past the tile at rest inside its click area:
- *  the area grows by the largest overhang and is clipped to the tile and those
- *  marks, so what peeks out beside them stays free. No node is added, so a press
- *  that outlasts the turn still clicks the tile. */
-function addOverhangHits(tile: HTMLElement): void {
-  dropOverhangHits(tile);
+/** The face's marks that lie past the tile at rest, measured while nothing of the
+ *  tile is turned. Null when there are none. */
+export function measureOverhang(tile: HTMLElement): Overhang | null {
   const marks = [...tile.querySelectorAll<HTMLElement>(OVERHANG_MARKS)].filter((mark) =>
     mark.closest("[data-permanent-card]") === tile
     && mark.closest(`[data-attach-peek], [data-exile-ghost], .${TURN_COPY_CLASS}`) === null);
-  if (marks.length === 0) return;
+  if (marks.length === 0) return null;
   const zoom = tileZoom(tile);
   // Their resting layout, without the tile's own tap rotation and under the board's zoom.
   const transform = tile.style.transform;
@@ -352,8 +349,8 @@ function addOverhangHits(tile: HTMLElement): void {
   const past = (box: (typeof boxes)[number]) =>
     Math.max(-box.left, -box.top, box.left + box.width - width, box.top + box.height - height);
   const over = boxes.filter((box) => box.width > 0 && box.height > 0 && past(box) > 0);
-  if (over.length === 0) return;
-  const measured: Overhang = {
+  if (over.length === 0) return null;
+  return {
     layoutWidth: tile.offsetWidth,
     layoutHeight: tile.offsetHeight,
     width,
@@ -362,10 +359,20 @@ function addOverhangHits(tile: HTMLElement): void {
     out: Math.max(...over.map(past)),
     boxes: over,
   };
+}
+
+/** Keeps those marks inside the tile's click area: the area grows by the largest
+ *  overhang and is clipped to the tile and the marks, so what peeks out beside them
+ *  stays free. No node is added, so a press that outlasts the turn still clicks
+ *  the tile. */
+export function applyOverhang(tile: HTMLElement, measured: Overhang | null): void {
+  dropOverhangHits(tile);
+  if (!measured) return;
   overhangs.set(tile, measured);
   drawOverhang(tile, measured, 1, 1);
+  refitOverhangHits(tile);
   watchSize(tile);
-  for (const { mark } of over) watchSize(mark);
+  for (const { mark } of measured.boxes) watchSize(mark);
   tile.setAttribute(TURN_OVERHANG_ATTRIBUTE, "");
 }
 
@@ -377,7 +384,6 @@ export function ringTile(tile: HTMLElement): HTMLElement {
   ring.setAttribute("inert", "");
   tile.append(ring);
   mirrorTilePaint(tile, ring);
-  addOverhangHits(tile);
   return ring;
 }
 
@@ -427,8 +433,10 @@ export function animateTileParts(
     const [x, y] = ownTranslate(child);
     // Markers undo the board's zoom: their offsets and their origin count in their own pixels.
     const zoom = (child.currentCSSZoom || 1) / (tile.currentCSSZoom || 1);
-    const transformOrigin =
-      `${tile.offsetWidth / 2 / zoom - child.offsetLeft - x}px ${tile.offsetHeight / 2 / zoom - child.offsetTop - y}px`;
+    // In shares of the part's own size where it has one, so the centre holds when a row resizes its cards mid-turn.
+    const along = (length: number, size: number) => (size ? `${Math.round((length / size) * 10_000) / 100}%` : `${length}px`);
+    const transformOrigin = `${along(tile.offsetWidth / 2 / zoom - child.offsetLeft - x, child.offsetWidth)} `
+      + along(tile.offsetHeight / 2 / zoom - child.offsetTop - y, child.offsetHeight);
     return [child.animate(values.map((value) => ({ [property]: value, transformOrigin })), options)];
   });
 }

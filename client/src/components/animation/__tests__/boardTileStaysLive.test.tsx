@@ -284,10 +284,18 @@ describe("a card on the board stays live", () => {
 
   it("leaves Rancor still, and open to a pick, through both halves of Coral Trickster's turn", async () => {
     const enchanted = { attachments: [RANCOR] };
-    show([faceDown.build({ ...enchanted, power: 4 }), rancorOn(TRICKSTER), bears.build()]);
+    show([faceDown.build({ ...enchanted, power: 4, keywords: ["Trample"] }), rancorOn(TRICKSTER), bears.build()]);
     render(<>{boardView}<CardTurnLayer /></>);
     await arrive(RANCOR);
-    show([trickster.build({ ...enchanted, power: 4 }), rancorOn(TRICKSTER), bears.build()], {
+    // Measured as the old face stands, before the update repaints the tile.
+    const rect = (left: number, top: number, right: number, bottom: number) => ({
+      left, top, right, bottom, x: left, y: top, width: right - left, height: bottom - top, toJSON: () => ({}),
+    }) as DOMRect;
+    // The tile is 100×75; the P/T box reaches 3 px past its right and bottom edges.
+    vi.spyOn(tile(TRICKSTER), "getBoundingClientRect").mockReturnValue(rect(100, 100, 200, 175));
+    vi.spyOn(tile(TRICKSTER).querySelector<HTMLElement>("[data-permanent-pt]")!, "getBoundingClientRect")
+      .mockReturnValue(rect(150, 150, 203, 178));
+    show([trickster.build({ ...enchanted, power: 4, keywords: ["Trample"] }), rancorOn(TRICKSTER), bears.build()], {
       targets: [TRICKSTER, RANCOR, BEARS],
       events: [{ type: "TurnedFaceUp", data: { object_id: TRICKSTER, incarnation: 1, zone: "Battlefield" } }],
     });
@@ -308,14 +316,8 @@ describe("a card on the board stays live", () => {
       expect(tile(TRICKSTER)).toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
     };
     const grown = (property: string) => tile(TRICKSTER).style.getPropertyValue(property);
-    const rect = (left: number, top: number, right: number, bottom: number) => ({
-      left, top, right, bottom, x: left, y: top, width: right - left, height: bottom - top, toJSON: () => ({}),
-    }) as DOMRect;
-    // The tile is 100×75; the P/T box reaches 3 px past its right and bottom edges.
-    vi.spyOn(tile(TRICKSTER), "getBoundingClientRect").mockReturnValue(rect(100, 100, 200, 175));
-    vi.spyOn(tile(TRICKSTER).querySelector<HTMLElement>("[data-permanent-pt]")!, "getBoundingClientRect")
-      .mockReturnValue(rect(150, 150, 203, 178));
-    expect(tile(TRICKSTER)).not.toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
+    // The old face's marks keep their click area while the new picture is awaited.
+    expect(tile(TRICKSTER)).toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
     expect(copy(TRICKSTER)!.textContent).not.toContain("Rancor");
     expect(tile(TRICKSTER)).not.toHaveAttribute(RING_ATTRIBUTE);
     expectStill();
@@ -367,7 +369,8 @@ describe("a card on the board stays live", () => {
     });
     await pass(50);
     const delverCopy = copy(DELVER)!;
-    const stats = () => tile(DELVER).querySelector<HTMLElement>(":scope > [data-painted-face] [data-permanent-pt]")?.textContent;
+    // The copy of the old face keeps no data attribute, so this is the live tile's box.
+    const stats = () => tile(DELVER).querySelector<HTMLElement>("[data-permanent-pt]")?.textContent;
     expect(stats()).toBe("4/3");
     // Its new picture arrives, so its closing half runs while the Equipment's trigger is still to resolve.
     await arrive(DELVER);
@@ -410,14 +413,9 @@ describe("a card on the board stays live", () => {
 
   it("rescales the grown click area of a turning tile when its layout size changes, without ending the turn", async () => {
     const enchanted = { attachments: [RANCOR] };
-    show([faceDown.build({ ...enchanted, power: 4 }), rancorOn(TRICKSTER), bears.build()]);
+    show([faceDown.build({ ...enchanted, power: 4, keywords: ["Trample"] }), rancorOn(TRICKSTER), bears.build()]);
     render(<>{boardView}<CardTurnLayer /></>);
     await arrive(RANCOR);
-    show([trickster.build({ ...enchanted, power: 4 }), rancorOn(TRICKSTER), bears.build()], {
-      targets: [TRICKSTER, RANCOR, BEARS],
-      events: [{ type: "TurnedFaceUp", data: { object_id: TRICKSTER, incarnation: 1, zone: "Battlefield" } }],
-    });
-    await pass(50);
     const face = tile(TRICKSTER);
     const rect = (left: number, top: number, right: number, bottom: number) => ({
       left, top, right, bottom, x: left, y: top, width: right - left, height: bottom - top, toJSON: () => ({}),
@@ -434,6 +432,11 @@ describe("a card on the board stays live", () => {
     let height = 75;
     Object.defineProperty(face, "offsetWidth", { configurable: true, get: () => width });
     Object.defineProperty(face, "offsetHeight", { configurable: true, get: () => height });
+    show([trickster.build({ ...enchanted, power: 4, keywords: ["Trample"] }), rancorOn(TRICKSTER), bears.build()], {
+      targets: [TRICKSTER, RANCOR, BEARS],
+      events: [{ type: "TurnedFaceUp", data: { object_id: TRICKSTER, incarnation: 1, zone: "Battlefield" } }],
+    });
+    await pass(50);
 
     await arrive(TRICKSTER);
     await pass(50);

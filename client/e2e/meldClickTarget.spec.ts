@@ -62,7 +62,7 @@ function boardState(cards: ReturnType<typeof permanent>[], choosing: boolean) {
       ? {
           type: "TriggerTargetSelection",
           data: {
-            player: 0, target_slots: [{ legal_targets: legal, optional: true }],
+            player: 0, target_slots: [{ legal_targets: legal, optional: false }],
             selection: { current_slot: 0, selected_slots: [], current_legal_targets: legal },
           },
         }
@@ -380,14 +380,14 @@ for (const pointer of ["mouse", "touch"] as const) {
     test("Coral Trickster and the Rancor on it are picked at the same points all through its turn", async ({ page }) => {
       await holdTurn(page);
       const { deliver, picks } = await join(page, boardState([
-        permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor,
+        permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, keywords: ["Trample"], attachments: [RANCOR] }), rancor,
       ], false), TRICKSTER);
       const before = await hitsWhile(page, "");
       expect(before).toMatchObject({ face: CARD, peek: RANCOR });
 
       deliver(boardState([
         permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
-          color: ["Blue"], base_color: ["Blue"], power: 4, attachments: [RANCOR],
+          color: ["Blue"], base_color: ["Blue"], power: 4, keywords: ["Trample"], attachments: [RANCOR],
         }), rancor,
       ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
 
@@ -439,7 +439,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
   test("a tap on the art-crop P/T box's overhang picks the turning host, not the Rancor behind it", async ({ page }) => {
     await holdTurn(page);
     const { deliver, picks } = await join(page, boardState([
-      permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor,
+      permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, keywords: ["Trample"], attachments: [RANCOR] }), rancor,
     ], true), TRICKSTER);
     const at = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-card-label="power"]`);
     const edge = await edgeMidpoint(page);
@@ -457,7 +457,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
 
     deliver(boardState([
       permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
-        color: ["Blue"], base_color: ["Blue"], power: 4, attachments: [RANCOR],
+        color: ["Blue"], base_color: ["Blue"], power: 4, keywords: ["Trample"], attachments: [RANCOR],
       }), rancor,
     ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
 
@@ -479,14 +479,14 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
   test("a tap on the art-crop P/T box's overhang goes with a tile the row grows mid-turn, and the turn goes on", async ({ page }) => {
     await holdTurn(page);
     const { deliver, picks } = await join(page, boardState([
-      permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor,
+      permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, keywords: ["Trample"], attachments: [RANCOR] }), rancor,
     ], false), TRICKSTER);
     const host = `[data-permanent-card="${CARD}"]`;
     const tile = page.locator(host);
     const before = (await tile.boundingBox())!;
     deliver(boardState([
       permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
-        color: ["Blue"], base_color: ["Blue"], power: 4, attachments: [RANCOR],
+        color: ["Blue"], base_color: ["Blue"], power: 4, keywords: ["Trample"], attachments: [RANCOR],
       }), rancor,
     ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
     await turnTo(page, "closing", 0.99);
@@ -543,11 +543,11 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
       color: ["Green"], base_color: ["Green"], keywords: ["Flash"], base_keywords: ["Flash"],
     });
     const turned = permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
-      color: ["Blue"], base_color: ["Blue"], power: 4, attachments: [RANCOR],
+      color: ["Blue"], base_color: ["Blue"], power: 4, keywords: ["Trample"], attachments: [RANCOR],
     });
     await holdTurn(page);
     const { deliver } = await join(page, boardState([
-      permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor, ...companions,
+      permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, keywords: ["Trample"], attachments: [RANCOR] }), rancor, ...companions,
     ], false), TRICKSTER);
     const host = `[data-permanent-card="${CARD}"]`;
     const tile = page.locator(host);
@@ -589,14 +589,14 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     test(`a mouse press on the art-crop P/T box ${spot} that outlasts the turn clicks the host`, async ({ page }) => {
       await holdTurn(page);
       const { deliver, picks } = await join(page, boardState([
-        permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor,
+        permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, keywords: ["Trample"], attachments: [RANCOR] }), rancor,
       ], false), TRICKSTER);
       const { face: [outside, y] } = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-card-label="power"]`);
       const edge = await edgeMidpoint(page);
       const x = spot === "on the overhang" ? outside : edge[0] - 4;
       deliver(boardState([
         permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
-          color: ["Blue"], base_color: ["Blue"], power: 4, attachments: [RANCOR],
+          color: ["Blue"], base_color: ["Blue"], power: 4, keywords: ["Trample"], attachments: [RANCOR],
         }), rancor,
       ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
 
@@ -619,7 +619,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
       test(`a long ${pointer} press on the ${spot} through the turn does what it does at rest`, async ({ page }) => {
         await holdTurn(page);
         const { deliver, picks } = await join(page, boardState([
-          permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor,
+          permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, keywords: ["Trample"], attachments: [RANCOR] }), rancor,
         ], false), TRICKSTER);
         const at = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-card-label="power"]`);
         const [x, y] = spot === "P/T overhang" ? at.face : at.peek;
@@ -644,7 +644,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
         };
         deliver(boardState([
           permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
-            color: ["Blue"], base_color: ["Blue"], power: 4, attachments: [RANCOR],
+            color: ["Blue"], base_color: ["Blue"], power: 4, keywords: ["Trample"], attachments: [RANCOR],
           }), rancor,
         ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
 

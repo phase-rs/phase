@@ -798,10 +798,21 @@ html.game-viewport-lock #root {
 /* Marks of the face that stick out past the tile, such as art crop's P/T box, stay
    part of its click area: grown over them and clipped to the tile and the marks
    (animation/cardTurn.ts). The clip carries the tile's corners, so no radius. */
-[data-card-turn-ring][data-card-turn-overhang]::before {
+[data-card-turn-overhang][data-card-turn-overhang]::before {
+  content: "";
+  position: absolute;
+  z-index: 11;
   inset: var(--turn-hit-outset);
   border-radius: 0;
   clip-path: var(--turn-hit-clip);
+}
+
+/* While a tile turns, its click area answers for what sticks out of it: the new face's marks are
+   there, unseen, before that face is. */
+[data-card-turning] > :is([data-permanent-pt], [data-loyalty-badge], [data-card-devotion]),
+[data-card-turning] > :not([data-attach-peek], [data-exile-ghost], .card-turn-copy)
+  :is([data-permanent-pt], [data-loyalty-badge], [data-card-devotion]) {
+  pointer-events: none;
 }
 
 /* A copied picture is a canvas; size it as the base styles size an `img`. */

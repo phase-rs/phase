@@ -445,11 +445,13 @@ describe("normalizeEvents", () => {
             buildGameObject({
               id: 10, zone: "Battlefield", incarnation: 2, tapped, merge_kind: "Meld", merged_components: [10, 11],
             }),
-            buildGameObject({ id: 11, zone: "Exile", incarnation: 2 }),
+            // Absorbed into the melded permanent: on the battlefield, in no zone list (CR 701.42a).
+            buildGameObject({ id: 11, zone: "Battlefield", incarnation: 2 }),
           ),
           battlefield: [10],
         });
-        const shown = meldedState(false);
+        // The pair enters tapped, before the question of what it attacks.
+        const shown = meldedState(true);
         const answered = meldedState(true);
         const half = (events: GameEvent[], pre: typeof before, post: typeof before) =>
           forged(normalizeEvents(events, { preEventState: pre, postEventState: post }));

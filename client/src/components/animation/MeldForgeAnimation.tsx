@@ -354,6 +354,12 @@ export function MeldForgeAnimation({
       };
       const picture = copyTileFace(tile);
       landing = { tile, picture };
+      // The picture is a still: a card whose numbers change under it, as when an Aura arrives, takes over at once.
+      const numbers = () => {
+        const object = useGameStore.getState().gameState?.objects[survivorId];
+        return `${object?.power}/${object?.toughness}/${object?.loyalty}`;
+      };
+      const pictured = numbers();
       tile.append(picture);
       fitMarkers(picture, tile);
       tile.setAttribute(LANDING_ATTRIBUTE, "");
@@ -371,7 +377,7 @@ export function MeldForgeAnimation({
       // stands in its place already.
       const guard = () => {
         const card = melded();
-        if (card && findTurnTile(card) === tile) frame = requestAnimationFrame(guard);
+        if (card && findTurnTile(card) === tile && numbers() === pictured) frame = requestAnimationFrame(guard);
         else end();
       };
       frame = requestAnimationFrame(guard);
