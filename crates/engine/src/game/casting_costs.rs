@@ -7889,6 +7889,7 @@ fn finish_cost_object_moves(
         PendingCostMoveCompletion::FinalizeCast {
             phyrexian_choices,
             cascade_cast_transformed,
+            pending_resolution_mv,
             resolution_success_waiting_for,
             prepaid_actual_mana_spent,
         } => {
@@ -7921,6 +7922,7 @@ fn finish_cost_object_moves(
                 Some(FinalizePrePaymentChecks {
                     early_waiting_for: None,
                     cascade_cast_transformed,
+                    pending_resolution_mv,
                     resolution_success_waiting_for: resolution_success_waiting_for.map(|wf| *wf),
                     cast_this_way_etb_counter: None,
                     cast_this_way_enters_mods: Default::default(),
@@ -21090,30 +21092,26 @@ fn finalize_cast_pre_payment_checks(
 
     // CR 702.85a + CR 202.3e: Evaluate the resulting mana value before payment
     // using announced X for any {X} symbols in the spell's mana cost.
-    let cascade_resulting_mv = state.objects.get(&object_id).map(|obj| {
+    let resulting_spell_mv = state.objects.get(&object_id).map(|obj| {
         obj.mana_cost
             .mana_value_with_x(Zone::Stack, ability.chosen_x)
     });
     let mut cascade_cast_transformed = false;
-    let mut resolution_success_waiting_for: Option<WaitingFor> = None;
-    if let Some(resulting_mv) = cascade_resulting_mv {
-        let cascade_check = match evaluate_cascade_constraint_with_resulting_mv(
+    let mut pending_resolution_mv = None;
+    if let Some(resulting_mv) = resulting_spell_mv {
+        let resolution_check = match evaluate_resolution_cast_constraint(
             state,
             object_id,
             player,
             resulting_mv,
             casting_permission_index,
-            events,
         )? {
-            CascadeCheck::NotApplicable => None,
-            CascadeCheck::Accepted {
-                cast_transformed,
-                waiting_for,
-            } => {
-                resolution_success_waiting_for = waiting_for.map(|wf| *wf);
+            ResolutionCastCheck::NotApplicable => None,
+            ResolutionCastCheck::Accepted { cast_transformed } => {
+                pending_resolution_mv = Some(resulting_mv);
                 Some(cast_transformed)
             }
-            CascadeCheck::Rejected { cleanup } => {
+            ResolutionCastCheck::Rejected { cleanup } => {
                 let waiting_for = handle_resolution_cast_rejection(
                     state,
                     player,
@@ -21125,13 +21123,14 @@ fn finalize_cast_pre_payment_checks(
                 return Ok(FinalizePrePaymentChecks {
                     early_waiting_for: Some(waiting_for),
                     cascade_cast_transformed: false,
+                    pending_resolution_mv: None,
                     resolution_success_waiting_for: None,
                     cast_this_way_etb_counter,
                     cast_this_way_enters_mods,
                 });
             }
         };
-        if cascade_check.is_none()
+        if resolution_check.is_none()
             && !super::casting::selected_exile_alt_cost_permission_accepts_resulting_mv(
                 state,
                 object_id,
@@ -21153,7 +21152,7 @@ fn finalize_cast_pre_payment_checks(
                 TERMINAL_CAST_CANCELLATION_ERROR.to_string(),
             ));
         }
-        if cascade_check.is_none()
+        if resolution_check.is_none()
             && casting_permission_index.is_none()
             && !super::casting::exile_alt_cost_permissions_accept_resulting_mv(
                 state,
@@ -21175,13 +21174,14 @@ fn finalize_cast_pre_payment_checks(
                 TERMINAL_CAST_CANCELLATION_ERROR.to_string(),
             ));
         }
-        cascade_cast_transformed = cascade_check == Some(true);
+        cascade_cast_transformed = resolution_check == Some(true);
     }
 
     Ok(FinalizePrePaymentChecks {
         early_waiting_for: None,
         cascade_cast_transformed,
-        resolution_success_waiting_for,
+        pending_resolution_mv,
+        resolution_success_waiting_for: None,
         cast_this_way_etb_counter,
         cast_this_way_enters_mods,
     })
@@ -21323,6 +21323,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
     let FinalizePrePaymentChecks {
         early_waiting_for,
         cascade_cast_transformed,
+        pending_resolution_mv,
         resolution_success_waiting_for,
         cast_this_way_etb_counter,
         cast_this_way_enters_mods,
@@ -21476,6 +21477,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
                 pre_payment_checks: Box::new(FinalizePrePaymentChecks {
                     early_waiting_for: None,
                     cascade_cast_transformed,
+                    pending_resolution_mv,
                     resolution_success_waiting_for,
                     cast_this_way_etb_counter,
                     cast_this_way_enters_mods,
@@ -21503,6 +21505,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
             pre_payment_checks: Some(Box::new(FinalizePrePaymentChecks {
                 early_waiting_for: None,
                 cascade_cast_transformed,
+                pending_resolution_mv,
                 resolution_success_waiting_for,
                 cast_this_way_etb_counter,
                 cast_this_way_enters_mods,
@@ -21523,6 +21526,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
             pre_payment_checks: Some(Box::new(FinalizePrePaymentChecks {
                 early_waiting_for: None,
                 cascade_cast_transformed,
+                pending_resolution_mv,
                 resolution_success_waiting_for: resolution_success_waiting_for.clone(),
                 cast_this_way_etb_counter: cast_this_way_etb_counter.clone(),
                 cast_this_way_enters_mods: cast_this_way_enters_mods.clone(),
@@ -21573,6 +21577,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
             PendingCostMoveCompletion::FinalizeCast {
                 phyrexian_choices: phyrexian_choices.map(|choices| choices.to_vec()),
                 cascade_cast_transformed,
+                pending_resolution_mv,
                 resolution_success_waiting_for: resolution_success_waiting_for.map(Box::new),
                 prepaid_actual_mana_spent,
             },
@@ -21915,6 +21920,15 @@ fn finalize_cast_with_phyrexian_choices_inner(
         player,
         casting_permission_index,
     );
+    let pending_success = match pending_resolution_mv {
+        Some(mv) => {
+            let cleanup = resolution_cast_cleanup.ok_or_else(|| {
+                EngineError::InvalidAction("Missing accepted resolution cast permission".into())
+            })?;
+            Some((mv, cleanup.clone()))
+        }
+        None => None,
+    };
     let resolution_cast_indicated_action =
         resolution_cast_cleanup.and_then(|cleanup| cleanup.indicated_action.clone());
     // CR 608.2g + CR 601.2i: Only the elected permission identifies the open
@@ -22527,24 +22541,26 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // ledger recorded above) are committed as one batch.
     super::announcement_triggers::commit_spell_announcement(state, object_id, events);
 
-    Ok(resolution_success_waiting_for.unwrap_or(WaitingFor::Priority { player }))
+    // CR 608.2g + CR 601.2i: the cast and all its payments are committed.
+    // Continue the parent before the post-action pipeline drains triggers.
+    let follow_up = match pending_success {
+        Some((resulting_mv, cleanup)) => {
+            handle_resolution_cast_success(state, player, object_id, resulting_mv, cleanup, events)
+        }
+        None => resolution_success_waiting_for,
+    };
+    Ok(follow_up.unwrap_or(WaitingFor::Priority { player }))
 }
 
 /// CR 608.2g: Outcome of evaluating a cast-during-resolution constraint
 /// (Cascade CR 702.85a / Discover CR 701.57a).
 #[derive(Debug)]
-enum CascadeCheck {
+enum ResolutionCastCheck {
     /// No cast-during-resolution permission on this object — the cast proceeds
     /// normally (or via a plain standing `ManaValue` permission).
     NotApplicable,
-    /// The constraint passed (Cascade: resulting MV < source MV; Discover:
-    /// resulting MV <= N). The cast proceeds; the misses have already been
-    /// bottom-shuffled as a side effect, unless a follow-up resolution choice
-    /// remains for the same resolving ability.
-    Accepted {
-        cast_transformed: bool,
-        waiting_for: Option<Box<WaitingFor>>,
-    },
+    /// The resulting mana value passed. Payment can still pause or fail.
+    Accepted { cast_transformed: bool },
     /// The constraint failed. The cast must be aborted; the caller should
     /// unwind the announcement stack entry and route through
     /// `handle_resolution_cast_rejection`, which sends the hit to its
@@ -22564,19 +22580,17 @@ enum CascadeCheck {
 /// `resolution_cleanup: None` and stay on the existing fallback path. Consumes
 /// the matched permission only; all other permissions are untouched.
 ///
-/// On acceptance, bottom-shuffles the exiled misses here so both accept paths
-/// (plain free cast + X-cost cast) share a single cleanup point.
+/// On acceptance the permission retains the cleanup until commit or cancellation.
 ///
 /// The caller supplies `resulting_mv` using the announced X for {X} symbols
 /// in the mana cost. The object records `cost_x_paid` only after payment.
-fn evaluate_cascade_constraint_with_resulting_mv(
+fn evaluate_resolution_cast_constraint(
     state: &mut GameState,
     object_id: ObjectId,
     player: PlayerId,
     resulting_mv: u32,
     casting_permission_index: Option<CastingPermissionIndex>,
-    events: &mut Vec<GameEvent>,
-) -> Result<CascadeCheck, EngineError> {
+) -> Result<ResolutionCastCheck, EngineError> {
     use crate::types::ability::CastingPermission;
 
     let index = match state.objects.get(&object_id) {
@@ -22589,7 +22603,7 @@ fn evaluate_cascade_constraint_with_resulting_mv(
                             state, obj, player, p, None,
                         )
                     }) else {
-                        return Ok(CascadeCheck::NotApplicable);
+                        return Ok(ResolutionCastCheck::NotApplicable);
                     };
                     index
                 }
@@ -22604,11 +22618,11 @@ fn evaluate_cascade_constraint_with_resulting_mv(
                 _ => None,
             }
         }
-        None => return Ok(CascadeCheck::NotApplicable),
+        None => return Ok(ResolutionCastCheck::NotApplicable),
     };
     let index = match index {
         Some(i) => i,
-        None => return Ok(CascadeCheck::NotApplicable),
+        None => return Ok(ResolutionCastCheck::NotApplicable),
     };
 
     let permission = state
@@ -22664,7 +22678,7 @@ fn evaluate_cascade_constraint_with_resulting_mv(
     );
 
     // Validate the selected permission's immutable cleanup authority before
-    // consuming its constraint or removing it on rejection, so forged receipts
+    // updating the permission or removing it on rejection, so forged receipts
     // cannot alter permissions, objects, or the parent resolution state.
     super::engine_resolution_choices::validate_resolution_cast_cleanup_authority(player, &cleanup)?;
     super::engine_resolution_choices::validate_resolution_cast_delayed_trigger_receipts(
@@ -22680,7 +22694,6 @@ fn evaluate_cascade_constraint_with_resulting_mv(
         // CR 733.1: a cost can still pause after this check. Keep the
         // constraint paired with the cleanup's face policy so cancellation
         // can identify the elected permission and resume its parent.
-        let cleanup_for_pending_cancel = cleanup.clone();
         if let Some(obj) = state.objects.get_mut(&object_id) {
             obj.casting_permissions[index] = CastingPermission::ExileWithAltCost {
                 cost,
@@ -22688,7 +22701,7 @@ fn evaluate_cascade_constraint_with_resulting_mv(
                 cast_transformed: false,
                 constraint,
                 granted_to,
-                resolution_cleanup: Some(cleanup_for_pending_cancel),
+                resolution_cleanup: Some(cleanup),
                 duration: None,
                 // CR 611.2a: no duration, so no host to bind to.
                 source_id: None,
@@ -22703,21 +22716,7 @@ fn evaluate_cascade_constraint_with_resulting_mv(
                 alt_ability_cost,
             };
         }
-        let waiting_for = handle_resolution_cast_success(
-            state,
-            player,
-            object_id,
-            resulting_mv,
-            cleanup.source_id,
-            cleanup.exiled_misses,
-            cleanup.reject_action,
-            cleanup.success_action,
-            events,
-        );
-        Ok(CascadeCheck::Accepted {
-            cast_transformed,
-            waiting_for,
-        })
+        Ok(ResolutionCastCheck::Accepted { cast_transformed })
     } else {
         state
             .objects
@@ -22725,28 +22724,31 @@ fn evaluate_cascade_constraint_with_resulting_mv(
             .expect("object present above")
             .casting_permissions
             .remove(index);
-        Ok(CascadeCheck::Rejected {
+        Ok(ResolutionCastCheck::Rejected {
             cleanup: Box::new(cleanup),
         })
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn handle_resolution_cast_success(
     state: &mut GameState,
     player: PlayerId,
     cast_object: ObjectId,
     resulting_mv: u32,
-    source_id: ObjectId,
-    exiled_misses: Vec<ObjectId>,
-    reject_action: crate::types::ability::ResolutionMvRejectAction,
-    success_action: crate::types::ability::ResolutionCastSuccessAction,
+    cleanup: ResolutionCastCleanup,
     events: &mut Vec<GameEvent>,
-) -> Option<Box<WaitingFor>> {
+) -> Option<WaitingFor> {
     use crate::types::ability::ResolutionCastSuccessAction;
 
+    let ResolutionCastCleanup {
+        source_id,
+        exiled_misses,
+        reject_action,
+        success_action,
+        ..
+    } = cleanup;
     match success_action {
-        // CR 702.85a / CR 701.57a: the hit is being cast, so only the misses
+        // CR 702.85a / CR 701.57a: the hit was cast, so only the misses
         // bottom-shuffle.
         ResolutionCastSuccessAction::BottomMisses => {
             let completion = match reject_action {
@@ -22767,7 +22769,7 @@ fn handle_resolution_cast_success(
             ) {
                 crate::game::zone_pipeline::BatchMoveResult::Done => None,
                 crate::game::zone_pipeline::BatchMoveResult::NeedsChoice => {
-                    Some(Box::new(state.waiting_for.clone()))
+                    Some(state.waiting_for.clone())
                 }
             }
         }
@@ -22779,9 +22781,8 @@ fn handle_resolution_cast_success(
                 // place directly. Either way `RippleTerminalComplete` (carrying
                 // this final cast) fires once the cards land.
                 //
-                // The marker is installed before the (possibly pausing)
-                // placement so the resumed cast still collects its eventual
-                // SpellCast trigger with the earlier accepted hits.
+                // Hold the final cast's observers with the earlier hits
+                // across any pause in bottom ordering or placement.
                 state.pending_resolution_completion =
                     Some(crate::types::game_state::PendingResolutionCompletion {
                         player,
@@ -22800,13 +22801,13 @@ fn handle_resolution_cast_success(
                     state.waiting_for,
                     WaitingFor::RippleBottomOrder { .. } | WaitingFor::ReplacementChoice { .. }
                 ) {
-                    Some(Box::new(state.waiting_for.clone()))
+                    Some(state.waiting_for.clone())
                 } else {
                     None
                 }
             } else {
                 let hit_card = remaining_hits.remove(0);
-                Some(Box::new(WaitingFor::CastOffer {
+                Some(WaitingFor::CastOffer {
                     player,
                     kind: crate::types::game_state::CastOfferKind::Ripple {
                         hit_card,
@@ -22814,7 +22815,7 @@ fn handle_resolution_cast_success(
                         revealed_misses: exiled_misses,
                         source_id,
                     },
-                }))
+                })
             }
         }
         // CR 608.2g + CR 601.2 + CR 202.3: account for this cast in the
@@ -22850,7 +22851,7 @@ fn handle_resolution_cast_success(
                 enters_with_modifications.clone(),
                 member_pool.clone(),
             );
-            let mut candidates = crate::game::effects::free_cast_from_zones::eligible_candidates(
+            let candidates = crate::game::effects::free_cast_from_zones::eligible_candidates(
                 state,
                 &zones,
                 budget_left,
@@ -22860,13 +22861,10 @@ fn handle_resolution_cast_success(
                 &member_pool,
                 &request,
             );
-            // CR 608.2g: Finalize runs before the chosen card is removed from
-            // its origin zone; it cannot be offered again while already cast.
-            candidates.retain(|&id| id != cast_object);
             if candidates.is_empty() {
                 return None;
             }
-            Some(Box::new(WaitingFor::CastOffer {
+            Some(WaitingFor::CastOffer {
                 player: controller,
                 kind: crate::types::game_state::CastOfferKind::FreeCastWindow {
                     candidates,
@@ -22878,7 +22876,7 @@ fn handle_resolution_cast_success(
                     enters_with_modifications,
                     member_pool,
                 },
-            }))
+            })
         }
     }
 }
@@ -37727,27 +37725,24 @@ mod tests {
 
         /// CR 702.85a: A fixed-MV 3 hit with source MV 4 has resulting spell
         /// MV 3, which is strictly less than 4, so the cast is
-        /// accepted. Misses bottom-shuffle; the cascade permission is consumed.
+        /// accepted. The misses stay in exile until payment succeeds.
         #[test]
         fn accepts_when_resulting_mv_below_source() {
             let (mut state, hit, misses) = setup_fixed_mv_cascade_hit(4, 3);
-            let mut events = Vec::new();
             let resulting_mv = state.objects.get(&hit).unwrap().mana_cost.mana_value()
                 + state.objects.get(&hit).unwrap().cost_x_paid.unwrap_or(0);
-            let outcome = evaluate_cascade_constraint_with_resulting_mv(
+            let outcome = evaluate_resolution_cast_constraint(
                 &mut state,
                 hit,
                 PlayerId(0),
                 resulting_mv,
                 Some(CastingPermissionIndex(0)),
-                &mut events,
             )
             .expect("constraint evaluation must succeed");
             assert!(matches!(
                 outcome,
-                CascadeCheck::Accepted {
+                ResolutionCastCheck::Accepted {
                     cast_transformed: false,
-                    waiting_for: None
                 }
             ));
 
@@ -37756,22 +37751,24 @@ mod tests {
                 matches!(
                     hit_obj.casting_permissions.as_slice(),
                     [CastingPermission::ExileWithAltCost {
-                        resolution_cleanup: Some(_),
+                        constraint: Some(constraint),
+                        resolution_cleanup: Some(cleanup),
                         mana_spend_permission: None,
                         graveyard_replacement: None,
                         enters_with_counter: None,
                         enters_with_modifications,
                         ..
                     }] if enters_with_modifications.is_empty()
+                        && cleanup.face_policy.constraint.as_ref() == Some(constraint)
                 ),
-                "the consumed cascade permission must retain its cleanup receipt for cancellation"
+                "the selected cascade permission must retain its cleanup receipt for cancellation"
             );
 
             for miss in &misses {
                 assert_eq!(
                     state.objects.get(miss).map(|o| o.zone),
-                    Some(Zone::Library),
-                    "misses must be bottom-shuffled on accept"
+                    Some(Zone::Exile),
+                    "the mana-value check must leave the misses in exile"
                 );
             }
             assert_eq!(
@@ -37827,39 +37824,38 @@ mod tests {
                     alt_ability_cost: None,
                 });
 
-            let outcome = evaluate_cascade_constraint_with_resulting_mv(
+            push_announcement_stack_entry(&mut state, hit);
+            let waiting = finalize_cast_with_phyrexian_choices(
                 &mut state,
-                hit,
                 PlayerId(0),
-                2,
-                Some(CastingPermissionIndex(0)),
+                hit,
+                CardId(0),
+                placeholder_ability(hit),
+                &ManaCost::zero(),
+                CastingVariant::Normal,
+                None,
+                Zone::Exile,
+                None,
                 &mut Vec::new(),
             )
-            .expect("constraint evaluation must succeed");
-
-            match outcome {
-                CascadeCheck::Accepted {
-                    waiting_for: Some(waiting_for),
-                    ..
-                } => match *waiting_for {
-                    WaitingFor::CastOffer {
-                        player,
-                        kind:
-                            crate::types::game_state::CastOfferKind::Ripple {
-                                hit_card,
-                                remaining_hits,
-                                revealed_misses,
-                                ..
-                            },
-                    } => {
-                        assert_eq!(player, PlayerId(0));
-                        assert_eq!(hit_card, next_hit);
-                        assert!(remaining_hits.is_empty());
-                        assert_eq!(revealed_misses, vec![miss]);
-                    }
-                    other => panic!("expected follow-up Ripple offer, got {other:?}"),
-                },
-                other => panic!("expected accepted Ripple cleanup, got {other:?}"),
+            .expect("commit the ripple hit");
+            match waiting {
+                WaitingFor::CastOffer {
+                    player,
+                    kind:
+                        crate::types::game_state::CastOfferKind::Ripple {
+                            hit_card,
+                            remaining_hits,
+                            revealed_misses,
+                            ..
+                        },
+                } => {
+                    assert_eq!(player, PlayerId(0));
+                    assert_eq!(hit_card, next_hit);
+                    assert!(remaining_hits.is_empty());
+                    assert_eq!(revealed_misses, vec![miss]);
+                }
+                other => panic!("expected follow-up Ripple offer, got {other:?}"),
             }
             assert_eq!(state.objects.get(&miss).map(|o| o.zone), Some(Zone::Exile));
             assert_eq!(
@@ -37913,23 +37909,22 @@ mod tests {
                     alt_ability_cost: None,
                 });
 
-            let outcome = evaluate_cascade_constraint_with_resulting_mv(
+            push_announcement_stack_entry(&mut state, hit);
+            let waiting = finalize_cast_with_phyrexian_choices(
                 &mut state,
-                hit,
                 PlayerId(0),
-                2,
-                Some(CastingPermissionIndex(0)),
+                hit,
+                CardId(0),
+                placeholder_ability(hit),
+                &ManaCost::zero(),
+                CastingVariant::Normal,
+                None,
+                Zone::Exile,
+                None,
                 &mut Vec::new(),
             )
-            .expect("constraint evaluation must succeed");
-
-            assert!(matches!(
-                outcome,
-                CascadeCheck::Accepted {
-                    waiting_for: None,
-                    ..
-                }
-            ));
+            .expect("commit the ripple hit");
+            assert!(matches!(waiting, WaitingFor::Priority { .. }));
             assert_eq!(
                 state.objects.get(&miss).map(|o| o.zone),
                 Some(Zone::Library)
@@ -37938,7 +37933,7 @@ mod tests {
 
         #[test]
         fn accepted_cascade_is_not_vetoed_by_stale_mana_value_permission() {
-            let (mut state, hit, _misses) = setup_fixed_mv_cascade_hit(4, 3);
+            let (mut state, hit, misses) = setup_fixed_mv_cascade_hit(4, 3);
             state
                 .objects
                 .get_mut(&hit)
@@ -37989,6 +37984,9 @@ mod tests {
                 }
             );
             assert!(state.stack.iter().any(|entry| entry.id == hit));
+            assert!(misses
+                .iter()
+                .all(|id| state.objects[id].zone == Zone::Library));
         }
 
         #[test]
@@ -38347,19 +38345,17 @@ mod tests {
             // offer time; the resulting MV of 4 is the post-X value the gate
             // rejects (4 is not < 4).
             let (mut state, hit, misses) = setup_fixed_mv_cascade_hit(4, 2);
-            let mut events = Vec::new();
             let resulting_mv = 4;
-            let outcome = evaluate_cascade_constraint_with_resulting_mv(
+            let outcome = evaluate_resolution_cast_constraint(
                 &mut state,
                 hit,
                 PlayerId(0),
                 resulting_mv,
                 Some(CastingPermissionIndex(0)),
-                &mut events,
             )
             .expect("constraint evaluation must succeed");
             match outcome {
-                CascadeCheck::Rejected { cleanup } => {
+                ResolutionCastCheck::Rejected { cleanup } => {
                     assert_eq!(cleanup.exiled_misses, misses);
                 }
                 other => panic!("Expected Rejected, got {:?}", matches_name(&other)),
@@ -38387,18 +38383,16 @@ mod tests {
         #[test]
         fn rejects_when_resulting_mv_above_source() {
             let (mut state, hit, _misses) = setup_fixed_mv_cascade_hit(4, 3);
-            let mut events = Vec::new();
             let resulting_mv = 5;
-            let outcome = evaluate_cascade_constraint_with_resulting_mv(
+            let outcome = evaluate_resolution_cast_constraint(
                 &mut state,
                 hit,
                 PlayerId(0),
                 resulting_mv,
                 Some(CastingPermissionIndex(0)),
-                &mut events,
             )
             .expect("constraint evaluation must succeed");
-            assert!(matches!(outcome, CascadeCheck::Rejected { .. }));
+            assert!(matches!(outcome, ResolutionCastCheck::Rejected { .. }));
         }
 
         /// CR 702.85a + CR 601.2a: The rejection handler pops the
@@ -38470,11 +38464,11 @@ mod tests {
             }
         }
 
-        fn matches_name(check: &CascadeCheck) -> &'static str {
+        fn matches_name(check: &ResolutionCastCheck) -> &'static str {
             match check {
-                CascadeCheck::NotApplicable => "NotApplicable",
-                CascadeCheck::Accepted { .. } => "Accepted",
-                CascadeCheck::Rejected { .. } => "Rejected",
+                ResolutionCastCheck::NotApplicable => "NotApplicable",
+                ResolutionCastCheck::Accepted { .. } => "Accepted",
+                ResolutionCastCheck::Rejected { .. } => "Rejected",
             }
         }
     }

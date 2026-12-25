@@ -20355,11 +20355,10 @@ pub(crate) fn current_resolution_cast_permission_index(
 /// CR 608.2g: whether this in-flight cast was granted by a resolving effect.
 /// The authority is the cast-during-resolution permission — an
 /// `ExileWithAltCost` carrying `resolution_cleanup: Some(_)`, the same
-/// predicate `evaluate_cascade_constraint_with_resulting_mv` uses to
+/// predicate `evaluate_resolution_cast_constraint` uses to
 /// distinguish a during-resolution cast from a standing grant (which carries
-/// `None`). The index survives the constraint check: the evaluation re-homes a
-/// neutral permission with the same cleanup at the same index until the stack
-/// move removes it.
+/// `None`). The selected slot retains its constraint and cleanup through
+/// payment until the stack move removes it.
 pub(crate) fn resolution_cast_is_in_flight(state: &GameState, pending: &PendingCast) -> bool {
     let Some(object) = state.objects.get(&pending.object_id) else {
         return false;

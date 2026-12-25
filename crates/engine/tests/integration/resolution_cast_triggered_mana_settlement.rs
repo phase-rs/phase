@@ -232,9 +232,7 @@ fn nonactive_ripple_board_at_opponent_may(
 
 /// CR 608.2g + CR 117.3b: answering the mana prompt resumes P1's cast during
 /// Ripple. Once the resolution completes the active player (P0) receives
-/// priority, not the non-active caster. The terminal `final_cast` marker names
-/// the Ripple hit this payment is completing, so the settlement wrapper runs
-/// for this resolution cast.
+/// priority. The terminal marker is installed only when the hit commits.
 #[test]
 fn nonactive_ripple_cast_returns_active_priority_after_opponent_may_payment() {
     let db = shared_card_db().expect("printed Surging Flame, Thalia, and Mountain fixtures");
@@ -276,14 +274,9 @@ fn nonactive_ripple_cast_returns_active_priority_after_opponent_may_payment() {
         pending.object_id, hit,
         "REACH: payment is for the Ripple hit"
     );
-    let completion = state
-        .pending_resolution_completion
-        .as_ref()
-        .expect("REACH: terminal Ripple marker");
-    assert_eq!(
-        completion.final_cast,
-        Some(hit),
-        "REACH: captured cast id is the Ripple hit"
+    assert!(
+        state.pending_resolution_completion.is_none(),
+        "the last hit has not finished paying for its cast"
     );
     assert_eq!(pending.ability.controller, P1, "REACH: P1 is the caster");
     let permission = pending
@@ -339,6 +332,7 @@ fn nonactive_ripple_cast_returns_active_priority_after_opponent_may_payment() {
         "CR 608.2g + CR 117.3b: the active player keeps priority once the resolution finishes, got {:?}",
         runner.state().waiting_for
     );
+    assert!(runner.state().pending_resolution_completion.is_none());
     let spells = runner
         .state()
         .stack

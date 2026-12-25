@@ -17,7 +17,7 @@ use engine::types::ability::{Effect, EffectKind, TargetRef};
 use engine::types::actions::{CastChoice, GameAction};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastOfferKind, CastPaymentMode, GameState, StackEntryKind, WaitingFor,
+    CastOfferKind, CastPaymentMode, GameState, PayCostKind, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -28,7 +28,7 @@ use engine::types::zones::Zone;
 
 use ManaType::{Black, Blue, Colorless, Green, Red};
 
-/// The cascade library: a land miss on top, then a mana-value-1 hit.
+/// The cascade library: a land miss on top, then a nonland hit.
 struct CascadeBoard {
     runner: GameRunner,
     spell: ObjectId,
@@ -60,12 +60,21 @@ fn board(
     mana: &[ManaType],
     setup: impl FnOnce(&mut GameScenario),
 ) -> CascadeBoard {
+    board_with_hit(spell_name, mana, "Dark Ritual", setup)
+}
+
+fn board_with_hit(
+    spell_name: &str,
+    mana: &[ManaType],
+    hit_name: &str,
+    setup: impl FnOnce(&mut GameScenario),
+) -> CascadeBoard {
     let db = crate::support::shared_card_db().expect("integration card fixture must load");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario.add_real_card(P0, spell_name, Zone::Hand, db);
     let miss = scenario.add_real_card(P0, "Forest", Zone::Library, db);
-    let hit = scenario.add_real_card(P0, "Dark Ritual", Zone::Library, db);
+    let hit = scenario.add_real_card(P0, hit_name, Zone::Library, db);
     let filler = scenario.add_real_card(P0, "Mountain", Zone::Library, db);
     let victim = scenario.add_creature(P1, "Cascade Victim", 2, 2).id();
     scenario.with_mana_pool(P0, pool(mana));
@@ -212,6 +221,97 @@ fn cast_and_cascade(board: &mut CascadeBoard, target: Option<ObjectId>) {
     pass_until_offer(&mut board.runner, &mut Vec::new());
     assert_offered_hit(board);
     cast_hit_and_resolve(board);
+}
+
+fn cancel_cascade_at_exile_cost(restore: bool) {
+    let mut payment = None;
+    let mut board = board_with_hit(
+        "Bloodbraid Elf",
+        &[Red, Green, Colorless, Colorless],
+        "Necrotic Fumes",
+        |scenario| payment = Some(scenario.add_creature(P0, "Exile Cost", 2, 2).id()),
+    );
+    let creature = payment.unwrap();
+    let filler = board.runner.state().players[0].library[2];
+    board.runner.cast(board.spell).commit();
+    assert_cascade_trigger_above_spell(board.runner.state(), board.spell);
+    pass_until_offer(&mut board.runner, &mut Vec::new());
+    assert_offered_hit(&board);
+
+    let runner = &mut board.runner;
+    runner
+        .act(GameAction::CascadeChoice {
+            choice: CastChoice::Cast,
+        })
+        .expect("cast Necrotic Fumes");
+    let target = TargetRef::Object(board.victim);
+    assert!(matches!(&runner.state().waiting_for,
+        WaitingFor::TargetSelection { player: P0, pending_cast, target_slots, .. }
+            if pending_cast.object_id == board.hit && target_slots[0].legal_targets.contains(&target)));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(target),
+        })
+        .expect("target the opposing creature");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ) {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("finish mana payment");
+    }
+    if restore {
+        let saved = serde_json::to_vec(runner.state()).unwrap();
+        *runner = GameRunner::from_state(serde_json::from_slice(&saved).unwrap());
+    }
+    assert!(matches!(&runner.state().waiting_for, WaitingFor::PayCost {
+        player: P0, kind: PayCostKind::ExilePermanent { .. }, choices, count: 1, min_count: 1, ..
+    } if choices.as_slice() == [creature]));
+    assert!(!runner.state().objects[&board.hit]
+        .casting_permissions
+        .is_empty());
+    runner
+        .act(GameAction::CancelCast)
+        .expect("cancel before exiling the creature");
+
+    // CR 733.1 + CR 702.85a: the undone cast returns to exile, then both
+    // uncast cards go below the untouched card in either order.
+    let state = runner.state();
+    for id in [board.hit, board.miss] {
+        assert_eq!(state.objects[&id].zone, Zone::Library);
+    }
+    let library = &state.players[0].library;
+    assert_eq!(library.len(), 3);
+    assert_eq!(library[0], filler);
+    assert!(library.contains(&board.hit) && library.contains(&board.miss));
+    assert!(state.objects[&board.hit].casting_permissions.is_empty());
+    assert_eq!(state.objects[&creature].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&board.victim].zone, Zone::Battlefield);
+    assert!(state.players[0].mana_pool.is_empty());
+    assert_eq!(state.spells_cast_this_turn_by_player[&P0].len(), 1);
+
+    // CR 117.3b: cascade has finished, with only Bloodbraid Elf left to resolve.
+    assert!(state.resolution_stack.is_empty());
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!(state.stack[0].id, board.spell);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&board.spell].zone, Zone::Battlefield);
+    assert!(runner.state().stack.is_empty());
+}
+
+#[test]
+fn cascade_cancel_at_exile_cost_bottoms_uncast_hit() {
+    cancel_cascade_at_exile_cost(false);
+}
+
+#[test]
+fn cascade_cancel_at_exile_cost_after_serde_bottoms_uncast_hit() {
+    cancel_cascade_at_exile_cost(true);
 }
 
 fn cascade_miss_rows(log: &[GameLogEntry]) -> Vec<&GameLogEntry> {

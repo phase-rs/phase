@@ -13022,10 +13022,9 @@ pub(crate) fn run_batch_completion(
             source_id,
             final_cast,
         } => {
-            // CR 702.60a + CR 603.3b: The final accepted Ripple cast has not yet emitted SpellCast: this
-            // batch completion runs inside its pre-finalization cleanup. Mark the
-            // terminal settlement now, but leave both the resolver LKI and parked
-            // triggers intact until that spell finishes announcement.
+            // CR 702.60a + CR 603.3b: keep the resolver and parked triggers
+            // until the post-action pipeline collects the final cast with
+            // earlier hits, even when bottom ordering paused placement.
             let matches_resolving_ripple =
                 state.resolving_stack_entry.as_ref().is_some_and(|entry| {
                     entry.source_id == source_id

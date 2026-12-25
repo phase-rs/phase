@@ -20,13 +20,16 @@
 //! CR 614.1a: spells cast this way are exiled instead of going to the graveyard.
 
 use engine::game::casting::spell_objects_available_to_cast;
-use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
     AbilityDefinition, Effect, SpellStackToGraveyardReplacement, TargetRef,
 };
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastOfferKind, CastPaymentMode, StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    CastOfferKind, CastPaymentMode, PayCostKind, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -37,6 +40,154 @@ use crate::support::strip_resolving_stack_metadata_as_v0137;
 const INVOKE_CALAMITY_TEXT: &str = "You may cast up to two instant and/or sorcery spells with \
      total mana value 6 or less from your graveyard and/or hand without paying their mana costs. \
      If those spells would be put into your graveyard, exile them instead. Exile Invoke Calamity.";
+
+// CR 701.9a + CR 614.1a: an ordinary discard stays eligible in the graveyard.
+// Rest in Peace sends it outside both zones of Invoke Calamity's window.
+fn invoke_at_thrill_discard() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    s.with_mana_pool(P0, invoke_calamity_printed_cost_mana());
+    s.add_real_card(P0, "Rest in Peace", Zone::Battlefield, db);
+    let invoke = s.add_real_card(P0, "Invoke Calamity", Zone::Hand, db);
+    let thrill = s.add_real_card(P0, "Thrill of Possibility", Zone::Hand, db);
+    let discard = s.add_real_card(P0, "Dark Ritual", Zone::Hand, db);
+    let kept = s.add_real_card(P0, "Opt", Zone::Hand, db);
+    let mut runner = s.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    runner.cast(invoke).commit();
+    runner.resolve_top();
+    assert_invoke_offer(&runner, 2, 6, &[thrill, discard, kept]);
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(thrill),
+        })
+        .unwrap();
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ) {
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(matches!(&runner.state().waiting_for, WaitingFor::PayCost {
+        player: P0, kind: PayCostKind::Discard, choices, count: 1, ..
+    } if choices.contains(&discard) && choices.contains(&kept)));
+    (runner, thrill, discard, kept)
+}
+
+fn assert_invoke_offer(runner: &GameRunner, count: u8, budget: u32, expected: &[ObjectId]) {
+    let WaitingFor::CastOffer {
+        player: P0,
+        kind:
+            CastOfferKind::FreeCastWindow {
+                candidates,
+                remaining_casts,
+                remaining_mv_budget,
+                ..
+            },
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Invoke Calamity offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*remaining_casts, Some(count));
+    assert_eq!(*remaining_mv_budget, Some(budget));
+    assert_eq!(candidates.len(), expected.len());
+    assert!(expected.iter().all(|id| candidates.contains(id)));
+}
+
+#[test]
+fn invoke_reoffers_after_queued_discard_excludes_the_exiled_card() {
+    let (mut runner, thrill, discard, kept) = invoke_at_thrill_discard();
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![discard],
+        })
+        .unwrap();
+    assert_eq!(runner.state().objects[&discard].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&thrill].zone, Zone::Stack);
+    assert_invoke_offer(&runner, 1, 4, &[kept]);
+}
+
+// CR 733.1: an undone cast spends neither a cast nor any of the mana value budget.
+#[test]
+fn invoke_cancel_at_queued_discard_keeps_count_and_budget() {
+    let (mut runner, thrill, discard, kept) = invoke_at_thrill_discard();
+    let checks = runner
+        .state()
+        .waiting_for
+        .pending_cast_ref()
+        .unwrap()
+        .prepaid_finalization
+        .as_ref()
+        .unwrap()
+        .pre_payment_checks
+        .as_ref()
+        .unwrap();
+    assert!(
+        checks.resolution_success_waiting_for.is_none(),
+        "no next offer before payment"
+    );
+    runner.act(GameAction::CancelCast).unwrap();
+    assert_eq!(runner.state().objects[&discard].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&thrill].zone, Zone::Hand);
+    assert_invoke_offer(&runner, 2, 6, &[thrill, discard, kept]);
+}
+
+// Older saves computed the next offer before the discard. Resume the
+// stored result, including a finished window, without running success again.
+#[test]
+fn invoke_legacy_window_resumes_its_saved_follow_up_once() {
+    let (mut runner, thrill, discard, kept) = invoke_at_thrill_discard();
+    let mut paid = GameRunner::from_state(runner.state().clone());
+    paid.act(GameAction::SelectCards {
+        cards: vec![discard],
+    })
+    .unwrap();
+    let mut old_offer = paid.state().waiting_for.clone();
+    let WaitingFor::CastOffer {
+        kind: CastOfferKind::FreeCastWindow { candidates, .. },
+        ..
+    } = &mut old_offer
+    else {
+        panic!("expected the second offer");
+    };
+    candidates.push(discard);
+
+    for follow_up in [Some(old_offer), None] {
+        let checks = runner
+            .state_mut()
+            .waiting_for
+            .pending_cast_mut()
+            .unwrap()
+            .prepaid_finalization
+            .as_mut()
+            .unwrap()
+            .pre_payment_checks
+            .as_mut()
+            .unwrap();
+        checks.pending_resolution_mv = None;
+        checks.resolution_success_waiting_for = follow_up.clone();
+        let bytes = serde_json::to_vec(runner.state()).unwrap();
+        let mut restored = GameRunner::from_state(serde_json::from_slice(&bytes).unwrap());
+        restored
+            .act(GameAction::SelectCards {
+                cards: vec![discard],
+            })
+            .unwrap();
+        assert_eq!(restored.state().objects[&thrill].zone, Zone::Stack);
+        if follow_up.is_some() {
+            assert_invoke_offer(&restored, 1, 4, &[discard, kept]);
+        } else {
+            assert!(matches!(
+                restored.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+        }
+    }
+}
 
 /// Drive the full cast pipeline: Invoke Calamity resolves, opens the free-cast
 /// window with the eligible instant (graveyard) and sorcery (hand), the

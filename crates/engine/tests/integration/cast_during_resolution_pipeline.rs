@@ -23,7 +23,8 @@ use engine::types::ability::{
 use engine::types::actions::{CastChoice, GameAction};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastOfferKind, CastPaymentMode, GameState, PendingCostMoveResume, StackEntryKind, WaitingFor,
+    CastOfferKind, CastPaymentMode, GameState, PayCostKind, PendingCostMoveResume, StackEntryKind,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -109,6 +110,167 @@ fn accept_ripple_reveal(runner: &mut engine::game::scenario::GameRunner) -> Vec<
         })
         .expect("accept the Ripple reveal")
         .events
+}
+
+fn choose_fumes_target(runner: &mut GameRunner, hit: ObjectId, target: ObjectId, cost: ObjectId) {
+    let target = TargetRef::Object(target);
+    assert!(matches!(&runner.state().waiting_for,
+        WaitingFor::TargetSelection { player: P0, pending_cast, target_slots, .. }
+            if pending_cast.object_id == hit && target_slots[0].legal_targets.contains(&target)));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(target),
+        })
+        .unwrap();
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ) {
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(matches!(&runner.state().waiting_for, WaitingFor::PayCost {
+        player: P0, kind: PayCostKind::ExilePermanent { .. }, choices, count: 1, ..
+    } if choices.as_slice() == [cost]));
+}
+
+// CR 702.60a: the last hit is still part of the reveal until its cost is paid.
+fn ripple_fumes_at_exile_cost() -> (GameRunner, ObjectId, ObjectId, ObjectId, Vec<ObjectId>) {
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    typed_pool(&mut s, &[ManaType::Black; 3]);
+    s.add_real_card(P0, "Thrumming Stone", Zone::Battlefield, db);
+    let first = s.add_real_card(P0, "Necrotic Fumes", Zone::Hand, db);
+    let hit = s.add_real_card(P0, "Necrotic Fumes", Zone::Library, db);
+    let paid = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let cost = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let target = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let misses =
+        ["Island", "Mountain", "Forest"].map(|name| s.add_real_card(P0, name, Zone::Library, db));
+    let mut runner = s.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    runner
+        .cast(first)
+        .target_object(target)
+        .pay_cost_with(&[paid])
+        .commit();
+    assert_eq!(runner.state().objects[&paid].zone, Zone::Exile);
+    runner.resolve_top();
+    accept_ripple_reveal(&mut runner);
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::CastOffer {
+        player: P0, kind: CastOfferKind::Ripple { hit_card, remaining_hits, .. }
+    } if *hit_card == hit && remaining_hits.is_empty())
+    );
+    runner
+        .act(GameAction::RippleChoice {
+            choice: CastChoice::Cast,
+        })
+        .unwrap();
+    choose_fumes_target(&mut runner, hit, target, cost);
+    assert!(runner.state().pending_resolution_completion.is_none());
+    (runner, first, hit, cost, misses.to_vec())
+}
+
+fn order_uncast_ripple_cards(runner: &mut GameRunner, expected: &[ObjectId]) {
+    let WaitingFor::RippleBottomOrder {
+        player: P0, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected bottom order, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards.len(), expected.len());
+    assert!(expected.iter().all(|id| cards.contains(id)));
+    let order: Vec<_> = cards.iter().rev().copied().collect();
+    runner
+        .act(GameAction::SelectCards {
+            cards: order.clone(),
+        })
+        .unwrap();
+    assert!(runner.state().library_of(P0).iter().copied().eq(order));
+    assert!(runner.state().pending_resolution_completion.is_none());
+    assert!(runner.state().resolving_stack_entry.is_none());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+}
+
+#[test]
+fn ripple_last_hit_cancel_at_queued_cost_bottoms_the_hit() {
+    let (mut runner, first, hit, cost, mut misses) = ripple_fumes_at_exile_cost();
+    runner.act(GameAction::CancelCast).unwrap();
+    misses.push(hit);
+    order_uncast_ripple_cards(&mut runner, &misses);
+    assert_eq!(runner.state().objects[&cost].zone, Zone::Battlefield);
+    assert!(!has_exile_alt_cost(runner.state(), hit));
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].id, first);
+}
+
+#[test]
+fn ripple_last_hit_pays_queued_cost_before_bottom_order_and_retriggers_once() {
+    let (mut runner, first, hit, cost, misses) = ripple_fumes_at_exile_cost();
+    runner
+        .act(GameAction::SelectCards { cards: vec![cost] })
+        .unwrap();
+    assert_eq!(runner.state().objects[&cost].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+    order_uncast_ripple_cards(&mut runner, &misses);
+    // CR 603.3b: the hit's own ripple trigger goes above both spells.
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 3);
+    assert_eq!((stack[0].id, stack[1].id), (first, hit));
+    assert!(
+        matches!(&stack[2].kind, StackEntryKind::TriggeredAbility { source_id, ability, .. }
+        if *source_id == hit && matches!(ability.effect, Effect::Ripple { .. }))
+    );
+    assert!(runner.state().deferred_triggers.is_empty());
+}
+
+// CR 701.57a + CR 733.1: discover puts an uncast hit in hand and bottoms only the misses.
+#[test]
+fn discover_cancel_at_queued_cost_puts_the_hit_in_hand() {
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    red_pool(&mut s, 4);
+    let appraiser = s.add_real_card(P0, "Geological Appraiser", Zone::Hand, db);
+    let target = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let miss = s.add_real_card(P0, "Forest", Zone::Library, db);
+    let hit = s.add_real_card(P0, "Necrotic Fumes", Zone::Library, db);
+    let deep = s.add_real_card(P0, "Mountain", Zone::Library, db);
+    let mut runner = s.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    runner.state_mut().players[0].library = vec![miss, hit, deep].into();
+    runner.cast(appraiser).commit();
+    runner.advance_until_stack_empty();
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::CastOffer {
+        player: P0, kind: CastOfferKind::Discover { hit_card, .. }
+    } if *hit_card == hit)
+    );
+    runner
+        .act(GameAction::DiscoverChoice {
+            choice: CastChoice::Cast,
+        })
+        .unwrap();
+    choose_fumes_target(&mut runner, hit, target, appraiser);
+    assert_eq!(runner.state().objects[&miss].zone, Zone::Exile);
+    runner.act(GameAction::CancelCast).unwrap();
+    let state = runner.state();
+    assert_eq!(state.objects[&hit].zone, Zone::Hand);
+    assert!(!has_exile_alt_cost(state, hit));
+    assert!(state.library_of(P0).iter().copied().eq([deep, miss]));
+    assert_eq!(state.objects[&appraiser].zone, Zone::Battlefield);
+    assert!(state.stack.is_empty() && state.resolution_stack.is_empty());
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
 }
 
 /// CR 702.60a-b + CR 603.3b: a Ripple-found Rat Colony is cast while the

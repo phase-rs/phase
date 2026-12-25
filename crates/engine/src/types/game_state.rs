@@ -15626,6 +15626,8 @@ pub enum PendingCostMoveCompletion {
     FinalizeCast {
         phyrexian_choices: Option<Vec<ShardChoice>>,
         cascade_cast_transformed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending_resolution_mv: Option<u32>,
         resolution_success_waiting_for: Option<Box<WaitingFor>>,
         prepaid_actual_mana_spent: Option<u32>,
     },
@@ -15655,6 +15657,11 @@ pub struct PrepaidSpellFinalization {
 pub struct FinalizePrePaymentChecks {
     pub early_waiting_for: Option<WaitingFor>,
     pub cascade_cast_transformed: bool,
+    /// CR 608.2g: an accepted resolution cast still owes its follow-up at
+    /// commit. Older saves already ran it, even when it produced no prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_resolution_mv: Option<u32>,
+    /// Follow-up already computed by a pre-payment check in an older save.
     pub resolution_success_waiting_for: Option<WaitingFor>,
     pub cast_this_way_etb_counter: Option<CounterType>,
     #[serde(
@@ -47125,6 +47132,11 @@ impl GameState {
                 return Some(*player);
             }
         }
+        self.triggered_mana_announcement_recipient()
+    }
+
+    /// The caster whose payment a paused triggered mana ability returns to.
+    fn triggered_mana_announcement_recipient(&self) -> Option<PlayerId> {
         // CR 605.4a + CR 601.2i: a triggered mana ability that paused
         // mid-payment of a cast/activation. Only the three readiness-aware
         // prompts are classified; `RepeatDecision` / `ReplacementChoice` and
@@ -47172,8 +47184,9 @@ impl GameState {
     /// external `GameState::pending_cast`: the `ManaPayment` family, Assist
     /// (CR 702.132a), `DistributeAmong` (CR 601.2d), a nested mana ability's
     /// continuation prompt whose activation returns to the cast's payment
-    /// (CR 601.2g + CR 605.3b), or a mana ability's paused cost parked in a
-    /// typed root whose activation chain returns to that payment.
+    /// (CR 601.2g + CR 605.3b), a triggered mana ability's prompt that returns
+    /// to it, or a mana ability's paused cost parked in a typed root whose
+    /// activation chain returns to that payment.
     fn prompt_continues_external_pending_cast(&self) -> bool {
         self.waiting_for.has_pending_cast()
             || matches!(
@@ -47186,6 +47199,11 @@ impl GameState {
                 .waiting_for
                 .continued_mana_ability()
                 .is_some_and(PendingManaAbility::resumes_pending_cast)
+            // CR 605.4a + CR 608.2g: the mana prompt's chooser can differ
+            // from the caster whose resolution permission still owns payment.
+            || self.pending_cast.as_deref().is_some_and(|pending| {
+                self.triggered_mana_announcement_recipient() == Some(pending.ability.controller)
+            })
             || (self.cost_root_child_prompt_open() && self.parked_mana_cost_resumes_pending_cast())
     }
 
@@ -89494,6 +89512,7 @@ mod restored_exact_attack_authority_tests {
         let pre_payment_checks = || FinalizePrePaymentChecks {
             early_waiting_for: Some(token_host()),
             cascade_cast_transformed: false,
+            pending_resolution_mv: None,
             resolution_success_waiting_for: None,
             cast_this_way_etb_counter: None,
             cast_this_way_enters_mods: Default::default(),
@@ -89827,6 +89846,7 @@ mod restored_exact_attack_authority_tests {
                         completion: PendingCostMoveCompletion::FinalizeCast {
                             phyrexian_choices: None,
                             cascade_cast_transformed: false,
+                            pending_resolution_mv: None,
                             resolution_success_waiting_for: Some(Box::new(
                                 WaitingFor::ChooseTokenHost {
                                     player: P0,
@@ -89912,6 +89932,7 @@ mod restored_exact_attack_authority_tests {
                             completion: PendingCostMoveCompletion::FinalizeCast {
                                 phyrexian_choices: None,
                                 cascade_cast_transformed: false,
+                                pending_resolution_mv: None,
                                 resolution_success_waiting_for: Some(Box::new(token_host())),
                                 prepaid_actual_mana_spent: None,
                             },
