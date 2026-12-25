@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 
 import type { GameEvent, GameObject, GameState, ObjectId, PlayerId } from "../../../adapter/types.ts";
 import { CROSS_MS, CROSS_PICTURE_WAIT_MS } from "../../../animation/controlCross.ts";
@@ -287,6 +287,9 @@ describe("ControlCrossLayer", () => {
 
   it("crosses at most six cards at once and only glows the rest", () => {
     const ids = [1, 2, 3, 4, 5, 6, 7];
+    // Seven tiles 200 px apart: the screen is wide enough to show them all.
+    vi.stubGlobal("innerWidth", 1600);
+    onTestFinished(() => vi.unstubAllGlobals());
     show(board(...ids.map((id) => card(id, 0))), ids.map((id) => ({ id })));
     commit(board(...ids.map((id) => card(id, 1))), ids.map((id) => changed(id)));
 
@@ -351,6 +354,7 @@ describe("ControlCrossLayer", () => {
     show(board(card(1, 0, hidden)));
     commit(board(card(1, 1, hidden)), [changed(1)]);
 
+    expect(flights()).toHaveLength(1);
     expect(flights()[0].querySelector("img")!.getAttribute("src")).toBe("/back.png");
     expect(flights()[0].outerHTML).not.toContain("Secret Name");
   });
