@@ -195,6 +195,7 @@
     "debugId": "ID : {{id}}",
     "engineParse": "Analyse du moteur",
     "altKey": "Alt",
+    "pageKeys": "Page ↑ / Page ↓",
     "parse": "Analyse",
     "rulings": "Décisions",
     "rulingCount_one": "{{count}} décision",
@@ -1355,6 +1356,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Uniquement pour les sorts de type {{spellType}} ou les capacités de {{spellType}}s.",
       "onlyForTypeSpellsOrAbilitiesAny": "Uniquement pour les sorts ou capacités de type {{spellType}}.",
       "onlyForActivation": "Uniquement pour activer des capacités.",
+      "onlyForActivationOfTypeSources": "Uniquement pour activer des capacités de sources de type {{spellType}}.",
+      "forMana": "{{mana}} : {{restrictions}}",
       "onlyForTaggedActivation": "Uniquement pour activer des capacités {{tag}}.",
       "onlyForXCosts": "Uniquement pour les coûts contenant X.",
       "onlyForSpellWithKeywordKind": "Uniquement pour les sorts avec {{keyword}}.",
@@ -1977,9 +1980,11 @@
       "titleExact_one": "Défaussez-vous d'une carte",
       "titleExact_other": "Défaussez-vous de {{count}} cartes",
       "titleWard": "Garde — Défaussez-vous d'une carte",
+      "titleUnless": "À moins que — Défaussez-vous d'une carte",
       "instructionWithReason": "{{reason}} : {{instruction}}",
       "reason": {
         "ward": "Garde",
+        "unless": "À moins que",
         "connive": "Combine",
         "additionalCost": "Coût supplémentaire",
         "manaAbility": "Capacité de mana"
@@ -2317,6 +2322,24 @@
       },
       "more": "Payer encore une fois ({{total}} au total)",
       "stop": "Arrêter à {{declared}}"
+    },
+    "teamwork": {
+      "question": "Utiliser le travail d’équipe {{power}} ?",
+      "pay": "Utiliser le travail d’équipe {{power}}",
+      "description": "Engagez n’importe quel nombre de créatures que vous contrôlez dont la force totale est supérieure ou égale à {{power}}",
+      "without": "Continuer sans travail d’équipe"
+    },
+    "conspire": {
+      "question": "Conspiration ?",
+      "pay": "Conspiration",
+      "description": "Engagez deux créatures dégagées que vous contrôlez qui partagent chacune une couleur avec ce sort",
+      "without": "Continuer sans conspiration"
+    },
+    "casualty": {
+      "question": "Payer victime {{power}} ?",
+      "pay": "Payer victime {{power}}",
+      "description": "Sacrifiez une créature de force supérieure ou égale à {{power}}",
+      "without": "Continuer sans victime"
     },
     "bargain": {
       "question": "Négocier ce sort ?",
@@ -3052,7 +3075,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Gardez une des pièces et ignorez les autres.",
+      "subtitle_few": "Les {{count}} lancers sont sur la table. Gardez une pièce de chacun et ignorez les autres.",
+      "subtitle_many": "Les {{count}} lancers sont sur la table. Gardez une pièce de chacun et ignorez les autres.",
+      "subtitle_other": "Les {{count}} lancers sont sur la table. Gardez une pièce de chacun et ignorez les autres.",
+      "flipLabel": "Lancer {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },

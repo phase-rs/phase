@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "A token whose creating text gives it equip (Stoneforged Blade, Sturdy Shield, Covert Sunglasses and the other printed token specs of that shape (14 in all)) now has that equip once, and \"are Equipment … and have … equip {N}\" grants (Arterial Alchemy, Armed with Proof, Dan Lewis) now install the equip older builds dropped. The wire shape is unchanged, but a build on the previous rule numbers such objects' abilities differently, so the same ActivateAbility index can name a different ability on the two builds. Saved states still load and keep their tokens' saved abilities. Replay format 16 records the change: ReplayPlayer rejects an older recording where an activation on such an object could name a different ability (see EQUIP_NUMBERING_FORMAT_VERSION)."
+}

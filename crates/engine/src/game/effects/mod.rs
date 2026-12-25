@@ -700,12 +700,9 @@ pub(crate) fn matches_player_scope_in_trigger_context(
                     // never appear in `combat.attackers` for `DefendingPlayer`),
                     // resolved via the shared event-context target resolver.
                     PlayerFilter::OpponentAttackingEnchantedPlayer => {
-                        crate::game::players::is_opponent(state, controller, p.id)
-                            && enchanted_player_anchor(state, source_id).is_some_and(|enchanted| {
-                                crate::game::combat::player_is_attacking_player(
-                                    state, p.id, enchanted,
-                                )
-                            })
+                        enchanted_player_anchor(state, source_id).is_some_and(|enchanted| {
+                            is_opponent_attacking_player(state, controller, p.id, enchanted)
+                        })
                     }
                     PlayerFilter::HighestSpeed => {
                         crate::game::speed::effective_speed(state, p.id)
@@ -882,6 +879,15 @@ pub(crate) fn matches_player_scope_in_trigger_context(
 /// the aura host resolution stays in one authoritative place. Returns `None`
 /// when the source isn't attached to a player (defensive — the parser only
 /// stamps `OpponentAttackingEnchantedPlayer` on the curse cycle's aura riders).
+///
+/// This answers from the source's object id alone. While that object is on the
+/// battlefield it reads the current attachment: nobody for an unattached source,
+/// and the new host for one that left and returned (CR 400.7). Once the object
+/// has left, it reads the latest departure record. Every caller of
+/// `matches_player_scope` gets this reading, including the damage and speed
+/// recipient collectors, which no printed card reaches with this scope. A
+/// resolving `player_scope` rider goes through [`player_scope_members`] instead,
+/// which reads the player latched when the ability triggered.
 pub(crate) fn enchanted_player_anchor(state: &GameState, source_id: ObjectId) -> Option<PlayerId> {
     match crate::game::targeting::resolve_event_context_target_for_event_or_state(
         state,
@@ -892,6 +898,18 @@ pub(crate) fn enchanted_player_anchor(state: &GameState, source_id: ObjectId) ->
         TargetRef::Player(pid) => Some(pid),
         TargetRef::Object(_) => None,
     }
+}
+
+/// CR 508.6 + CR 102.2 + CR 102.3: whether `player` is an opponent of
+/// `controller` who is attacking `attacked`, read from live combat (CR 506.4).
+fn is_opponent_attacking_player(
+    state: &GameState,
+    controller: PlayerId,
+    player: PlayerId,
+    attacked: PlayerId,
+) -> bool {
+    crate::game::players::is_opponent(state, controller, player)
+        && crate::game::combat::player_is_attacking_player(state, player, attacked)
 }
 
 /// CR 109.4 + CR 109.5: Evaluate the controlled-permanent count predicate of
@@ -3019,8 +3037,14 @@ pub(crate) fn resume_resolution_frames(state: &mut GameState, events: &mut Vec<G
             let _ =
                 crate::game::engine_payment_choices::arm_parked_opponent_may_poll(state, events);
         }
+        // CR 608.2c: a coin-flip run waits beneath a branch that paused. Once that
+        // branch has finished, the kept coins, flips and rewards still owed drain
+        // here. A run at its own keep prompt is a different resume, which
+        // `GameAction::SelectCoinFlips` takes; the drain leaves it alone.
+        ResolutionFrame::CoinFlip(_) => {
+            flip_coin::drain_active_coin_flip(state, events);
+        }
         ResolutionFrame::OptionalEffect(_)
-        | ResolutionFrame::CoinFlip(_)
         | ResolutionFrame::Proliferate(_)
         | ResolutionFrame::MutateMerge(_) => {
             // Direct-choice frames resume only through their corresponding
@@ -3158,8 +3182,9 @@ pub(crate) fn resume_resolution_frames(state: &mut GameState, events: &mut Vec<G
 
 /// Whether a `resume_resolution_frames` step that began at `entry` left a paused
 /// parent on top, with `waiting_for` back at `Priority`: a paused post-replacement
-/// dispatch as the top frame's resident, or a die-roll frame re-parked mid-loop
-/// (`roll_die::active_die_roll_is_resumable`).
+/// dispatch as the top frame's resident, or a die-roll or coin-flip frame left
+/// mid-run beneath a branch (`roll_die::active_die_roll_is_resumable`,
+/// `flip_coin::active_coin_flip_is_resumable`).
 ///
 /// The step must have made progress (`ResolutionPosition::is_strictly_inside`),
 /// so a parent the step itself paused, which pushes rather than pops, is never
@@ -3180,6 +3205,7 @@ fn exposes_paused_parent(state: &GameState, entry: ResolutionPosition) -> bool {
                 Some(crate::types::game_state::DrainStatus::Paused)
             ),
             Some(ResolutionFrame::DieRoll(_)) => roll_die::active_die_roll_is_resumable(state),
+            Some(ResolutionFrame::CoinFlip(_)) => flip_coin::active_coin_flip_is_resumable(state),
             Some(_) | None => false,
         }
 }
@@ -4149,6 +4175,15 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                     .is_some_and(|sub| sub.sub_link == SubAbilityLink::SequentialSibling)
             {
                 sibling_tail_deferred.sub_ability = None;
+            }
+            if matches!(sibling_tail_deferred.effect, Effect::CopySpell { .. }) {
+                // CR 608.2c + CR 614.1a: the copy's condition was judged once, for the
+                // copy event every parked copy belongs to.
+                sibling_tail_deferred.condition = None;
+                // CR 608.2c: only the last copy is followed by the instruction after the copy.
+                if iteration + 1 < total_iterations {
+                    sibling_tail_deferred.sub_ability = None;
+                }
             }
             let iter_effective = &sibling_tail_deferred;
             let progress = match within_counted_repeat_iteration(state, |state| {
@@ -10184,6 +10219,7 @@ fn resolve_optional_effect_decision_step(
             return Ok(progress);
         }
         AutoMayChoice::Decline => {
+            publish_unperformed_instruction_tracked_set(state, &ability);
             // CR 107.1c + CR 608.2c: a declined player-scoped "may reveal any
             // number" contributes an explicit empty reveal set. Without this
             // marker, the co-scoped quantity reader would fall back to the
@@ -13215,7 +13251,7 @@ fn effect_fields_read_filter_population(
                     CopyRecipient::Target(filter) | CopyRecipient::Untargeted(filter) => {
                         has_filter(filter)
                     }
-                    CopyRecipient::Source => false,
+                    CopyRecipient::Source | CopyRecipient::Exchange => false,
                 }
                 || duration.as_ref().is_some_and(has_duration)
         }
@@ -18853,6 +18889,17 @@ pub(crate) fn awaits_resolution_object_choice(ability: &ResolvedAbility) -> bool
         && ability.distribution.is_none()
 }
 
+/// CR 608.2c + CR 608.2d: a later repetition re-asks the resolution-time object
+/// choice made before its counted loop; a node that would not ask again keeps its
+/// targets.
+fn forget_pre_loop_object_choice(ability: &mut ResolvedAbility) {
+    let mut fresh = ability.clone();
+    fresh.clear_targets();
+    if awaits_resolution_object_choice(&fresh) {
+        *ability = fresh;
+    }
+}
+
 /// CR 115.10 + CR 115.10a + CR 608.2d: the battlefield objects a resolution-time object
 /// choice ("choose a creature you control", no literal "target") may pick,
 /// narrowed by `extra`.
@@ -22323,6 +22370,18 @@ pub(crate) fn publish_tracked_set_for_resolution(
     publish_tracked_set_with_damage_delivery(state, producer, input, None);
 }
 
+/// CR 608.2c: an instruction that does not happen affects nothing, so a following
+/// "those cards" binds an empty set, never an earlier resolution's.
+fn publish_unperformed_instruction_tracked_set(state: &mut GameState, skipped: &ResolvedAbility) {
+    if matches!(
+        tracked_set_publication_mode(skipped),
+        TrackedSetPublicationMode::Normal
+    ) && resolution_next_needs_tracked_set(state, skipped)
+    {
+        publish_tracked_set_with_causes(state, Vec::new());
+    }
+}
+
 fn publish_tracked_set_with_damage_delivery(
     state: &mut GameState,
     producer: &ResolvedAbility,
@@ -23909,6 +23968,35 @@ fn optional_instruction_is_infeasible(
 ) -> bool {
     match &ability.effect {
         Effect::LoseLife { .. } => life::optional_loss_is_infeasible(state, ability, pending),
+        // CR 608.2d + CR 800.4a: exiling from an empty library is impossible, and a
+        // departed player's library left the game with them.
+        Effect::ExileTop { player, .. } => {
+            let effective = hydrate_event_context_targets(state, ability);
+            resolve_player_for_context_ref(state, effective.as_ref(), player)
+                .is_none_or(|p| state.library_of(p).is_empty())
+        }
+        // CR 701.17b: the player given the choice can't choose to mill past their
+        // library; a player another's choice instructs mills as many as possible.
+        Effect::Mill {
+            count,
+            target,
+            destination,
+            position,
+        } if mill::is_mill_move(*destination, position) => {
+            let effective = hydrate_event_context_targets(state, ability);
+            let Some(miller) = resolve_player_for_context_ref(state, effective.as_ref(), target)
+            else {
+                return true;
+            };
+            let count = crate::game::quantity::resolve_quantity_with_targets(
+                state,
+                count,
+                effective.as_ref(),
+            )
+            .max(0) as usize;
+            optional_prompt_player(state, ability) == Some(miller)
+                && state.library_of(miller).len() < count
+        }
         Effect::BecomeCopy { .. } => {
             become_copy::linked_copy_is_infeasible(state, ability, pending)
         }
@@ -24132,6 +24220,12 @@ fn optional_instruction_is_infeasible(
             without_paying_mana_cost,
             ..
         } => {
+            // CR 608.2d: only the discarded card can make this cast possible.
+            // A successful no-op from the generic dry run proves no such cast.
+            if let Some(bound) = cast_from_zone::bind_discarded_cast(state, ability) {
+                return !matches!(bound.targets.as_slice(), [TargetRef::Object(id)]
+                    if cast_from_zone::immediate_resolution_cast_is_possible(state, &bound, *id));
+            }
             // CR 608.2d: An optional exact "cast/play that card" instruction is
             // impossible when its parent hand-off records that no object was
             // produced. Neither a lingering permission nor `Play` mode can make
@@ -24237,6 +24331,11 @@ fn optional_instruction_is_infeasible(
                         cast_from_zone::ExiledBySourceBinding::LookedAtLibrary(_) => Vec::new(),
                     };
                 }
+                // CR 702.62a: "you may play it" / "cast this card" names the ability's own
+                // source (Suspend's last counter), bound as `resolve` binds it.
+                if bound_objects.is_empty() {
+                    bound_objects.extend(cast_from_zone::self_ref_card(state, ability, target));
+                }
                 if bound_objects.is_empty() {
                     let mut simulated = state.clone();
                     return cast_from_zone::resolve(&mut simulated, ability, &mut Vec::new())
@@ -24252,6 +24351,7 @@ fn optional_instruction_is_infeasible(
                     return false;
                 }
 
+                let single_card = cast_from_zone::single_resolution_card(&bound_objects);
                 return !bound_objects.into_iter().any(|id| {
                     let Some(object) = state.objects.get(&id) else {
                         return false;
@@ -24314,6 +24414,14 @@ fn optional_instruction_is_infeasible(
                     if !crate::game::casting::cast_permission_constraint_allows_cast(
                         state, object, constraint, None,
                     ) {
+                        return false;
+                    }
+                    // CR 608.2d + CR 118.9d: a free cast made now still pays cost
+                    // increases, so it is judged by its total cost. The dry run below
+                    // stops at a target prompt, before any payment.
+                    if single_card == Some(id)
+                        && cast_from_zone::single_free_cast_is_impossible(state, ability, id)
+                    {
                         return false;
                     }
 
@@ -26578,14 +26686,7 @@ pub(crate) fn is_discard_effect_kind(kind: EffectKind) -> bool {
 
 /// CR 701.9a + CR 701.9c: membership comes from the discard report, while
 /// characteristics are defined only for a public or revealed departure.
-/// CR 608.2c + CR 701.9c: A completed discard instruction that leaves exactly
-/// one settled discard with known characteristics introduces that card as the
-/// anaphoric referent later clauses read ("that card's mana value", "its
-/// power"). Reading the visibility-aware receipt keeps a revealed library
-/// redirect (Library of Leng under Courser of Kruphix) bound to the same
-/// record that qualified the discard gate, while an unrevealed hidden discard
-/// supplies no characteristics.
-fn settled_discard_referent_snapshot(state: &GameState) -> Option<CostPaidObjectSnapshot> {
+fn settled_discard_departure(state: &GameState) -> Option<&ZoneChangeRecord> {
     let receipt = state
         .settled_discards_this_way
         .as_deref()
@@ -26595,9 +26696,18 @@ fn settled_discard_referent_snapshot(state: &GameState) -> Option<CostPaidObject
     let [sole] = receipt.discards.as_slice() else {
         return None;
     };
-    sole.public_departure
-        .as_deref()
-        .map(CostPaidObjectSnapshot::from_departure_record)
+    sole.public_departure.as_deref()
+}
+
+/// CR 608.2c + CR 701.9c: A completed discard instruction that leaves exactly
+/// one settled discard with known characteristics introduces that card as the
+/// anaphoric referent later clauses read ("that card's mana value", "its
+/// power"). Reading the visibility-aware receipt keeps a revealed library
+/// redirect (Library of Leng under Courser of Kruphix) bound to the same
+/// record that qualified the discard gate, while an unrevealed hidden discard
+/// supplies no characteristics.
+fn settled_discard_referent_snapshot(state: &GameState) -> Option<CostPaidObjectSnapshot> {
+    settled_discard_departure(state).map(CostPaidObjectSnapshot::from_departure_record)
 }
 
 /// CR 701.9a + CR 701.9c: the discards `source` delivered in `events`, each
@@ -31398,6 +31508,71 @@ fn rebound_ability(
     Box::new(owned)
 }
 
+/// CR 608.2c + CR 701.20d: reordering ends disclosure and publishes the
+/// remainder. Count matches now, leaving the comparison at its written step.
+///
+/// Only the literal-name presence check is frozen: it is the check the parser
+/// proves against this reveal-then-place-the-whole-pile shape. Every other
+/// check stays live here.
+fn rebind_placed_reveal_count(
+    state: &GameState,
+    reveal: &ResolvedAbility,
+) -> Option<Box<ResolvedAbility>> {
+    use crate::types::ability::{is_card_with_literal_name, places_whole_tracked_set, Comparator};
+
+    let placement = reveal.sub_ability.as_deref()?;
+    let guarded = placement.sub_ability.as_deref()?;
+    if !plain_instruction_node(reveal)
+        || !plain_instruction_node(placement)
+        || !places_whole_tracked_set(&placement.effect)
+        || guarded.sub_link != SubAbilityLink::SequentialSibling
+        || guarded.player_scope.is_some()
+        || [reveal, placement, guarded]
+            .iter()
+            .any(|node| node.scoped_player.is_some())
+    {
+        return None;
+    }
+    let AbilityCondition::QuantityCheck {
+        lhs:
+            lhs @ QuantityExpr::Ref {
+                qty:
+                    QuantityRef::FilteredTrackedSetSize {
+                        filter,
+                        caused_by: None,
+                        destination: None,
+                    },
+            },
+        comparator: Comparator::GE,
+        rhs: QuantityExpr::Fixed { value: 1 },
+    } = guarded.condition.as_ref()?
+    else {
+        return None;
+    };
+    if !is_card_with_literal_name(filter) {
+        return None;
+    }
+    let value = crate::game::quantity::resolve_quantity_with_targets(state, lhs, guarded);
+    let check = guarded.condition.clone();
+    Some(rebound_ability(reveal, |owned| {
+        // One printed guard can govern several instructions, each carrying
+        // the same check. They all read the one reveal.
+        let mut node = owned
+            .sub_ability
+            .as_deref_mut()
+            .and_then(|placement| placement.sub_ability.as_deref_mut());
+        while let Some(current) = node {
+            if current.condition != check {
+                break;
+            }
+            if let Some(AbilityCondition::QuantityCheck { lhs, .. }) = current.condition.as_mut() {
+                *lhs = QuantityExpr::Fixed { value };
+            }
+            node = current.sub_ability.as_deref_mut();
+        }
+    }))
+}
+
 /// The continuation with its reveal-population anaphors bound to the cards
 /// `window` revealed ([`bind_reveal_population`]), or `None` when it names no
 /// such anaphor. The rebound copy is built here and boxed so the (large)
@@ -32595,7 +32770,7 @@ fn try_resolve_simultaneous_token_fan_out(
     SimultaneousTokenOutcome::Done
 }
 
-fn plain_search_delivery_node(node: &ResolvedAbility) -> bool {
+fn plain_instruction_node(node: &ResolvedAbility) -> bool {
     !node.optional
         && !node.optional_targeting
         && !node.forward_result
@@ -32617,7 +32792,7 @@ fn plain_search_delivery_node(node: &ResolvedAbility) -> bool {
 fn has_inherited_search_delivery(delivery: &ResolvedAbility) -> bool {
     use crate::types::ability::LibraryInstructionActor;
 
-    plain_search_delivery_node(delivery)
+    plain_instruction_node(delivery)
         && matches!(
             &delivery.effect,
             Effect::ChangeZone {
@@ -32639,7 +32814,7 @@ fn has_inherited_search_delivery(delivery: &ResolvedAbility) -> bool {
             } if conditional_enter_with_counters.is_empty()
         )
         && delivery.sub_ability.as_deref().is_some_and(|shuffle| {
-            plain_search_delivery_node(shuffle)
+            plain_instruction_node(shuffle)
                 && shuffle.sub_link == SubAbilityLink::SequentialSibling
                 && matches!(
                     shuffle.effect,
@@ -32793,7 +32968,7 @@ fn synchronous_search_delivery_player(
 ) -> Option<PlayerId> {
     use crate::types::ability::SearchSelectionConstraint;
 
-    if !plain_search_delivery_node(ability)
+    if !plain_instruction_node(ability)
         || ability.has_authoritative_empty_binding()
         || !matches!(
             &ability.effect,
@@ -34134,6 +34309,7 @@ fn resolve_chain_body(
     }
     if let Some(ref condition) = ability.condition {
         if !evaluate_condition(condition, state, ability) {
+            publish_unperformed_instruction_tracked_set(state, ability);
             // CR 608.2c: A skipped return instruction has a settled empty
             // result. Publish before an independent following instruction can
             // read it. An alternative branch declaring this SAME instruction
@@ -34425,6 +34601,11 @@ fn resolve_chain_body(
             // declined option, so the printed "If they don't" branch runs and
             // its payload is not suppressed by an impossible accept.
             | Effect::TargetOnly { .. }
+            // CR 608.2d: an exile from a library with no card is a declined option.
+            | Effect::ExileTop { .. }
+            // CR 701.17b: the resolver would mill the short library the player
+            // couldn't choose to mill.
+            | Effect::Mill { .. }
     ) || (ability.optional_for.is_none()
         && matches!(
             &ability.effect,
@@ -35630,6 +35811,10 @@ fn resolve_chain_body(
                 if repeated_full_chain {
                     let mut full_chain_iteration = iter_effective.clone();
                     full_chain_iteration.repeat_for = None;
+                    // A member binding already replaced the pre-loop pick.
+                    if iteration > 0 && member.is_none() {
+                        forget_pre_loop_object_choice(&mut full_chain_iteration);
+                    }
                     if member_driven {
                         strip_sibling_tail_before_last_member(
                             &mut full_chain_iteration,
@@ -35867,6 +36052,7 @@ fn resolve_chain_body(
                         // owns iteration accounting via `next_iteration`.
                         let mut resume_ability = effective.clone();
                         resume_ability.repeat_for = None;
+                        forget_pre_loop_object_choice(&mut resume_ability);
                         // CR 614.5: the copy-count replacement bonus is already
                         // folded into `total_iterations`; mark the resume so the
                         // CopySpell count hook does not re-add it per resumed copy
@@ -35899,6 +36085,12 @@ fn resolve_chain_body(
                     // following instruction; the generic sub tail must not
                     // park it after this repetition.
                     if publishes_created_union {
+                        return Ok(progress);
+                    }
+                    // CR 608.2c + CR 614.1a: the parked copies own the instruction after the copy.
+                    if next_iteration < iterations
+                        && matches!(effective.effect, Effect::CopySpell { .. })
+                    {
                         return Ok(progress);
                     }
                     if per_object {
@@ -36706,9 +36898,17 @@ fn resolve_chain_body(
     // tokens this `Token` instruction's one creation event created: the
     // instruction publishes them to its own population
     // (`rebind_token_population`), on the continuation the pending-tail park
-    // below carries. The two producers are distinct effects, so one rebound
-    // slot serves both (this frame repeats at every nested chain step).
+    // below carries. The producers are distinct effects, so one rebound slot
+    // serves them all (this frame repeats at every nested chain step).
+    //
+    // CR 608.2c + CR 701.20d: a `RevealTop` whose whole pile is then placed
+    // binds no population. It freezes its presence count on the continuation
+    // (`rebind_placed_reveal_count`).
     let population_owned = match ability.effect {
+        Effect::RevealTop {
+            player: TargetFilter::Controller,
+            count,
+        } if count > 1 => rebind_placed_reveal_count(state, ability),
         Effect::RevealUntil { .. } if ability.sub_ability.is_some() => {
             rebind_reveal_population(state, ability, &events[events_before..])
         }
@@ -37512,8 +37712,18 @@ fn resolve_chain_body(
         //     own `sub_ability` — do NOT skip, or the sub is silently dropped
         //     (issue #491: the `LoseLife→Draw` decline body would lose its
         //     `Draw` while another opponent's iteration is queued).
+        //
+        // CR 608.2c: a coin-flip run parked beneath its paused branch owns none of
+        // this effect's own later instructions either: a continuation on top of it
+        // is the branch's, and the tail still has to be placed outside the run.
+        let coin_run_parked = matches!(ability.effect, Effect::FlipCoins { .. })
+            && state
+                .resolution_stack
+                .coin_flip_run_at_child_boundary(child_stack_start)
+                .is_some();
         let continuation_installed_by_this_effect =
             !matches!(ability.effect, Effect::RollDie { .. } | Effect::Clash)
+                && !coin_run_parked
                 && state.active_ability_continuation().is_some()
                 && state.active_ability_continuation() != pending_continuation_before.as_ref();
         // CR 608.2c + CR 608.2g + CR 707.12: CastCopyOfCard installs its own
@@ -37778,7 +37988,8 @@ fn resolve_chain_body(
             if (matches!(
                 ability.effect,
                 Effect::RollDie { .. } | Effect::GiftDelivery { .. }
-            ) || sub_clone.reads_return_result.is_some()
+            ) || coin_run_parked
+                || sub_clone.reads_return_result.is_some()
                 || matches!(
                     ability.effect,
                     Effect::ChangeZone {
@@ -37806,6 +38017,8 @@ fn resolve_chain_body(
                 // a die roll parks its DieRoll frame, and a gift delivery
                 // (`gift_delivery::resolve`) its own completion, at the boundary captured
                 // before the producer, so the rest of the chain is inserted outside both.
+                // A coin-flip run whose branch paused parks its CoinFlip frame there too:
+                // the instruction after "for each flip you win, ..." follows every flip.
                 // CR 608.2c + CR 616.1g: a damage instruction reaches here only when it
                 // stashed nothing (`DamageTail::Caller`) — its last recipient's substitute
                 // left a prompt open inside the child stack (a Szadek mill after its
@@ -38679,6 +38892,12 @@ fn resolve_chain_body(
             // ("Return it", "that creature", …) has no antecedent. Skip the
             // consumer but keep resolving trailing sequential siblings (Samwise
             // the Stouthearted → Ring tempts you).
+
+            // CR 608.2c + CR 609.3: the skipped instruction created nothing, so a later "those
+            // tokens" names nothing, and not the tokens an earlier spell made.
+            if sub.effect.publishes_created_referent() {
+                state.last_created_token_ids.clear();
+            }
             if let Some(trailing) = sub.sub_ability.as_ref() {
                 let mut trailing_resolved = trailing.as_ref().clone();
                 apply_parent_chain_context(
@@ -39092,6 +39311,23 @@ pub(crate) fn player_scope_members(
             .copied()
             .map(|chosen| apnap.into_iter().filter(|pid| *pid == chosen).collect())
             .unwrap_or_default(),
+        // CR 608.2c + CR 508.3b: "that player" is the player enchanted when the
+        // ability triggered, latched on `trigger_source`. The Curse may since be
+        // unattached (CR 704.5p), gone, or returned as a new object (CR 400.7),
+        // and none of that changes who was attacked.
+        PlayerFilter::OpponentAttackingEnchantedPlayer => ability
+            .trigger_source
+            .as_ref()
+            .and_then(|source| source.attached_to?.as_player())
+            .map(|enchanted| {
+                apnap
+                    .into_iter()
+                    .filter(|pid| {
+                        is_opponent_attacking_player(state, ability.controller, *pid, enchanted)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         _ => apnap
             .into_iter()
             .filter(|pid| {
@@ -39495,7 +39731,7 @@ pub(crate) fn unless_payment_prompt(
     // Un-card (no CR entry): a TIMED spoken payment gets its engine-authored
     // instance when the prompt surfaces; any other prompt clears it.
     crate::game::un_actions::arm_say_payment(state, &resolved_cost);
-    let mut pending = ability.clone();
+    let mut pending = crate::types::game_state::PendingUnlessEffect::from(ability.clone());
     pending.unless_pay = None;
     pin_parked_mass_pump_to_chain_set(&mut pending, state.chain_tracked_set_id);
     // CR 118.12a + CR 608.2c: surface the object the gated effect acts on. A
@@ -39545,7 +39781,7 @@ pub(crate) fn unless_payment_prompt(
                 WaitingFor::UnlessPayment {
                     player: payer,
                     cost: available_costs.into_iter().next().unwrap(),
-                    pending_effect: Box::new(pending.into()),
+                    pending_effect: Box::new(pending),
                     trigger_event: state.current_trigger_event.clone(),
                     effect_description: ability.description.clone(),
                     remaining: remaining_payers.to_vec(),
@@ -39556,7 +39792,7 @@ pub(crate) fn unless_payment_prompt(
                 WaitingFor::UnlessPaymentChooseCost {
                     player: payer,
                     costs: available_costs,
-                    pending_effect: Box::new(pending.into()),
+                    pending_effect: Box::new(pending),
                     trigger_event: state.current_trigger_event.clone(),
                     effect_description: ability.description.clone(),
                     remaining_choices: vec![],
@@ -39598,7 +39834,7 @@ pub(crate) fn unless_payment_prompt(
             WaitingFor::UnlessPaymentChooseCost {
                 player: payer,
                 costs: first,
-                pending_effect: Box::new(pending.into()),
+                pending_effect: Box::new(pending),
                 trigger_event: state.current_trigger_event.clone(),
                 effect_description: ability.description.clone(),
                 remaining_choices: queue,
@@ -39609,7 +39845,7 @@ pub(crate) fn unless_payment_prompt(
         cost => WaitingFor::UnlessPayment {
             player: payer,
             cost,
-            pending_effect: Box::new(pending.into()),
+            pending_effect: Box::new(pending),
             trigger_event: state.current_trigger_event.clone(),
             effect_description: ability.description.clone(),
             remaining: remaining_payers.to_vec(),
@@ -50288,6 +50524,7 @@ mod tests {
         }
         fn unless_pay_life() -> Option<UnlessPayModifier> {
             Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::PayLife {
                     amount: QuantityExpr::Fixed { value: 1 },
                 },
@@ -51751,6 +51988,7 @@ mod tests {
             },
         });
         ability.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 1 },
             },
@@ -55517,6 +55755,7 @@ mod tests {
             PlayerId(0),
         );
         ability.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Mana {
                 cost: ManaCost::generic(1),
             },
@@ -55567,6 +55806,7 @@ mod tests {
                 .insert(crate::types::counter::CounterType::Age, 3);
             let mut ability = ResolvedAbility::new(Effect::NoOp, vec![], source, PlayerId(0));
             ability.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::PerCounter {
                     counter: crate::types::counter::CounterType::Age,
                     target: TargetFilter::SelfRef,
@@ -55641,6 +55881,7 @@ mod tests {
             PlayerId(0),
         );
         ability.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Discard {
                 count: QuantityExpr::Fixed { value: 1 },
                 filter: Some(artifact_filter),
@@ -55695,6 +55936,7 @@ mod tests {
         );
         ability.chosen_x = Some(3);
         ability.unless_pay = Some(crate::types::ability::UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::ManaDynamic {
                 printed: None,
                 quantity: QuantityExpr::Ref {
@@ -55757,6 +55999,7 @@ mod tests {
             PlayerId(0),
         );
         ability.unless_pay = Some(crate::types::ability::UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PerCounter {
                 counter: CounterType::Age,
                 target: TargetFilter::SelfRef,
@@ -55808,6 +56051,7 @@ mod tests {
             PlayerId(0),
         );
         ability.unless_pay = Some(crate::types::ability::UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Mana {
                 cost: ManaCost::generic(2),
             },
@@ -68229,6 +68473,7 @@ mod tests {
         // the head drops them; without one the head is the only node and keeps
         // them.
         let unless = crate::types::ability::UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Mana {
                 cost: ManaCost::generic(1),
             },
@@ -69924,6 +70169,7 @@ mod tests {
                     let mut ability =
                         ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0));
                     ability.unless_pay = Some(UnlessPayModifier {
+                        kind: Default::default(),
                         cost: sacrifice_cost(filter),
                         payer: TargetFilter::Controller,
                     });
@@ -76867,7 +77113,16 @@ mod tests {
         sequential.sub_ability.as_mut().expect("sub").sub_link = SubAbilityLink::SequentialSibling;
         assert!(!optional_effect_is_infeasible(&state, &sequential));
 
-        // Unmodeled head: a mill may add cards to the later evidence pool.
+        // Unmodeled head: a mill may add cards to the later evidence pool. The library
+        // holds a card, so the mill itself can be chosen (CR 701.17b).
+        let mut state = state;
+        create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(0),
+            "Library Card".to_string(),
+            Zone::Library,
+        );
         let mut mill_and_collect = ResolvedAbility::new(
             Effect::Mill {
                 count: QuantityExpr::Fixed { value: 1 },

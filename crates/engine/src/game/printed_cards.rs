@@ -1062,7 +1062,16 @@ pub fn apply_copiable_values(
             &obj.replacement_definitions,
             &values.replacement_definitions,
         );
+    // CR 707.2: "other effects" aren't replaced by a copy either. A spell that
+    // becomes a copy (Kallist Rhoka) still can't be countered if the mana spent on
+    // it said so (Cavern of Souls).
+    let cast_prohibition = (obj.zone == crate::types::zones::Zone::Stack)
+        .then(|| crate::game::zones::cast_counterprohibition(obj))
+        .flatten();
     obj.static_definitions = Arc::clone(&values.static_definitions).into();
+    if let Some(prohibition) = cast_prohibition {
+        obj.static_definitions.push(prohibition);
+    }
     obj.static_grant_timestamps.clear();
     // CR 709.5b + CR 707.2: carry the copied Room half data. Layer-derived —
     // the Step-1 seed clears it, so it expires with this copy effect.
@@ -6093,6 +6102,7 @@ mod tests {
             }),
         });
         def.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::EffectCost {
                 effect: Box::new(Effect::Conjure {
                     cards: vec![ConjureCard {
@@ -6304,6 +6314,7 @@ mod tests {
         let mut trigger = TriggerDefinition::new(TriggerMode::ChangesZone);
         trigger.execute = Some(Box::new(conjure_ability("trigger", Zone::Hand)));
         trigger.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::EffectCost {
                 effect: Box::new(Effect::Conjure {
                     cards: vec![ConjureCard {

@@ -1964,9 +1964,6 @@ function GamePageContent({
       ? { "--hand-piles-reserve": "0px" }
       : {
           "--player-piles-widget-scale": `${playerPilesScale}`,
-          // The desktop game log docks beside the board (`lg:w-80`), so the
-          // fan's budget gives up its width too.
-          "--game-log-width": logPanelOpen ? "20rem" : "0px",
         }),
   } as CSSProperties & Record<`--${string}`, string>;
   const playerZoneRailStyle: ZoneRailStyle = isMobile
@@ -2071,6 +2068,8 @@ function GamePageContent({
 
   return (
     <div
+      // The desktop hand fan and docked preview both need the log column's width (lg:w-80).
+      style={{ "--game-log-width": !isMobile && logPanelOpen ? "20rem" : "0px" } as CSSProperties}
       className={`game-no-select flex h-[100dvh] w-full flex-col bg-gray-950 lg:flex-row${showDebugBounds ? " debug-bounds" : ""}`}
     >
       <div
@@ -4481,7 +4480,24 @@ export function manaRestrictionLabel(
   }
 }
 
-function projectedManaChoiceLabel(t: TFunction<"game">, surfaces: InteractionPresentationSurface[]): {
+// The two restrictions AND together, so together they mean abilities of that type's sources.
+function manaRestrictionLabels(t: TFunction<"game">, restrictions: InteractionManaRestriction[]): string[] {
+  const ofTypeSources = restrictions.some((restriction) => restriction.type === "onlyForActivation")
+    ? restrictions.find(
+        (restriction): restriction is Extract<InteractionManaRestriction, { type: "onlyForTypeSpellsOrAbilities" }> =>
+          restriction.type === "onlyForTypeSpellsOrAbilities" && restriction.data.ability === "ofSpellType",
+      )
+    : undefined;
+  if (!ofTypeSources) return restrictions.map((restriction) => manaRestrictionLabel(t, restriction));
+  return [
+    t("gamePage.manaRestrictions.onlyForActivationOfTypeSources", { spellType: ofTypeSources.data.spellType }),
+    ...restrictions
+      .filter((restriction) => restriction.type !== "onlyForActivation" && restriction !== ofTypeSources)
+      .map((restriction) => manaRestrictionLabel(t, restriction)),
+  ];
+}
+
+export function projectedManaChoiceLabel(t: TFunction<"game">, surfaces: InteractionPresentationSurface[]): {
   label: string;
   description?: string;
 } {
@@ -4505,17 +4521,25 @@ function projectedManaChoiceLabel(t: TFunction<"game">, surfaces: InteractionPre
       });
     }
   }
-  const label = [...grouped.values()]
-    .map(({ symbols, count }) => {
-      const mana = symbols.map((symbol) => `{${symbol}}`).join("");
-      return count === 1 ? mana : `${mana} × ${count}`;
-    })
-    .join(" + ");
-  const restrictions = [...grouped.values()]
-    .flatMap((group) => group.restrictions.map((restriction) => manaRestrictionLabel(t, restriction)));
+  const groups = [...grouped.values()].map((group) => {
+    const mana = group.symbols.map((symbol) => `{${symbol}}`).join("");
+    return {
+      mana: group.count === 1 ? mana : `${mana} × ${group.count}`,
+      restrictions: [...new Set(manaRestrictionLabels(t, group.restrictions))].join(" "),
+    };
+  });
+  const label = groups.map((group) => group.mana).join(" + ");
+  // With several groups, each sentence names its own mana so it isn't read as covering the rest.
+  const restrictions = groups
+    .filter((group) => group.restrictions)
+    .map((group) =>
+      groups.length === 1
+        ? group.restrictions
+        : t("gamePage.manaRestrictions.forMana", { mana: group.mana, restrictions: group.restrictions }),
+    );
   return {
     label: t("gamePage.manaRestrictions.tapFor", { mana: label }),
-    description: restrictions.length > 0 ? [...new Set(restrictions)].join(" ") : undefined,
+    description: restrictions.length > 0 ? restrictions.join(" ") : undefined,
   };
 }
 

@@ -56,6 +56,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
 use engine::game::filter_state_for_viewer;
 use engine::game::functioning_abilities::active_static_definitions;
+use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, submit_interaction,
 };
@@ -74,7 +75,7 @@ use engine::types::game_state::{
     AlternativeCastKeyword, CastPaymentMode, GameState, PayCostKind, PersistedGameState,
     StackEntryKind, WaitingFor,
 };
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::interaction::{
     InteractionActionCode, InteractionAvailability, InteractionChoice, InteractionOpportunity,
     InteractionOpportunityResponse, InteractionPresentationSurface, InteractionReasonCode,
@@ -1017,7 +1018,10 @@ fn samut_split_second_refuses_equip_station_and_saddle() {
             _ => {
                 assert!(state.objects[&bears].tapped);
                 assert!(state.objects[&possum].is_saddled);
-                assert_eq!(state.objects[&possum].saddled_by, [bears]);
+                assert_eq!(
+                    state.objects[&possum].saddled_by,
+                    [ObjectIncarnationRef::from_object(&state.objects[&bears])]
+                );
             }
         }
     }
