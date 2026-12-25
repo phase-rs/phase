@@ -17,15 +17,28 @@
 //! CR 119.5: a "becomes [N]" effect sets each affected player's life total.
 //! CR 120.3: damage to each player is dealt to each player in turn.
 
-use engine::game::scenario::{GameScenario, P0, P1};
+use engine::database::synthesis::synthesize_archenemy;
+use engine::game::deck_loading::create_scheme_deck_card;
+use engine::game::object_reads::Reader;
+use engine::game::players::team_life_total;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::parser::oracle_effect::parse_effect_chain;
+use engine::parser::parse_oracle_text;
 use engine::types::ability::{
-    AbilityKind, ControllerRef, Effect, QuantityExpr, QuantityRef, TargetFilter,
+    AbilityKind, ControllerRef, Effect, QuantityExpr, QuantityRef, TargetFilter, TargetRef,
 };
+use engine::types::actions::GameAction;
+use engine::types::card::CardFace;
+use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::mana::ManaCost;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::ObjectId;
 
 const ACIDIC_SOIL: &str =
     "Acidic Soil deals damage to each player equal to the number of lands they control.";
@@ -314,4 +327,322 @@ fn worldfire_casts_through_the_production_path_and_sets_every_player_to_one() {
 
     assert_eq!(runner.life(P0), 1, "P0 set to 1 from 20");
     assert_eq!(runner.life(P1), 1, "P1 set to 1 from 7");
+}
+
+// ================== "that player's hand / life total" (#8119) =================
+//
+// CR 608.2c + CR 115.10a: the possessive names each damaged player in turn and
+// targets nobody. CR 608.2f + CR 608.2h: every amount is determined once,
+// before any of the simultaneous damage is dealt.
+
+const STORMBREATH_DRAGON: &str = "Flying, haste, protection from white\n{5}{R}{R}: Monstrosity 3. (If this creature isn't monstrous, put three +1/+1 counters on it and it becomes monstrous.)\nWhen this creature becomes monstrous, it deals damage to each opponent equal to the number of cards in that player's hand.";
+const KNOW_NAUGHT_BUT_FIRE: &str = "When you set this scheme in motion, it deals damage to each opponent equal to the number of cards in that player's hand.";
+const HEARTLESS_HIDETSUGU: &str = "{T}: Heartless Hidetsugu deals damage to each player equal to half that player's life total, rounded down.";
+const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+
+const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
+
+fn red_mana(count: usize) -> Vec<ManaUnit> {
+    (0..count)
+        .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+        .collect()
+}
+
+/// Every damage event dealt to a player, as (player, amount, source), in player
+/// order.
+fn player_damage(events: &[GameEvent]) -> Vec<(PlayerId, u32, ObjectId)> {
+    let mut hits: Vec<(PlayerId, u32, ObjectId)> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Player(player),
+                amount,
+                ..
+            } => Some((*player, *amount, *source_id)),
+            _ => None,
+        })
+        .collect();
+    hits.sort_by_key(|hit| hit.0);
+    hits
+}
+
+/// Three players, P0 active with Stormbreath Dragon and its activation funded,
+/// and `hands[n]` cards in player n's hand.
+fn stormbreath_scenario(hands: [usize; 3]) -> (GameScenario, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let dragon = scenario
+        .add_creature(P0, "Stormbreath Dragon", 4, 4)
+        .from_oracle_text_with_keywords(&["Flying", "Haste", "Protection"], STORMBREATH_DRAGON)
+        .id();
+    scenario.with_mana_pool(P0, red_mana(7));
+    for (player, count) in [P0, P1, P2].into_iter().zip(hands) {
+        for _ in 0..count {
+            scenario.add_card_to_hand(player, "Filler");
+        }
+    }
+    (scenario, dragon)
+}
+
+fn assert_monstrous_with_three_counters(
+    state: &engine::types::game_state::GameState,
+    id: ObjectId,
+) {
+    let dragon = &state.objects[&id];
+    assert!(dragon.monstrous, "reach guard: the Dragon became monstrous");
+    assert_eq!(
+        dragon
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&3),
+        "reach guard: monstrosity 3 put three counters on it"
+    );
+}
+
+/// CR 701.37a + CR 120.3a: each opponent takes damage equal to their own hand
+/// size, and no target is asked for.
+#[test]
+fn stormbreath_damages_each_opponent_by_their_own_hand_size() {
+    let (scenario, dragon) = stormbreath_scenario([4, 2, 5]);
+    let mut runner = scenario.build();
+
+    let outcome = runner.activate(dragon, 0).resolve();
+
+    assert_monstrous_with_three_counters(outcome.state(), dragon);
+    assert_eq!(
+        player_damage(outcome.events()),
+        vec![(P1, 2, dragon), (P2, 5, dragon)]
+    );
+    assert_eq!(runner.life(P0), 20);
+    assert_eq!(runner.life(P1), 18);
+    assert_eq!(runner.life(P2), 15);
+}
+
+/// An opponent with an empty hand is dealt no damage.
+#[test]
+fn stormbreath_deals_nothing_to_an_empty_handed_opponent() {
+    let (scenario, dragon) = stormbreath_scenario([4, 0, 3]);
+    let mut runner = scenario.build();
+
+    let outcome = runner.activate(dragon, 0).resolve();
+
+    assert_monstrous_with_three_counters(outcome.state(), dragon);
+    assert_eq!(player_damage(outcome.events()), vec![(P2, 3, dragon)]);
+    assert_eq!(runner.life(P1), 20);
+    assert_eq!(runner.life(P2), 17);
+}
+
+/// CR 608.2h: the hands are counted when the trigger resolves, so a card spent
+/// in response is not counted.
+#[test]
+fn stormbreath_counts_hands_on_resolution() {
+    let (mut scenario, dragon) = stormbreath_scenario([0, 4, 2]);
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(P2, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    scenario.with_mana_pool(P2, red_mana(1));
+    let mut runner = scenario.build();
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: dragon,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("monstrosity activation");
+    for _ in 0..8 {
+        if runner.state().objects[&dragon].monstrous {
+            break;
+        }
+        if matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("finalize the mana payment");
+        } else {
+            runner.pass_holding_team().expect("pass priority");
+        }
+    }
+    assert_monstrous_with_three_counters(runner.state(), dragon);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ),
+        "the trigger asks for no target, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    let trigger = runner
+        .state()
+        .stack
+        .back()
+        .and_then(|entry| entry.ability())
+        .expect("the becomes-monstrous trigger is on the stack");
+    assert!(trigger.targets.is_empty(), "{:?}", trigger.targets);
+
+    runner.pass_holding_team().expect("P0 passes");
+    runner.pass_holding_team().expect("P1 passes");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P2 }
+    ));
+    let outcome = runner.cast(bolt).target_player(P0).resolve();
+
+    assert!(runner.state().stack.is_empty());
+    let from_dragon: Vec<(PlayerId, u32, ObjectId)> = player_damage(outcome.events())
+        .into_iter()
+        .filter(|hit| hit.2 == dragon)
+        .collect();
+    assert_eq!(from_dragon, vec![(P1, 4, dragon), (P2, 2, dragon)]);
+    assert_eq!(runner.life(P0), 17, "Lightning Bolt only");
+    assert_eq!(runner.life(P1), 16);
+    assert_eq!(runner.life(P2), 18);
+}
+
+/// Pass priority and order triggers until `done` holds. Panics on any other
+/// prompt.
+fn pass_until(runner: &mut GameRunner, done: impl Fn(&GameRunner) -> bool) {
+    for _ in 0..64 {
+        if done(runner) {
+            return;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("pass priority");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            other => panic!("unexpected prompt: {other:?}"),
+        }
+    }
+    panic!("never finished: {:?}", runner.state().waiting_for);
+}
+
+/// CR 904.9: the same binding for a set-in-motion scheme trigger.
+#[test]
+fn know_naught_but_fire_damages_each_opponent_by_their_own_hand_size() {
+    let mut format = FormatConfig::archenemy();
+    format.archenemy_player = Some(P0);
+    let mut scenario = GameScenario::new_with_format(format, 3, 42);
+    scenario.at_phase(Phase::Draw);
+    for i in 0..3 {
+        for player in [P0, P1, P2] {
+            scenario.add_card_to_library_top(player, &format!("Library {i}"));
+        }
+    }
+    scenario.add_card_to_hand(P1, "Filler");
+    for _ in 0..4 {
+        scenario.add_card_to_hand(P2, "Filler");
+    }
+    let mut runner = scenario.build();
+
+    let parsed = parse_oracle_text(
+        KNOW_NAUGHT_BUT_FIRE,
+        "Know Naught but Fire",
+        &[],
+        &["Scheme".to_string()],
+        &[],
+    );
+    let mut face = CardFace {
+        name: "Know Naught but Fire".to_string(),
+        triggers: parsed.triggers,
+        ..Default::default()
+    };
+    face.card_type.core_types.push(CoreType::Scheme);
+    synthesize_archenemy(&mut face);
+    let scheme = create_scheme_deck_card(runner.state_mut(), &face, P0);
+    runner.state_mut().archenemy = Some(P0);
+    runner.state_mut().active_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    let before = [P0, P1, P2].map(|p| runner.life(p));
+
+    for _ in 0..8 {
+        runner.advance_to_phase(Phase::PreCombatMain);
+        if runner.state().phase == Phase::PreCombatMain {
+            break;
+        }
+        runner.pass_holding_team().expect("pass priority");
+    }
+
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the trigger asks for no target, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(runner.state().command_zone.contains(&scheme));
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach guard: the scheme's trigger is on the stack"
+    );
+    pass_until(&mut runner, |r| r.state().stack.is_empty());
+
+    assert_eq!(runner.life(P0), before[0]);
+    assert_eq!(runner.life(P1), before[1] - 1);
+    assert_eq!(runner.life(P2), before[2] - 4);
+}
+
+/// CR 107.1a: each player takes half of their own life total, rounded down.
+#[test]
+fn heartless_hidetsugu_halves_each_players_own_life() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let hidetsugu = scenario
+        .add_creature_from_oracle(P0, "Heartless Hidetsugu", 4, 3, HEARTLESS_HIDETSUGU)
+        .id();
+    scenario.with_life(P0, 21);
+    scenario.with_life(P1, 15);
+    scenario.with_life(P2, 8);
+    let mut runner = scenario.build();
+
+    let outcome = runner.activate(hidetsugu, 0).resolve();
+
+    assert!(
+        outcome.state().objects[&hidetsugu].tapped,
+        "reach guard: the ability's cost was paid"
+    );
+    assert_eq!(
+        player_damage(outcome.events()),
+        vec![(P0, 10, hidetsugu), (P1, 7, hidetsugu), (P2, 4, hidetsugu)]
+    );
+    assert_eq!(runner.life(P0), 11);
+    assert_eq!(runner.life(P1), 8);
+    assert_eq!(runner.life(P2), 4);
+}
+
+/// CR 608.2h + CR 810.9a: in Two-Headed Giant each player reads the team total,
+/// and the second teammate's half is not read from the already reduced total.
+#[test]
+fn heartless_hidetsugu_fixes_every_amount_before_dealing_damage() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let hidetsugu = scenario
+        .add_creature_from_oracle(P0, "Heartless Hidetsugu", 4, 3, HEARTLESS_HIDETSUGU)
+        .id();
+    scenario.with_life(P0, 10);
+    scenario.with_life(P1, 11);
+    scenario.with_life(P2, 15);
+    scenario.with_life(P3, 16);
+    let mut runner = scenario.build();
+
+    let outcome = runner.activate(hidetsugu, 0).resolve();
+
+    assert_eq!(
+        player_damage(outcome.events()),
+        vec![
+            (P0, 10, hidetsugu),
+            (P1, 10, hidetsugu),
+            (P2, 15, hidetsugu),
+            (P3, 15, hidetsugu),
+        ]
+    );
+    assert_eq!(team_life_total(runner.state(), P0), 1);
+    assert_eq!(team_life_total(runner.state(), P2), 1);
 }

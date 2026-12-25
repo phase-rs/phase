@@ -129750,3 +129750,60 @@ fn counter_pronoun_after_targeted_exile_keeps_the_target() {
     assert_eq!(exile.target_choice_timing, TargetChoiceTiming::Stack);
     assert_eq!(put_counter_target(counter), &TargetFilter::ParentTarget);
 }
+
+/// CR 608.2c + CR 115.10a (#8119): in "damage to each <player> equal to …", a
+/// possessive "that player's" binds to each damaged player, while an explicit
+/// "target player's" count (CR 115.1) keeps its own announcement.
+#[test]
+fn each_player_damage_binds_that_player_possessive_to_scoped_player() {
+    use crate::types::ability::{PlayerScope, RoundingMode, ZoneRef};
+
+    let each_player_amount = |text: &str| {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        let Effect::DamageEachPlayer { amount, .. } = &*def.effect else {
+            panic!("expected DamageEachPlayer, got {:?}", def.effect);
+        };
+        amount.clone()
+    };
+    assert_eq!(
+        each_player_amount(
+            "~ deals damage to each opponent equal to the number of cards in that player's hand."
+        ),
+        QuantityExpr::Ref {
+            qty: QuantityRef::HandSize {
+                player: PlayerScope::ScopedPlayer,
+            },
+        },
+    );
+    assert_eq!(
+        each_player_amount(
+            "~ deals damage to each player equal to half that player's life total, rounded down."
+        ),
+        QuantityExpr::DivideRounded {
+            inner: Box::new(QuantityExpr::Ref {
+                qty: QuantityRef::LifeTotal {
+                    player: PlayerScope::ScopedPlayer,
+                },
+            }),
+            divisor: 2,
+            rounding: RoundingMode::Down,
+        },
+    );
+
+    let hand_count = |binding| QuantityRef::TargetZoneCardCount {
+        zone: ZoneRef::Hand,
+        scope: ControllerRef::TargetPlayer,
+        binding,
+    };
+    let mut explicit = hand_count(CountBinding::Explicit);
+    rebind_anaphoric_player_ref_to_scoped(&mut explicit);
+    assert_eq!(explicit, hand_count(CountBinding::Explicit));
+    let mut anaphoric = hand_count(CountBinding::Anaphoric);
+    rebind_anaphoric_player_ref_to_scoped(&mut anaphoric);
+    assert_eq!(
+        anaphoric,
+        QuantityRef::HandSize {
+            player: PlayerScope::ScopedPlayer,
+        },
+    );
+}
