@@ -19,14 +19,17 @@ use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{AbilityCost, ObjectSelectionCardinality, TargetRef};
+use engine::types::ability::{
+    AbilityCost, AbilityKind, ContinuousModification, Effect, ManaContribution, ManaProduction,
+    ObjectSelectionCardinality, QuantityExpr, TargetFilter, TargetRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, ManaChoice, ManaChoicePrompt, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -490,15 +493,82 @@ fn ravenloft_adventurer_marks_only_the_redirected_creature() {
 }
 
 // CR 503.1 + CR 603.2: enter upkeep and resolve the printed phase trigger.
-fn upkeep(s: GameScenario, source: ObjectId) -> GameRunner {
+fn upkeep(mut s: GameScenario, source: ObjectId) -> GameRunner {
+    let stone = card(&mut s, P0, "Oblivion Stone", Zone::Battlefield);
+    let mana = [0, 1].map(|_| card(&mut s, P0, "Sol Ring", Zone::Battlefield));
     let mut r = s.build();
     r.advance_to_upkeep();
     assert_eq!(r.state().phase, Phase::Upkeep);
     assert_eq!(r.state().stack.len(), 1);
     assert_eq!(r.state().stack[0].source_id, source);
+
+    // CR 405.5: resolve the Stone above the upkeep trigger so the fate counter
+    // is already present when the trigger checks its threshold.
+    for ring in mana {
+        r.act(activation(ring, 0)).expect("tap Sol Ring");
+    }
+    r.act(activation(stone, 0))
+        .expect("activate Oblivion Stone");
+    assert!(matches!(
+        &r.state().waiting_for,
+        WaitingFor::TargetSelection { player: P0, target_slots, .. }
+            if target_slots[0].legal_targets.contains(&TargetRef::Object(source))
+    ));
+    choose(&mut r, TargetRef::Object(source));
+    r.pass_both_players();
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].source_id, source);
+    assert_eq!(count(&r, source, marker("fate")), 1);
     r.advance_until_stack_empty();
     settled(&r);
     r
+}
+
+// SHAPE — CR 111.3: the creating effect defines the token's text. The token
+// catalog can supply the same ability at resolution even if the parse lost it.
+#[test]
+fn replicating_ring_token_effect_grants_tap_for_one_mana_of_any_color() {
+    let face = shared_card_db()
+        .expect("printed fixture")
+        .get_face_by_name("Replicating Ring")
+        .expect("Replicating Ring");
+    let upkeep = face.triggers[0].execute.as_deref().expect("upkeep effect");
+    let statics = std::iter::successors(Some(upkeep), |a| a.sub_ability.as_deref())
+        .find_map(|a| match a.effect.as_ref() {
+            Effect::Token {
+                name,
+                static_abilities,
+                ..
+            } if name == "Replicated Ring" => Some(static_abilities),
+            _ => None,
+        })
+        .expect("creation of Replicated Ring");
+    let grant = statics
+        .iter()
+        .filter(|s| s.affected == Some(TargetFilter::SelfRef) && s.condition.is_none())
+        .flat_map(|s| &s.modifications)
+        .find_map(|m| match m {
+            ContinuousModification::GrantAbility { definition } => Some(definition.as_ref()),
+            _ => None,
+        })
+        .expect("explicit ability on the token");
+    assert_eq!(grant.kind, AbilityKind::Activated);
+    assert_eq!(grant.cost, Some(AbilityCost::Tap));
+    assert!(grant.condition.is_none() && grant.sub_ability.is_none());
+    assert_eq!(
+        grant.effect.as_ref(),
+        &Effect::Mana {
+            produced: ManaProduction::AnyOneColor {
+                count: QuantityExpr::Fixed { value: 1 },
+                color_options: ManaColor::ALL.to_vec(),
+                contribution: ManaContribution::Base,
+            },
+            restrictions: vec![],
+            grants: vec![],
+            expiry: None,
+            target: None,
+        }
+    );
 }
 
 #[test]
@@ -521,6 +591,7 @@ fn replicating_ring_creates_eight_functional_snow_artifacts_at_eight_or_more() {
             count(&r, ring, marker("night")),
             if nights == 6 { 7 } else { 0 }
         );
+        assert_eq!(count(&r, ring, marker("fate")), 1);
         assert_eq!(tokens.len(), if nights == 6 { 0 } else { 8 });
         let colors = [
             ManaType::White,
@@ -583,6 +654,7 @@ fn rikala_removes_all_tides_at_four_or_more_and_resets_bonuses() {
         let mut r = upkeep(s, king);
         // CR 608.2c + CR 613.4c: the power modification tracks the post-upkeep count.
         assert_eq!(count(&r, king, marker("tide")), tides);
+        assert_eq!(count(&r, king, marker("fate")), 1);
         assert_eq!(stats(&r, king), (tides as i32, 4));
         assert_eq!(stats(&r, mine), (2 + tides as i32, 2));
         assert_eq!(stats(&r, theirs), (2, 2));
@@ -619,7 +691,11 @@ fn smoldering_egg_counts_mana_spent_and_transforms_at_seven_or_more() {
             card(&mut s, P0, "Island", Zone::Library);
         }
         let last = card(&mut s, P0, finisher, Zone::Hand);
+        let stone = card(&mut s, P0, "Oblivion Stone", Zone::Battlefield);
         let mut r = s.build();
+        r.activate(stone, 0).target_object(egg).resolve();
+        settled(&r);
+        assert_eq!(count(&r, egg, marker("fate")), 1);
         r.cast(baral).resolve();
         settled(&r);
         assert_eq!(zone(&r, baral), Zone::Battlefield);
@@ -655,6 +731,7 @@ fn smoldering_egg_counts_mana_spent_and_transforms_at_seven_or_more() {
         }
         settled(&r);
         assert_eq!(count(&r, egg, marker("ember")), 0);
+        assert_eq!(count(&r, egg, marker("fate")), 1);
         assert_eq!(r.state().objects[&egg].name, "Ashmouth Dragon");
         assert_eq!(stats(&r, egg), (4, 4));
     }
@@ -670,7 +747,12 @@ fn strixhaven_stadium_eliminates_only_the_damaged_opponent_at_ten_or_more() {
         let bears = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
         let sorcerer = card(&mut s, P0, "Prodigal Sorcerer", Zone::Battlefield);
         card(&mut s, P2, "Hill Giant", Zone::Battlefield);
+        fund(&mut s, P0);
+        let stone = card(&mut s, P0, "Oblivion Stone", Zone::Battlefield);
         let mut r = s.build();
+        r.activate(stone, 0).target_object(stadium).resolve();
+        settled(&r);
+        assert_eq!(count(&r, stadium, marker("fate")), 1);
         r.activate(sorcerer, 0)
             .target_player(P1)
             .resolve()
@@ -683,6 +765,7 @@ fn strixhaven_stadium_eliminates_only_the_damaged_opponent_at_ten_or_more() {
             count(&r, stadium, marker("point")),
             if start >= 9 { 0 } else { 9 }
         );
+        assert_eq!(count(&r, stadium, marker("fate")), 1);
         assert!(!r.state().players[0].is_eliminated);
         assert!(!r.state().players[1].is_eliminated);
         assert_eq!(r.state().players[2].is_eliminated, start >= 9);
