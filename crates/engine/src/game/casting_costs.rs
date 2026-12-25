@@ -15804,11 +15804,14 @@ fn check_additional_cost_or_pay_with_kept_cost(
                 // total is unaffordable makes the spell uncastable. A matching
                 // Defiler's reduction, announced alongside it, counts toward that
                 // total (`required_declaration_offerable`).
+                // CR 601.2f + CR 119.4: the imposed cost is already the pending's
+                // deferred required cost, which the authority reads there, so
+                // merging it here would reserve it twice.
                 if !required_declaration_offerable(
                     state,
                     player,
                     &pending,
-                    &merge_required_cost(req_cost.clone(), imposed_required_cost.clone()),
+                    req_cost,
                     residual.as_ref(),
                 )? {
                     return Err(EngineError::SpellCastReversed {
@@ -16637,12 +16640,15 @@ pub(super) fn required_declaration_offerable(
     if declaration_offerable_reserving(state, player, pending, required.clone(), residual, 0)? {
         return Ok(true);
     }
+    // The gate reads the obligation list the reservation reads, so an imposed
+    // cost carried on the pending counts toward the Defiler's total.
+    let owed = unpaid_companion_costs(state, player, pending, residual)?;
     let Some(defiler) = defiler_offer_alongside(
         state,
         player,
         pending.object_id,
         &pending.accepted_cost_reductions,
-        [Some(required), residual],
+        std::iter::once(Some(required)).chain(owed.iter().map(|c| Some(c.as_ref()))),
     ) else {
         return Ok(false);
     };
@@ -18709,6 +18715,26 @@ impl<'a> SpellSelectionCheck<'a> {
             self.pending.ability.chosen_x,
             chosen,
         )
+    }
+
+    /// CR 601.2h: up to `count` of `choices`, taken in order, each kept only
+    /// while the companions stay payable beside the cards kept so far.
+    pub(crate) fn selection_beside_companions(
+        &self,
+        choices: &[ObjectId],
+        count: usize,
+    ) -> Vec<ObjectId> {
+        let mut chosen = Vec::with_capacity(count);
+        for &id in choices {
+            if chosen.len() == count {
+                break;
+            }
+            chosen.push(id);
+            if !self.keeps_companions_payable(&chosen) {
+                chosen.pop();
+            }
+        }
+        chosen
     }
 
     /// CR 701.59a: an evidence selection of total mana value at least `amount`

@@ -2908,7 +2908,9 @@ pub fn candidate_actions_broad_with_probe(
                         Err(_) => return Vec::new(),
                     }
                 }
-                _ => None,
+                CollectEvidenceResume::Effect { .. }
+                | CollectEvidenceResume::Resolution { .. }
+                | CollectEvidenceResume::ManaAbility { .. } => None,
             };
             let select = |cards: Vec<ObjectId>| {
                 candidate(
@@ -6147,12 +6149,41 @@ fn pay_cost_select_card_candidates(
                 Err(_) => return Vec::new(),
             }
         }
-        _ => None,
+        CostResume::ManaAbility { .. }
+        | CostResume::Resolution
+        | CostResume::TeamTapPayment { .. }
+        | CostResume::TurnFaceUp { .. } => None,
     };
     match check {
-        Some(check) => filtered_select_card_candidates(player, cards, sizes, |selection| {
-            check.keeps_companions_payable(selection)
-        }),
+        Some(check) => {
+            let sizes: Vec<usize> = sizes.into_iter().collect();
+            let mut offered = filtered_select_card_candidates(
+                player,
+                cards,
+                sizes.iter().copied(),
+                |selection| check.keeps_companions_payable(selection),
+            );
+            // The enumeration reads only the leading cards, so an empty size takes
+            // the authority's selection from the whole prompt.
+            let largest = sizes.iter().copied().max().unwrap_or(0);
+            let witness = check.selection_beside_companions(cards, largest);
+            for size in sizes.into_iter().filter(|&size| size >= 1) {
+                let offers_size = offered.iter().any(|offer| {
+                    matches!(&offer.action, GameAction::SelectCards { cards } if cards.len() == size)
+                });
+                if !offers_size && size <= witness.len() && offered.len() < SELECTION_CANDIDATE_CAP
+                {
+                    offered.push(candidate(
+                        GameAction::SelectCards {
+                            cards: witness[..size].to_vec(),
+                        },
+                        TacticalClass::Selection,
+                        Some(player),
+                    ));
+                }
+            }
+            offered
+        }
         None => bounded_select_card_candidates(player, cards, sizes),
     }
 }

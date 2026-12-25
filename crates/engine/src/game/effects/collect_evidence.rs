@@ -232,11 +232,20 @@ pub(crate) fn handle_choice(
             total, minimum_mana_value
         )));
     }
-    if let CollectEvidenceResume::Casting { pending_cast, .. } = resume {
-        super::super::casting_costs::spell_selection_keeps_companions_payable(
-            super::super::casting_costs::SpellSelectionCheck::moving(state, player, pending_cast)?,
-            chosen,
-        )?;
+    match resume {
+        CollectEvidenceResume::Casting { pending_cast, .. } => {
+            super::super::casting_costs::spell_selection_keeps_companions_payable(
+                super::super::casting_costs::SpellSelectionCheck::moving(
+                    state,
+                    player,
+                    pending_cast,
+                )?,
+                chosen,
+            )?;
+        }
+        CollectEvidenceResume::Effect { .. }
+        | CollectEvidenceResume::Resolution { .. }
+        | CollectEvidenceResume::ManaAbility { .. } => {}
     }
 
     move_evidence_costs(state, player, chosen.to_vec(), 0, resume.clone(), events)

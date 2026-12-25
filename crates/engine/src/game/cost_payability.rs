@@ -1282,7 +1282,10 @@ fn spell_legs_joint_evidence(
     }
     let mut evidence = legs.iter().filter_map(|leg| match leg.demand {
         ObjectLegDemand::TotalManaValueAtLeast(amount) => Some((amount, leg.candidates.clone())),
-        _ => None,
+        ObjectLegDemand::Exactly(_)
+        | ObjectLegDemand::AtRandom(_)
+        | ObjectLegDemand::ChosenAtLeast(_)
+        | ObjectLegDemand::Unmodeled => None,
     });
     let Some((amount, mut pool)) = evidence.next() else {
         return Some(Vec::new());
@@ -1342,21 +1345,21 @@ fn expand_spell_cost_disjunctions<'a>(
     let Some((&first, rest)) = pending.split_first() else {
         return check(acc);
     };
-    match first {
-        AbilityCost::OneOf { costs: branches } => branches.iter().any(|branch| {
+    match object_cost_node(first) {
+        ObjectCostNode::OneOf(branches) => branches.iter().any(|branch| {
             let mut next = Vec::with_capacity(1 + rest.len());
             next.push(branch);
             next.extend_from_slice(rest);
             expand_spell_cost_disjunctions(&next, acc, check)
         }),
-        AbilityCost::Composite { costs: children } => {
+        ObjectCostNode::AllOf(children) => {
             let mut next = Vec::with_capacity(children.len() + rest.len());
             next.extend(children.iter());
             next.extend_from_slice(rest);
             expand_spell_cost_disjunctions(&next, acc, check)
         }
-        leaf => {
-            acc.push(leaf);
+        ObjectCostNode::ObjectLeg(_) | ObjectCostNode::NoObjectLeg => {
+            acc.push(first);
             let ok = expand_spell_cost_disjunctions(rest, acc, check);
             acc.pop();
             ok
