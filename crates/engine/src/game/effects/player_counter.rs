@@ -553,7 +553,11 @@ fn clear_all_player_counters(
 /// one `EnergyChanged` event per edit. When the tally has no room left, the
 /// rest cannot be recorded: that is the engine's numeric capacity, not a rules
 /// outcome, and it settles under the ordinary `IgnoreImpossible` policy.
-fn drain_player_energy(state: &mut GameState, player_id: PlayerId, events: &mut Vec<GameEvent>) {
+pub(crate) fn drain_player_energy(
+    state: &mut GameState,
+    player_id: PlayerId,
+    events: &mut Vec<GameEvent>,
+) {
     loop {
         let player = state
             .players
@@ -598,7 +602,7 @@ fn drain_player_energy(state: &mut GameState, player_id: PlayerId, events: &mut 
 /// delta is an `i32`, so a kind holding more than `i32::MAX` counters is
 /// removed in several edits of at most `i32::MAX` each, one
 /// `PlayerCounterChanged` event per edit. The deltas sum to the true count.
-fn drain_player_counter_kind(
+pub(crate) fn drain_player_counter_kind(
     state: &mut GameState,
     player_id: PlayerId,
     counter_kind: PlayerCounterKind,

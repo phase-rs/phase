@@ -28,7 +28,7 @@ use crate::types::game_state::{
     PendingEffectResolved, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
-use crate::types::player::PlayerId;
+use crate::types::player::{PlayerCounterKind, PlayerId};
 use crate::types::proposed_event::{
     CounterCause, CounterMoveStage, CounterPlacement, LoyaltyCostRoot, ProposedEvent,
 };
@@ -3985,6 +3985,7 @@ pub fn resolve_remove(
         counter_type,
         count,
         scope,
+        target,
         ..
     } = &ability.effect
     else {
@@ -4010,6 +4011,13 @@ pub fn resolve_remove(
         ));
     }
     let raw_count = crate::game::quantity::resolve_quantity_with_targets(state, count, ability);
+
+    // CR 122.1: a mass removal whose recipient is a player population removes
+    // counters from players, not permanents. Enumerate the players matching the
+    // population filter and remove counters from each of them.
+    if matches!(target, TargetFilter::PlayerMatching { .. }) {
+        return resolve_remove_players(state, ability, counter_type, raw_count, events);
+    }
 
     let targets = counter_removal_targets(state, ability);
 
@@ -4121,8 +4129,137 @@ pub fn resolve_remove(
     Ok(())
 }
 
-/// Orders the kinds an untyped, non-interactive counter removal walks.
+/// CR 122.1: Remove counters of a single type (or every type when
+/// `counter_type` is `None`) from every player in a mass population. The count
+/// is `raw_count`: a negative value ("remove all") strips every counter of the
+/// named kind from each player; a finite value removes at most that many per
+/// player. Returns nothing on empty populations — an honest no-op, since no
+/// player had any counters of the kind.
 ///
+/// Object-only counter kinds (`+1/+1`, loyalty, time, …) cannot exist on a
+/// player, so a named non-generic kind is a no-op here. Poison and energy live
+/// in dedicated fields; the named player-counter kinds (experience, rad,
+/// ticket) and generic Oracle-text counter kinds (e.g. "point") live in maps.
+fn resolve_remove_players(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    counter_type: &Option<CounterType>,
+    raw_count: i32,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let Effect::RemoveCounter { target, .. } = &ability.effect else {
+        return Err(EffectError::InvalidParam("expected counter removal".into()));
+    };
+    let TargetFilter::PlayerMatching { player } = target else {
+        return Err(EffectError::InvalidParam(
+            "expected player population".into(),
+        ));
+    };
+
+    let apnap = crate::game::players::apnap_order(state);
+    let player_ids = super::player_scope_members(state, player, ability, apnap);
+
+    let mut removed_total = 0u32;
+    for player_id in player_ids {
+        let eliminated = state
+            .players
+            .iter()
+            .any(|p| p.id == player_id && p.is_eliminated);
+        if eliminated {
+            continue;
+        }
+        if let Some(counter_type) = counter_type {
+            if let CounterType::Generic(_) = counter_type {
+                let available = state
+                    .players
+                    .iter()
+                    .find(|p| p.id == player_id)
+                    .map(|p| p.generic_player_counter(counter_type))
+                    .unwrap_or(0);
+                if available == 0 {
+                    continue;
+                }
+                let num = if raw_count < 0 {
+                    available
+                } else {
+                    raw_count as u32
+                }
+                .min(available);
+                let removed = state
+                    .players
+                    .get_mut(player_id.0 as usize)
+                    .expect("live player")
+                    .remove_generic_player_counters(counter_type, num);
+                removed_total = removed_total.saturating_add(removed);
+            }
+        } else {
+            // CR 122.1: drain every counter kind on the player. Snapshot every
+            // count under one immutable borrow, then mutate — the borrow must
+            // end before `drain_player_counter_kind` / `get_mut` borrow `state`
+            // mutably.
+            let player_ref = state
+                .players
+                .iter()
+                .find(|p| p.id == player_id)
+                .expect("live player");
+            let poison = player_ref.poison_counters;
+            let energy = player_ref.energy;
+            let named: Vec<(PlayerCounterKind, u32)> = [
+                PlayerCounterKind::Experience,
+                PlayerCounterKind::Rad,
+                PlayerCounterKind::Ticket,
+            ]
+            .into_iter()
+            .map(|kind| (kind, player_ref.player_counter(&kind)))
+            .collect();
+            let generics: Vec<(CounterType, u32)> = player_ref
+                .generic_player_counters
+                .iter()
+                .map(|(ct, &n)| (ct.clone(), n))
+                .collect();
+            if poison > 0 {
+                super::player_counter::drain_player_counter_kind(
+                    state,
+                    player_id,
+                    PlayerCounterKind::Poison,
+                    poison,
+                    events,
+                );
+                removed_total = removed_total.saturating_add(poison);
+            }
+            if energy > 0 {
+                super::player_counter::drain_player_energy(state, player_id, events);
+                removed_total = removed_total.saturating_add(energy);
+            }
+            for (kind, available) in named {
+                if available > 0 {
+                    super::player_counter::drain_player_counter_kind(
+                        state, player_id, kind, available, events,
+                    );
+                    removed_total = removed_total.saturating_add(available);
+                }
+            }
+            for (counter_type, available) in generics {
+                if available > 0 {
+                    let removed = state
+                        .players
+                        .get_mut(player_id.0 as usize)
+                        .expect("live player")
+                        .remove_generic_player_counters(&counter_type, available);
+                    removed_total = removed_total.saturating_add(removed);
+                }
+            }
+        }
+    }
+
+    events.push(GameEvent::EffectResolved {
+        kind: EffectKind::RemoveCounter,
+        source_id: ability.source_id,
+        subject: None,
+    });
+    Ok(())
+}
+
 /// `obj.counters` is a `HashMap`, whose iteration order changes from run to
 /// run, and the printed instruction fixes no order among the kinds a
 /// remove-all removes. A mass removal (`CounterRemovalScope::All`) or a remove-all
@@ -4573,6 +4710,8 @@ pub(crate) fn drain_pending_counter_removals(state: &mut GameState, events: &mut
 
 #[cfg(test)]
 mod tests {
+    use crate::types::ability::PlayerFilter;
+
     #[test]
     fn counter_removal_invalid_distributions_preserve_prompt_and_counters() {
         let mut state = GameState::new_two_player(1);
@@ -6772,6 +6911,145 @@ mod tests {
         assert_eq!(
             state.objects[&obj_id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             2
+        );
+    }
+
+    /// CR 122.1: mass removal of a generic counter kind from each player
+    /// (Raiders' Allegiance: "remove all point counters from each player").
+    #[test]
+    fn remove_all_point_counters_from_each_player() {
+        let mut state = GameState::new_two_player(42);
+        state.players[PlayerId(0).0 as usize]
+            .add_generic_player_counters(&CounterType::Generic("point".into()), 3);
+        state.players[PlayerId(1).0 as usize]
+            .add_generic_player_counters(&CounterType::Generic("point".into()), 5);
+        let mut events = Vec::new();
+
+        resolve_remove(
+            &mut state,
+            &ResolvedAbility::new(
+                Effect::RemoveCounter {
+                    counter_type: Some(CounterType::Generic("point".into())),
+                    count: QuantityExpr::Fixed { value: -1 },
+                    target: TargetFilter::PlayerMatching {
+                        player: Box::new(PlayerFilter::All),
+                    },
+                    scope: CounterRemovalScope::All,
+                },
+                vec![],
+                ObjectId(100),
+                PlayerId(0),
+            ),
+            &mut events,
+        )
+        .unwrap();
+
+        assert_eq!(
+            state.players[PlayerId(0).0 as usize]
+                .generic_player_counters
+                .get(&CounterType::Generic("point".into())),
+            None
+        );
+        assert_eq!(
+            state.players[PlayerId(1).0 as usize]
+                .generic_player_counters
+                .get(&CounterType::Generic("point".into())),
+            None
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            GameEvent::EffectResolved {
+                kind: EffectKind::RemoveCounter,
+                ..
+            }
+        )));
+    }
+
+    /// CR 122.1: a finite count removes at most that many per player, leaving
+    /// the rest in place.
+    #[test]
+    fn remove_finite_point_counters_from_each_player() {
+        let mut state = GameState::new_two_player(42);
+        state.players[PlayerId(0).0 as usize]
+            .add_generic_player_counters(&CounterType::Generic("point".into()), 3);
+        state.players[PlayerId(1).0 as usize]
+            .add_generic_player_counters(&CounterType::Generic("point".into()), 1);
+        let mut events = Vec::new();
+
+        resolve_remove(
+            &mut state,
+            &ResolvedAbility::new(
+                Effect::RemoveCounter {
+                    counter_type: Some(CounterType::Generic("point".into())),
+                    count: QuantityExpr::Fixed { value: 2 },
+                    target: TargetFilter::PlayerMatching {
+                        player: Box::new(PlayerFilter::All),
+                    },
+                    scope: CounterRemovalScope::All,
+                },
+                vec![],
+                ObjectId(100),
+                PlayerId(0),
+            ),
+            &mut events,
+        )
+        .unwrap();
+
+        assert_eq!(
+            state.players[PlayerId(0).0 as usize]
+                .generic_player_counter(&CounterType::Generic("point".into())),
+            1
+        );
+        assert_eq!(
+            state.players[PlayerId(1).0 as usize]
+                .generic_player_counter(&CounterType::Generic("point".into())),
+            0
+        );
+    }
+
+    /// CR 122.1: `counter_type: None` drains every counter kind on each player
+    /// (poison, energy, named player counters, and generic counters).
+    #[test]
+    fn remove_all_counters_from_each_player() {
+        let mut state = GameState::new_two_player(42);
+        state.players[PlayerId(0).0 as usize]
+            .add_generic_player_counters(&CounterType::Generic("point".into()), 2);
+        state.players[PlayerId(0).0 as usize].poison_counters = 2;
+        state.players[PlayerId(0).0 as usize].energy = 2;
+        state.players[PlayerId(1).0 as usize]
+            .add_generic_player_counters(&CounterType::Generic("point".into()), 2);
+        let mut events = Vec::new();
+
+        resolve_remove(
+            &mut state,
+            &ResolvedAbility::new(
+                Effect::RemoveCounter {
+                    counter_type: None,
+                    count: QuantityExpr::Fixed { value: -1 },
+                    target: TargetFilter::PlayerMatching {
+                        player: Box::new(PlayerFilter::All),
+                    },
+                    scope: CounterRemovalScope::All,
+                },
+                vec![],
+                ObjectId(100),
+                PlayerId(0),
+            ),
+            &mut events,
+        )
+        .unwrap();
+
+        assert_eq!(
+            state.players[PlayerId(0).0 as usize]
+                .generic_player_counter(&CounterType::Generic("point".into())),
+            0
+        );
+        assert_eq!(state.players[PlayerId(0).0 as usize].poison_counters, 0);
+        assert_eq!(state.players[PlayerId(0).0 as usize].energy, 0);
+        assert_eq!(
+            state.players[PlayerId(1).0 as usize]
+                .generic_player_counter(&CounterType::Generic("point".into())),
+            0
         );
     }
 

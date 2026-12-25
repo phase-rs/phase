@@ -11,6 +11,8 @@ use super::event_kinds::BendingType;
 use super::identifiers::ObjectId;
 use super::mana::{ManaColor, ManaPool};
 
+use crate::types::counter::{counter_map_serde, CounterType};
+
 use crate::game::deck_loading::DeckEntry;
 
 /// `skip_serializing_if` for zero-default turn-window counters: omitting them
@@ -238,6 +240,16 @@ pub struct Player {
     )]
     pub player_counters: HashMap<PlayerCounterKind, u32>,
 
+    /// CR 122.1: Generic player counters keyed by Oracle-text counter type
+    /// (e.g. "point"), distinct from the named `PlayerCounterKind` kinds
+    /// (experience, rad, ticket) and the dedicated poison/energy fields.
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        with = "counter_map_serde"
+    )]
+    pub generic_player_counters: HashMap<CounterType, u32>,
+
     /// Phasing status. Default `Active`. While `PhasedOut`, the player is
     /// excluded from targeting/attack/damage/SBA-loss filter choke points.
     /// See `PlayerStatus` for the full invariant list.
@@ -323,6 +335,7 @@ impl Default for Player {
             is_eliminated: false,
             bending_types_this_turn: HashSet::new(),
             player_counters: HashMap::new(),
+            generic_player_counters: HashMap::new(),
             companion: None,
             chosen_attributes: Vec::new(),
             noted_number: None,
@@ -431,6 +444,42 @@ impl Player {
                     }
                 }
             }
+        }
+    }
+
+    /// CR 122.1: Get the current count of a generic (Oracle-text named) player
+    /// counter, e.g. "point" counters.
+    pub fn generic_player_counter(&self, counter_type: &CounterType) -> u32 {
+        self.generic_player_counters
+            .get(counter_type)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// CR 122.1: Add generic counters of a given Oracle-text type to this player.
+    pub fn add_generic_player_counters(&mut self, counter_type: &CounterType, count: u32) {
+        *self
+            .generic_player_counters
+            .entry(counter_type.clone())
+            .or_insert(0) += count;
+    }
+
+    /// CR 122.3: Remove generic counters of a given Oracle-text type from this
+    /// player. Returns the number actually removed (saturates at zero).
+    pub fn remove_generic_player_counters(
+        &mut self,
+        counter_type: &CounterType,
+        count: u32,
+    ) -> u32 {
+        if let Some(val) = self.generic_player_counters.get_mut(counter_type) {
+            let removed = (*val).min(count);
+            *val = val.saturating_sub(removed);
+            if *val == 0 {
+                self.generic_player_counters.remove(counter_type);
+            }
+            removed
+        } else {
+            0
         }
     }
 

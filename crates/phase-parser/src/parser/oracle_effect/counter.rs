@@ -9,8 +9,8 @@ use nom::Parser;
 use crate::types::ability::{
     ChosenCounterCountCondition, Comparator, CounterMoveSelection, CounterRemovalScope,
     CounterTransferMode, DoublePTMode, DoubleTarget, Effect, EventCounterReproductionCount,
-    FilterProp, MultiTargetSpec, ObjectScope, QuantityExpr, QuantityRef, TargetFilter,
-    XModification,
+    FilterProp, MultiTargetSpec, ObjectScope, PlayerFilter, QuantityExpr, QuantityRef,
+    TargetFilter, XModification,
 };
 use crate::types::counter::{parse_counter_type, CounterType};
 use crate::types::mana::ManaColor;
@@ -1267,6 +1267,26 @@ pub(super) fn try_parse_remove_counter(lower: &str, ctx: &mut ParseContext) -> O
         });
     }
 
+    // CR 122.1: a mass removal whose recipient is a player population ("each
+    // player", "all players", "each opponent") removes counters from players,
+    // not permanents. Resolve the player population here, before
+    // `resolve_counter_target` munges "each player" into a contentless `Typed`
+    // filter with a "player" remainder; object population handling begins below.
+    if source == RemovalSource::Mass {
+        if let Some((target, rem)) = resolve_player_removal_population(target_text, ctx) {
+            if rem.trim().is_empty()
+                && player_removal_count_is_admissible(counter_type.as_ref(), &count)
+            {
+                return Some(Effect::RemoveCounter {
+                    counter_type,
+                    count,
+                    target,
+                    scope: CounterRemovalScope::All,
+                });
+            }
+        }
+    }
+
     // Neither "each of"/"any number of" (both are `Chosen` leads) can reach this
     // point, so the remove-specific distribution strips in
     // `resolve_remove_counter_from_target` cannot apply; the shared recipient
@@ -1371,6 +1391,71 @@ fn parse_removal_source(input: &str) -> OracleResult<'_, RemovalSource> {
 fn classify_removal_source(text: &str) -> RemovalSource {
     nom_on_lower(text, text, parse_removal_source)
         .map_or(RemovalSource::Unclassified, |(source, _)| source)
+}
+
+/// CR 122.1 + CR 102.1: a mass counter removal whose recipient is a player
+/// population ("each player", "all players", "each opponent", ...). Returns the
+/// `TargetFilter` naming the players and the text left unconsumed; the caller
+/// requires the remainder to be empty so a dropped tail ("and each suspended
+/// card") can't silently halve the instruction.
+fn resolve_player_removal_population<'a>(
+    text: &'a str,
+    _ctx: &mut ParseContext,
+) -> Option<(TargetFilter, &'a str)> {
+    nom_on_lower(text, text, |input| {
+        alt((
+            value(
+                TargetFilter::PlayerMatching {
+                    player: Box::new(PlayerFilter::All),
+                },
+                tag("each player"),
+            ),
+            value(
+                TargetFilter::PlayerMatching {
+                    player: Box::new(PlayerFilter::All),
+                },
+                tag("all players"),
+            ),
+            value(
+                TargetFilter::PlayerMatching {
+                    player: Box::new(PlayerFilter::Opponent),
+                },
+                tag("each opponent"),
+            ),
+            value(
+                TargetFilter::PlayerMatching {
+                    player: Box::new(PlayerFilter::Opponent),
+                },
+                tag("each foe"),
+            ),
+        ))
+        .parse(input)
+    })
+}
+
+/// CR 122.1: the count a mass player-counter removal may carry — "all"
+/// (`Fixed(-1)`, any kind) or a fixed positive number of a NAMED kind. An
+/// untyped finite count ("remove a counter from each player") is a per-player
+/// choice of kind, so it is refused; "up to" and dynamic counts are not modeled
+/// for a population.
+fn player_removal_count_is_admissible(
+    counter_type: Option<&CounterType>,
+    count: &QuantityExpr,
+) -> bool {
+    match count {
+        QuantityExpr::Fixed { value: -1 } => true,
+        QuantityExpr::Fixed { value } => *value > 0 && counter_type.is_some(),
+        QuantityExpr::Ref { .. }
+        | QuantityExpr::DivideRounded { .. }
+        | QuantityExpr::Offset { .. }
+        | QuantityExpr::ClampMin { .. }
+        | QuantityExpr::Multiply { .. }
+        | QuantityExpr::Sum { .. }
+        | QuantityExpr::UpTo { .. }
+        | QuantityExpr::Power { .. }
+        | QuantityExpr::Difference { .. }
+        | QuantityExpr::Max { .. } => false,
+    }
 }
 
 /// CR 122.1 + CR 400.1 + CR 608.2h: may a mass counter removal be emitted for
@@ -5339,11 +5424,6 @@ mod tests {
                 "Remove a counter from each creature you control.",
                 "Remove a -1/-1 counter from each creature you control.",
             ),
-            // Player population (Raiders' Allegiance): not an object population.
-            (
-                "Remove all point counters from each player.",
-                "Remove all point counters from each creature.",
-            ),
             // Exile-zone population (Talon Gates): contentless "each suspended card".
             (
                 "Remove two time counters from each suspended card you own.",
@@ -5402,6 +5482,58 @@ mod tests {
             panic!("expected RemoveCounter, got {other:#?}");
         };
         assert!(filter.properties.contains(&FilterProp::Another));
+    }
+
+    /// CR 122.1: Raiders' Allegiance — "remove all point counters from each
+    /// player." is a mass removal whose recipient is a player population, not a
+    /// battlefield object population. It parses as `RemoveCounter { scope: All,
+    /// target: PlayerMatching { All }, counter_type: Generic("point"),
+    /// count: Fixed(-1) }` rather than lowering to an honest `Unimplemented`.
+    #[test]
+    fn raiders_allegiance_removes_all_point_counters_from_each_player() {
+        let def = super::super::parse_effect_chain(
+            "Remove all point counters from each player.",
+            crate::types::ability::AbilityKind::Spell,
+        );
+        let Effect::RemoveCounter {
+            counter_type,
+            count,
+            target: TargetFilter::PlayerMatching { player },
+            scope,
+        } = &*def.effect
+        else {
+            panic!(
+                "expected player-population RemoveCounter, got {:#?}",
+                def.effect
+            );
+        };
+        assert_eq!(
+            counter_type,
+            &Some(CounterType::Generic("point".into())),
+            "{def:#?}"
+        );
+        assert_eq!(count, &QuantityExpr::Fixed { value: -1 }, "{def:#?}");
+        assert_eq!(scope, &CounterRemovalScope::All, "{def:#?}");
+        assert_eq!(&**player, &PlayerFilter::All, "{def:#?}");
+
+        // The parallel "each opponent" / "all players" readings are admitted too.
+        for text in [
+            "Remove all point counters from each opponent.",
+            "Remove all poison counters from all players.",
+        ] {
+            let def =
+                super::super::parse_effect_chain(text, crate::types::ability::AbilityKind::Spell);
+            assert!(
+                matches!(
+                    *def.effect,
+                    Effect::RemoveCounter {
+                        scope: CounterRemovalScope::All,
+                        ..
+                    }
+                ),
+                "{text}: {def:#?}"
+            );
+        }
     }
 
     /// The unimplemented gap a refused clause lowers to carries that clause's own
