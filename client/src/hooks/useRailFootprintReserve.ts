@@ -24,9 +24,9 @@ function painted(card: Element): { left: number; right: number; top: number; bot
 }
 
 /**
- * A row's cards as they will be painted once they have come to rest. A card gliding to its place is drawn through the
- * layout animation's passing transform, which is taken away for the length of the measurement: only a tapped card's turn
- * stays. All of it happens within one task, so no frame shows it.
+ * A row's cards as they will be painted once they have come to rest. A card on its way is drawn through a passing
+ * transform (the layout animation's glide, an attacker's step), which is taken away for the length of the measurement:
+ * only a tapped card's turn stays. All of it happens within one task, so no frame shows it.
  */
 function paintedAtRest(row: HTMLElement, cards: Iterable<Element>): ReturnType<typeof painted>[] {
   const moving = Array.from(row.querySelectorAll<HTMLElement>("[data-permanent-card]"), (card) => ({

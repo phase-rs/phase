@@ -143,7 +143,7 @@ describe("useRailFootprintReserve", () => {
       return transform.includes("translate3d") ? rect(600, 450, 100, 90) : board.card;
     });
 
-    render(<Seat permanents="1" transform={gliding} />);
+    const view = render(<Seat permanents="1" transform={gliding} />);
     look();
     const card = document.querySelector<HTMLElement>("[data-part='card']")!;
     expect(padding()).toBe("208px");
@@ -152,8 +152,11 @@ describe("useRailFootprintReserve", () => {
 
     card.style.transform = "rotate(8deg)";
     const written = vi.spyOn(card.style, "setProperty");
+    read.length = 0;
+    view.rerender(<Seat permanents="1,2" transform="rotate(8deg)" />);
     look();
-    expect(written).not.toHaveBeenCalled();
+    expect(read).not.toHaveLength(0);
+    expect(written).not.toHaveBeenCalledWith("transform", expect.anything(), "important");
   });
 
   it("asks a row without room on every pass, so cards that grow under the rail get it", () => {
