@@ -841,9 +841,9 @@ for (const [name, width, height] of [["desktop", 1920, 1080], ["small window", 1
         expect(new Set(seen.slice(starts, last + 1).map(({ places }) => places)).size, "all have their places when its fade starts").toBe(1);
         expect(new Set(seen.slice(last).map(({ places }) => places)).size, "no place changes once the played card is gone").toBe(1);
         for (const { own } of seen) {
-          expect(Math.abs(own.x - seen[0].own.x), "the played card did not slide").toBeLessThanOrEqual(1);
-          expect(Math.abs(own.y - seen[0].own.y), "nor sink").toBeLessThanOrEqual(1);
-          expect(Math.abs(own.width - seen[0].own.width), "nor change size").toBeLessThanOrEqual(1);
+          expect(Math.abs(own.x - seen[0].own.x), "the played slot kept its horizontal offset from the hand centre").toBeLessThanOrEqual(1);
+          expect(Math.abs(own.y - seen[0].own.y), "the played slot kept its bottom position").toBeLessThanOrEqual(1);
+          expect(Math.abs(own.width - seen[0].own.width), "the played slot kept its layout width").toBeLessThanOrEqual(1);
         }
       });
     }
