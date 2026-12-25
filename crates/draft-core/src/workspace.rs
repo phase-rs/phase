@@ -760,7 +760,8 @@ fn record_mana_production_colors(produced: &ManaProduction, mark: &mut impl FnMu
                 }
             }
         }
-        // CR 105.4: A chosen-color producer lets the player pick any of WUBRG on entry.
+        // CR 105.4: A chosen color is one of WUBRG. This projection unions the legal
+        // entry choices and any fixed alternative.
         ManaProduction::ChosenColor { .. } => {
             for color in ManaColor::ALL {
                 mark(color);
