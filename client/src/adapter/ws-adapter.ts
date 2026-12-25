@@ -1537,6 +1537,8 @@ export interface ServerInfo {
    * from brokers built before the lobby owned its own version — those are
    * gated on `protocolVersion` instead. */
   lobbyProtocolVersion?: number;
+  /** True when the broker advertises the queue matchmaking message set. */
+  queueEnabled?: boolean;
   /** Public base URL the server advertises for `<code>@<host>` join strings
    * (a tunnel/proxy URL), or undefined when the server has none to share. */
   publicUrl?: string;

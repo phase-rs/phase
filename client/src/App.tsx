@@ -4,6 +4,7 @@ import { BrowserRouter, Routes, Route, Outlet, useSearchParams } from "react-rou
 
 import { AppShell } from "./components/chrome/AppShell";
 import { AppToast } from "./components/chrome/AppToast";
+import { QueueMatchPrompt } from "./components/lobby/QueueMatchPrompt";
 import { NativeEngineProgressOverlay } from "./components/chrome/NativeEngineProgressOverlay";
 import { RouteTelemetry } from "./components/chrome/RouteTelemetry";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -170,6 +171,7 @@ function AppContent() {
       </ErrorBoundary>
       <HostControlTile />
       <AppToast />
+      <QueueMatchPrompt />
       <NativeEngineProgressOverlay />
       <EngineLostModal />
       <NonFatalPanicToast />

@@ -18,6 +18,7 @@ import type {
   PairingId,
   PlayerId,
   PodOutcome,
+  QueueMatchView,
   StateWithheldNotice,
   TournamentCreatedReply,
   TournamentCredentialRole,
@@ -702,7 +703,11 @@ const lobbySubscribers: Set<(games: LobbyGame[], source: LobbySource) => void> =
  */
 export type AmbientLobbyFrame =
   | { kind: "playerCount"; count: number }
-  | { kind: "passwordRequired"; gameCode: string };
+  | { kind: "passwordRequired"; gameCode: string }
+  | { kind: "queueJoined"; queueId: string; claimToken: string; format: GameFormat }
+  | { kind: "queueUpdate"; queues: { format: GameFormat; waiting: number }[] }
+  | { kind: "queueMatched"; pair: QueueMatchView }
+  | { kind: "queuePairCancelled"; pairId: string; reason: "opponent_left" | "expired" };
 
 /** Registered ambient-frame subscribers, multiplexed over one listener per
  * channel exactly like {@link lobbySubscribers}. */
@@ -941,6 +946,40 @@ function parseAmbientFrame(msg: {
         kind: "passwordRequired",
         gameCode: (msg.data as { game_code: string }).game_code,
       };
+    case "QueueJoined": {
+      const data = msg.data as {
+        queue_id: string;
+        claim_token: string;
+        format: GameFormat;
+      };
+      return {
+        kind: "queueJoined",
+        queueId: data.queue_id,
+        claimToken: data.claim_token,
+        format: data.format,
+      };
+    }
+    case "QueueUpdate":
+      return {
+        kind: "queueUpdate",
+        queues: (msg.data as { queues: { format: GameFormat; waiting: number }[] }).queues,
+      };
+    case "QueueMatched":
+      return {
+        kind: "queueMatched",
+        pair: (msg.data as { pair: QueueMatchView }).pair,
+      };
+    case "QueuePairCancelled": {
+      const data = msg.data as {
+        pair_id: string;
+        reason: "opponent_left" | "expired";
+      };
+      return {
+        kind: "queuePairCancelled",
+        pairId: data.pair_id,
+        reason: data.reason,
+      };
+    }
     default:
       return null;
   }
@@ -1667,6 +1706,10 @@ export interface HostingSettings {
   requestedCode?: string;
   /** The host's pile for a `HostPile` format; absent = the default pile. */
   pile?: PileSource;
+  /** Queue pair this host is claiming, when the host came from a queue match. */
+  queuePairId?: string;
+  /** Private token from `QueueJoined`; proves this client owns the host role. */
+  queueClaimToken?: string;
 }
 
 /** The host room's locked format and device-local sleeve selections. */
@@ -3897,6 +3940,26 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
             }
             activeBroker = broker;
             activeBrokerGameCode = registered.gameCode;
+            if (settings.queuePairId && settings.queueClaimToken) {
+              const claimed = await broker.claimQueueMatch(
+                settings.queuePairId,
+                settings.queueClaimToken,
+                registered.gameCode,
+              );
+              if (!isCurrentAttempt()) {
+                releaseAttempt();
+                return false;
+              }
+              if (!claimed) {
+                // The broker refused the claim (expired pair, wrong token, or
+                // a room it no longer accepts): withdraw the room instead of
+                // leaving the host alone in a game the guest was told is gone.
+                releaseAttempt();
+                resetFailedHosting();
+                get().showToast(i18n.t("multiplayer:queue.claimFailed"));
+                return false;
+              }
+            }
           }
 
           const gameId = crypto.randomUUID();

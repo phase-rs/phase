@@ -376,5 +376,24 @@
     "finalViewsUnpublished": "La concesión alcanzó un estado final Full, pero no se pudieron publicar las vistas finales nativas.",
     "concedeUnreconciled": "No se pudo conciliar el resultado de la concesión; el asiento sigue bloqueado.",
     "receiptUnsent": "No se pudo enviar el acuse de recibo duradero del resultado final; esperando una nueva entrega"
+  },
+  "queue": {
+    "title": "Jugar ahora",
+    "leave": "Salir de la cola",
+    "static": "Siempre disponible",
+    "rotating": "Rota semanalmente",
+    "waiting": "esperando",
+    "playAiWhileWaiting": "Jugar contra la IA mientras esperas",
+    "promptHost": "Oponente encontrado — ¿alojar la mesa?",
+    "promptGuest": "Oponente encontrado — ¿unirse a la mesa?",
+    "promptWaiting": "Oponente encontrado — esperando el código de sala…",
+    "play": "Jugar",
+    "connectFailed": "No se pudo conectar con el lobby",
+    "joinFailed": "No se pudo entrar en la cola",
+    "joinTimeout": "Se agotó el tiempo para entrar en la cola",
+    "connectionLost": "Se perdió la conexión con el lobby — has salido de la cola",
+    "matchExpired": "Se agotó el tiempo del emparejamiento — vuelve a buscar",
+    "claimFailed": "No se pudo iniciar la partida — el emparejamiento ya no está disponible",
+    "opponentLeft": "El oponente salió de la cola — sigues esperando"
   }
 }

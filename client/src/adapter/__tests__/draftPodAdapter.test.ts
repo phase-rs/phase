@@ -1229,6 +1229,7 @@ describe("DraftPodHostAdapter", () => {
         registerHost: vi.fn(async () => ({ gameCode: "GAME01", playerToken: "tok" })),
         updateMetadata: vi.fn(),
         unregister: vi.fn(async () => {}),
+        claimQueueMatch: vi.fn(),
         close: vi.fn(),
         ...overrides,
       };

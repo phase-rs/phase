@@ -131,6 +131,7 @@ const brokerMocks = vi.hoisted(() => ({
     gameCode: "ABCDE",
     playerToken: "host-token",
   })),
+  claimQueueMatch: vi.fn(async () => true),
   updateMetadata: vi.fn(),
   unregister: vi.fn(async () => undefined),
   close: vi.fn(),
@@ -436,6 +437,7 @@ describe("multiplayerStore", () => {
     brokerMocks.openBrokerClient.mockResolvedValue({
       serverInfo: { mode: "LobbyOnly", protocolVersion: 14 },
       registerHost: brokerMocks.registerHost,
+      claimQueueMatch: brokerMocks.claimQueueMatch,
       updateMetadata: brokerMocks.updateMetadata,
       unregister: brokerMocks.unregister,
       close: brokerMocks.close,
@@ -3551,6 +3553,49 @@ describe("multiplayerStore", () => {
 
       expect(ok).toBe(true);
       expect(brokerMocks.unregister).not.toHaveBeenCalled();
+    });
+
+    it("claims a queue pair on the originating broker after registering its room", async () => {
+      brokerMocks.registerHost.mockResolvedValueOnce({
+        gameCode: "ABC123",
+        playerToken: "host-token",
+      });
+
+      const ok = await useMultiplayerStore.getState().startP2PHostingSession(
+        hostingSettings({ queuePairId: "pair-1", queueClaimToken: "claim-token" }),
+        deck,
+        { brokerUrl: BROKER_URL },
+      );
+
+      expect(ok).toBe(true);
+      expect(brokerMocks.openBrokerClient).toHaveBeenCalledWith(BROKER_URL);
+      expect(brokerMocks.claimQueueMatch).toHaveBeenCalledWith(
+        "pair-1",
+        "claim-token",
+        "ABC123",
+      );
+    });
+
+    it("withdraws the room when the broker refuses the queue claim", async () => {
+      brokerMocks.registerHost.mockResolvedValueOnce({
+        gameCode: "ABC123",
+        playerToken: "host-token",
+      });
+      brokerMocks.claimQueueMatch.mockResolvedValueOnce(false);
+
+      const ok = await useMultiplayerStore.getState().startP2PHostingSession(
+        hostingSettings({ queuePairId: "pair-1", queueClaimToken: "claim-token" }),
+        deck,
+        { brokerUrl: BROKER_URL },
+      );
+
+      expect(ok).toBe(false);
+      expect(brokerMocks.unregister).toHaveBeenCalledWith("ABC123");
+      expect(brokerMocks.close).toHaveBeenCalled();
+      expect(p2pMocks.hostDestroy).toHaveBeenCalled();
+      const state = useMultiplayerStore.getState();
+      expect(state.hostingServer).toBe("ws://localhost:8787");
+      expect(state.toasts.get("generic")?.message).toBe(multiplayerEn.queue.claimFailed);
     });
 
     it("explains a held code on the P2P host path", async () => {
