@@ -127,8 +127,17 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
       }
 
       // Measure the drawn faces, not the coarse pointer's larger tap boxes.
-      const modeBox = (await chip.locator(":scope > span").first().boundingBox())!, manualBox = (await manual.locator(":scope > span").first().boundingBox())!;
-      expect(Math.abs(manualBox.x - modeBox.x - modeBox.width - (layout.touch ? 4 : 2) * modeBox.width / 28)).toBeLessThan(1);
+      // The bar places itself from its own measured size, so for a moment after the load the two faces can be read
+      // from different layouts: read the pair again until the bar has come to rest.
+      const faces = async () => ({
+        mode: (await chip.locator(":scope > span").first().boundingBox())!,
+        manual: (await manual.locator(":scope > span").first().boundingBox())!,
+      });
+      await expect.poll(async () => {
+        const { mode, manual } = await faces();
+        return Math.abs(manual.x - mode.x - mode.width - (layout.touch ? 4 : 2) * mode.width / 28);
+      }, { message: "px by which the gap between the mode face and the Manual face is off" }).toBeLessThan(1);
+      const modeBox = (await faces()).mode;
       await chip.click();
       const menu = page.getByRole("menu", { name: "Priority control" });
       await expect(menu).toBeInViewport({ ratio: 1 });
