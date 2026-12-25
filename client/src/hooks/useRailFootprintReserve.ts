@@ -145,8 +145,10 @@ function rowKey(row: HTMLElement, box: DOMRect): { place: string; holds: string[
         (column) => `${column.className} ${column.style.flexGrow}`),
       ...Array.from(row.querySelectorAll("[data-expanded-groups]"), (line) => line.getAttribute("data-expanded-groups")),
     ].join(),
-    // The objects drawn. A turned card is not told apart: a tap must not size the row again.
-    holds: Array.from(row.querySelectorAll("[data-object-id]"), (part) => part.getAttribute("data-object-id") ?? "").filter(Boolean),
+    // The objects drawn or standing in a pile. A turned card is not told apart: a tap must not size the row again.
+    holds: Array.from(row.querySelectorAll("[data-object-id]"),
+      (part) => `${part.getAttribute("data-object-id") ?? ""} ${part.getAttribute("data-covered-ids") ?? ""}`.split(" "))
+      .flat().filter(Boolean),
   };
 }
 
@@ -306,7 +308,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       let due = false;
       if (standing) {
         const came = key.holds.some((id) => !standing.holds.has(id));
-        standing.changed ||= came || key.holds.length !== standing.holds.size;
+        standing.changed ||= came || new Set(key.holds).size !== standing.holds.size;
         due = came && !redraws;
         if (!due) standing.holds = new Set(key.holds);
       }

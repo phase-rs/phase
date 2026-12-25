@@ -1310,6 +1310,8 @@ export const PermanentCard = memo(function PermanentCard({
     <motion.div
       ref={cardRef}
       data-object-id={objectId}
+      // Every object a pile stands for, so that its next card showing is not taken for a new one.
+      data-covered-ids={coveredIds?.join(" ")}
       data-permanent-card={objectId}
       data-fan={obj.attachments.length > 1 && attachmentsExpanded ? "true" : undefined}
       data-fan-reserve={fanReserve || undefined}

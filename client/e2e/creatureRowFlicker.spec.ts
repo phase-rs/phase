@@ -1004,13 +1004,13 @@ test("cards leaving move nothing by themselves, and room no longer needed goes w
   await still(page, "before cards leave");
   await page.keyboard.press("Backquote");
   await follow(page);
-  await apply(page, boardState(BOARD(6)));
+  await apply(page, boardState(BOARD(2)));
   await page.waitForTimeout(3000);
   const left = await followed(page);
   console.log(`FLICK leave many: ${left.paddings.join(" then ")}`);
-  expect.soft(left.paddings.length, `the rows' room after eighteen cards left: ${left.paddings.join(" then ")}`).toBe(1);
+  expect.soft(left.paddings.length, `the rows' room after twenty-two cards left: ${left.paddings.join(" then ")}`).toBe(1);
   await follow(page);
-  await apply(page, boardState(BOARD(7)));
+  await apply(page, boardState(BOARD(3)));
   await page.waitForTimeout(3000);
   const came = await followed(page);
   console.log(`FLICK one comes: ${came.paddings.join(" then ")}, x ${came.xs.join(" ")}`);
@@ -1021,16 +1021,15 @@ test("cards leaving move nothing by themselves, and room no longer needed goes w
   await still(page, "after one came");
 });
 
-test("ten tokens one after another never send the rows back, and no card lies under the rail meanwhile", async ({ page }) => {
-  test.setTimeout(420_000);
-  const tokens = (count: number): Seat[] => [{ lands: 11, creatures: 8, tokens: count, artifacts: 7, commander: true }, OPPONENT];
-  await loadBoard(page, tokens(0));
-  await still(page, "before the tokens");
+test("ten creatures arriving one after another never send the rows back, and none lies under the rail meanwhile", async ({ page }) => {
+  test.setTimeout(900_000);
+  await loadBoard(page, BOARD(12));
+  await still(page, "before the series");
   await page.keyboard.press("Backquote");
   await follow(page);
   const covered: number[] = [];
-  for (let count = 1; count <= 10; count += 1) {
-    await apply(page, boardState(tokens(count)));
+  for (let count = 13; count <= 22; count += 1) {
+    await apply(page, boardState(BOARD(count)));
     await page.evaluate(async () => {
       for (let frame = 0; frame < 2; frame += 1) await new Promise(requestAnimationFrame);
     });
@@ -1038,11 +1037,11 @@ test("ten tokens one after another never send the rows back, and no card lies un
   }
   await page.waitForTimeout(3000);
   const seen = await followed(page);
-  console.log(`FLICK ten tokens: ${seen.paddings.join(" then ")}, under the rail ${covered.join(" ")}`);
+  console.log(`FLICK series: ${seen.paddings.join(" then ")}, under the rail ${covered.join(" ")}`);
   expect.soft(seen.paddings.length - new Set(seen.paddings).size, `returns: ${seen.paddings.join(" then ")}`).toBe(0);
-  expect.soft(covered.join(), "cards under the rail after each token").toBe(Array(10).fill(0).join());
+  expect.soft(covered.join(), "cards under the rail after each arrival").toBe(Array(10).fill(0).join());
   await page.keyboard.press("Backquote");
-  await still(page, "after ten tokens");
+  await still(page, "after the series");
 });
 
 /** The second seat attacks with its first creature and the viewer declares blockers. */

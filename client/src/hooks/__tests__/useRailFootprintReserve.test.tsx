@@ -35,9 +35,11 @@ interface SeatProps {
   pile?: boolean;
   /** A card is being chosen on the board. */
   choosing?: boolean;
+  /** The objects the first card's pile stands for. */
+  covers?: string;
 }
 
-function Seat({ permanents, settings = "medium", cards = "1,2", opened, rail = true, lower = false, held = false, transform, redraws = false, pile = false, choosing = false }: SeatProps) {
+function Seat({ permanents, settings = "medium", cards = "1,2", opened, rail = true, lower = false, held = false, transform, redraws = false, pile = false, choosing = false, covers }: SeatProps) {
   const area = useRef<HTMLDivElement>(null);
   const line = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => addRailSolver(line.current!, (besideRail) => () => {
@@ -51,7 +53,7 @@ function Seat({ permanents, settings = "medium", cards = "1,2", opened, rail = t
       <div ref={area} data-part="area" data-seat-held={held ? "" : undefined} data-rail-wait={choosing ? "" : undefined}>
         <div data-rail-yield="" data-part="row">
           <div ref={line} data-battlefield-row="" data-part="line" data-expanded-groups={opened}>
-            <div data-permanent-card="" data-object-id={first} data-part="card" data-tap-angle={transform ? 8 : undefined} style={{ transform }} />
+            <div data-permanent-card="" data-object-id={first} data-covered-ids={covers} data-part="card" data-tap-angle={transform ? 8 : undefined} style={{ transform }} />
             <div data-permanent-card="" data-object-id={second} data-part="second" />
             {pile && <div data-group-visual="" data-part="visual" />}
           </div>
@@ -244,6 +246,17 @@ describe("useRailFootprintReserve", () => {
     await askedFor();
     rest();
     expect(padding()).toBe("");
+  });
+
+  it("does not take the next card of a pile for something that came", () => {
+    const view = render(<Seat permanents="1" cards="1,2" covers="1 3" />);
+    look();
+    board = { ...board, card: rect(600, 450, 100, 90) };
+    view.rerender(<Seat permanents="1" cards="3,2" covers="3" />);
+    look();
+    rest();
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true]);
   });
 
   it("sizes once, after the last of a quick series", () => {
