@@ -10332,7 +10332,7 @@ impl<'a> AuraEntryHostJudge<'a> {
 struct AuraEntryKey {
     /// The entry, without the card's id.
     event: ProposedEvent,
-    /// The card, without the fields every new object gets afresh.
+    /// The card, with its storage IDs, incarnation, and timestamp normalized.
     card: Box<GameObject>,
     /// Its most recent move this turn (`FilterProp::ZoneChangedThisTurn`).
     latest_move: Option<(Option<Zone>, Zone)>,
@@ -10352,9 +10352,10 @@ impl AuraEntryKey {
         if let ProposedEvent::ZoneChange { object_id, .. } = &mut event {
             *object_id = ObjectId(0);
         }
-        // CR 400.7 + CR 613.7d: identity, incarnation and timestamp are unique to
-        // an object and replaced as it enters. Every other field is compared, so
-        // a field added later splits groups and never merges them.
+        // CR 400.7 + CR 613.7d: entry assigns a new incarnation and timestamp.
+        // ObjectId and CardId survive the move. Normalize them here and check
+        // individually named cards separately. Every remaining field is compared,
+        // so a field added later splits groups and never merges them.
         let mut card = Box::new(card.clone());
         card.id = ObjectId(0);
         card.card_id = CardId(0);
