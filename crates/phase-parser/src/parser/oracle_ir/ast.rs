@@ -2505,11 +2505,11 @@ pub(crate) enum CostResourceImperativeAst {
     /// The Effect is already fully constructed by try_parse_damage.
     DamageEffect(Box<Effect>),
     /// CR 118.1: `pay {cost}` as an effect verb (mana, life, energy, …) carrying
-    /// the unified `AbilityCost`, plus the resolution-time multiplier when the
-    /// clause scales the cost by a player-chosen amount (`pay any amount of {R}`,
-    /// CR 107.1c + CR 107.3f): lowered to `Effect::PayCost { cost, scale, .. }`;
-    /// `scale` is `Some(Ref(Variable "X"))` only for that clause and `None` for
-    /// every other payment.
+    /// the unified `AbilityCost`, lowered to `Effect::PayCost { cost, scale, .. }`.
+    /// `scale` is the resolution-time multiplier: the bare `Variable "X"` for a
+    /// player-chosen amount (`pay any amount of {R}`, CR 107.1c), a
+    /// count for `pay {1} for each artifact they control` (CR 608.2h), and `None`
+    /// for every other payment.
     Pay {
         cost: AbilityCost,
         scale: Option<QuantityExpr>,
@@ -3234,7 +3234,7 @@ pub(crate) fn with_clause_duration(
 /// is a non-`Option` `Duration` and therefore has no unset sentinel to test. A new
 /// duration-bearing variant whose field DOES have a distinguishable sentinel must be
 /// guarded the same way. (`duration_arms_match_governed_set` pins the 9/5 split.)
-fn apply_duration_to_effect(effect: &mut Effect, duration: &Duration) {
+pub(crate) fn apply_duration_to_effect(effect: &mut Effect, duration: &Duration) {
     // Both gap outcomes are recorded here and applied AFTER the match, so the
     // borrow of `*effect` taken by the arms has ended before it is replaced.
     // CR 608.2c (#8174): the printed cast bound the selected driver cannot carry.
@@ -3370,8 +3370,9 @@ fn apply_duration_to_effect(effect: &mut Effect, duration: &Duration) {
             // `Typed`. An `Or[InZone Hand, InZone Graveyard]` grant would
             // therefore be admitted and silently lose its graveyard leg. Asking
             // `extract_zones() == [Hand]` on a `Typed` target refuses every such
-            // shape instead. No card in the corpus prints one today — the double
-            // parse moves exactly one card — so this costs nothing now, and when
+            // shape instead. No card in the corpus prints one today (the
+            // promotion covers Chandra, Flame's Catalyst and Yusri, Fortune's
+            // Flame), so this costs nothing now, and when
             // such a card appears the gate DECLINES the promotion and leaves the
             // clause on the per-object mechanism rather than lowering it wrong.
             // That is a fallback, not a CR-level refusal: the per-object mechanism
