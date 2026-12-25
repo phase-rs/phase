@@ -10047,25 +10047,25 @@ pub(crate) fn produced_mana_may_be_replaced(state: &GameState) -> bool {
     any_production_watching_replacement(state, |_| true)
 }
 
-/// CR 614.1a + CR 106.12b: whether some replacement applies to mana `source`
-/// could produce for `player`, whatever its type and whether or not the source
-/// is tapped for it.
+/// CR 614.1a + CR 106.12b: whether some replacement applies when an ability of
+/// `source` adds mana of one of `types` for `player`, `tapped_for_mana` when its
+/// activation cost has {T} (CR 106.12).
 pub(crate) fn mana_from_source_may_be_replaced(
     state: &GameState,
     source: ObjectId,
     player: PlayerId,
+    types: &[ManaType],
+    tapped_for_mana: bool,
 ) -> bool {
     produced_mana_may_be_replaced(state)
-        && [false, true].into_iter().any(|tapped_for_mana| {
-            ManaType::ALL.into_iter().any(|mana_type| {
-                let production = ProposedEvent::produce_mana_with_context(
-                    source,
-                    player,
-                    mana_type,
-                    tapped_for_mana,
-                );
-                !find_applicable_replacements(state, &production, replacement_registry()).is_empty()
-            })
+        && types.iter().any(|&mana_type| {
+            let production = ProposedEvent::produce_mana_with_context(
+                source,
+                player,
+                mana_type,
+                tapped_for_mana,
+            );
+            !find_applicable_replacements(state, &production, replacement_registry()).is_empty()
         })
 }
 

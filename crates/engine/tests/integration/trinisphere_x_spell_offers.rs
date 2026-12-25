@@ -166,6 +166,65 @@ fn announce_x(runner: &mut GameRunner, value: u32, highest: u32) {
     runner.act(GameAction::ChooseX { value }).expect("legal X");
 }
 
+/// Casts `spell` for its `option` cost, which must be on offer by name beside the normal one.
+fn choose_option(runner: &mut GameRunner, spell: ObjectId, option: AlternativeCastKeyword) {
+    cast(runner, spell);
+    assert_choice(runner, option);
+    runner
+        .act(GameAction::ChooseAlternativeCast {
+            choice: AlternativeCastDecision::Alternative,
+        })
+        .expect("the option can be chosen");
+}
+
+/// Completes a cast with X = 0 and the first legal targets, if any. No other question may come up.
+fn complete_for_zero(runner: &mut GameRunner, spell: ObjectId) {
+    while runner.state().objects[&spell].zone != Zone::Stack
+        || !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+    {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::ChooseXValue { min, .. } => {
+                assert_eq!(*min, 0);
+                GameAction::ChooseX { value: 0 }
+            }
+            WaitingFor::TargetSelection { .. } => legal_actions(runner.state())
+                .into_iter()
+                .find(|action| !matches!(action, GameAction::CancelCast))
+                .expect("a target, or none, can be chosen"),
+            other => panic!("unexpected question {other:?}"),
+        };
+        runner.act(action).expect("the cast goes on");
+    }
+}
+
+/// Pays for `spell` by sacrificing Krark-Clan Ironworks to itself, and with lands for the rest.
+fn pay_with_ironworks(runner: &mut GameRunner, spell: ObjectId, ironworks: ObjectId) {
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: ironworks,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("a mana ability can be activated during payment");
+    if matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }) {
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![ironworks],
+            })
+            .expect("Krark-Clan Ironworks is an artifact");
+    }
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the cost is payable");
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+    assert_eq!(runner.state().objects[&ironworks].zone, Zone::Graveyard);
+}
+
 fn untapped_lands(runner: &GameRunner) -> usize {
     runner
         .state()
@@ -260,6 +319,11 @@ fn fall_of_the_titans_surge_counts_trinisphere() {
         runner.advance_until_stack_empty();
         assert_eq!(untapped_lands(&runner), lands - 3);
         assert_eq!(offered(&runner, fall), expected, "{lands} lands");
+        if expected {
+            choose_option(&mut runner, fall, AlternativeCastKeyword::Surge);
+            complete_for_zero(&mut runner, fall);
+            assert_eq!(untapped_lands(&runner), 0);
+        }
     }
 }
 
@@ -285,13 +349,7 @@ fn street_spasm_overload_counts_trinisphere() {
 #[test]
 fn street_spasm_overloaded_for_zero_pays_three_mana() {
     let (mut runner, spasm) = board(Untapped, 3, ManaColor::Red, street_spasm);
-    cast(&mut runner, spasm);
-    assert_choice(&runner, AlternativeCastKeyword::Overload);
-    runner
-        .act(GameAction::ChooseAlternativeCast {
-            choice: AlternativeCastDecision::Alternative,
-        })
-        .expect("overload is payable");
+    choose_option(&mut runner, spasm, AlternativeCastKeyword::Overload);
     announce_x(&mut runner, 0, 0);
     assert_eq!(runner.state().objects[&spasm].zone, Zone::Stack);
     assert_eq!(untapped_lands(&runner), 0);
@@ -307,24 +365,74 @@ fn emblazoned_golem_kicked_for_x_counts_trinisphere() {
     );
 }
 
+#[test]
+fn emblazoned_golem_kicked_for_zero_pays_three_mana() {
+    let (mut runner, golem) = board(Untapped, 3, ManaColor::Red, |scenario| {
+        real_card(scenario, P0, "Emblazoned Golem", Zone::Hand)
+    });
+    cast(&mut runner, golem);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalCostChoice { .. }
+    ));
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("the kicker is payable");
+    announce_x(&mut runner, 0, 1);
+    assert_eq!(runner.state().objects[&golem].zone, Zone::Stack);
+    assert_eq!(untapped_lands(&runner), 0);
+}
+
+fn broodguard_elite(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_to_hand(P0, "Broodguard Elite", 0, 0)
+        .from_oracle_text_with_keywords(&["warp"], BROODGUARD_ELITE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{X}{G}{G}"))
+        .with_subtypes(vec!["Insect", "Knight"])
+        .with_color(vec![ManaColor::Green])
+        .id()
+}
+
+#[test]
+fn broodguard_elite_warped_for_zero_pays_three_mana() {
+    let (mut runner, elite) = board(Untapped, 3, ManaColor::Green, broodguard_elite);
+    choose_option(&mut runner, elite, AlternativeCastKeyword::Warp);
+    complete_for_zero(&mut runner, elite);
+    assert_eq!(untapped_lands(&runner), 0);
+}
+
 /// Broodguard Elite costs {G}{G} for X = 0, or {G} with warp ({X}{G}). Defiler of Vigor's
-/// reduction comes before Trinisphere's effect (CR 601.2f).
+/// reduction comes before Trinisphere's effect (CR 601.2f), so warp with 2 life paid still costs
+/// three mana.
 #[test]
 fn broodguard_elite_with_defiler_of_vigor_counts_trinisphere() {
+    let cards = |scenario: &mut GameScenario| {
+        real_card(scenario, P0, "Defiler of Vigor", Zone::Battlefield);
+        broodguard_elite(scenario)
+    };
     assert_offers(
         ManaColor::Green,
-        |scenario| {
-            real_card(scenario, P0, "Defiler of Vigor", Zone::Battlefield);
-            scenario
-                .add_creature_to_hand(P0, "Broodguard Elite", 0, 0)
-                .from_oracle_text_with_keywords(&["warp"], BROODGUARD_ELITE)
-                .with_mana_cost(parse_mtgjson_mana_cost("{X}{G}{G}"))
-                .with_subtypes(vec!["Insect", "Knight"])
-                .with_color(vec![ManaColor::Green])
-                .id()
-        },
+        cards,
         &[(Untapped, 2, false), (Untapped, 3, true), (Absent, 1, true)],
     );
+
+    let (mut runner, elite) = board(Untapped, 3, ManaColor::Green, cards);
+    let life = runner.state().players[0].life;
+    choose_option(&mut runner, elite, AlternativeCastKeyword::Warp);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DefilerPayment { .. }
+        ),
+        "got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("2 life can be paid");
+    complete_for_zero(&mut runner, elite);
+    assert_eq!(runner.state().players[0].life, life - 2);
+    assert_eq!(untapped_lands(&runner), 0);
 }
 
 /// Lantern Flare in hand, a creature to target, and a Mountain.
@@ -347,6 +455,14 @@ fn lantern_flare_cleave_counts_trinisphere() {
         lantern_flare,
         &[(Untapped, 1, false), (Untapped, 2, true), (Absent, 1, true)],
     );
+}
+
+#[test]
+fn lantern_flare_cleaved_for_zero_pays_three_mana() {
+    let (mut runner, flare) = board(Untapped, 2, ManaColor::White, lantern_flare);
+    choose_option(&mut runner, flare, AlternativeCastKeyword::Cleave);
+    complete_for_zero(&mut runner, flare);
+    assert_eq!(untapped_lands(&runner), 0);
 }
 
 /// [`board`] with Nyxborn Hydra in P0's graveyard and Muldrotha, the Gravetide.
@@ -479,7 +595,7 @@ fn nyxborn_hydra_bestow_option_under_lurrus_is_listed_only_when_payable() {
     assert_bestow_is_offered_only_when_payable(HydraCast::LurrusOption);
 }
 
-/// Without the Shaman no cast is payable with two Forests, and either is with three.
+/// Without the Shaman neither cast is payable with two Forests, and one is with three.
 #[test]
 fn nyxborn_hydra_from_the_graveyard_counts_trinisphere() {
     for lurrus in [false, true] {
@@ -515,63 +631,53 @@ fn street_spasm_overloaded_with_krark_clan_ironworks_under_trinisphere() {
         (street_spasm(scenario), ironworks(scenario))
     });
     assert!(offered(&runner, spasm));
-    cast(&mut runner, spasm);
-    assert_choice(&runner, AlternativeCastKeyword::Overload);
-    runner
-        .act(GameAction::ChooseAlternativeCast {
-            choice: AlternativeCastDecision::Alternative,
-        })
-        .expect("overload is payable");
+    choose_option(&mut runner, spasm, AlternativeCastKeyword::Overload);
     announce_x(&mut runner, 0, 1);
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
-        "got {:?}",
-        runner.state().waiting_for
-    );
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: ironworks,
-            ability_index: 0,
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("a mana ability can be activated during payment");
-    if matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }) {
-        runner
-            .act(GameAction::SelectCards {
-                cards: vec![ironworks],
-            })
-            .expect("Krark-Clan Ironworks is an artifact");
-    }
-    runner
-        .act(GameAction::PassPriority)
-        .expect("the cost is payable");
-    assert_eq!(runner.state().objects[&spasm].zone, Zone::Stack);
-    assert_eq!(runner.state().objects[&ironworks].zone, Zone::Graveyard);
+    pay_with_ironworks(&mut runner, spasm, ironworks);
     assert_eq!(untapped_lands(&runner), 0);
 }
 
 /// Two Forests and Krark-Clan Ironworks pay {1}{G}{G}.
 #[test]
 fn nyxborn_hydra_bestowed_with_krark_clan_ironworks_under_trinisphere() {
+    let mut works = None;
     let (mut runner, hydra) = nyxborn_hydra_board(Untapped, 2, |scenario| {
-        ironworks(scenario);
+        works = Some(ironworks(scenario));
     });
-    assert!(offered(&runner, hydra));
-    cast(&mut runner, hydra);
-    assert_choice(&runner, AlternativeCastKeyword::Bestow);
+    choose_option(&mut runner, hydra, AlternativeCastKeyword::Bestow);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChoosePermanentTypeSlot { .. }
+    ) {
+        runner
+            .act(GameAction::ChoosePermanentTypeSlot {
+                slot: CoreType::Enchantment,
+            })
+            .expect("the bestowed spell is an enchantment");
+    }
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .choose_first_legal_target()
+            .expect("Muldrotha can be enchanted");
+    }
+    announce_x(&mut runner, 0, 2);
+    pay_with_ironworks(&mut runner, hydra, works.unwrap());
 }
 
 /// A Plains, a Mountain and Krark-Clan Ironworks make four mana, so the cleave cost {X}{R}{W} is
 /// payable for X up to 2. Only a cleaved cast announces X.
 #[test]
 fn lantern_flare_cleaved_with_krark_clan_ironworks_under_trinisphere() {
-    let (mut runner, flare) = board(Untapped, 1, ManaColor::White, |scenario| {
-        ironworks(scenario);
-        lantern_flare(scenario)
+    let (mut runner, (works, flare)) = board(Untapped, 1, ManaColor::White, |scenario| {
+        (ironworks(scenario), lantern_flare(scenario))
     });
     assert!(offered(&runner, flare));
     cast(&mut runner, flare);
     announce_x(&mut runner, 0, 2);
+    pay_with_ironworks(&mut runner, flare, works);
 }
 
 /// Improvise pays generic mana of the total cost (CR 702.126a), which Trinisphere raises from {B}
@@ -955,6 +1061,16 @@ fn x_spells_are_offered_when_repeated_or_hand_mana_abilities_pay_three() {
                 ("Shaman of Forgotten Ways", Battlefield),
             ],
         ),
+        // Springleaf Drum taps Barbflare Gremlin, which then doubles the Mountain's {R}.
+        (
+            chalice,
+            (1, RED),
+            0,
+            &[
+                ("Barbflare Gremlin", Battlefield),
+                ("Springleaf Drum", Battlefield),
+            ],
+        ),
         // Mana Flare doubles the Forest's {G} and Skirk Prospector adds {R}.
         (
             chalice,
@@ -993,6 +1109,15 @@ fn x_spells_are_not_offered_when_every_mana_ability_falls_short_of_three() {
             (2, BLUE),
             0,
             &[("Urza, Lord High Artificer", Battlefield)],
+        ),
+        // Without a creature, a card in the graveyard, or a creature spell to pay for.
+        (chalice, (2, BLUE), 0, &[("Ashnod's Altar", Battlefield)]),
+        (chalice, (2, BLUE), 0, &[("Molt Tender", Battlefield)]),
+        (
+            chalice,
+            (2, BLUE),
+            0,
+            &[("Shaman of Forgotten Ways", Battlefield)],
         ),
         // Mishra's Workshop's mana can't pay for a sorcery.
         ("Blaze", (1, RED), 0, &[("Mishra's Workshop", Battlefield)]),
@@ -1257,6 +1382,16 @@ fn chalice_of_the_void_is_not_offered_for_mana_effects_that_cannot_apply() {
         (P1, "Badgermole Cub", 0, 3, true),
         (P1, "Mana Reflection", 0, 2, false),
         (P1, "Manabarbs", 0, 2, false),
+        (P1, "Barbflare Gremlin", 0, 2, false),
+        (P1, "Mirari's Wake", 0, 2, false),
+        (P1, "Virtue of Strength", 0, 2, false),
+        (P1, "Ashnod's Altar", 0, 2, false),
+        (P0, "Barbflare Gremlin", 0, 2, false),
+        // For lands that add {C}, for a monarch, for Forests, and for nonland permanents.
+        (P0, "Ultima, Origin of Oblivion", 0, 2, false),
+        (P0, "Regal Behemoth", 0, 2, false),
+        (P0, "Vernal Bloom", 0, 2, false),
+        (P0, "Kinnan, Bonder Prodigy", 0, 2, false),
         (P0, "Badgermole Cub", 0, 2, false),
         (P0, "Badgermole Cub", 1, 1, true),
         (P0, "Mana Reflection", 0, 2, true),
@@ -1346,4 +1481,92 @@ fn set_tapped(runner: &mut GameRunner, permanents: [ObjectId; 2], tapped: bool) 
     for id in permanents {
         runner.state_mut().objects.get_mut(&id).unwrap().tapped = tapped;
     }
+}
+
+/// Barbflare Gremlin ("Whenever a player taps a land for mana, if this creature is tapped, that
+/// player adds one mana of any type that land produced.") adds mana for P0 while it is tapped, as it
+/// stays after attacking in P1's turn.
+#[test]
+fn chalice_of_the_void_is_cast_with_a_tapped_barbflare_gremlin() {
+    let (mut runner, (gremlin, chalice)) = board(Untapped, 2, ManaColor::White, |scenario| {
+        (
+            real_card(scenario, P1, "Barbflare Gremlin", Zone::Battlefield),
+            real_card(scenario, P0, "Chalice of the Void", Zone::Hand),
+        )
+    });
+    assert!(!offered(&runner, chalice));
+    runner.state_mut().objects.get_mut(&gremlin).unwrap().tapped = true;
+    assert!(offered(&runner, chalice));
+    cast(&mut runner, chalice);
+    complete_for_zero(&mut runner, chalice);
+    assert_eq!(untapped_lands(&runner), 0);
+}
+
+/// With Inga and Esika ("Creatures you control have vigilance and '{T}: Add one mana of any color.
+/// Spend this mana only to cast a creature spell.'"), P0 can tap Barbflare Gremlin during the
+/// payment (CR 605.3a). That mana can't pay for an artifact, but then each land makes two.
+#[test]
+fn chalice_of_the_void_is_cast_by_tapping_barbflare_gremlin_during_payment() {
+    let (mut runner, (gremlin, chalice)) = board(Untapped, 2, ManaColor::White, |scenario| {
+        real_card(scenario, P0, "Inga and Esika", Zone::Battlefield);
+        (
+            real_card(scenario, P0, "Barbflare Gremlin", Zone::Battlefield),
+            real_card(scenario, P0, "Chalice of the Void", Zone::Hand),
+        )
+    });
+    assert!(offered(&runner, chalice));
+    cast(&mut runner, chalice);
+    announce_x(&mut runner, 0, 0);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "got {:?}",
+        runner.state().waiting_for
+    );
+    let tap_gremlin = legal_actions(runner.state())
+        .into_iter()
+        .find(|action| {
+            matches!(action, GameAction::ActivateAbility { source_id, .. } if *source_id == gremlin)
+        })
+        .expect("Barbflare Gremlin can be tapped for mana");
+    runner.act(tap_gremlin).expect("the mana ability resolves");
+    while let WaitingFor::ChooseManaColor { .. } = runner.state().waiting_for {
+        let color = legal_actions(runner.state()).remove(0);
+        runner.act(color).expect("a color can be chosen");
+    }
+    assert!(runner.state().objects[&gremlin].tapped);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the lands pay the rest");
+    assert_eq!(runner.state().objects[&chalice].zone, Zone::Stack);
+}
+
+/// Mana Reflection ("If you tap a permanent for mana, it produces twice as much of that mana
+/// instead.") doesn't apply to Blood Pet's sacrifice, nor does Badgermole Cub's trigger, because
+/// neither taps it for mana (CR 106.12). It applies to a land's {T}.
+#[test]
+fn chalice_of_the_void_counts_tapping_effects_only_for_tapped_permanents() {
+    for card in ["Mana Reflection", "Badgermole Cub"] {
+        for (pets, expected) in [(2, false), (3, true)] {
+            let (runner, chalice) = board(Untapped, 0, ManaColor::Black, |scenario| {
+                real_card(scenario, P0, card, Zone::Battlefield);
+                for _ in 0..pets {
+                    real_card(scenario, P0, "Blood Pet", Zone::Battlefield);
+                }
+                real_card(scenario, P0, "Chalice of the Void", Zone::Hand)
+            });
+            assert_eq!(
+                offered(&runner, chalice),
+                expected,
+                "{card}, {pets} Blood Pets"
+            );
+        }
+    }
+
+    let (mut runner, chalice) = board(Untapped, 2, ManaColor::White, |scenario| {
+        real_card(scenario, P0, "Mana Reflection", Zone::Battlefield);
+        real_card(scenario, P0, "Chalice of the Void", Zone::Hand)
+    });
+    cast(&mut runner, chalice);
+    complete_for_zero(&mut runner, chalice);
+    assert_eq!(untapped_lands(&runner), 0);
 }

@@ -28,7 +28,7 @@ use crate::types::card_type::Supertype;
 use crate::types::events::{GameEvent, ManaTapState};
 use crate::types::game_state::{
     CastPaymentMode, GameState, ManaAbilityResume, ProductionOverride, TapsForManaOccurrence,
-    TriggerSourceContext, WaitingFor,
+    WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::keywords::Keyword;
@@ -3385,82 +3385,114 @@ pub(super) fn usable_mana_coverage(
     }
 }
 
-/// CR 605.1b: whether `trigger` could add mana when it resolves. A recipient that is no
-/// target counts as well (Mana Flare: "that player adds one mana of any type that land
-/// produced"), which `mana_abilities::is_triggered_mana_ability_definition` leaves out.
-fn trigger_adds_mana(trigger: &TriggerDefinition) -> bool {
-    use crate::types::ability_visit::{visit_ability_def_scoped, ResolutionScope};
-    use std::ops::ControlFlow;
-
-    trigger.execute.as_deref().is_some_and(|body| {
-        visit_ability_def_scoped(body, ResolutionScope::OwnResolutionOnly, &mut |effect| {
-            if effect.adds_mana_on_resolution() {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        })
-        .is_break()
-    })
-}
-
-/// Mana that no count of `sources`' own abilities includes, `sources` being the permanents
-/// and cards `player` can make mana with: a mana trigger one of them can fire (CR 605.4a),
-/// or a replacement that can apply to what one of them produces (CR 106.12b). An opponent's
-/// Badgermole Cub ("Whenever you tap a creature for mana, add an additional {G}.") or Mana
-/// Reflection does neither.
+/// Mana that no count of `sources`' own abilities includes, `sources` being the mana
+/// abilities of `player`'s permanents and cards: a mana trigger one of them fires (CR 605.4a),
+/// or a replacement that applies to what one of them produces (CR 106.12b). An opponent's
+/// Badgermole Cub ("Whenever you tap a creature for mana, add an additional {G}.") does
+/// neither. An untapped Barbflare Gremlin ("Whenever a player taps a land for mana, if this
+/// creature is tapped, [...]") does only when `player` can tap it for mana first (CR 605.3a).
 fn has_uncounted_mana_effect(
     state: &GameState,
     player: PlayerId,
     sources: &[(ObjectId, usize, AbilityDefinition)],
 ) -> bool {
     use crate::types::ability::DelayedTriggerCondition;
+    use crate::types::events::{ManaAbilityTriggerState, ManaResolutionShare};
     use crate::types::triggers::trigger_mode_observes_mana_event;
 
-    let may_fire = |trigger: &TriggerDefinition, context: &TriggerSourceContext| {
-        // `ManaAdded` triggers read neither the source nor the player.
-        trigger.mode == TriggerMode::ManaAdded
-            || (super::trigger_matchers::valid_player_matches(trigger, state, player, context)
-                && sources.iter().any(|&(id, ..)| {
-                    super::trigger_matchers::taps_for_mana_card_matches(trigger, state, id, context)
-                }))
-    };
-    sources
+    let observers: Vec<ObjectId> = state
+        .battlefield
         .iter()
-        .any(|&(id, ..)| super::replacement::mana_from_source_may_be_replaced(state, id, player))
-        || state
-            .battlefield
-            .iter()
-            .chain(state.command_zone.iter())
-            .filter_map(|id| state.objects.get(id))
-            .any(|object| {
-                let mut triggers = object
+        .copied()
+        .filter(|id| {
+            state.objects.get(id).is_some_and(|object| {
+                object
                     .trigger_definitions
                     .iter_all()
-                    .map(|entry| entry.definition())
-                    // Any other trigger (Manabarbs) adds nothing to this payment.
-                    .filter(|trigger| {
-                        trigger_mode_observes_mana_event(&trigger.mode)
-                            && trigger_adds_mana(trigger)
-                    })
-                    .peekable();
-                triggers.peek().is_some() && {
-                    let context = trigger_source_context_for_latch(state, object);
-                    triggers.any(|trigger| may_fire(trigger, &context))
-                }
+                    .any(|entry| trigger_mode_observes_mana_event(&entry.definition().mode))
             })
-        || state.delayed_triggers.iter().any(|delayed| {
-            matches!(
-                &delayed.condition,
-                DelayedTriggerCondition::WheneverEvent { trigger, .. }
-                    if trigger_mode_observes_mana_event(&trigger.mode)
-                        && delayed
-                            .ability
-                            .trigger_source
-                            .as_ref()
-                            .is_none_or(|context| may_fire(trigger, context))
-            )
         })
+        .collect();
+    // CR 113.6p: a plane's mana trigger (Eloren Wilds) functions in the command zone,
+    // which the resolver of coupled mana triggers doesn't read.
+    let has_command_zone_trigger = state
+        .command_zone
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .any(|object| {
+            super::functioning_abilities::active_trigger_definitions(state, object)
+                .any(|active| trigger_mode_observes_mana_event(&active.definition.mode))
+        });
+    if has_command_zone_trigger && !sources.is_empty() {
+        return true;
+    }
+    // A trigger's condition can become true during the payment, as sources are tapped.
+    let all_tapped = (!observers.is_empty()).then(|| {
+        let mut board = state.clone();
+        for (id, _, ability) in sources {
+            if has_tap_component(&ability.cost) {
+                if let Some(object) = board.objects.get_mut(id) {
+                    object.tapped = true;
+                }
+            }
+        }
+        board
+    });
+    let delayed_trigger_may_fire = |event: &GameEvent| {
+        state.delayed_triggers.iter().any(|delayed| {
+            let DelayedTriggerCondition::WheneverEvent { trigger, .. } = &delayed.condition else {
+                return false;
+            };
+            if !trigger_mode_observes_mana_event(&trigger.mode) {
+                return false;
+            }
+            let Some(matcher) = super::trigger_matchers::trigger_matcher(trigger.mode.clone())
+            else {
+                return true;
+            };
+            delayed
+                .ability
+                .trigger_source
+                .as_ref()
+                .is_none_or(|context| matcher(event, trigger, context, state))
+        })
+    };
+    sources.iter().any(|(id, _, ability)| {
+        let produced = match &*ability.effect {
+            Effect::Mana { produced, .. }
+                if ability.sub_ability.is_none() && adds_fixed_amount(produced) =>
+            {
+                mana_options_from_production(state, player, *id, produced)
+            }
+            _ => ManaType::ALL.to_vec(),
+        };
+        // CR 106.12: only an activation cost with {T} taps a permanent for mana.
+        let taps = has_tap_component(&ability.cost);
+        let tapped = taps.then(|| GameEvent::TappedForMana {
+            player_id: player,
+            source_id: *id,
+            produced: produced.clone(),
+            tap_state: ManaTapState::FromTap,
+        });
+        let resolved = GameEvent::ManaAbilityProduced {
+            player_id: player,
+            source_id: *id,
+            produced: produced.clone(),
+            resolution: ManaResolutionShare::WholeResolution { total: 1 },
+            trigger_state: ManaAbilityTriggerState::Pending,
+        };
+        super::replacement::mana_from_source_may_be_replaced(state, *id, player, &produced, taps)
+            || tapped.iter().chain([&resolved]).any(|event| {
+                [state].into_iter().chain(&all_tapped).any(|board| {
+                    !super::triggers::inline_tap_mana_trigger_abilities(
+                        board,
+                        event,
+                        observers.iter().copied(),
+                    )
+                    .is_empty()
+                }) || delayed_trigger_may_fire(event)
+            })
+    })
 }
 
 /// CR 604.1: sacrificing a permanent can end or start its static ability and so
