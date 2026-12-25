@@ -36,6 +36,7 @@ import { landingSpecFor, type LandingSpec } from "../../../animation/landingSpec
 import type { Aim, CardPose } from "./cardAnchors.ts";
 import type { CardFlightRoute, CommittedBoardFlight, FlightDestination, QuietFlightDrain, RippleLook } from "./cardFlightSpecs.ts";
 import type { EffectHost, SceneEffect, SceneEffectKind } from "./cardVfxScene.ts";
+import { createGrowTile, type GrowTile } from "./growTile.ts";
 import { ROUNDED_BOX_GLSL } from "./glslChunks.ts";
 
 /** The tiers that mount the overlay; `minimal` never does. */
@@ -67,6 +68,8 @@ export const LAND_STATIONARY_OPACITY = 0.002;
 export const LAND_REVEAL_WAIT_MAX_MS = 400;
 export const CARD_FLIGHT_MAX_AWAIT_MS = 4000;
 const SLEEVE_READY_MAX_MS = 100;
+/** How long a card that can grow into its tile waits for the tile's pictures. */
+export const GROW_READY_MAX_MS = 400;
 export const ABANDON_FADE_MS = 150;
 export const LANDING_CROSSFADE_MS = 150;
 /** Frames after the engine commit on which a missing own node abandons. */
@@ -483,6 +486,8 @@ class CardFlightEffect implements CardFlight {
   private handedOff = false;
   private boardReleased = false;
   private firstFrameDrawn = false;
+  /** `undefined` until the card is due to leave; `null` when it does not grow. */
+  private grow: GrowTile | null | undefined;
 
   constructor(
     private readonly host: EffectHost,
@@ -620,7 +625,8 @@ class CardFlightEffect implements CardFlight {
         const loadingSleeves = this.startBack?.image.loading || this.endBack?.image.loading;
         if (
           nowMs >= this.flightStartMs &&
-          (!loadingSleeves || nowMs >= this.flightStartMs + SLEEVE_READY_MAX_MS)
+          (!loadingSleeves || nowMs >= this.flightStartMs + SLEEVE_READY_MAX_MS) &&
+          (this.startGrow()?.poll() !== "wait" || nowMs >= this.flightStartMs + GROW_READY_MAX_MS)
         ) {
           this.leaveRest();
           return this.params.board ? this.flyBoard(nowMs, this.params.board.mode) : this.fly(nowMs, this.flightStartMs);
@@ -642,6 +648,23 @@ class CardFlightEffect implements CardFlight {
     }
   }
 
+  // A permanent's card turns into its battlefield tile on the way, when the
+  // picture it shows lines up with the tile.
+  private startGrow(): GrowTile | null {
+    if (this.grow === undefined) {
+      const face = this.params.front?.image;
+      this.grow = this.params.board?.mode === "resolve-permanent" && face instanceof HTMLImageElement
+        ? createGrowTile(this.objectId, face)
+        : null;
+    }
+    return this.grow;
+  }
+
+  private dropGrow() {
+    this.grow?.dispose();
+    this.grow = null;
+  }
+
   /** Board flights already have an authorized, committed destination. Use
    * the same low arc and set-down as Classic, not the uncommitted hold path. */
   private flyBoard(nowMs: number, mode: CommittedBoardFlight["mode"]): boolean {
@@ -651,12 +674,14 @@ class CardFlightEffect implements CardFlight {
     if (this.boardStartMs === undefined) {
       this.boardStartMs = nowMs;
       if (mode === "resolve-permanent") this.landing = landingSpecFor(this.objectId);
+      // Decided at take-off: a tile not ready by now flies as a card.
+      if (this.grow && this.grow.poll() !== "grow") this.dropGrow();
     }
     if (this.params.board?.timing) this.params.board.timing.startedAtMs ??= this.boardStartMs;
     const elapsed = nowMs - this.boardStartMs;
     const duration = boardFlightMs(mode) * pace;
     const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * pace : 0;
-    const { t, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = boardFlightFrame(mode, from, aim.pose, elapsed, duration, pressMs, this.landing);
+    const { t, progress, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = boardFlightFrame(mode, from, aim.pose, elapsed, duration, pressMs, this.landing);
     if (!this.reachedMidpoint && t >= 0.5) {
       this.reachedMidpoint = true;
       this.updateBack();
@@ -673,8 +698,15 @@ class CardFlightEffect implements CardFlight {
       this.touchedDown = true;
       this.params.onTouchdown?.(this.landing);
     }
+    if (this.grow) {
+      const origin = this.host.canvasOrigin();
+      this.card.visible = !this.grow.paint({
+        x: x + origin.left, y: y + origin.top, angleDeg, scaleX, scaleY, flip, t, progress, from, toWidth: aim.pose.w,
+      });
+    }
     if (elapsed >= duration + pressMs) {
       // Release the commit owner's veil at landing, before dispose or any later reveal.
+      this.grow?.finish();
       this.release("land", { kind: "fading", startMs: nowMs, durationMs: 0, frame });
       return false;
     }
@@ -933,6 +965,7 @@ class CardFlightEffect implements CardFlight {
   }
 
   dispose(cancelled = false) {
+    this.grow?.dispose();
     this.leaveRest();
     this.host.scene.remove(this.card);
     this.card.material.dispose();

@@ -129,6 +129,7 @@ export function boardFlightFrame(
   const press = Math.max(0, down < peak ? down / peak : (1 - down) / (1 - peak));
   return {
     t,
+    progress,
     x: from.x + (to.x - from.x) * progress,
     y: from.y + (to.y - from.y) * progress - lift * swell,
     w: from.w + (to.w - from.w) * progress,

@@ -46,6 +46,7 @@ import type {
 import { stepLandings } from "../../animation/stepLandings.ts";
 import type { StepEffect } from "../../animation/types.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
+import { useWarmGrowPrintings } from "../../hooks/useWarmGrowPrintings.ts";
 import { getPerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -549,6 +550,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   }, []);
 
   useEffect(() => director.attachPresenter(), []);
+  useWarmGrowPrintings();
 
   // A batch made only of all-targets-illegal reports has no timed step, so it
   // is presented synchronously before its snapshot commits instead of waiting

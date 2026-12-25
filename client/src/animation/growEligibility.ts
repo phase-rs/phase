@@ -50,26 +50,42 @@ function isPlainModernFramePrinting(printing: PrintingEntry): boolean {
   return true;
 }
 
+/** Whether two Scryfall addresses, of any size, are the same picture. */
+export function sameCardPicture(a: string, b: string): boolean {
+  const identity = scryfallImageIdentity(a);
+  return identity !== null && identity === scryfallImageIdentity(b);
+}
+
+/** `unknown` while the card could grow but its printing list is not loaded. */
+export type GrowVerdict = "grow" | "today" | "unknown";
+
+export function growVerdict(
+  objectId: ObjectId,
+  shownImageUrl: string | null,
+): GrowVerdict {
+  if (usePreferencesStore.getState().battlefieldCardDisplay !== "art_crop") return "today";
+  if (skipsDrawMotion()) return "today";
+  const obj = useGameStore.getState().gameState?.objects[objectId];
+  if (!obj || obj.face_down) return "today";
+  if (obj.display_source === "Token"
+    || (obj.is_token === true && obj.display_source !== "Card")) return "today";
+  if (!hasNormalSingleFaceLayout(obj)) return "today";
+  const identity = scryfallImageIdentity(shownImageUrl);
+  if (!identity) return "today";
+  const oracleId = oracleIdFor(obj);
+  if (!oracleId) return "today";
+  const printings = residentOraclePrintings(oracleId);
+  if (!printings) return "unknown";
+  const printing = printings.find((entry) =>
+    entry.faces.some((face) => scryfallImageIdentity(face.normal) === identity));
+  return printing !== undefined && isPlainModernFramePrinting(printing) ? "grow" : "today";
+}
+
 export function growsIntoTile(
   objectId: ObjectId,
   shownImageUrl: string | null,
 ): boolean {
-  if (usePreferencesStore.getState().battlefieldCardDisplay !== "art_crop") return false;
-  if (skipsDrawMotion()) return false;
-  const obj = useGameStore.getState().gameState?.objects[objectId];
-  if (!obj || obj.face_down) return false;
-  if (obj.display_source === "Token"
-    || (obj.is_token === true && obj.display_source !== "Card")) return false;
-  if (!hasNormalSingleFaceLayout(obj)) return false;
-  const identity = scryfallImageIdentity(shownImageUrl);
-  if (!identity) return false;
-  const oracleId = oracleIdFor(obj);
-  if (!oracleId) return false;
-  const printings = residentOraclePrintings(oracleId);
-  if (!printings || printings.length === 0) return false;
-  const printing = printings.find((entry) =>
-    entry.faces.some((face) => scryfallImageIdentity(face.normal) === identity));
-  return printing !== undefined && isPlainModernFramePrinting(printing);
+  return growVerdict(objectId, shownImageUrl) === "grow";
 }
 
 export function warmGrowPrintings(objectId: ObjectId): void {
