@@ -24,7 +24,7 @@ interface Box {
  * records (M, L, H, V, C, S, Q, A, Z). Curve extrema are solved analytically
  * and arcs are converted to their centre parameterisation.
  */
-function pathBBox(d: string): Box {
+function pathBBox(d: string, visit?: (px: number, py: number) => void): Box {
   const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) ?? [];
   let i = 0;
   let cmd = "";
@@ -35,6 +35,7 @@ function pathBBox(d: string): Box {
 
   const num = () => Number(tokens[i++]);
   const add = (px: number, py: number) => {
+    visit?.(px, py);
     minX = Math.min(minX, px);
     maxX = Math.max(maxX, px);
     minY = Math.min(minY, py);
@@ -48,6 +49,7 @@ function pathBBox(d: string): Box {
   };
   const addCubic = (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, x3: number, y3: number) => {
     add(x3, y3);
+    for (let k = 1; visit && k < 100; k++) visit(cubicAt(k / 100, x0, x1, x2, x3), cubicAt(k / 100, y0, y1, y2, y3));
     const axes: [number, number, number, number, (v: number) => void][] = [
       [x0, x1, x2, x3, addExtremeX],
       [y0, y1, y2, y3, addExtremeY],
@@ -73,6 +75,10 @@ function pathBBox(d: string): Box {
   };
   const addQuadratic = (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) => {
     add(x2, y2);
+    for (let k = 1; visit && k < 100; k++) {
+      const t = k / 100, mt = 1 - t;
+      visit(mt * mt * x0 + 2 * mt * t * x1 + t * t * x2, mt * mt * y0 + 2 * mt * t * y1 + t * t * y2);
+    }
     const axes: [number, number, number, (v: number) => void][] = [
       [x0, x1, x2, addExtremeX],
       [y0, y1, y2, addExtremeY],
@@ -130,6 +136,10 @@ function pathBBox(d: string): Box {
     if (!sweep && delta > 0) delta -= 2 * Math.PI;
     if (sweep && delta < 0) delta += 2 * Math.PI;
     const end = theta1 + delta;
+    for (let k = 1; visit && k < 100; k++) {
+      const t = theta1 + (delta * k) / 100;
+      visit(cx + rx * cosP * Math.cos(t) - ry * sinP * Math.sin(t), cy + rx * sinP * Math.cos(t) + ry * cosP * Math.sin(t));
+    }
     const tx = Math.atan2(-ry * sinP, rx * cosP);
     const ty = Math.atan2(ry * cosP, rx * sinP);
     for (const base of [tx, tx + Math.PI, ty, ty + Math.PI]) {
@@ -194,6 +204,11 @@ function pathBBox(d: string): Box {
 
 const ART_CENTRE = 12;
 
+/** Distance from the art centre to a point after it is moved, along both axes together. */
+function movedReach(x: number, y: number, move?: { x: number; y: number }) {
+  return Math.abs(x + (move?.x ?? 0) - ART_CENTRE) + Math.abs(y + (move?.y ?? 0) - ART_CENTRE);
+}
+
 describe("keyword icon art centring", () => {
   it("centres every plain drawing and both quality outlines on the 24-unit art centre", () => {
     const failures: string[] = [];
@@ -234,6 +249,31 @@ describe("keyword icon art centring", () => {
         if (Math.abs(x + offset.x - wanted.x) > 0.35 || Math.abs(y + offset.y - wantedY) > 0.2) {
           failures.push(`${shape}:${quality}: centre (${(x + offset.x).toFixed(2)}, ${(y + offset.y).toFixed(2)}), expected (${wanted.x}, ${wantedY})`);
         }
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it("keeps every plain drawing in the granted diamond within the reach it had uncentred", () => {
+    // The gold line's inner edge is 14.98 art units from the middle: a drawing may reach
+    // no farther, nor farther than it reached without any offset.
+    const failures: string[] = [];
+    for (const [name, art] of Object.entries(MARKER_ART as Record<string, MarkerArt>)) {
+      const move = art.diamondOffset ?? art.offset;
+      let uncentred = 0, ordinary = 0, diamond = 0;
+      pathBBox(art.path, (x, y) => {
+        uncentred = Math.max(uncentred, movedReach(x, y));
+        ordinary = Math.max(ordinary, movedReach(x, y, art.offset));
+        diamond = Math.max(diamond, movedReach(x, y, move));
+      });
+      const limit = Math.max(14.98, uncentred);
+      // The chosen moves sit on the 0.01 allowance, so leave room for floating-point rounding.
+      const bound = limit + 0.01 + 1e-9;
+      if (diamond > bound) {
+        failures.push(`${name}: diamond reaches ${diamond.toFixed(4)}, limit ${limit.toFixed(4)}`);
+      }
+      if (art.diamondOffset !== undefined && ordinary <= bound) {
+        failures.push(`${name}: has a diamond move although its ordinary move stays within ${limit.toFixed(4)}`);
       }
     }
     expect(failures).toEqual([]);

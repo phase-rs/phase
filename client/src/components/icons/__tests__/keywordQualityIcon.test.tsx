@@ -103,6 +103,14 @@ describe("keyword quality drawings", () => {
     }
   });
 
+  it("moves a granted plain drawing by its diamond offset and a printed one by its ordinary offset", () => {
+    for (const [diamond, transform] of [[true, "translate(0 -0.01)"], [false, "translate(0 -2)"]] as const) {
+      const { container, unmount } = render(<KeywordMarker keyword="Dethrone" diamond={diamond} />);
+      expect(container.querySelector("[data-keyword-icon] svg > path")).toHaveAttribute("transform", transform);
+      unmount();
+    }
+  });
+
   it("lets a wide outline or a lowered shield reach past the art box, which would cut it off", () => {
     for (const [keyword, diamond, overflow] of [
       [artifactProtection, false, "visible"], [artifactProtection, true, "visible"],

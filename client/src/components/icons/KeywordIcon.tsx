@@ -83,7 +83,7 @@ export function KeywordDrawing({ keyword, diamond }: { keyword: Keyword; diamond
     <path
       d={spec.path}
       fillRule={spec.evenOdd ? "evenodd" : "nonzero"}
-      transform={markerArtTransform(spec.offset)}
+      transform={markerArtTransform(diamond ? spec.diamondOffset ?? spec.offset : spec.offset)}
     />
   );
 }

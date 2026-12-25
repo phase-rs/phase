@@ -180,6 +180,7 @@ const database = {
   plains: printedCard("p", "plains"),
   "silver knight": printedCard("s", "silver knight"),
   "apostle's blessing": printedCard("a", "apostle's blessing"),
+  "marchesa, the black rose": printedCard("m", "marchesa, the black rose"),
 } as const;
 type CardKey = keyof typeof database;
 const identities: Record<CardKey, { cardId: number; color: string[] }> = {
@@ -205,6 +206,7 @@ const identities: Record<CardKey, { cardId: number; color: string[] }> = {
   plains: { cardId: 20, color: [] },
   "silver knight": { cardId: 21, color: ["White"] },
   "apostle's blessing": { cardId: 22, color: ["White"] },
+  "marchesa, the black rose": { cardId: 23, color: ["Blue", "Black", "Red"] },
 };
 
 const SERRA = 101;
@@ -473,15 +475,20 @@ async function markerPaint(marker: Locator) {
   }, shots);
 }
 
-/** The marker at the floor and at the ceiling of its size clamp: no gold changes under the drawing. */
-async function expectWholeInFrame(trigger: Locator, marker: Locator) {
+/** The marker sizes at the floor and at the ceiling of its clamp. */
+async function markerSizes(trigger: Locator): Promise<number[]> {
   // The strip's marker is one em: 11px is the floor of its clamp; the other size is its ceiling at this scale.
   const ceiling = await trigger.evaluate((element) => {
     const root = getComputedStyle(document.documentElement);
     return 24 * (Number.parseFloat(getComputedStyle(element).getPropertyValue("--deco-scale") || root.getPropertyValue("--screen-scale")) || 1);
   });
   expect(ceiling).toBeGreaterThan(24);
-  for (const size of [11, ceiling]) {
+  return [11, ceiling];
+}
+
+/** The marker at the floor and at the ceiling of its size clamp: no gold changes under the drawing. */
+async function expectWholeInFrame(trigger: Locator, marker: Locator) {
+  for (const size of await markerSizes(trigger)) {
     await test.step(`${size}px marker`, async () => {
       await trigger.evaluate((element, px) => { (element as HTMLElement).style.fontSize = `${px}px`; }, size);
       await expect.poll(async () => Math.round((await marker.boundingBox())!.width)).toBe(Math.round(size));
@@ -492,6 +499,38 @@ async function expectWholeInFrame(trigger: Locator, marker: Locator) {
       expect(paint.height).toBeGreaterThan(0.45);
     });
   }
+}
+
+/** White drawing pixels that sit beyond the outer edge of the gold diamond. */
+async function whitePixelsOutsideDiamond(marker: Locator) {
+  const drawing = marker.locator("[data-keyword-icon]");
+  const shot = async (visibility: "hidden" | "visible") => {
+    await drawing.evaluate((element, value) => { (element as SVGElement).style.visibility = value; }, visibility);
+    return (await marker.screenshot()).toString("base64");
+  };
+  const shots = [await shot("hidden"), await shot("visible")];
+  return marker.page().evaluate(async ([frameOnly, drawn]) => {
+    const pixels = async (data: string) => {
+      const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+      const context = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, image.width, image.height);
+    };
+    const before = await pixels(frameOnly), after = await pixels(drawn);
+    const { width, height } = before;
+    const outside: [number, number][] = [];
+    for (let i = 0; i < before.data.length; i += 4) {
+      const changed = [0, 1, 2].some((c) => Math.abs(before.data[i + c] - after.data[i + c]) > 24);
+      // The drawing is white; the gold frame and dark field are not.
+      if (!changed || Math.min(after.data[i], after.data[i + 1], after.data[i + 2]) < 200) continue;
+      const x = (i / 4) % width, y = Math.floor(i / 4 / width);
+      // The marker's 32-unit grid: a 2-unit stroke centred on |x - 16| + |y - 16| = 15
+      // reaches sqrt(2) farther along both axes at its outer edge.
+      const gridX = ((x + 0.5) / width) * 32, gridY = ((y + 0.5) / height) * 32;
+      if (Math.abs(gridX - 16) + Math.abs(gridY - 16) > 15 + Math.SQRT2) outside.push([x, y]);
+    }
+    return outside;
+  }, shots);
 }
 
 test.describe("a granted quality shield", () => {
@@ -545,6 +584,36 @@ test.describe("a granted quality shield", () => {
     const marker = trigger.locator('[data-marker-shape="diamond"]');
     await expect(marker).toBeVisible();
     await expectWholeInFrame(trigger, marker);
+  });
+});
+
+test.describe("a granted ordinary keyword", () => {
+  test.use({ deviceScaleFactor: 4 });
+
+  test("keeps the Dethrone crown inside the diamond's outer edge", async ({ page }) => {
+    const [bears, marchesa] = [345, 346];
+    await page.setViewportSize({ width: 3840, height: 2160 });
+    await loadBoard(page, 2, {
+      customize: (state) => {
+        state.objects[bears] = boardObject("grizzly bears", bears, 0, "Battlefield");
+        state.objects[marchesa] = boardObject("marchesa, the black rose", marchesa, 0, "Battlefield", { timestamp: 2 });
+        for (const id of [SERRA, WALL, MEMORIAL]) delete state.objects[id];
+        state.battlefield = [bears, marchesa, bearOf(1)];
+        Object.assign(state, { next_timestamp: 3, ring_bearer: {} });
+      },
+    });
+    const trigger = keywordTrigger(page, bears);
+    const marker = trigger.locator('[data-marker-shape="diamond"]');
+    await expect(marker).toBeVisible();
+    await page.mouse.move(0, 0);
+    // The crown already touches the gold line without an offset, so only the outer edge is checked.
+    for (const size of await markerSizes(trigger)) {
+      await test.step(`${size}px marker`, async () => {
+        await trigger.evaluate((element, px) => { (element as HTMLElement).style.fontSize = `${px}px`; }, size);
+        await expect.poll(async () => Math.round((await marker.boundingBox())!.width)).toBe(Math.round(size));
+        expect(await whitePixelsOutsideDiamond(marker)).toEqual([]);
+      });
+    }
   });
 });
 
