@@ -17,7 +17,9 @@ use super::card_printing::SharedPrinting;
 use super::card_type::{CardType, CoreType, Supertype};
 use super::display_only::DisplayOnly;
 pub use super::event_kinds::{ActivatedAbilityKind, BendingType, ClashResult, PlayerActionKind};
-use super::game_state::{InstructionLead, LKISnapshot, TriggerSourceContext, ZoneChangeRecord};
+use super::game_state::{
+    DamageKind, InstructionLead, LKISnapshot, TriggerSourceContext, ZoneChangeRecord,
+};
 use super::identifiers::{
     CardId, ObjectId, ObjectIdentityBinding, ObjectIncarnationRef, TrackedSetId,
 };
@@ -1357,18 +1359,43 @@ impl LibraryPileDisclosure {
     }
 }
 
-/// CR 615.13: one source's share of the damage a [`GameEvent::DamagePrevented`]
-/// reports. Display only.
+/// CR 615.13: one source's share, of one kind, of the damage a
+/// [`GameEvent::DamagePrevented`] reports. Display only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreventedHit {
     pub source_id: ObjectId,
     pub amount: u32,
+    /// CR 120.2a + CR 120.2b: what this share would have been dealt as. Absent when
+    /// unknown (saved or sent by an older build).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<DamageKind>,
+    /// CR 615.6: how many portions of this source's damage this shield brought to 0.
+    /// Portions redirected onto one recipient count separately, although what is left
+    /// of them is dealt as one hit. 0 = the rest is reported elsewhere. Absent when
+    /// unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u32>,
 }
 
 impl PreventedHit {
-    /// The breakdown of a prevention that stopped one source's damage.
-    pub(crate) fn alone(source_id: ObjectId, amount: u32) -> DisplayOnly<im::Vector<Self>> {
-        DisplayOnly::new(im::vector![Self { source_id, amount }])
+    /// One debit of `amount`; `rest` is what the hit still has after it.
+    pub(crate) fn of(source_id: ObjectId, amount: u32, rest: u32, is_combat: bool) -> Self {
+        Self {
+            source_id,
+            amount,
+            kind: Some(DamageKind::from_combat(is_combat)),
+            ended: Some(u32::from(amount > 0 && rest == 0)),
+        }
+    }
+
+    /// The breakdown of a prevention that is one debit.
+    pub(crate) fn alone(
+        source_id: ObjectId,
+        amount: u32,
+        rest: u32,
+        is_combat: bool,
+    ) -> DisplayOnly<im::Vector<Self>> {
+        DisplayOnly::new(im::vector![Self::of(source_id, amount, rest, is_combat)])
     }
 }
 

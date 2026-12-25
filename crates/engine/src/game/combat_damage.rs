@@ -10390,10 +10390,7 @@ mod tests {
         DisplayOnly::new(
             sources
                 .iter()
-                .map(|&source| PreventedHit {
-                    source_id: ObjectId(source),
-                    amount: 1,
-                })
+                .map(|&source| PreventedHit::of(ObjectId(source), 1, 0, true))
                 .collect(),
         )
     }

@@ -7943,7 +7943,7 @@ mod tests {
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
             // Filled in, and still nothing a qualifier may read.
-            hits: crate::types::events::PreventedHit::alone(source, 3),
+            hits: crate::types::events::PreventedHit::alone(source, 3, 0, true),
             is_combat: crate::types::display_only::DisplayOnly::new(Some(true)),
         };
         let ctx = test_trigger_source_context(&state, source);

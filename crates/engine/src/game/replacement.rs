@@ -40,6 +40,7 @@ use crate::types::ability::{
 use crate::types::ability::{DamageGuardReading, SettledDamageGuard};
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::{GameEvent, PreventedHit};
+use crate::types::game_state::add_prevented_share;
 use crate::types::game_state::{
     CastingVariant, CombatPreventionTally, DrainStatus, GameState, HeldBatchRider, LiminalEntry,
     LiminalEntryKind, NamedChoiceSource, NamedChoiceSourceBinding, ParentTargetOccurrences,
@@ -3811,6 +3812,8 @@ pub(crate) fn shield_rider_reflects_per_event(state: &GameState, rid: Replacemen
 /// the post-batch aggregate must name each of them rather than re-derive one
 /// from the filter.
 ///
+/// `rest` is what the hit still has after this debit; only the display shares read it.
+///
 /// Returns whether the amount was accumulated (tally active and nonzero).
 /// Callers store that in `accumulated_in_batch` so the shared emit block
 /// defers the public `DamagePrevented` to the post-batch aggregate in
@@ -3827,6 +3830,7 @@ pub(crate) fn accumulate_batch_prevention(
     source: ObjectId,
     recipient: &TargetRef,
     prevented_amount: u32,
+    rest: u32,
     is_combat: bool,
 ) -> bool {
     if prevented_amount == 0 {
@@ -3835,15 +3839,17 @@ pub(crate) fn accumulate_batch_prevention(
     let Some(tally) = state.combat_prevention_tally.as_mut() else {
         return false;
     };
+    // Clamped like `amount` below, so the two always agree.
+    let mut hits = PreventedShares::new();
+    add_prevented_share(
+        &mut hits,
+        PreventedHit::of(source, prevented_amount, rest, is_combat),
+    );
     let prevented = PreventedDamage {
         amount: u32_to_i32_saturating(prevented_amount),
         damage_source: Some(source),
         runtime_execute: None,
-        // Clamped like `amount` above, so the two always agree.
-        hits: DisplayOnly::new(PreventedShares::unit(
-            source,
-            prevented_amount.min(i32::MAX as u32),
-        )),
+        hits: DisplayOnly::new(hits),
         is_combat: DisplayOnly::new(Some(is_combat)),
     };
     match tally.entry((applied_key, recipient.clone())) {
@@ -3907,6 +3913,7 @@ fn debit_next_prevention(
     target: &TargetRef,
     capacity: u32,
     prevented: u32,
+    rest: u32,
     is_combat: bool,
 ) -> bool {
     let remaining = capacity
@@ -3917,7 +3924,7 @@ fn debit_next_prevention(
         key.as_replacement_id(),
         (remaining > 0).then_some(PreventionAmount::Next(remaining)),
     );
-    if !accumulate_batch_prevention(state, key, source, target, prevented, is_combat) {
+    if !accumulate_batch_prevention(state, key, source, target, prevented, rest, is_combat) {
         return false;
     }
     if let Some(handle) = rider {
@@ -4496,6 +4503,7 @@ fn damage_done_applier(
                             source_id,
                             &target,
                             prevented,
+                            new_amount,
                             is_combat,
                         );
                     }
@@ -4507,7 +4515,9 @@ fn damage_done_applier(
                                 source_id,
                                 target: target.clone(),
                                 amount: prevented,
-                                hits: PreventedHit::alone(source_id, prevented),
+                                hits: PreventedHit::alone(
+                                    source_id, prevented, new_amount, is_combat,
+                                ),
                                 is_combat: DisplayOnly::new(Some(is_combat)),
                             });
                         }
@@ -4715,6 +4725,7 @@ fn damage_done_applier(
                         source_id,
                         &target,
                         prevented_amount,
+                        0,
                         is_combat,
                     ) {
                         accumulated_in_batch = true;
@@ -4748,6 +4759,7 @@ fn damage_done_applier(
                         source_id,
                         &target,
                         prevented_amount,
+                        dmg - prevented_amount,
                         is_combat,
                     ) {
                         accumulated_in_batch = true;
@@ -4762,6 +4774,7 @@ fn damage_done_applier(
                         &target,
                         n,
                         prevented_amount,
+                        dmg - prevented_amount,
                         is_combat,
                     );
                     result = if dmg <= n {
@@ -4822,7 +4835,12 @@ fn damage_done_applier(
                         source_id,
                         target,
                         amount: prevented_amount,
-                        hits: PreventedHit::alone(source_id, prevented_amount),
+                        hits: PreventedHit::alone(
+                            source_id,
+                            prevented_amount,
+                            dmg - prevented_amount,
+                            is_combat,
+                        ),
                         is_combat: DisplayOnly::new(Some(is_combat)),
                     });
                 }
@@ -4886,7 +4904,15 @@ fn damage_done_applier(
             // accumulator (tuple key + parked-record write-back), not the
             // bare-key inline tally upstream's fork uses.
             let accumulated_in_batch = if !reflects_per_event {
-                accumulate_batch_prevention(state, applied_key, source_id, &target, dmg, is_combat)
+                accumulate_batch_prevention(
+                    state,
+                    applied_key,
+                    source_id,
+                    &target,
+                    dmg,
+                    0,
+                    is_combat,
+                )
             } else {
                 false
             };
@@ -4900,7 +4926,7 @@ fn damage_done_applier(
                     source_id,
                     target: target.clone(),
                     amount: dmg,
-                    hits: PreventedHit::alone(source_id, dmg),
+                    hits: PreventedHit::alone(source_id, dmg, 0, is_combat),
                     is_combat: DisplayOnly::new(Some(is_combat)),
                 });
             }
@@ -5593,6 +5619,7 @@ fn apply_shield_counter_replacement(
                 source_id,
                 &target,
                 amount,
+                0,
                 is_combat,
             ) {
                 return Err(ApplyResult::Prevented);
@@ -5603,7 +5630,7 @@ fn apply_shield_counter_replacement(
                     source_id,
                     target,
                     amount,
-                    hits: PreventedHit::alone(source_id, amount),
+                    hits: PreventedHit::alone(source_id, amount, 0, is_combat),
                     is_combat: DisplayOnly::new(Some(is_combat)),
                 });
                 Err(ApplyResult::Prevented)
@@ -9480,6 +9507,7 @@ fn commit_prevention_point(
         &leg.target,
         capacity,
         1,
+        remaining,
         leg.is_combat,
     );
     debug_assert!(accumulated);
@@ -9665,13 +9693,15 @@ fn commit_damage_amount(
             if substitute {
                 return apply(event, rid, state, events);
             }
-            for &share in prevention.iter().flatten() {
+            // One share per member, in member order (`prevention_shares`).
+            for (member, &share) in offer.members.iter().zip(prevention.iter().flatten()) {
                 accumulate_batch_prevention(
                     state,
                     key,
                     anchor.source,
                     &anchor.target,
                     share,
+                    member.leg.amount - share,
                     anchor.is_combat,
                 );
             }
@@ -27180,7 +27210,8 @@ mod tests {
     use crate::types::actions::GameAction;
     use crate::types::card_type::CoreType;
     use crate::types::game_state::{
-        DamageRecord, GameState, LiminalEntry, ManaSpentSourceSnapshot,
+        prevented_hits, prevented_shares, DamageKind, DamageRecord, GameState, LiminalEntry,
+        ManaSpentSourceSnapshot,
     };
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::keywords::Keyword;
@@ -38196,7 +38227,7 @@ mod tests {
         assert!(
             events.iter().any(|e| matches!(e,
                 GameEvent::DamagePrevented { amount: 2, hits, is_combat, .. }
-                    if hits.get().iter().map(|hit| (hit.source_id, hit.amount)).eq([(ObjectId(50), 2)])
+                    if hits.get().iter().copied().eq([PreventedHit::of(ObjectId(50), 2, 3, false)])
                         && *is_combat.get() == Some(false))),
             "prevention provenance must emit DamagePrevented for the prevented 2"
         );
@@ -38499,6 +38530,108 @@ mod tests {
             .any(|event| matches!(event, GameEvent::DamagePrevented { amount: 3, .. })));
     }
 
+    /// Source, amount, kind and ended portions of one share.
+    type ShownHit = (u64, u32, Option<DamageKind>, Option<u32>);
+
+    fn shown_hits(shares: &PreventedShares) -> Vec<ShownHit> {
+        prevented_hits(shares)
+            .iter()
+            .map(|hit| (hit.source_id.0, hit.amount, hit.kind, hit.ended))
+            .collect()
+    }
+
+    /// What one 5-damage hit from `ObjectId(50)` records under `apply`: once emitted on the
+    /// spot, once tallied in a batch.
+    fn shares_of_one_hit(
+        shield: Vec<ReplacementDefinition>,
+        apply: impl Fn(ProposedEvent, ReplacementId, &mut GameState, &mut Vec<GameEvent>),
+    ) -> [Vec<ShownHit>; 2] {
+        [false, true].map(|batched| {
+            let mut state = test_state_with_damage_repl(ObjectId(10), P0, shield.clone());
+            state.combat_prevention_tally = batched.then(Default::default);
+            let mut events = Vec::new();
+            let rid = ReplacementId {
+                source: ObjectId(10),
+                index: 0,
+            };
+            apply(damage_event(5), rid, &mut state, &mut events);
+            let shares = if batched {
+                let tally = state.combat_prevention_tally.unwrap();
+                assert_eq!((tally.len(), events.len()), (1, 0));
+                tally.into_values().next().unwrap().hits.get().clone()
+            } else {
+                let [GameEvent::DamagePrevented { hits, .. }] = &events[..] else {
+                    panic!("expected one prevention, got {events:?}");
+                };
+                prevented_shares(hits.get())
+            };
+            shown_hits(&shares)
+        })
+    }
+
+    /// CR 615.6: "all but 1" leaves 1 of the hit, so the shield did not end it.
+    #[test]
+    fn an_all_but_shield_reports_the_hit_as_not_ended() {
+        let shield =
+            make_repl(ReplacementEvent::DamageDone).prevention_shield(PreventionAmount::AllBut(1));
+        let got = shares_of_one_hit(vec![shield], |event, rid, state, events| {
+            damage_done_applier(event, rid, state, events);
+        });
+        let share = vec![(50, 4, Some(DamageKind::Noncombat), Some(0))];
+        assert_eq!(got, [share.clone(), share]);
+    }
+
+    /// CR 615.8: a one-shot shield prevents the whole instance.
+    #[test]
+    fn a_one_shot_shield_reports_the_hit_as_ended() {
+        let mut shield = make_repl(ReplacementEvent::DamageDone);
+        shield.shield_kind = ShieldKind::PreventionOneShot;
+        let got = shares_of_one_hit(vec![shield], |event, rid, state, events| {
+            damage_done_applier(event, rid, state, events);
+        });
+        let share = vec![(50, 5, Some(DamageKind::Noncombat), Some(1))];
+        assert_eq!(got, [share.clone(), share]);
+    }
+
+    /// CR 702.16e: protection prevents all of the hit.
+    #[test]
+    fn protection_reports_the_hit_as_ended() {
+        let quality = MatchedProtectionQuality::Color(ManaColor::Red);
+        let got = shares_of_one_hit(Vec::new(), |event, rid, state, events| {
+            assert!(apply_protection_replacement(state, event, rid, quality, events).is_err());
+        });
+        let share = vec![(50, 5, Some(DamageKind::Noncombat), Some(1))];
+        assert_eq!(got, [share.clone(), share]);
+    }
+
+    /// CR 615.10: "prevent 3" over portions of 2 and 3 ends the first and leaves 2 of the
+    /// second. Each portion counts by its own rest, not by what the group has left.
+    #[test]
+    fn a_grouped_prevention_counts_each_portion_it_ended() {
+        let (mut state, mut legs) =
+            static_prevention_legs(damage_repl(DamageModification::PreventionMinus {
+                value: PreventionFormula::Fixed(3),
+            }));
+        // The first occurrence is the second leg.
+        legs[1].amount = 2;
+        legs[0].amount = 3;
+        let Some(DamageDecision::Selected(chosen)) = damage_decision(&state, &legs, None).unwrap()
+        else {
+            panic!("one forced group")
+        };
+        assert_eq!(
+            commit_group_prevention(&mut state, &mut legs, &chosen, &mut Vec::new()).unwrap(),
+            [0, 1]
+        );
+        assert_eq!((legs[1].amount, legs[0].amount), (0, 2));
+        let tally = state.combat_prevention_tally.unwrap();
+        assert_eq!(tally.len(), 1);
+        assert_eq!(
+            shown_hits(tally.values().next().unwrap().hits.get()),
+            [(50, 3, Some(DamageKind::Noncombat), Some(1))]
+        );
+    }
+
     /// CR 510.2 + CR 615.13: inside a combat-damage batch, `PreventionMinus`
     /// must defer BOTH the `DamagePrevented` emission and the
     /// `last_effect_count` stamp to the post-batch aggregate — it accumulates
@@ -38552,7 +38685,7 @@ mod tests {
                     amount: 2,
                     damage_source: Some(ObjectId(50)),
                     runtime_execute: None,
-                    hits: DisplayOnly::new(PreventedShares::unit(ObjectId(50), 2)),
+                    hits: DisplayOnly::default(),
                     is_combat: DisplayOnly::new(Some(false)),
                 },
             )],
@@ -38561,7 +38694,10 @@ mod tests {
         );
         // Display-only values always compare equal, so read them.
         let shown = tally.values().next().unwrap();
-        assert_eq!(shown.hits.get(), &PreventedShares::unit(ObjectId(50), 2));
+        assert_eq!(
+            shown_hits(shown.hits.get()),
+            [(50, 2, Some(DamageKind::Noncombat), Some(0))]
+        );
         assert_eq!(*shown.is_combat.get(), Some(false));
     }
 
@@ -38579,6 +38715,7 @@ mod tests {
             ObjectId(1),
             &TargetRef::Player(PlayerId(1)),
             u32::MAX,
+            0,
             true,
         ));
         assert_eq!(
@@ -38600,6 +38737,7 @@ mod tests {
             ObjectId(1),
             &TargetRef::Player(PlayerId(1)),
             3,
+            0,
             true,
         ));
         assert_eq!(

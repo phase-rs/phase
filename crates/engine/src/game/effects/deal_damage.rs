@@ -692,6 +692,7 @@ pub(crate) fn emit_or_accumulate_protection_prevention(
             source_id,
             target,
             amount,
+            0,
             is_combat,
         );
     } else {
@@ -699,7 +700,7 @@ pub(crate) fn emit_or_accumulate_protection_prevention(
             source_id,
             target: target.clone(),
             amount,
-            hits: PreventedHit::alone(source_id, amount),
+            hits: PreventedHit::alone(source_id, amount, 0, is_combat),
             is_combat: DisplayOnly::new(Some(is_combat)),
         });
     }

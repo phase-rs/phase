@@ -4748,18 +4748,24 @@ pub struct DamageRecord {
 
 /// CR 120.2a + CR 120.2b: A hit results from combat or a spell or ability's effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub(crate) enum DamageKind {
+pub enum DamageKind {
     Noncombat,
     Combat,
 }
 
+impl DamageKind {
+    pub(crate) const fn from_combat(is_combat: bool) -> Self {
+        if is_combat {
+            Self::Combat
+        } else {
+            Self::Noncombat
+        }
+    }
+}
+
 impl DamageRecord {
     pub(crate) fn kind(&self) -> DamageKind {
-        if self.is_combat {
-            DamageKind::Combat
-        } else {
-            DamageKind::Noncombat
-        }
+        DamageKind::from_combat(self.is_combat)
     }
 }
 
@@ -33288,21 +33294,55 @@ pub struct PreventedDamage {
     /// CR 615.5 + CR 615.7: the first debit in a redirect consult binds the resolved
     /// follow-up for the whole application, including any forced remainder.
     pub runtime_execute: Option<ReplacementContinuationId>,
-    /// Display only: each source's share, empty when unknown.
+    /// Display only: each source's share per kind, empty when unknown.
     pub hits: DisplayOnly<PreventedShares>,
     /// Display only: combat damage or not, `None` when unknown or mixed.
     pub is_combat: DisplayOnly<Option<bool>>,
 }
 
-/// Display only: each source's share of a prevented amount while its batch is in
-/// flight. Keyed, so that a Fog over a wide attack finds each attacker without a walk
-/// over the others; ordered, so that the list made from it is the same every time.
-pub type PreventedShares = im::OrdMap<ObjectId, u32>;
+/// Display only: a source's combat and noncombat shares stay apart (CR 120.2a + CR 120.2b),
+/// and a share of unknown kind joins neither.
+pub type PreventedShareKey = (ObjectId, Option<DamageKind>);
 
-/// Adds one source's share, clamped like the tally's own `i32` amount.
-fn add_prevented_share(shares: &mut PreventedShares, hit: PreventedHit) {
-    let share = shares.entry(hit.source_id).or_insert(0);
-    *share = share.saturating_add(hit.amount).min(i32::MAX as u32);
+/// The facts of a [`PreventedHit`] beside its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreventedShare {
+    pub amount: u32,
+    pub ended: Option<u32>,
+}
+
+/// Display only: each source's share, per kind, of a prevented amount while its batch is
+/// in flight. Keyed, so that a Fog over a wide attack finds each attacker without a walk
+/// over the others; ordered, so that the list made from it is the same every time.
+pub type PreventedShares = im::OrdMap<PreventedShareKey, PreventedShare>;
+
+/// Adds one share to its source and kind, clamped like the tally's own `i32` amount.
+/// An `ended` unknown on either side leaves only this key's `ended` unknown.
+pub(crate) fn add_prevented_share(shares: &mut PreventedShares, hit: PreventedHit) {
+    let key = (hit.source_id, hit.kind);
+    let (amount, ended) = match shares.get(&key) {
+        Some(before) => (
+            before.amount.saturating_add(hit.amount),
+            before
+                .ended
+                .zip(hit.ended)
+                .and_then(|(a, b)| a.checked_add(b)),
+        ),
+        None => (hit.amount, hit.ended),
+    };
+    let amount = amount.min(i32::MAX as u32);
+    shares.insert(key, PreventedShare { amount, ended });
+}
+
+fn prevented_hit(
+    (&(source_id, kind), share): (&PreventedShareKey, &PreventedShare),
+) -> PreventedHit {
+    PreventedHit {
+        source_id,
+        amount: share.amount,
+        kind,
+        ended: share.ended,
+    }
 }
 
 /// The shares of a parked or finished row, keyed again.
@@ -33314,18 +33354,15 @@ pub(crate) fn prevented_shares(hits: &im::Vector<PreventedHit>) -> PreventedShar
     shares
 }
 
-/// The list a row or an event carries, by source id.
+/// The list a row or an event carries, by source id, then kind.
 pub(crate) fn prevented_hits(shares: &PreventedShares) -> im::Vector<PreventedHit> {
-    shares
-        .iter()
-        .map(|(&source_id, &amount)| PreventedHit { source_id, amount })
-        .collect()
+    shares.iter().map(prevented_hit).collect()
 }
 
-/// The display breakdown of several prevention rows taken together. Rows that
-/// prevented nothing say nothing, and a row that stands alone is used as it is. One
-/// row without a breakdown (saved by an older build) leaves the whole unknown, so a
-/// partial list is never shown.
+/// The display breakdown, per source and kind, of several prevention rows taken
+/// together. Rows that prevented nothing say nothing, and a row that stands alone is
+/// used as it is. One row without a breakdown (saved by an older build) leaves the
+/// whole unknown, so a partial list is never shown.
 pub(crate) fn combine_prevented_display<'a>(
     rows: impl Iterator<
         Item = (
@@ -33379,11 +33416,23 @@ pub(crate) fn prevented_shares_less(
     }
     let mut left = total.get().clone();
     for hit in paid.get() {
-        let share = left.get(&hit.source_id).copied().unwrap_or(0);
-        if share > hit.amount {
-            left.insert(hit.source_id, share - hit.amount);
+        let key = (hit.source_id, hit.kind);
+        let Some(share) = left.get(&key).copied() else {
+            continue;
+        };
+        if share.amount > hit.amount {
+            left.insert(
+                key,
+                PreventedShare {
+                    amount: share.amount - hit.amount,
+                    ended: share
+                        .ended
+                        .zip(hit.ended)
+                        .and_then(|(a, b)| a.checked_sub(b)),
+                },
+            );
         } else {
-            left.remove(&hit.source_id);
+            left.remove(&key);
         }
     }
     DisplayOnly::new(left)
@@ -33403,8 +33452,8 @@ impl PreventedDamage {
             if total.is_none() || self.hits.get().is_empty() || other.hits.get().is_empty() {
                 self.hits = DisplayOnly::default();
             } else {
-                for (&source_id, &amount) in other.hits.get() {
-                    add_prevented_share(self.hits.get_mut(), PreventedHit { source_id, amount });
+                for entry in other.hits.get() {
+                    add_prevented_share(self.hits.get_mut(), prevented_hit(entry));
                 }
             }
             if self.is_combat.get() != other.is_combat.get() {
@@ -66378,7 +66427,7 @@ mod tests {
                 amount: 2,
                 damage_source: None,
                 runtime_execute: None,
-                hits: PreventedHit::alone(ObjectId(77), 2),
+                hits: PreventedHit::alone(ObjectId(77), 2, 0, true),
                 is_combat: DisplayOnly::new(Some(true)),
             }],
             unpreventable_damage_riders: Vec::new(),
@@ -66471,6 +66520,8 @@ mod tests {
             vec![PreventedHit {
                 source_id: ObjectId(77),
                 amount: 2,
+                kind: Some(DamageKind::Combat),
+                ended: Some(1),
             }]
         );
         assert_eq!(*shown.is_combat.get(), Some(true));
@@ -93300,9 +93351,107 @@ mod prevented_display_tests {
             .map(|&(source, amount)| PreventedHit {
                 source_id: ObjectId(source),
                 amount,
+                kind: is_combat.map(DamageKind::from_combat),
+                ended: Some(0),
             })
             .collect();
         (amount, DisplayOnly::new(hits), DisplayOnly::new(is_combat))
+    }
+
+    /// Source, amount, kind and ended portions.
+    type Fact = (u64, u32, Option<DamageKind>, Option<u32>);
+
+    const C: Option<DamageKind> = Some(DamageKind::Combat);
+    const N: Option<DamageKind> = Some(DamageKind::Noncombat);
+
+    fn listed(facts: &[Fact]) -> DisplayOnly<im::Vector<PreventedHit>> {
+        DisplayOnly::new(
+            facts
+                .iter()
+                .map(|&(source, amount, kind, ended)| PreventedHit {
+                    source_id: ObjectId(source),
+                    amount,
+                    kind,
+                    ended,
+                })
+                .collect(),
+        )
+    }
+
+    fn facts(hits: &im::Vector<PreventedHit>) -> Vec<Fact> {
+        hits.iter()
+            .map(|hit| (hit.source_id.0, hit.amount, hit.kind, hit.ended))
+            .collect()
+    }
+
+    /// Two rows for one recipient, published together.
+    fn published(one: &[Fact], two: &[Fact]) -> Vec<Fact> {
+        let kind = DisplayOnly::new(None);
+        let (hits, _) = combine_prevented_display(
+            [(1, &listed(one), &kind), (1, &listed(two), &kind)].into_iter(),
+        );
+        facts(hits.get())
+    }
+
+    fn less(total: &[Fact], paid: &[Fact]) -> Vec<Fact> {
+        let total = DisplayOnly::new(prevented_shares(listed(total).get()));
+        facts(&prevented_hits(
+            prevented_shares_less(&total, &listed(paid)).get(),
+        ))
+    }
+
+    /// CR 120.2a + CR 120.2b: one source's combat and noncombat shares are two entries, in
+    /// a list, in a merge and in a subtraction.
+    #[test]
+    fn same_source_two_kinds() {
+        let both = [(1, 2, N, Some(0)), (1, 3, C, Some(1))];
+        assert_eq!(published(&both[1..], &both[..1]), both);
+        assert_eq!(less(&both, &both[..1]), both[1..]);
+
+        let share = |hit| PreventedDamage {
+            amount: 1,
+            damage_source: None,
+            runtime_execute: None,
+            hits: DisplayOnly::new(prevented_shares(listed(&[hit]).get())),
+            is_combat: DisplayOnly::new(None),
+        };
+        let mut merged = share(both[1]);
+        merged.merge(share(both[0]));
+        assert_eq!(facts(&prevented_hits(merged.hits.get())), both);
+    }
+
+    #[test]
+    fn ended_portions_add_up_and_come_off() {
+        let total = published(&[(1, 2, C, Some(1))], &[(1, 3, C, Some(1))]);
+        assert_eq!(total, [(1, 5, C, Some(2))]);
+        assert_eq!(less(&total, &[(1, 2, C, Some(1))]), [(1, 3, C, Some(1))]);
+        assert_eq!(less(&total, &total), []);
+    }
+
+    /// Unknown on one side makes that source and kind unknown, and no other.
+    #[test]
+    fn an_unknown_ended_count_stays_with_its_own_share() {
+        let known = [(1, 2, C, Some(1)), (2, 2, C, Some(1))];
+        let part_unknown = [(1, 1, C, None), (2, 1, C, Some(0))];
+        assert_eq!(
+            published(&known, &part_unknown),
+            [(1, 3, C, None), (2, 3, C, Some(1))]
+        );
+        assert_eq!(
+            less(&known, &part_unknown),
+            [(1, 1, C, None), (2, 1, C, Some(1))]
+        );
+    }
+
+    /// A row an older build saved has shares without the facts. Folded into the total and
+    /// taken off again, it leaves exactly what is new.
+    #[test]
+    fn a_legacy_prefix_comes_off_exactly() {
+        let legacy = [(1, 2, None, None)];
+        let new = [(1, 3, C, Some(1))];
+        let total = published(&legacy, &new);
+        assert_eq!(total, [legacy[0], new[0]]);
+        assert_eq!(less(&total, &legacy), new);
     }
 
     fn combined(rows: &[Row]) -> (Vec<(u64, u32)>, Option<bool>) {
@@ -93362,7 +93511,10 @@ mod prevented_display_tests {
         let total = DisplayOnly::new(prevented_shares(total.get()));
         let paid = row(3, &[(1, 2), (2, 1)], Some(true)).1;
         let left = prevented_shares_less(&total, &paid);
-        assert_eq!(left.get(), &im::ordmap! { ObjectId(2) => 2 });
+        assert_eq!(
+            facts(&prevented_hits(left.get())),
+            [(2, 2, Some(DamageKind::Combat), Some(0))]
+        );
         assert!(prevented_shares_less(&total, &DisplayOnly::default())
             .get()
             .is_empty());
@@ -93375,7 +93527,9 @@ mod prevented_display_tests {
             amount,
             damage_source: None,
             runtime_execute: None,
-            hits: DisplayOnly::new(im::ordmap! { ObjectId(source) => amount as u32 }),
+            hits: DisplayOnly::new(prevented_shares(
+                PreventedHit::alone(ObjectId(source), amount as u32, 0, true).get(),
+            )),
             is_combat: DisplayOnly::new(Some(true)),
         };
         let mut total = share(1, i32::MAX - 1);
