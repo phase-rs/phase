@@ -193,29 +193,27 @@ const jobText = (name) => {
 };
 
 test("ci.yml runs the jobs each tier selects and gates on all of them", () => {
-  const gate = jobText("browser-gate");
-  assert.match(gate, /\n {4}if: always\(\)\n/);
-  const needs = /\n {4}needs: \[(.*)\]\n/.exec(gate)[1].split(", ");
-  assert.deepEqual(needs.sort(), Object.keys(needsFor("none")).sort());
+  const needs = [...jobText("rust-check").matchAll(/^ {6}- ([a-z][a-z0-9-]*)$/gm)].map((match) => match[1]);
+  for (const job of Object.keys(needsFor("none"))) assert.ok(needs.includes(job), job);
   assert.match(jobText("browser-wasm"), /\n {4}if: needs\.browser-plan\.outputs\.tier != 'none'\n/);
   assert.match(jobText("browser-tests"), /\n {4}if: needs\.browser-plan\.outputs\.tier == 'full'\n/);
   assert.match(jobText("browser-smoke"), /\n {4}if: needs\.browser-plan\.outputs\.tier == 'smoke'\n/);
   for (const job of Object.keys(needsFor("none"))) assert.doesNotMatch(jobText(job), /continue-on-error/);
 });
 
-test("the required rust-check job fails unless the browser gate succeeded", () => {
+test("the required rust-check job fails unless the browser gate and the Rust jobs pass", () => {
   const job = jobText("rust-check");
   assert.match(job, /name: Rust \(fmt, clippy, test, coverage-gate\)\n/);
   assert.match(job, /\n {4}if: always\(\)\n/);
-  assert.match(job, /\n {6}- browser-gate\n/);
+  assert.match(job, /\n {10}NEEDS: \$\{\{ toJSON\(needs\) \}\}\n {8}run: node scripts\/browser-gate\.mjs gate\n/);
+  assert.doesNotMatch(job, /continue-on-error|\n {6,8}(- )?if:/);
   const shell = job.split("        run: |\n")[1].replace(/^ {10}/gm, "");
   const names = [...job.matchAll(/^ {10}(\w+_RESULT): \$\{\{ needs\./gm)].map((match) => match[1]);
-  assert.ok(names.includes("BROWSER_GATE_RESULT"));
+  assert.ok(names.includes("RUST_LINT_RESULT"));
   const status = (overrides) => spawnSync("bash", ["-e", "-c", shell], {
     env: { PATH: process.env.PATH, ...Object.fromEntries(names.map((name) => [name, "success"])), ...overrides },
   }).status;
   assert.equal(status({}), 0);
   assert.equal(status({ DRAFT_POOLS_RESULT: "skipped" }), 0);
   assert.equal(status({ RUST_LINT_RESULT: "failure" }), 1);
-  for (const result of ["failure", "cancelled", "skipped", ""]) assert.equal(status({ BROWSER_GATE_RESULT: result }), 1, result);
 });

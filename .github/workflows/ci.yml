@@ -1195,15 +1195,29 @@ jobs:
       - wasm-check
       - tauri-check
       - android-debug-apk
-      # Not a Rust job. It is here because this is a required context, so a
-      # failed browser gate stops the merge without a new required check, which
-      # open pull requests would never report.
-      - browser-gate
+      # Not Rust jobs. They are here because this is a required context, so a
+      # failed browser test stops the merge without a new required check, which
+      # open pull requests would never report. The browser verdict is a step, not
+      # a job of its own, because a merge group timed out while that job waited
+      # for a runner.
+      - browser-plan
+      - browser-wasm
+      - draft-match-wasm-proof
+      - browser-tests
+      - browser-smoke
     if: always()
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the browser jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/browser-gate.mjs gate
+
       - name: Check the needed jobs
         env:
-          BROWSER_GATE_RESULT: ${{ needs.browser-gate.result }}
           RUST_LINT_RESULT: ${{ needs.rust-lint.result }}
           RUST_TEST_BUILD_RESULT: ${{ needs.rust-test-build.result }}
           RUST_TEST_RESULT: ${{ needs.rust-test.result }}
@@ -1213,11 +1227,6 @@ jobs:
           TAURI_RESULT: ${{ needs.tauri-check.result }}
           ANDROID_RESULT: ${{ needs.android-debug-apk.result }}
         run: |
-          # browser-gate runs on every event, so a skip is a failure too.
-          if [ "$BROWSER_GATE_RESULT" != "success" ]; then
-            echo "Browser tests (gate) did not pass: $BROWSER_GATE_RESULT"
-            exit 1
-          fi
           if [ "$RUST_TEST_BUILD_RESULT" != "success" ]; then
             echo "Rust test archive build failed: $RUST_TEST_BUILD_RESULT"
             exit 1
@@ -1497,21 +1506,3 @@ jobs:
         with:
           args: --grep @smoke
           traces: browser-test-results-smoke
-
-  browser-gate:
-    # Passes only if every job the planned tier selects succeeded. rust-check,
-    # a required context, needs it.
-    name: Browser tests (gate)
-    needs: [browser-plan, browser-wasm, draft-match-wasm-proof, browser-tests, browser-smoke]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Check the browser jobs
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: node scripts/browser-gate.mjs gate
