@@ -247,11 +247,8 @@ fn death_by_dragons_never_leaves_the_caster_without_a_dragon() {
 /// T3. The caster draws whoever is targeted; only the look depends on the target.
 #[test]
 fn looking_at_a_hand_targets_the_opponent() {
-    let looks: [(
-        fn(&mut GameScenario, &str, &str, ManaCost) -> ObjectId,
-        _,
-        _,
-    ); 2] = [
+    type AddSpell = fn(&mut GameScenario, &str, &str, ManaCost) -> ObjectId;
+    let looks: [(AddSpell, _, _); 2] = [
         (sorcery, "Gitaxian Probe", GITAXIAN_PROBE),
         (instant, "Peek", PEEK),
     ];
