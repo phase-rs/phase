@@ -598,7 +598,12 @@ fn answer_partial_redirect(
             source_id,
             target: TargetRef::Object(id),
             amount: 2,
+            hits,
+            is_combat: combat,
         } if *source_id == prevention_source && *id == wall
+            // The dealer is named even where `source_id` is the shield's host.
+            && hits.get().iter().map(|hit| (hit.source_id, hit.amount)).eq([(source, 2)])
+            && *combat.get() == Some(is_combat)
     )));
     assert!(result.events.iter().any(|event| matches!(
         event,
@@ -1589,6 +1594,7 @@ fn partial_redirect_excess_settles_before_gain_and_counter_choices() {
                     source_id,
                     target: TargetRef::Object(object),
                     amount,
+                    ..
                 } if *object == wall => Some((*source_id, *amount)),
                 _ => None,
             })
@@ -3513,6 +3519,7 @@ mod finite_allocation {
                     source_id,
                     target,
                     amount,
+                    ..
                 } => Some((*source_id, target.clone(), *amount)),
                 _ => None,
             })
@@ -3603,6 +3610,7 @@ mod finite_allocation {
                     source_id,
                     target,
                     amount,
+                    ..
                 } => {
                     assert_eq!(*source_id, source);
                     prevented.push((target.clone(), *amount));
@@ -3711,6 +3719,7 @@ mod finite_allocation {
                     source_id,
                     target,
                     amount,
+                    ..
                 } => prevented.push((source_id, target, amount)),
                 GameEvent::CounterAdded {
                     object_id,

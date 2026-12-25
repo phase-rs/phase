@@ -554,7 +554,10 @@ fn ob_nixilis_counters_depend_on_its_target_being_able_to_lose_life() {
 /// supplied by its parent, including the actual sacrifice on "if you don't".
 #[test]
 fn choice_of_damnations_zero_loss_and_negative_rider() {
-    use engine::types::ability::{Effect, QuantityExpr, QuantityRef, TargetFilter};
+    use engine::types::ability::{
+        AggregateFunction, ChosenAttribute, Effect, PlayerScope, QuantityExpr, QuantityRef,
+        TargetFilter,
+    };
     let db = cards();
     for (number, accept, prompts, permanents) in
         [(0, true, 1, 1), (0, false, 1, 0), (1, true, 0, 1)]
@@ -571,7 +574,12 @@ fn choice_of_damnations_zero_loss_and_negative_rider() {
             &loss.effect,
             Effect::LoseLife {
                 amount: QuantityExpr::Ref {
-                    qty: QuantityRef::EventContextAmount
+                    qty: QuantityRef::PlayerChosenNumber {
+                        player: PlayerScope::AllPlayers {
+                            aggregate: AggregateFunction::Max,
+                            exclude: None,
+                        }
+                    }
                 },
                 target: Some(TargetFilter::ParentTargetController)
             }
@@ -582,7 +590,11 @@ fn choice_of_damnations_zero_loss_and_negative_rider() {
         // selects its own permanent at resolution.
         loss.targets = vec![TargetRef::Player(P1)];
         loss.sub_ability.as_mut().unwrap().targets = vec![TargetRef::Player(P1)];
-        r.state_mut().last_effect_amount = Some(number);
+        // The loss reads the number the opponent chose. "All but that many" is still
+        // parsed as exactly one permanent.
+        r.state_mut().players[1]
+            .chosen_attributes
+            .push(ChosenAttribute::Number(number as u32));
         engine::game::effects::resolve_ability_chain(r.state_mut(), &loss, &mut vec![], 1).unwrap();
         let mut choices = 0;
         for _ in 0..12 {
