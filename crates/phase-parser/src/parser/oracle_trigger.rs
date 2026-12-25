@@ -5564,14 +5564,15 @@ pub fn restore_life_trigger_occurrence(
             spent_by: TriggerLimitSpend::Triggering,
         }) => FirstTimeLimit::Turn,
         Some(TriggerConstraint::OncePerOpponentPerTurn) => FirstTimeLimit::OpponentTurn,
+        // Before v0.147.1 "during each of your turns" was dropped without a limit.
+        None => FirstTimeLimit::OwnTurn,
         _ => return Ok(None),
     };
-    let lower = def
-        .description
-        .as_deref()
-        .filter(|text| !text.trim().is_empty())
-        .ok_or("incompatible life trigger limit: missing trigger description")?
-        .to_lowercase();
+    let lower = match def.description.as_deref().map(str::trim) {
+        Some(text) if !text.is_empty() => text.to_lowercase(),
+        _ if def.constraint.is_none() => return Ok(None),
+        _ => return Err("incompatible life trigger limit: missing trigger description"),
+    };
     let (head, _) = split_trigger(TextPair::new(&lower, &lower));
     let (_, limit) = strip_first_time_each_turn_qualifier(&head);
     if limit != Some(expected) || explicit_trigger_constraint(&lower).is_some() {

@@ -41889,7 +41889,7 @@ pub(crate) fn contains_ambiguous_serialized_exploited_trigger_definition(
 
 /// Check nested grants, copies and snapshots, including detached deck pools.
 pub fn restore_trigger_limits(value: &mut Value) -> Result<(), String> {
-    if value.get("mode").is_some() && value.get("constraint").is_some_and(|v| !v.is_null()) {
+    if value.get("mode").is_some() && value.get("constraint").is_some() {
         if let Ok(def) = <TriggerDefinition as Deserialize>::deserialize(&*value) {
             if has_legacy_graveyard_trigger_limit(&def) {
                 return Err(
@@ -41899,7 +41899,7 @@ pub fn restore_trigger_limits(value: &mut Value) -> Result<(), String> {
             }
             if let Some(restored) = restore_life_trigger_occurrence(def)? {
                 // Keep the original effect and any nested legacy fields intact.
-                value["constraint"] = Value::Null;
+                value["constraint"] = serde_json::json!(restored.constraint);
                 value["zone_change_occurrence"] = serde_json::json!(restored.event_occurrence);
                 value["condition"] = serde_json::json!(restored.condition);
             }
@@ -61473,6 +61473,35 @@ mod tests {
         legacy.description = None;
         let error = restore_trigger_limits(&mut serde_json::json!([legacy])).unwrap_err();
         assert!(error.contains("missing trigger description"), "{error}");
+    }
+
+    /// CR 603.2: before v0.147.1 Cat Collector's life trigger was stored without its limit.
+    #[test]
+    fn legacy_unlimited_cat_collector_trigger_restores_its_own_turn_first_gain() {
+        let life_trigger = |name: &str, text: &str| {
+            parse_oracle_text(text, name, &[], &["Creature".into()], &[])
+                .triggers
+                .into_iter()
+                .find(|t| t.mode == TriggerMode::LifeGained)
+                .unwrap()
+        };
+        let current = life_trigger("Cat Collector", "When this creature enters, create a Food token. (It's an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")\nWhenever you gain life for the first time during each of your turns, create a 1/1 white Cat creature token.");
+        assert_eq!(
+            current.constraint,
+            Some(TriggerConstraint::OnlyDuringYourTurn)
+        );
+        let mut legacy = current.clone();
+        legacy.event_occurrence = None;
+        legacy.constraint = None;
+        let every_gain = life_trigger(
+            "Ajani's Pridemate",
+            "Whenever you gain life, put a +1/+1 counter on this creature.",
+        );
+        let mut undescribed = every_gain.clone();
+        undescribed.description = None;
+        let mut saved = serde_json::json!([legacy, every_gain, undescribed]);
+        restore_trigger_limits(&mut saved).unwrap();
+        assert_eq!(saved, serde_json::json!([current, every_gain, undescribed]));
     }
 
     fn nonland_explore_completion() -> ExploreCompletion {
