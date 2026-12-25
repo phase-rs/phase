@@ -14933,6 +14933,9 @@ pub struct DeferredSpellExile {
     /// published once every object of this payment has settled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_action: Option<PlayerActionKind>,
+    /// CR 608.2k: the declaration whose payment selected these objects.
+    #[serde(default, skip_serializing_if = "AdditionalCostOrigin::is_other")]
+    pub origin: AdditionalCostOrigin,
 }
 
 /// CR 601.2b + CR 601.2h: a spell tap cost selected before the spell's targets

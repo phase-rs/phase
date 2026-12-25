@@ -4839,11 +4839,18 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // after every `waiting_for` rebuild
     // above (`PayCost`, `CostTypeChoice`, ...), which re-clone the authoritative prompt and
     // would otherwise restore an unredacted ability.
+    let selection_is_private = |id: ObjectId| {
+        state.objects.get(&id).is_some_and(|object| {
+            matches!(object.zone, Zone::Hand | Zone::Library)
+                && !can_view_private_for_player(object.owner)
+        })
+    };
     redact_waiting_for_payment(
         &mut filtered.waiting_for,
         &hidden_zone_change_ids,
         &hidden_identity_ids,
         &face_down_observed_ids,
+        &selection_is_private,
     );
     // CR 603.3b: a prompt that waits until the triggers are ordered goes to every viewer too.
     if let Some(parked) = filtered
@@ -4856,10 +4863,16 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             &hidden_zone_change_ids,
             &hidden_identity_ids,
             &face_down_observed_ids,
+            &selection_is_private,
         );
     }
     redact_mana_recipient_prompt_authority(&mut filtered);
-    redact_paused_ability_payment(&mut filtered, &hidden_zone_change_ids, &hidden_identity_ids);
+    redact_paused_ability_payment(
+        &mut filtered,
+        &hidden_zone_change_ids,
+        &hidden_identity_ids,
+        &selection_is_private,
+    );
 
     // CR 401.2 + CR 401.4: a hidden ordered zone publishes no position. Masking
     // a hidden card's printed identity is not enough by itself: viewers keep
@@ -6434,14 +6447,15 @@ fn redact_pending_cast_payment(
     pending: &mut crate::types::game_state::PendingCast,
     hidden_ids: &HashSet<ObjectId>,
     hidden_identity_ids: &HashSet<ObjectId>,
+    selection_is_private: &impl Fn(ObjectId) -> bool,
 ) {
     redact_ability_payment(&mut pending.ability, hidden_ids);
     pending.linked_exile.clear();
     pending.prepaid_finalization = None;
-    // CR 400.2: a hand card held for a deferred exile cost is still in a hidden
-    // zone until the commit exiles it; the viewer learns of it then.
+    // CR 400.2 + CR 402.3: a hand card held for a deferred exile cost stays
+    // private until the commit, even when the viewer knows the card.
     for exile in pending.deferred_exiled_objects.iter_mut() {
-        exile.object_ids.retain(|id| !hidden_ids.contains(id));
+        exile.object_ids.retain(|&id| !selection_is_private(id));
     }
     // Dropped early in the projection too, but a prompt rebuilt from the full state since
     // then has it again. It holds a copy of the announced ability.
@@ -6588,12 +6602,18 @@ fn redact_waiting_for_payment(
     hidden_ids: &HashSet<ObjectId>,
     hidden_identity_ids: &HashSet<ObjectId>,
     face_down_ids: &HashSet<ObjectId>,
+    selection_is_private: &impl Fn(ObjectId) -> bool,
 ) {
     use crate::types::game_state::{CollectEvidenceResume, CostResume};
     // Every casting prompt that holds a `PendingCast` (including a `PayCost` spell resume
     // and a casting `CollectEvidenceChoice`); the match below covers only the rest.
     if let Some(pending) = waiting_for.pending_cast_mut() {
-        redact_pending_cast_payment(pending, hidden_ids, hidden_identity_ids);
+        redact_pending_cast_payment(
+            pending,
+            hidden_ids,
+            hidden_identity_ids,
+            selection_is_private,
+        );
     }
     match waiting_for {
         WaitingFor::DistributeAmong {
@@ -6715,9 +6735,15 @@ fn redact_paused_ability_payment(
     state: &mut GameState,
     hidden_ids: &HashSet<ObjectId>,
     hidden_identity_ids: &HashSet<ObjectId>,
+    selection_is_private: &impl Fn(ObjectId) -> bool,
 ) {
     if let Some(pending) = state.pending_cast.as_deref_mut() {
-        redact_pending_cast_payment(pending, hidden_ids, hidden_identity_ids);
+        redact_pending_cast_payment(
+            pending,
+            hidden_ids,
+            hidden_identity_ids,
+            selection_is_private,
+        );
     }
     if let Some(choice) = state.pending_player_scope_sacrifice_choice.as_mut() {
         redact_ability_payment(&mut choice.ability, hidden_ids);

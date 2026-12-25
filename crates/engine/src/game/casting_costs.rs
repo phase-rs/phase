@@ -11996,6 +11996,7 @@ fn finish_exile_selection_for_cost(
             source_zone,
             filter: paid_filter.cloned(),
             completed_action,
+            origin: pending.object_cost_origin,
         });
         return finish_pending_cost_or_cast(state, player, pending, events);
     }
@@ -18631,13 +18632,10 @@ fn largest_x_payable_beside_companions(
 /// CR 601.2h: refuses a spell-cost selection after which the cast's other
 /// unpaid costs lose the disjoint payment they had before it.
 pub(crate) fn spell_selection_keeps_companions_payable(
-    state: &GameState,
-    player: PlayerId,
-    kind: &PayCostKind,
-    pending: &PendingCast,
+    check: Option<SpellSelectionCheck<'_>>,
     chosen: &[ObjectId],
 ) -> Result<(), EngineError> {
-    match SpellSelectionCheck::new(state, player, kind, pending)? {
+    match check {
         Some(check) if !check.keeps_companions_payable(chosen) => {
             Err(EngineError::ActionNotAllowed(
                 "That selection leaves the spell's other costs unpayable".into(),
@@ -18665,7 +18663,20 @@ impl<'a> SpellSelectionCheck<'a> {
         kind: &PayCostKind,
         pending: &'a PendingCast,
     ) -> Result<Option<Self>, EngineError> {
-        if pending.activation_ability_index.is_some() || !pay_cost_kind_moves_chosen(kind) {
+        if !pay_cost_kind_moves_chosen(kind) {
+            return Ok(None);
+        }
+        Self::moving(state, player, pending)
+    }
+
+    /// For a selection whose payment moves the chosen cards; collect evidence
+    /// exiles them (CR 701.59a).
+    pub(crate) fn moving(
+        state: &'a GameState,
+        player: PlayerId,
+        pending: &'a PendingCast,
+    ) -> Result<Option<Self>, EngineError> {
+        if pending.activation_ability_index.is_some() {
             return Ok(None);
         }
         let companions = unpaid_companion_costs(state, player, pending, None)?;
@@ -18697,6 +18708,26 @@ impl<'a> SpellSelectionCheck<'a> {
             &costs,
             self.pending.ability.chosen_x,
             chosen,
+        )
+    }
+
+    /// CR 701.59a: an evidence selection of total mana value at least `amount`
+    /// that keeps the companions payable, when one exists.
+    pub(crate) fn evidence_beside_companions(&self, amount: u32) -> Option<Vec<ObjectId>> {
+        let evidence = AbilityCost::CollectEvidence { amount };
+        let costs: Vec<&AbilityCost> = self
+            .companions
+            .iter()
+            .map(|c| c.as_ref())
+            .chain([&evidence])
+            .collect();
+        super::cost_payability::spell_costs_joint_evidence(
+            &self.state,
+            self.player,
+            self.pending.object_id,
+            &costs,
+            self.pending.ability.chosen_x,
+            &[],
         )
     }
 }
@@ -21236,10 +21267,9 @@ fn finalize_cast_with_phyrexian_choices_inner(
             &payment.object_ids,
             "deferred exile selection must be live after commit validation",
         );
-        if let Some(snapshot) = cost_paid_snapshots.first() {
-            pending
-                .ability
-                .set_cost_paid_object_recursive(snapshot.clone());
+        if let Some(mut snapshot) = cost_paid_snapshots.first().cloned() {
+            snapshot.cost_origin = payment.origin;
+            pending.ability.set_cost_paid_object_recursive(snapshot);
         }
         pending
             .ability

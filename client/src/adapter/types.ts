@@ -2873,6 +2873,7 @@ export interface PendingCast {
     source_zone: string;
     filter?: TargetFilter;
     completed_action?: PlayerActionKind;
+    origin?: AdditionalCostOrigin;
   }[];
   // CR 601.2b + CR 601.2h: creatures selected before targets for a spell tap
   // cost, tapped at the payment commit. Absent when none.

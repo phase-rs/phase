@@ -557,6 +557,9 @@ enum ObjectLegDemand {
     /// still fails closed when such a leg shares a candidate, since its prompt
     /// isn't narrowed to a joint completion.
     ChosenAtLeast(usize),
+    /// CR 701.59a: cards with total mana value at least this much (collect
+    /// evidence). It takes no slot.
+    TotalManaValueAtLeast(u32),
     /// A count the joint model doesn't represent: an aggregate threshold, a
     /// dynamic quantity, or an unchosen `OneOf` branch. Such a leg may never
     /// compete with another leg for an object (it fails closed instead).
@@ -571,7 +574,7 @@ impl ObjectLegDemand {
             Self::Exactly(count) | Self::AtRandom(count) | Self::ChosenAtLeast(count) => {
                 Some(count)
             }
-            Self::Unmodeled => None,
+            Self::TotalManaValueAtLeast(_) | Self::Unmodeled => None,
         }
     }
 }
@@ -626,7 +629,9 @@ enum ObjectLegKind<'a> {
         filter: &'a TargetFilter,
         zone: Zone,
     },
-    CollectEvidence,
+    CollectEvidence {
+        amount: u32,
+    },
     Ninjutsu {
         variant: &'a NinjutsuVariant,
     },
@@ -689,8 +694,8 @@ fn object_cost_node(cost: &AbilityCost) -> ObjectCostNode<'_> {
                 zone: *zone,
             })
         }
-        AbilityCost::CollectEvidence { .. } => {
-            ObjectCostNode::ObjectLeg(ObjectLegKind::CollectEvidence)
+        AbilityCost::CollectEvidence { amount } => {
+            ObjectCostNode::ObjectLeg(ObjectLegKind::CollectEvidence { amount: *amount })
         }
         AbilityCost::NinjutsuFamily { variant, .. } => {
             ObjectCostNode::ObjectLeg(ObjectLegKind::Ninjutsu { variant })
@@ -904,8 +909,8 @@ fn object_leg_demand_and_candidates(
         ),
         // CR 701.59a: collect evidence exiles cards of the player's choice from
         // their graveyard.
-        ObjectLegKind::CollectEvidence => (
-            ObjectLegDemand::Unmodeled,
+        ObjectLegKind::CollectEvidence { amount } => (
+            ObjectLegDemand::TotalManaValueAtLeast(*amount),
             super::effects::collect_evidence::evidence_candidates(
                 state,
                 player,
@@ -1164,8 +1169,9 @@ pub(crate) fn object_cost_legs_jointly_payable(
 /// Seizure's "discard a card at random" needs two cards). A leg whose count the
 /// player chooses reserves its minimum: before `announced_x` is known, Skeletal
 /// Scrying's "exile X cards from your graveyard" beside Escape's three needs
-/// three cards (X=0), and once X is announced it needs X + 3. A leg whose count
-/// the model can't represent fails closed if it shares a candidate.
+/// three cards (X=0), and once X is announced it needs X + 3. A collect-evidence
+/// leg is paid from what the other legs leave; any other leg whose count the
+/// model can't represent fails closed if it shares a candidate.
 pub(crate) fn spell_costs_have_disjoint_object_assignment(
     state: &GameState,
     player: PlayerId,
@@ -1193,6 +1199,20 @@ pub(crate) fn spell_costs_have_disjoint_object_assignment_holding(
     announced_x: Option<u32>,
     held: &[ObjectId],
 ) -> bool {
+    spell_costs_joint_evidence(state, player, source, costs, announced_x, held).is_some()
+}
+
+/// `Some` when the costs are jointly payable with `held` unavailable, holding
+/// the collect-evidence cards that assignment leaves (empty with no such leg).
+pub(crate) fn spell_costs_joint_evidence(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+    costs: &[&AbilityCost],
+    announced_x: Option<u32>,
+    held: &[ObjectId],
+) -> Option<Vec<ObjectId>> {
+    let mut evidence = None;
     let mut leaves = Vec::new();
     expand_spell_cost_disjunctions(costs, &mut leaves, &mut |flat| {
         // CR 107.3a + CR 601.2b: an announced X fixes the count of every leg
@@ -1241,8 +1261,58 @@ pub(crate) fn spell_costs_have_disjoint_object_assignment_holding(
                 leg.candidates.retain(|id| !held.contains(id));
             }
         }
-        !unmodeled_leg_competes(&legs) && object_legs_have_joint_assignment(&legs)
-    })
+        evidence = spell_legs_joint_evidence(state, &mut legs);
+        evidence.is_some()
+    });
+    evidence
+}
+
+/// CR 118.3 + CR 601.2h + CR 701.59a: the joint assignment beside at most one
+/// collect-evidence leg, which is paid from what the counted legs leave. The
+/// sets the counted legs can leave unused are the independent sets of a matroid
+/// (the dual of their transversal matroid), so freeing candidates in descending
+/// mana value, each only while an assignment survives, frees the largest total.
+fn spell_legs_joint_evidence(
+    state: &GameState,
+    legs: &mut [ObjectCostLeg<'_>],
+) -> Option<Vec<ObjectId>> {
+    if unmodeled_leg_competes(legs) || !object_legs_have_joint_assignment(legs) {
+        return None;
+    }
+    let mut evidence = legs.iter().filter_map(|leg| match leg.demand {
+        ObjectLegDemand::TotalManaValueAtLeast(amount) => Some((amount, leg.candidates.clone())),
+        _ => None,
+    });
+    let Some((amount, mut pool)) = evidence.next() else {
+        return Some(Vec::new());
+    };
+    if evidence.next().is_some() {
+        return None;
+    }
+    use super::effects::collect_evidence::total_mana_value;
+    pool.sort_by_key(|&id| std::cmp::Reverse(total_mana_value(state, &[id])));
+    let mut freed = Vec::new();
+    let mut total = 0;
+    for id in pool {
+        if total >= amount {
+            break;
+        }
+        let holders: Vec<usize> = (0..legs.len())
+            .filter(|&index| legs[index].candidates.contains(&id))
+            .collect();
+        for &index in &holders {
+            legs[index].candidates.retain(|&candidate| candidate != id);
+        }
+        if object_legs_have_joint_assignment(legs) {
+            total += total_mana_value(state, &[id]);
+            freed.push(id);
+        } else {
+            for &index in &holders {
+                legs[index].candidates.push(id);
+            }
+        }
+    }
+    (total >= amount).then_some(freed)
 }
 
 /// CR 118.3 + CR 601.2h: the overlap guard for legs the joint assignment can't
@@ -3031,8 +3101,9 @@ mod tests {
     use super::*;
     use crate::game::scenario::GameScenario;
     use crate::types::ability::{
-        ControllerRef, DamageKindFilter, FilterProp, PlayerRelation, PossessionAxis, QuantityExpr,
-        SacrificeCost, TargetFilter, TypeFilter, TypedFilter,
+        AggregateFunction, ControllerRef, DamageKindFilter, FilterProp, ObjectProperty,
+        PlayerRelation, PossessionAxis, QuantityExpr, SacrificeCost, TargetFilter, TypeFilter,
+        TypedFilter,
     };
     use crate::types::mana::ManaCost;
 
@@ -3803,26 +3874,94 @@ mod tests {
         ));
     }
 
+    /// CR 118.3 + CR 601.2h + CR 701.59a: no printed spell pairs collect
+    /// evidence with a type-filtered graveyard exile plus a second exile (the
+    /// nearest is Conspiracy Unraveler's evidence 10 beside Corpse Lunge), so
+    /// this board separates the orders: freeing ascending frees the land and
+    /// strands the artifact.
+    #[test]
+    fn spell_joint_assignment_leaves_evidence_the_largest_total() {
+        for (artifact_value, payable) in [(8, true), (7, false)] {
+            let mut scenario = GameScenario::new();
+            let source = scenario.add_card_to_hand(P0, "Source Spell");
+            scenario
+                .add_creature_to_graveyard(P0, "Creature A", 8, 8)
+                .with_mana_cost(ManaCost::Cost {
+                    generic: 8,
+                    shards: vec![],
+                });
+            scenario.add_land_to_graveyard(P0, "Land B");
+            scenario
+                .add_artifact_to_graveyard(P0, "Artifact C")
+                .with_mana_cost(ManaCost::Cost {
+                    generic: artifact_value,
+                    shards: vec![],
+                });
+            let state = scenario.state;
+            let evidence = AbilityCost::CollectEvidence { amount: 8 };
+            let creature = AbilityCost::Exile {
+                count: 1,
+                zone: Some(Zone::Graveyard),
+                filter: Some(TargetFilter::Typed(TypedFilter::creature())),
+            };
+            let any = graveyard_exile(1);
+            assert_eq!(
+                spell_costs_have_disjoint_object_assignment(
+                    &state,
+                    P0,
+                    source,
+                    &[&evidence, &creature, &any],
+                    None
+                ),
+                payable,
+                "artifact mana value {artifact_value}"
+            );
+        }
+
+        let (state, source) = graveyard_cards_state(6);
+        let evidence = AbilityCost::CollectEvidence { amount: 1 };
+        assert!(!spell_costs_have_disjoint_object_assignment(
+            &state,
+            P0,
+            source,
+            &[&evidence, &evidence],
+            None
+        ));
+        assert!(spell_costs_have_disjoint_object_assignment(
+            &state,
+            P0,
+            source,
+            &[&evidence],
+            None
+        ));
+    }
+
     /// CR 118.3 + CR 601.2h: a leg whose count the joint model can't represent
-    /// (collect evidence's mana-value threshold) reserves no slot, so it fails
-    /// closed when it could take a card another leg needs, however many cards
-    /// there are.
+    /// (an aggregate threshold) reserves no slot, so it fails closed when it
+    /// could take a card another leg needs, however many cards there are.
     #[test]
     fn spell_joint_assignment_fails_closed_on_unmodeled_overlap() {
         let (state, source) = graveyard_cards_state(6);
-        let (evidence, exile_one) = (
-            AbilityCost::CollectEvidence { amount: 1 },
+        let (aggregate, exile_one) = (
+            AbilityCost::ExileWithAggregate {
+                filter: TargetFilter::Any,
+                function: AggregateFunction::Sum,
+                property: ObjectProperty::ManaValue,
+                comparator: Comparator::GE,
+                value: 1,
+                zone: Zone::Graveyard,
+            },
             graveyard_exile(1),
         );
         assert!(!spell_costs_have_disjoint_object_assignment(
             &state,
             P0,
             source,
-            &[&evidence, &exile_one],
+            &[&aggregate, &exile_one],
             None
         ));
         // Reach: each leg alone is payable, so only the overlap refuses.
-        for leg in [&evidence, &exile_one] {
+        for leg in [&aggregate, &exile_one] {
             assert!(spell_costs_have_disjoint_object_assignment(
                 &state,
                 P0,

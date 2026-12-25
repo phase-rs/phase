@@ -3676,3 +3676,691 @@ fn retraced_living_destiny_reveals_the_land_retrace_then_discards() {
     assert_eq!(runner.state().objects[&arbor].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
 }
+
+/// Verbatim Oracle text (Scryfall, `{G}` Sorcery).
+const ANALYZE_THE_POLLEN: &str = "As an additional cost to cast this spell, you may collect evidence 8. (Exile cards with total mana value 8 or greater from your graveyard.)\nSearch your library for a basic land card. If evidence was collected, instead search your library for a creature or land card. Reveal that card, put it into your hand, then shuffle.";
+
+/// Verbatim Oracle text (Scryfall, `{2}{B}` Instant).
+const CORPSE_LUNGE: &str = "As an additional cost to cast this spell, exile a creature card from your graveyard.\nCorpse Lunge deals damage equal to the exiled card's power to target creature.";
+
+/// Verbatim Oracle text (Scryfall, `{U}` Instant).
+const PEEK: &str = "Look at target player's hand.\nDraw a card.";
+
+/// Verbatim Oracle text (Scryfall, `{U}` Instant).
+const BRAINSTORM: &str =
+    "Draw three cards, then put two cards from your hand on top of your library in any order.";
+
+/// Verbatim Oracle text (Scryfall, `{5}{U}{U}` 6/6 Creature — Human Detective).
+const CONSPIRACY_UNRAVELER: &str = "Flying\nYou may collect evidence 10 rather than pay the mana cost for spells you cast. (To collect evidence 10, exile cards with total mana value 10 or greater from your graveyard.)";
+
+/// Verbatim Oracle text (Scryfall, `{7}{U}{U}` Sorcery).
+const EXPROPRIATE: &str = "Council's dilemma — Starting with you, each player votes for time or money. For each time vote, take an extra turn after this one. For each money vote, choose a permanent owned by the voter and gain control of it. Exile Expropriate.";
+
+/// Verbatim Oracle text (Scryfall, `{1}{U}{U}` 5/6 Creature — Zombie Horror).
+const SKAAB_RUINATOR: &str = "As an additional cost to cast this spell, exile three creature cards from your graveyard.\nFlying\nYou may cast this card from your graveyard.";
+
+struct PollenBoard {
+    runner: GameRunner,
+    pollen: ObjectId,
+    crusher: ObjectId,
+    swamps: Vec<ObjectId>,
+}
+
+/// Underworld Breach, and in P0's graveyard Analyze the Pollen, then
+/// `swamps_before` Swamps, Ulamog's Crusher and `swamps_after` Swamps, with
+/// `{G}` floating.
+fn pollen_board(swamps_before: usize, swamps_after: usize) -> PollenBoard {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_enchantment_from_oracle(P0, "Underworld Breach", UNDERWORLD_BREACH)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Red],
+        });
+    let pollen = scenario
+        .add_spell_to_graveyard(P0, "Analyze the Pollen", false)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Green],
+        })
+        .with_color(vec![ManaColor::Green])
+        .from_oracle_text(ANALYZE_THE_POLLEN)
+        .id();
+    let mut swamps: Vec<ObjectId> = (0..swamps_before)
+        .map(|i| {
+            scenario
+                .add_land_to_graveyard(P0, &format!("Swamp {i}"))
+                .id()
+        })
+        .collect();
+    let crusher = scenario
+        .add_creature_to_graveyard(P0, "Ulamog's Crusher", 8, 8)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 8,
+            shards: vec![],
+        })
+        .id();
+    swamps.extend((0..swamps_after).map(|i| {
+        scenario
+            .add_land_to_graveyard(P0, &format!("Swamp b{i}"))
+            .id()
+    }));
+    scenario.add_card_to_library_top(P0, "Forest");
+    scenario.with_mana_pool(P0, mana(&[(ManaType::Green, 1)]));
+    PollenBoard {
+        runner: scenario.build(),
+        pollen,
+        crusher,
+        swamps,
+    }
+}
+
+fn is_optional_evidence(cost: &AdditionalCost) -> bool {
+    matches!(
+        cost,
+        AdditionalCost::Optional {
+            cost: AbilityCost::CollectEvidence { amount: 8 },
+            ..
+        }
+    )
+}
+
+/// Escapes Analyze the Pollen, accepts the offered collect evidence 8 and
+/// returns the evidence prompt.
+fn pollen_evidence_prompt(board: &mut PollenBoard) -> WaitingFor {
+    start_cast(&mut board.runner, board.pollen);
+    match board.runner.state().waiting_for.clone() {
+        WaitingFor::OptionalCostChoice { cost, .. } if is_optional_evidence(&cost) => {}
+        other => panic!("CR 701.59a: escape must leave collect evidence 8 offered, got {other:?}"),
+    }
+    board
+        .runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("collecting evidence must be accepted");
+    let prompt = board.runner.state().waiting_for.clone();
+    assert!(
+        matches!(prompt, WaitingFor::CollectEvidenceChoice { .. }),
+        "expected the evidence prompt, got {prompt:?}"
+    );
+    prompt
+}
+
+/// Collects evidence with the Crusher alone, pays escape with three Swamps and
+/// checks the cast committed with all four cards exiled.
+fn finish_pollen_with_crusher(board: &mut PollenBoard) {
+    board
+        .runner
+        .act(GameAction::SelectCards {
+            cards: vec![board.crusher],
+        })
+        .expect("the Crusher alone must pay collect evidence 8");
+    let WaitingFor::PayCost {
+        kind: PayCostKind::ExileFromZone { .. },
+        choices,
+        count: 3,
+        ..
+    } = board.runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected escape's three-card exile prompt, got {:?}",
+            board.runner.state().waiting_for
+        );
+    };
+    let escape: Vec<ObjectId> = choices
+        .into_iter()
+        .filter(|id| board.swamps.contains(id))
+        .take(3)
+        .collect();
+    board
+        .runner
+        .act(GameAction::SelectCards {
+            cards: escape.clone(),
+        })
+        .expect("three Swamps must pay escape");
+    assert_cast_committed(&board.runner, board.pollen);
+    for id in escape.into_iter().chain([board.crusher]) {
+        assert_eq!(board.runner.state().objects[&id].zone, Zone::Exile);
+    }
+}
+
+/// CR 118.10 + CR 701.59a + CR 702.138a: escaping Analyze the Pollen through
+/// Underworld Breach with Ulamog's Crusher and three Swamps in the graveyard
+/// offers collect evidence 8: the Crusher pays it and the Swamps pay escape.
+#[test]
+fn escaped_analyze_the_pollen_collects_evidence_beside_escape() {
+    let mut board = pollen_board(0, 3);
+    let WaitingFor::CollectEvidenceChoice { cards, .. } = pollen_evidence_prompt(&mut board) else {
+        unreachable!()
+    };
+    assert!(cards.contains(&board.crusher), "evidence choices {cards:?}");
+    finish_pollen_with_crusher(&mut board);
+}
+
+/// CR 701.59a: with only two Swamps beside the Crusher, escape needs all three
+/// other cards, so collect evidence is never offered and escape takes them.
+#[test]
+fn escaped_analyze_the_pollen_offers_no_evidence_escape_needs() {
+    let PollenBoard {
+        mut runner,
+        pollen,
+        crusher,
+        swamps,
+    } = pollen_board(0, 2);
+    start_cast(&mut runner, pollen);
+    let mut evidence_offered = false;
+    let mut escape_paid = false;
+    for _ in 0..8 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => break,
+            WaitingFor::OptionalCostChoice { cost, .. } => {
+                evidence_offered |= is_optional_evidence(&cost);
+                GameAction::DecideOptionalCost { index: 1 }
+            }
+            WaitingFor::PayCost {
+                kind: PayCostKind::ExileFromZone { .. },
+                count: 3,
+                choices,
+                ..
+            } => {
+                escape_paid = true;
+                GameAction::SelectCards { cards: choices }
+            }
+            other => panic!("unexpected prompt {other:?}"),
+        };
+        runner.act(action).expect("each answer must be accepted");
+    }
+    assert!(!evidence_offered, "collect evidence must not be offered");
+    assert!(
+        escape_paid,
+        "escape's three-card exile prompt must be reached"
+    );
+    assert_cast_committed(&runner, pollen);
+    for id in swamps.into_iter().chain([crusher]) {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Exile);
+    }
+}
+
+/// CR 601.2h + CR 701.59a: at the evidence prompt, a selection that takes a
+/// Swamp escape needs is neither offered nor accepted; the Crusher alone is.
+#[test]
+fn escaped_analyze_the_pollen_refuses_evidence_that_strands_escape() {
+    let mut board = pollen_board(0, 3);
+    let prompt = pollen_evidence_prompt(&mut board);
+    let crusher = board.crusher;
+    assert_eq!(
+        offered_card_selections(&board.runner),
+        (vec![vec![crusher]], vec![vec![crusher]])
+    );
+    let refused = board.runner.act(GameAction::SelectCards {
+        cards: vec![crusher, board.swamps[0]],
+    });
+    assert!(
+        matches!(
+            refused,
+            Err(engine::game::engine::EngineError::ActionNotAllowed(_))
+        ),
+        "the stranding selection must be refused, got {:?}",
+        refused.map(|_| ())
+    );
+    assert_eq!(board.runner.state().waiting_for, prompt);
+    finish_pollen_with_crusher(&mut board);
+}
+
+/// CR 601.2h + CR 701.59a: with thirteen Swamps ahead of the Crusher in the
+/// graveyard, the Crusher alone is still offered at the evidence prompt.
+#[test]
+fn escaped_analyze_the_pollen_offers_the_crusher_behind_thirteen_swamps() {
+    let mut board = pollen_board(13, 0);
+    pollen_evidence_prompt(&mut board);
+    let crusher = board.crusher;
+    assert_eq!(
+        offered_card_selections(&board.runner),
+        (vec![vec![crusher]], vec![vec![crusher]])
+    );
+    finish_pollen_with_crusher(&mut board);
+}
+
+/// Corpse Lunge with Craw Wurm, Grizzly Bears and two Swamps in P0's graveyard
+/// and Colossal Dreadmaw on P1's battlefield; escaped through Underworld Breach
+/// when `escape`, else cast from hand. The printed exile takes `printed`, escape
+/// the other creature and the Swamps. Returns Dreadmaw's damage and zone.
+fn corpse_lunge_at_dreadmaw(escape: bool, printed_takes_wurm: bool) -> (u32, Zone) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    if escape {
+        scenario
+            .add_enchantment_from_oracle(P0, "Underworld Breach", UNDERWORLD_BREACH)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Red],
+            });
+    }
+    let dreadmaw = scenario.add_creature(P1, "Colossal Dreadmaw", 6, 6).id();
+    let lunge_cost = ManaCost::Cost {
+        generic: 2,
+        shards: vec![ManaCostShard::Black],
+    };
+    let lunge = if escape {
+        scenario
+            .add_spell_to_graveyard(P0, "Corpse Lunge", true)
+            .with_mana_cost(lunge_cost)
+            .with_color(vec![ManaColor::Black])
+            .from_oracle_text(CORPSE_LUNGE)
+            .id()
+    } else {
+        scenario
+            .add_spell_to_hand_from_oracle(P0, "Corpse Lunge", true, CORPSE_LUNGE)
+            .with_mana_cost(lunge_cost)
+            .with_color(vec![ManaColor::Black])
+            .id()
+    };
+    let wurm = scenario
+        .add_creature_to_graveyard(P0, "Craw Wurm", 6, 4)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 4,
+            shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+        })
+        .id();
+    let bears = scenario
+        .add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Green],
+        })
+        .id();
+    let swamps: Vec<ObjectId> = (0..2)
+        .map(|i| {
+            scenario
+                .add_land_to_graveyard(P0, &format!("Swamp {i}"))
+                .id()
+        })
+        .collect();
+    scenario.with_mana_pool(P0, mana(&[(ManaType::Black, 3)]));
+    let mut runner = scenario.build();
+    let (printed, other) = if printed_takes_wurm {
+        (wurm, bears)
+    } else {
+        (bears, wurm)
+    };
+    start_cast(&mut runner, lunge);
+    let mut prompts = Vec::new();
+    for _ in 0..8 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => break,
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(dreadmaw)),
+            },
+            WaitingFor::PayCost {
+                kind: PayCostKind::ExileFromZone { .. },
+                count,
+                ..
+            } => {
+                prompts.push(count);
+                let cards = if count == 1 {
+                    vec![printed]
+                } else {
+                    std::iter::once(other).chain(swamps.clone()).collect()
+                };
+                GameAction::SelectCards { cards }
+            }
+            other => panic!("unexpected prompt {other:?}"),
+        };
+        runner.act(action).expect("each answer must be accepted");
+    }
+    let expected_prompts = if escape { vec![1, 3] } else { vec![1] };
+    assert_eq!(prompts, expected_prompts, "printed exile, then escape's");
+    assert_cast_committed(&runner, lunge);
+    runner.advance_until_stack_empty();
+    let dreadmaw = &runner.state().objects[&dreadmaw];
+    (dreadmaw.damage_marked(Reader::Outside), dreadmaw.zone)
+}
+
+/// CR 608.2k: escaped Corpse Lunge deals damage equal to the power of the card
+/// its printed cost exiled (Craw Wurm), not escape's creature card, exactly as
+/// the hand cast does.
+#[test]
+fn escaped_corpse_lunge_reads_the_printed_exile_craw_wurm() {
+    assert_eq!(corpse_lunge_at_dreadmaw(false, true).1, Zone::Graveyard);
+    assert_eq!(corpse_lunge_at_dreadmaw(true, true).1, Zone::Graveyard);
+}
+
+/// CR 608.2k: with Grizzly Bears exiled for the printed cost and Craw Wurm for
+/// escape, escaped Corpse Lunge deals 2 damage.
+#[test]
+fn escaped_corpse_lunge_reads_the_printed_exile_grizzly_bears() {
+    assert_eq!(
+        corpse_lunge_at_dreadmaw(true, false),
+        (2, Zone::Battlefield)
+    );
+}
+
+/// CR 400.2 + CR 402.3: after Peek showed P1 P0's hand, P0 pitches the known
+/// Counterspell to Force of Will under Trinisphere. Until the commit, neither
+/// P1 nor a spectator gains any new reference to Counterspell, while P0 keeps
+/// its selection; cancelling leaves P1 with what it knew before.
+#[test]
+fn known_pitched_card_selection_stays_private_until_commit() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_artifact_from_oracle(P1, "Trinisphere", TRINISPHERE)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 3,
+            shards: vec![],
+        });
+    let peek = scenario
+        .add_spell_to_hand_from_oracle(P1, "Peek", true, PEEK)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Blue],
+        })
+        .with_color(vec![ManaColor::Blue])
+        .id();
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(P1, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Red],
+        })
+        .with_color(vec![ManaColor::Red])
+        .id();
+    let force = scenario
+        .add_spell_to_hand_from_oracle(P0, "Force of Will", true, FORCE_OF_WILL)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 3,
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+        })
+        .with_color(vec![ManaColor::Blue])
+        .id();
+    let counterspell = counterspell_in_hand(&mut scenario);
+    scenario
+        .add_spell_to_hand_from_oracle(P0, "Brainstorm", true, BRAINSTORM)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Blue],
+        })
+        .with_color(vec![ManaColor::Blue]);
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    scenario.add_card_to_library_top(P1, "Island");
+    scenario.with_mana_pool(P1, mana(&[(ManaType::Blue, 3), (ManaType::Red, 3)]));
+    let mut runner = scenario.build();
+
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    start_cast(&mut runner, peek);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("Peek targets P0");
+    while runner.state().objects[&peek].zone == Zone::Stack {
+        runner.act(GameAction::PassPriority).expect("Peek resolves");
+    }
+    assert_eq!(
+        filter_state_for_viewer(runner.state(), P1).objects[&counterspell].name,
+        "Counterspell",
+        "Peek showed P1 the Counterspell"
+    );
+    if runner.state().waiting_for == (WaitingFor::Priority { player: P0 }) {
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+    }
+    start_cast(&mut runner, bolt);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("Bolt targets P0");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    let counterspell_paths = |state: &engine::types::game_state::GameState| {
+        let mut value = serde_json::to_value(state).expect("serialize projection");
+        let root = value.as_object_mut().expect("state is an object");
+        root.remove("format_config");
+        root.remove("next_pip_id");
+        let mut paths = Vec::new();
+        find_json_paths_with_object_id(&value, counterspell, "$", &mut paths);
+        paths.into_iter().collect::<std::collections::BTreeSet<_>>()
+    };
+    let baseline = counterspell_paths(&filter_state_for_viewer(runner.state(), P1));
+
+    let waiting = start_manual_force_pitch(&mut runner, force, bolt, counterspell);
+    assert!(
+        matches!(waiting, WaitingFor::ManaPayment { player: P0, .. }),
+        "Trinisphere's {{3}} must open the mana window, got {waiting:?}"
+    );
+    let own: Vec<ObjectId> = filter_state_for_viewer(runner.state(), P0)
+        .pending_cast
+        .as_deref()
+        .map(|pending| {
+            pending
+                .deferred_exiled_objects
+                .iter()
+                .flat_map(|exile| exile.object_ids.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(own, vec![counterspell], "P0 keeps its selection");
+    for (label, projected) in [
+        ("opponent", filter_state_for_viewer(runner.state(), P1)),
+        (
+            "spectator",
+            filter_state_for_unseated_viewer(runner.state()),
+        ),
+    ] {
+        let added: Vec<_> = counterspell_paths(&projected)
+            .difference(&baseline)
+            .cloned()
+            .collect();
+        assert!(added.is_empty(), "{label}: selection leaked at {added:?}");
+    }
+
+    runner
+        .act(GameAction::CancelCast)
+        .expect("cancelling Force of Will must succeed");
+    assert!(
+        counterspell_paths(&filter_state_for_viewer(runner.state(), P1)).is_subset(&baseline),
+        "after the cancel P1 knows only what it knew before"
+    );
+}
+
+/// Casts `spell`, choosing Conspiracy Unraveler's collect evidence 10
+/// alternative, and stops at the evidence prompt.
+fn cast_with_unraveler_evidence(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    target: Option<ObjectId>,
+) {
+    start_cast(runner, spell);
+    for _ in 0..4 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::CollectEvidenceChoice {
+                minimum_mana_value: 10,
+                ..
+            } => return,
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: target.map(TargetRef::Object),
+            },
+            WaitingFor::OptionalCostChoice {
+                cost: AdditionalCost::Choice(branches),
+                ..
+            } => GameAction::DecideOptionalCost {
+                index: branches
+                    .iter()
+                    .position(|branch| {
+                        matches!(branch, AbilityCost::CollectEvidence { amount: 10 })
+                    })
+                    .expect("the Unraveler's alternative must be offered"),
+            },
+            other => panic!("unexpected prompt before the evidence prompt: {other:?}"),
+        };
+        runner.act(action).expect("each answer must be accepted");
+    }
+    panic!(
+        "expected the collect evidence 10 prompt, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+fn add_unraveler(scenario: &mut GameScenario) {
+    scenario
+        .add_creature_from_oracle(P0, "Conspiracy Unraveler", 6, 6, CONSPIRACY_UNRAVELER)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 5,
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+        });
+}
+
+fn ulamogs_crusher_in_graveyard(scenario: &mut GameScenario, name: &str) -> ObjectId {
+    scenario
+        .add_creature_to_graveyard(P0, name, 8, 8)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 8,
+            shards: vec![],
+        })
+        .id()
+}
+
+/// CR 118.3 + CR 601.2h + CR 701.59a: Conspiracy Unraveler's evidence 10 beside
+/// Corpse Lunge's creature exile. With Ulamog's Crusher, Expropriate and
+/// Counterspell in the graveyard, only Expropriate + Counterspell spares the
+/// Crusher the printed cost needs.
+#[test]
+fn unraveler_evidence_spares_the_creature_corpse_lunge_exiles() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    add_unraveler(&mut scenario);
+    let dreadmaw = scenario.add_creature(P1, "Colossal Dreadmaw", 6, 6).id();
+    let lunge = scenario
+        .add_spell_to_hand_from_oracle(P0, "Corpse Lunge", true, CORPSE_LUNGE)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 2,
+            shards: vec![ManaCostShard::Black],
+        })
+        .with_color(vec![ManaColor::Black])
+        .id();
+    let crusher = ulamogs_crusher_in_graveyard(&mut scenario, "Ulamog's Crusher");
+    let expropriate = scenario
+        .add_spell_to_graveyard(P0, "Expropriate", false)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 7,
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+        })
+        .from_oracle_text(EXPROPRIATE)
+        .id();
+    let counterspell = scenario
+        .add_spell_to_graveyard(P0, "Counterspell", true)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+        })
+        .from_oracle_text(COUNTERSPELL)
+        .id();
+    let mut runner = scenario.build();
+    cast_with_unraveler_evidence(&mut runner, lunge, Some(dreadmaw));
+    let prompt = runner.state().waiting_for.clone();
+    let mut sparing = vec![expropriate, counterspell];
+    sparing.sort_unstable();
+    assert_eq!(
+        offered_card_selections(&runner),
+        (vec![sparing.clone()], vec![sparing])
+    );
+    let refused = runner.act(GameAction::SelectCards {
+        cards: vec![crusher, counterspell],
+    });
+    assert!(
+        matches!(
+            refused,
+            Err(engine::game::engine::EngineError::ActionNotAllowed(_))
+        ),
+        "the stranding selection must be refused, got {:?}",
+        refused.map(|_| ())
+    );
+    assert_eq!(runner.state().waiting_for, prompt);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![expropriate, counterspell],
+        })
+        .expect("Expropriate + Counterspell must pay collect evidence 10");
+    for _ in 0..4 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(dreadmaw)),
+            },
+            WaitingFor::PayCost { choices, .. } => {
+                assert_eq!(
+                    choices,
+                    vec![crusher],
+                    "the printed exile offers the Crusher"
+                );
+                GameAction::SelectCards { cards: choices }
+            }
+            _ => break,
+        };
+        runner.act(action).expect("each answer must be accepted");
+    }
+    assert_cast_committed(&runner, lunge);
+}
+
+/// CR 118.3 + CR 601.2h + CR 701.59a: Conspiracy Unraveler's evidence 10 beside
+/// Skaab Ruinator's three creature exiles. The three Ulamog's Crushers lead
+/// the graveyard, so the only sparing selection is ten Lightning Bolts, past
+/// the enumerator's leading cards.
+#[test]
+fn unraveler_evidence_offers_ten_bolts_beside_skaab_ruinator() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    add_unraveler(&mut scenario);
+    let ruinator = scenario
+        .add_creature_to_hand_from_oracle(P0, "Skaab Ruinator", 5, 6, SKAAB_RUINATOR)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+        })
+        .id();
+    let mut crushers: Vec<ObjectId> = (0..3)
+        .map(|i| ulamogs_crusher_in_graveyard(&mut scenario, &format!("Ulamog's Crusher {i}")))
+        .collect();
+    let bolts: Vec<ObjectId> = (0..11)
+        .map(|i| {
+            scenario
+                .add_spell_to_graveyard(P0, &format!("Lightning Bolt {i}"), true)
+                .with_mana_cost(ManaCost::Cost {
+                    generic: 0,
+                    shards: vec![ManaCostShard::Red],
+                })
+                .from_oracle_text(LIGHTNING_BOLT)
+                .id()
+        })
+        .collect();
+    let mut runner = scenario.build();
+    cast_with_unraveler_evidence(&mut runner, ruinator, None);
+    let mut ten_bolts = bolts[..10].to_vec();
+    ten_bolts.sort_unstable();
+    assert_eq!(
+        offered_card_selections(&runner),
+        (vec![ten_bolts.clone()], vec![ten_bolts.clone()])
+    );
+    runner
+        .act(GameAction::SelectCards { cards: ten_bolts })
+        .expect("ten Lightning Bolts must pay collect evidence 10");
+    let WaitingFor::PayCost {
+        mut choices,
+        count: 3,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected Skaab Ruinator's exile prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    choices.sort_unstable();
+    crushers.sort_unstable();
+    assert_eq!(choices, crushers);
+    runner
+        .act(GameAction::SelectCards { cards: choices })
+        .expect("the three Crushers must pay Skaab Ruinator's exile");
+    assert_cast_committed(&runner, ruinator);
+}

@@ -24,10 +24,11 @@ use crate::types::card::LayoutKind;
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterMatch;
 use crate::types::game_state::{
-    CastOfferKind, CastPaymentMode, CastingVariant, CompanionDeclaration, ConvokeMode, CostResume,
-    CounterCostChoice, CounterMoveChoice, CounterRemovalBudget, CounterRemovalResponse, DamageRow,
-    DistributionScope, GameState, MulliganDecisionPhase, PayCostKind, PendingMulliganAction,
-    RetargetScope, RetargetSlotAddress, TargetSelectionSlot, WaitingFor,
+    CastOfferKind, CastPaymentMode, CastingVariant, CollectEvidenceResume, CompanionDeclaration,
+    ConvokeMode, CostResume, CounterCostChoice, CounterMoveChoice, CounterRemovalBudget,
+    CounterRemovalResponse, DamageRow, DistributionScope, GameState, MulliganDecisionPhase,
+    PayCostKind, PendingMulliganAction, RetargetScope, RetargetSlotAddress, TargetSelectionSlot,
+    WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::MAX_INTERACTION_LIST_LEN;
@@ -2893,17 +2894,68 @@ pub fn candidate_actions_broad_with_probe(
             player,
             minimum_mana_value,
             cards,
-            ..
-        } => collect_evidence_candidate_combos(state, cards, *minimum_mana_value)
-            .into_iter()
-            .map(|combo| {
+            resume,
+        } => {
+            // CR 601.2h: a cast's evidence prompt offers only the selections its payment accepts.
+            let check = match resume.as_ref() {
+                CollectEvidenceResume::Casting { pending_cast, .. } => {
+                    match crate::game::casting_costs::SpellSelectionCheck::moving(
+                        state,
+                        *player,
+                        pending_cast,
+                    ) {
+                        Ok(check) => check,
+                        Err(_) => return Vec::new(),
+                    }
+                }
+                _ => None,
+            };
+            let select = |cards: Vec<ObjectId>| {
                 candidate(
-                    GameAction::SelectCards { cards: combo },
+                    GameAction::SelectCards { cards },
                     TacticalClass::Selection,
                     Some(*player),
                 )
-            })
-            .collect(),
+            };
+            match check {
+                Some(check) => {
+                    let is_legal = |selection: &[ObjectId]| {
+                        crate::game::effects::collect_evidence::total_mana_value(state, selection)
+                            >= *minimum_mana_value
+                            && check.keeps_companions_payable(selection)
+                    };
+                    // The capped enumerator reads only the first prompt cards, so the
+                    // authority's own selection leads whenever one exists.
+                    let witness = check
+                        .evidence_beside_companions(*minimum_mana_value)
+                        .map(|freed| {
+                            cards
+                                .iter()
+                                .copied()
+                                .filter(|id| freed.contains(id))
+                                .collect::<Vec<_>>()
+                        })
+                        .filter(|selection| is_legal(selection))
+                        .map(select);
+                    let enumerated =
+                        filtered_select_card_candidates(*player, cards, 1..=cards.len(), is_legal);
+                    witness
+                        .clone()
+                        .into_iter()
+                        .chain(enumerated.into_iter().filter(|candidate| {
+                            witness
+                                .as_ref()
+                                .is_none_or(|witness| witness.action != candidate.action)
+                        }))
+                        .take(SELECTION_CANDIDATE_CAP)
+                        .collect()
+                }
+                None => collect_evidence_candidate_combos(state, cards, *minimum_mana_value)
+                    .into_iter()
+                    .map(select)
+                    .collect(),
+            }
+        }
         WaitingFor::HarmonizeTapChoice {
             player,
             eligible_creatures,

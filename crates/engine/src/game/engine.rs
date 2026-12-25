@@ -17130,10 +17130,7 @@ fn apply_non_priority_pass_action(
                     _ => None,
                 };
                 casting_costs::spell_selection_keeps_companions_payable(
-                    state,
-                    *player,
-                    kind,
-                    pending_cast,
+                    casting_costs::SpellSelectionCheck::new(state, *player, kind, pending_cast)?,
                     &chosen,
                 )?;
                 match kind {
