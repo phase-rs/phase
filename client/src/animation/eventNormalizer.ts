@@ -1136,7 +1136,7 @@ export function normalizeEvents(
   reported: GameEvent[],
   options?: NormalizeEventsOptions,
 ): AnimationStep[] {
-  const { events: played, prevented } = withPreventedHits(reported);
+  const { events: played, prevented } = withPreventedHits(reported, options?.preEventState?.combat);
   let events = played;
   // Pair a marker to the move it reports, not to an earlier tutor of the same
   // object. Gallery/replayed batches can also report the marker first.

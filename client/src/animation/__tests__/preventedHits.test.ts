@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { GameEvent, TargetRef } from "../../adapter/types.ts";
+import type { CombatState, GameEvent, GameState, TargetRef } from "../../adapter/types.ts";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../test/factories/gameStateFactory.ts";
 import { COMBAT_STRIKE_BANDS } from "../combatStrike.ts";
@@ -8,14 +8,16 @@ import { normalizeEvents } from "../eventNormalizer.ts";
 
 const ME: TargetRef = { Player: 0 };
 
-const prevented = (target: TargetRef, hits: [number, number][], is_combat = true): GameEvent => ({
+type PreventedEvent = Extract<GameEvent, { type: "DamagePrevented" }>;
+
+const prevented = (target: TargetRef, hits: [number, number][], is_combat: boolean | null = true): PreventedEvent => ({
   type: "DamagePrevented",
   data: {
     source_id: 99,
     target,
     amount: hits.reduce((total, [, amount]) => total + amount, 0),
     hits: hits.map(([source_id, amount]) => ({ source_id, amount })),
-    is_combat,
+    ...(is_combat === null ? {} : { is_combat }),
   },
 });
 const dealt = (source_id: number, target: TargetRef, amount: number, is_combat = true): GameEvent => ({
@@ -24,10 +26,44 @@ const dealt = (source_id: number, target: TargetRef, amount: number, is_combat =
 });
 
 /** Each step's hits as [source, dealt, prevented]. */
-const hitsOf = (events: GameEvent[]) =>
-  normalizeEvents(events).map(({ effects }) =>
+const hitsOf = (events: GameEvent[], preEventState?: GameState | null) =>
+  normalizeEvents(events, preEventState ? { preEventState } : undefined).map(({ effects }) =>
     effects.flatMap(({ event, prevented: stopped }) =>
       event.type === "DamageDealt" ? [[event.data.source_id, event.data.amount, stopped]] : []));
+
+/** Each presented hit as [source, dealt, isCombat, prevented]. */
+const presentedHits = (events: GameEvent[], preEventState?: GameState | null) =>
+  normalizeEvents(events, preEventState ? { preEventState } : undefined)
+    .flatMap(({ effects }) => effects.flatMap(({ event, prevented: stopped }) =>
+      event.type === "DamageDealt"
+        ? [[event.data.source_id, event.data.amount, event.data.is_combat, stopped]]
+        : []));
+
+const cards = buildObjectMap(
+  buildGameObject({ id: 1, name: "Garruk's Companion", power: 3, toughness: 2 }),
+  buildGameObject({ id: 2, name: "Grizzly Bears", power: 2, toughness: 2 }),
+  buildGameObject({ id: 3, name: "Grizzly Bears", power: 2, toughness: 2 }),
+  buildGameObject({ id: 8, name: "Hill Giant", power: 3, toughness: 3 }),
+  buildGameObject({ id: 9, name: "Comeuppance" }),
+  buildGameObject({ id: 99, name: "Safe Passage" }),
+);
+
+const combatState = (attackers: number[], blockerToAttacker: Record<string, number[]> = {}): CombatState => ({
+  attackers: attackers.map((object_id) => ({
+    object_id,
+    defending_player: 0,
+    attack_target: { type: "Player" as const, data: 0 },
+  })),
+  blocker_assignments: {},
+  blocker_to_attacker: blockerToAttacker,
+  blockers_declared_by: [],
+  pending_blocker_declaration_events: [],
+  damage_assignments: {},
+  first_strike_done: false,
+  damage_step_index: null,
+  pending_damage: [],
+  regular_damage_done: false,
+});
 
 describe("prevented hits", () => {
   it("play as the attacks they would have been, one after another", () => {
@@ -119,5 +155,93 @@ describe("prevented hits", () => {
   it("stay one shield when the host names no hits", () => {
     const bare: GameEvent = { type: "DamagePrevented", data: { source_id: 1, target: ME, amount: 3 } };
     expect(normalizeEvents([bare])[0].effects[0].event).toBe(bare);
+  });
+
+  it("swing attackers in attack order, not source id order", () => {
+    const preEventState = buildGameState({ objects: cards, combat: combatState([8, 3]) });
+
+    expect(hitsOf([prevented(ME, [[3, 2], [8, 3]])], preEventState))
+      .toEqual([[[8, 0, 3]], [[3, 0, 2]]]);
+  });
+
+  it("split a mixed event by each hit's kind", () => {
+    const preEventState = buildGameState({ objects: cards, combat: combatState([1], { "2": [1] }) });
+    const presented = normalizeEvents([prevented({ Object: 1 }, [[2, 2], [9, 1]], null)], { preEventState })
+      .flatMap(({ effects }) => effects.flatMap(({ event, prevented: stopped }) =>
+        event.type === "DamageDealt"
+          ? [[event.data.source_id, event.data.amount, event.data.is_combat, stopped]]
+          : []));
+
+    expect(presented).toEqual([[2, 0, true, 2], [9, 0, false, 1]]);
+  });
+
+  it("leave a mixed event as it was without combat data", () => {
+    const event = prevented({ Object: 1 }, [[2, 2], [9, 1]], null);
+    const preEventState = buildGameState({ objects: cards });
+
+    expect(normalizeEvents([event], { preEventState })[0].effects[0].event).toBe(event);
+  });
+
+  it("read attack order from AttackersDeclared in the same batch", () => {
+    const preEventState = buildGameState({ objects: cards });
+    const declared: Extract<GameEvent, { type: "AttackersDeclared" }> = {
+      type: "AttackersDeclared",
+      data: {
+        attacker_ids: [8, 3],
+        defending_player: 0,
+        attacks: [[8, { type: "Player", data: 0 }], [3, { type: "Player", data: 0 }]],
+      },
+    };
+
+    expect(hitsOf([declared, prevented(ME, [[3, 2], [8, 3]])], preEventState))
+      .toEqual([[[8, 0, 3]], [[3, 0, 2]]]);
+  });
+
+  it("leave the reported hits unchanged", () => {
+    const event = prevented(ME, [[3, 2], [8, 3]]);
+    const hits = event.data.hits;
+    hitsOf([event], buildGameState({ objects: cards, combat: combatState([8, 3]) }));
+
+    expect(event.data.hits).toBe(hits);
+    expect(hits).toEqual([{ source_id: 3, amount: 2 }, { source_id: 8, amount: 3 }]);
+  });
+
+  it("use BlockersDeclared from the batch when the state's combat has no blocks", () => {
+    const preEventState = buildGameState({ objects: cards, combat: combatState([1]) });
+    const blocked: Extract<GameEvent, { type: "BlockersDeclared" }> = {
+      type: "BlockersDeclared",
+      data: { assignments: [[2, 1]] },
+    };
+
+    expect(presentedHits([blocked, prevented({ Object: 1 }, [[2, 2], [9, 1]], null)], preEventState))
+      .toEqual([[2, 0, true, 2], [9, 0, false, 1]]);
+  });
+
+  it("play the blocker's blow before what Comeuppance deals back, whichever has the lower id", () => {
+    const objects = { ...cards, ...buildObjectMap(buildGameObject({ id: 2, name: "Comeuppance" })) };
+    const preEventState = buildGameState({ objects, combat: combatState([1], { "3": [1] }) });
+
+    expect(presentedHits([prevented({ Object: 1 }, [[2, 1], [3, 2]], null)], preEventState))
+      .toEqual([[3, 0, true, 2], [2, 0, false, 1]]);
+  });
+
+  it("recognise a hit on the planeswalker an attacker attacks", () => {
+    const preEventState = buildGameState({
+      objects: cards,
+      combat: {
+        ...combatState([1]),
+        attackers: [{ object_id: 1, defending_player: 0, attack_target: { type: "Planeswalker" as const, data: 20 } }],
+      },
+    });
+
+    expect(presentedHits([prevented({ Object: 20 }, [[1, 3], [9, 1]], null)], preEventState))
+      .toEqual([[1, 0, true, 3], [9, 0, false, 1]]);
+  });
+
+  it("leave a mixed event as reported when the facts recognise no combat hit", () => {
+    const event = prevented({ Object: 1 }, [[2, 2], [9, 1]], null);
+    const preEventState = buildGameState({ objects: cards, combat: combatState([1]) });
+
+    expect(normalizeEvents([event], { preEventState })[0].effects[0].event).toBe(event);
   });
 });
