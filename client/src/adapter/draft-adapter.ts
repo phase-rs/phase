@@ -1489,8 +1489,9 @@ export interface DraftWorkspaceAdditionCapacity {
 export interface DraftWorkspaceDeckCount {
   name: string;
   count: number;
-  /** "basic" for a standard basic land's name; otherwise `null`, since the
-   *  policy reads no card database (`DraftWorkspaceDeckRow.land_kind` does). */
+  /** "basic" for any printed basic land name (including Snow-Covered Wastes);
+   *  otherwise `null`, since the policy reads no card database
+   *  (`DraftWorkspaceDeckRow.land_kind` classifies any remaining cards). */
   land_kind: DraftWorkspaceDeckRow["land_kind"];
 }
 

@@ -30,7 +30,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::DraftCardInstance;
 use crate::validation::{
-    drafted_copies_outside_deck, remaining_grant_copies, DraftedPoolCopy, STANDARD_BASIC_LANDS,
+    drafted_copies_outside_deck, remaining_grant_copies, DraftedPoolCopy, BASIC_LAND_NAMES,
+    STANDARD_BASIC_LANDS,
 };
 
 /// The most virtual additions one workspace may materialize. Mirrored by the
@@ -91,9 +92,11 @@ pub struct DraftWorkspaceAdditionCapacity {
 pub struct DraftWorkspaceDeckCount {
     pub name: String,
     pub count: usize,
-    /// CR 205.4c: `Basic` for a standard basic land's name. The policy reads no
-    /// card database, so any other name is `None` here and
-    /// [`DraftWorkspaceDeckRow::land_kind`] classifies it.
+    /// CR 205.4c: `Basic` for any printed basic land name in
+    /// [`BASIC_LAND_NAMES`] (including `Snow-Covered Wastes`), separate from
+    /// what an event offers by default. The policy reads no card database, so
+    /// any other name is `None` here and [`DraftWorkspaceDeckRow::land_kind`]
+    /// classifies it once card details load.
     pub land_kind: Option<DraftWorkspaceLandKind>,
 }
 
@@ -228,7 +231,7 @@ pub fn resolve_workspace_policy(request: &DraftWorkspacePolicyRequest) -> DraftW
             .map(|(name, count)| DraftWorkspaceDeckCount {
                 name: name.to_string(),
                 count,
-                land_kind: STANDARD_BASIC_LANDS
+                land_kind: BASIC_LAND_NAMES
                     .contains(&name)
                     .then_some(DraftWorkspaceLandKind::Basic),
             })
@@ -2328,6 +2331,42 @@ mod tests {
                 "remove_virtual_ids": [],
                 "additions": [{ "name": "Island", "count": 2 }]
             })
+        );
+    }
+
+    /// CR 205.4c: `resolve_workspace_policy` recognizes every printed basic
+    /// land (including `Snow-Covered Wastes`) from `BASIC_LAND_NAMES` before
+    /// card details load, independently of what `DeckAddableCards` authorizes.
+    #[test]
+    fn workspace_policy_classifies_every_basic_land_including_snow_covered_wastes() {
+        let mut drafted_deck: Vec<String> = BASIC_LAND_NAMES
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        drafted_deck.push("Savannah".to_string());
+        let policy = resolve_workspace_policy(&DraftWorkspacePolicyRequest {
+            addable_cards: names(&["Island"]),
+            grantable_commander_fillers: Vec::new(),
+            virtual_copies: Vec::new(),
+            drafted_deck,
+        });
+        let by_name: HashMap<&str, Option<DraftWorkspaceLandKind>> = policy
+            .deck_counts
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.land_kind))
+            .collect();
+        for basic in BASIC_LAND_NAMES {
+            assert_eq!(
+                by_name.get(basic),
+                Some(&Some(DraftWorkspaceLandKind::Basic)),
+                "expected {basic} to be classified as a basic land without card data",
+            );
+        }
+        assert_eq!(by_name.get("Savannah"), Some(&None));
+        // Standard default addables remain separate from the complete basic list.
+        assert!(!STANDARD_BASIC_LANDS.contains(&"Snow-Covered Wastes"));
+        assert!(
+            !crate::types::DeckAddableCards::standard_basics().is_addable("Snow-Covered Wastes")
         );
     }
 

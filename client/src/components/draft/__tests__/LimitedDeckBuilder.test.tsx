@@ -5820,27 +5820,36 @@ describe("implementation review round: picker queue, breakdown and card data", (
     };
   }
 
-  // F1: capacity updates live while the picker is open (here Auto Lands fills
-  // the shared ceiling); the live count reflects the installed copies and
-  // incrementing disables as soon as capacity hits 0.
+  // Capacity updates live while the picker is open: a slow Auto Lands starts
+  // before the player opens the dialog, then finishes while it is open. The
+  // live count reflects the installed copies and incrementing disables as soon
+  // as capacity hits 0 (would fail if the open dialog kept the old capacity).
   it("updates live counts and disables increment when capacity shrinks while the picker is open", async () => {
     const view = { ...TEST_VIEW, addable_cards: ["Plains", "Island"] };
     const added = vi.fn();
-    const suggestLands = vi.fn(async ({ workspace, install }: ReviewInstall) => {
-      install(addVirtualBasic(addVirtualBasic(workspace, view.pool, { name: "Plains", instanceId: "auto-1" }),
-        view.pool, { name: "Plains", instanceId: "auto-2" }));
-    });
+    let finishSuggestLands!: () => void;
+    const suggestLands = vi.fn(({ workspace, install }: ReviewInstall) => new Promise<void>((resolve) => {
+      finishSuggestLands = () => {
+        install(addVirtualBasic(addVirtualBasic(workspace, view.pool, { name: "Plains", instanceId: "auto-1" }),
+          view.pool, { name: "Plains", instanceId: "auto-2" }));
+        resolve();
+      };
+    }));
     render(<ReviewBuilder view={view} initial={plainsWorkspace(996)} added={added} suggestLands={suggestLands} />);
     await settleWorkspaceAnalysis();
+
+    fireEvent.click(screen.getByRole("button", { name: "Auto Lands" }));
+    expect(suggestLands).toHaveBeenCalledOnce();
+
     fireEvent.click(screen.getByRole("button", { name: "Add Lands" }));
     const picker = within(screen.getByRole("dialog", { name: "Add Lands" }));
     const island = () => picker.getByRole("button", { name: "Add Island" });
     expect(within(document.querySelector<HTMLElement>('[data-land-row="Plains"]')!).getByText("996")).toBeInTheDocument();
+    expect(island()).toBeEnabled();
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Auto Lands" }));
+      finishSuggestLands();
     });
-    expect(suggestLands).toHaveBeenCalledOnce();
     await settleWorkspaceAnalysis();
     // Two copies added by Auto Lands: Plains is now 998 and only two more copies fit.
     expect(within(document.querySelector<HTMLElement>('[data-land-row="Plains"]')!).getByText("998")).toBeInTheDocument();
@@ -5866,7 +5875,9 @@ describe("implementation review round: picker queue, breakdown and card data", (
     expect(added).toHaveBeenCalledTimes(2);
     const open = within(screen.getByRole("dialog", { name: "Add Lands" }));
     expect(open.getByText("2")).toBeInTheDocument();
-    expect(open.getByRole("status")).toHaveTextContent("That copy could not be added.");
+    const refusalNotice = open.getAllByRole("status")
+      .find((element) => element.hasAttribute("data-picker-queue-notice"));
+    expect(refusalNotice).toHaveTextContent("That copy could not be added.");
   });
 
   // F2: while the answer for the current Deck is pending, the status shows no
@@ -6125,6 +6136,111 @@ describe("issue #12343: live Lands dialog, top-level Auto Lands, Deck Stats Sour
     await settleWorkspaceAnalysis();
     expect(count("Forest")).toBeNull();
     expect(screen.getByRole("heading", { name: "Deck (2 cards)" })).toBeVisible();
+  });
+
+  // CR 205.4c: a drafted Snow-Covered Wastes is recognized by the stateless
+  // workspace policy even while card details are loading or unavailable, so
+  // the dialog lists it with Remove enabled and Add disabled.
+  it.each(["hold", "fail"] as const)(
+    "lists a drafted Snow-Covered Wastes for removal when card details are unavailable (%s)",
+    async (mode) => {
+      analysisControl.mode = mode;
+      const snowWastes = {
+        ...TEST_VIEW.pool[0],
+        instance_id: "phys-snow-wastes",
+        name: "Snow-Covered Wastes",
+        type_line: "",
+      };
+      const view: BuilderView = {
+        ...TEST_VIEW,
+        pool: [snowWastes],
+        addable_cards: ["Island"],
+      };
+      render(<ReviewBuilder view={view} initial={{
+        ...createDraftWorkspaceState(),
+        placements: { "phys-snow-wastes": deckAtOrder(0) },
+      }} />);
+      await settleWorkspaceAnalysis();
+
+      fireEvent.click(screen.getByRole("button", { name: "Add Cards" }));
+      const count = (name: string) => document.querySelector(`[data-land-count="${name}"]`);
+      expect([...document.querySelectorAll("[data-land-row]")].map((row) => row.getAttribute("data-land-row")))
+        .toEqual(["Island", "Snow-Covered Wastes"]);
+      expect(count("Snow-Covered Wastes")).toHaveTextContent("1");
+      expect(screen.getByRole("button", { name: "Add Snow-Covered Wastes" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Remove Snow-Covered Wastes" })).toBeEnabled();
+
+      fireEvent.click(screen.getByRole("button", { name: "Remove Snow-Covered Wastes" }));
+      await settleWorkspaceAnalysis();
+      expect(count("Snow-Covered Wastes")).toBeNull();
+      expect(screen.getByRole("heading", { name: "Deck (0 cards)" })).toBeVisible();
+    },
+  );
+
+  // Pip totals sit beside live Deck counts, so holding back deck analysis after
+  // adding or removing a spell withholds the old pip total, indicates loading,
+  // and keeps the dialog rows and buttons usable.
+  it("withholds stale pip totals and shows loading while analysis is pending after adding and removing a spell", async () => {
+    registerFakeWorkspaceCards({
+      "Walking Corpse": { core_types: ["Creature"], subtypes: ["Zombie"], mana_value: 2, colors: ["B"], pips: [0, 0, 1, 0, 0] },
+    });
+    const view: BuilderView = {
+      ...TEST_VIEW,
+      pool: [],
+      addable_cards: ["Swamp", "Walking Corpse"],
+    };
+    render(<ReviewBuilder view={view} initial={createDraftWorkspaceState()} />);
+    await settleWorkspaceAnalysis();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Cards" }));
+    const picker = within(screen.getByRole("dialog", { name: "Add Cards" }));
+    expect(document.querySelector('[data-land-count="Walking Corpse"]')).toHaveTextContent("0");
+    expect(document.querySelector('[data-land-pips="Swamp"]')).toHaveTextContent("0");
+    expect(document.querySelector("[data-picker-pips-pending]")).toBeNull();
+
+    // Hold back analysis and add Walking Corpse: count updates immediately while
+    // Swamp's pip cell never displays the stale 0 as current.
+    analysisControl.mode = "hold";
+    fireEvent.click(picker.getByRole("button", { name: "Add Walking Corpse" }));
+    expect(document.querySelector('[data-land-count="Walking Corpse"]')).toHaveTextContent("1");
+    expect(document.querySelector('[data-land-pips="Swamp"]')).toHaveTextContent("—");
+    expect(document.querySelector('[data-land-pips="Swamp"]')).toHaveAttribute("aria-busy", "true");
+    expect(document.querySelector("[data-picker-pips-pending]")).toHaveTextContent("Reading deck statistics...");
+
+    // Rows and buttons stay usable while pips are loading.
+    expect(picker.getByRole("button", { name: "Add Swamp" })).toBeEnabled();
+    expect(picker.getByRole("button", { name: "Remove Walking Corpse" })).toBeEnabled();
+    fireEvent.click(picker.getByRole("button", { name: "Add Swamp" }));
+    expect(document.querySelector('[data-land-count="Swamp"]')).toHaveTextContent("1");
+    expect(document.querySelector('[data-land-pips="Swamp"]')).toHaveTextContent("—");
+
+    // Release analysis: current pip total (1) arrives and loading notice clears.
+    analysisControl.mode = "answer";
+    await act(async () => {
+      for (const release of analysisControl.held.splice(0)) release();
+    });
+    await settleWorkspaceAnalysis();
+    expect(document.querySelector('[data-land-pips="Swamp"]')).toHaveTextContent("1");
+    expect(document.querySelector('[data-land-pips="Swamp"]')).not.toHaveAttribute("aria-busy");
+    expect(document.querySelector("[data-picker-pips-pending]")).toBeNull();
+
+    // Hold back analysis again and remove Walking Corpse: count drops to 0
+    // immediately while Swamp never shows the stale 1 as current.
+    analysisControl.mode = "hold";
+    fireEvent.click(picker.getByRole("button", { name: "Remove Walking Corpse" }));
+    expect(document.querySelector('[data-land-count="Walking Corpse"]')).toHaveTextContent("0");
+    expect(document.querySelector('[data-land-pips="Swamp"]')).toHaveTextContent("—");
+    expect(document.querySelector('[data-land-pips="Swamp"]')).toHaveAttribute("aria-busy", "true");
+    expect(document.querySelector("[data-picker-pips-pending]")).toHaveTextContent("Reading deck statistics...");
+    expect(picker.getByRole("button", { name: "Remove Swamp" })).toBeEnabled();
+
+    analysisControl.mode = "answer";
+    await act(async () => {
+      for (const release of analysisControl.held.splice(0)) release();
+    });
+    await settleWorkspaceAnalysis();
+    expect(document.querySelector('[data-land-pips="Swamp"]')).toHaveTextContent("0");
+    expect(document.querySelector("[data-picker-pips-pending]")).toBeNull();
   });
 
   it("provides Undo for Suggest Deck that restores the prior workspace and commander designation", async () => {

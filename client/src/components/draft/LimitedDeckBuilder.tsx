@@ -114,6 +114,7 @@ interface LandRowProps {
   /** `null` while the draft engine has not counted the Deck. */
   count: number | null;
   pips?: string | null;
+  pipsPending?: boolean;
   showPipsColumn?: boolean;
   onDecrement: () => void;
   onIncrement: () => void;
@@ -126,6 +127,7 @@ function LandRow({
   colorClass,
   count,
   pips = null,
+  pipsPending = false,
   showPipsColumn = false,
   onDecrement,
   onIncrement,
@@ -141,6 +143,7 @@ function LandRow({
       {showPipsColumn && (
         <span
           data-land-pips={name}
+          aria-busy={pipsPending || undefined}
           className="w-10 shrink-0 text-right text-xs tabular-nums text-white/50"
         >
           {pips ?? "—"}
@@ -1161,7 +1164,7 @@ function WorkspaceDeckBuilder({
   const landRows = displayedAnalysis?.sections.find((section) => section.kind === "lands")?.rows ?? [];
   const phoneBasicCounts = new Map(landRows.filter((row) => row.land_kind === "basic").map((row) => [row.name, row.count]));
   // The live counts are the policy's, so they never wait on card data. It knows
-  // the standard basics by name; the card data adds any other basic.
+  // the printed basic lands by name (CR 205.4c); the card data adds any other basic.
   const deckCounts = new Map((workspacePolicy?.deck_counts ?? []).map((entry) => [entry.name, entry]));
   const addableNames = [...new Set(view.addable_cards)];
   const pickerNames = [...new Set([
@@ -1194,17 +1197,24 @@ function WorkspaceDeckBuilder({
   const offersNonlands = addableNames.some((name) => additionsByName.get(name)?.land !== true);
   const pickerLabel = offersNonlands ? t("limitedDeck.addCards") : t("limitedDeck.addLands");
   const landColor = (name: string) => LAND_COLOR_CLASSES[name.replace(/^Snow-Covered /, "")] ?? "bg-neutral-300";
-  // Colored mana pip totals for a land's engine-classified mana colors, WUBRG.
-  const rowPips = (name: string): string | null => {
-    if (deckStatistics === null) return null;
+  const rowManaColorIndices = (name: string): number[] => {
     const manaColors = additionsByName.get(name)?.mana_colors
       ?? landRows.find((row) => row.name === name)?.mana_colors;
-    if (!manaColors) return null;
-    const indices = manaColors.flatMap((produces, index) => (produces ? [index] : []));
-    if (indices.length === 0) return null;
-    return indices.map((index) => deckStatistics.color_pips[index] ?? 0).join("/");
+    if (!manaColors) return [];
+    return manaColors.flatMap((produces, index) => (produces ? [index] : []));
   };
-  const showDialogPips = deckStatistics !== null && visiblePickerNames.some((name) => rowPips(name) !== null);
+  // Colored mana pip totals sit beside live Deck counts, so they read only the
+  // current workspace's analysis (`currentStatistics`), never a stale snapshot
+  // while the next answer is loading.
+  const rowPips = (name: string): string | null => {
+    if (currentStatistics === null) return null;
+    const indices = rowManaColorIndices(name);
+    if (indices.length === 0) return null;
+    return indices.map((index) => currentStatistics.color_pips[index] ?? 0).join("/");
+  };
+  const hasColoredManaRows = visiblePickerNames.some((name) => rowManaColorIndices(name).length > 0);
+  const pipsPending = classified && deckAnalysisState.status === "pending" && hasColoredManaRows;
+  const showDialogPips = hasColoredManaRows && (currentStatistics !== null || pipsPending);
   // The picker, rail steppers and commander filler controls add through the
   // same store operation. Only board geometry can clamp the engine's destination.
   const addCard = (controller: LocalDeckBuilderController, name: string) => {
@@ -1431,6 +1441,11 @@ function WorkspaceDeckBuilder({
               {t("limitedDeck.cardDetailsPending")}
             </p>
           )}
+          {pipsPending && (
+            <p role="status" data-picker-pips-pending className="mb-3 text-xs text-white/55">
+              {t("limitedDeck.statisticsPending")}
+            </p>
+          )}
           {cardDataNotice && <div className="mb-3">{cardDataNotice}</div>}
           {showDialogPips && (
             <div className="mb-1.5 flex items-center gap-2 border-b border-white/10 pb-1 text-[0.68rem] font-semibold uppercase tracking-[0.12em] text-slate-500">
@@ -1447,6 +1462,7 @@ function WorkspaceDeckBuilder({
                 colorClass={landColor(name)}
                 count={pickerCount(name)}
                 pips={rowPips(name)}
+                pipsPending={pipsPending}
                 showPipsColumn={showDialogPips}
                 locked={interactionLocked}
                 incrementDisabled={additionCapacity(name) <= 0}

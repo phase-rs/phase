@@ -54,6 +54,8 @@ const STANDARD_BASIC_LANDS = new Set([
   "Snow-Covered Plains", "Snow-Covered Island", "Snow-Covered Swamp",
   "Snow-Covered Mountain", "Snow-Covered Forest",
 ]);
+/** Mirrors `draft_core::validation::BASIC_LAND_NAMES` (CR 205.4c). */
+const BASIC_LAND_NAMES = new Set([...STANDARD_BASIC_LANDS, "Snow-Covered Wastes"]);
 const BASIC_LAND_SUBTYPE_COLORS: Readonly<Record<string, number>> = {
   Plains: 0,
   Island: 1,
@@ -100,7 +102,7 @@ function lookup(name: string, physical?: DraftCardInstance): FakeWorkspaceCard |
   if (unknownNames.has(name)) return null;
   const card = registered.get(name);
   if (card !== undefined) return card;
-  if (STANDARD_BASIC_LANDS.has(name)) {
+  if (BASIC_LAND_NAMES.has(name)) {
     const baseName = name.replace(/^Snow-Covered /, "");
     return {
       core_types: ["Land"],
@@ -160,7 +162,7 @@ export function resolveWorkspacePolicyFake(request: DraftWorkspacePolicyRequest)
   return {
     deck_counts: [...deckCounts]
       .sort(([left], [right]) => (left < right ? -1 : 1))
-      .map(([name, count]) => ({ name, count, land_kind: STANDARD_BASIC_LANDS.has(name) ? "basic" : null })),
+      .map(([name, count]) => ({ name, count, land_kind: BASIC_LAND_NAMES.has(name) ? "basic" : null })),
     addable: names.map((name) => {
       const grant = grantFor(request, name);
       const perName = grant === undefined
