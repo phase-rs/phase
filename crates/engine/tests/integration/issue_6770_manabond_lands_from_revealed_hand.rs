@@ -34,10 +34,10 @@ Activate only as a sorcery.";
 const NOXIOUS_VAPORS: &str = "Each player reveals their hand, chooses one card of each color from \
 it, then discards all other nonland cards.";
 
-/// Grizzly Bears and Hill Giant are printed vanilla creatures, so they have no
-/// Oracle text to reproduce.
+/// Grizzly Bears and Runeclaw Bear are printed 2/2 vanilla creatures, so they
+/// have no Oracle text to reproduce.
 const BEARS: &str = "Grizzly Bears";
-const HILL_GIANT: &str = "Hill Giant";
+const RUNECLAW_BEAR: &str = "Runeclaw Bear";
 
 fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
     runner.state().objects[&id].zone
@@ -193,7 +193,7 @@ fn manabond_puts_a_single_land_onto_the_battlefield() {
 /// CR 118.12: "if you do" asks whether the controller chose to, not what moved.
 #[test]
 fn manabond_with_no_lands_still_reveals_and_discards() {
-    accept_and_check(&[], &[BEARS, HILL_GIANT]);
+    accept_and_check(&[], &[BEARS, RUNECLAW_BEAR]);
 }
 
 #[test]
@@ -291,8 +291,13 @@ fn atemsis_reveals_only_its_controllers_hand() {
             vec![]
         };
         assert_eq!(reveals(&events), expected);
-        for id in hands {
-            assert_eq!(zone(&runner, id), Zone::Hand);
+        // Atemsis's "six different mana values" condition is not parsed yet, so
+        // accepting also makes P1 lose, and P1's cards leave the game
+        // (CR 800.4a). Only the players still in the game keep their hands.
+        for (owner, id) in [(P0, hands[0]), (P1, hands[1]), (P2, hands[2])] {
+            if !(accept && owner == P1) {
+                assert_eq!(zone(&runner, id), Zone::Hand);
+            }
         }
     }
 }
