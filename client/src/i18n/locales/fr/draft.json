@@ -163,6 +163,18 @@
     "draftSet": "Drafter {{name}}",
     "fillRemaining_one": "Remplir le dernier booster avec {{name}}",
     "fillRemaining_other": "Remplir les {{count}} boosters restants avec {{name}}",
+    "searchPlaceholder": "Rechercher par nom ou code",
+    "filterLabel": "Filtrer les extensions",
+    "noMatches": "Aucune extension ne correspond.",
+    "categories": {
+      "all": "Toutes",
+      "recent": "Récentes",
+      "standard": "Standard",
+      "masters": "Masters",
+      "remastered": "Remastered"
+    },
+    "fillTile": "Remplir {{count}}",
+    "fillOpenPacks": "Remplir {{count}} boosters libres avec {{name}}",
     "startDraft": "Lancer le draft",
     "startSealed": "Lancer le scellé"
   },

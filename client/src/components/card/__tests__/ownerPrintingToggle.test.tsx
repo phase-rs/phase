@@ -75,14 +75,22 @@ vi.mock("framer-motion", async (original) => ({
 }));
 // Only the upload/graphics boundary is doubled. The GL controller, real scene,
 // faceReady/decode/takeFace, and resolver retirement all execute unchanged.
+// The board counts as quiet throughout, so the layer's warm-up needs no wait.
+vi.mock("../../animation/cardVfx/quietTurns.ts", async () => {
+  const { instantQuietTurns } = await import("../../../test/helpers/cardVfxWarmUp.ts");
+  return { createQuietTurns: instantQuietTurns };
+});
 vi.mock("three", async (original) => {
   const three = await original<typeof Three>();
+  const { fakeWarmUpGl } = await import("../../../test/helpers/cardVfxWarmUp.ts");
   class RecordingRenderer {
     setClearColor() {}
     setSize() {}
     setPixelRatio() {}
     initTexture(texture: Three.Texture) { observation.textures.push(texture); }
-    compileAsync() { return Promise.resolve(); }
+    readonly info = { programs: null };
+    getContext() { return fakeWarmUpGl(); }
+    compile() {}
     render() {}
     dispose() {}
     forceContextLoss() {}

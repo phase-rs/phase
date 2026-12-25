@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::game::engine::EngineError;
-use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter, TargetRef};
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
@@ -846,6 +846,22 @@ pub(crate) fn eliminate_players(
         }
     }
     let leaving_set: HashSet<PlayerId> = leaving.iter().map(|&(player, _)| player).collect();
+    // CR 800.4a: leaving reveals nothing and makes nobody forget a card, so who knows the
+    // leavers' hidden cards is read before the departure changes anything, once for everybody
+    // who leaves together.
+    let audiences = if !leaving_set.is_empty()
+        && ObjectDeparture::for_game(state) == ObjectDeparture::LeaveTheGame
+    {
+        // The resolution that caused the losses shares this buffer, so a reveal that killed its
+        // owner is in it.
+        let just_revealed: HashSet<ObjectId> = super::engine::publicly_revealed(state, events, 0)
+            .into_iter()
+            .flatten()
+            .collect();
+        super::visibility::departing_card_audiences(state, &leaving_set, &just_revealed)
+    } else {
+        HashMap::new()
+    };
     let (cast_answers, trigger_answers, copy_answers) = if leaving_set.is_empty() {
         (None, None, None)
     } else {
@@ -1005,7 +1021,14 @@ pub(crate) fn eliminate_players(
     for &(player, _) in &leaving {
         leave_nodes.push((
             player,
-            do_eliminate(state, player, &leaving_set, object_departure, events),
+            do_eliminate(
+                state,
+                player,
+                &leaving_set,
+                object_departure,
+                &audiences,
+                events,
+            ),
         ));
     }
 
@@ -3196,10 +3219,30 @@ pub(crate) fn drain_or_clear_deferred_triggers_after_elimination(
     }
 }
 
+/// CR 800.4a: whether a hidden card stays hidden when it leaves the game with its owner. Asked
+/// before the move, which ends its face-down status in exile.
+fn stays_hidden_when_leaving_game(object: &GameObject) -> bool {
+    match object.zone {
+        // CR 400.2: the hidden zones.
+        Zone::Hand | Zone::Library => true,
+        // CR 406.3: a card exiled face down can't be examined. CR 702.143f: a foretold card is
+        // revealed to all players when its owner leaves the game.
+        Zone::Exile => object.face_down && !object.foretold,
+        // CR 708.9: face-down permanents and spells are revealed. CR 702.106e: so are face-down
+        // conspiracies, which lie in the command zone.
+        Zone::Battlefield | Zone::Stack | Zone::Graveyard | Zone::Command => false,
+    }
+}
+
 /// CR 800.4a: Exile every object `player` owns, regardless of zone.
+///
+/// `audiences` names the seats that knew each hidden card before the departure
+/// ([`super::visibility::departing_card_audiences`]). A hidden card whose departure does not
+/// reveal it ([`stays_hidden_when_leaving_game`]) is marked, and those seats keep knowing it.
 fn exile_owned_objects_on_player_left_game(
     state: &mut GameState,
     player: PlayerId,
+    audiences: &HashMap<ObjectId, Vec<PlayerId>>,
     events: &mut Vec<GameEvent>,
 ) {
     // CR 702.26k: phased-out permanents owned by a leaving player also leave the
@@ -3307,7 +3350,25 @@ fn exile_owned_objects_on_player_left_game(
         if absorbed.iter().any(|component| component.object_id == id) {
             continue;
         }
+        let hidden_departure = audiences.get(&id).and_then(|seats| {
+            let object = state.objects.get(&id)?;
+            stays_hidden_when_leaving_game(object)
+                .then(|| (ObjectIncarnationRef::from_object(object), seats))
+        });
         move_owned_object_leaving_game(state, id, player, events);
+        if let Some((before, seats)) = hidden_departure {
+            // An unmarked departure is a public one, so the mark is written whatever the move
+            // did. Facts name the zone and the occurrence, so they are written after it.
+            let mark = state
+                .objects
+                .get(&id)
+                .map_or(before, ObjectIncarnationRef::from_object);
+            state
+                .product_knowledge_state
+                .departed_hidden_cards
+                .push(mark);
+            state.remember_card_identities(seats.iter().copied(), &[id]);
+        }
     }
     for component in absorbed {
         abandon_pending_zone_change_member_for_player_left(state, component, player);
@@ -3764,6 +3825,7 @@ fn do_eliminate(
     player: PlayerId,
     leaving_set: &HashSet<PlayerId>,
     object_departure: ObjectDeparture,
+    audiences: &HashMap<ObjectId, Vec<PlayerId>>,
     events: &mut Vec<GameEvent>,
 ) -> RulesExecutionNodeRef {
     // CR 901.10 (which defers to CR 800.4a): the planar controller's handoff
@@ -4150,7 +4212,7 @@ fn do_eliminate(
             // replacement effect applies to a player leaving the game, so the
             // consult is skipped while the unconditional primitive guards still
             // run (PLAN §3).
-            exile_owned_objects_on_player_left_game(state, player, events);
+            exile_owned_objects_on_player_left_game(state, player, audiences, events);
             crate::game::planechase::finish_player_left_game_handoff(state, planar_handoff, events);
         }
         // CR 800.1 + CR 104.1: the departure ends a two-player game, so the
