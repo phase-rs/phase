@@ -574,13 +574,14 @@ fn structurally_valid_priority_cast_with_probe(
         return false;
     }
 
-    // CR 601.2a: a graveyard cast with several permissions has no single exact
-    // cost until one is announced; it is payable when some option is.
+    // CR 601.2a + CR 601.2b: a cast with several permissions or several instances
+    // of one alternative-cost keyword has no single exact cost until one is
+    // announced; it is payable when some option is.
     match casting::effective_spell_cost(state, *player, *object_id) {
         Some(cost) => casting::can_pay_cost_after_auto_tap_with_probe(
             state, *player, *object_id, &cost, probe,
         ),
-        None => casting::graveyard_cast_payable_by_some_option(state, *player, *object_id, probe),
+        None => casting::announced_cast_payable_by_some_option(state, *player, *object_id, probe),
     }
 }
 
