@@ -1108,7 +1108,7 @@ test("a top copy's spell details scroll clear of the Copy badge", async ({ page 
     const range = document.createRange();
     range.selectNodeContents(element);
     const line = () => {
-      const lines = [...range.getClientRects()].filter(({ width, height }) => width > 0 && height > 0);
+      const lines = Array.from(range.getClientRects()).filter(({ width, height }) => width > 0 && height > 0);
       return options.end === "first" ? lines[0] : lines[lines.length - 1];
     };
     if (options.scroll) {
