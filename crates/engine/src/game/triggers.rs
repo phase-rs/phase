@@ -5167,8 +5167,7 @@ fn collect_matching_triggers_inner(
             // no `event` parameter and so re-derives its own controller from
             // `source_context.lki.controller` — the same value `controller`
             // held before the `ChangesController` side override above. Rebind
-            // the ability (and every sub/else branch, via the existing
-            // `player_scope` rebinding authority) to the possibly-overridden
+            // the ability (and every sub/else branch) to the possibly-overridden
             // `controller` so the ability's controller, "you" (CR 109.5), and its
             // `PendingTrigger.controller` agree by construction. A no-op for
             // every trigger mode other than the self-ref `ChangesController`
