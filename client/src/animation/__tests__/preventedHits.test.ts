@@ -185,17 +185,17 @@ describe("prevented hits", () => {
   });
 
   it("split a mixed event on the attacked player", () => {
-    const preEventState = buildGameState({ objects: cards, combat: combatState([1]) });
+    const preEventState = buildGameState({ objects: cards, combat: combatState([1], { "2": [1] }) });
 
-    expect(presentedHits([prevented(ME, [[1, 2], [9, 1]], null)], preEventState))
-      .toEqual([[1, 0, true, 2], [9, 0, false, 1]]);
+    expect(presentedHits([prevented(ME, [[1, 1], [10, 2]], null)], preEventState))
+      .toEqual([[1, 0, true, 1], [10, 0, false, 2]]);
   });
 
   it("split a mixed event on a blocking creature hit by the attacker", () => {
     const preEventState = buildGameState({ objects: cards, combat: combatState([1], { "2": [1] }) });
 
-    expect(presentedHits([prevented({ Object: 2 }, [[1, 2], [9, 1]], null)], preEventState))
-      .toEqual([[1, 0, true, 2], [9, 0, false, 1]]);
+    expect(presentedHits([prevented({ Object: 2 }, [[1, 2], [10, 2]], null)], preEventState))
+      .toEqual([[1, 0, true, 2], [10, 0, false, 2]]);
   });
 
   it("read attack order from AttackersDeclared in the same batch", () => {
@@ -245,13 +245,13 @@ describe("prevented hits", () => {
     const preEventState = buildGameState({
       objects: cards,
       combat: {
-        ...combatState([1]),
+        ...combatState([1], { "2": [1] }),
         attackers: [{ object_id: 1, defending_player: 0, attack_target: { type: "Planeswalker" as const, data: 20 } }],
       },
     });
 
-    expect(presentedHits([prevented({ Object: 20 }, [[1, 3], [10, 1]], null)], preEventState))
-      .toEqual([[1, 0, true, 3], [10, 0, false, 1]]);
+    expect(presentedHits([prevented({ Object: 20 }, [[1, 1], [10, 2]], null)], preEventState))
+      .toEqual([[1, 0, true, 1], [10, 0, false, 2]]);
   });
 
   it.each([
