@@ -12,12 +12,34 @@ interface PendingLookup {
   reject(error: unknown): void;
 }
 
+type SupportListener = (support: CardSupport) => void;
+type RecoveryListener = () => void;
+
 const lookups = new Map<string, Promise<CardSupport>>();
+const resolved = new Map<string, CardSupport>();
+const listeners = new Map<string, Set<SupportListener>>();
+const recoveryListeners = new Set<RecoveryListener>();
 let pending = new Map<string, PendingLookup>();
+let batchScheduled = false;
+let cacheGeneration = 0;
+
+function notifySupport(name: string, support: CardSupport): void {
+  const subs = listeners.get(name);
+  if (!subs) return;
+  for (const listener of [...subs]) listener(support);
+}
+
+function notifyRecovery(): void {
+  if (recoveryListeners.size === 0) return;
+  for (const listener of [...recoveryListeners]) listener();
+}
 
 async function flush(): Promise<void> {
+  batchScheduled = false;
   const batch = pending;
   pending = new Map();
+  if (batch.size === 0) return;
+  const generation = cacheGeneration;
   try {
     const result = await evaluateDeckCompatibility({
       main: [...batch.keys()].map((name) => ({ name, count: 1 })),
@@ -29,17 +51,64 @@ async function flush(): Promise<void> {
       for (const name of card.entry_names ?? [card.name]) unsupported.set(name, card);
     }
     const unknown = new Set(result.unknown_cards);
+    const stale = generation !== cacheGeneration;
     for (const [name, lookup] of batch) {
       const card = unsupported.get(name);
-      if (card) lookup.resolve({ status: "unsupported", card });
-      else lookup.resolve({ status: unknown.has(name) ? "unknown" : "supported" });
+      const support: CardSupport = card
+        ? { status: "unsupported", card }
+        : { status: unknown.has(name) ? "unknown" : "supported" };
+      if (!stale) resolved.set(name, support);
+      lookup.resolve(support);
+      if (!stale) notifySupport(name, support);
     }
+    if (!stale) notifyRecovery();
   } catch (error) {
+    const stale = generation !== cacheGeneration;
     for (const [name, lookup] of batch) {
-      lookups.delete(name);
+      if (!stale) lookups.delete(name);
       lookup.reject(error);
     }
   }
+}
+
+/** Synchronous read of an already-resolved verdict, if cached. */
+export function getCachedCardSupport(name: string): CardSupport | null {
+  return resolved.get(name) ?? null;
+}
+
+/** Subscribe to resolved verdicts for a card name, including retries started by another mount. */
+export function subscribeCardSupport(name: string, listener: SupportListener): () => void {
+  let subs = listeners.get(name);
+  if (!subs) {
+    subs = new Set();
+    listeners.set(name, subs);
+  }
+  subs.add(listener);
+  return () => {
+    const current = listeners.get(name);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) listeners.delete(name);
+  };
+}
+
+/** Subscribe to any later successful support batch so failed mounted lookups can retry. */
+export function subscribeCardSupportRecovery(listener: RecoveryListener): () => void {
+  recoveryListeners.add(listener);
+  return () => {
+    recoveryListeners.delete(listener);
+  };
+}
+
+/** Clears cached verdicts and listeners (for test isolation). */
+export function resetCardSupportCache(): void {
+  cacheGeneration += 1;
+  lookups.clear();
+  resolved.clear();
+  listeners.clear();
+  recoveryListeners.clear();
+  pending.clear();
+  batchScheduled = false;
 }
 
 /**
@@ -52,7 +121,10 @@ export function lookupCardSupport(name: string): Promise<CardSupport> {
   const cached = lookups.get(name);
   if (cached) return cached;
   const lookup = new Promise<CardSupport>((resolve, reject) => {
-    if (pending.size === 0) queueMicrotask(() => void flush());
+    if (!batchScheduled) {
+      batchScheduled = true;
+      queueMicrotask(() => void flush());
+    }
     pending.set(name, { resolve, reject });
   });
   lookups.set(name, lookup);

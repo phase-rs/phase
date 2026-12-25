@@ -225,8 +225,8 @@ export function WorkspaceCard({
             }}
           />
         )}
-        <CardSupportBadge cardName={card.image.cardName} id={supportBadgeId} />
       </button>
+      <CardSupportBadge cardName={card.image.cardName} id={supportBadgeId} />
       {hasAlternateFace && (
         <button
           type="button"

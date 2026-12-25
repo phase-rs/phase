@@ -369,10 +369,12 @@ function RevealedCard({
       // behaviour this repo cannot observe. `shrink-0` is for
       // `ForcedDrawNotice`, whose parent is a flex row; in the block stack it
       // is inert.
-      className={`relative shrink-0 max-w-full overflow-hidden rounded-md ring-1 ring-white/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300/70 ${
-        lifted ? "z-10" : ""
-      }`}
+      className={`relative shrink-0 max-w-full ${lifted ? "z-10" : ""}`}
       style={{ width, aspectRatio: CARD_ASPECT, marginTop: stackMarginTop(stackIndex, spread) }}
+    >
+      <div
+        data-winston-card-lift={card.instance_id}
+        className="h-full w-full overflow-hidden rounded-md ring-1 ring-white/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300/70"
       // Keyboard parity with the decision buttons below, which are real
       // `<button>`s: a player who tabs to Take must be able to reach what they
       // are taking. `role="button"` and the Enter/Space handler below are for
@@ -487,6 +489,7 @@ function RevealedCard({
           className="h-full w-full object-contain"
         />
       )}
+      </div>
       <CardSupportBadge cardName={card.name} id={supportBadgeId} />
     </div>
   );

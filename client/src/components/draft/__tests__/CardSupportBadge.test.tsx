@@ -1,24 +1,37 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type {
+  DraftCardInstance,
+  DraftPlayerView,
+  DraftPoolGroups,
+  SeatPublicView,
+  SharedStackView,
+} from "../../../adapter/draft-adapter";
+import type { DeckCompatibilityResult, UnsupportedCard } from "../../../services/deckCompatibility";
+import { resetCardSupportCache } from "../../../services/cardSupport";
+import { useDraftStore } from "../../../stores/draftStore";
 import { CardSupportBadge } from "../CardSupportBadge";
+import { PackDisplay } from "../PackDisplay";
+import { PoolPanel } from "../PoolPanel";
+import { SealedPackOpening } from "../SealedPackOpening";
+import { SetSelector } from "../SetSelector";
+import { WinstonPileTable } from "../WinstonPileTable";
 import { CardInspector } from "../workspace/CardInspector";
+import { DeckTextList } from "../workspace/DeckTextList";
+import { DraftWorkspace } from "../workspace/DraftWorkspace";
+import { WorkspaceCard } from "../workspace/WorkspaceCard";
+import type { DraftWorkspaceState } from "../workspace/types";
+import { createDefaultDraftWorkspacePreferences } from "../workspace/workspacePreferences";
 
-vi.mock("../../../services/cardSupport", () => ({
-  lookupCardSupport: (name: string) => Promise.resolve(
-    name === "Shock"
-      ? { status: "supported" }
-      : name === "Nonesuch"
-      ? { status: "unknown" }
-      : {
-        status: "unsupported",
-        card: {
-          name,
-          gaps: ["Trigger:x"],
-          gap_details: [{ handler: "Trigger:x", source_text: "Whenever it attacks, scheme." }],
-        },
-      },
-  ),
+const adapterStub = vi.hoisted(() => ({
+  cardDbLoaded: true,
+  checkDeckCompatibility: vi.fn(),
+}));
+
+vi.mock("../../../adapter/wasm-adapter", () => ({
+  getSharedAdapter: () => adapterStub,
 }));
 
 vi.mock("../../../hooks/useEngineCardData", () => ({ useEngineCardData: () => null }));
@@ -27,27 +40,620 @@ vi.mock("../../../hooks/useCardImage", () => ({
   useCardImage: () => ({ src: "/card.png", isLoading: false }),
 }));
 
-afterEach(cleanup);
+// Real printed Conspiracy cards whose unimplemented draft clauses remain in
+// `crates/phase-ast/data/confirmed-misparses.toml`.
+const AGENT_CLAUSE =
+  "Draft this card face up. / Instead of drafting a card from a booster pack, you may draft each card in that booster pack, one at a time. / If you do, turn this card face down and you can't draft cards for the rest of this draft round.";
+const DEAL_BROKER_CLAUSE =
+  "Draft this card face up. / Immediately after the draft, you may reveal a card in your card pool. / Each other player may offer you one card in their card pool in exchange. / You may accept any one offer.";
+const LEOVOLDS_OPERATIVE_CLAUSE =
+  "Draft this card face up. / As you draft a card, you may draft an additional card from that booster pack. / If you do, turn this card face down, then pass the next booster pack without drafting a card from it.";
+const CANAL_DREDGER_CLAUSE =
+  "Draft this card face up. / Each player passes the last card from each booster pack to a player who drafted a card named Canal Dredger.";
 
-describe("draft card support flags", () => {
-  it("badges an unsupported card with the engine's gap details", async () => {
-    render(<CardSupportBadge cardName="Schemer" />);
-    const badge = await screen.findByRole("img", { name: /Whenever it attacks, scheme\. \[Trigger:x\]/ });
-    expect(badge).toHaveAttribute("title", badge.getAttribute("aria-label"));
+const UNSUPPORTED_BY_NAME: Record<string, UnsupportedCard> = {
+  "Agent of Acquisitions": {
+    name: "Agent of Acquisitions",
+    entry_names: ["Agent of Acquisitions"],
+    gaps: ["Misparse:missing_effect"],
+    gap_details: [{ handler: "Misparse:missing_effect", source_text: AGENT_CLAUSE }],
+  },
+  "Deal Broker": {
+    name: "Deal Broker",
+    entry_names: ["Deal Broker"],
+    gaps: ["Misparse:missing_effect"],
+    gap_details: [{ handler: "Misparse:missing_effect", source_text: DEAL_BROKER_CLAUSE }],
+  },
+  "Leovold's Operative": {
+    name: "Leovold's Operative",
+    entry_names: ["Leovold's Operative"],
+    gaps: ["Misparse:missing_effect"],
+    gap_details: [{ handler: "Misparse:missing_effect", source_text: LEOVOLDS_OPERATIVE_CLAUSE }],
+  },
+  "Canal Dredger": {
+    name: "Canal Dredger",
+    entry_names: ["Canal Dredger"],
+    gaps: ["Misparse:missing_effect"],
+    gap_details: [{ handler: "Misparse:missing_effect", source_text: CANAL_DREDGER_CLAUSE }],
+  },
+};
+
+const KNOWN_SUPPORTED = new Set(["Cogwork Librarian", "Shock", "Plains"]);
+
+function evaluatePrintedCards(request: { main_deck?: string[] }): DeckCompatibilityResult {
+  const unique = [...new Set(request.main_deck ?? [])];
+  const unsupported_cards: UnsupportedCard[] = [];
+  const unknown_cards: string[] = [];
+  for (const name of unique) {
+    const gap = UNSUPPORTED_BY_NAME[name];
+    if (gap) unsupported_cards.push(gap);
+    else if (!KNOWN_SUPPORTED.has(name)) unknown_cards.push(name);
+  }
+  return {
+    standard: { compatible: true, reasons: [] },
+    commander: { compatible: true, reasons: [] },
+    bo3_ready: false,
+    unknown_cards,
+    selected_format_compatible: null,
+    selected_format_reasons: [],
+    color_identity: [],
+    color_distribution: [],
+    coverage: {
+      total_unique: unique.length,
+      supported_unique: unique.length - unsupported_cards.length - unknown_cards.length,
+      unsupported_cards,
+    },
+  };
+}
+
+function makeCard(
+  instanceId: string,
+  name: string,
+  collectorNumber = "1",
+  cmc = 2,
+): DraftCardInstance {
+  return {
+    instance_id: instanceId,
+    name,
+    set_code: "CNS",
+    collector_number: collectorNumber,
+    rarity: "uncommon",
+    colors: [],
+    cmc,
+    type_line: "Artifact Creature — Construct",
+  };
+}
+
+function makePoolGroups(cards: readonly DraftCardInstance[]): DraftPoolGroups {
+  const entries = cards.map((card) => ({ card, count: 1, instance_ids: [card.instance_id] }));
+  const group = { kind: "creature" as const, total: cards.length, cards: entries };
+  const colorless = { kind: "colorless" as const, total: cards.length, cards: entries };
+  const byCmc = { kind: "mana_value2" as const, total: cards.length, cards: entries };
+  const byRarity = { kind: "uncommon" as const, total: cards.length, cards: entries };
+  return {
+    color_groups: [colorless],
+    type_groups: [group],
+    cmc_groups: [byCmc],
+    rarity_groups: [byRarity],
+    type_filter_options: ["creature"],
+    color_filter_options: ["colorless"],
+    color_counts: { white: 0, blue: 0, black: 0, red: 0, green: 0 },
+    workspace_capabilities: { rarity_group_order: ["uncommon"] },
+    workspace_row_classification: {
+      creature_instance_ids: cards.map((c) => c.instance_id),
+      noncreature_instance_ids: [],
+    },
+  };
+}
+
+let focusVisible = false;
+
+function touchTap(element: HTMLElement) {
+  fireEvent.pointerEnter(element, { pointerType: "touch" });
+  fireEvent.pointerDown(element, { pointerType: "touch" });
+  fireEvent.pointerUp(element, { pointerType: "touch" });
+  fireEvent.pointerLeave(element, { pointerType: "touch" });
+  act(() => element.focus());
+  fireEvent.click(element);
+}
+
+beforeEach(() => {
+  resetCardSupportCache();
+  adapterStub.cardDbLoaded = true;
+  adapterStub.checkDeckCompatibility.mockReset();
+  adapterStub.checkDeckCompatibility.mockImplementation(async (request: { main_deck?: string[] }) =>
+    evaluatePrintedCards(request),
+  );
+  focusVisible = false;
+  const origMatches = Element.prototype.matches;
+  vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
+    return selector === ":focus-visible" ? focusVisible : origMatches.call(this, selector);
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  useDraftStore.setState({ view: null, poolPanelOpen: true, poolSortMode: "color" });
+});
+
+describe("draft card support surfaces (real lookup -> compatibility path)", () => {
+  it("badges unsupported cards in PackDisplay, leaves Cogwork Librarian clean, and touch-opens details without picking", async () => {
+    const agent = makeCard("agent-1", "Agent of Acquisitions", "54", 2);
+    const librarian = makeCard("lib-1", "Cogwork Librarian", "58", 4);
+    const selectCard = vi.fn();
+    const confirmPick = vi.fn().mockResolvedValue(undefined);
+    const view: DraftPlayerView = {
+      status: "Drafting",
+      kind: "Quick",
+      launch_capability: "None",
+      distribution: "PickAndPass",
+      commanders_required: 0,
+      current_pack_number: 0,
+      pick_number: 0,
+      pass_direction: "Left",
+      current_pack: [agent, librarian],
+      pool: [],
+      draft_effects: [],
+      pool_groups: makePoolGroups([]),
+      seats: [],
+      cards_per_pack: 15,
+      required_pick_count: 1,
+      pick_selection_mode: "Direct",
+      pick_steps_per_pack: 15,
+      pack_count: 3,
+      min_deck_size: 40,
+      addable_cards: [],
+      timer_remaining_ms: null,
+      standings: [],
+      current_round: 0,
+      next_pairing_round: 1,
+      tournament_format: "Swiss",
+      pod_policy: "Competitive",
+      pairings: [],
+      match_config: { match_type: "Bo1" },
+    };
+
+    const { container } = render(
+      <PackDisplay
+        controller={{
+          kind: "pod-single-confirm",
+          view,
+          selectedCard: null,
+          interactionLocked: false,
+          selectCard,
+          confirmPick,
+          pickCardWithDraftEffect: vi.fn(),
+          autoPickCard: vi.fn(),
+        }}
+        presentation={{ packScale: 1, setPackScale: () => {} }}
+        onCardHover={() => {}}
+      />,
+    );
+
+    const agentSlot = container.querySelector<HTMLElement>("[data-instance-id='agent-1']")!;
+    const libSlot = container.querySelector<HTMLElement>("[data-instance-id='lib-1']")!;
+    const badge = await within(agentSlot).findByRole("button", {
+      name: /Instead of drafting a card from a booster pack/,
+    });
+
+    // Badge sits outside the card pick activation button.
+    expect(badge.closest("[data-pack-card-activation]")).toBeNull();
+    expect(libSlot.querySelector("[data-card-support]")).toBeNull();
+
+    touchTap(badge);
+    expect(screen.getByRole("tooltip")).toBeVisible();
+    expect(screen.getByRole("tooltip")).toHaveTextContent(AGENT_CLAUSE);
+    expect(selectCard).not.toHaveBeenCalled();
+    expect(confirmPick).not.toHaveBeenCalled();
   });
 
-  it("badges a card the engine does not know, and no supported card", async () => {
-    const { container } = render(<>
-      <CardSupportBadge cardName="Shock" />
-      <CardSupportBadge cardName="Nonesuch" />
-    </>);
-    await screen.findByRole("img", { name: "The engine has no rules data for this card." });
+  it("exposes SealedPackOpening gap details to both keyboard and touch users", async () => {
+    const agent = makeCard("sealed-agent", "Agent of Acquisitions", "54", 2);
+    const shock = makeCard("sealed-shock", "Shock", "156", 1);
+    const view: DraftPlayerView = {
+      status: "Deckbuilding",
+      kind: "Sealed",
+      launch_capability: "None",
+      distribution: "PickAndPass",
+      commanders_required: 0,
+      current_pack_number: 0,
+      pick_number: 0,
+      pass_direction: "Left",
+      current_pack: null,
+      required_pick_count: 0,
+      pick_selection_mode: "Direct",
+      pool: [agent, shock],
+      draft_effects: [],
+      pool_groups: makePoolGroups([agent, shock]),
+      sealed_packs: [[agent, shock]],
+      seats: [],
+      cards_per_pack: 15,
+      pick_steps_per_pack: 15,
+      pack_count: 1,
+      min_deck_size: 40,
+      addable_cards: [],
+      timer_remaining_ms: null,
+      standings: [],
+      current_round: 0,
+      next_pairing_round: 1,
+      tournament_format: "Swiss",
+      pod_policy: "Competitive",
+      pairings: [],
+      match_config: { match_type: "Bo1" },
+    };
+
+    const { container } = render(<SealedPackOpening view={view} onComplete={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open pack" }));
+
+    const badge = await screen.findByRole("button", {
+      name: /Instead of drafting a card from a booster pack/,
+    });
     expect(container.querySelectorAll("[data-card-support]")).toHaveLength(1);
+
+    // Keyboard user focuses the badge -> tooltip opens with gap details.
+    focusVisible = true;
+    fireEvent.focusIn(badge);
+    expect(screen.getByRole("tooltip")).toBeVisible();
+    expect(screen.getByRole("tooltip")).toHaveTextContent(AGENT_CLAUSE);
+    fireEvent.focusOut(badge);
+    expect(screen.getByRole("tooltip", { hidden: true })).not.toBeVisible();
+
+    // Touch user taps the badge -> tooltip opens without needing hover.
+    focusVisible = false;
+    touchTap(badge);
+    expect(screen.getByRole("tooltip")).toBeVisible();
+    expect(screen.getByRole("tooltip")).toHaveTextContent(AGENT_CLAUSE);
   });
 
-  it("lists the gaps in the card inspector", async () => {
-    render(<CardInspector card={{ name: "Schemer" }} emptyLabel="" />);
-    expect(await screen.findByTestId("unsupported-gap-list"))
-      .toHaveTextContent("Whenever it attacks, scheme.");
+  it("lets a Winston touch user reveal gap details without lifting the card or deciding a pile", async () => {
+    const agent = makeCard("w-agent", "Agent of Acquisitions", "54", 2);
+    const shock = makeCard("w-shock", "Shock", "156", 1);
+    const onDecide = vi.fn().mockResolvedValue(undefined);
+    const seats: SeatPublicView[] = [
+      {
+        seat_index: 0,
+        display_name: "Alice",
+        is_bot: false,
+        connected: true,
+        has_submitted_deck: false,
+        pick_status: "Pending",
+        active_pack_count: 0,
+        drafted_card_count: 0,
+        face_up_draft_cards: [],
+      },
+    ];
+    const sharedStack: SharedStackView = {
+      main_stack_remaining: 40,
+      total_cards: 42,
+      active_seat: 0,
+      active_pile: 0,
+      decisions: 1,
+      history: [],
+      forced_draw: null,
+      piles: [
+        {
+          index: 0,
+          total: 2,
+          revealed: [agent, shock],
+          legality: [
+            { decision: "Take", refusal: null },
+            { decision: "Decline", refusal: null },
+          ],
+        },
+      ],
+    };
+
+    const { container } = render(
+      <WinstonPileTable
+        sharedStack={sharedStack}
+        seats={seats}
+        viewerSeat={0}
+        playFirstChooser={null}
+        interactionLocked={false}
+        onDecide={onDecide}
+        pileScale={1}
+        setPileScale={() => {}}
+        responsiveLayout="phone-portrait"
+      />,
+    );
+
+    const revealed = container.querySelector<HTMLElement>("[data-winston-revealed-card='w-agent']")!;
+    const liftControl = revealed.querySelector<HTMLElement>("[data-winston-card-lift='w-agent']")!;
+    const badge = await within(revealed).findByRole("button", {
+      name: /Instead of drafting a card from a booster pack/,
+    });
+
+    expect(badge.closest("[data-winston-card-lift]")).toBeNull();
+    expect(container.querySelector("[data-winston-revealed-card='w-shock'] [data-card-support]")).toBeNull();
+
+    touchTap(badge);
+    expect(screen.getByRole("tooltip")).toBeVisible();
+    expect(screen.getByRole("tooltip")).toHaveTextContent(AGENT_CLAUSE);
+    expect(revealed).not.toHaveClass("z-10");
+    expect(liftControl).toHaveAttribute("aria-pressed", "false");
+    expect(onDecide).not.toHaveBeenCalled();
+  });
+
+  it("badges WorkspaceCard outside the card button and lists real gap clauses in CardInspector", async () => {
+    const onActivate = vi.fn();
+    const agent = makeCard("ws-agent", "Agent of Acquisitions", "54", 2);
+    const shock = makeCard("ws-shock", "Shock", "156", 1);
+
+    const { container } = render(
+      <>
+        <WorkspaceCard
+          card={{
+            key: agent.instance_id,
+            instanceId: agent.instance_id,
+            name: agent.name,
+            sourcePrinting: { setCode: "CNS", collectorNumber: "54" },
+            preview: { name: agent.name, sourcePrinting: { setCode: "CNS", collectorNumber: "54" } },
+            placement: { zone: "deck", row: 0, column: 0, order: 0 },
+            order: 0,
+            isVirtualBasic: false,
+            image: { cardName: agent.name, alt: agent.name, sourcePrinting: { setCode: "CNS", collectorNumber: "54" }, draggable: false },
+          }}
+          stackIndex={0}
+          onActivate={onActivate}
+        />
+        <WorkspaceCard
+          card={{
+            key: shock.instance_id,
+            instanceId: shock.instance_id,
+            name: shock.name,
+            sourcePrinting: { setCode: "CNS", collectorNumber: "156" },
+            preview: { name: shock.name, sourcePrinting: { setCode: "CNS", collectorNumber: "156" } },
+            placement: { zone: "deck", row: 0, column: 0, order: 1 },
+            order: 1,
+            isVirtualBasic: false,
+            image: { cardName: shock.name, alt: shock.name, sourcePrinting: { setCode: "CNS", collectorNumber: "156" }, draggable: false },
+          }}
+          stackIndex={0}
+          onActivate={onActivate}
+        />
+        <CardInspector card={{ name: "Agent of Acquisitions" }} emptyLabel="" />
+      </>,
+    );
+
+    const agentWrapper = container.querySelector<HTMLElement>("[data-instance-id='ws-agent']")!;
+    const shockWrapper = container.querySelector<HTMLElement>("[data-instance-id='ws-shock']")!;
+    const badge = await within(agentWrapper).findByRole("button", {
+      name: /Instead of drafting a card from a booster pack/,
+    });
+    expect(shockWrapper.querySelector("[data-card-support]")).toBeNull();
+
+    touchTap(badge);
+    expect(screen.getByRole("tooltip")).toBeVisible();
+    expect(screen.getByRole("tooltip")).toHaveTextContent(AGENT_CLAUSE);
+    expect(onActivate).not.toHaveBeenCalled();
+
+    expect(await screen.findByTestId("unsupported-gap-list")).toHaveTextContent(AGENT_CLAUSE);
+  });
+
+  it("warns and exposes gap details in both tabs of the default phone builder (PoolPanel)", async () => {
+    const agent = makeCard("deck-agent", "Agent of Acquisitions", "54", 2);
+    const broker = makeCard("pool-broker", "Deal Broker", "61", 3);
+    const shock = makeCard("deck-shock", "Shock", "156", 1);
+    const pool = [agent, broker, shock];
+    const poolGroups = makePoolGroups(pool);
+    const initialWorkspace: DraftWorkspaceState = {
+      schemaVersion: 1,
+      placements: {
+        "deck-agent": { zone: "deck", row: 0, column: 0, order: 0 },
+        "deck-shock": { zone: "deck", row: 0, column: 0, order: 1 },
+        "pool-broker": { zone: "sideboard", row: 0, column: 0, order: 0 },
+      },
+      virtualBasics: [],
+    };
+    const defaultPrefs = createDefaultDraftWorkspacePreferences();
+    expect(defaultPrefs.phoneBuilderLayout).toBe("tabs");
+
+    function PhoneBuilderHarness() {
+      const [workspace, setWorkspace] = useState(initialWorkspace);
+      return (
+        <DraftWorkspace
+          pool={pool}
+          poolGroups={poolGroups}
+          workspace={workspace}
+          preferences={defaultPrefs}
+          deckOnlyIds={new Set()}
+          responsiveLayout="phone-portrait"
+          responsiveContext="builder"
+          onWorkspaceChange={setWorkspace}
+          onPreferencesChange={() => {}}
+        />
+      );
+    }
+
+    const { container } = render(<PhoneBuilderHarness />);
+
+    // Verify Pool/Sideboard tab warns and exposes Deal Broker's gap details.
+    const poolTab = container.querySelector<HTMLElement>('[data-pool-tab="sideboard"]')!;
+    fireEvent.click(poolTab);
+    const poolBadge = await screen.findByRole("button", {
+      name: /Immediately after the draft, you may reveal a card in your card pool/,
+    });
+    touchTap(poolBadge);
+    expect(screen.getByRole("tooltip")).toBeVisible();
+    expect(screen.getByRole("tooltip")).toHaveTextContent(DEAL_BROKER_CLAUSE);
+
+    // Switch to the Deck tab and verify Agent of Acquisitions warns and exposes details.
+    const deckTab = container.querySelector<HTMLElement>('[data-pool-tab="deck"]')!;
+    fireEvent.click(deckTab);
+    const deckBadge = await screen.findByRole("button", {
+      name: /Instead of drafting a card from a booster pack/,
+    });
+    expect(
+      container.querySelector("[data-instance-id='deck-shock'] [data-card-support]"),
+    ).toBeNull();
+    touchTap(deckBadge);
+    expect(screen.getByRole("tooltip")).toBeVisible();
+    expect(screen.getByRole("tooltip")).toHaveTextContent(AGENT_CLAUSE);
+  });
+
+  it("also badges unsupported rows in legacy PoolPanel and DeckTextList", async () => {
+    const agent = makeCard("leg-agent", "Agent of Acquisitions", "54", 2);
+    const shock = makeCard("leg-shock", "Shock", "156", 1);
+    useDraftStore.setState({
+      poolPanelOpen: true,
+      poolSortMode: "type",
+      view: {
+        status: "Drafting",
+        kind: "Quick",
+        launch_capability: "None",
+        distribution: "PickAndPass",
+        commanders_required: 0,
+        current_pack_number: 0,
+        pick_number: 0,
+        pass_direction: "Left",
+        current_pack: null,
+        required_pick_count: 1,
+        pick_selection_mode: "Direct",
+        pool: [agent, shock],
+        draft_effects: [],
+        pool_groups: makePoolGroups([agent, shock]),
+        seats: [],
+        cards_per_pack: 15,
+        pick_steps_per_pack: 15,
+        pack_count: 3,
+        min_deck_size: 40,
+        addable_cards: [],
+        timer_remaining_ms: null,
+        standings: [],
+        current_round: 0,
+        next_pairing_round: 1,
+        tournament_format: "Swiss",
+        pod_policy: "Competitive",
+        pairings: [],
+        match_config: { match_type: "Bo1" },
+      },
+    });
+
+    const onRowActivate = vi.fn();
+    render(
+      <>
+        <PoolPanel />
+        <DeckTextList
+          sections={[
+            {
+              key: "creatures",
+              label: "Creatures",
+              rows: [
+                {
+                  key: "deal-broker",
+                  name: "Deal Broker",
+                  count: 1,
+                  instanceIds: ["db-1"],
+                  colorClass: "bg-slate-400",
+                  preview: { name: "Deal Broker" },
+                  actionLabel: "Remove Deal Broker",
+                  onActivate: onRowActivate,
+                },
+              ],
+            },
+          ]}
+        />
+      </>,
+    );
+
+    expect(
+      await screen.findByRole("button", { name: /Instead of drafting a card from a booster pack/ }),
+    ).toBeInTheDocument();
+    const deckListBadge = await screen.findByRole("button", {
+      name: /Immediately after the draft, you may reveal a card in your card pool/,
+    });
+    touchTap(deckListBadge);
+    expect(screen.getByRole("tooltip")).toHaveTextContent(DEAL_BROKER_CLAUSE);
+    expect(onRowActivate).not.toHaveBeenCalled();
+  });
+
+  it("displays the support notice in SetSelector", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => ({
+        ok: true,
+        json: async () =>
+          url.includes("scryfall")
+            ? { cns: { name: "Conspiracy", icon_svg_uri: "", released_at: "2014-06-06" } }
+            : { cns: { name: "Conspiracy" } },
+      })) as unknown as typeof fetch,
+    );
+
+    render(<SetSelector onStartDraft={() => {}} defaultPackCount={3} />);
+    expect(
+      await screen.findByText(
+        "Some cards are not fully supported yet. They are marked with ! in your packs and pool.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("recovers a mounted badge automatically after a transient database failure without remounting", async () => {
+    vi.useFakeTimers();
+    adapterStub.checkDeckCompatibility
+      .mockRejectedValueOnce(new Error("Card database failed to load"))
+      .mockImplementation(async (request: { main_deck?: string[] }) => evaluatePrintedCards(request));
+
+    const { container } = render(<CardSupportBadge cardName="Leovold's Operative" />);
+
+    // Initial lookup fails transiently -> no badge yet.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector("[data-card-support]")).toBeNull();
+
+    // Retry timer fires on the same mounted component -> warning appears.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    const badge = screen.getByRole("button", {
+      name: /pass the next booster pack without drafting a card from it/,
+    });
+    expect(badge).toHaveAttribute("data-card-support", "unsupported");
+  });
+
+  it("recovers a mounted badge immediately when another mount succeeds, and respects unmount/name-change guards", async () => {
+    adapterStub.checkDeckCompatibility
+      .mockRejectedValueOnce(new Error("Card database failed to load"))
+      .mockImplementation(async (request: { main_deck?: string[] }) => evaluatePrintedCards(request));
+
+    function Harness({ showPeer, cardName }: { showPeer: boolean; cardName: string }) {
+      return (
+        <>
+          <div data-testid="primary">
+            <CardSupportBadge cardName={cardName} />
+          </div>
+          {showPeer && (
+            <div data-testid="peer">
+              <CardSupportBadge cardName="Plains" />
+            </div>
+          )}
+        </>
+      );
+    }
+
+    const { rerender, unmount } = render(<Harness showPeer={false} cardName="Canal Dredger" />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(within(screen.getByTestId("primary")).queryByRole("button")).toBeNull();
+
+    // Mounting an unrelated card triggers a successful lookup, waking the failed mounted card.
+    rerender(<Harness showPeer={true} cardName="Canal Dredger" />);
+    const recovered = await within(screen.getByTestId("primary")).findByRole("button", {
+      name: /Each player passes the last card from each booster pack/,
+    });
+    expect(recovered).toHaveAttribute("data-card-support", "unsupported");
+
+    // Switching cardName to a supported card immediately clears the warning.
+    rerender(<Harness showPeer={true} cardName="Plains" />);
+    expect(within(screen.getByTestId("primary")).queryByRole("button")).toBeNull();
+
+    // Unmounting mid-flight leaves no uncaught error.
+    unmount();
   });
 });

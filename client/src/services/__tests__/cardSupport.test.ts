@@ -1,48 +1,141 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { lookupCardSupport } from "../cardSupport";
+import type { DeckCompatibilityResult, UnsupportedCard } from "../deckCompatibility";
+import {
+  lookupCardSupport,
+  resetCardSupportCache,
+  subscribeCardSupport,
+  subscribeCardSupportRecovery,
+} from "../cardSupport";
 
-const evaluate = vi.hoisted(() => vi.fn());
+const adapterStub = vi.hoisted(() => ({
+  cardDbLoaded: true,
+  checkDeckCompatibility: vi.fn(),
+}));
 
-vi.mock("../deckCompatibility", () => ({ evaluateDeckCompatibility: evaluate }));
+vi.mock("../../adapter/wasm-adapter", () => ({
+  getSharedAdapter: () => adapterStub,
+}));
 
-const gapped = { name: "Fire", entry_names: ["Fire // Ice"], gaps: ["Effect:x"] };
+// Real Conspiracy card (CNS #54) whose unimplemented draft clauses remain in
+// `crates/phase-ast/data/confirmed-misparses.toml`.
+const AGENT_OF_ACQUISITIONS_GAP: UnsupportedCard = {
+  name: "Agent of Acquisitions",
+  entry_names: ["Agent of Acquisitions"],
+  gaps: ["Misparse:missing_effect"],
+  gap_details: [
+    {
+      handler: "Misparse:missing_effect",
+      source_text:
+        "Draft this card face up. / Instead of drafting a card from a booster pack, you may draft each card in that booster pack, one at a time. / If you do, turn this card face down and you can't draft cards for the rest of this draft round.",
+    },
+  ],
+};
+
+// Split card demonstrating requested-spelling resolution via `entry_names`.
+const FIRE_ICE_GAP: UnsupportedCard = {
+  name: "Fire",
+  entry_names: ["Fire // Ice"],
+  gaps: ["Effect:Unimplemented"],
+  gap_details: [{ handler: "Effect:Unimplemented", source_text: "Tap target permanent." }],
+};
+
+function engineCompatibilityResponse(
+  unsupportedCards: UnsupportedCard[],
+  unknownCards: string[] = [],
+  totalUnique = unsupportedCards.length + 1,
+): DeckCompatibilityResult {
+  return {
+    standard: { compatible: true, reasons: [] },
+    commander: { compatible: true, reasons: [] },
+    bo3_ready: false,
+    unknown_cards: unknownCards,
+    selected_format_compatible: null,
+    selected_format_reasons: [],
+    color_identity: [],
+    color_distribution: [],
+    coverage: {
+      total_unique: totalUnique,
+      supported_unique: Math.max(0, totalUnique - unsupportedCards.length),
+      unsupported_cards: unsupportedCards,
+    },
+  };
+}
 
 beforeEach(() => {
-  evaluate.mockReset();
+  resetCardSupportCache();
+  adapterStub.cardDbLoaded = true;
+  adapterStub.checkDeckCompatibility.mockReset();
 });
 
-describe("lookupCardSupport", () => {
-  it("answers a whole tick's names from one engine call and caches them", async () => {
-    evaluate.mockResolvedValue({
-      unknown_cards: ["Nonesuch"],
-      coverage: { unsupported_cards: [gapped] },
-    });
+describe("lookupCardSupport through evaluateDeckCompatibility", () => {
+  it("batches one tick's cards into one engine compatibility call, maps entry_names, and caches verdicts", async () => {
+    adapterStub.checkDeckCompatibility.mockResolvedValue(
+      engineCompatibilityResponse(
+        [AGENT_OF_ACQUISITIONS_GAP, FIRE_ICE_GAP],
+        ["Unknown Promo"],
+        5,
+      ),
+    );
 
     const answers = await Promise.all(
-      ["Fire // Ice", "Nonesuch", "Shock", "Shock"].map(lookupCardSupport),
+      [
+        "Agent of Acquisitions",
+        "Fire // Ice",
+        "Cogwork Librarian",
+        "Unknown Promo",
+        "Shock",
+        "Shock",
+      ].map(lookupCardSupport),
     );
 
     expect(answers).toEqual([
-      { status: "unsupported", card: gapped },
+      { status: "unsupported", card: AGENT_OF_ACQUISITIONS_GAP },
+      { status: "unsupported", card: FIRE_ICE_GAP },
+      { status: "supported" },
       { status: "unknown" },
       { status: "supported" },
       { status: "supported" },
     ]);
+
     await lookupCardSupport("Shock");
-    expect(evaluate).toHaveBeenCalledTimes(1);
-    expect(evaluate.mock.calls[0][0].main).toEqual([
-      { name: "Fire // Ice", count: 1 },
-      { name: "Nonesuch", count: 1 },
-      { name: "Shock", count: 1 },
-    ]);
+    expect(adapterStub.checkDeckCompatibility).toHaveBeenCalledTimes(1);
+    expect(adapterStub.checkDeckCompatibility).toHaveBeenCalledWith(
+      expect.objectContaining({
+        main_deck: [
+          "Agent of Acquisitions",
+          "Fire // Ice",
+          "Cogwork Librarian",
+          "Unknown Promo",
+          "Shock",
+        ],
+        sideboard: [],
+      }),
+    );
   });
 
-  it("does not cache a failed call", async () => {
-    evaluate.mockRejectedValueOnce(new Error("no card database"));
-    evaluate.mockResolvedValue({ unknown_cards: [], coverage: { unsupported_cards: [] } });
+  it("evicts failed lookups and notifies subscribers when a later lookup recovers", async () => {
+    adapterStub.checkDeckCompatibility
+      .mockRejectedValueOnce(new Error("Card database failed to load"))
+      .mockResolvedValueOnce(engineCompatibilityResponse([AGENT_OF_ACQUISITIONS_GAP], [], 1));
 
-    await expect(lookupCardSupport("Opt")).rejects.toThrow("no card database");
-    await expect(lookupCardSupport("Opt")).resolves.toEqual({ status: "supported" });
+    const supportEvents: unknown[] = [];
+    const recoveryEvents: number[] = [];
+    const unsubSupport = subscribeCardSupport("Agent of Acquisitions", (v) => supportEvents.push(v));
+    const unsubRecovery = subscribeCardSupportRecovery(() => recoveryEvents.push(1));
+
+    await expect(lookupCardSupport("Agent of Acquisitions")).rejects.toThrow(
+      "Card database failed to load",
+    );
+    expect(supportEvents).toEqual([]);
+    expect(recoveryEvents).toEqual([]);
+
+    const recovered = await lookupCardSupport("Agent of Acquisitions");
+    expect(recovered).toEqual({ status: "unsupported", card: AGENT_OF_ACQUISITIONS_GAP });
+    expect(supportEvents).toEqual([{ status: "unsupported", card: AGENT_OF_ACQUISITIONS_GAP }]);
+    expect(recoveryEvents).toEqual([1]);
+
+    unsubSupport();
+    unsubRecovery();
   });
 });

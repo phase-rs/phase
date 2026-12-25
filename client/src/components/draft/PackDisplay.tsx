@@ -460,8 +460,8 @@ function PackCard({
             }}
           />
         )}
-        <CardSupportBadge cardName={card.name} />
       </button>
+      <CardSupportBadge cardName={card.name} />
       {hasAlternateFace && (
         <button
           type="button"
