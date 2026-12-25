@@ -150,7 +150,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       // above, so this cannot go round.
       const found = Array.from(rows());
       const roomBelow = found.map((_, index) => found.slice(index + 1).map((below) =>
-        `${below.style.paddingLeft}/${below.style.paddingRight}/${below.dataset.railCrowded ?? ""}`).join());
+        `${below.style.paddingLeft}/${below.style.paddingRight}`).join());
       // Every row whose question has changed lets go of its room before any row is measured, so no row is judged
       // against what another one still holds.
       const asking = found.map((row, index) => {
