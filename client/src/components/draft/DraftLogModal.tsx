@@ -1,14 +1,18 @@
 import {
+  useCallback,
+  useEffect,
   useId,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { DraftCardInstance, DraftPlayerView } from "../../adapter/draft-adapter";
+import { useLongPress } from "../../hooks/useLongPress";
 import { menuButtonClass } from "../menu/buttonStyles";
 import type { CardHoverInfo } from "../card/CardPreview";
 import { HoverCardPreview } from "../card/HoverCardPreview";
@@ -17,37 +21,136 @@ import { FocusScope } from "../ui/FocusScope";
 import type { FocusTarget } from "../ui/focusTarget";
 import { useDraftCardFace } from "./DraftCardFace";
 
+const TOUCH_MOVE_THRESHOLD_PX = 10;
+
+function lookupDraftLogCard(
+  cards: Record<string, DraftCardInstance>,
+  instanceId: string,
+): DraftCardInstance | null {
+  return Object.hasOwn(cards, instanceId) ? (cards[instanceId] ?? null) : null;
+}
+
+interface ActiveCardPreview {
+  info: CardHoverInfo;
+  instanceId: string;
+  source: "mouse" | "focus" | "touch";
+}
+
 interface DraftLogCardTileProps {
   card: DraftCardInstance | null;
   instanceId: string;
   picked: boolean;
-  onHover: (info: CardHoverInfo | null) => void;
+  onMouseHover: (info: CardHoverInfo | null) => void;
+  onFocusInspect: (info: CardHoverInfo | null) => void;
+  onTouchInspect: (info: CardHoverInfo) => void;
+  wasDismissedByEvent: (nativeEvent: Event) => boolean;
 }
 
-function DraftLogCardTile({ card, instanceId, picked, onHover }: DraftLogCardTileProps) {
+function DraftLogCardTile({
+  card,
+  instanceId,
+  picked,
+  onMouseHover,
+  onFocusInspect,
+  onTouchInspect,
+  wasDismissedByEvent,
+}: DraftLogCardTileProps) {
   const { t } = useTranslation("draft");
   const cardName = card?.name ?? t("draftLog.unknownCard", { id: instanceId });
-  const sourcePrinting = card && card.set_code && card.collector_number
-    ? { setCode: card.set_code, collectorNumber: card.collector_number }
-    : undefined;
+  const sourcePrinting = useMemo(
+    () => (card && card.set_code && card.collector_number
+      ? { setCode: card.set_code, collectorNumber: card.collector_number }
+      : undefined),
+    [card],
+  );
   const { src, displayName } = useDraftCardFace(cardName, sourcePrinting, card?.printing);
 
-  const hoverInfo: CardHoverInfo | null = card
-    ? { name: card.name, sourcePrinting }
-    : null;
-  const hoverProps = hoverInfo ? mouseHoverPreview(onHover, hoverInfo) : {};
+  const hoverInfo: CardHoverInfo | null = useMemo(
+    () => (card ? { name: card.name, sourcePrinting } : null),
+    [card, sourcePrinting],
+  );
+  const hoverProps = hoverInfo ? mouseHoverPreview(onMouseHover, hoverInfo) : null;
+  const touchPressRef = useRef<{ pointerId: number; x: number; y: number; moved: boolean } | null>(null);
+  const handleLongPress = useCallback(() => {
+    if (hoverInfo) onTouchInspect(hoverInfo);
+  }, [hoverInfo, onTouchInspect]);
+  const longPress = useLongPress(handleLongPress);
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== "touch" || !event.isPrimary || event.button !== 0 || !hoverInfo) {
+      return;
+    }
+    if (wasDismissedByEvent(event.nativeEvent)) {
+      touchPressRef.current = null;
+      return;
+    }
+    touchPressRef.current = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      moved: false,
+    };
+    longPress.handlers.onPointerDown(event);
+  };
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== "touch") return;
+    const press = touchPressRef.current;
+    if (press !== null && press.pointerId === event.pointerId && !press.moved) {
+      const dx = event.clientX - press.x;
+      const dy = event.clientY - press.y;
+      if (dx * dx + dy * dy > TOUCH_MOVE_THRESHOLD_PX * TOUCH_MOVE_THRESHOLD_PX) {
+        press.moved = true;
+      }
+    }
+    longPress.handlers.onPointerMove(event);
+  };
+
+  const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== "touch") return;
+    const longPressFired = longPress.firedRef.current;
+    longPress.handlers.onPointerUp(event);
+    const press = touchPressRef.current;
+    touchPressRef.current = null;
+    if (
+      hoverInfo
+      && !longPressFired
+      && press !== null
+      && press.pointerId === event.pointerId
+      && !press.moved
+    ) {
+      onTouchInspect(hoverInfo);
+    }
+  };
+
+  const handlePointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== "touch") return;
+    touchPressRef.current = null;
+    longPress.handlers.onPointerCancel(event);
+  };
+
+  const handlePointerLeave = (event: ReactPointerEvent<HTMLDivElement>) => {
+    longPress.handlers.onPointerLeave(event);
+    hoverProps?.onPointerLeave(event);
+  };
 
   return (
     <div
       data-draft-log-card={instanceId}
       data-draft-log-picked={picked ? "true" : "false"}
-      {...hoverProps}
+      {...(hoverProps ?? {})}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      onPointerLeave={handlePointerLeave}
+      onContextMenu={longPress.handlers.onContextMenu}
       onFocus={() => {
-        if (hoverInfo) onHover(hoverInfo);
+        if (hoverInfo) onFocusInspect(hoverInfo);
       }}
-      onBlur={() => onHover(null)}
+      onBlur={() => onFocusInspect(null)}
       tabIndex={0}
-      className={`group relative overflow-hidden rounded-lg border transition-all ${
+      className={`group relative select-none overflow-hidden rounded-lg border transition-all ${
         picked
           ? "border-emerald-400/90 ring-2 ring-emerald-400/60 shadow-[0_0_20px_rgba(16,185,129,0.28)]"
           : "border-white/10 bg-white/[0.03] hover:border-white/25"
@@ -103,7 +206,34 @@ export function DraftLogModal({ view, onClose, returnFocusRef }: DraftLogModalPr
   );
   const [selectedPackIdx, setSelectedPackIdx] = useState(0);
   const [selectedPickIdx, setSelectedPickIdx] = useState(0);
-  const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
+  const [activePreview, setActivePreview] = useState<ActiveCardPreview | null>(null);
+  const dismissedTouchRef = useRef<{ event: Event; instanceId: string } | null>(null);
+
+  const dismissPreview = useCallback(() => {
+    setActivePreview(null);
+  }, []);
+
+  useEffect(() => {
+    if (activePreview?.source !== "touch" || typeof document === "undefined") {
+      return undefined;
+    }
+    const openInstanceId = activePreview.instanceId;
+    const handlePointerDown = (event: PointerEvent) => {
+      dismissedTouchRef.current = { event, instanceId: openInstanceId };
+      setActivePreview(null);
+    };
+    const handleScrollOrWheel = () => {
+      setActivePreview(null);
+    };
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    document.addEventListener("scroll", handleScrollOrWheel, true);
+    document.addEventListener("wheel", handleScrollOrWheel, true);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+      document.removeEventListener("scroll", handleScrollOrWheel, true);
+      document.removeEventListener("wheel", handleScrollOrWheel, true);
+    };
+  }, [activePreview]);
 
   const activeSeatLog = useMemo(
     () => seatLogs.find((s) => s.seat_index === selectedSeatIndex) ?? seatLogs[0] ?? null,
@@ -136,6 +266,7 @@ export function DraftLogModal({ view, onClose, returnFocusRef }: DraftLogModalPr
     || clampedPackIdx + 1 < packs.length;
 
   const stepPrev = () => {
+    setActivePreview(null);
     if (clampedPickIdx > 0) {
       setSelectedPickIdx(clampedPickIdx - 1);
       return;
@@ -151,6 +282,7 @@ export function DraftLogModal({ view, onClose, returnFocusRef }: DraftLogModalPr
   };
 
   const stepNext = () => {
+    setActivePreview(null);
     if (activePack && clampedPickIdx + 1 < activePack.picks.length) {
       setSelectedPickIdx(clampedPickIdx + 1);
       return;
@@ -175,7 +307,7 @@ export function DraftLogModal({ view, onClose, returnFocusRef }: DraftLogModalPr
   const pickedCardNames = useMemo(() => {
     if (!activePick || !draftLog) return "";
     return activePick.picked_instance_ids
-      .map((id) => draftLog.cards[id]?.name ?? t("draftLog.unknownCard", { id }))
+      .map((id) => lookupDraftLogCard(draftLog.cards, id)?.name ?? t("draftLog.unknownCard", { id }))
       .join(", ");
   }, [activePick, draftLog, t]);
 
@@ -221,10 +353,10 @@ export function DraftLogModal({ view, onClose, returnFocusRef }: DraftLogModalPr
             }}
           >
             <HoverCardPreview
-              card={hoveredCard}
+              card={activePreview?.info ?? null}
               hoverDelayMs={0}
               mobileLayout="compact"
-              onDismiss={() => setHoveredCard(null)}
+              onDismiss={dismissPreview}
             />
             <div
               ref={dialogRef}
@@ -273,6 +405,7 @@ export function DraftLogModal({ view, onClose, returnFocusRef }: DraftLogModalPr
                         role="tab"
                         aria-selected={active}
                         onClick={() => {
+                          setActivePreview(null);
                           setSelectedSeatIndex(seatLog.seat_index);
                           setSelectedPackIdx(0);
                           setSelectedPickIdx(0);
@@ -307,6 +440,7 @@ export function DraftLogModal({ view, onClose, returnFocusRef }: DraftLogModalPr
                             key={packGroup.pack_number}
                             type="button"
                             onClick={() => {
+                              setActivePreview(null);
                               setSelectedPackIdx(packIdx);
                               setSelectedPickIdx(0);
                             }}
@@ -365,7 +499,10 @@ export function DraftLogModal({ view, onClose, returnFocusRef }: DraftLogModalPr
                         <button
                           key={`${entry.pack_number}-${entry.pick_number}-${idx}`}
                           type="button"
-                          onClick={() => setSelectedPickIdx(idx)}
+                          onClick={() => {
+                            setActivePreview(null);
+                            setSelectedPickIdx(idx);
+                          }}
                           aria-current={active ? "step" : undefined}
                           className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
                             active
@@ -400,10 +537,28 @@ export function DraftLogModal({ view, onClose, returnFocusRef }: DraftLogModalPr
                       {activePick.pack_cards.map(({ instance_id, picked }) => (
                         <DraftLogCardTile
                           key={instance_id}
-                          card={draftLog.cards[instance_id] ?? null}
+                          card={lookupDraftLogCard(draftLog.cards, instance_id)}
                           instanceId={instance_id}
                           picked={picked}
-                          onHover={setHoveredCard}
+                          onMouseHover={(info) =>
+                            setActivePreview(info ? { info, instanceId: instance_id, source: "mouse" } : null)
+                          }
+                          onFocusInspect={(info) => {
+                            setActivePreview((current) => {
+                              if (!info) return null;
+                              if (current?.source === "touch" && current.instanceId === instance_id) {
+                                return current;
+                              }
+                              return { info, instanceId: instance_id, source: "focus" };
+                            });
+                          }}
+                          onTouchInspect={(info) =>
+                            setActivePreview({ info, instanceId: instance_id, source: "touch" })
+                          }
+                          wasDismissedByEvent={(nativeEvent) =>
+                            dismissedTouchRef.current?.event === nativeEvent
+                            && dismissedTouchRef.current.instanceId === instance_id
+                          }
                         />
                       ))}
                     </div>

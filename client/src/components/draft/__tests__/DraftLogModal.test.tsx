@@ -5,16 +5,31 @@ import userEvent from "@testing-library/user-event";
 
 import type { DraftCardInstance, DraftPlayerView, DraftPlayerViewFields } from "../../../adapter/draft-adapter";
 import { EMPTY_DRAFT_POOL_GROUPS } from "../../../adapter/draft-adapter";
+import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress";
+import { validateDraftMessage } from "../../../network/draftProtocol";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { DraftLogModal } from "../DraftLogModal";
 
+const draftCardFaceSpy = vi.fn();
+
 vi.mock("../DraftCardFace", () => ({
-  useDraftCardFace: (cardName: string) => ({
-    src: null,
-    displayName: cardName,
-    hasAlternateFace: false,
-    toggleFace: () => {},
-  }),
+  useDraftCardFace: (
+    cardName: string,
+    sourcePrinting?: { setCode: string; collectorNumber: string },
+    printing?: DraftCardInstance["printing"],
+  ) => {
+    draftCardFaceSpy(cardName, sourcePrinting, printing);
+    // Exercise the exact string operation `useLegacyCardImage` runs on `sourcePrinting.setCode`.
+    if (sourcePrinting) {
+      sourcePrinting.setCode.toLowerCase();
+    }
+    return {
+      src: null,
+      displayName: cardName,
+      hasAlternateFace: false,
+      toggleFace: () => {},
+    };
+  },
 }));
 
 vi.mock("../../card/CardPreview", () => ({
@@ -27,6 +42,7 @@ vi.mock("../../card/CardPreview", () => ({
 
 afterEach(() => {
   cleanup();
+  draftCardFaceSpy.mockClear();
   usePreferencesStore.setState({ cardPreviewMode: "follow", cardPreviewHoverDelayMs: 0 });
 });
 
@@ -480,5 +496,248 @@ describe("DraftLogModal", () => {
     expect(screen.getByTestId("draft-log-hover-preview")).toHaveTextContent("Lightning Bolt");
     fireEvent.blur(tile);
     expect(screen.getByTestId("draft-log-hover-preview")).toBeEmptyDOMElement();
+  });
+
+  it("uses own-key catalog lookups so prototype keys render as unknown cards, and renders a wire-validated catalog", () => {
+    const baseView = makeView({
+      draft_log: {
+        visibility: "AllSeats",
+        seats: [
+          {
+            seat_index: 0,
+            packs: [
+              {
+                pack_number: 0,
+                picks: [
+                  {
+                    pack_number: 0,
+                    pick_number: 0,
+                    pack_cards: [
+                      { instance_id: "toString", picked: true },
+                      { instance_id: "constructor", picked: false },
+                      { instance_id: "c1", picked: false },
+                    ],
+                    picked_instance_ids: ["toString"],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        cards: {
+          c1: {
+            ...makeCard("c1", "Lightning Bolt"),
+            printing: {
+              set_code: "TST",
+              collector_number: "1",
+              resolved_finish: "nonfoil",
+            },
+          },
+        },
+      },
+    });
+
+    const decoded = validateDraftMessage({ type: "draft_state_update", view: baseView });
+    if (decoded.type !== "draft_state_update") throw new Error("expected draft_state_update");
+
+    render(<DraftLogModal view={decoded.view} onClose={() => {}} />);
+    const dialog = screen.getByRole("dialog", { name: "Draft Log" });
+    expect(within(dialog).getByText("Picked: Unknown card (toString)")).toBeInTheDocument();
+    const toStringTile = dialog.querySelector<HTMLElement>('[data-draft-log-card="toString"]')!;
+    const constructorTile = dialog.querySelector<HTMLElement>('[data-draft-log-card="constructor"]')!;
+    const boltTile = dialog.querySelector<HTMLElement>('[data-draft-log-card="c1"]')!;
+    expect(toStringTile).not.toHaveAttribute("data-deck-card-hover");
+    expect(constructorTile).not.toHaveAttribute("data-deck-card-hover");
+    expect(constructorTile).toHaveTextContent("Unknown card (constructor)");
+    expect(boltTile).toHaveAttribute("data-deck-card-hover");
+    expect(boltTile).toHaveTextContent("Lightning Bolt");
+    expect(draftCardFaceSpy).toHaveBeenCalledWith(
+      "Lightning Bolt",
+      { setCode: "TST", collectorNumber: "1" },
+      { set_code: "TST", collector_number: "1", resolved_finish: "nonfoil" },
+    );
+  });
+
+  it("supports touch inspection via long-press and tap, dismisses on tap or scroll, and preserves touch scrolling", () => {
+    vi.useFakeTimers();
+    try {
+      const bolt = makeCard("c1", "Lightning Bolt");
+      const bear = makeCard("c2", "Grizzly Bears");
+      const view = makeView({
+        draft_log: {
+          visibility: "AllSeats",
+          seats: [
+            {
+              seat_index: 0,
+              packs: [
+                {
+                  pack_number: 0,
+                  picks: [
+                    {
+                      pack_number: 0,
+                      pick_number: 0,
+                      pack_cards: [
+                        { instance_id: "c1", picked: true },
+                        { instance_id: "c2", picked: false },
+                        { instance_id: "missing-card", picked: false },
+                      ],
+                      picked_instance_ids: ["c1"],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          cards: { c1: bolt, c2: bear },
+        },
+      });
+
+      render(<DraftLogModal view={view} onClose={() => {}} />);
+      const dialog = screen.getByRole("dialog", { name: "Draft Log" });
+      const boltTile = dialog.querySelector<HTMLElement>('[data-draft-log-card="c1"]')!;
+      const bearTile = dialog.querySelector<HTMLElement>('[data-draft-log-card="c2"]')!;
+      const unknownTile = dialog.querySelector<HTMLElement>('[data-draft-log-card="missing-card"]')!;
+      const preview = () => screen.getByTestId("draft-log-hover-preview");
+
+      // Native touch scrolling must not be disabled on card tiles.
+      expect(boltTile.className).not.toContain("touch-none");
+
+      // 1. Long-press opens the known card preview and stays open after finger lift.
+      fireEvent.pointerDown(boltTile, {
+        isPrimary: true,
+        button: 0,
+        pointerId: 1,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 60,
+      });
+      act(() => {
+        vi.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+      });
+      expect(preview()).toHaveTextContent("Lightning Bolt");
+      fireEvent.pointerUp(boltTile, { pointerId: 1, pointerType: "touch" });
+      fireEvent.pointerLeave(boltTile, { pointerId: 1, pointerType: "touch" });
+      expect(preview()).toHaveTextContent("Lightning Bolt");
+
+      // Tapping the same tile again dismisses the preview instead of re-opening it.
+      fireEvent.pointerDown(boltTile, {
+        isPrimary: true,
+        button: 0,
+        pointerId: 2,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 60,
+      });
+      fireEvent.pointerUp(boltTile, { pointerId: 2, pointerType: "touch" });
+      expect(preview()).toBeEmptyDOMElement();
+
+      // 2. Stationary touch tap opens a known card preview (even if the browser also fires focus),
+      // tapping outside dismisses it, tapping a different card switches it, and scrolling dismisses it.
+      fireEvent.pointerDown(bearTile, {
+        isPrimary: true,
+        button: 0,
+        pointerId: 3,
+        pointerType: "touch",
+        clientX: 120,
+        clientY: 60,
+      });
+      fireEvent.pointerUp(bearTile, {
+        pointerId: 3,
+        pointerType: "touch",
+        clientX: 122,
+        clientY: 61,
+      });
+      fireEvent.focus(bearTile);
+      expect(preview()).toHaveTextContent("Grizzly Bears");
+
+      // Tapping outside the tile dismisses the touch preview even after focus fired.
+      fireEvent.pointerDown(dialog, { pointerId: 30, pointerType: "touch" });
+      expect(preview()).toBeEmptyDOMElement();
+
+      // Tapping a known card again opens its preview, and tapping another known card switches to it.
+      fireEvent.pointerDown(bearTile, {
+        isPrimary: true,
+        button: 0,
+        pointerId: 31,
+        pointerType: "touch",
+        clientX: 120,
+        clientY: 60,
+      });
+      fireEvent.pointerUp(bearTile, { pointerId: 31, pointerType: "touch", clientX: 120, clientY: 60 });
+      expect(preview()).toHaveTextContent("Grizzly Bears");
+
+      fireEvent.pointerDown(boltTile, {
+        isPrimary: true,
+        button: 0,
+        pointerId: 32,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 60,
+      });
+      fireEvent.pointerUp(boltTile, { pointerId: 32, pointerType: "touch", clientX: 40, clientY: 60 });
+      expect(preview()).toHaveTextContent("Lightning Bolt");
+
+      const scrollContainer = boltTile.closest(".overflow-y-auto")!;
+      fireEvent.scroll(scrollContainer);
+      expect(preview()).toBeEmptyDOMElement();
+
+      // 3. Touch drag (scrolling through the pack) cancels long-press and tap so no preview opens.
+      fireEvent.pointerDown(boltTile, {
+        isPrimary: true,
+        button: 0,
+        pointerId: 4,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 60,
+      });
+      fireEvent.pointerMove(boltTile, {
+        pointerId: 4,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 100,
+      });
+      act(() => {
+        vi.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+      });
+      fireEvent.pointerUp(boltTile, {
+        pointerId: 4,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 100,
+      });
+      expect(preview()).toBeEmptyDOMElement();
+
+      // Native scroll cancellation (pointercancel) also cancels inspection cleanly.
+      fireEvent.pointerDown(boltTile, {
+        isPrimary: true,
+        button: 0,
+        pointerId: 5,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 60,
+      });
+      fireEvent.pointerCancel(boltTile, { pointerId: 5, pointerType: "touch" });
+      act(() => {
+        vi.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+      });
+      expect(preview()).toBeEmptyDOMElement();
+
+      // 4. Touching an unknown card does not open a preview.
+      fireEvent.pointerDown(unknownTile, {
+        isPrimary: true,
+        button: 0,
+        pointerId: 6,
+        pointerType: "touch",
+        clientX: 200,
+        clientY: 60,
+      });
+      act(() => {
+        vi.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+      });
+      fireEvent.pointerUp(unknownTile, { pointerId: 6, pointerType: "touch" });
+      expect(preview()).toBeEmptyDOMElement();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

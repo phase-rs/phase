@@ -39,7 +39,7 @@ import type {
   SharedStackRefusal,
   SharedStackView,
 } from "../adapter/draft-adapter";
-import type { CardPrinting, DeckCardCount, DeckPrinting, DeckSection, MatchConfig, MatchScore } from "../adapter/types";
+import type { CardFinish, CardPrinting, DeckCardCount, DeckPrinting, DeckSection, FoilTreatment, MatchConfig, MatchScore } from "../adapter/types";
 import {
   MAX_MATERIALIZED_VIRTUAL_BASICS,
   MAX_DRAFT_WORKSPACE_NETWORK_PLACEMENTS,
@@ -1875,6 +1875,146 @@ const VALID_DRAFT_LOG_VISIBILITIES: ReadonlySet<DraftLogVisibility> = new Set([
   "AllSeats",
 ]);
 
+// @sync-with: crates/engine/src/types/card_printing.rs `FoilTreatment`
+const VALID_FOIL_TREATMENTS: ReadonlySet<FoilTreatment> = new Set([
+  "standard",
+  "surge",
+  "fracture",
+  "galaxy",
+  "retro",
+  "ripple",
+  "rainbow",
+  "double_rainbow",
+  "halo",
+  "confetti",
+  "oil_slick",
+  "step_and_compleat",
+  "mana",
+  "textured",
+  "masterpiece",
+  "first_place",
+  "chocobo_track",
+]);
+
+const MAX_DRAFT_PRINTING_FIELD_LENGTH = 32;
+const MAX_DRAFT_RARITY_LENGTH = 64;
+const MAX_DRAFT_TYPE_LINE_LENGTH = 256;
+const MAX_DRAFT_CARD_COLORS = 16;
+const MAX_DRAFT_COLOR_TOKEN_LENGTH = 16;
+
+function requireBoundedString(
+  value: unknown,
+  field: string,
+  context: string,
+  maxLength: number,
+): string {
+  if (typeof value !== "string" || value.length > maxLength) {
+    throw new Error(
+      `Invalid draft message: ${context}.${field} must be a string of at most ${maxLength} characters`,
+    );
+  }
+  return value;
+}
+
+function normalizeDraftCardFinish(raw: unknown, context: string): CardFinish {
+  if (raw === "nonfoil" || raw === "etched") return raw;
+  const record = requireExactOwnKeyRecord(raw, ["foil"], context);
+  if (typeof record.foil !== "string" || !VALID_FOIL_TREATMENTS.has(record.foil as FoilTreatment)) {
+    throw new Error(`Invalid draft message: ${context}.foil must be a known foil treatment`);
+  }
+  return { foil: record.foil as FoilTreatment };
+}
+
+function normalizeDraftCardPrinting(raw: unknown, context: string): CardPrinting {
+  const printing = requireObject(raw, context);
+  const set_code = requireBoundedString(
+    printing.set_code,
+    "set_code",
+    context,
+    MAX_DRAFT_PRINTING_FIELD_LENGTH,
+  );
+  const collector_number = requireBoundedString(
+    printing.collector_number,
+    "collector_number",
+    context,
+    MAX_DRAFT_PRINTING_FIELD_LENGTH,
+  );
+  const normalized: CardPrinting = { set_code, collector_number };
+  if (printing.automatic_art_catalog_version !== undefined) {
+    normalized.automatic_art_catalog_version = requireBoundedInt(
+      printing,
+      "automatic_art_catalog_version",
+      context,
+      1,
+      U8_MAX,
+    );
+  }
+  if (printing.finish !== undefined) {
+    if (!isPrintingFinishJson(printing.finish)) {
+      throw new Error(`Invalid draft message: malformed ${context}.finish`);
+    }
+    normalized.finish = structuredClone(printing.finish);
+  }
+  if (printing.resolved_finish !== undefined) {
+    normalized.resolved_finish = normalizeDraftCardFinish(
+      printing.resolved_finish,
+      `${context}.resolved_finish`,
+    );
+  }
+  return normalized;
+}
+
+function normalizeDraftLogCardInstance(raw: unknown, context: string): DraftCardInstance {
+  const card = requireObject(raw, context);
+  const instance_id = requireDraftCardInstanceId(card.instance_id, "instance_id", context);
+  const name = requireCardName(card.name, `${context}.name`);
+  const set_code = requireBoundedString(
+    card.set_code,
+    "set_code",
+    context,
+    MAX_DRAFT_PRINTING_FIELD_LENGTH,
+  );
+  const collector_number = requireBoundedString(
+    card.collector_number,
+    "collector_number",
+    context,
+    MAX_DRAFT_PRINTING_FIELD_LENGTH,
+  );
+  const rarity = requireBoundedString(card.rarity, "rarity", context, MAX_DRAFT_RARITY_LENGTH);
+  const colors = Array.from(
+    requireBoundedArray(card.colors, `${context}.colors`, MAX_DRAFT_CARD_COLORS),
+    (color, index) =>
+      requireBoundedString(color, `colors[${index}]`, context, MAX_DRAFT_COLOR_TOKEN_LENGTH),
+  );
+  const cmc = requireBoundedInt(card, "cmc", context, 0, U8_MAX);
+  const type_line = requireBoundedString(
+    card.type_line,
+    "type_line",
+    context,
+    MAX_DRAFT_TYPE_LINE_LENGTH,
+  );
+  const normalized: DraftCardInstance = {
+    instance_id,
+    name,
+    set_code,
+    collector_number,
+    rarity,
+    colors,
+    cmc,
+    type_line,
+  };
+  if (card.printing !== undefined) {
+    normalized.printing = normalizeDraftCardPrinting(card.printing, `${context}.printing`);
+  }
+  if (card.draft_effect !== undefined) {
+    if (card.draft_effect !== "additional_pick") {
+      throw new Error(`Invalid draft message: ${context}.draft_effect must be a known draft effect`);
+    }
+    normalized.draft_effect = card.draft_effect;
+  }
+  return normalized;
+}
+
 function normalizeDraftLogVisibility(raw: unknown): DraftLogVisibility {
   if (typeof raw !== "string" || !VALID_DRAFT_LOG_VISIBILITIES.has(raw as DraftLogVisibility)) {
     throw new Error("Invalid draft message: draft_log.visibility must be a known visibility");
@@ -1974,11 +2114,17 @@ function normalizeDraftLogView(raw: unknown, seatBound: number): DraftLogView | 
   const cards: Record<string, DraftCardInstance> = {};
   for (const key of cardKeys) {
     requireDraftCardInstanceId(key, "key", "draft_log.cards");
-    const card = normalizeDraftCardInstance(rawCards[key], `draft_log.cards[${key}]`) as DraftCardInstance;
+    const rawEntry = Object.getOwnPropertyDescriptor(rawCards, key)?.value;
+    const card = normalizeDraftLogCardInstance(rawEntry, `draft_log.cards[${key}]`);
     if (card.instance_id !== key) {
       throw new Error(`Invalid draft message: draft_log.cards[${key}].instance_id must match its map key`);
     }
-    cards[key] = card;
+    Object.defineProperty(cards, key, {
+      value: card,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return { visibility, seats, cards };
 }
