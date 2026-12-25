@@ -1,4 +1,7 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
+import { flushSync } from "react-dom";
+import type { usePreferencesStore } from "../stores/preferencesStore.ts";
+import { railSolversIn } from "./railSolvers.ts";
 import { onlyFadingPictures } from "../components/board/cornerFading.ts";
 import { choosePlateSpot } from "./railPlateSpot.ts";
 
@@ -88,32 +91,103 @@ const CARD_PAINT = `${CARD_SURFACES}, [data-exile-ghost]`;
 const holdsCard = (node: Node) =>
   node instanceof Element && (node.matches(CARD_PAINT) || node.querySelector(CARD_PAINT) !== null);
 
+/** The player's settings that change how big the cards in a row are. A change judges every row afresh. */
+export const railCardSettings = (p: ReturnType<typeof usePreferencesStore.getState>): string => JSON.stringify([
+  p.cardSize, p.battlefieldCardDisplay, p.tapRotation, p.collapseLands, p.collapseSupport, p.showKeywordStrip,
+  // The rail's own scale moves the rail, which every look reads anyway.
+  { ...p.flexLayout.scales, actionRail: undefined },
+]);
+
+/** Takes a row's room away, and returns what gives it back. Within one task, so no frame shows it. */
+function takeRoom(row: HTMLElement): () => void {
+  const { paddingLeft, paddingRight } = row.style;
+  const { railPadded, railCrowded } = row.dataset;
+  row.style.paddingLeft = "";
+  row.style.paddingRight = "";
+  delete row.dataset.railPadded;
+  delete row.dataset.railCrowded;
+  return () => {
+    row.style.paddingLeft = paddingLeft;
+    row.style.paddingRight = paddingRight;
+    if (railPadded !== undefined) row.dataset.railPadded = railPadded;
+    if (railCrowded !== undefined) row.dataset.railCrowded = railCrowded;
+  };
+}
+
+/** Sizes the row's cards for the row as it is now, within this task. */
+function solve(row: HTMLElement, besideRail: boolean, restoreFirst?: () => void) {
+  const sized = railSolversIn(row).map((read) => read(besideRail));
+  restoreFirst?.();
+  if (sized.length) flushSync(() => sized.forEach((set) => set()));
+}
+
+/** What a row's cards at full size depend on, apart from the settings: its box without room, and what it holds. */
+function rowKey(row: HTMLElement, box: DOMRect): string {
+  return [
+    ...[box.left, box.width, box.top, box.height].map(Math.round),
+    ...Array.from(row.querySelectorAll<HTMLElement>("[data-flex-zone], [data-debug-label='Middle Row'] > *"),
+      (column) => `${column.className} ${column.style.flexGrow}`),
+    ...Array.from(row.querySelectorAll("[data-expanded-groups]"), (line) => line.getAttribute("data-expanded-groups")),
+    // The cards, piles and tiles drawn, in order, and which are turned.
+    ...Array.from(row.querySelectorAll("[data-object-id], [data-zone-summary], [data-exile-ghost], [data-group-shell], [data-staggered-group]"),
+      (part) => `${part.getAttribute("data-object-id") ?? ""}/${part.getAttribute("data-tap-angle") ?? ""}`),
+  ].join();
+}
+
+interface Room { side: "paddingLeft" | "paddingRight"; padding: string }
+
+/** The room a row needs for these cards: none while they are clear of the rail at full size. */
+function roomNeeded(row: HTMLElement, box: DOMRect, cards: ReturnType<typeof painted>[], footprints: Footprint[]): Room {
+  const under = footprints.some((part) => cards.some((card) =>
+    card.right > part.left - RAIL_GAP_PX && card.left < part.right && card.top < part.bottom && card.bottom > part.top));
+  // Room for every part level with the row, wherever its cards move to: on whichever side of the row that takes less
+  // of it (the right, unless the player dragged the rail left).
+  const bottom = Math.max(box.bottom, ...cards.map((card) => card.bottom));
+  const level = under ? footprints.filter((part) => bottom > part.top && box.top < part.bottom) : [];
+  const fromRight = Math.max(0, ...level.map((part) => box.right - part.left + RAIL_GAP_PX));
+  const fromLeft = Math.max(0, ...level.map((part) => part.right - box.left + RAIL_GAP_PX));
+  const reach = Math.min(fromLeft, fromRight);
+  // A zoomed seat (split view) paints its pixels smaller than it lays them out.
+  const zoom = row.offsetWidth ? box.width / row.offsetWidth : 1;
+  return {
+    side: fromLeft < fromRight ? "paddingLeft" : "paddingRight",
+    padding: reach > RAIL_GAP_PX ? `${Math.ceil(reach / zoom)}px` : "",
+  };
+}
+
 /**
  * Pads a row of the viewer's battlefield (`[data-rail-yield]`) whose cards would lie under the
  * action rail, so they lay out beside it. A row whose cards are clear of the rail is left alone.
  *
- * `laidOut` names what the seat lays out: its permanents as the game has them, the piles they are drawn as and the
- * player's layout preferences. A
- * padded row is decided again only when that, the rail, the seat's area, the row's width, its columns or what the
- * player has opened or folded change: never for where the cards are drawn or how the area is shared between the rows,
- * which its own padding changes. A row that answered to its own padding would pad and unpad itself every frame. The
- * area counts so that a row decided while the board was still being laid out is asked again once the area has its
- * final place.
+ * A row is always judged by its cards at full size, the size they have without the room: judged at the smaller size
+ * they take beside the rail they would look clear, give the room back, grow and take it again. So before a row makes
+ * room it is sized without it and measured, within one task, and those boxes are kept. As long as what they depend on
+ * is the same (`rowKey` and `cardSettings`), every later question is answered from them: where the rail is now, what
+ * another row does and what the player moves only change the answer, never what is measured. A row without room is
+ * measured on every look, as its cards are then at full size. While a press is on the board or the seat is held still,
+ * no row is changed.
+ *
+ * `laidOut` names what the seat lays out. Not every change of it resizes anything, so a change asks for a look.
  */
-export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, enabled: boolean, seat: number, laidOut: string): void {
-  const laidOutRef = useRef(laidOut);
+export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, enabled: boolean, seat: number, laidOut: string,
+  cardSettings: string): void {
+  const settingsRef = useRef(cardSettings);
   const lookAgainRef = useRef<() => void>(() => undefined);
   useLayoutEffect(() => {
-    laidOutRef.current = laidOut;
-    // Not every change of it resizes anything, so it asks for a look itself.
+    settingsRef.current = cardSettings;
     lookAgainRef.current();
-  }, [laidOut]);
+  }, [laidOut, cardSettings]);
   useLayoutEffect(() => {
     const area = areaRef.current;
     if (!enabled || !area) return;
     const rows = () => area.querySelectorAll<HTMLElement>("[data-rail-yield]");
     let rail: HTMLElement | null = null;
     let frame = 0;
+    // What each row with room was judged by: its cards at full size.
+    const judged = new WeakMap<HTMLElement, { key: string; cards: ReturnType<typeof painted>[] }>();
+    let pressed = false;
+    /** A press on a card must keep its card, and a held seat its picture: nothing is changed until they are over. */
+    const busy = () => pressed || area.closest("[data-seat-held]") !== null;
     const schedule = () => {
       frame ||= window.requestAnimationFrame(() => {
         frame = 0;
@@ -142,84 +216,63 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       }
       // A part can change width inside a column that keeps its own (the status line's words).
       for (const part of rail?.querySelectorAll(RAIL_PARTS) ?? []) resized.observe(part);
-      // Where the seat's area stands: set by the screen's split and the hand, never by a row's padding.
       const seatArea = area.getBoundingClientRect();
       const footprints = rail ? railFootprints(rail, seatArea) : [];
-      // What the rows below each row hold as this look finds them. Their room can grow them and lift the row above,
-      // whose cards take their new size only after that: it is then asked once more. No row below depends on a row
-      // above, so this cannot go round.
-      const found = Array.from(rows());
-      const roomBelow = found.map((_, index) => found.slice(index + 1).map((below) =>
-        `${below.style.paddingLeft}/${below.style.paddingRight}`).join());
-      // Every row whose question has changed lets go of its room before any row is measured, so no row is judged
-      // against what another one still holds.
-      const asking = found.map((row, index) => {
-        resized.observe(row);
-        const box = row.getBoundingClientRect();
-        // Making room shrinks and moves the cards, which would then look clear of the rail, and changes
-        // how tall the rows are. So none of that is part of the question a padded row was padded for.
-        const question = [
-          ...[box.width, seatArea.top, seatArea.height, ...footprints.flatMap(Object.values)].map(Math.round),
-          laidOutRef.current,
-          roomBelow[index],
-          ...Array.from(row.querySelectorAll<HTMLElement>("[data-flex-zone], [data-debug-label='Middle Row'] > *"),
-            (column) => `${column.className} ${column.style.flexGrow}`),
-          // Piles the player opened and zones shown as one tile: set by the player's controls, the cards there are and
-          // the kind of screen, never by the room kept.
-          ...Array.from(row.querySelectorAll("[data-expanded-groups]"), (line) => line.getAttribute("data-expanded-groups")),
-          row.querySelectorAll("[data-zone-summary]").length,
-          row.querySelectorAll("[data-exile-ghost]").length,
-        ].join();
-        if (row.dataset.railPadded !== question) {
-          row.style.paddingRight = "";
-          row.style.paddingLeft = "";
-          delete row.dataset.railPadded;
-          delete row.dataset.railCrowded;
-        }
-        return { row, question };
-      });
       // From the bottom row up. A row that makes room can grow taller (its support cards wrap), which lifts the rows
-      // above it: they are judged where that leaves them. No row below depends on a row above.
-      for (const { row, question } of asking.reverse()) {
-        const cards = row.querySelectorAll(CARD_SURFACES);
-        for (const card of cards) resized.observe(card);
+      // above it: they are judged where that leaves them.
+      for (const row of Array.from(rows()).reverse()) {
+        resized.observe(row);
+        const cards = () => {
+          const found = row.querySelectorAll(CARD_SURFACES);
+          for (const card of found) resized.observe(card);
+          return found;
+        };
+        const held = row.dataset.railPadded !== undefined;
+        const give = held ? takeRoom(row) : undefined;
         const box = row.getBoundingClientRect();
-        // For the same question a padded row only ever takes more room, so the rows cannot take turns.
-        const asked = row.dataset.railPadded === question;
-        const held = asked
-          ? Math.max(Number.parseFloat(row.style.paddingRight) || 0, Number.parseFloat(row.style.paddingLeft) || 0)
-          : 0;
-        // A zoomed seat (split view) paints its pixels smaller than it lays them out.
-        const zoom = row.offsetWidth ? row.getBoundingClientRect().width / row.offsetWidth : 1;
-        // A padded row is past asking whether a card would be under the rail: only its own extent can ask for more.
-        const boxes = asked ? [] : paintedAtRest(row, cards);
-        const under = asked || footprints.some((part) => boxes.some((card) =>
-          card.right > part.left - RAIL_GAP_PX && card.left < part.right && card.top < part.bottom && card.bottom > part.top));
-        // Then make room for every part level with the row, wherever its cards move to: on whichever
-        // side of the row that takes less of it (the right, unless the player dragged the rail left).
-        const bottom = Math.max(row.getBoundingClientRect().bottom, ...boxes.map((card) => card.bottom));
-        const level = under ? footprints.filter((part) => bottom > part.top && box.top < part.bottom) : [];
-        const fromRight = Math.max(0, ...level.map((part) => box.right - part.left + RAIL_GAP_PX));
-        const fromLeft = Math.max(0, ...level.map((part) => part.right - box.left + RAIL_GAP_PX));
-        const side = fromLeft < fromRight ? "paddingLeft" : "paddingRight";
-        const reach = Math.min(fromLeft, fromRight);
-        const padding = reach > RAIL_GAP_PX ? `${Math.ceil(reach / zoom)}px` : "";
-        if (!asked || Number.parseFloat(padding) > held) {
-          row.style.paddingRight = "";
-          row.style.paddingLeft = "";
-          row.style[side] = padding;
-          if (padding) row.dataset.railPadded = question;
-          else delete row.dataset.railPadded;
-          // Whatever changed may have left room for the support cards' own width again.
-          delete row.dataset.railCrowded;
+        const memo = judged.get(row);
+        const known = held && memo?.key === `${settingsRef.current},${rowKey(row, box)}` ? memo : undefined;
+        give?.();
+        if (known) {
+          const room = roomNeeded(row, box, known.cards, footprints);
+          if (row.style[room.side] === room.padding && room.padding) continue;
+          if (busy()) continue;
+          takeRoom(row);
+          place(row, room, known.cards);
+          continue;
         }
-        // Where the support cards' own width would push the row's end back under the rail, let them wrap.
-        const middle = row.querySelector<HTMLElement>("[data-debug-label='Middle Row']");
-        if (middle && row.dataset.railPadded !== undefined && middle.scrollWidth > middle.clientWidth + 1) {
-          row.dataset.railCrowded = "";
-        }
+        // A row without room has its cards at full size already: look there first.
+        if (!held && !roomNeeded(row, box, paintedAtRest(row, cards()), footprints).padding) continue;
+        if (busy()) continue;
+        // Solve first, clear after: the layout animation pictures each card at the first change, and must see it
+        // where it stands.
+        const restore = takeRoom(row);
+        solve(row, false, restore);
+        takeRoom(row);
+        const full = paintedAtRest(row, cards());
+        place(row, roomNeeded(row, row.getBoundingClientRect(), full, footprints), full);
       }
       shiftPlate();
+    };
+    /** Gives a row without room the room it needs, sizes its cards for that and keeps what it was judged by. */
+    const place = (row: HTMLElement, room: Room, full: ReturnType<typeof painted>[]) => {
+      if (room.padding) {
+        row.style[room.side] = room.padding;
+        row.dataset.railPadded = "";
+      }
+      solve(row, Boolean(room.padding));
+      for (const card of row.querySelectorAll(CARD_SURFACES)) resized.observe(card);
+      if (!room.padding) {
+        judged.delete(row);
+        return;
+      }
+      // Where the support cards' own width would push the row's end back under the rail, let them wrap.
+      const middle = row.querySelector<HTMLElement>("[data-debug-label='Middle Row']");
+      if (middle && middle.scrollWidth > middle.clientWidth + 1) row.dataset.railCrowded = "";
+      const give = takeRoom(row);
+      const key = `${settingsRef.current},${rowKey(row, row.getBoundingClientRect())}`;
+      give();
+      judged.set(row, { key, cards: full });
     };
     // The viewer's plate and its phase chips float over the rows, centred. Where a padded row has
     // moved its cards under them, they move with the row (half its padding) and drop below any
@@ -276,7 +329,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     const arrived = new MutationObserver((records) => {
       // Flashes and effects mount and leave all game long: only cards and columns matter here.
       if (!records.some((record) => record.type === "attributes"
-        ? (record.target as Element).matches("[data-flex-zone]")
+        ? record.attributeName === "data-seat-held" || (record.target as Element).matches("[data-flex-zone]")
         // The columns themselves changing places moves cards without adding or removing one.
         : (record.target as Element).matches("[data-debug-label='Middle Row']") ||
           [...record.addedNodes, ...record.removedNodes].some(holdsCard))) return;
@@ -284,7 +337,16 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       window.clearTimeout(settle);
       settle = window.setTimeout(schedule, SETTLE_MS);
     });
-    arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
+    arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "data-seat-held"] });
+    const press = () => { pressed = true; };
+    const lift = () => {
+      if (!pressed) return;
+      pressed = false;
+      schedule();
+    };
+    area.addEventListener("pointerdown", press, true);
+    window.addEventListener("pointerup", lift, true);
+    window.addEventListener("pointercancel", lift, true);
 
     // The rail can mount after the board, and nothing on the board need change size when it does.
     const mounted = new MutationObserver(() => {
@@ -294,8 +356,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     lookAgainRef.current = schedule;
 
     resized.observe(area);
-    reserve();
-    // The rail mounts after the board on a fresh load.
+    // Never from here: the cards are sized with `flushSync`, which React refuses inside an effect.
     schedule();
     return () => {
       lookAgainRef.current = () => undefined;
@@ -303,6 +364,9 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       resized.disconnect();
       changed.disconnect();
       arrived.disconnect();
+      area.removeEventListener("pointerdown", press, true);
+      window.removeEventListener("pointerup", lift, true);
+      window.removeEventListener("pointercancel", lift, true);
       window.clearTimeout(settle);
       window.cancelAnimationFrame(frame);
       for (const row of rows()) {

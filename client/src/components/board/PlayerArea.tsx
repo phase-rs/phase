@@ -32,9 +32,9 @@ import { CellAlignControl } from "../flexlayout/CellAlignControl.tsx";
 import type { DraggableTarget } from "../../hooks/useDraggableWidget.ts";
 import { groupCardScale } from "./groupRenderMode.ts";
 import { permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
-import { layoutPreferences, useFitSeatZoom } from "./useFitSeatZoom.ts";
+import { useFitSeatZoom } from "./useFitSeatZoom.ts";
 import type { MeasuredBox } from "../../hooks/useMeasuredChild.ts";
-import { useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
+import { railCardSettings, useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
  *  On compact-height (landscape phones), lands shrink hard so creatures
@@ -476,11 +476,11 @@ export function PlayerArea({
   // The seat's element exists only once there is a game and the area is not the compact strip.
   useFitSeatZoom(seatContentRef, (splitOverview || fitSeat) && Boolean(gameState) && mode !== "compact", seatIds, quietAt);
   // The action rail docks over the viewer's board: its rows lay out beside it.
-  const layout = usePreferencesStore(layoutPreferences);
+  const cardSettings = usePreferencesStore(railCardSettings);
   // The piles as drawn: a tap or a pump can split or join them while the permanents stay the same.
   const piles = [creatureOverride ?? battlefieldView?.creatures, battlefieldView?.lands, supportGroups, battlefieldView?.other]
     .map((row) => row?.map((group) => group.ids.join("+")).join(",")).join("/");
-  useRailFootprintReserve(seatContentRef, mode === "full" && Boolean(gameState), playerId, `${seatIds}|${piles}|${layout}`);
+  useRailFootprintReserve(seatContentRef, mode === "full" && Boolean(gameState), playerId, `${seatIds}|${piles}`, cardSettings);
 
   if (!gameState) return null;
 

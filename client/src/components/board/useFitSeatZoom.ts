@@ -120,7 +120,8 @@ function placesFit(content: HTMLElement, countTiltedCorners: boolean): boolean {
 }
 
 /** Layout preferences: changing one can give a seat its size back. */
-export const layoutPreferences = (p = usePreferencesStore.getState()) => {
+const layoutPreferences = () => {
+  const p = usePreferencesStore.getState();
   return [p.cardSize, p.battlefieldCardDisplay, p.tapRotation, p.collapseLands, p.collapseSupport, p.showKeywordStrip,
     JSON.stringify(p.flexLayout)].join("|");
 };
