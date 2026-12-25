@@ -314,6 +314,52 @@ for (const [width, height] of [[1920, 1080], [2560, 1440]] as const) {
   });
 }
 
+// The organizer button sits in the row: where playing or drawing a card moves it, it glides there.
+for (const [width, height] of [[1920, 1080], [2560, 1440]] as const) {
+  test(`the organizer button glides when a card is played or drawn at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await load(page, 7, 0, {}, 4, spellState(7, 4));
+    const cards = page.locator("[data-hand-card]");
+    await expect(cards).toHaveCount(7);
+    // Outlasts the row's own glide after a game loads.
+    await page.waitForTimeout(1500);
+    const record = () => page.evaluate(() => {
+      const places: number[] = [];
+      const run = {};
+      Object.assign(window, { buttonPlaces: places, buttonRun: run });
+      // Behind the frame's own callbacks, so this reads what the frame painted.
+      const read = () => places.push(Math.round(document.querySelector("[data-hand-organizer]")!.getBoundingClientRect().left));
+      const frame = () => {
+        setTimeout(read);
+        if ((window as unknown as { buttonRun: object }).buttonRun === run) requestAnimationFrame(frame);
+      };
+      read();
+      requestAnimationFrame(frame);
+    });
+    const places = async () => {
+      await page.waitForTimeout(1200);
+      return page.evaluate(() => (window as unknown as { buttonPlaces: number[] }).buttonPlaces);
+    };
+    const seen: Record<string, { from: number; to: number; path: number[] }> = {};
+    const note = (name: string, all: number[]) => {
+      seen[name] = { from: all[0], to: all[all.length - 1], path: all.filter((x, i) => i === 0 || x !== all[i - 1]) };
+    };
+    await record();
+    await cards.first().dblclick({ position: { x: 20, y: 30 } });
+    await expect(cards).toHaveCount(6);
+    note("play", await places());
+    await record();
+    await page.getByRole("button", { name: "Resolve", exact: true }).click();
+    await page.mouse.move(10, 10);
+    await expect(cards).toHaveCount(7);
+    note("draw", await places());
+    console.log(`BUTTON ${width} ${JSON.stringify(seen)}`);
+    for (const [name, { from, to, path }] of Object.entries(seen)) {
+      if (Math.abs(to - from) > 20) expect(path.length, `the button jumped on the ${name}: ${path.join()}`).toBeGreaterThan(3);
+    }
+  });
+}
+
 // The hand's row glides sideways to a new centre (`--band-centre-shift`), as it does right after a game loads. A draw
 // must aim at where the hand is going. The glide is made long here, so the draw always meets it.
 for (const [width, height] of [[3840, 2160], [1920, 1080]] as const) {
