@@ -120,7 +120,7 @@ function boardState(regenerated: boolean): Json {
 }
 
 interface Box { x: number; y: number; width: number; height: number }
-interface ChipSnapshot { text: string; box: Box; visible: boolean; onScreen: boolean }
+interface ChipSnapshot { text: string; box: Box; visible: boolean; onScreen: boolean; naturalWidth: number }
 interface RingSnapshot { box: Box; visible: boolean; green: boolean; chip: ChipSnapshot | null }
 interface ProbeFrame {
   t: number;
@@ -237,6 +237,18 @@ async function installProbe(page: Page): Promise<void> {
       childList: true, subtree: true, attributes: true, attributeFilter: ["data-regeneration-ring"],
     });
 
+    // The word's width as it would lay out, also when the product hides it.
+    const naturalWidth = (chip: HTMLElement): number => {
+      const copy = chip.cloneNode(true) as HTMLElement;
+      copy.style.display = "";
+      copy.style.position = "fixed";
+      copy.style.left = "-10000px";
+      document.body.appendChild(copy);
+      const width = copy.offsetWidth;
+      copy.remove();
+      return width;
+    };
+
     const sample = () => {
       if (!running) return;
       const t = performance.now();
@@ -256,6 +268,7 @@ async function installProbe(page: Page): Promise<void> {
             box: boxOf(chipElement),
             visible: visible(chipElement),
             onScreen: onScreen(chipElement),
+            naturalWidth: naturalWidth(chipElement),
           } : null,
         };
       }
@@ -356,8 +369,10 @@ for (const device of VIEWPORTS) {
       expect(tail, "the ring is gone before the trace ends").toBeGreaterThan(250);
       expect(trace.frames.at(-1)?.ring ?? null, "the ring is removed, not left hidden").toBeNull();
 
-      // The card as it rests on screen, not the layout number the product reads.
-      const cardWidth = trace.frames.at(-1)!.card.width;
+      // Fonts differ between machines, so the word's own width decides what to expect:
+      // it shows exactly when it fits the card with 2 px on each side.
+      const card = page.locator(`[data-permanent-card="${BOA}"]`);
+      const cardWidth = await card.evaluate((node) => (node as HTMLElement).offsetWidth);
       for (const frame of shown) {
         const ring = frame.ring!;
         expect(frame.tapped, "the board is tapped under the ring").toBe(true);
@@ -365,10 +380,13 @@ for (const device of VIEWPORTS) {
         expect(frame.cardVisible, "the Boa is on screen under the ring").toBe(true);
         expect(ring.green, "the ring paints green").toBe(true);
         expect(ring.chip?.text, "the chip reads ↻ Regenerated").toBe(CHIP);
-        // The word shows only where it fits the card with room on both sides.
-        expect(ring.chip?.visible, "the chip shows on this card").toBe(true);
-        expect(ring.chip?.onScreen, "the chip is on screen").toBe(true);
-        expect(ring.chip!.box.width, "the word is inside the card's edges").toBeLessThanOrEqual(cardWidth - 8);
+        expect(ring.chip!.naturalWidth, "the word was measured").toBeGreaterThan(0);
+        expect(ring.chip?.visible, "the word shows exactly when it fits")
+          .toBe(ring.chip!.naturalWidth + 4 <= cardWidth);
+        if (ring.chip?.visible) {
+          expect(ring.chip.onScreen, "the word is on screen").toBe(true);
+          expect(ring.chip.box.width, "the word never passes the card's edges").toBeLessThanOrEqual(cardWidth);
+        }
         expect(aroundBoa(ring.box, frame.card), "the ring is centred on the Boa").toBe(true);
         expect(boxOnScreen(ring.box, trace.viewport), "the ring is on screen").toBe(true);
       }

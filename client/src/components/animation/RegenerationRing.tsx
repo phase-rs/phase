@@ -12,7 +12,7 @@ import { permanentSurface, viewportCardPose, type CardPose } from "./cardVfx/car
 const RING_PAD = REGENERATION_RING_GAP_PX + REGENERATION_RING_STROKE_PX;
 const RING_RADIUS = 10;
 /** Clear card the word needs on each side; a card without that room wears the ring alone. */
-const CHIP_MARGIN_PX = 4;
+const CHIP_MARGIN_PX = 2;
 
 const ROOT_STYLE: CSSProperties = {
   position: "fixed",
@@ -34,7 +34,7 @@ const CHIP_STYLE: CSSProperties = {
   left: "50%",
   top: "50%",
   transform: "translate(-50%, -50%)",
-  padding: "2px 7px",
+  padding: "2px 4px",
   border: "1px solid #86efac",
   borderRadius: 9999,
   background: "#14532d",
