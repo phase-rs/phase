@@ -1369,10 +1369,9 @@ pub struct PreventedHit {
     /// unknown (saved or sent by an older build).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<DamageKind>,
-    /// CR 615.6: how many portions of this source's damage this shield brought to 0.
-    /// Portions redirected onto one recipient count separately, although what is left
-    /// of them is dealt as one hit. 0 = the rest is reported elsewhere. Absent when
-    /// unknown.
+    /// CR 615.6: the portions of this source's damage this shield brought to 0; 0 = the
+    /// rest is reported elsewhere, in combat also when another portion is still dealt to
+    /// this recipient (a noncombat count ignores that one). Absent when unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<u32>,
 }

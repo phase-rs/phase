@@ -131,8 +131,9 @@ fn fight(
 
 /// Attack with `attackers` into P1, block as given, and play out combat,
 /// returning every response from the attack declaration on. A trampler assigns
-/// lethal damage to its blockers and the rest to P1. `answer` answers each
-/// replacement choice.
+/// lethal damage to its blockers and the rest to P1; an attacker that can't do that
+/// divides its damage evenly, the odd point going to the last blocker (CR 510.1c).
+/// `answer` answers each replacement choice.
 fn fight_answering(
     runner: &mut GameRunner,
     attackers: &[ObjectId],
@@ -168,11 +169,19 @@ fn fight_answering(
                 blockers,
                 ..
             } => {
-                let assignments: Vec<_> = blockers
+                let mut assignments: Vec<_> = blockers
                     .iter()
                     .map(|slot| (slot.blocker_id, slot.lethal_minimum))
                     .collect();
-                let lethal: u32 = assignments.iter().map(|(_, damage)| damage).sum();
+                let mut lethal: u32 = assignments.iter().map(|(_, damage)| damage).sum();
+                if lethal > *total_damage {
+                    let count = assignments.len() as u32;
+                    for (_, damage) in &mut assignments {
+                        *damage = total_damage / count;
+                    }
+                    assignments.last_mut().unwrap().1 += total_damage % count;
+                    lethal = *total_damage;
+                }
                 GameAction::AssignCombatDamage {
                     mode: CombatDamageAssignmentMode::Normal,
                     assignments,
@@ -630,7 +639,7 @@ fn a_face_down_attacker_is_named_by_id_and_stays_hidden() {
 /// A game of printed cards, played out to the end of the damage it is about.
 struct Board {
     runner: GameRunner,
-    cards: BTreeMap<&'static str, ObjectId>,
+    cards: Vec<(&'static str, ObjectId)>,
     responses: Vec<Response>,
 }
 
@@ -658,8 +667,16 @@ impl Board {
         }
     }
 
+    /// The first card of that name.
     fn id(&self, name: &str) -> ObjectId {
-        self.cards[name]
+        self.ids(name).next().expect("a card of this board")
+    }
+
+    fn ids<'a>(&'a self, name: &'a str) -> impl Iterator<Item = ObjectId> + 'a {
+        self.cards
+            .iter()
+            .filter(move |card| card.0 == name)
+            .map(|card| card.1)
     }
 
     /// P1 casts the instant `name` in P0's main phase, at `target` if it has one.
@@ -667,7 +684,8 @@ impl Board {
         self.runner
             .act(GameAction::PassPriority)
             .expect("P0 passes");
-        let cast = self.runner.cast(self.cards[name]);
+        let spell = self.id(name);
+        let cast = self.runner.cast(spell);
         match target {
             Some(TargetRef::Player(player)) => cast.target_player(player),
             Some(TargetRef::Object(object)) => cast.target_object(object),
@@ -682,10 +700,21 @@ impl Board {
         blocks: &[(&str, &str)],
         answer: impl FnMut(&mut GameRunner) -> GameAction,
     ) {
-        let attackers: Vec<_> = attackers.iter().map(|name| self.id(name)).collect();
+        // A name given twice is two cards of that name.
+        let nth = |names: &[&str], index: usize| {
+            let earlier = names[..index].iter().filter(|n| **n == names[index]);
+            self.ids(names[index])
+                .nth(earlier.count())
+                .expect("another such card")
+        };
+        let blockers: Vec<_> = blocks.iter().map(|block| block.0).collect();
         let blocks: Vec<_> = blocks
             .iter()
-            .map(|(blocker, attacker)| (self.id(blocker), self.id(attacker)))
+            .enumerate()
+            .map(|(index, block)| (nth(&blockers, index), self.id(block.1)))
+            .collect();
+        let attackers: Vec<_> = (0..attackers.len())
+            .map(|index| nth(attackers, index))
             .collect();
         self.responses = fight_answering(&mut self.runner, &attackers, &blocks, answer);
     }
@@ -871,7 +900,8 @@ fn mixed_kinds() -> Board {
         (P1, "Hill Giant", Zone::Battlefield),
         (P1, "Comeuppance", Zone::Hand),
     ]);
-    board.runner.cast(board.cards["Safe Passage"]).resolve();
+    let passage = board.id("Safe Passage");
+    board.runner.cast(passage).resolve();
     board.p1_casts("Comeuppance", None);
     let rhox = board.id("Rhox Faithmender");
     board.fight(
@@ -940,7 +970,7 @@ fn each_share_keeps_its_own_kind_through_a_saved_batch() {
 
 /// CR 614.9: Palisade Giant takes both of Colossal Dreadmaw's hits, the 2 meant for
 /// Grizzly Bears and the 4 meant for P1. Mending Hands stops one of them and part of the
-/// other; what is left is dealt as one hit.
+/// other; what is left is dealt as one hit, so the shield ended none.
 fn two_hits_one_ended() -> Board {
     let mut board = Board::new(&[
         (P0, "Colossal Dreadmaw", Zone::Battlefield),
@@ -959,7 +989,7 @@ fn two_hits_one_ended() -> Board {
 }
 
 #[test]
-fn two_hits_of_one_source_count_the_one_that_ended() {
+fn portions_that_meet_as_one_dealt_hit_did_not_end() {
     let board = two_hits_one_ended();
     let [dreadmaw, giant, bears] =
         ["Colossal Dreadmaw", "Palisade Giant", "Grizzly Bears"].map(|name| board.id(name));
@@ -977,7 +1007,268 @@ fn two_hits_of_one_source_count_the_one_that_ended() {
     assert_eq!(dealt, expected);
     assert_eq!(
         *reports,
-        vec![(to_giant, 4, vec![ended(dreadmaw, 4, COMBAT)], Some(true))]
+        vec![(to_giant, 4, vec![partial(dreadmaw, 4, COMBAT)], Some(true))]
+    );
+}
+
+/// The same with Baneslayer Angel's 2 and 3, meant for two Serra Angels. Her lifelink
+/// waits for P0's choice, so the hit and the report come in different responses.
+fn redirected_lifelink() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Baneslayer Angel", Zone::Battlefield),
+        (P0, "Rhox Faithmender", Zone::Battlefield),
+        (P0, "Leyline of Hope", Zone::Battlefield),
+        (P1, "Palisade Giant", Zone::Battlefield),
+        (P1, "Serra Angel", Zone::Battlefield),
+        (P1, "Serra Angel", Zone::Battlefield),
+        (P1, "Mending Hands", Zone::Hand),
+    ]);
+    let giant = TargetRef::Object(board.id("Palisade Giant"));
+    board.p1_casts("Mending Hands", Some(giant));
+    let rhox = board.id("Rhox Faithmender");
+    board.fight(
+        &["Baneslayer Angel"],
+        &[
+            ("Serra Angel", "Baneslayer Angel"),
+            ("Serra Angel", "Baneslayer Angel"),
+        ],
+        |runner| apply_first(runner, P0, |effect| effect.source_id == rhox),
+    );
+    board
+}
+
+#[test]
+fn a_hit_dealt_before_a_choice_is_not_reported_as_ended_after_it() {
+    let board = redirected_lifelink();
+    let [baneslayer, giant] = ["Baneslayer Angel", "Palisade Giant"].map(|name| board.id(name));
+    let to_giant = TargetRef::Object(giant);
+    let back = board
+        .ids("Serra Angel")
+        .map(|serra| (serra, TargetRef::Object(baneslayer), 4))
+        .collect();
+    assert_eq!(
+        board.outcomes(),
+        vec![
+            (vec![(baneslayer, to_giant.clone(), 1)], vec![]),
+            (
+                vec![],
+                vec![(
+                    to_giant,
+                    4,
+                    vec![partial(baneslayer, 4, COMBAT)],
+                    Some(true)
+                )]
+            ),
+            // CR 510.4: without first strike, the Serra Angels hit in the second step.
+            (back, vec![]),
+        ]
+    );
+}
+
+/// CR 615.7: P1 spends Mending Hands on 1 of Child of Night's 2 and all 3 of Hill
+/// Giant's. Child of Night's lifelink then waits for P0's choice.
+fn paused_leftover() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Child of Night", Zone::Battlefield),
+        (P0, "Hill Giant", Zone::Battlefield),
+        (P0, "Rhox Faithmender", Zone::Battlefield),
+        (P0, "Leyline of Hope", Zone::Battlefield),
+        (P1, "Mending Hands", Zone::Hand),
+    ]);
+    board.p1_casts("Mending Hands", Some(TargetRef::Player(P1)));
+    let [child, giant, rhox] =
+        ["Child of Night", "Hill Giant", "Rhox Faithmender"].map(|name| board.id(name));
+    let mut points = 0;
+    board.fight(&["Child of Night", "Hill Giant"], &[], |runner| {
+        if points == 4 {
+            return apply_first(runner, P0, |effect| effect.source_id == rhox);
+        }
+        points += 1;
+        prevent_point_action(
+            runner.state(),
+            P1,
+            None,
+            TargetRef::Player(P1),
+            &[child, giant],
+            if points == 1 { child } else { giant },
+        )
+    });
+    board
+}
+
+#[test]
+fn a_paused_report_keeps_the_ended_hit_beside_the_leftover() {
+    let board = paused_leftover();
+    let [child, giant] = ["Child of Night", "Hill Giant"].map(|name| board.id(name));
+    let to_p1 = TargetRef::Player(P1);
+    assert_eq!(
+        board.outcomes(),
+        vec![
+            (vec![(child, to_p1.clone(), 1)], vec![]),
+            (
+                vec![],
+                vec![(
+                    to_p1,
+                    4,
+                    vec![partial(child, 1, COMBAT), ended(giant, 3, COMBAT)],
+                    Some(true)
+                )]
+            ),
+        ]
+    );
+}
+
+/// CR 615.5: Comeuppance deals back what it prevented, before the step's report.
+fn comeuppance_alone() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Hill Giant", Zone::Battlefield),
+        (P1, "Comeuppance", Zone::Hand),
+    ]);
+    board.p1_casts("Comeuppance", None);
+    board.fight(&["Hill Giant"], &[], no_choice);
+    board
+}
+
+/// The same, with P0's Safe Passage stopping what Comeuppance deals back.
+fn passage_then_comeuppance() -> Board {
+    let mut board = Board::new(&[
+        (P0, "War Mammoth", Zone::Battlefield),
+        (P0, "Safe Passage", Zone::Hand),
+        (P1, "Comeuppance", Zone::Hand),
+    ]);
+    let passage = board.id("Safe Passage");
+    board.runner.cast(passage).resolve();
+    board.p1_casts("Comeuppance", None);
+    board.fight(&["War Mammoth"], &[], no_choice);
+    board
+}
+
+#[test]
+fn comeuppance_ends_the_attackers_hit_whatever_becomes_of_its_own() {
+    let board = comeuppance_alone();
+    let [giant, comeuppance] = ["Hill Giant", "Comeuppance"].map(|name| board.id(name));
+    let stopped = |attacker| {
+        (
+            TargetRef::Player(P1),
+            3,
+            vec![ended(attacker, 3, COMBAT)],
+            Some(true),
+        )
+    };
+    assert_eq!(
+        board.outcomes(),
+        vec![(
+            vec![(comeuppance, TargetRef::Object(giant), 3)],
+            vec![stopped(giant)]
+        )]
+    );
+
+    let board = passage_then_comeuppance();
+    let [mammoth, comeuppance] = ["War Mammoth", "Comeuppance"].map(|name| board.id(name));
+    let reflected = (
+        TargetRef::Object(mammoth),
+        3,
+        vec![ended(comeuppance, 3, NONCOMBAT)],
+        Some(false),
+    );
+    assert_eq!(
+        board.outcomes(),
+        vec![(vec![], vec![reflected, stopped(mammoth)])]
+    );
+}
+
+/// Comeuppance beside a blocked attacker, whose hits it doesn't stop.
+fn comeuppance_mixed() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Hill Giant", Zone::Battlefield),
+        (P0, "War Mammoth", Zone::Battlefield),
+        (P1, "Grizzly Bears", Zone::Battlefield),
+        (P1, "Comeuppance", Zone::Hand),
+    ]);
+    board.p1_casts("Comeuppance", None);
+    board.fight(
+        &["Hill Giant", "War Mammoth"],
+        &[("Grizzly Bears", "Hill Giant")],
+        no_choice,
+    );
+    board
+}
+
+#[test]
+fn comeuppance_leaves_a_blocked_attackers_hits_alone() {
+    let board = comeuppance_mixed();
+    let [giant, mammoth, bears, comeuppance] =
+        ["Hill Giant", "War Mammoth", "Grizzly Bears", "Comeuppance"].map(|name| board.id(name));
+    let [(dealt, reports)] = &board.outcomes()[..] else {
+        panic!("expected one response");
+    };
+    let mut dealt = dealt.clone();
+    dealt.sort();
+    let mut expected = vec![
+        (comeuppance, TargetRef::Object(mammoth), 3),
+        (giant, TargetRef::Object(bears), 3),
+        (bears, TargetRef::Object(giant), 2),
+    ];
+    expected.sort();
+    assert_eq!(dealt, expected);
+    assert_eq!(
+        *reports,
+        vec![(
+            TargetRef::Player(P1),
+            3,
+            vec![ended(mammoth, 3, COMBAT)],
+            Some(true)
+        )]
+    );
+}
+
+/// Fog over thirteen attackers, the third of them blocked.
+fn fog_swarm() -> Board {
+    let mut cards = vec![(P0, "Llanowar Elves", Zone::Battlefield); 12];
+    cards.extend([
+        (P0, "Hill Giant", Zone::Battlefield),
+        (P1, "Grizzly Bears", Zone::Battlefield),
+        (P1, "Fog", Zone::Hand),
+    ]);
+    let mut board = Board::new(&cards);
+    board.p1_casts("Fog", None);
+    let mut attackers = vec!["Llanowar Elves"; 12];
+    attackers.insert(2, "Hill Giant");
+    board.fight(&attackers, &[("Grizzly Bears", "Hill Giant")], no_choice);
+    board
+}
+
+#[test]
+fn fog_over_a_swarm_ends_every_hit_the_blocked_one_too() {
+    let board = fog_swarm();
+    let [giant, bears] = ["Hill Giant", "Grizzly Bears"].map(|name| board.id(name));
+    let elves: Vec<_> = board
+        .ids("Llanowar Elves")
+        .map(|elf| ended(elf, 1, COMBAT))
+        .collect();
+    let [(dealt, reports)] = &board.outcomes()[..] else {
+        panic!("expected one response");
+    };
+    assert_eq!((dealt.len(), elves.len()), (0, 12));
+    let mut reports = reports.clone();
+    reports.sort_by_key(|report| report.1);
+    assert_eq!(
+        reports,
+        vec![
+            (
+                TargetRef::Object(giant),
+                2,
+                vec![ended(bears, 2, COMBAT)],
+                Some(true)
+            ),
+            (
+                TargetRef::Object(bears),
+                3,
+                vec![ended(giant, 3, COMBAT)],
+                Some(true)
+            ),
+            (TargetRef::Player(P1), 12, elves, Some(true)),
+        ]
     );
 }
 
@@ -1105,6 +1396,12 @@ fn prevented_damage_batches_match_the_adapter_fixture() {
         "contested_shield": contested_shield().wire(),
         "mixed_kinds": mixed_kinds().wire(),
         "two_hits_one_ended": two_hits_one_ended().wire(),
+        "redirected_lifelink": redirected_lifelink().wire(),
+        "paused_leftover": paused_leftover().wire(),
+        "comeuppance_alone": comeuppance_alone().wire(),
+        "passage_then_comeuppance": passage_then_comeuppance().wire(),
+        "comeuppance_mixed": comeuppance_mixed().wire(),
+        "fog_swarm": fog_swarm().wire(),
         "rest_then_fog": rest_then_fog().wire(),
         "fog_then_rest": fog_then_rest().wire(),
         "doubled_rest": doubled_rest().wire(),

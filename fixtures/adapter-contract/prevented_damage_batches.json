@@ -1,4 +1,751 @@
 {
+  "comeuppance_alone": {
+    "cards": {
+      "1": "Hill Giant",
+      "2": "Comeuppance"
+    },
+    "responses": [
+      {
+        "combat": {
+          "attacked_defenders_this_combat": {
+            "0": [
+              1
+            ]
+          },
+          "attacked_permanent_kinds": {},
+          "attacked_permanents": {},
+          "attackers": [
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 1
+            }
+          ],
+          "attacking_incarnations_this_combat": [
+            {
+              "incarnation": 1,
+              "object_id": 1
+            }
+          ],
+          "blocker_assignments": {},
+          "blocker_to_attacker": {},
+          "blockers_declared_by": [
+            1
+          ],
+          "chosen_block_pairs": null,
+          "creature_attacked_defenders_this_combat": {
+            "1": [
+              1
+            ]
+          },
+          "creature_blocked_attackers_this_combat": [],
+          "damage_assignments": {},
+          "damage_step_index": null,
+          "declared_block_pairs": [],
+          "first_strike_done": false,
+          "first_strike_participants": null,
+          "pending_blocker_declaration_events": [],
+          "pending_damage": [],
+          "regular_damage_done": false,
+          "removed_attacker_defenders": [],
+          "removed_attackers_this_combat": []
+        },
+        "events": [
+          {
+            "data": {
+              "phase": "CombatDamage"
+            },
+            "type": "PhaseChanged"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "amount": 3,
+              "excess": 0,
+              "is_combat": false,
+              "source_id": 2,
+              "source_incarnation": 2,
+              "target": {
+                "Object": 1
+              },
+              "target_incarnation": 1
+            },
+            "type": "DamageDealt"
+          },
+          {
+            "data": {
+              "kind": "DealDamage",
+              "source_id": 2
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "amount": 3,
+              "hits": [
+                {
+                  "amount": 3,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 1
+                }
+              ],
+              "is_combat": true,
+              "source_id": 0,
+              "target": {
+                "Player": 1
+              }
+            },
+            "type": "DamagePrevented"
+          },
+          {
+            "data": {
+              "from": "Battlefield",
+              "object_id": 1,
+              "record": {
+                "arrival": {
+                  "controller": 0,
+                  "owner": 0
+                },
+                "attached_to": null,
+                "attachments": [],
+                "base_power": 3,
+                "base_toughness": 3,
+                "cast_from_zone": null,
+                "co_departed": [],
+                "colors": [
+                  "Red"
+                ],
+                "combat_status": {
+                  "attack_target": {
+                    "data": 1,
+                    "type": "Player"
+                  },
+                  "attack_target_identity": null,
+                  "attacking": true,
+                  "attacking_alone": true,
+                  "blocked": false,
+                  "blocking": false,
+                  "blocking_alone": false,
+                  "defending_player": 1
+                },
+                "controller": 0,
+                "core_types": [
+                  "Creature"
+                ],
+                "departed_face_down": false,
+                "entered_incarnation": null,
+                "from_zone": "Battlefield",
+                "is_suspected": false,
+                "is_token": false,
+                "keywords": [],
+                "linked_exile_snapshot": [],
+                "mana_value": 4,
+                "name": "Hill Giant",
+                "object_id": 1,
+                "owner": 0,
+                "played_from_zone": null,
+                "power": 3,
+                "recorded_turn_number": 2,
+                "subtypes": [
+                  "Giant"
+                ],
+                "supertypes": [],
+                "to_zone": "Graveyard",
+                "toughness": 3,
+                "trigger_source_context": {
+                  "card_id": 1,
+                  "combat_status": {
+                    "attack_target": {
+                      "data": 1,
+                      "type": "Player"
+                    },
+                    "attack_target_identity": null,
+                    "attacking": true,
+                    "attacking_alone": true,
+                    "blocked": false,
+                    "blocking": false,
+                    "blocking_alone": false,
+                    "defending_player": 1
+                  },
+                  "entered_battlefield_turn": 1,
+                  "entered_via_ability_source": 1,
+                  "face_down": false,
+                  "identity": {
+                    "expected_zone": "Battlefield",
+                    "reference": {
+                      "incarnation": 1,
+                      "object_id": 1
+                    }
+                  },
+                  "is_renowned": false,
+                  "is_saddled": false,
+                  "is_token": false,
+                  "lki": {
+                    "attachments": [],
+                    "base_power": 3,
+                    "base_toughness": 3,
+                    "card_types": [
+                      "Creature"
+                    ],
+                    "chosen_attributes": [],
+                    "colors": [
+                      "Red"
+                    ],
+                    "controller": 0,
+                    "counters": {},
+                    "intensity": 0,
+                    "is_suspected": false,
+                    "keywords": [],
+                    "mana_value": 4,
+                    "name": "Hill Giant",
+                    "owner": 0,
+                    "power": 3,
+                    "subtypes": [
+                      "Giant"
+                    ],
+                    "supertypes": [],
+                    "tapped": true,
+                    "toughness": 3,
+                    "was_prepared": false
+                  },
+                  "mana_cost": {
+                    "generic": 3,
+                    "shards": [
+                      "Red"
+                    ],
+                    "type": "Cost"
+                  },
+                  "mana_spent_to_cast": false,
+                  "phase_status": {
+                    "status": "PhasedIn"
+                  },
+                  "printed_ref": {
+                    "face_name": "Hill Giant",
+                    "oracle_id": "342199e0-15b6-4824-83da-25caef2592b3"
+                  },
+                  "timestamp": 1,
+                  "transformed": false
+                },
+                "turn_zone_change_index": 3,
+                "was_prepared": false
+              },
+              "to": "Graveyard"
+            },
+            "type": "ZoneChanged"
+          },
+          {
+            "data": {
+              "incarnation": 1,
+              "object_id": 1,
+              "source_id": null
+            },
+            "type": "CreatureDestroyed"
+          }
+        ]
+      }
+    ],
+    "viewer": 1
+  },
+  "comeuppance_mixed": {
+    "cards": {
+      "1": "Hill Giant",
+      "2": "War Mammoth",
+      "3": "Grizzly Bears",
+      "4": "Comeuppance"
+    },
+    "responses": [
+      {
+        "combat": {
+          "attacked_defenders_this_combat": {
+            "0": [
+              1
+            ]
+          },
+          "attacked_permanent_kinds": {},
+          "attacked_permanents": {},
+          "attackers": [
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": true,
+              "defending_player": 1,
+              "object_id": 1
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 2
+            }
+          ],
+          "attacking_incarnations_this_combat": [
+            {
+              "incarnation": 1,
+              "object_id": 1
+            },
+            {
+              "incarnation": 1,
+              "object_id": 2
+            }
+          ],
+          "blocker_assignments": {
+            "1": [
+              3
+            ]
+          },
+          "blocker_to_attacker": {
+            "3": [
+              1
+            ]
+          },
+          "blockers_declared_by": [
+            1
+          ],
+          "chosen_block_pairs": null,
+          "creature_attacked_defenders_this_combat": {
+            "1": [
+              1
+            ],
+            "2": [
+              1
+            ]
+          },
+          "creature_blocked_attackers_this_combat": [
+            {
+              "attacker": {
+                "incarnation": 1,
+                "object_id": 1
+              },
+              "blocker": {
+                "incarnation": 1,
+                "object_id": 3
+              }
+            }
+          ],
+          "damage_assignments": {},
+          "damage_step_index": null,
+          "declared_block_pairs": [
+            [
+              3,
+              1
+            ]
+          ],
+          "first_strike_done": false,
+          "first_strike_participants": null,
+          "pending_blocker_declaration_events": [],
+          "pending_damage": [],
+          "regular_damage_done": false,
+          "removed_attacker_defenders": [],
+          "removed_attackers_this_combat": []
+        },
+        "events": [
+          {
+            "data": {
+              "phase": "CombatDamage"
+            },
+            "type": "PhaseChanged"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "amount": 3,
+              "excess": 0,
+              "is_combat": false,
+              "source_id": 4,
+              "source_incarnation": 2,
+              "target": {
+                "Object": 2
+              },
+              "target_incarnation": 1
+            },
+            "type": "DamageDealt"
+          },
+          {
+            "data": {
+              "kind": "DealDamage",
+              "source_id": 4
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "amount": 2,
+              "excess": 0,
+              "is_combat": true,
+              "source_id": 3,
+              "source_incarnation": 1,
+              "target": {
+                "Object": 1
+              },
+              "target_incarnation": 1
+            },
+            "type": "DamageDealt"
+          },
+          {
+            "data": {
+              "amount": 3,
+              "excess": 1,
+              "is_combat": true,
+              "source_id": 1,
+              "source_incarnation": 1,
+              "target": {
+                "Object": 3
+              },
+              "target_incarnation": 1
+            },
+            "type": "DamageDealt"
+          },
+          {
+            "data": {
+              "amount": 3,
+              "hits": [
+                {
+                  "amount": 3,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 2
+                }
+              ],
+              "is_combat": true,
+              "source_id": 0,
+              "target": {
+                "Player": 1
+              }
+            },
+            "type": "DamagePrevented"
+          },
+          {
+            "data": {
+              "from": "Battlefield",
+              "object_id": 2,
+              "record": {
+                "arrival": {
+                  "controller": 0,
+                  "owner": 0
+                },
+                "attached_to": null,
+                "attachments": [],
+                "base_power": 3,
+                "base_toughness": 3,
+                "cast_from_zone": null,
+                "co_departed": [
+                  3
+                ],
+                "colors": [
+                  "Green"
+                ],
+                "combat_status": {
+                  "attack_target": {
+                    "data": 1,
+                    "type": "Player"
+                  },
+                  "attack_target_identity": null,
+                  "attacking": true,
+                  "attacking_alone": false,
+                  "blocked": false,
+                  "blocking": false,
+                  "blocking_alone": false,
+                  "defending_player": 1
+                },
+                "controller": 0,
+                "core_types": [
+                  "Creature"
+                ],
+                "departed_face_down": false,
+                "entered_incarnation": null,
+                "from_zone": "Battlefield",
+                "is_suspected": false,
+                "is_token": false,
+                "keywords": [
+                  "Trample"
+                ],
+                "linked_exile_snapshot": [],
+                "mana_value": 4,
+                "name": "War Mammoth",
+                "object_id": 2,
+                "owner": 0,
+                "played_from_zone": null,
+                "power": 3,
+                "recorded_turn_number": 2,
+                "subtypes": [
+                  "Elephant"
+                ],
+                "supertypes": [],
+                "to_zone": "Graveyard",
+                "toughness": 3,
+                "trigger_source_context": {
+                  "card_id": 2,
+                  "combat_status": {
+                    "attack_target": {
+                      "data": 1,
+                      "type": "Player"
+                    },
+                    "attack_target_identity": null,
+                    "attacking": true,
+                    "attacking_alone": false,
+                    "blocked": false,
+                    "blocking": false,
+                    "blocking_alone": false,
+                    "defending_player": 1
+                  },
+                  "entered_battlefield_turn": 1,
+                  "entered_via_ability_source": 2,
+                  "face_down": false,
+                  "identity": {
+                    "expected_zone": "Battlefield",
+                    "reference": {
+                      "incarnation": 1,
+                      "object_id": 2
+                    }
+                  },
+                  "is_renowned": false,
+                  "is_saddled": false,
+                  "is_token": false,
+                  "lki": {
+                    "attachments": [],
+                    "base_power": 3,
+                    "base_toughness": 3,
+                    "card_types": [
+                      "Creature"
+                    ],
+                    "chosen_attributes": [],
+                    "colors": [
+                      "Green"
+                    ],
+                    "controller": 0,
+                    "counters": {},
+                    "intensity": 0,
+                    "is_suspected": false,
+                    "keywords": [
+                      "Trample"
+                    ],
+                    "mana_value": 4,
+                    "name": "War Mammoth",
+                    "owner": 0,
+                    "power": 3,
+                    "subtypes": [
+                      "Elephant"
+                    ],
+                    "supertypes": [],
+                    "tapped": true,
+                    "toughness": 3,
+                    "was_prepared": false
+                  },
+                  "mana_cost": {
+                    "generic": 3,
+                    "shards": [
+                      "Green"
+                    ],
+                    "type": "Cost"
+                  },
+                  "mana_spent_to_cast": false,
+                  "phase_status": {
+                    "status": "PhasedIn"
+                  },
+                  "printed_ref": {
+                    "face_name": "War Mammoth",
+                    "oracle_id": "b2a8fcf9-2ec2-40a9-9955-90f8605b11a3"
+                  },
+                  "timestamp": 2,
+                  "transformed": false
+                },
+                "turn_zone_change_index": 5,
+                "was_prepared": false
+              },
+              "to": "Graveyard"
+            },
+            "type": "ZoneChanged"
+          },
+          {
+            "data": {
+              "incarnation": 1,
+              "object_id": 2,
+              "source_id": null
+            },
+            "type": "CreatureDestroyed"
+          },
+          {
+            "data": {
+              "from": "Battlefield",
+              "object_id": 3,
+              "record": {
+                "arrival": {
+                  "controller": 1,
+                  "owner": 1
+                },
+                "attached_to": null,
+                "attachments": [],
+                "base_power": 2,
+                "base_toughness": 2,
+                "block_pairs": [
+                  {
+                    "attacker": {
+                      "incarnation": 1,
+                      "object_id": 1
+                    },
+                    "blocker": {
+                      "incarnation": 1,
+                      "object_id": 3
+                    }
+                  }
+                ],
+                "cast_from_zone": null,
+                "co_departed": [
+                  2
+                ],
+                "colors": [
+                  "Green"
+                ],
+                "combat_status": {
+                  "attack_target": null,
+                  "attack_target_identity": null,
+                  "attacking": false,
+                  "attacking_alone": false,
+                  "blocked": false,
+                  "blocking": true,
+                  "blocking_alone": true,
+                  "defending_player": null
+                },
+                "controller": 1,
+                "core_types": [
+                  "Creature"
+                ],
+                "departed_face_down": false,
+                "entered_incarnation": null,
+                "from_zone": "Battlefield",
+                "is_suspected": false,
+                "is_token": false,
+                "keywords": [],
+                "linked_exile_snapshot": [],
+                "mana_value": 2,
+                "name": "Grizzly Bears",
+                "object_id": 3,
+                "owner": 1,
+                "played_from_zone": null,
+                "power": 2,
+                "recorded_turn_number": 2,
+                "subtypes": [
+                  "Bear"
+                ],
+                "supertypes": [],
+                "to_zone": "Graveyard",
+                "toughness": 2,
+                "trigger_source_context": {
+                  "card_id": 3,
+                  "combat_status": {
+                    "attack_target": null,
+                    "attack_target_identity": null,
+                    "attacking": false,
+                    "attacking_alone": false,
+                    "blocked": false,
+                    "blocking": true,
+                    "blocking_alone": true,
+                    "defending_player": null
+                  },
+                  "entered_battlefield_turn": 1,
+                  "entered_via_ability_source": 3,
+                  "face_down": false,
+                  "identity": {
+                    "expected_zone": "Battlefield",
+                    "reference": {
+                      "incarnation": 1,
+                      "object_id": 3
+                    }
+                  },
+                  "is_renowned": false,
+                  "is_saddled": false,
+                  "is_token": false,
+                  "lki": {
+                    "attachments": [],
+                    "base_power": 2,
+                    "base_toughness": 2,
+                    "card_types": [
+                      "Creature"
+                    ],
+                    "chosen_attributes": [],
+                    "colors": [
+                      "Green"
+                    ],
+                    "controller": 1,
+                    "counters": {},
+                    "intensity": 0,
+                    "is_suspected": false,
+                    "keywords": [],
+                    "mana_value": 2,
+                    "name": "Grizzly Bears",
+                    "owner": 1,
+                    "power": 2,
+                    "subtypes": [
+                      "Bear"
+                    ],
+                    "supertypes": [],
+                    "tapped": false,
+                    "toughness": 2,
+                    "was_prepared": false
+                  },
+                  "mana_cost": {
+                    "generic": 1,
+                    "shards": [
+                      "Green"
+                    ],
+                    "type": "Cost"
+                  },
+                  "mana_spent_to_cast": false,
+                  "phase_status": {
+                    "status": "PhasedIn"
+                  },
+                  "printed_ref": {
+                    "face_name": "Grizzly Bears",
+                    "oracle_id": "14c8f55d-d177-4c25-a931-ebeb9e6062a0"
+                  },
+                  "timestamp": 3,
+                  "transformed": false
+                },
+                "turn_zone_change_index": 6,
+                "was_prepared": false
+              },
+              "to": "Graveyard"
+            },
+            "type": "ZoneChanged"
+          },
+          {
+            "data": {
+              "incarnation": 1,
+              "object_id": 3,
+              "source_id": null
+            },
+            "type": "CreatureDestroyed"
+          }
+        ]
+      }
+    ],
+    "viewer": 1
+  },
   "contested_shield": {
     "cards": {
       "1": "Hill Giant",
@@ -298,6 +1045,536 @@
                   "ended": 0,
                   "kind": "Combat",
                   "source_id": 1
+                }
+              ],
+              "is_combat": true,
+              "source_id": 0,
+              "target": {
+                "Player": 1
+              }
+            },
+            "type": "DamagePrevented"
+          }
+        ]
+      }
+    ],
+    "viewer": 1
+  },
+  "fog_swarm": {
+    "cards": {
+      "1": "Llanowar Elves",
+      "10": "Llanowar Elves",
+      "11": "Llanowar Elves",
+      "12": "Llanowar Elves",
+      "13": "Hill Giant",
+      "14": "Grizzly Bears",
+      "15": "Fog",
+      "2": "Llanowar Elves",
+      "3": "Llanowar Elves",
+      "4": "Llanowar Elves",
+      "5": "Llanowar Elves",
+      "6": "Llanowar Elves",
+      "7": "Llanowar Elves",
+      "8": "Llanowar Elves",
+      "9": "Llanowar Elves"
+    },
+    "responses": [
+      {
+        "combat": {
+          "attacked_defenders_this_combat": {
+            "0": [
+              1
+            ]
+          },
+          "attacked_permanent_kinds": {},
+          "attacked_permanents": {},
+          "attackers": [
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 1
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 2
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": true,
+              "defending_player": 1,
+              "object_id": 13
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 3
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 4
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 5
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 6
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 7
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 8
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 9
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 10
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 11
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 12
+            }
+          ],
+          "attacking_incarnations_this_combat": [
+            {
+              "incarnation": 1,
+              "object_id": 1
+            },
+            {
+              "incarnation": 1,
+              "object_id": 2
+            },
+            {
+              "incarnation": 1,
+              "object_id": 3
+            },
+            {
+              "incarnation": 1,
+              "object_id": 4
+            },
+            {
+              "incarnation": 1,
+              "object_id": 5
+            },
+            {
+              "incarnation": 1,
+              "object_id": 6
+            },
+            {
+              "incarnation": 1,
+              "object_id": 7
+            },
+            {
+              "incarnation": 1,
+              "object_id": 8
+            },
+            {
+              "incarnation": 1,
+              "object_id": 9
+            },
+            {
+              "incarnation": 1,
+              "object_id": 10
+            },
+            {
+              "incarnation": 1,
+              "object_id": 11
+            },
+            {
+              "incarnation": 1,
+              "object_id": 12
+            },
+            {
+              "incarnation": 1,
+              "object_id": 13
+            }
+          ],
+          "blocker_assignments": {
+            "13": [
+              14
+            ]
+          },
+          "blocker_to_attacker": {
+            "14": [
+              13
+            ]
+          },
+          "blockers_declared_by": [
+            1
+          ],
+          "chosen_block_pairs": null,
+          "creature_attacked_defenders_this_combat": {
+            "1": [
+              1
+            ],
+            "10": [
+              1
+            ],
+            "11": [
+              1
+            ],
+            "12": [
+              1
+            ],
+            "13": [
+              1
+            ],
+            "2": [
+              1
+            ],
+            "3": [
+              1
+            ],
+            "4": [
+              1
+            ],
+            "5": [
+              1
+            ],
+            "6": [
+              1
+            ],
+            "7": [
+              1
+            ],
+            "8": [
+              1
+            ],
+            "9": [
+              1
+            ]
+          },
+          "creature_blocked_attackers_this_combat": [
+            {
+              "attacker": {
+                "incarnation": 1,
+                "object_id": 13
+              },
+              "blocker": {
+                "incarnation": 1,
+                "object_id": 14
+              }
+            }
+          ],
+          "damage_assignments": {},
+          "damage_step_index": null,
+          "declared_block_pairs": [
+            [
+              14,
+              13
+            ]
+          ],
+          "first_strike_done": false,
+          "first_strike_participants": null,
+          "pending_blocker_declaration_events": [],
+          "pending_damage": [],
+          "regular_damage_done": false,
+          "removed_attacker_defenders": [],
+          "removed_attackers_this_combat": []
+        },
+        "events": [
+          {
+            "data": {
+              "phase": "CombatDamage"
+            },
+            "type": "PhaseChanged"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "amount": 2,
+              "hits": [
+                {
+                  "amount": 2,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 14
+                }
+              ],
+              "is_combat": true,
+              "source_id": 0,
+              "target": {
+                "Object": 13
+              }
+            },
+            "type": "DamagePrevented"
+          },
+          {
+            "data": {
+              "amount": 3,
+              "hits": [
+                {
+                  "amount": 3,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 13
+                }
+              ],
+              "is_combat": true,
+              "source_id": 0,
+              "target": {
+                "Object": 14
+              }
+            },
+            "type": "DamagePrevented"
+          },
+          {
+            "data": {
+              "amount": 12,
+              "hits": [
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 1
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 2
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 3
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 4
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 5
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 6
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 7
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 8
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 9
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 10
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 11
+                },
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 12
                 }
               ],
               "is_combat": true,
@@ -1236,6 +2513,1023 @@
     ],
     "viewer": 1
   },
+  "passage_then_comeuppance": {
+    "cards": {
+      "1": "War Mammoth",
+      "2": "Safe Passage",
+      "3": "Comeuppance"
+    },
+    "responses": [
+      {
+        "combat": {
+          "attacked_defenders_this_combat": {
+            "0": [
+              1
+            ]
+          },
+          "attacked_permanent_kinds": {},
+          "attacked_permanents": {},
+          "attackers": [
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 1
+            }
+          ],
+          "attacking_incarnations_this_combat": [
+            {
+              "incarnation": 1,
+              "object_id": 1
+            }
+          ],
+          "blocker_assignments": {},
+          "blocker_to_attacker": {},
+          "blockers_declared_by": [
+            1
+          ],
+          "chosen_block_pairs": null,
+          "creature_attacked_defenders_this_combat": {
+            "1": [
+              1
+            ]
+          },
+          "creature_blocked_attackers_this_combat": [],
+          "damage_assignments": {},
+          "damage_step_index": null,
+          "declared_block_pairs": [],
+          "first_strike_done": false,
+          "first_strike_participants": null,
+          "pending_blocker_declaration_events": [],
+          "pending_damage": [],
+          "regular_damage_done": false,
+          "removed_attacker_defenders": [],
+          "removed_attackers_this_combat": []
+        },
+        "events": [
+          {
+            "data": {
+              "phase": "CombatDamage"
+            },
+            "type": "PhaseChanged"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "kind": "DealDamage",
+              "source_id": 3
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "amount": 3,
+              "hits": [
+                {
+                  "amount": 3,
+                  "ended": 1,
+                  "kind": "Noncombat",
+                  "source_id": 3
+                }
+              ],
+              "is_combat": false,
+              "source_id": 0,
+              "target": {
+                "Object": 1
+              }
+            },
+            "type": "DamagePrevented"
+          },
+          {
+            "data": {
+              "amount": 3,
+              "hits": [
+                {
+                  "amount": 3,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 1
+                }
+              ],
+              "is_combat": true,
+              "source_id": 0,
+              "target": {
+                "Player": 1
+              }
+            },
+            "type": "DamagePrevented"
+          }
+        ]
+      }
+    ],
+    "viewer": 1
+  },
+  "paused_leftover": {
+    "cards": {
+      "1": "Child of Night",
+      "2": "Hill Giant",
+      "3": "Rhox Faithmender",
+      "4": "Leyline of Hope",
+      "5": "Mending Hands"
+    },
+    "responses": [
+      {
+        "combat": {
+          "attacked_defenders_this_combat": {
+            "0": [
+              1
+            ]
+          },
+          "attacked_permanent_kinds": {},
+          "attacked_permanents": {},
+          "attackers": [
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 1
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 2
+            }
+          ],
+          "attacking_incarnations_this_combat": [
+            {
+              "incarnation": 1,
+              "object_id": 1
+            },
+            {
+              "incarnation": 1,
+              "object_id": 2
+            }
+          ],
+          "blocker_assignments": {},
+          "blocker_to_attacker": {},
+          "blockers_declared_by": [
+            1
+          ],
+          "chosen_block_pairs": null,
+          "creature_attacked_defenders_this_combat": {
+            "1": [
+              1
+            ],
+            "2": [
+              1
+            ]
+          },
+          "creature_blocked_attackers_this_combat": [],
+          "damage_assignments": {},
+          "damage_step_index": null,
+          "declared_block_pairs": [],
+          "first_strike_done": false,
+          "first_strike_participants": [],
+          "pending_blocker_declaration_events": [],
+          "pending_damage": [],
+          "regular_damage_done": false,
+          "removed_attacker_defenders": [],
+          "removed_attackers_this_combat": []
+        },
+        "events": [
+          {
+            "data": {
+              "amount": -1,
+              "damage_source": 1,
+              "new_total": {
+                "projection": {
+                  "bar": {
+                    "filled": 19,
+                    "layer": 0,
+                    "layer_filled": 0,
+                    "starting": 20,
+                    "surplus": 0
+                  },
+                  "tier": "High"
+                },
+                "total": 19
+              },
+              "player_id": 1
+            },
+            "type": "LifeChanged"
+          },
+          {
+            "data": {
+              "amount": 1,
+              "excess": 0,
+              "is_combat": true,
+              "source_id": 1,
+              "source_incarnation": 1,
+              "target": {
+                "Player": 1
+              }
+            },
+            "type": "DamageDealt"
+          }
+        ]
+      },
+      {
+        "combat": {
+          "attacked_defenders_this_combat": {
+            "0": [
+              1
+            ]
+          },
+          "attacked_permanent_kinds": {},
+          "attacked_permanents": {},
+          "attackers": [
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 1
+            },
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": false,
+              "defending_player": 1,
+              "object_id": 2
+            }
+          ],
+          "attacking_incarnations_this_combat": [
+            {
+              "incarnation": 1,
+              "object_id": 1
+            },
+            {
+              "incarnation": 1,
+              "object_id": 2
+            }
+          ],
+          "blocker_assignments": {},
+          "blocker_to_attacker": {},
+          "blockers_declared_by": [
+            1
+          ],
+          "chosen_block_pairs": null,
+          "creature_attacked_defenders_this_combat": {
+            "1": [
+              1
+            ],
+            "2": [
+              1
+            ]
+          },
+          "creature_blocked_attackers_this_combat": [],
+          "damage_assignments": {},
+          "damage_step_index": null,
+          "declared_block_pairs": [],
+          "first_strike_done": false,
+          "first_strike_participants": [],
+          "pending_blocker_declaration_events": [],
+          "pending_damage": [],
+          "regular_damage_done": false,
+          "removed_attacker_defenders": [],
+          "removed_attackers_this_combat": []
+        },
+        "events": [
+          {
+            "data": {
+              "event_type": "GainLife",
+              "source_id": 3
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "GainLife",
+              "source_id": 4
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "amount": 3,
+              "damage_source": 1,
+              "new_total": {
+                "projection": {
+                  "bar": {
+                    "filled": 20,
+                    "layer": 1,
+                    "layer_filled": 3,
+                    "starting": 20,
+                    "surplus": 3
+                  },
+                  "tier": "High"
+                },
+                "total": 23
+              },
+              "player_id": 0
+            },
+            "type": "LifeChanged"
+          },
+          {
+            "data": {
+              "player_id": 1,
+              "source_amounts": [
+                [
+                  1,
+                  1
+                ]
+              ],
+              "source_incarnations": [
+                {
+                  "incarnation": 1,
+                  "object_id": 1
+                }
+              ],
+              "total_damage": 1
+            },
+            "type": "CombatDamageDealtToPlayer"
+          },
+          {
+            "data": {
+              "amount": 4,
+              "hits": [
+                {
+                  "amount": 1,
+                  "ended": 0,
+                  "kind": "Combat",
+                  "source_id": 1
+                },
+                {
+                  "amount": 3,
+                  "ended": 1,
+                  "kind": "Combat",
+                  "source_id": 2
+                }
+              ],
+              "is_combat": true,
+              "source_id": 0,
+              "target": {
+                "Player": 1
+              }
+            },
+            "type": "DamagePrevented"
+          }
+        ]
+      }
+    ],
+    "viewer": 1
+  },
+  "redirected_lifelink": {
+    "cards": {
+      "1": "Baneslayer Angel",
+      "2": "Rhox Faithmender",
+      "3": "Leyline of Hope",
+      "4": "Palisade Giant",
+      "5": "Serra Angel",
+      "6": "Serra Angel",
+      "7": "Mending Hands"
+    },
+    "responses": [
+      {
+        "combat": {
+          "attacked_defenders_this_combat": {
+            "0": [
+              1
+            ]
+          },
+          "attacked_permanent_kinds": {},
+          "attacked_permanents": {},
+          "attackers": [
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": true,
+              "defending_player": 1,
+              "object_id": 1
+            }
+          ],
+          "attacking_incarnations_this_combat": [
+            {
+              "incarnation": 1,
+              "object_id": 1
+            }
+          ],
+          "blocker_assignments": {
+            "1": [
+              5,
+              6
+            ]
+          },
+          "blocker_to_attacker": {
+            "5": [
+              1
+            ],
+            "6": [
+              1
+            ]
+          },
+          "blockers_declared_by": [
+            1
+          ],
+          "chosen_block_pairs": null,
+          "creature_attacked_defenders_this_combat": {
+            "1": [
+              1
+            ]
+          },
+          "creature_blocked_attackers_this_combat": [
+            {
+              "attacker": {
+                "incarnation": 1,
+                "object_id": 1
+              },
+              "blocker": {
+                "incarnation": 1,
+                "object_id": 5
+              }
+            },
+            {
+              "attacker": {
+                "incarnation": 1,
+                "object_id": 1
+              },
+              "blocker": {
+                "incarnation": 1,
+                "object_id": 6
+              }
+            }
+          ],
+          "damage_assignments": {},
+          "damage_step_index": 0,
+          "declared_block_pairs": [
+            [
+              5,
+              1
+            ],
+            [
+              6,
+              1
+            ]
+          ],
+          "first_strike_done": false,
+          "first_strike_participants": [
+            1
+          ],
+          "pending_blocker_declaration_events": [],
+          "pending_damage": [],
+          "regular_damage_done": false,
+          "removed_attacker_defenders": [],
+          "removed_attackers_this_combat": []
+        },
+        "events": [
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 4
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 4
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 4
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 4
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "amount": 1,
+              "excess": 0,
+              "is_combat": true,
+              "source_id": 1,
+              "source_incarnation": 1,
+              "target": {
+                "Object": 4
+              },
+              "target_incarnation": 1
+            },
+            "type": "DamageDealt"
+          }
+        ]
+      },
+      {
+        "combat": {
+          "attacked_defenders_this_combat": {
+            "0": [
+              1
+            ]
+          },
+          "attacked_permanent_kinds": {},
+          "attacked_permanents": {},
+          "attackers": [
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": true,
+              "defending_player": 1,
+              "object_id": 1
+            }
+          ],
+          "attacking_incarnations_this_combat": [
+            {
+              "incarnation": 1,
+              "object_id": 1
+            }
+          ],
+          "blocker_assignments": {
+            "1": [
+              5,
+              6
+            ]
+          },
+          "blocker_to_attacker": {
+            "5": [
+              1
+            ],
+            "6": [
+              1
+            ]
+          },
+          "blockers_declared_by": [
+            1
+          ],
+          "chosen_block_pairs": null,
+          "creature_attacked_defenders_this_combat": {
+            "1": [
+              1
+            ]
+          },
+          "creature_blocked_attackers_this_combat": [
+            {
+              "attacker": {
+                "incarnation": 1,
+                "object_id": 1
+              },
+              "blocker": {
+                "incarnation": 1,
+                "object_id": 5
+              }
+            },
+            {
+              "attacker": {
+                "incarnation": 1,
+                "object_id": 1
+              },
+              "blocker": {
+                "incarnation": 1,
+                "object_id": 6
+              }
+            }
+          ],
+          "damage_assignments": {},
+          "damage_step_index": null,
+          "declared_block_pairs": [
+            [
+              5,
+              1
+            ],
+            [
+              6,
+              1
+            ]
+          ],
+          "first_strike_done": false,
+          "first_strike_participants": [
+            1
+          ],
+          "pending_blocker_declaration_events": [],
+          "pending_damage": [],
+          "regular_damage_done": false,
+          "removed_attacker_defenders": [],
+          "removed_attackers_this_combat": []
+        },
+        "events": [
+          {
+            "data": {
+              "event_type": "GainLife",
+              "source_id": 2
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "GainLife",
+              "source_id": 3
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "amount": 3,
+              "damage_source": 1,
+              "new_total": {
+                "projection": {
+                  "bar": {
+                    "filled": 20,
+                    "layer": 1,
+                    "layer_filled": 3,
+                    "starting": 20,
+                    "surplus": 3
+                  },
+                  "tier": "High"
+                },
+                "total": 23
+              },
+              "player_id": 0
+            },
+            "type": "LifeChanged"
+          },
+          {
+            "data": {
+              "amount": 4,
+              "hits": [
+                {
+                  "amount": 4,
+                  "ended": 0,
+                  "kind": "Combat",
+                  "source_id": 1
+                }
+              ],
+              "is_combat": true,
+              "source_id": 4,
+              "target": {
+                "Object": 4
+              }
+            },
+            "type": "DamagePrevented"
+          }
+        ]
+      },
+      {
+        "combat": {
+          "attacked_defenders_this_combat": {
+            "0": [
+              1
+            ]
+          },
+          "attacked_permanent_kinds": {},
+          "attacked_permanents": {},
+          "attackers": [
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": true,
+              "defending_player": 1,
+              "object_id": 1
+            }
+          ],
+          "attacking_incarnations_this_combat": [
+            {
+              "incarnation": 1,
+              "object_id": 1
+            }
+          ],
+          "blocker_assignments": {
+            "1": [
+              5,
+              6
+            ]
+          },
+          "blocker_to_attacker": {
+            "5": [
+              1
+            ],
+            "6": [
+              1
+            ]
+          },
+          "blockers_declared_by": [
+            1
+          ],
+          "chosen_block_pairs": null,
+          "creature_attacked_defenders_this_combat": {
+            "1": [
+              1
+            ]
+          },
+          "creature_blocked_attackers_this_combat": [
+            {
+              "attacker": {
+                "incarnation": 1,
+                "object_id": 1
+              },
+              "blocker": {
+                "incarnation": 1,
+                "object_id": 5
+              }
+            },
+            {
+              "attacker": {
+                "incarnation": 1,
+                "object_id": 1
+              },
+              "blocker": {
+                "incarnation": 1,
+                "object_id": 6
+              }
+            }
+          ],
+          "damage_assignments": {},
+          "damage_step_index": null,
+          "declared_block_pairs": [
+            [
+              5,
+              1
+            ],
+            [
+              6,
+              1
+            ]
+          ],
+          "first_strike_done": true,
+          "first_strike_participants": [
+            1
+          ],
+          "pending_blocker_declaration_events": [],
+          "pending_damage": [],
+          "regular_damage_done": false,
+          "removed_attacker_defenders": [],
+          "removed_attackers_this_combat": []
+        },
+        "events": [
+          {
+            "data": {
+              "amount": 4,
+              "excess": 0,
+              "is_combat": true,
+              "source_id": 5,
+              "source_incarnation": 1,
+              "target": {
+                "Object": 1
+              },
+              "target_incarnation": 1
+            },
+            "type": "DamageDealt"
+          },
+          {
+            "data": {
+              "amount": 4,
+              "excess": 3,
+              "is_combat": true,
+              "source_id": 6,
+              "source_incarnation": 1,
+              "target": {
+                "Object": 1
+              },
+              "target_incarnation": 1
+            },
+            "type": "DamageDealt"
+          },
+          {
+            "data": {
+              "from": "Battlefield",
+              "object_id": 1,
+              "record": {
+                "arrival": {
+                  "controller": 0,
+                  "owner": 0
+                },
+                "attached_to": null,
+                "attachments": [],
+                "base_power": 5,
+                "base_toughness": 5,
+                "block_pairs": [
+                  {
+                    "attacker": {
+                      "incarnation": 1,
+                      "object_id": 1
+                    },
+                    "blocker": {
+                      "incarnation": 1,
+                      "object_id": 5
+                    }
+                  },
+                  {
+                    "attacker": {
+                      "incarnation": 1,
+                      "object_id": 1
+                    },
+                    "blocker": {
+                      "incarnation": 1,
+                      "object_id": 6
+                    }
+                  }
+                ],
+                "cast_from_zone": null,
+                "co_departed": [],
+                "colors": [
+                  "White"
+                ],
+                "combat_status": {
+                  "attack_target": {
+                    "data": 1,
+                    "type": "Player"
+                  },
+                  "attack_target_identity": null,
+                  "attacking": true,
+                  "attacking_alone": true,
+                  "blocked": true,
+                  "blocking": false,
+                  "blocking_alone": false,
+                  "defending_player": 1
+                },
+                "controller": 0,
+                "core_types": [
+                  "Creature"
+                ],
+                "departed_face_down": false,
+                "entered_incarnation": null,
+                "from_zone": "Battlefield",
+                "is_suspected": false,
+                "is_token": false,
+                "keywords": [
+                  "FirstStrike",
+                  "Flying",
+                  "Lifelink",
+                  {
+                    "Protection": {
+                      "CardType": "demons"
+                    }
+                  },
+                  {
+                    "Protection": {
+                      "CardType": "dragons"
+                    }
+                  }
+                ],
+                "linked_exile_snapshot": [],
+                "mana_value": 5,
+                "name": "Baneslayer Angel",
+                "object_id": 1,
+                "owner": 0,
+                "played_from_zone": null,
+                "power": 5,
+                "recorded_turn_number": 2,
+                "subtypes": [
+                  "Angel"
+                ],
+                "supertypes": [],
+                "to_zone": "Graveyard",
+                "toughness": 5,
+                "trigger_source_context": {
+                  "card_id": 1,
+                  "combat_status": {
+                    "attack_target": {
+                      "data": 1,
+                      "type": "Player"
+                    },
+                    "attack_target_identity": null,
+                    "attacking": true,
+                    "attacking_alone": true,
+                    "blocked": true,
+                    "blocking": false,
+                    "blocking_alone": false,
+                    "defending_player": 1
+                  },
+                  "entered_battlefield_turn": 1,
+                  "entered_via_ability_source": 1,
+                  "face_down": false,
+                  "identity": {
+                    "expected_zone": "Battlefield",
+                    "reference": {
+                      "incarnation": 1,
+                      "object_id": 1
+                    }
+                  },
+                  "is_renowned": false,
+                  "is_saddled": false,
+                  "is_token": false,
+                  "lki": {
+                    "attachments": [],
+                    "base_power": 5,
+                    "base_toughness": 5,
+                    "card_types": [
+                      "Creature"
+                    ],
+                    "chosen_attributes": [],
+                    "colors": [
+                      "White"
+                    ],
+                    "controller": 0,
+                    "counters": {},
+                    "intensity": 0,
+                    "is_suspected": false,
+                    "keywords": [
+                      "FirstStrike",
+                      "Flying",
+                      "Lifelink",
+                      {
+                        "Protection": {
+                          "CardType": "demons"
+                        }
+                      },
+                      {
+                        "Protection": {
+                          "CardType": "dragons"
+                        }
+                      }
+                    ],
+                    "mana_value": 5,
+                    "name": "Baneslayer Angel",
+                    "owner": 0,
+                    "power": 5,
+                    "subtypes": [
+                      "Angel"
+                    ],
+                    "supertypes": [],
+                    "tapped": true,
+                    "toughness": 5,
+                    "was_prepared": false
+                  },
+                  "mana_cost": {
+                    "generic": 3,
+                    "shards": [
+                      "White",
+                      "White"
+                    ],
+                    "type": "Cost"
+                  },
+                  "mana_spent_to_cast": false,
+                  "phase_status": {
+                    "status": "PhasedIn"
+                  },
+                  "printed_ref": {
+                    "face_name": "Baneslayer Angel",
+                    "oracle_id": "0e11792b-7fe5-4208-aa0b-e5d09b2b65fe"
+                  },
+                  "timestamp": 1,
+                  "transformed": false
+                },
+                "turn_zone_change_index": 8,
+                "was_prepared": false
+              },
+              "to": "Graveyard"
+            },
+            "type": "ZoneChanged"
+          },
+          {
+            "data": {
+              "incarnation": 1,
+              "object_id": 1,
+              "source_id": null
+            },
+            "type": "CreatureDestroyed"
+          }
+        ]
+      }
+    ],
+    "viewer": 1
+  },
   "rest_then_fog": {
     "cards": {
       "1": "Craw Wurm",
@@ -1898,7 +4192,7 @@
               "hits": [
                 {
                   "amount": 4,
-                  "ended": 1,
+                  "ended": 0,
                   "kind": "Combat",
                   "source_id": 1
                 }

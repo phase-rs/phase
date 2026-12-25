@@ -24,7 +24,9 @@ use crate::types::ability::{
 use crate::types::counter::CounterType;
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::{DamageResultSource, GameEvent};
-use crate::types::game_state::{combine_prevented_display, prevented_hits, prevented_shares_less};
+use crate::types::game_state::{
+    combine_prevented_display, prevented_hits, prevented_shares_less, DamageKind,
+};
 use crate::types::game_state::{
     CombatDamageAssignmentMode, CombatDamageSplit, CombatDamageSubStep, CombatPreventionTally,
     DamageSlot, GameState, PendingCombatDamageEntry, PendingCombatDamageReplacement,
@@ -35,7 +37,7 @@ use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{AppliedReplacementKey, ProposedEvent, ReplacementId};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 /// CR 510.1a + CR 101.1 + CR 613.11: Returns the amount of combat damage a
 /// creature assigns. Normally equal to power, but `damage_assignment_basis`
@@ -3657,6 +3659,33 @@ fn merge_combat_damage(state: &GameState, legs: &mut [PendingCombatLeg]) {
     }
 }
 
+/// Display only: redirected portions that meet at one recipient are one hit (CR 510.2 +
+/// CR 614.9), so a shield that stopped one of them ended no hit while another is dealt.
+fn settle_ended_hits(legs: &[PendingCombatLeg], prevention_tally: &mut [PreventedDamageEntry]) {
+    let dealt: HashSet<(ObjectId, &TargetRef)> = legs
+        .iter()
+        .filter_map(|leg| match &leg.survivor {
+            Some(ProposedEvent::Damage {
+                source_id,
+                target,
+                amount: 1..,
+                ..
+            }) => Some((*source_id, target)),
+            _ => None,
+        })
+        .collect();
+    for entry in prevention_tally {
+        for hit in entry.hits.get_mut().iter_mut() {
+            if hit.kind == Some(DamageKind::Combat)
+                && hit.ended.is_some()
+                && dealt.contains(&(hit.source_id, &entry.recipient))
+            {
+                hit.ended = Some(0);
+            }
+        }
+    }
+}
+
 /// CR 120.3 + CR 510.2: Phase C of a simultaneous combat-damage batch — apply
 /// each surviving post-replacement event and run the combat bookkeeping, then
 /// hand the tail (lifelink gains, per-player aggregate, Phase D riders) to
@@ -3676,7 +3705,7 @@ fn apply_combat_damage_survivors(
     // their inner integers, exactly as `blocker_ids` is sorted above. Sorted
     // here (rather than after Phase C) so a leg pause parks the same order the
     // drain would have seen; Phase C never touches the tally.
-    let prevention_tally =
+    let mut prevention_tally =
         combat_prevention_entries(pass.tally, std::mem::take(&mut record.prevention_tally));
     record.unpreventable_damage_riders = pass.unpreventable_damage_riders;
 
@@ -3704,6 +3733,7 @@ fn apply_combat_damage_survivors(
         })
         .collect();
     merge_combat_damage(state, &mut legs);
+    settle_ended_hits(&legs, &mut prevention_tally);
     // CR 616.1 + CR 101.4: decisions of different affected players are made
     // in APNAP order. Sorted once here; the remnant keeps the ordered tail, so
     // a resume continues in the same order.

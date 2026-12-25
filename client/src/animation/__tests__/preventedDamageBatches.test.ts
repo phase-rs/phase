@@ -32,12 +32,15 @@ const batches = JSON.parse(
 /** Printed power and toughness of the fixture's creatures. */
 const printed: Record<string, [number, number]> = {
   "Baneslayer Angel": [5, 5],
+  "Child of Night": [2, 1],
   "Colossal Dreadmaw": [6, 6],
   "Craw Wurm": [6, 4],
   "Grizzly Bears": [2, 2],
   "Hill Giant": [3, 3],
+  "Llanowar Elves": [1, 1],
   "Palisade Giant": [2, 7],
   "Rhox Faithmender": [1, 5],
+  "Serra Angel": [4, 4],
   "War Mammoth": [3, 3],
 };
 
@@ -136,8 +139,8 @@ describe("prevented damage batches written by the engine", () => {
         hits: [
           ["War Mammoth", "player", 0, [1]],
           ["Grizzly Bears", "War Mammoth", 0, [2]],
-          ["Comeuppance", "War Mammoth", 0, [1]],
           ["Hill Giant", "Rhox Faithmender", 0, [3]],
+          ["Comeuppance", "War Mammoth", 0, [1]],
         ],
         shields: [],
       },
@@ -174,6 +177,44 @@ describe("prevented damage batches written by the engine", () => {
         shields: [],
       },
     ]);
+  });
+
+  it("redirected_lifelink: Baneslayer Angel swings once at Palisade Giant, and the later shield joins no second swing", () => {
+    expect(play("redirected_lifelink")).toEqual([
+      { hits: [["Baneslayer Angel", "Palisade Giant", 1, []]], shields: [] },
+      { hits: [], shields: [[4]] },
+      { hits: [["Serra Angel", "Baneslayer Angel", 4, []], ["Serra Angel", "Baneslayer Angel", 4, []]], shields: [] },
+    ]);
+  });
+
+  it("paused_leftover: Hill Giant swings after the choice; Child of Night's earlier hit gets only its shield", () => {
+    expect(play("paused_leftover")).toEqual([
+      { hits: [["Child of Night", "player", 1, []]], shields: [] },
+      { hits: [["Hill Giant", "player", 0, [3]]], shields: [[1]] },
+    ]);
+  });
+
+  it("fog_swarm: twelve unblocked attackers are one flurry with one shield, though the third is blocked", () => {
+    const [played] = play("fog_swarm");
+    expect(played).toEqual({
+      hits: [["Hill Giant", "Grizzly Bears", 0, [3]], ["Grizzly Bears", "Hill Giant", 0, [2]]],
+      shields: [],
+    });
+    const flurries = stepsOf("fog_swarm")[0]!.flatMap(({ effects }) => effects)
+      .filter(({ event }) => event.type === "GroupedDamageFlurry");
+    expect(flurries).toHaveLength(1);
+    expect(flurries[0]).toMatchObject({ event: { data: { total_damage: 0, hit_count: 12 } }, prevented: [12] });
+  });
+
+  it.each([
+    ["comeuppance_alone", [["Hill Giant", "player", 0, [3]], ["Comeuppance", "Hill Giant", 3, []]]],
+    ["passage_then_comeuppance", [["War Mammoth", "player", 0, [3]], ["Comeuppance", "War Mammoth", 0, [3]]]],
+    ["comeuppance_mixed", [
+      ["War Mammoth", "player", 0, [3]], ["Comeuppance", "War Mammoth", 3, []],
+      ["Grizzly Bears", "Hill Giant", 2, []], ["Hill Giant", "Grizzly Bears", 3, []],
+    ]],
+  ])("%s: the attacker swings before Comeuppance deals back", (name, hits) => {
+    expect(play(name)).toEqual([{ hits, shields: [] }]);
   });
 
   it("rest_then_fog: Mending Hands and Fog show on Craw Wurm's one swing in report order", () => {
