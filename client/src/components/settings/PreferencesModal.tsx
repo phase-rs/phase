@@ -29,6 +29,7 @@ import {
 import { ESCALATE_AFTER_MS } from "../../game/priorityAttention.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
+import { useSitePrefsStore } from "../../stores/sitePrefsStore.ts";
 import {
   ANIMATION_SPEED_DEFAULT,
   ANIMATION_SPEED_MAX,
@@ -215,6 +216,8 @@ export function PreferencesModal({
   const unCardActionsEnabled = usePreferencesStore((s) => s.unCardActionsEnabled);
   const setUnCardActionsEnabled = usePreferencesStore((s) => s.setUnCardActionsEnabled);
   const confirmActivations = usePreferencesStore((s) => s.confirmActivations);
+  const draftPickHints = useSitePrefsStore((s) => s.draftPickHints);
+  const setDraftPickHints = useSitePrefsStore((s) => s.setDraftPickHints);
   const setConfirmActivations = usePreferencesStore((s) => s.setConfirmActivations);
   const experimentalTournamentsEnabled = usePreferencesStore((s) => s.experimentalTournamentsEnabled);
   const boardBackground = usePreferencesStore((s) => s.boardBackground);
@@ -511,6 +514,18 @@ export function PreferencesModal({
                     />
                     <p className="mt-2 text-xs leading-relaxed text-slate-400">
                       {t("gameplay.confirmActivationsDescription")}
+                    </p>
+                  </SettingGroup>
+
+                  <SettingGroup label="Draft pick suggestions">
+                    <ToggleChip
+                      pressed={draftPickHints}
+                      onToggle={setDraftPickHints}
+                      label="Show suggested pick scores while drafting"
+                    />
+                    <p className="mt-2 text-xs leading-relaxed text-slate-400">
+                      On by default for new players. Advice only — you still choose the card.
+                      Always off in ranked drafts, even when this is on.
                     </p>
                   </SettingGroup>
 

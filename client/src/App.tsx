@@ -43,6 +43,10 @@ const ReplayPage = lazy(() => import("./pages/ReplayPage").then((m) => ({ defaul
 const OpenDesktopPage = lazy(() => import("./pages/OpenDesktopPage").then((m) => ({ default: m.OpenDesktopPage })));
 const TournamentLandingPage = lazy(() => import("./pages/TournamentLandingPage").then((m) => ({ default: m.TournamentLandingPage })));
 const TournamentPage = lazy(() => import("./pages/TournamentPage").then((m) => ({ default: m.TournamentPage })));
+const PlayPage = lazy(() => import("./pages/PlayPage").then((m) => ({ default: m.PlayPage })));
+const RankedPage = lazy(() => import("./pages/RankedPage").then((m) => ({ default: m.RankedPage })));
+const CollectionPage = lazy(() => import("./pages/TutorialPage").then((m) => ({ default: m.CollectionPage })));
+const TutorialPage = lazy(() => import("./pages/TutorialPage").then((m) => ({ default: m.TutorialPage })));
 
 function DevStrict({ children }: { children: ReactNode }) {
   if (!import.meta.env.DEV) return children;
@@ -140,6 +144,10 @@ function AppContent() {
               out-of-match surface; /game/:id stays full-screen outside it. */}
           <Route element={<AppShell />}>
             <Route path="/" element={<DevStrict><MenuPage /></DevStrict>} />
+            <Route path="/play" element={<DevStrict><PlayPage /></DevStrict>} />
+            <Route path="/ranked" element={<DevStrict><RankedPage /></DevStrict>} />
+            <Route path="/collection" element={<DevStrict><CollectionPage /></DevStrict>} />
+            <Route path="/tutorial" element={<DevStrict><TutorialPage /></DevStrict>} />
             <Route path="/setup" element={<DevStrict><GameSetupPage /></DevStrict>} />
             <Route path="/multiplayer" element={<DevStrict><MultiplayerPage /></DevStrict>} />
             <Route path="/my-decks" element={<DevStrict><MyDecksPage /></DevStrict>} />

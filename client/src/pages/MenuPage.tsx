@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 
 import { persistedGameStateView, type PersistedGameState } from "../adapter/types";
 import { getSharedAdapter } from "../adapter/wasm-adapter";
@@ -67,6 +67,20 @@ export function MenuPage() {
   return (
     <div className="menu-scene relative flex min-h-screen flex-col overflow-hidden">
       <PreviewBadge />
+      <div className="mx-auto mt-4 flex flex-wrap items-center justify-center gap-3 px-4">
+        <Link
+          to="/play"
+          className="rounded-lg bg-amber-400 px-5 py-2 text-sm font-bold text-slate-950 shadow hover:bg-amber-300"
+        >
+          Play now — free loaner deck, no deck building
+        </Link>
+        <Link to="/tutorial" className="text-xs font-semibold text-amber-200/90 underline">
+          New player guide
+        </Link>
+        <Link to="/ranked" className="text-xs font-semibold text-slate-300 underline">
+          Ranked
+        </Link>
+      </div>
       <HomeDashboard />
 
       <div className="mx-auto flex w-full max-w-[1180px] flex-col items-center gap-4 px-7 pb-12">
