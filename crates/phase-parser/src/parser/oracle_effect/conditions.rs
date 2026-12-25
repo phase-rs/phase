@@ -817,7 +817,9 @@ pub(super) fn strip_target_declaring_chosen_type_conditional(
 ///
 /// The player counterpart of [`strip_target_declaring_chosen_type_conditional`].
 /// Returns `None` when the body names no "that player" (Balance of Power) or
-/// when the condition does not lower to a gate that reads the target player.
+/// when the condition is not understood. The condition grammar reads "target player" and
+/// "target opponent" only as `PlayerScope::Target` (`parse_that_player_has_conditions`), so
+/// every understood condition here reads the player the body then declares.
 pub(super) fn strip_target_declaring_player_conditional(
     text: &str,
     ctx: &ParseContext,
@@ -842,11 +844,7 @@ pub(super) fn strip_target_declaring_player_conditional(
     // The recognizers may bind context; a clause that is not this shape must
     // leave the caller's context untouched.
     let condition = try_nom_condition_as_ability_condition(predicate, &mut ctx.clone())?;
-    condition
-        .any_quantity_expr(&|expr| {
-            expr.any_ref(&mut |qty| qty.player_scope() == Some(&PlayerScope::Target))
-        })
-        .then_some((condition, hoisted))
+    Some((condition, hoisted))
 }
 
 /// CR 602.2a + CR 608.2c + CR 113.7a + CR 400.7: An activated ability that opens
@@ -12122,8 +12120,8 @@ mod tests {
         );
     }
 
-    /// The hoist needs both halves: a condition that reads the target player and a body
-    /// that names them as "that player".
+    /// The hoist needs both halves: a condition that is understood and a body that names the
+    /// target player as "that player".
     #[test]
     fn target_player_condition_is_hoisted_only_into_that_player() {
         let strip =

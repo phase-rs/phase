@@ -4750,20 +4750,9 @@ fn parse_you_have_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
         ));
     }
 
-    // "you have exactly N life" → LifeTotal EQ N
-    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("exactly ").parse(rest) {
-        let (rest, n) = parse_number(rest)?;
-        let (rest, _) = tag(" life").parse(rest)?;
-        return Ok((
-            rest,
-            make_quantity_comparison(
-                QuantityRef::LifeTotal {
-                    player: PlayerScope::Controller,
-                },
-                Comparator::EQ,
-                n,
-            ),
-        ));
+    // "you have exactly N life" (Near-Death Experience)
+    if let Ok(parsed) = parse_exact_life(rest, PlayerScope::Controller) {
+        return Ok(parsed);
     }
 
     // CR 119: "you have at least N life more than your starting life total"
@@ -5588,21 +5577,32 @@ fn parse_life_predicate(rest: &str, player: PlayerScope) -> Option<(&str, Static
         }
     }
 
-    // CR 119 + CR 603.4 + CR 608.2c: "exactly N life" / "N or less life" / "N or more life"
-    // → scalar comparison against the scoped player's life total. Hidetsugu's
-    // Second Rite is canonical for the EQ arm, Ezio Auditore da Firenze for LE.
-    let (rest, (n, comparator)) = alt((
-        map(
-            delimited(tag("exactly "), parse_number, tag(" life")),
-            |n| (n, Comparator::EQ),
-        ),
-        (parse_number, parse_life_threshold_suffix),
-    ))
-    .parse(rest)
-    .ok()?;
-    Some((
+    // "target player has exactly N life" (Hidetsugu's Second Rite)
+    if let Ok(parsed) = parse_exact_life(rest, player.clone()) {
+        return Some(parsed);
+    }
+
+    // CR 119 + CR 603.4: "N or less life" / "N or more life" → scalar
+    // comparison against the scoped player's life total. Ezio Auditore da
+    // Firenze canonical for the LE arm.
+    let (after_n, n) = parse_number(rest).ok()?;
+    if let Ok((rest, comparator)) = parse_life_threshold_suffix(after_n) {
+        return Some((
+            rest,
+            make_quantity_comparison(QuantityRef::LifeTotal { player }, comparator, n),
+        ));
+    }
+    None
+}
+
+/// CR 119 + CR 603.4 + CR 608.2c: "exactly N life", the life total of `player`: "if you have
+/// exactly 1 life" (Near-Death Experience), "if target player has exactly 10 life"
+/// (Hidetsugu's Second Rite).
+fn parse_exact_life(input: &str, player: PlayerScope) -> OracleResult<'_, StaticCondition> {
+    let (rest, n) = delimited(tag("exactly "), parse_number, tag(" life")).parse(input)?;
+    Ok((
         rest,
-        make_quantity_comparison(QuantityRef::LifeTotal { player }, comparator, n),
+        make_quantity_comparison(QuantityRef::LifeTotal { player }, Comparator::EQ, n),
     ))
 }
 
@@ -15662,6 +15662,20 @@ mod tests {
                 "{text}"
             );
         }
+        // Near-Death Experience reads the same words for its controller.
+        assert_eq!(
+            parse_condition("if you have exactly 1 life"),
+            Ok((
+                "",
+                make_quantity_comparison(
+                    QuantityRef::LifeTotal {
+                        player: PlayerScope::Controller,
+                    },
+                    Comparator::EQ,
+                    1,
+                )
+            ))
+        );
         assert!(parse_condition("if target player has exactly 10 or less life").is_err());
         assert!(parse_condition("if target player has 10 life").is_err());
     }
