@@ -481,6 +481,35 @@ for (const { name: board, seats, moves } of LOAD_BOARDS) {
   });
 }
 
+// The rail measure sets each card to its resting transform with `!important`. That outranks every animation, but not a
+// CSS transition, so a card on its way must be moved by its inline transform alone.
+test("a card glides by its inline transform alone, so the rail measure can set it to rest", async ({ page }) => {
+  test.setTimeout(180_000);
+  await loadBoard(page, ONE_LINE(12));
+  await page.waitForTimeout(3000);
+  await page.evaluate(() => {
+    const seen = { glided: 0, run: [] as string[] };
+    (window as unknown as { glides: typeof seen }).glides = seen;
+    const tick = () => {
+      for (const card of Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-permanent-card]'))) {
+        if (card.style.transform.includes("translate3d")) seen.glided += 1;
+        const { transitionProperty, transitionDuration } = getComputedStyle(card);
+        const transition = /\b(all|transform)\b/.test(transitionProperty) && transitionDuration.split(",").some((time) => parseFloat(time) > 0);
+        const animation = card.getAnimations().some((one) =>
+          (one.effect as KeyframeEffect).getKeyframes().some((frame) => "transform" in frame));
+        if (transition || animation) seen.run.push(`${card.dataset.permanentCard} ${transition ? "transition" : "animation"}`);
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  await restore(page, ONE_LINE(13));
+  await page.waitForTimeout(1000);
+  const { glided, run } = await page.evaluate(() => (window as unknown as { glides: { glided: number; run: string[] } }).glides);
+  expect(glided, "frames with a card on its way").toBeGreaterThan(0);
+  expect(run, "cards the browser moves itself").toEqual([]);
+});
+
 test("a rail whose parts move moves the board at most twice each way", async ({ page }) => {
   test.setTimeout(420_000);
   await loadBoard(page, BOARD(24));
