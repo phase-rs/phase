@@ -5,11 +5,12 @@
 //! loaded from the card database through `add_real_card`) and is driven through the public
 //! cast / activate / pass-priority / choose-target actions of `GameRunner` on a three-player table,
 //! so that the "for each opponent" fan-out has two opponents to serve and a caster whose own
-//! permanents must never be offered. The Two-Headed Giant tests use a four-player table, where the
-//! caster also has a teammate, who is no opponent (CR 102.3). Only textless fillers (vanilla
-//! creatures, one with a Knight subtype, textless artifacts and enchantments) and plain lands are
-//! synthetic; the support cards that carry an ability (Murder, Tropical Island, Return the Favor)
-//! and the Grizzly Bears of the copy tests are printed cards.
+//! permanents must never be offered. One copy test uses a two-player table. The Two-Headed Giant
+//! tests use a four-player table, where the caster also has a teammate, who is no opponent
+//! (CR 102.3). Only textless fillers (vanilla creatures, one with a Knight subtype, textless
+//! artifacts and enchantments) and plain lands are synthetic; the support cards that carry an
+//! ability (Murder, Tropical Island, Return the Favor, Commandeer, Slippery Bogle) and the Grizzly
+//! Bears of the copy tests are printed cards.
 //!
 //! Each shape asserts the announced slot structure first (CR 601.2c, CR 603.3d: one player slot and
 //! one object slot per opponent, the object slot offering exactly that opponent's eligible
@@ -1494,23 +1495,26 @@ fn omega_copy_may_take_the_declined_opponents_seat() {
 /// creature of P1 and one of P2, and P1 takes the spell with Commandeer ("Gain control of target
 /// noncreature spell. You may choose new targets for it."). The spell's opponents are now P1's
 /// (CR 109.5): the target P1 controls may move to P0's creature and to nothing of P1's, and P2's
-/// creature stays a legal target.
+/// creature stays a legal target. P0's Slippery Bogle has hexproof, so P1's spell can't target it
+/// (CR 702.11b).
 #[test]
 fn commandeered_blatant_thievery_takes_from_its_new_controllers_opponents() {
-    let (mut r, (thievery, commandeer, p0_bear, p1_bear, p1_other, p2_bear)) = table(|s| {
-        s.with_mana_pool(
-            P1,
-            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 7],
-        );
-        (
-            s.add_real_card(P0, "Blatant Thievery", Zone::Hand, db()),
-            s.add_real_card(P1, "Commandeer", Zone::Hand, db()),
-            s.add_creature(P0, "P0 Bear", 2, 2).id(),
-            s.add_creature(P1, "P1 Bear", 2, 2).id(),
-            s.add_creature(P1, "P1 Other Bear", 2, 2).id(),
-            s.add_creature(P2, "P2 Bear", 2, 2).id(),
-        )
-    });
+    let (mut r, (thievery, commandeer, p0_bear, p0_bogle, p1_bear, p1_other, p2_bear)) =
+        table(|s| {
+            s.with_mana_pool(
+                P1,
+                vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 7],
+            );
+            (
+                s.add_real_card(P0, "Blatant Thievery", Zone::Hand, db()),
+                s.add_real_card(P1, "Commandeer", Zone::Hand, db()),
+                s.add_creature(P0, "P0 Bear", 2, 2).id(),
+                s.add_real_card(P0, "Slippery Bogle", Zone::Battlefield, db()),
+                s.add_creature(P1, "P1 Bear", 2, 2).id(),
+                s.add_creature(P1, "P1 Other Bear", 2, 2).id(),
+                s.add_creature(P2, "P2 Bear", 2, 2).id(),
+            )
+        });
     cast_and_announce(&mut r, thievery, &[p1_bear, p2_bear]);
     r.pass_holding_team().expect("pass to P1");
     r.cast(commandeer).target_object(thievery).commit();
@@ -1540,10 +1544,14 @@ fn commandeered_blatant_thievery_takes_from_its_new_controllers_opponents() {
             assert_eq!(
                 *slot_pools,
                 [[p0_bear], [p2_bear]].map(|pool| pool.map(TargetRef::Object).to_vec()),
-                "P1's own target may move to P0's creature; P2's stays with P2"
+                "P1's own target may move to P0's creature without hexproof; P2's stays with P2"
             );
-            for own in [p1_bear, p1_other] {
-                assert!(!legal_new_targets.contains(&TargetRef::Object(own)));
+            assert!(legal_new_targets.contains(&TargetRef::Object(p0_bear)));
+            for illegal in [p0_bogle, p1_bear, p1_other] {
+                assert!(
+                    !legal_new_targets.contains(&TargetRef::Object(illegal)),
+                    "{illegal:?} is offered"
+                );
             }
         }
         o => panic!("expected the spell's new targets, got {o:?}"),

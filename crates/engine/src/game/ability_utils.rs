@@ -10449,11 +10449,37 @@ pub(crate) fn per_player_fanout_retarget_options(
     state: &GameState,
     ability: &ResolvedAbility,
     controller: PlayerId,
+    trigger_context: Option<targeting::StackTriggerContext<'_>>,
 ) -> Vec<TargetRef> {
     per_player_fanout_players_for(state, ability, controller)
         .into_iter()
-        .flat_map(|player| per_player_fanout_legal_object_targets(state, ability, player))
+        .filter_map(|seat| {
+            fanout_seat_retarget_objects(state, ability, seat, controller, trigger_context)
+        })
+        .flatten()
         .collect()
+}
+
+/// CR 115.7d: the objects of `seat` that are legal new targets for a fanout
+/// controlled by `controller`; `None` when the filter cannot be bound.
+fn fanout_seat_retarget_objects(
+    state: &GameState,
+    node: &ResolvedAbility,
+    seat: PlayerId,
+    controller: PlayerId,
+    trigger_context: Option<targeting::StackTriggerContext<'_>>,
+) -> Option<Vec<TargetRef>> {
+    let filter =
+        per_player_fanout_object_filter_as(node, ControllerRef::SpecificPlayer { id: seat })?;
+    Some(
+        targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+            state,
+            &filter,
+            node,
+            controller,
+            trigger_context,
+        ),
+    )
 }
 
 fn collect_per_player_target_fanout_slots(
@@ -15299,18 +15325,8 @@ fn fanout_open_seat_targets(
             .into_iter()
             .filter(|seat| !held.contains(seat))
             .filter_map(|seat| {
-                let filter = per_player_fanout_object_filter_as(
-                    node,
-                    ControllerRef::SpecificPlayer { id: seat },
-                )?;
                 let targets =
-                    targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
-                        state,
-                        &filter,
-                        node,
-                        controller,
-                        trigger_context,
-                    );
+                    fanout_seat_retarget_objects(state, node, seat, controller, trigger_context)?;
                 Some((seat, targets))
             })
             .collect(),
@@ -28272,9 +28288,8 @@ mod tests {
     }
 
     /// CR 608.2b + CR 115.1: resolution validation pairs each chosen object
-    /// with the player header that precedes it, and that header must itself
-    /// still be in the fanout's population. An object controlled by a different
-    /// opponent is dropped.
+    /// with the player header that precedes it. An object controlled by a
+    /// different opponent is dropped.
     #[test]
     fn per_opponent_fanout_validates_each_object_against_its_own_header() {
         let mut state = GameState::new(FormatConfig::standard(), 3, 42);
@@ -28402,7 +28417,7 @@ mod tests {
         ] {
             let ability = repeated_per_opponent_object_choice(filter, TargetChoiceTiming::Stack);
             assert_eq!(
-                per_player_fanout_retarget_options(&state, &ability, ability.controller),
+                per_player_fanout_retarget_options(&state, &ability, ability.controller, None),
                 vec![
                     TargetRef::Object(opp_one_creature),
                     TargetRef::Object(opp_two_creature),
@@ -28410,7 +28425,7 @@ mod tests {
                 "the pool is each opponent's own set, in APNAP order"
             );
             assert!(
-                !per_player_fanout_retarget_options(&state, &ability, ability.controller)
+                !per_player_fanout_retarget_options(&state, &ability, ability.controller, None)
                     .contains(&TargetRef::Object(controller_creature)),
                 "the caster's creature is never a legal new target for any fanout slot"
             );

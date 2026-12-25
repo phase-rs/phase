@@ -734,6 +734,7 @@ fn legal_new_targets_for_entry(
             state,
             active_ability,
             pool_controller,
+            trigger_context,
         );
     }
 
