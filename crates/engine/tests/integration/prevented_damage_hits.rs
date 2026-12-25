@@ -11,7 +11,7 @@ use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::display_only::rules_projection;
 use engine::types::events::{GameEvent, PreventedHit};
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CombatDamageAssignmentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
@@ -21,6 +21,10 @@ const FOG: &str = "Prevent all combat damage that would be dealt this turn.";
 const MENDING_HANDS: &str =
     "Prevent the next 4 damage that would be dealt to any target this turn.";
 const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+const SAFE_PASSAGE: &str =
+    "Prevent all damage that would be dealt to you and creatures you control this turn.";
+const COMEUPPANCE: &str =
+    "Prevent all damage that would be dealt to you and planeswalkers you control this turn by sources you don't control. If damage from a creature source is prevented this way, Comeuppance deals that much damage to that creature. If damage from a noncreature source is prevented this way, Comeuppance deals that much damage to the source's controller.";
 
 /// One prevention event, flattened: recipient, amount, `(source, share)` sorted
 /// by source, and the combat flag.
@@ -58,7 +62,8 @@ fn damage_dealt(events: &[GameEvent]) -> usize {
 }
 
 /// Attack with `attackers` into P1, block as given, and play out combat,
-/// returning every event from the block declaration on.
+/// returning every event from the attack declaration on. A trampler assigns
+/// lethal damage to its blockers and the rest to P1.
 fn fight(
     runner: &mut GameRunner,
     attackers: &[ObjectId],
@@ -85,6 +90,23 @@ fn fight(
             WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
                 assignments: blocks.to_vec(),
             },
+            WaitingFor::AssignCombatDamage {
+                total_damage,
+                blockers,
+                ..
+            } => {
+                let assignments: Vec<_> = blockers
+                    .iter()
+                    .map(|slot| (slot.blocker_id, slot.lethal_minimum))
+                    .collect();
+                let lethal: u32 = assignments.iter().map(|(_, damage)| damage).sum();
+                GameAction::AssignCombatDamage {
+                    mode: CombatDamageAssignmentMode::Normal,
+                    assignments,
+                    trample_damage: total_damage - lethal,
+                    controller_damage: 0,
+                }
+            }
             WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
             other => panic!("unexpected prompt in combat: {other:?}"),
         };
@@ -316,6 +338,44 @@ fn each_combat_damage_step_reports_only_its_own_hits() {
         vec![
             step(1, vec![(striker, 1)]),
             step(4, vec![(striker, 1), (giant, 3)]),
+        ]
+    );
+}
+
+/// CR 615.5: Comeuppance deals its damage back during the same combat damage
+/// step, and one shield stops it together with the blocker's combat damage. The
+/// event covers both kinds, so it names neither.
+#[test]
+fn a_shield_that_stops_combat_and_reflected_damage_names_both_and_no_kind() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let companion = scenario
+        .add_creature(P0, "Garruk's Companion", 3, 2)
+        .with_keyword(Keyword::Trample)
+        .id();
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let passage = scenario
+        .add_spell_to_hand_from_oracle(P0, "Safe Passage", true, SAFE_PASSAGE)
+        .id();
+    let comeuppance = scenario
+        .add_spell_to_hand_from_oracle(P1, "Comeuppance", true, COMEUPPANCE)
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(passage).resolve();
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.cast(comeuppance).resolve();
+
+    let events = fight(&mut runner, &[companion], &[(bears, companion)]);
+
+    let mut got = prevented(&events);
+    got.sort_by_key(|row| row.1);
+    let mut shares = vec![(bears, 2), (comeuppance, 1)];
+    shares.sort();
+    assert_eq!(
+        got,
+        vec![
+            (TargetRef::Player(P1), 1, vec![(companion, 1)], Some(true)),
+            (TargetRef::Object(companion), 3, shares, None),
         ]
     );
 }
