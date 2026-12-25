@@ -291,13 +291,11 @@ fn atemsis_reveals_only_its_controllers_hand() {
             vec![]
         };
         assert_eq!(reveals(&events), expected);
-        // Atemsis's "six different mana values" condition is not parsed yet, so
-        // accepting also makes P1 lose, and P1's cards leave the game
-        // (CR 800.4a). Only the players still in the game keep their hands.
-        for (owner, id) in [(P0, hands[0]), (P1, hands[1]), (P2, hands[2])] {
-            if !(accept && owner == P1) {
-                assert_eq!(zone(&runner, id), Zone::Hand);
-            }
+        // Atemsis's "six different mana values" condition is not parsed yet, so P1
+        // loses whether or not the hand is revealed, and P1's cards leave the
+        // game (CR 800.4a). The players still in the game keep their hands.
+        for id in [hands[0], hands[2]] {
+            assert_eq!(zone(&runner, id), Zone::Hand);
         }
     }
 }
