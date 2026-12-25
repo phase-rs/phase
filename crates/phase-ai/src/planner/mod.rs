@@ -2458,23 +2458,30 @@ impl BeamContinuationPlanner {
             ) else {
                 continue;
             };
-            let child_value = self.search_value_at(
-                child,
-                &sim,
-                child_depth,
-                ply + 1,
-                alpha,
-                beta,
-                services,
-                budget,
-            );
-            let preference = ranked.score * 0.05;
+            // What the chooser's preference adds to this reply's value. The window bounds
+            // the reply's value, so the child is searched with it taken out of both bounds.
+            let preference = if is_maximizing {
+                ranked.score * 0.05
+            } else {
+                -ranked.score * 0.05
+            };
+            let value = preference
+                + self.search_value_at(
+                    child,
+                    &sim,
+                    child_depth,
+                    ply + 1,
+                    alpha - preference,
+                    beta - preference,
+                    services,
+                    budget,
+                );
 
             if is_maximizing {
-                best = best.max(child_value + preference);
+                best = best.max(value);
                 alpha = alpha.max(best);
             } else {
-                best = best.min(child_value - preference);
+                best = best.min(value);
                 beta = beta.min(best);
             }
 
@@ -8448,11 +8455,17 @@ pub(crate) mod tests {
 
         /// The beam's value of the node, one ply deep over plain leaf evaluations.
         fn beam(&self, verdict: LandReplyVerdict) -> f64 {
+            self.beam_and_node_count(verdict).0
+        }
+
+        /// [`Self::beam`] and the number of positions it visited, the node included.
+        fn beam_and_node_count(&self, verdict: LandReplyVerdict) -> (f64, u32) {
             let planner = BeamContinuationPlanner {
                 depth: 1,
                 rollout_depth: 0,
             };
-            self.with_services(verdict, |services| {
+            let mut budget = SearchBudget::new(100_000);
+            let value = self.with_services(verdict, |services| {
                 planner.search_value(
                     &self.state,
                     1,
@@ -8460,9 +8473,10 @@ pub(crate) mod tests {
                     f64::NEG_INFINITY,
                     f64::INFINITY,
                     services,
-                    &mut SearchBudget::new(100_000),
+                    &mut budget,
                 )
-            })
+            });
+            (value, budget.nodes_evaluated)
         }
 
         fn rollout(&self, verdict: LandReplyVerdict) -> f64 {
@@ -8565,10 +8579,9 @@ pub(crate) mod tests {
 
     fn assert_beam_expects_an_admissible_reply(node: &TwoForestNode) {
         let reference = node.reference();
-        assert_close(
-            node.beam(LandReplyVerdict::RejectsLands),
-            reference.pass_reply,
-        );
+        let (value, nodes) = node.beam_and_node_count(LandReplyVerdict::RejectsLands);
+        assert_close(value, reference.pass_reply);
+        assert_eq!(nodes, 2, "only the node and its pass are visited");
     }
 
     /// At another player's node the beam counts that player's preference for the reply.
@@ -8671,5 +8684,156 @@ pub(crate) mod tests {
             node.rollout(LandReplyVerdict::RejectsEverything),
             node.rollout(LandReplyVerdict::Neutral),
         );
+    }
+
+    // ===== The window a reply is searched with =====
+
+    const FOG_ORACLE: &str = "Prevent all combat damage that would be dealt this turn.";
+
+    /// Scores every reply of `owner` as `owner_delta` and every other player's as `other_delta`.
+    struct ReplyScoreByPlayer {
+        owner: PlayerId,
+        owner_delta: f64,
+        other_delta: f64,
+    }
+
+    impl TacticalPolicy for ReplyScoreByPlayer {
+        fn id(&self) -> PolicyId {
+            PolicyId::LandSequencing
+        }
+
+        fn decision_kinds(&self) -> &'static [DecisionKind] {
+            // `decision_kind::classify` routes `PassPriority` to `ActivateAbility`.
+            &[
+                DecisionKind::PlayLand,
+                DecisionKind::CastSpell,
+                DecisionKind::ActivateAbility,
+            ]
+        }
+
+        fn activation(
+            &self,
+            _: &crate::features::DeckFeatures,
+            _: &GameState,
+            _: PlayerId,
+        ) -> Option<f32> {
+            Some(1.0)
+        }
+
+        fn verdict(&self, context: &PolicyContext<'_>) -> PolicyVerdict {
+            let delta = if context.ai_player == self.owner {
+                self.owner_delta
+            } else {
+                self.other_delta
+            };
+            PolicyVerdict::score(delta, PolicyReason::new("window_test"))
+        }
+    }
+
+    /// The value the beam search defines for `state`, computed by visiting every reply. The AI
+    /// is P0, and leaves are plain evaluations.
+    fn unpruned_value(services: &mut PlannerServices<'_>, state: &GameState, depth: u32) -> f64 {
+        if depth == 0 {
+            return services.rollout_estimate(state, 0);
+        }
+        let context = services.build_decision_context(state);
+        let chooser = state.waiting_for.acting_player().expect("a player chooses");
+        let values: Vec<f64> = context
+            .candidates
+            .iter()
+            .map(|candidate| {
+                let preference = 0.05
+                    * services.tactical_score(
+                        state,
+                        &context,
+                        candidate,
+                        chooser,
+                        SearchDepth::Lookahead,
+                    );
+                let after = services
+                    .apply_candidate(state, candidate)
+                    .expect("the reply is legal");
+                let child = unpruned_value(services, &after, depth - 1);
+                if chooser == P0 {
+                    child + preference
+                } else {
+                    child - preference
+                }
+            })
+            .collect();
+        if chooser == P0 {
+            values.into_iter().fold(f64::NEG_INFINITY, f64::max)
+        } else {
+            values.into_iter().fold(f64::INFINITY, f64::min)
+        }
+    }
+
+    /// Pruning changes how many replies the search visits, never its value. `owner` plays a
+    /// Forest or passes, and after a pass the other player casts Fog or passes. Passing carries
+    /// `owner`'s preference, so the other player's replies must be cut against bounds that
+    /// leave that preference out. The sweep moves the Fog reply's value across that gap.
+    fn assert_pruning_keeps_the_value(owner: PlayerId, other: PlayerId) {
+        let mut scenario = GameScenario::new();
+        for seat in [P0, P1] {
+            scenario.with_library_top(seat, &["Card A", "Card B", "Card C"]);
+        }
+        scenario
+            .add_land_to_hand(owner, "Forest")
+            .with_subtypes(vec!["Forest"]);
+        scenario.add_basic_land(other, ManaColor::Green);
+        scenario
+            .add_spell_to_hand_from_oracle(other, "Fog", true, FOG_ORACLE)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::Green],
+            });
+        scenario.at_phase(Phase::PreCombatMain);
+        let mut state = scenario.build().state().clone();
+        state.active_player = owner;
+        state.priority_player = owner;
+        state.waiting_for = WaitingFor::Priority { player: owner };
+
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native).into_measurement(42);
+        let planner = BeamContinuationPlanner {
+            depth: 2,
+            rollout_depth: 0,
+        };
+        for other_delta in (-14..=0).map(f64::from) {
+            let policies = PolicyRegistry::for_tests(vec![Box::new(ReplyScoreByPlayer {
+                owner,
+                owner_delta: 3.0,
+                other_delta,
+            })]);
+            let expected = unpruned_value(
+                &mut PlannerServices::new_default(P0, &config, &policies),
+                &state,
+                planner.depth,
+            );
+            let mut services = PlannerServices::new_default(P0, &config, &policies);
+            let actual = planner.search_value(
+                &state,
+                planner.depth,
+                0,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                &mut services,
+                &mut SearchBudget::new(100_000),
+            );
+            assert!(services.beta_cutoffs > 0, "the search pruned");
+            assert!(
+                (actual - expected).abs() < 1e-9,
+                "other_delta {other_delta}: pruned {actual}, unpruned {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn pruning_keeps_the_value_below_the_ais_node() {
+        assert_pruning_keeps_the_value(P0, P1);
+    }
+
+    #[test]
+    fn pruning_keeps_the_value_below_an_opponents_node() {
+        assert_pruning_keeps_the_value(P1, P0);
     }
 }
