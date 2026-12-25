@@ -180,21 +180,33 @@ for (const creatures of [20, 24]) {
   });
 }
 
-/** Every padding the viewer's rows go through, in turn, from the moment a restored board is applied. */
+/** Every padding the viewer's rows paint in turn, from the moment a restored board is applied. */
 async function paddingsThrough(page: Page, seats: Seat[]) {
   await page.keyboard.press("Backquote");
   await page.getByPlaceholder("Paste GameState JSON...").fill(JSON.stringify(boardState(seats)));
   await page.waitForTimeout(1500);
   await page.evaluate(() => {
     const seen: string[] = [];
-    (window as unknown as { railPaddings: string[] }).railPaddings = seen;
-    const look = () => {
+    const counted = window as unknown as { railPaddings: string[]; railPaddingRun?: number };
+    const run = (counted.railPaddingRun = (counted.railPaddingRun ?? 0) + 1);
+    counted.railPaddings = seen;
+    const read = () => {
+      if (counted.railPaddingRun !== run) return;
       const now = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-rail-yield]'),
         (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
       if (now !== seen[seen.length - 1]) seen.push(now);
-      requestAnimationFrame(look);
     };
-    look();
+    // A message posted from a frame's own callback is handled after that frame is painted, so it reads what was on
+    // screen. The callback itself runs before the seat is sized and would count a layout nobody sees.
+    const channel = new MessageChannel();
+    channel.port1.onmessage = read;
+    const frame = () => {
+      if (counted.railPaddingRun !== run) return;
+      channel.port2.postMessage(0);
+      requestAnimationFrame(frame);
+    };
+    read();
+    requestAnimationFrame(frame);
   });
   await page.getByRole("button", { name: "Restore", exact: true }).click();
   await page.waitForTimeout(2500);
@@ -223,6 +235,7 @@ for (const [label, board, creatures, most] of [["28 creatures", BOARD, 24, 3], [
       await expect.soft(page.locator(`[data-testid="player-area-0"] [data-object-id="${1050 + creatures}"]`)).toHaveCount(count - creatures);
       console.log(`FLICK ${label}, ${step}: ${seen.join(" then ")}`);
       expect.soft(seen.length, `${step}: the paddings in turn were ${seen.join(" then ")}`).toBeLessThanOrEqual(most);
+      expect.soft(seen.length - new Set(seen).size, `${step}: returns to a padding it left: ${seen.join(" then ")}`).toBe(0);
       await still(page, `${label}, ${step}`);
     }
   });
@@ -536,4 +549,226 @@ test("a rail whose parts move moves the board at most twice each way", async ({ 
     // A row can be measured while its cards still have the previous layout's size, so one change can move it twice.
     expect.soft(seen.length, `rail ${step}: the paddings in turn were ${seen.join(" then ")}`).toBeLessThanOrEqual(3);
   }
+});
+
+const MOVE_BOARDS: { name: string; seats: Seat[] }[] = [
+  ...LOAD_BOARDS,
+  { name: "24 creatures and 4 tokens", seats: BOARD(24) },
+  { name: "28 creatures and 4 tokens", seats: BOARD(28) },
+];
+// Down and up move the rail's parts past a row's edge; sideways changes how much room a row takes, and so how much the
+// row above is left beside it.
+const MOVES = ["0px 20px", "", "0px -20px", "", "-20px 0px", "", "-40px 0px", "", "0px 40px", ""];
+
+/** The viewer's rows' paddings, and the width of a card in each. */
+function railRows(page: Page) {
+  return page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-rail-yield]'));
+    return {
+      paddings: rows.map((row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" "),
+      cards: rows.map((row) => row.querySelector<HTMLElement>("[data-permanent-card]")?.offsetWidth ?? 0),
+    };
+  });
+}
+
+for (const { name: board, seats } of MOVE_BOARDS) {
+  test(`${board}: a rail nudged a little never sends the rows back, and dragged away gives the room back`, async ({ page }) => {
+    test.setTimeout(900_000);
+    await loadBoard(page, seats);
+    await page.waitForTimeout(6000);
+    await still(page, `${board} before the moves`);
+    const fresh = await railRows(page);
+    console.log(`FLICK move ${board} fresh: ${fresh.paddings} cards=${fresh.cards.join("/")}`);
+    for (const [index, transform] of MOVES.entries()) {
+      const step = `${index + 1} to ${transform || "rest"}`;
+      const seen = await page.evaluate(async (next) => {
+        const read = () => Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-rail-yield]'),
+          (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
+        const states = [read()];
+        // Read after each frame is painted, as the load tests do.
+        const channel = new MessageChannel();
+        await new Promise<void>((done) => {
+          let frames = 0;
+          let delivered = 0;
+          channel.port1.onmessage = () => {
+            const now = read();
+            if (now !== states[states.length - 1]) states.push(now);
+            delivered += 1;
+            if (delivered === 60) done();
+          };
+          const frame = () => {
+            channel.port2.postMessage(0);
+            frames += 1;
+            if (frames < 60) requestAnimationFrame(frame);
+          };
+          document.querySelector<HTMLElement>("[data-flex-zone='actionRail']")!.style.translate = next;
+          requestAnimationFrame(frame);
+        });
+        return states;
+      }, transform);
+      expect.soft(seen.length - new Set(seen).size, `${board} ${step}: returns to a padding it left`).toBe(0);
+      await still(page, `${board} ${step}`);
+      const now = await railRows(page);
+      console.log(`FLICK move ${board} ${step}: ${seen.join(" then ")} cards=${now.cards.join("/")}`);
+      if (!transform) {
+        for (const [row, width] of now.cards.entries()) {
+          expect.soft(width, `${board} ${step}: cards in row ${row} against a fresh load`).toBeGreaterThanOrEqual(fresh.cards[row]);
+        }
+      }
+    }
+    // Dragged away by the player, the rail is level with none of these rows: the creature row gets its room back,
+    // and no card lies under the rail.
+    await page.keyboard.press("Control+Shift+L");
+    const panel = page.locator("[data-mobile-action-right] .corner-action-panel");
+    const from = (await panel.boundingBox())!;
+    await page.mouse.move(from.x + from.width / 2, from.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(from.x + from.width / 2, from.y + 12 - 560, { steps: 12 });
+    await page.mouse.up();
+    await page.keyboard.press("Control+Shift+L");
+    // Premise: the player's drag moved the rail.
+    await expect.poll(async () => (await panel.boundingBox())!.y).toBeLessThan(from.y - 400);
+    await still(page, `${board} dragged away`);
+    const away = await railRows(page);
+    const afterDrag = await watch(page);
+    console.log(`FLICK move ${board} dragged away: ${away.paddings} cards=${away.cards.join("/")}`);
+    expect.soft(away.paddings.split(" ")[0], `${board}: room kept on the creature row for a rail that is gone`).toBe("0/0");
+    expect.soft(afterDrag.covered, `${board}: cards under the rail dragged away`).toBe(0);
+  });
+}
+
+const OPPONENT = { lands: 3, creatures: 2, tokens: 0 };
+const F1_BOARDS: [string, Seat[]][] = [
+  ["7+12", [{ lands: 7, artifacts: 7, creatures: 12, tokens: 0, commander: true }, OPPONENT]],
+  ["7+20", [{ lands: 7, artifacts: 7, creatures: 20, tokens: 0, commander: true }, OPPONENT]],
+  ["11+20+4", [{ lands: 11, artifacts: 7, creatures: 20, tokens: 4, commander: true }, OPPONENT]],
+  ["24+4", BOARD(24)],
+  ["28+4", BOARD(28)],
+];
+
+/** Four of the lands are identical, so they lie in one pile: tapping one splits it, playing one joins it. */
+function f1State(seats: Seat[], action: "rest" | "tap" | "play") {
+  const [mine, ...others] = seats;
+  const state = boardState(action === "play" ? [{ ...mine, lands: mine.lands + 1 }, ...others] : seats);
+  const objects = state.objects as unknown as Record<string, { tapped: boolean; counters: Record<string, number> }>;
+  for (const id of [1000, 1001, 1002, 1003, ...(action === "play" ? [1000 + mine.lands] : [])]) objects[id].counters = {};
+  if (action === "tap") objects[1000].tapped = true;
+  return state;
+}
+
+/** Every layout the viewer's rows and first creature paint in turn, from the resting one. */
+function record(page: Page) {
+  return page.evaluate(() => {
+    const counted = window as unknown as { f1States: string[]; f1Run?: number };
+    const run = (counted.f1Run = (counted.f1Run ?? 0) + 1);
+    const seen: string[] = [];
+    counted.f1States = seen;
+    const read = () => {
+      const area = document.querySelector('[data-testid="player-area-0"]');
+      const card = area?.querySelector<HTMLElement>('[data-debug-label="Creatures"] [data-permanent-card]');
+      if (!area || !card) return;
+      const rows = Array.from(area.querySelectorAll<HTMLElement>("[data-rail-yield]"),
+        (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
+      const now = `${rows} card=${card.offsetWidth}`;
+      if (now !== seen[seen.length - 1]) seen.push(now);
+    };
+    read();
+    const channel = new MessageChannel();
+    channel.port1.onmessage = read;
+    const frame = () => {
+      if (counted.f1Run !== run) return;
+      channel.port2.postMessage(0);
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+}
+
+/** The nearest a creature at rest stands left of a button level with it. */
+function gap(page: Page) {
+  return page.evaluate(() => {
+    const cards = Array.from(document.querySelectorAll('[data-testid="player-area-0"] [data-debug-label="Creatures"] [data-permanent-card]'),
+      (card) => card.getBoundingClientRect());
+    const buttons = Array.from(document.querySelectorAll("[data-mobile-action-right] button, [data-testid='turn-status-line'], [data-commander-home] [data-command-dock]"))
+      .filter((button) => !button.closest("[data-rail-nudge]"))
+      .map((button) => button.getBoundingClientRect())
+      .filter((box) => box.width && box.height);
+    const gaps = buttons.flatMap((button) =>
+      cards.filter((card) => card.top < button.bottom && card.bottom > button.top).map((card) => button.left - card.right));
+    return gaps.length ? Math.round(Math.min(...gaps)) : null;
+  });
+}
+
+const TAKES = 5;
+
+for (const [name, seats] of F1_BOARDS) {
+  test(`F1 ${name}: tap a land, play a land`, async ({ page }) => {
+    test.setTimeout(1_800_000);
+    await loadBoard(page, seats);
+    await page.waitForTimeout(3000);
+    await page.keyboard.press("Backquote");
+    const paste = page.getByPlaceholder("Paste GameState JSON...");
+    const apply = async (action: "rest" | "tap" | "play") => {
+      await paste.fill(JSON.stringify(f1State(seats, action)));
+      await page.getByRole("button", { name: "Restore", exact: true }).click();
+      await page.waitForTimeout(2500);
+    };
+    for (const action of ["tap", "play"] as const) {
+      let returned = 0;
+      for (let take = 1; take <= TAKES; take += 1) {
+        await apply("rest");
+        const room = await gap(page);
+        await record(page);
+        await apply(action);
+        const states = await page.evaluate(() => (window as unknown as { f1States: string[] }).f1States.slice());
+        const end = await watch(page);
+        const returns = states.length - new Set(states).size;
+        if (returns > 0) returned += 1;
+        console.log(`F1TAKE ${name} ${action} ${take}: returns=${returns} moving=${end.changes} covered=${end.covered} gap=${room} | ${states.slice(0, 9).join(" then ")}`);
+        expect.soft(states.length, `${name} ${action} ${take}: the board was seen`).toBeGreaterThan(0);
+        expect.soft(states.length - new Set(states).size, `${name} ${action} ${take}: returns to a layout it left`).toBe(0);
+        expect.soft(end.changes, `${name} ${action} ${take}: changes without input`).toBe(0);
+        expect.soft(end.covered, `${name} ${action} ${take}: cards under the rail`).toBe(0);
+      }
+      console.log(`F1SUM ${name} ${action}: returned in ${returned} of ${TAKES}`);
+    }
+  });
+}
+
+// A press held on a creature stays a click on that creature when the rail moves while the press is held.
+test("a press held on a creature while the rail moves still selects it", async ({ page }) => {
+  test.setTimeout(180_000);
+  await loadBoard(page, BOARD(24));
+  await still(page, "before a press held on a creature");
+  const card = page.locator('[data-testid="player-area-0"] [data-debug-label="Creatures"] [data-permanent-card="1050"]');
+  const id = await card.getAttribute("data-permanent-card");
+  expect.soft(await card.locator("[data-card-affordance-highlight].ring-white").count(), "the creature is not selected before the press").toBe(0);
+  const resting = (await card.boundingBox())!;
+  await page.mouse.move(resting.x + resting.width / 2, resting.y + resting.height / 2);
+  await page.waitForTimeout(150);
+  // Read the box again once the pointer's hover has settled, so the press lands on the creature.
+  const box = (await card.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  const held = await page.evaluate(async (point: { x: number; y: number }) => {
+    const under = document.elementFromPoint(point.x, point.y)?.closest("[data-permanent-card]")?.getAttribute("data-permanent-card") ?? null;
+    const rail = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']")!;
+    const panel = document.querySelector<HTMLElement>("[data-mobile-action-right] .corner-action-panel");
+    const paddings = () => Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-rail-yield]'),
+      (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
+    const top = panel?.getBoundingClientRect().top ?? 0;
+    const before = paddings();
+    rail.style.translate = "0px 20px";
+    // The hook answers the move on its next frame; keep the hold well under the long-press delay.
+    for (let frame = 0; frame < 2; frame += 1) await new Promise(requestAnimationFrame);
+    return { under, top, before, moved: (panel?.getBoundingClientRect().top ?? 0) - top, after: paddings() };
+  }, { x, y });
+  await page.mouse.up();
+  console.log(`FLICK press: under=${held.under} rail=${Math.round(held.moved)}px paddings ${held.before} -> ${held.after}`);
+  expect.soft(held.under, "the press starts on the creature").toBe(id);
+  expect.soft(held.moved, "the rail moved 20px down while the press was held").toBeCloseTo(20, 0);
+  await expect.poll(async () => card.locator("[data-card-affordance-highlight]")
+    .evaluateAll((els) => els.some((el) => el.classList.contains("ring-white")))).toBe(true);
 });
