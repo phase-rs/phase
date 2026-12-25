@@ -31,10 +31,11 @@ function Shield({ cue }: { cue: PreventionCue }) {
   // `speed` is the pace multiplier: a slower game holds the shield longer.
   const streakMs = cue.froms.length ? PREVENTION_STREAK_MS * cue.speed : 0;
   const shieldMs = PREVENTION_SHIELD_MS * cue.speed;
+  const delayMs = cue.waitMs + streakMs;
   useEffect(() => {
-    const timer = setTimeout(() => remove(cue.id), streakMs + shieldMs);
+    const timer = setTimeout(() => remove(cue.id), delayMs + shieldMs);
     return () => clearTimeout(timer);
-  }, [cue.id, remove, streakMs, shieldMs]);
+  }, [cue.id, remove, delayMs, shieldMs]);
 
   const rider = useRef<HTMLDivElement>(null);
   const { at, on } = cue;
@@ -83,7 +84,7 @@ function Shield({ cue }: { cue: PreventionCue }) {
         // It is there on the frame of the hit; only its stamp takes a moment to settle.
         initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 1.5 }}
         animate={reduced ? { opacity: [0, 1, 1, 0] } : { opacity: [0.7, 1, 1, 0], scale: [1.5, 0.94, 1, 1] }}
-        transition={{ delay: streakMs / 1000, duration: shieldMs / 1000, times: reduced ? [0, 0.15, 0.8, 1] : [0, 0.12, 0.8, 1] }}
+        transition={{ delay: delayMs / 1000, duration: shieldMs / 1000, times: reduced ? [0, 0.15, 0.8, 1] : [0, 0.12, 0.8, 1] }}
       >
         <svg viewBox="0 0 100 108" className="absolute inset-0 h-full w-full drop-shadow-lg">
           <path d={SHIELD} fill="rgba(226,232,240,0.95)" stroke="#fbbf24" strokeWidth={6} />

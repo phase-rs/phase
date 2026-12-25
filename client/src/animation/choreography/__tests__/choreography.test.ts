@@ -221,7 +221,7 @@ function effectFor(event: StepEffect["event"]): StepEffect {
 /** A hit whose damage was all prevented, as CR 615 leaves it to play. */
 function preventedHit(hit: StepEffect, prevented: number): StepEffect {
   if (hit.event.type !== "DamageDealt") throw new Error("expected a DamageDealt hit");
-  return { ...hit, event: { ...hit.event, data: { ...hit.event.data, amount: 0 } }, prevented };
+  return { ...hit, event: { ...hit.event, data: { ...hit.event.data, amount: 0 } }, prevented: [prevented] };
 }
 
 const flurry = effectFor({
@@ -1082,7 +1082,7 @@ describe("a combat pair's returning hit", () => {
     const shields = () => usePreventionCues.getState().cues.map(({ amount, froms }) => [amount, froms.length]);
     const caught = (hit: StepEffect, dealt = 0): StepEffect => {
       if (hit.event.type !== "DamageDealt") throw new Error("expected a hit");
-      return { ...hit, event: { ...hit.event, data: { ...hit.event.data, amount: dealt } }, prevented: 3 };
+      return { ...hit, event: { ...hit.event, data: { ...hit.event.data, amount: dealt } }, prevented: [3] };
     };
     beforeEach(() => usePreventionCues.setState({ cues: [] }));
 
@@ -1161,7 +1161,7 @@ describe("a combat pair's returning hit", () => {
 
     it("lands a prevented swarm as one shield", () => {
       const swarm = effectFor({ type: "GroupedDamageFlurry", data: { player_id: 1, source_ids: [X], total_damage: 0, hit_count: 12 } });
-      const { calls, specs } = run({ ...swarm, prevented: 12 }, "accept");
+      const { calls, specs } = run({ ...swarm, prevented: [12] }, "accept");
       expect(shields()).toEqual([[12, 0]]);
       expect([calls, specs]).toEqual([["particles.damageFlurry"], []]);
     });
@@ -1330,7 +1330,7 @@ describe.each([["without card effects", "none"], ["when the card effects decline
       const layer = layerFor("decline");
       const event = hit(target);
       if (event.event.type !== "DamageDealt") throw new Error("expected a hit");
-      const effect: StepEffect = { ...event, event: { ...event.event, data: { ...event.event.data, amount: dealt } }, prevented: 2 - dealt };
+      const effect: StepEffect = { ...event, event: { ...event.event, data: { ...event.event.data, amount: dealt } }, prevented: [2 - dealt] };
 
       presentEffect(effect, {
         stepEffects: [effect], owningStepMs: 500, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,

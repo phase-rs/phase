@@ -25,7 +25,7 @@ export const presentGroupedDamageFlurry: Choreography = (effect, context) => {
 
   const hurts = total_damage > 0;
   const land = landings.registerHit(effect, () => {
-    showPreventionShield(context, { Player: player_id }, effect.prevented ?? 0);
+    showPreventionShield(context, { Player: player_id }, effect.prevented ?? []);
     if (!hurts) return;
     audioManager.playSfx("DamageDealt");
     if (!lifePopShows(stepEffects, player_id)) classic.spawnFloat(to, -total_damage, "#ef4444");

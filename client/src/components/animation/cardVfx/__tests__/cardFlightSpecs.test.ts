@@ -874,7 +874,7 @@ describe("cardVfxSpecFor damage", () => {
       data: { source_id: SPELL, target: { Player: 1 }, amount: 0, is_combat: false },
     };
 
-    expect(cardVfxSpecFor(hit, { ...context(pre, pre), prevented: 2 })).toEqual({
+    expect(cardVfxSpecFor(hit, { ...context(pre, pre), prevented: [2] })).toEqual({
       kind: "damage",
       snapshotSeq: 1,
       cause: "fire",
@@ -885,6 +885,9 @@ describe("cardVfxSpecFor damage", () => {
       pace: 1,
       owningStepMs: 500,
     });
+    expect(cardVfxSpecFor(hit, { ...context(pre, pre), prevented: [2, 5] })).toMatchObject({ amount: 5, caught: true });
+    expect(cardVfxSpecFor(hit, { ...context(pre, pre), prevented: [] })).toMatchObject({ amount: 0 });
+    expect(cardVfxSpecFor(hit, { ...context(pre, pre), prevented: [] })).not.toHaveProperty("caught");
   });
 });
 

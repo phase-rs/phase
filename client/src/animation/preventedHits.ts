@@ -1,38 +1,36 @@
-import type { AttackTarget, CombatState, GameEvent, TargetRef } from "../adapter/types.ts";
+import type { CombatState, GameEvent, TargetRef } from "../adapter/types.ts";
 
 type DamageDealt = Extract<GameEvent, { type: "DamageDealt" }>;
 type DamagePrevented = Extract<GameEvent, { type: "DamagePrevented" }>;
-type PreventedHit = NonNullable<DamagePrevented["data"]["hits"]>[number];
+type Share = Required<NonNullable<DamagePrevented["data"]["hits"]>[number]>;
+
+/** What one shield prevented of a hit, and the report that says so. */
+export interface PreventedShare {
+  amount: number;
+  report: DamagePrevented;
+}
 
 export interface PlayedHits {
   events: GameEvent[];
-  /** How much of each hit was prevented, by the event that presents the hit. */
-  prevented: ReadonlyMap<GameEvent, number>;
+  /** What was prevented of each hit, in report order, by the event that presents the hit. */
+  prevented: ReadonlyMap<GameEvent, readonly PreventedShare[]>;
 }
 
 export const sameTarget = (a: TargetRef, b: TargetRef): boolean =>
   "Player" in a ? "Player" in b && a.Player === b.Player : "Object" in b && a.Object === b.Object;
 
-/** What the prevention rules read from combat: attack order, each attacker's player and target, and each blocker's attackers. */
+/** The order combat hits play in: the attackers as declared, and each blocker's attackers. */
 interface CombatFacts {
   attackers: readonly number[];
-  defendingPlayers: ReadonlyMap<number, number>;
-  attackedObjects: ReadonlyMap<number, number>;
   blockerToAttacker: ReadonlyMap<number, readonly number[]>;
 }
 
 /** The state's combat facts, plus what the batch's own declarations add. */
 function combatFacts(combat: CombatState | null | undefined, events: readonly GameEvent[]): CombatFacts | undefined {
   const attackers: number[] = [];
-  const defendingPlayers = new Map<number, number>();
-  const attackedObjects = new Map<number, number>();
   const blockerToAttacker = new Map<number, number[]>();
-
-  const addAttacker = (id: number, defendingPlayer: number, target?: AttackTarget) => {
-    if (defendingPlayers.has(id)) return;
-    attackers.push(id);
-    defendingPlayers.set(id, target?.type === "Player" ? target.data : defendingPlayer);
-    if (target && target.type !== "Player") attackedObjects.set(id, target.data);
+  const addAttacker = (id: number) => {
+    if (!attackers.includes(id)) attackers.push(id);
   };
   const addBlock = (blocker: number, attacker: number) => {
     const blocked = blockerToAttacker.get(blocker);
@@ -41,168 +39,139 @@ function combatFacts(combat: CombatState | null | undefined, events: readonly Ga
   };
 
   if (combat) {
-    for (const attacker of combat.attackers) {
-      addAttacker(attacker.object_id, attacker.defending_player, attacker.attack_target);
-    }
+    for (const attacker of combat.attackers) addAttacker(attacker.object_id);
     for (const [id, blocked] of Object.entries(combat.blocker_to_attacker)) {
       for (const attacker of blocked) addBlock(Number(id), attacker);
     }
   }
   for (const event of events) {
     if (event.type === "AttackersDeclared") {
-      const { attacker_ids, defending_player, attacks } = event.data;
-      const targets = new Map<number, AttackTarget>(attacks ?? []);
-      for (const id of attacker_ids) addAttacker(id, defending_player, targets.get(id));
+      for (const id of event.data.attacker_ids) addAttacker(id);
     } else if (event.type === "BlockersDeclared") {
       for (const [blocker, attacker] of event.data.assignments) addBlock(blocker, attacker);
     }
   }
-  return attackers.length > 0 ? { attackers, defendingPlayers, attackedObjects, blockerToAttacker } : undefined;
+  return attackers.length > 0 ? { attackers, blockerToAttacker } : undefined;
 }
 
-/** Whether `sourceId` dealing damage to `target` is combat damage. */
-function isCombatHit(facts: CombatFacts, sourceId: number, target: TargetRef): boolean {
-  if ("Player" in target) return facts.defendingPlayers.get(sourceId) === target.Player;
-  if (facts.attackers.includes(sourceId)) {
-    return facts.attackedObjects.get(sourceId) === target.Object
-      || (facts.blockerToAttacker.get(target.Object)?.includes(sourceId) ?? false);
-  }
-  return facts.blockerToAttacker.get(sourceId)?.includes(target.Object) ?? false;
-}
-
-interface HitPlay {
-  hit: PreventedHit;
-  isCombat: boolean;
-}
-
-/** Each hit of one prevention with its own kind, or null when the event stays as reported. */
-function hitPlays(
-  hits: readonly PreventedHit[],
-  isCombat: boolean | undefined,
-  facts: CombatFacts | undefined,
-  target: TargetRef,
-): HitPlay[] | null {
-  if (isCombat != null) return hits.map((hit) => ({ hit, isCombat }));
-  if (!facts) return null;
-  const plays = hits.map((hit) => ({ hit, isCombat: isCombatHit(facts, hit.source_id, target) }));
-  return plays.some((play) => play.isCombat) ? plays : null;
-}
-
+/** An attacker plays in its declared place, a blocker right after the attacker it blocks, anything else last. */
 function attackPosition(facts: CombatFacts, sourceId: number): number {
   const own = facts.attackers.indexOf(sourceId);
-  if (own >= 0) return own;
-  const attacker = facts.blockerToAttacker.get(sourceId)?.[0];
-  const blocked = attacker === undefined ? -1 : facts.attackers.indexOf(attacker);
-  return blocked >= 0 ? blocked : facts.attackers.length;
-}
-
-function inAttackOrder(facts: CombatFacts, hits: readonly HitPlay[]): HitPlay[] {
-  return hits
-    .map((play, index) => ({ play, index, position: attackPosition(facts, play.hit.source_id) }))
-    .sort((a, b) => a.position - b.position || a.index - b.index)
-    .map(({ play }) => play);
-}
-
-function isHit(event: GameEvent, hit: PreventedHit, target: TargetRef, isCombat: boolean): event is DamageDealt {
-  return event.type === "DamageDealt" && event.data.source_id === hit.source_id
-    && event.data.is_combat === isCombat && sameTarget(event.data.target, target);
+  if (own >= 0) return own * 2;
+  const blocked = facts.attackers.indexOf(facts.blockerToAttacker.get(sourceId)?.[0] ?? -1);
+  return blocked >= 0 ? blocked * 2 + 1 : facts.attackers.length * 2;
 }
 
 /** Whether `event` lies between two damage steps, or between two effects. CR 510.3: players get priority after each combat damage step. */
 export const endsDamage = (event: GameEvent, inCombat: boolean): boolean =>
   event.type === "PriorityPassed" || event.type === "PhaseChanged" || (!inCombat && event.type === "EffectResolved");
 
-/** The hit that already plays `hit`: its dealt part, or a swing another shield's share made. */
-function playedHit(
-  before: readonly GameEvent[],
-  after: readonly GameEvent[],
-  hit: PreventedHit,
-  target: TargetRef,
-  isCombat: boolean,
-): GameEvent | undefined {
-  if (!isCombat) {
-    // One effect's damage is prevented just before the rest of it is dealt.
-    for (const event of after) {
-      if (endsDamage(event, false)) break;
-      if (isHit(event, hit, target, false)) return event;
+/**
+ * The hit `share` was prevented of: what is left of it, or a swing already made.
+ * One effect's damage is prevented just before the rest of it is dealt, so the
+ * events after the report come first; combat damage is reported before it.
+ */
+function hitOf(events: readonly GameEvent[], reportIndex: number, share: Share, target: TargetRef): DamageDealt | undefined {
+  const isCombat = share.kind === "Combat";
+  for (const step of [1, -1]) {
+    for (let index = reportIndex + step; index >= 0 && index < events.length; index += step) {
+      const event = events[index];
+      if (endsDamage(event, isCombat)) break;
+      if (event.type === "DamageDealt" && event.data.source_id === share.source_id
+        && event.data.is_combat === isCombat && sameTarget(event.data.target, target)) return event;
     }
-  }
-  // Damage dealt at once (all combat damage) is reported before what was prevented of it.
-  for (let index = before.length - 1; index >= 0; index--) {
-    const event = before[index];
-    if (endsDamage(event, isCombat)) return undefined;
-    if (isHit(event, hit, target, isCombat)) return event;
   }
   return undefined;
 }
 
+/** Whether `event`, reported right before `hit`, is what that hit did to its target. */
+function isResultOf(event: GameEvent | undefined, { data: { target } }: DamageDealt): boolean {
+  if ("Object" in target) return event?.type === "CounterRemoved" && event.data.object_id === target.Object;
+  return (event?.type === "LifeChanged" && event.data.player_id === target.Player && event.data.amount < 0)
+    || (event?.type === "PlayerCounterChanged" && event.data.player === target.Player);
+}
+
 /**
- * Where a prevented hit joins `events`. A combat hit on a player goes ahead of
- * the totals of its damage step, which follow the hits that were dealt: a swarm's
- * flurry counts the hits up to its total. Any combat hit goes ahead of what a
- * shield dealt back: shields are reported in the order they were set up, so one
- * may name the damage another dealt back before the hit that caused it.
+ * Where the swing of a hit that was prevented in full joins `events`. A combat
+ * swing goes ahead of the first hit of its damage step that attacks later, and of
+ * what that hit did. With none, one at a player goes ahead of the step's totals,
+ * which follow the hits that were dealt: a swarm's flurry counts the hits up to
+ * its total. Any combat swing goes ahead of what a shield dealt back: shields are
+ * reported in the order they were set up, so one may name the damage another
+ * dealt back before the hit that caused it.
  */
-function swingIndex(events: readonly GameEvent[], target: TargetRef, isCombat: boolean): number {
-  if (isCombat && "Player" in target) {
-    for (let index = events.length - 1; index >= 0 && !endsDamage(events[index], true); index--) {
-      const total = events[index];
-      if (total.type !== "CombatDamageDealtToPlayer" || total.data.player_id !== target.Player) continue;
-      while (events[index - 1]?.type === "CombatDamageDealtToPlayer") index--;
-      return index;
+function swingIndex(
+  events: readonly GameEvent[],
+  reportIndex: number,
+  share: Share,
+  target: TargetRef,
+  facts: CombatFacts | undefined,
+): number {
+  if (share.kind !== "Combat") return reportIndex;
+  let later: number | undefined;
+  let totals: number | undefined;
+  for (let index = reportIndex - 1; index >= 0 && !endsDamage(events[index], true); index--) {
+    const event = events[index];
+    if (event.type === "CombatDamageDealtToPlayer") {
+      if (totals === index + 1 || (totals === undefined && "Player" in target && event.data.player_id === target.Player)) totals = index;
+    } else if (facts && event.type === "DamageDealt" && event.data.is_combat
+      && attackPosition(facts, event.data.source_id) > attackPosition(facts, share.source_id)) {
+      later = index;
+      while (isResultOf(events[later - 1], event)) later--;
     }
   }
-  let end = events.length;
-  if (isCombat) {
-    for (let last = events[end - 1]; last?.type === "DamageDealt" && !last.data.is_combat; last = events[end - 1]) end--;
-  }
+  const place = later ?? totals;
+  if (place !== undefined) return place;
+  let end = reportIndex;
+  for (let last = events[end - 1]; last?.type === "DamageDealt" && !last.data.is_combat; last = events[end - 1]) end--;
   return end;
+}
+
+/** The report's shares, or none when an older host left out what kind they are or whether they ended their hit. */
+function sharesOf(event: GameEvent): readonly Share[] {
+  const hits = event.type === "DamagePrevented" ? event.data.hits ?? [] : [];
+  return hits.every((hit): hit is Share => hit.kind !== undefined && hit.ended !== undefined) ? hits : [];
 }
 
 /**
  * CR 615.6: prevented damage never happens, but the attack or spell that would
- * have dealt it still plays. Each hit the engine names becomes a hit of 0, so it
- * swings, pairs and is timed like any other; a partly prevented hit keeps its
- * own event, and shields that share a hit share its swing. CR 120.8 means the engine never reports a real hit of 0.
- * Hits of one event play in attack order when `combat` knows it; an event with
- * no `is_combat` is split by hit when `combat` shows a combat hit in it.
- * A prevention that names no hits (an older host) stays as it was reported.
+ * have dealt it still plays. A share that brought damage to 0 (`ended`) needs a
+ * hit to show it: with none reported it becomes a hit of 0, which swings, pairs
+ * and is timed like any other. CR 120.8 means the engine never reports a real hit
+ * of 0. The rest of any other share's hit is reported by itself, maybe in an
+ * earlier batch, so such a share never makes a swing; without its hit here it
+ * stays a report of its own. A report without usable shares stays as it is.
  */
 export function withPreventedHits(reported: GameEvent[], combat?: CombatState | null): PlayedHits {
-  const prevented = new Map<GameEvent, number>();
-  if (!reported.some((event) => event.type === "DamagePrevented" && event.data.hits?.length)) {
-    return { events: reported, prevented };
-  }
+  const prevented = new Map<GameEvent, PreventedShare[]>();
+  const reports = reported.filter((event): event is DamagePrevented => sharesOf(event).length > 0);
+  if (reports.length === 0) return { events: reported, prevented };
+
   const facts = combatFacts(combat, reported);
-  const events: GameEvent[] = [];
-  reported.forEach((event, index) => {
-    if (event.type !== "DamagePrevented") {
-      events.push(event);
-      return;
+  const events = [...reported];
+  for (const report of reports) {
+    const { target } = report.data;
+    for (const share of sharesOf(report)) {
+      const reportIndex = events.indexOf(report);
+      if (share.ended === 0 || hitOf(events, reportIndex, share, target)) continue;
+      events.splice(swingIndex(events, reportIndex, share, target, facts), 0, {
+        type: "DamageDealt",
+        data: { source_id: share.source_id, target, amount: 0, is_combat: share.kind === "Combat" },
+      });
     }
-    const { hits, is_combat, target } = event.data;
-    if (!hits?.length) {
-      events.push(event);
-      return;
+  }
+  // Only now: a shield may be reported before the one whose share made their swing.
+  for (const report of reports) {
+    const { target } = report.data;
+    const reportIndex = events.indexOf(report);
+    const alone: GameEvent[] = [];
+    for (const share of sharesOf(report)) {
+      const { source_id, amount } = share;
+      const hit = hitOf(events, reportIndex, share, target);
+      if (hit) prevented.set(hit, [...(prevented.get(hit) ?? []), { amount, report }]);
+      else alone.push({ type: "DamagePrevented", data: { source_id, target, amount } });
     }
-    const plays = hitPlays(hits, is_combat, facts, target);
-    if (!plays) {
-      events.push(event);
-      return;
-    }
-    const ordered = facts && plays.some(({ isCombat }) => isCombat) ? inAttackOrder(facts, plays) : plays;
-    for (const { hit, isCombat } of ordered) {
-      let played = playedHit(events, reported.slice(index + 1), hit, target, isCombat);
-      if (!played) {
-        const swing: DamageDealt = {
-          type: "DamageDealt",
-          data: { source_id: hit.source_id, target, amount: 0, is_combat: isCombat },
-        };
-        events.splice(swingIndex(events, target, isCombat), 0, swing);
-        played = swing;
-      }
-      prevented.set(played, (prevented.get(played) ?? 0) + hit.amount);
-    }
-  });
+    events.splice(reportIndex, 1, ...alone);
+  }
   return { events, prevented };
 }

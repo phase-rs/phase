@@ -292,8 +292,10 @@ function damageStrikeSpecFor(
     target = { kind: "permanent", objectId: ref.Object, face: paintedPermanentSnapshot(object) };
   }
   const strike = { kind: "damage" as const, ...cause, target, pace, owningStepMs, snapshotSeq };
-  // What was prevented sizes the strike that would have dealt it.
-  return amount === 0 && prevented ? { ...strike, amount: prevented, caught: true } : { ...strike, amount };
+  // What was prevented sizes the strike that would have dealt it: the largest shield it shows.
+  return amount === 0 && prevented && prevented.length > 0
+    ? { ...strike, amount: Math.max(...prevented), caught: true }
+    : { ...strike, amount };
 }
 
 // CR 701.6a: to counter a spell or ability is to cancel it, removing it from

@@ -367,7 +367,7 @@ describe("settled P/T mounted one-shot ownership", () => {
       act(() => enqueue(growth()));
       expect(handles).toHaveLength(2);
       if (reason === "clearDrained") act(() => vi.advanceTimersByTime(150));
-      usePreventionCues.getState().show({ at: { x: 0, y: 0 }, underBar: false, amount: 1, froms: [], size: 40, speed: 1 });
+      usePreventionCues.getState().show({ at: { x: 0, y: 0 }, underBar: false, amount: 1, froms: [], size: 40, speed: 1, waitMs: 0 });
       act(() => {
         switch (reason) {
           case "clearActive": case "clearDrained": useAnimationStore.getState().clearQueue(); break;

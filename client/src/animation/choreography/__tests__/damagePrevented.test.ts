@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GameEvent, TargetRef } from "../../../adapter/types.ts";
 import type { ChoreographyContext, ClassicPresenter } from "../../presenters/types.ts";
 import { createCardVfxPresenter } from "../../presenters/cardVfx.ts";
-import { usePreventionCues } from "../../preventionCues.ts";
+import { PREVENTION_SHIELD_MS, usePreventionCues } from "../../preventionCues.ts";
 import { presentDamagePrevented } from "../damagePrevented.ts";
 import { normalizeEvents } from "../../eventNormalizer.ts";
 import { presentEffect } from "../index.ts";
@@ -28,19 +28,19 @@ function play(effects: ReturnType<typeof prevented>[], { pace = 1 } = {}) {
 beforeEach(() => usePreventionCues.setState({ cues: [] }));
 
 describe("prevented damage", () => {
-  it("lands as one shield with the total, and no streak: the source may be what prevented it", () => {
+  it("shows each report's own amount in turn, never their sum, and no streaks: the source may be what prevented it", () => {
     const cues = play([prevented(1, { Object: 9 }, 3), prevented(2, { Object: 9 }, 2)]);
 
-    expect(cues).toHaveLength(1);
+    expect(cues.map(({ amount, waitMs }) => [amount, waitMs])).toEqual([[3, 0], [2, PREVENTION_SHIELD_MS * 0.8]]);
     // It sits a little below the centre of its 168 px card.
     expect(cues[0].drop).toBeCloseTo(168 * 0.18);
-    expect(cues[0]).toMatchObject({ amount: 5, underBar: false, froms: [] });
+    expect(cues[0]).toMatchObject({ amount: 3, underBar: false, froms: [] });
   });
 
   it("gives each protected creature or player its own shield", () => {
     const cues = play([prevented(1, { Object: 9 }, 3), prevented(1, { Player: 2 }, 4)]);
 
-    expect(cues.map(({ amount, underBar }) => [amount, underBar])).toEqual([[3, false], [4, true]]);
+    expect(cues.map(({ amount, underBar, waitMs }) => [amount, underBar, waitMs])).toEqual([[3, false, 0], [4, true, 0]]);
   });
 
   it("groups consecutive shield-only prevention reports in one step", () => {

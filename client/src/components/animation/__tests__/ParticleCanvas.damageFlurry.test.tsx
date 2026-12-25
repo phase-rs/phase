@@ -106,7 +106,7 @@ function presented(totalDamage: number, prevented: number) {
     const effect: StepEffect = {
       event: { type: "GroupedDamageFlurry", data: { player_id: 1, source_ids: [7], total_damage: totalDamage, hit_count: HITS } },
       duration: 500,
-      prevented,
+      prevented: [prevented],
     };
     const timers: (() => void)[] = [];
     let layerImpact: (() => void) | undefined;

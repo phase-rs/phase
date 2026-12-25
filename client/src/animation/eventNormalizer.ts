@@ -1238,11 +1238,14 @@ export function normalizeEvents(
   const skipIndices = meldPresentedZoneChanges(events);
   const announcements = pausedSpellAnnouncements(events, options?.announcementState);
   const targetsIllegalReports: TargetsIllegalReport[] = [];
-  /** What a flurry shows as prevented: that part of every hit it presents. */
+  /** What a flurry shows as prevented: a report's own amount when the flurry holds all of it, else its shares one by one. */
   const carryPrevented = (step: AnimationStep, indices: Iterable<number>) => {
-    let total = 0;
-    for (const index of indices) total += prevented.get(events[index]) ?? 0;
-    if (total > 0) step.effects[0].prevented = total;
+    const shares = [...indices].flatMap((index) => prevented.get(events[index]) ?? []);
+    if (shares.length === 0) return;
+    step.effects[0].prevented = [...new Set(shares.map(({ report }) => report))].flatMap((report) => {
+      const amounts = shares.filter((share) => share.report === report).map(({ amount }) => amount);
+      return amounts.length === report.data.hits?.length ? [report.data.amount] : amounts;
+    });
   };
   for (const replacement of aggregateReplacements) {
     carryPrevented(replacement.steps[0], replacement.skipIndices);
@@ -1307,7 +1310,7 @@ export function normalizeEvents(
 
     const effect = toEffect(event, index, pacingMultipliers, strikeBands.get(event));
     const stopped = prevented.get(event);
-    if (stopped) effect.prevented = stopped;
+    if (stopped) effect.prevented = stopped.map(({ amount }) => amount);
     if (isBoardFlightEvent(event, options?.postEventState)) {
       // The event decides the candidate stack-layout time; the presenter drops
       // it when the slide or flight is not actually shown. A cancelled cast's

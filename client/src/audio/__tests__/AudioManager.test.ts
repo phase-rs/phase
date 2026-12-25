@@ -449,8 +449,8 @@ describe("AudioManager", () => {
     mockCreateBufferSource.mockClear();
 
     audioManager.playSfxForStep([
-      { event: { type: "DamageDealt", data: { source_id: 1, target: { Player: 0 }, amount: 0, is_combat: true } }, duration: 600, prevented: 3 },
-      { event: { type: "GroupedDamageFlurry", data: { player_id: 0, source_ids: [1], total_damage: 0, hit_count: 12 } }, duration: 600, prevented: 12 },
+      { event: { type: "DamageDealt", data: { source_id: 1, target: { Player: 0 }, amount: 0, is_combat: true } }, duration: 600, prevented: [3] },
+      { event: { type: "GroupedDamageFlurry", data: { player_id: 0, source_ids: [1], total_damage: 0, hit_count: 12 } }, duration: 600, prevented: [12] },
     ]);
 
     expect(mockCreateBufferSource).not.toHaveBeenCalled();

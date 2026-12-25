@@ -24,6 +24,8 @@ export interface PreventionCue {
   froms: Point[];
   size: number;
   speed: number;
+  /** How long the shield waits before it stamps, so shields of one hit land one after another. */
+  waitMs: number;
 }
 
 interface PreventionCueStore {
