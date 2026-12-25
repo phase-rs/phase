@@ -320,8 +320,17 @@ fn mana_yield(produced: &ManaProduction) -> ManaSourceQuantity {
         ManaProduction::ChoiceAmongExiledColors { .. } | ManaProduction::TriggerEventManaType => {
             ManaSourceQuantity::Fixed(1)
         }
-        // `DistinctColorsAmongPermanents`: the amount depends on the board.
-        _ => ManaSourceQuantity::Variable,
+        // The amount depends on the board. Variants with a `count` returned above.
+        ManaProduction::DistinctColorsAmongPermanents { .. }
+        | ManaProduction::Colorless { .. }
+        | ManaProduction::AnyOneColor { .. }
+        | ManaProduction::AnyCombination { .. }
+        | ManaProduction::ChosenColor { .. }
+        | ManaProduction::NotedType { .. }
+        | ManaProduction::AnyCombinationOfObjectColors { .. }
+        | ManaProduction::AnyProduceableBy { .. }
+        | ManaProduction::AnyInCommandersColorIdentity { .. }
+        | ManaProduction::AnyOneColorAmongPermanents { .. } => ManaSourceQuantity::Variable,
     }
 }
 
