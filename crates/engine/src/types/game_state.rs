@@ -48,6 +48,7 @@ use super::counter::{CounterMatch, CounterType};
 use super::display_only::{
     reported_rules_projection, DisplayOnly, OmittedDisplayData, ReportedRulesProjection,
 };
+use super::events::PreventedHit;
 use super::events::{
     DamageResultSource, EventAttachmentSnapshot, EventCombatSnapshot, EventObjectHistorySnapshot,
     EventObjectRelationSnapshot, EventObjectSnapshot, GameEvent, PlayerActionKind, Targeter,
@@ -536,6 +537,11 @@ pub(crate) struct ProductKnowledgeState {
     /// not durable ProductKnowledge authority and is redacted from viewers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) zone_change_library_knowledge_stamps: Vec<ZoneChangeLibraryKnowledgeStamp>,
+    /// CR 400.2 + CR 406.3 + CR 800.4a: the exile occurrences of cards that left the game with
+    /// their owner from a hand, a library or face down in exile. Who may identify one is in
+    /// `facts`. Projection authority only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) departed_hidden_cards: Vec<ObjectIncarnationRef>,
 }
 
 /// Serde module for a `(ObjectId, usize) -> u32` map — JSON requires string keys,
@@ -1449,8 +1455,12 @@ pub struct TriggerSourceContext {
     pub echo_due: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub harnessed: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub saddled_by: Vec<ObjectId>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::game::game_object::deserialize_saddle_riders"
+    )]
+    pub saddled_by: Vec<ObjectIncarnationRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub convoked_creatures: Vec<ObjectId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2186,7 +2196,7 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
         }
     }
 
-    pub fn saddled_by(self) -> Vec<ObjectId> {
+    pub fn saddled_by(self) -> Vec<ObjectIncarnationRef> {
         match self {
             Self::ExactLive(object) => object.saddled_by.clone(),
             Self::Latched(context) => context.saddled_by.clone(),
@@ -20101,7 +20111,8 @@ pub enum EmergeSacrificeQuality {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(tag = "type")]
 pub enum AlternativeCastKeyword {
-    /// Custom Warp keyword — exile-at-end-step rider; no CR section.
+    /// CR 702.185a: Pay the warp cost from hand and exile the resulting permanent
+    /// at the beginning of the next end step.
     Warp,
     /// CR 702.74a: ETB + sacrifice trigger fires when the resolving permanent
     /// was cast for its evoke cost.
@@ -20219,7 +20230,7 @@ pub struct CastingVariantChoiceOption {
     pub casting_permission_source_name: Option<String>,
     /// CR 113.2c + CR 601.2b + CR 118.9a: the keyword instance whose
     /// alternative cost this option pays, for a card with more than one
-    /// distinct instance of the same graveyard-cast keyword (Deep Analysis'
+    /// distinct instance of the same alternative-cast keyword (Deep Analysis'
     /// printed flashback and Lier's granted one). `Some` exactly when
     /// `keywords::instance_elected_kind(variant)` names the instance's kind;
     /// `None` for every other option.
@@ -27580,6 +27591,7 @@ impl GameState {
         use super::identifiers::LEGACY_INCARNATION;
         const MISSING_SOURCE: &str =
             "pending Crew, Saddle or Station is missing its source incarnation";
+        const UNRECORDED_SADDLERS: &str = "a Saddle ability on the stack was saved by an older version that did not record which creatures paid for it";
 
         if self.has_unbound_legacy_turn_face_up_target() {
             return Err(PersistedRestoreError::UnsupportedStackObject(
@@ -27608,6 +27620,26 @@ impl GameState {
                             continue;
                         }
                         "pending Equip is missing the Equipment or target creature incarnation"
+                    }
+                    KeywordAction::Saddle {
+                        source,
+                        paid_creature_ids,
+                    } if source.incarnation != LEGACY_INCARNATION => {
+                        // CR 702.171c: payers are recorded on the Mount as they are tapped, so a
+                        // pending Saddle whose same-incarnation Mount lacks one predates that record.
+                        let unrecorded = self.objects.get(&source.object_id).is_some_and(|mount| {
+                            ObjectIncarnationRef::from_object(mount) == *source
+                                && paid_creature_ids.iter().any(|payer| {
+                                    !mount
+                                        .saddled_by
+                                        .iter()
+                                        .any(|rider| rider.object_id == *payer)
+                                })
+                        });
+                        if !unrecorded {
+                            continue;
+                        }
+                        UNRECORDED_SADDLERS
                     }
                     KeywordAction::Crew { source, .. }
                     | KeywordAction::Saddle { source, .. }
@@ -30648,13 +30680,17 @@ pub enum WaitingFor {
         player: PlayerId,
         options: Vec<LifeRedistributionOption>,
     },
-    /// CR 705.1 + CR 614.1a: Krark's Thumb — the controller flipped `results.len()`
-    /// coins for one logical flip and must ignore all but `keep_count`. `results[i]`
-    /// is true for heads/won (CR 705.2).
+    /// CR 705.1 + CR 614.1a: Krark's Thumb — `player` flipped more than one coin for
+    /// at least one flip and ignores all but one coin of each. `sets` holds one set of
+    /// coins per flip of the batch, in flip order, with every coin already on the table
+    /// ("You will know the results of all simultaneous flips before choosing which to
+    /// ignore", ruling 2019-01-25). Never empty, nor is any set; a flip that needs no
+    /// choice is a set of one coin.
     CoinFlipKeepChoice {
         player: PlayerId,
-        results: Vec<bool>,
-        keep_count: usize,
+        /// A coin of an uncalled flip is `Won` for heads and `Lost` for tails; `call` says
+        /// whether anyone wins or loses the flips (CR 705.2).
+        sets: Vec<Vec<CoinFlipResult>>,
         /// Absent on a legacy paused run; preserve its original interpretation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call: Option<CoinFlipCall>,
@@ -33250,13 +33286,112 @@ pub struct PendingLifelinkGain {
 /// `PreventedDamageEntry` is the serialized `Vec` form once the batch is parked or drained.
 pub type CombatPreventionTally = HashMap<(AppliedReplacementKey, TargetRef), PreventedDamage>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreventedDamage {
     pub amount: i32,
     pub damage_source: Option<ObjectId>,
     /// CR 615.5 + CR 615.7: the first debit in a redirect consult binds the resolved
     /// follow-up for the whole application, including any forced remainder.
     pub runtime_execute: Option<ReplacementContinuationId>,
+    /// Display only: each source's share, empty when unknown.
+    pub hits: DisplayOnly<PreventedShares>,
+    /// Display only: combat damage or not, `None` when unknown or mixed.
+    pub is_combat: DisplayOnly<Option<bool>>,
+}
+
+/// Display only: each source's share of a prevented amount while its batch is in
+/// flight. Keyed, so that a Fog over a wide attack finds each attacker without a walk
+/// over the others; ordered, so that the list made from it is the same every time.
+pub type PreventedShares = im::OrdMap<ObjectId, u32>;
+
+/// Adds one source's share, clamped like the tally's own `i32` amount.
+fn add_prevented_share(shares: &mut PreventedShares, hit: PreventedHit) {
+    let share = shares.entry(hit.source_id).or_insert(0);
+    *share = share.saturating_add(hit.amount).min(i32::MAX as u32);
+}
+
+/// The shares of a parked or finished row, keyed again.
+pub(crate) fn prevented_shares(hits: &im::Vector<PreventedHit>) -> PreventedShares {
+    let mut shares = PreventedShares::new();
+    for hit in hits {
+        add_prevented_share(&mut shares, *hit);
+    }
+    shares
+}
+
+/// The list a row or an event carries, by source id.
+pub(crate) fn prevented_hits(shares: &PreventedShares) -> im::Vector<PreventedHit> {
+    shares
+        .iter()
+        .map(|(&source_id, &amount)| PreventedHit { source_id, amount })
+        .collect()
+}
+
+/// The display breakdown of several prevention rows taken together. Rows that
+/// prevented nothing say nothing, and a row that stands alone is used as it is. One
+/// row without a breakdown (saved by an older build) leaves the whole unknown, so a
+/// partial list is never shown.
+pub(crate) fn combine_prevented_display<'a>(
+    rows: impl Iterator<
+        Item = (
+            i32,
+            &'a DisplayOnly<im::Vector<PreventedHit>>,
+            &'a DisplayOnly<Option<bool>>,
+        ),
+    >,
+) -> (
+    DisplayOnly<im::Vector<PreventedHit>>,
+    DisplayOnly<Option<bool>>,
+) {
+    let mut rows = rows.filter(|(amount, _, _)| *amount > 0).peekable();
+    let Some((_, first_hits, first_kind)) = rows.next() else {
+        return Default::default();
+    };
+    if rows.peek().is_none() {
+        return (first_hits.clone(), *first_kind);
+    }
+    let mut shares = prevented_shares(first_hits.get());
+    let mut unknown = first_hits.is_empty();
+    let mut kind = *first_kind.get();
+    for (_, row_hits, row_kind) in rows {
+        if kind != *row_kind.get() {
+            kind = None;
+        }
+        unknown |= row_hits.is_empty();
+        for hit in row_hits.get() {
+            add_prevented_share(&mut shares, *hit);
+        }
+    }
+    let hits = if unknown {
+        im::Vector::new()
+    } else {
+        prevented_hits(&shares)
+    };
+    (DisplayOnly::new(hits), DisplayOnly::new(kind))
+}
+
+/// The breakdown left once `paid`, the part whose rider was already paid for, is
+/// taken off the same shield and recipient's total. A `paid` with no breakdown is
+/// an older build's row, so what is left is unknown. It is never a
+/// zero, removal-only row: those belong to shield counters, whose rows hold no
+/// rider and so are never split.
+pub(crate) fn prevented_shares_less(
+    total: &DisplayOnly<PreventedShares>,
+    paid: &DisplayOnly<im::Vector<PreventedHit>>,
+) -> DisplayOnly<PreventedShares> {
+    if paid.is_empty() {
+        return DisplayOnly::default();
+    }
+    let mut left = total.get().clone();
+    for hit in paid.get() {
+        let share = left.get(&hit.source_id).copied().unwrap_or(0);
+        if share > hit.amount {
+            left.insert(hit.source_id, share - hit.amount);
+        } else {
+            left.remove(&hit.source_id);
+        }
+    }
+    DisplayOnly::new(left)
 }
 
 impl PreventedDamage {
@@ -33266,7 +33401,21 @@ impl PreventedDamage {
         if self.amount == 0 {
             *self = other;
         } else if other.amount != 0 {
-            self.amount = self.amount.saturating_add(other.amount);
+            let total = self.amount.checked_add(other.amount);
+            // The same rule as `combine_prevented_display`, added in place: a Fog over a
+            // wide attack merges once per attacker. A clamped total no longer equals the
+            // sum of the shares.
+            if total.is_none() || self.hits.get().is_empty() || other.hits.get().is_empty() {
+                self.hits = DisplayOnly::default();
+            } else {
+                for (&source_id, &amount) in other.hits.get() {
+                    add_prevented_share(self.hits.get_mut(), PreventedHit { source_id, amount });
+                }
+            }
+            if self.is_combat.get() != other.is_combat.get() {
+                self.is_combat = DisplayOnly::default();
+            }
+            self.amount = total.unwrap_or(i32::MAX);
             self.runtime_execute = self.runtime_execute.or(other.runtime_execute);
             if self.damage_source != other.damage_source {
                 self.damage_source = None;
@@ -33305,6 +33454,18 @@ pub struct PreventedDamageEntry {
     /// Older saves lack this field because finite riders ran inline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_execute: Option<ReplacementContinuationId>,
+    /// Display only: see [`PreventedDamage::hits`].
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_empty"
+    )]
+    pub hits: DisplayOnly<im::Vector<PreventedHit>>,
+    /// Display only: see [`PreventedDamage::is_combat`].
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub is_combat: DisplayOnly<Option<bool>>,
 }
 
 /// CR 510.2 + CR 616.1: one combat-damage assignment still owed after a
@@ -37952,6 +38113,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, static_mode_presence) => {};
     ($view:ident, $live:ident, attribution) => {};
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
+    ($view:ident, $live:ident, started_static_effects) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
     ($view:ident, $live:ident, replacement_destructions) => {};
     ($view:ident, $live:ident, detached_staged_entry) => {};
@@ -38630,8 +38792,9 @@ declare_game_state! {
     /// Per-object source-attribution side-table, rebuilt fresh every layers
     /// pass. Records which continuous effects contributed grants/removals to
     /// each object so the frontend can display "Flying — from Akroma's
-    /// Memorial" without inferring source by name-diffing. Display metadata
-    /// only — never read by game logic. Empty objects skip serialization.
+    /// Memorial" without inferring source by name-diffing. The layer pass also
+    /// reads the last pass's record (see `ObjectAttribution`). Empty objects
+    /// skip serialization.
     #[serde(default, skip_serializing_if = "im::HashMap::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map")]
     pub attribution: im::HashMap<ObjectId, ObjectAttribution>,
@@ -38649,6 +38812,17 @@ declare_game_state! {
     /// It is intentionally excluded from equality like the other layer caches.
     #[serde(skip, default)]
     pub(crate) remote_type_layer_recipients: im::HashSet<ObjectId>,
+
+    /// CR 613.6: the static abilities (source, definition index) whose effect
+    /// started to apply in the last full layer pass, also when it had nothing to
+    /// apply to or its condition was false (a permanent that enters can make it
+    /// true). The entry check reads it to tell whether the effect of an ability
+    /// its source has lost still applies to a permanent that enters.
+    ///
+    /// Replaced by every full pass and never written by an incremental one. It is
+    /// derived and excluded from equality like the other layer caches.
+    #[serde(skip, default)]
+    pub(crate) started_static_effects: im::HashSet<(ObjectIncarnationRef, usize)>,
 
     // Day/night tracking
     #[serde(default)]
@@ -39312,6 +39486,11 @@ declare_game_state! {
     /// construct this result; see `match_flow::apply_trusted_match_forfeit`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_forfeit_result: Option<MatchForfeitResult>,
+    /// Who left the game on the board and how the match's finished games ended; `None`
+    /// until there is something to record. Written only by `game::game_record`.
+    /// No rule reads it, so it is display-only and never part of state identity.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+    pub game_record: DisplayOnly<Option<Arc<super::game_record::GameRecord>>>,
     #[serde(default = "default_game_number")]
     pub game_number: u8,
     #[serde(default)]
@@ -40642,6 +40821,21 @@ declare_game_state! {
     /// token's "enter as a copy" answer) does not clear it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub die_results_this_resolution: Vec<u8>,
+
+    /// CR 705.2 + CR 608.2c: What the kept coin of each flip showed, for the most recent
+    /// `Effect::FlipCoins` instruction within the current top-level resolution,
+    /// in flip order. `flip_coin` empties it when the instruction starts and
+    /// fills it where it publishes `CoinFlipped`, so an ignored coin (Krark's
+    /// Thumb) and a prevented flip (CR 614.6) are never in it. Read by
+    /// `QuantityRef::CoinFlipCount` ("for each flip you lose", "if you won five
+    /// flips this way").
+    ///
+    /// Same lifetime as `die_results_this_resolution`. A branch that itself
+    /// flips coins replaces the tally; no printed card reads the count after
+    /// such a branch. The tally does not say who flipped: no printed card
+    /// counts "you won N flips this way" after another player's flips.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coin_flips_this_resolution: Vec<crate::types::events::CoinFlipReading>,
 
     /// CR 608.2c + CR 109.5: Player actions performed during the current
     /// top-level ability resolution. Distinct from turn-level trackers like
@@ -45450,6 +45644,15 @@ impl PostReplacementDrainStack {
         });
     }
 
+    /// CR 800.4a: whether a player leaving the game controls one of the continuations.
+    pub(crate) fn has_drain_of(&self, leaving: &HashSet<PlayerId>) -> bool {
+        self.drains.iter().any(|drain| {
+            drain
+                .controller
+                .is_some_and(|controller| leaving.contains(&controller))
+        })
+    }
+
     /// This frame's identity, or `None` if it has never been dispatched.
     ///
     /// "Unstamped" is carried by the type, not by a reserved value: a legacy
@@ -45866,6 +46069,13 @@ impl DrawSequenceStack {
     /// rewind, as in [`Self::abandon_all`].
     pub(crate) fn abandon_sequences_of(&mut self, leaving: &HashSet<PlayerId>) {
         self.frames.retain(|frame| !leaving.contains(&frame.player));
+    }
+
+    /// CR 800.4a: whether a player who stays in the game has an instruction in flight.
+    pub(crate) fn has_sequence_outside(&self, leaving: &HashSet<PlayerId>) -> bool {
+        self.frames
+            .iter()
+            .any(|frame| !leaving.contains(&frame.player))
     }
 
     /// CR 104.4b: loop-equality projection — compares game *position*, not history.
@@ -49358,6 +49568,24 @@ impl GameState {
         }
     }
 
+    /// CR 800.4a: whether the active post-replacement frame, or the one directly beneath an
+    /// active draw, holds a continuation that a leaving player controls: the two shapes
+    /// [`Self::abandon_active_replacement_tails_of`] reads.
+    pub(crate) fn active_replacement_tail_belongs_to(&self, leaving: &HashSet<PlayerId>) -> bool {
+        use super::resolution::ResolutionFrame;
+        let beneath_draw = usize::from(self.active_multi_draw_frame().is_some());
+        let tail = self
+            .resolution_stack
+            .iter()
+            .len()
+            .checked_sub(1 + beneath_draw)
+            .and_then(|slot| self.resolution_stack.iter().nth(slot));
+        matches!(
+            tail,
+            Some(ResolutionFrame::PostReplacement(drains)) if drains.has_drain_of(leaving)
+        )
+    }
+
     /// CR 400.7 + CR 701.50b/f: Capture the original conniver before any
     /// replacement-driven draw can pause its tail. The resulting subject is the
     /// authority for the later discard/counter step; it is never rebound through
@@ -49446,13 +49674,7 @@ impl GameState {
                     object.entered_battlefield_turn == Some(self.turn_number),
                 ),
                 relations: EventObjectRelationSnapshot {
-                    saddled_sources: object
-                        .saddled_by
-                        .iter()
-                        .filter_map(|id| {
-                            self.objects.get(id).map(ObjectIncarnationRef::from_object)
-                        })
-                        .collect(),
+                    saddled_sources: object.saddled_by.clone(),
                     convoked_sources: object
                         .convoked_creatures
                         .iter()
@@ -50694,6 +50916,10 @@ impl GameState {
     ///
     /// Exile is likewise retired: it may be face down (CR 406.3), and every
     /// other destination is a public zone whose identity is already visible.
+    /// A card that leaves the game hidden with its owner (CR 800.4a), from a hand,
+    /// a library or face down in exile, is the exception:
+    /// `exile_owned_objects_on_player_left_game` writes the facts again for its
+    /// exile occurrence and marks it in `departed_hidden_cards`.
     pub(crate) fn clear_revealed_information_on_zone_exit(
         &mut self,
         occurrence: ObjectIncarnationRef,
@@ -52142,6 +52368,7 @@ impl GameState {
             next_end_effect_group_id: 1,
             attribution: im::HashMap::new(),
             remote_type_layer_recipients: im::HashSet::new(),
+            started_static_effects: im::HashSet::new(),
             day_night: None,
             spells_cast_this_turn: 0,
             most_spells_cast_by_one_previous_active_player: None,
@@ -52205,6 +52432,7 @@ impl GameState {
             match_phase: MatchPhase::InGame,
             match_score: MatchScore::default(),
             match_forfeit_result: None,
+            game_record: Default::default(),
             game_number: default_game_number(),
             current_starting_player: starting_player,
             next_game_chooser: None,
@@ -52377,6 +52605,7 @@ impl GameState {
             exile_rider_countered_ids: Vec::new(),
             last_vote_ballots: im::Vector::new(),
             die_results_this_resolution: Vec::new(),
+            coin_flips_this_resolution: Vec::new(),
             player_actions_this_way: HashSet::new(),
             settled_discards_this_way: None,
             last_effect_amount: None,
@@ -54248,6 +54477,7 @@ impl GameState {
             })
             .collect();
         clone.product_knowledge_state.library_epochs.clear();
+        clone.product_knowledge_state.departed_hidden_cards.clear();
         // Private shortcut capabilities are live interaction state, never part
         // of a CR 104.4b position sample.
         clone.precast_shortcut_runtime = PrecastShortcutRuntime::default();
@@ -55041,7 +55271,8 @@ impl GameState {
     /// The same rule covers the bounded per-turn ledgers that pin a participant
     /// by exact incarnation — combat membership and pinned destinations
     /// (CR 400.7 + CR 506.4c), crew activation/resolution/crewed-by history
-    /// (CR 702.122a-c), weaponized attack declarations (CR 508.1a), modal
+    /// (CR 702.122a-c), saddle riders (CR 702.171c), weaponized attack declarations
+    /// (CR 508.1a), modal
     /// no-repeat history (CR 700.2), reveal leases (CR 701.20a), the per-definition
     /// trigger limits (CR 603.2/603.2h/603.4), instruction-result records
     /// (CR 608.2c), and the combat status an LKI record captured (CR 506.3).
@@ -55391,8 +55622,8 @@ impl GameState {
         /// Every incarnation pin a `TriggerSourceContext` names: the identity binding,
         /// the LKI snapshot, the attachments and linked-exile snapshots, the trigger
         /// entries' occurrences and layer-6 grant generations, the captured combat
-        /// target, every mana-spent source snapshot, the cast's paid object and the
-        /// granting object.
+        /// target, the saddle riders, every mana-spent source snapshot, the cast's paid
+        /// object and the granting object.
         fn trigger_source_context_incarnations<I, G>(
             context: &mut TriggerSourceContext,
             incarnations: &mut I,
@@ -55417,7 +55648,7 @@ impl GameState {
                 is_saddled: _,
                 echo_due: _,
                 harnessed: _,
-                saddled_by: _,
+                saddled_by,
                 convoked_creatures: _,
                 case_state: _,
                 class_level: _,
@@ -55470,6 +55701,9 @@ impl GameState {
             }
             if let Some(identity) = combat_status.attack_target_identity.as_mut() {
                 incarnations(identity.object_id, &mut identity.incarnation);
+            }
+            for reference in saddled_by.iter_mut() {
+                incarnations(reference.object_id, &mut reference.incarnation);
             }
             for ManaSpentSourceSnapshot { source_id: _, lki } in mana_spent_source_snapshots {
                 lki_incarnations(lki, incarnations);
@@ -56261,6 +56495,14 @@ impl GameState {
                 .or_default()
                 .push(reference.incarnation);
         }
+        for (_, object) in self.objects.iter() {
+            for reference in &object.saddled_by {
+                present
+                    .entry(reference.object_id)
+                    .or_default()
+                    .push(reference.incarnation);
+            }
+        }
         for mut pair in self.crew_history_this_turn.iter().copied() {
             crew_pair_incarnations(
                 std::slice::from_mut(&mut pair),
@@ -56669,6 +56911,14 @@ impl GameState {
                 );
             },
         );
+        self.objects.update_where(
+            |_, object| !object.saddled_by.is_empty(),
+            |_, object| {
+                for reference in object.saddled_by.iter_mut() {
+                    rank_incarnation(reference);
+                }
+            },
+        );
         self.modal_modes_chosen_this_turn = rank_hash_set(
             std::mem::take(&mut self.modal_modes_chosen_this_turn),
             &mut |(reference, _)| rank_incarnation(reference),
@@ -57019,6 +57269,7 @@ impl GameState {
             next_end_effect_group_id: _,
             attribution: _,
             remote_type_layer_recipients: _,
+            started_static_effects: _,
             day_night: _,
             most_spells_cast_by_one_previous_active_player: _,
             spells_cast_this_turn: _,
@@ -57086,6 +57337,7 @@ impl GameState {
             match_phase: _,
             match_score: _,
             match_forfeit_result: _,
+            game_record: _,
             game_number: _,
             current_starting_player: _,
             next_game_chooser: _,
@@ -57211,6 +57463,7 @@ impl GameState {
             exile_rider_countered_ids: _,
             last_vote_ballots: _,
             die_results_this_resolution: _,
+            coin_flips_this_resolution: _,
             player_actions_this_way: _,
             settled_discards_this_way: _,
             last_effect_amount: _,
@@ -58453,6 +58706,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         next_end_effect_group_id: _,
         attribution: _,
         remote_type_layer_recipients: _,
+        started_static_effects: _,
         day_night: _,
         spells_cast_this_turn: _,
         most_spells_cast_by_one_previous_active_player: _,
@@ -58533,6 +58787,9 @@ fn _gamestate_partition_is_total(s: &GameState) {
         match_phase: _,
         match_score: _,
         match_forfeit_result: _,
+        // `game_record`: EXCLUDED (display-only history). What it says of the position, who is
+        // out and which game of the match it is, is compared through its own fields.
+        game_record: _,
         game_number: _,
         current_starting_player: _,
         next_game_chooser: _,
@@ -58686,6 +58943,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         exile_rider_countered_ids: _,
         last_vote_ballots: _,
         die_results_this_resolution: _,
+        coin_flips_this_resolution: _,
         player_actions_this_way: _,
         settled_discards_this_way: _,
         last_effect_amount: _,
@@ -59459,6 +59717,7 @@ impl PartialEq for GameState {
             && self.exile_rider_countered_ids == other.exile_rider_countered_ids
             && self.last_vote_ballots == other.last_vote_ballots
             && self.die_results_this_resolution == other.die_results_this_resolution
+            && self.coin_flips_this_resolution == other.coin_flips_this_resolution
             && self.player_actions_this_way == other.player_actions_this_way
             && self.settled_discards_this_way == other.settled_discards_this_way
             && self.last_effect_count == other.last_effect_count
@@ -66139,6 +66398,8 @@ mod tests {
                 amount: 2,
                 damage_source: None,
                 runtime_execute: None,
+                hits: PreventedHit::alone(ObjectId(77), 2),
+                is_combat: DisplayOnly::new(Some(true)),
             }],
             unpreventable_damage_riders: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
@@ -66216,11 +66477,23 @@ mod tests {
                 amount: 2,
                 damage_source: None,
                 runtime_execute: None,
+                hits: Default::default(),
+                is_combat: Default::default(),
             }],
             "the prevention tally round-trips as a Vec — an enum key is not a JSON map key — \
              and CR 120.3's recipient round-trips WITH it, so a parked batch resumes naming \
              the player the damage was headed at rather than re-deriving one at drain time"
         );
+        // Display-only values always compare equal, so read them.
+        let shown = &parked.prevention_tally[0];
+        assert_eq!(
+            shown.hits.get().iter().copied().collect::<Vec<_>>(),
+            vec![PreventedHit {
+                source_id: ObjectId(77),
+                amount: 2,
+            }]
+        );
+        assert_eq!(*shown.is_combat.get(), Some(true));
     }
 
     /// MED-4 populated old-save fixture: a parked batch whose tally uses
@@ -74209,6 +74482,38 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
+    /// CR 400.2 + CR 104.4b: who knows a card that left the game with its owner is not position.
+    #[test]
+    fn normalize_for_loop_clears_who_knows_a_departed_card() {
+        let mut state = GameState::new(FormatConfig::standard(), 3, 7);
+        let card = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(1),
+            "Departed Card".to_string(),
+            Zone::Exile,
+        );
+        let mut marked = state.clone();
+        let occurrence = ObjectIncarnationRef::from_object(&marked.objects[&card]);
+        marked
+            .product_knowledge_state
+            .departed_hidden_cards
+            .push(occurrence);
+        assert_ne!(state, marked, "reach: the mark alone is a raw difference");
+        assert!(normalized_equal(&state, &marked));
+        marked.remember_card_identities([PlayerId(0)], &[card]);
+        assert!(
+            marked.viewer_knows_card_identity(PlayerId(0), card),
+            "reach: the fact is current"
+        );
+        assert!(normalized_equal(&state, &marked));
+        marked.players[0].life -= 1;
+        assert!(
+            !normalized_equal(&state, &marked),
+            "control: a life total still differs"
+        );
+    }
+
     fn library_cards(state: &mut GameState, owner: PlayerId, count: u64) -> Vec<ObjectId> {
         (1..=count)
             .map(|card| {
@@ -74553,6 +74858,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         ExploitedRecord,
         /// CR 714.2b: the source context a `SagaChapterAbilityResolved` event carries.
         SagaContext,
+        /// CR 702.171c + CR 400.7: a Mount's saddle riders.
+        SaddledBy,
+        /// CR 702.171c + CR 400.7: the riders a latched trigger-source context carries.
+        TriggerSourceSaddledBy,
         /// CR 400.7 + CR 603.7c + CR 601.2c: a pin a `ResolvedAbility` captured, on one of
         /// the ability carriers `normalize_for_loop` erases source provenance on.
         AbilityPin(AbilityPinSlot, AbilityCarrier),
@@ -75013,6 +75322,27 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     }),
                 );
             }
+            CarrierKind::SaddledBy => {
+                let mount = second_object(&mut state);
+                state.objects.get_mut(&mount).unwrap().saddled_by = vec![reference];
+            }
+            CarrierKind::TriggerSourceSaddledBy => {
+                let mut context = zone_change_record_naming(&state, x, live)
+                    .trigger_source_context
+                    .expect("a zone-change snapshot carries the trigger context");
+                context.saddled_by = vec![reference];
+                push_trigger(
+                    &mut state,
+                    x,
+                    draw_one(x),
+                    Some(GameEvent::SagaChapterAbilityResolved {
+                        saga: Box::new(context),
+                        controller: PlayerId(0),
+                        chapter: 1,
+                        final_chapter: 3,
+                    }),
+                );
+            }
             CarrierKind::AbilityPin(slot, carrier) => {
                 let ability = ability_pinning(&state, slot, x, named);
                 carry_ability(&mut state, carrier, x, ability);
@@ -75222,6 +75552,24 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             split: |incarnation| carrier_naming(CarrierKind::SagaContext, incarnation, incarnation),
             merge: |carrier, live| carrier_naming(CarrierKind::SagaContext, live, carrier),
         },
+        CarrierCase {
+            name: "saddled_by",
+            split: |incarnation| carrier_naming(CarrierKind::SaddledBy, incarnation, incarnation),
+            merge: |carrier, live| carrier_naming(CarrierKind::SaddledBy, live, carrier),
+        },
+        CarrierCase {
+            name: "TriggerSourceContext.saddled_by",
+            split: |incarnation| {
+                carrier_naming(
+                    CarrierKind::TriggerSourceSaddledBy,
+                    incarnation,
+                    incarnation,
+                )
+            },
+            merge: |carrier, live| {
+                carrier_naming(CarrierKind::TriggerSourceSaddledBy, live, carrier)
+            },
+        },
         // CR 400.7 + CR 603.7c + CR 601.2c: the pins an ability captured, on every ability
         // carrier loop equality compares. Loop normalization used to erase the target pins,
         // so a pin naming the live object compared equal to one left behind at a superseded
@@ -75376,6 +75724,65 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         ),
     ];
 
+    /// Rewrites every `saddled_by` list in a serialized value to the pre-incarnation
+    /// bare-id form.
+    fn to_bare_saddle_ids(value: &mut serde_json::Value) -> usize {
+        let mut rewritten = 0;
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, inner) in map.iter_mut() {
+                    if key == "saddled_by" {
+                        for rider in inner.as_array_mut().expect("saddled_by is a list") {
+                            *rider = rider["object_id"].clone();
+                            rewritten += 1;
+                        }
+                    } else {
+                        rewritten += to_bare_saddle_ids(inner);
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for inner in items {
+                    rewritten += to_bare_saddle_ids(inner);
+                }
+            }
+            _ => {}
+        }
+        rewritten
+    }
+
+    /// CR 702.171c + CR 400.7: a bare saddler id is refused on both carriers.
+    #[test]
+    fn a_pre_incarnation_saddler_is_refused() {
+        let refused = |error: serde_json::Error| {
+            assert!(
+                error
+                    .to_string()
+                    .contains(crate::game::game_object::LEGACY_SADDLER_ERROR),
+                "unexpected error: {error}"
+            );
+        };
+
+        let state = carrier_naming(CarrierKind::SaddledBy, 5, 5);
+        let mut json = serde_json::to_value(&state).expect("state serializes");
+        serde_json::from_value::<GameState>(json.clone()).expect("current save loads");
+        assert_eq!(to_bare_saddle_ids(&mut json), 1);
+        refused(serde_json::from_value::<GameState>(json).expect_err("bare saddler refused"));
+
+        let (state, x) = records_naming(5, &[]);
+        let mut context = zone_change_record_naming(&state, x, 5)
+            .trigger_source_context
+            .expect("a zone-change snapshot carries the trigger context");
+        context.saddled_by = vec![ObjectIncarnationRef::of(x, 5)];
+        let mut json = serde_json::to_value(&context).expect("context serializes");
+        serde_json::from_value::<TriggerSourceContext>(json.clone())
+            .expect("current context loads");
+        assert_eq!(to_bare_saddle_ids(&mut json), 1);
+        refused(
+            serde_json::from_value::<TriggerSourceContext>(json).expect_err("bare saddler refused"),
+        );
+    }
+
     /// Row 14 — a sampled frame may be normalized again by a compare, so normalization must
     /// be a fixed point on its own output for EVERY ranked carrier, not just the
     /// block-history and record pins the older row covers.
@@ -75462,6 +75869,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             // in the comparand the loop comparators add for them.
             assert!(
                 early != late
+                    || !objects_content_eq(&early.objects, &late.objects)
                     || early.loop_paid_record_incarnations()
                         != late.loop_paid_record_incarnations(),
                 "{}: reach guard",
@@ -92925,5 +93333,107 @@ mod legacy_modular_trigger_restore_tests {
         let once = tree.clone();
         migrate_legacy_modular_trigger_origins(&mut tree);
         assert_eq!(tree, once);
+    }
+}
+
+#[cfg(test)]
+mod prevented_display_tests {
+    use super::*;
+
+    type Row = (
+        i32,
+        DisplayOnly<im::Vector<PreventedHit>>,
+        DisplayOnly<Option<bool>>,
+    );
+
+    fn row(amount: i32, hits: &[(u64, u32)], is_combat: Option<bool>) -> Row {
+        let hits = hits
+            .iter()
+            .map(|&(source, amount)| PreventedHit {
+                source_id: ObjectId(source),
+                amount,
+            })
+            .collect();
+        (amount, DisplayOnly::new(hits), DisplayOnly::new(is_combat))
+    }
+
+    fn combined(rows: &[Row]) -> (Vec<(u64, u32)>, Option<bool>) {
+        let (hits, is_combat) = combine_prevented_display(rows.iter().map(|(a, h, c)| (*a, h, c)));
+        (
+            hits.get()
+                .iter()
+                .map(|hit| (hit.source_id.0, hit.amount))
+                .collect(),
+            *is_combat.get(),
+        )
+    }
+
+    /// CR 615.13: rows for one recipient add up per source; a removal-only row
+    /// says nothing; a row without a breakdown, or a different kind, leaves
+    /// that part unknown.
+    #[test]
+    fn rows_add_up_per_source_or_leave_the_breakdown_unknown() {
+        let yes = Some(true);
+        assert_eq!(
+            combined(&[
+                row(3, &[(1, 1), (2, 2)], yes),
+                row(1, &[(2, 1)], yes),
+                row(0, &[], None),
+            ]),
+            (vec![(1, 1), (2, 3)], yes)
+        );
+        assert_eq!(
+            combined(&[row(1, &[(1, 1)], yes), row(2, &[], yes)]),
+            (vec![], yes)
+        );
+        assert_eq!(
+            combined(&[row(1, &[(1, 1)], yes), row(1, &[(2, 1)], Some(false))]),
+            (vec![(1, 1), (2, 1)], None)
+        );
+    }
+
+    /// The one finished row of a Fog over a wide attack is not built again to be published.
+    #[test]
+    fn a_row_that_stands_alone_is_used_as_it_is() {
+        let shares: Vec<_> = (1..=200).map(|source| (source, 1)).collect();
+        let finished = row(200, &shares, Some(true));
+        let removal_only = row(0, &[], None);
+        let (hits, is_combat) = combine_prevented_display(
+            [&removal_only, &finished]
+                .into_iter()
+                .map(|(a, h, c)| (*a, h, c)),
+        );
+        assert!(hits.get().ptr_eq(finished.1.get()));
+        assert_eq!(*is_combat.get(), Some(true));
+    }
+
+    /// CR 615.5 + CR 615.13: what was already paid for comes off the remaining row.
+    #[test]
+    fn an_already_reported_prefix_comes_off_the_breakdown() {
+        let total = row(5, &[(1, 2), (2, 3)], Some(true)).1;
+        let total = DisplayOnly::new(prevented_shares(total.get()));
+        let paid = row(3, &[(1, 2), (2, 1)], Some(true)).1;
+        let left = prevented_shares_less(&total, &paid);
+        assert_eq!(left.get(), &im::ordmap! { ObjectId(2) => 2 });
+        assert!(prevented_shares_less(&total, &DisplayOnly::default())
+            .get()
+            .is_empty());
+    }
+
+    /// Shares never disagree with the amount beside them: a clamped total has none.
+    #[test]
+    fn a_clamped_total_leaves_the_breakdown_unknown() {
+        let share = |source, amount| PreventedDamage {
+            amount,
+            damage_source: None,
+            runtime_execute: None,
+            hits: DisplayOnly::new(im::ordmap! { ObjectId(source) => amount as u32 }),
+            is_combat: DisplayOnly::new(Some(true)),
+        };
+        let mut total = share(1, i32::MAX - 1);
+        total.merge(share(2, 1));
+        assert_eq!((total.amount, total.hits.get().len()), (i32::MAX, 2));
+        total.merge(share(3, 1));
+        assert_eq!((total.amount, total.hits.get().len()), (i32::MAX, 0));
     }
 }

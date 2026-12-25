@@ -94,17 +94,28 @@
 //! the AI controls a death payoff from its deck. It also spares any selection
 //! that fires a trigger the cheapest one would not, such as the creature's own
 //! "when this creature dies".
+//!
+//! # The removal target
+//!
+//! A removal ability is admitted for its best target, but the target is a later,
+//! separate sample too, and the search cannot tell a dual land from Bazaar of
+//! Baghdad. So a land that only makes one mana is discouraged while the same
+//! opponent has a better one in the slot. It is a score because the dual can be
+//! right, for example as the only source of a colour. The choice between
+//! opponents is left to the policies that weigh them.
 
 use engine::ai_support::{AppliedActivation, PaymentSurplusSeeds, SurplusManaActivation};
-use engine::types::ability::{AbilityDefinition, AbilityTag};
+use engine::types::ability::{AbilityDefinition, AbilityTag, CostCategory, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CostResume, GameState, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 
 use super::context::{PolicyContext, PolicySweep, SacrificePayment};
 use super::registry::{
     DecisionKind, PolicyId, PolicyReason, PolicyRegistry, PolicyVerdict, TacticalPolicy,
+    CRITICAL_MAX,
 };
 use super::self_cost::{
     appraise_benefit, cost_is_material, count_death_triggers_on_board,
@@ -112,8 +123,11 @@ use super::self_cost::{
     self_cost_in_scope, self_counter_cost_preview, synergy_justifies_self_cost, BenefitAppraisal,
     SelfCounterCostPreview,
 };
-use super::stack_awareness::StackForecast;
-use super::strategy_helpers::sacrifice_cost;
+use super::stack_awareness::{removal_step, RemovalStep, StackForecast};
+use super::strategy_helpers::{
+    is_low_value_land, removal_takes_effect, removal_target_is_worthwhile, sacrifice_cost,
+};
+use crate::ability_chain::collect_chain_effects;
 use crate::cast_facts::{effective_activated_ability, mana_activation_ability};
 use crate::decision_kind::classify as classify_decision;
 use crate::features::DeckFeatures;
@@ -133,7 +147,11 @@ impl TacticalPolicy for SelfCostValuePolicy {
     }
 
     fn decision_kinds(&self) -> &'static [DecisionKind] {
-        &[DecisionKind::ActivateAbility, DecisionKind::ManaPayment]
+        &[
+            DecisionKind::ActivateAbility,
+            DecisionKind::ManaPayment,
+            DecisionKind::SelectTarget,
+        ]
     }
 
     fn activation(
@@ -165,6 +183,13 @@ impl TacticalPolicy for SelfCostValuePolicy {
 
         if let GameAction::SelectCards { cards } = &ctx.candidate.action {
             return sacrifice_payment_verdict(ctx, sweep, cards);
+        }
+
+        if let GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        } = &ctx.candidate.action
+        {
+            return removal_target_verdict(ctx, sweep, *target);
         }
 
         let GameAction::ActivateAbility { source_id, .. } = &ctx.candidate.action else {
@@ -434,6 +459,77 @@ fn sacrifice_payment_verdict(
         );
     }
     neutral("self_cost_payment_admitted")
+}
+
+/// CR 602.2b + CR 601.2c: the ability's target is chosen after the activation is
+/// announced. Discourages spending the removal on a land that only makes one
+/// mana while the same opponent has a target worth the sacrifice.
+fn removal_target_verdict(
+    ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
+    target: ObjectId,
+) -> PolicyVerdict {
+    let neutral = |reason| PolicyVerdict::neutral(PolicyReason::new(reason));
+    let WaitingFor::TargetSelection {
+        pending_cast,
+        selection,
+        ..
+    } = &ctx.decision.waiting_for
+    else {
+        return neutral("self_cost_value_na");
+    };
+    let Some(ability_index) = pending_cast.activation_ability_index else {
+        return neutral("self_cost_value_na");
+    };
+    if !is_low_value_land(ctx.state, ctx.ai_player, target) {
+        return neutral("self_cost_removal_target_admitted");
+    }
+    let Some(ability) = effective_activated_ability(
+        ctx.state,
+        &GameAction::ActivateAbility {
+            source_id: pending_cast.object_id,
+            ability_index,
+            payment_mode: pending_cast.payment_mode,
+        },
+    )
+    .filter(|ability| {
+        ability
+            .cost_categories()
+            .contains(&CostCategory::SacrificesPermanent)
+    }) else {
+        return neutral("self_cost_value_na");
+    };
+    let effects = collect_chain_effects(&ability);
+    let [removal] = effects[..] else {
+        return neutral("self_cost_value_na");
+    };
+    if !matches!(
+        removal_step(removal),
+        Some(
+            RemovalStep::Destroy
+                | RemovalStep::Bounce
+                | RemovalStep::ChangeZone {
+                    destination: Zone::Exile | Zone::Graveyard
+                }
+        )
+    ) {
+        return neutral("self_cost_value_na");
+    }
+    let controller_of = |id: ObjectId| ctx.state.objects.get(&id).map(|object| object.controller);
+    let has_better_target = selection.current_legal_targets.iter().any(|other| {
+        matches!(other, TargetRef::Object(other)
+            if *other != target
+                && controller_of(*other) == controller_of(target)
+                && removal_target_is_worthwhile(ctx.state, ctx.ai_player, *other)
+                && removal_takes_effect(&mut sweep.stack, removal, *other))
+    });
+    if !has_better_target {
+        return neutral("self_cost_removal_target_admitted");
+    }
+    PolicyVerdict::critical(
+        -CRITICAL_MAX,
+        PolicyReason::new("self_cost_lesser_removal_target"),
+    )
 }
 
 /// The mana activation the payment arm prices: `action` activates a mana
@@ -2066,7 +2162,7 @@ mod tests {
         // payoff and the veto must stand down.
         //
         // REVERT-FAILING for the routing fix: `Bounce` matches the removal arm,
-        // where `targetable_threat_value` prices the AI's own creature at 0 →
+        // where the AI's own creature is no target worth removing →
         // Trivial-proper, and 2 life is material, so without the self-scoped
         // save arm this is a `-inf` veto on the save.
         let mut state = GameState::new_two_player(42);
@@ -4277,5 +4373,922 @@ mod tests {
             &SelfCostValuePolicy.verdict(&ctx),
             "self_cost_payment_surplus",
         );
+    }
+}
+
+/// Removal that can hit a noncreature permanent, paid for with a permanent.
+/// Every card is printed, with its verbatim Oracle text, and every judged
+/// action is one the engine offered.
+#[cfg(test)]
+mod noncreature_removal_tests {
+    use rand::rngs::SmallRng;
+    use rand::SeedableRng;
+
+    use engine::ai_support::build_decision_context;
+    use engine::game::effects::attach::attach_to;
+    use engine::game::engine::apply_as_current;
+    use engine::game::scenario::GameScenario;
+    use engine::types::ability::{CostCategory, ReplacementDefinition, TargetFilter, TargetRef};
+    use engine::types::actions::GameAction;
+    use engine::types::counter::CounterType;
+    use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
+    use engine::types::identifiers::ObjectId;
+    use engine::types::keywords::{Keyword, KeywordKind};
+    use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+    use engine::types::phase::Phase;
+    use engine::types::player::PlayerId;
+    use engine::types::replacements::ReplacementEvent;
+    use engine::types::zones::Zone;
+
+    use crate::config::{create_config, AiDifficulty, Platform};
+    use crate::context::AiContext;
+    use crate::policies::context::{PolicyContext, SearchDepth};
+    use crate::policies::registry::{PolicyId, PolicyRegistry, PolicyVerdict};
+    use crate::search::choose_action;
+
+    const AI: PlayerId = PlayerId(0);
+    const OPP: PlayerId = PlayerId(1);
+    const OTHER_OPP: PlayerId = PlayerId(2);
+    const SEEDS: std::ops::RangeInclusive<u64> = 1..=8;
+
+    const WASTELAND: &str =
+        "{T}: Add {C}.\n{T}, Sacrifice this land: Destroy target nonbasic land.";
+    const PRIDEMAGE: &str = "Exalted (Whenever a creature you control attacks alone, that creature gets +1/+1 until end of turn.)\n{1}, Sacrifice this creature: Destroy target artifact or enchantment.";
+    const FUME_SPITTER: &str = "Sacrifice this creature: Put a -1/-1 counter on target creature.";
+    const SEAL_OF_REMOVAL: &str =
+        "Sacrifice this enchantment: Return target creature to its owner's hand.";
+    const SOL_RING: &str = "{T}: Add {C}{C}.";
+    const THE_ONE_RING: &str = "Indestructible\nWhen The One Ring enters, if you cast it, you gain protection from everything until your next turn.\nAt the beginning of your upkeep, you lose 1 life for each burden counter on The One Ring.\n{T}: Put a burden counter on The One Ring, then draw a card for each burden counter on The One Ring.";
+    const COSMIC_CUBE: &str = "Ward {2}\nWhenever you attack, look at the top six cards of your library. You may cast a spell from among them with mana value less than or equal to the greatest power among attacking creatures you control without paying its mana cost. Put the rest on the bottom of your library in a random order.";
+    const ORCISH_SETTLERS: &str =
+        "{X}{X}{R}, {T}, Sacrifice this creature: Destroy X target lands.";
+    const RUMBLING_CRESCENDO: &str = "At the beginning of your upkeep, you may put a verse counter on this enchantment.\n{R}, Sacrifice this enchantment: Destroy up to X target lands, where X is the number of verse counters on this enchantment.";
+    const KELDON_ARSONIST: &str = "{1}, Sacrifice two lands: Destroy target land.";
+    const KRARK_CLAN_ENGINEERS: &str = "{R}, Sacrifice two artifacts: Destroy target artifact.";
+    const LODESTONE_MYR: &str =
+        "Trample\nTap an untapped artifact you control: This creature gets +1/+1 until end of turn.";
+    const VONA: &str = "Vigilance, lifelink\n{T}, Pay 7 life: Destroy target nonland permanent. Activate only during your turn.";
+    const JESTERS_CAP: &str = "{2}, {T}, Sacrifice this artifact: Search target player's library for three cards and exile them. Then that player shuffles.";
+    const DISPERSING_ORB: &str =
+        "{3}{U}, Sacrifice a permanent: Return target permanent to its owner's hand.";
+    const TOUCH: &str = "When this enchantment enters, exile up to one target artifact or creature until this enchantment leaves the battlefield.\nChannel \u{2014} {1}{W}, Discard this card: Exile target artifact or creature. Return it to the battlefield under its owner's control at the beginning of the next end step.";
+    const SHIVAN_HARVEST: &str = "{1}{R}, Sacrifice a creature: Destroy target nonbasic land.";
+    const GOBLIN_TRASHMASTER: &str =
+        "Other Goblins you control get +1/+1.\nSacrifice a Goblin: Destroy target artifact.";
+    const TREASURE: &str = "{T}, Sacrifice this token: Add one mana of any color.";
+    const WILD_GROWTH: &str = "Enchant land\nWhenever enchanted land is tapped for mana, its controller adds an additional {G}.";
+
+    const BAZAAR: Land = Land::new(
+        "Bazaar of Baghdad",
+        &[],
+        "{T}: Draw two cards, then discard three cards.",
+    );
+    const MUTAVAULT: Land = Land::new("Mutavault", &[], "{T}: Add {C}.\n{1}: This land becomes a 2/2 creature with all creature types until end of turn. It's still a land.");
+    const COFFERS: Land = Land::new(
+        "Cabal Coffers",
+        &[],
+        "{2}, {T}: Add {B} for each Swamp you control.",
+    );
+    const ANCIENT_TOMB: Land = Land::new(
+        "Ancient Tomb",
+        &[],
+        "{T}: Add {C}{C}. This land deals 2 damage to you.",
+    );
+    const TEMPLE_GARDEN: Land = Land::new("Temple Garden", &["Forest", "Plains"], "({T}: Add {G} or {W}.)\nAs this land enters, you may pay 2 life. If you don't, it enters tapped.");
+    const FLOODED_STRAND: Land = Land::new("Flooded Strand", &[], "{T}, Pay 1 life, Sacrifice this land: Search your library for a Plains or Island card, put it onto the battlefield, then shuffle.");
+    const ZAGOTH_TRIOME: Land = Land::new("Zagoth Triome", &["Swamp", "Forest", "Island"], "({T}: Add {B}, {G}, or {U}.)\nThis land enters tapped.\nCycling {3} ({3}, Discard this card: Draw a card.)");
+    const MYSTIC_GATE: Land = Land::new(
+        "Mystic Gate",
+        &[],
+        "{T}: Add {C}.\n{W/U}, {T}: Add {W}{W}, {W}{U}, or {U}{U}.",
+    );
+    const TABERNACLE: Land = Land::new("The Tabernacle at Pendrell Vale", &[], "All creatures have \"At the beginning of your upkeep, destroy this creature unless you pay {1}.\"");
+    const LOTUS_FIELD: Land = Land::new("Lotus Field", &[], "Hexproof\nThis land enters tapped.\nWhen this land enters, sacrifice two lands.\n{T}: Add three mana of any one color.");
+    const DIAMOND_CITY: Land = Land::new("Diamond City", &[], "This land enters with a shield counter on it. (If it would be dealt damage or destroyed, remove a shield counter from it instead.)\n{T}: Add {C}.\n{T}: Move a shield counter from this land onto target creature. Activate only if two or more creatures entered the battlefield under your control this turn.");
+    const CRYSTAL_VEIN: Land = Land::new(
+        "Crystal Vein",
+        &[],
+        "{T}: Add {C}.\n{T}, Sacrifice this land: Add {C}{C}.",
+    );
+    const PEAT_BOG: Land = Land::new("Peat Bog", &[], "This land enters tapped with two depletion counters on it.\n{T}, Remove a depletion counter from this land: Add {B}{B}. If there are no depletion counters on this land, sacrifice it.");
+    const URZAS_TOWER: Land = Land::new("Urza's Tower", &["Urza's", "Tower"], "{T}: Add {C}. If you control an Urza's Mine and an Urza's Power-Plant, add {C}{C}{C} instead.");
+
+    #[derive(Clone, Copy)]
+    struct Land {
+        name: &'static str,
+        subtypes: &'static [&'static str],
+        oracle: &'static str,
+    }
+
+    impl Land {
+        const fn new(
+            name: &'static str,
+            subtypes: &'static [&'static str],
+            oracle: &'static str,
+        ) -> Self {
+            Self {
+                name,
+                subtypes,
+                oracle,
+            }
+        }
+
+        fn add(self, scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+            scenario
+                .add_land(player, self.name)
+                .with_subtypes(self.subtypes.to_vec())
+                .from_oracle_text(self.oracle)
+                .id()
+        }
+    }
+
+    fn scenario(players: u8) -> GameScenario {
+        let mut scenario = GameScenario::new_n_player(players, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for player in 0..players {
+            scenario.with_library_top(PlayerId(player), &["Forest"; 25]);
+        }
+        scenario
+    }
+
+    fn basics(scenario: &mut GameScenario, player: PlayerId, color: ManaColor, count: usize) {
+        for _ in 0..count {
+            scenario.add_basic_land(player, color);
+        }
+    }
+
+    /// The AI's Wasteland and `plains` Plains against the opponent's `lands`
+    /// and three Forests, on the AI's main phase.
+    fn wasteland_board(plains: usize, lands: &[Land]) -> (GameScenario, ObjectId) {
+        let mut scenario = scenario(2);
+        let wasteland = Land::new("Wasteland", &[], WASTELAND).add(&mut scenario, AI);
+        basics(&mut scenario, AI, ManaColor::White, plains);
+        basics(&mut scenario, OPP, ManaColor::Green, 3);
+        for land in lands {
+            land.add(&mut scenario, OPP);
+        }
+        (scenario, wasteland)
+    }
+
+    fn built(scenario: GameScenario) -> GameState {
+        scenario.build().state().clone()
+    }
+
+    fn cost(shards: &[ManaCostShard], generic: u32) -> ManaCost {
+        ManaCost::Cost {
+            shards: shards.to_vec(),
+            generic,
+        }
+    }
+
+    fn serra_angel(scenario: &mut GameScenario) {
+        scenario
+            .add_creature_to_hand_from_oracle(
+                AI,
+                "Serra Angel",
+                4,
+                4,
+                "Flying\nVigilance (Attacking doesn't cause this creature to tap.)",
+            )
+            .with_mana_cost(cost(&[ManaCostShard::White, ManaCostShard::White], 3));
+    }
+
+    fn grizzly_bears_in_hand(scenario: &mut GameScenario) {
+        scenario
+            .add_creature_to_hand_from_oracle(AI, "Grizzly Bears", 2, 2, "")
+            .with_mana_cost(cost(&[ManaCostShard::Green], 1));
+    }
+
+    /// The activation of `source`'s ability that sacrifices a permanent.
+    fn sacrifice_activation(state: &GameState, source: ObjectId) -> GameAction {
+        activation_paying(state, source, CostCategory::SacrificesPermanent)
+    }
+
+    fn activation_paying(state: &GameState, source: ObjectId, cost: CostCategory) -> GameAction {
+        let ability_index = state.objects[&source]
+            .abilities
+            .iter()
+            .position(|ability| ability.cost_categories().contains(&cost))
+            .expect("the source has an ability with that cost");
+        GameAction::ActivateAbility {
+            source_id: source,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        }
+    }
+
+    /// The production registry's verdicts on `action`, which the engine must
+    /// have offered.
+    fn verdicts(state: &GameState, action: &GameAction) -> Vec<(PolicyId, PolicyVerdict)> {
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        let context = AiContext::empty(&config.weights);
+        let decision = build_decision_context(state);
+        let candidate = decision
+            .candidates
+            .iter()
+            .find(|candidate| candidate.action == *action)
+            .unwrap_or_else(|| panic!("{action:?} is not offered at {:?}", state.waiting_for));
+        PolicyRegistry::shared().verdicts(&PolicyContext {
+            state,
+            decision: &decision,
+            candidate,
+            ai_player: AI,
+            config: &config,
+            context: &context,
+            cast_facts: None,
+            search_depth: SearchDepth::Root,
+        })
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Gate {
+        Finite,
+        Refused(&'static str),
+    }
+
+    const TRIVIAL: Gate = Gate::Refused("self_cost_trivial_benefit");
+
+    /// What the registry says about activating `source`: finite, or the reason
+    /// `SelfCostValuePolicy` refuses it. Another policy may refuse it as well.
+    fn gate(state: &GameState, source: ObjectId) -> Gate {
+        gate_on(state, &sacrifice_activation(state, source))
+    }
+
+    fn gate_on(state: &GameState, action: &GameAction) -> Gate {
+        let rejects: Vec<_> = verdicts(state, action)
+            .into_iter()
+            .filter_map(|(id, verdict)| match verdict {
+                PolicyVerdict::Reject { reason } => Some((id, reason.kind)),
+                PolicyVerdict::Score { .. } => None,
+            })
+            .collect();
+        if rejects.is_empty() {
+            return Gate::Finite;
+        }
+        rejects
+            .iter()
+            .find(|(id, _)| *id == PolicyId::SelfCostValue)
+            .map(|(_, kind)| Gate::Refused(kind))
+            .unwrap_or_else(|| panic!("refused only by {rejects:?}"))
+    }
+
+    /// Activates `source` and stops at the prompt that picks its target.
+    fn at_target(mut state: GameState, source: ObjectId) -> GameState {
+        let activation = sacrifice_activation(&state, source);
+        apply_as_current(&mut state, activation).expect("the source can be activated");
+        assert!(
+            matches!(state.waiting_for, WaitingFor::TargetSelection { .. }),
+            "expected a target prompt, got {:?}",
+            state.waiting_for
+        );
+        state
+    }
+
+    fn choose(target: ObjectId) -> GameAction {
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        }
+    }
+
+    /// The delta the target step gives `target`, `None` when it is neutral.
+    fn target_penalty(state: &GameState, target: ObjectId) -> Option<f64> {
+        verdicts(state, &choose(target))
+            .into_iter()
+            .find_map(|(id, verdict)| match verdict {
+                PolicyVerdict::Score { delta, reason } if id == PolicyId::SelfCostValue => {
+                    (delta != 0.0).then(|| {
+                        assert_eq!(reason.kind, "self_cost_lesser_removal_target");
+                        delta
+                    })
+                }
+                PolicyVerdict::Score { .. } => None,
+                PolicyVerdict::Reject { reason } => panic!("{} rejects a target", reason.kind),
+            })
+    }
+
+    fn named(state: &GameState, name: &str) -> ObjectId {
+        state
+            .battlefield
+            .iter()
+            .copied()
+            .find(|id| state.objects[id].name == name)
+            .unwrap_or_else(|| panic!("{name} is not on the battlefield"))
+    }
+
+    // --- The activation ---------------------------------------------------
+
+    #[test]
+    fn a_land_worth_a_wasteland_lifts_the_veto() {
+        for land in [BAZAAR, MUTAVAULT, COFFERS, ANCIENT_TOMB] {
+            let (scenario, wasteland) = wasteland_board(3, &[land]);
+            assert_eq!(
+                gate(&built(scenario), wasteland),
+                Gate::Finite,
+                "{}",
+                land.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_land_that_makes_no_more_lasting_mana_than_a_basic_keeps_the_veto() {
+        for land in [
+            TEMPLE_GARDEN,
+            FLOODED_STRAND,
+            ZAGOTH_TRIOME,
+            MYSTIC_GATE,
+            CRYSTAL_VEIN,
+            PEAT_BOG,
+        ] {
+            let (scenario, wasteland) = wasteland_board(3, &[land]);
+            assert_eq!(gate(&built(scenario), wasteland), TRIVIAL, "{}", land.name);
+        }
+        let state = {
+            let (scenario, _) = wasteland_board(3, &[ZAGOTH_TRIOME]);
+            built(scenario)
+        };
+        assert!(
+            state.objects[&named(&state, ZAGOTH_TRIOME.name)]
+                .abilities
+                .iter()
+                .any(|ability| ability.activation_zone == Some(Zone::Hand)),
+            "reach: Zagoth Triome's cycling is one of its abilities"
+        );
+    }
+
+    #[test]
+    fn the_ais_own_land_is_not_a_target_worth_a_wasteland() {
+        let (mut scenario, wasteland) = wasteland_board(3, &[]);
+        BAZAAR.add(&mut scenario, AI);
+        assert_eq!(gate(&built(scenario), wasteland), TRIVIAL);
+    }
+
+    fn pridemage_board(target: &str, oracle: &str) -> (GameState, ObjectId, ObjectId) {
+        let mut scenario = scenario(2);
+        let pridemage = scenario
+            .add_creature_from_oracle(AI, "Qasali Pridemage", 2, 2, PRIDEMAGE)
+            .with_mana_cost(cost(&[ManaCostShard::Green, ManaCostShard::White], 0))
+            .id();
+        basics(&mut scenario, AI, ManaColor::White, 2);
+        let target = scenario.add_artifact_from_oracle(OPP, target, oracle).id();
+        (built(scenario), pridemage, target)
+    }
+
+    #[test]
+    fn an_artifact_is_worth_a_pridemage_and_a_token_is_not() {
+        let (state, pridemage, _) = pridemage_board("Sol Ring", SOL_RING);
+        assert_eq!(gate(&state, pridemage), Gate::Finite);
+
+        let (mut state, pridemage, treasure) = pridemage_board("Treasure", TREASURE);
+        state.objects.get_mut(&treasure).unwrap().is_token = true;
+        assert_eq!(gate(&state, pridemage), TRIVIAL);
+    }
+
+    #[test]
+    fn a_harmful_counter_still_needs_a_creature() {
+        let mut scenario = scenario(2);
+        let spitter = scenario
+            .add_creature_from_oracle(AI, "Fume Spitter", 1, 1, FUME_SPITTER)
+            .with_mana_cost(cost(&[ManaCostShard::Black], 0))
+            .id();
+        BAZAAR.add(&mut scenario, OPP);
+        scenario.add_artifact_from_oracle(OPP, "Sol Ring", SOL_RING);
+        assert_eq!(gate(&built(scenario), spitter), TRIVIAL);
+    }
+
+    #[test]
+    fn a_land_the_hand_needs_is_not_traded() {
+        type Hand = fn(&mut GameScenario);
+        for (plains, hand, expected) in [
+            (1, grizzly_bears_in_hand as Hand, TRIVIAL),
+            (1, serra_angel, TRIVIAL),
+            (3, serra_angel, TRIVIAL),
+            (6, serra_angel, Gate::Finite),
+        ] {
+            let (mut scenario, wasteland) = wasteland_board(plains, &[BAZAAR]);
+            hand(&mut scenario);
+            let state = built(scenario);
+            assert_eq!(state.players[0].hand.len(), 1);
+            assert_eq!(gate(&state, wasteland), expected, "{plains} Plains");
+        }
+    }
+
+    #[test]
+    fn a_land_the_removal_cannot_hit_or_destroy_keeps_the_veto() {
+        let (scenario, wasteland) = wasteland_board(3, &[LOTUS_FIELD, TEMPLE_GARDEN]);
+        let state = built(scenario);
+        let field = named(&state, LOTUS_FIELD.name);
+        assert!(state.objects[&field].has_keyword(&Keyword::Hexproof));
+        assert_eq!(gate(&state, wasteland), TRIVIAL, "Lotus Field");
+
+        for (shields, expected) in [(1, TRIVIAL), (0, Gate::Finite)] {
+            let (mut scenario, wasteland) = wasteland_board(3, &[]);
+            let city = DIAMOND_CITY.add(&mut scenario, OPP);
+            scenario.with_counter(city, CounterType::Shield, shields);
+            let state = built(scenario);
+            assert_eq!(gate(&state, wasteland), expected, "{shields} shields");
+        }
+    }
+
+    #[test]
+    fn an_artifact_the_removal_cannot_destroy_keeps_the_veto() {
+        let (state, pridemage, ring) = pridemage_board("The One Ring", THE_ONE_RING);
+        assert!(state.objects[&ring].has_keyword(&Keyword::Indestructible));
+        assert_eq!(gate(&state, pridemage), TRIVIAL, "The One Ring");
+
+        let (state, pridemage, cube) = pridemage_board("Cosmic Cube", COSMIC_CUBE);
+        assert!(state.objects[&cube].has_keyword_kind(KeywordKind::Ward));
+        assert_eq!(gate(&state, pridemage), TRIVIAL, "Cosmic Cube");
+    }
+
+    /// The opponent regenerated the artifact earlier in the turn.
+    #[test]
+    fn a_regenerating_artifact_keeps_the_veto() {
+        let (mut state, pridemage, ring) = pridemage_board("Sol Ring", SOL_RING);
+        assert_eq!(gate(&state, pridemage), Gate::Finite);
+        state
+            .objects
+            .get_mut(&ring)
+            .unwrap()
+            .replacement_definitions
+            .push(
+                ReplacementDefinition::new(ReplacementEvent::Destroy)
+                    .valid_card(TargetFilter::SelfRef)
+                    .regeneration_shield(),
+            );
+        assert_eq!(gate(&state, pridemage), TRIVIAL);
+    }
+
+    #[test]
+    fn a_land_already_being_destroyed_is_not_worth_a_second_wasteland() {
+        let (mut scenario, wasteland) = wasteland_board(3, &[BAZAAR]);
+        let second = Land::new("Wasteland", &[], WASTELAND).add(&mut scenario, AI);
+        let mut state = at_target(built(scenario), wasteland);
+        let bazaar = choose(named(&state, BAZAAR.name));
+        apply_as_current(&mut state, bazaar).expect("Bazaar is a legal target");
+        assert_eq!(state.stack.len(), 1);
+        assert_eq!(gate(&state, second), TRIVIAL);
+    }
+
+    /// A noncreature source of the AI's with `mana` lands of each colour.
+    fn source_board(
+        add: impl FnOnce(&mut GameScenario) -> ObjectId,
+        mana: &[(ManaColor, usize)],
+    ) -> (GameScenario, ObjectId) {
+        let mut scenario = scenario(2);
+        let source = add(&mut scenario);
+        for &(color, count) in mana {
+            basics(&mut scenario, AI, color, count);
+        }
+        (scenario, source)
+    }
+
+    #[test]
+    fn removal_that_may_hit_nothing_keeps_the_veto() {
+        for red in [1, 3] {
+            let (mut scenario, settlers) = source_board(
+                |scenario| {
+                    scenario
+                        .add_creature_from_oracle(AI, "Orcish Settlers", 1, 1, ORCISH_SETTLERS)
+                        .with_mana_cost(cost(&[ManaCostShard::Red], 1))
+                        .id()
+                },
+                &[(ManaColor::Red, red)],
+            );
+            MUTAVAULT.add(&mut scenario, OPP);
+            assert_eq!(gate(&built(scenario), settlers), TRIVIAL, "{red} Mountains");
+        }
+
+        for verses in [0, 2] {
+            let (mut scenario, crescendo) = source_board(
+                |scenario| {
+                    scenario
+                        .add_enchantment_from_oracle(AI, "Rumbling Crescendo", RUMBLING_CRESCENDO)
+                        .with_mana_cost(cost(&[ManaCostShard::Red, ManaCostShard::Red], 3))
+                        .id()
+                },
+                &[(ManaColor::Red, 1)],
+            );
+            MUTAVAULT.add(&mut scenario, OPP);
+            scenario.with_counter(crescendo, CounterType::Generic("verse".into()), verses);
+            assert_eq!(
+                gate(&built(scenario), crescendo),
+                TRIVIAL,
+                "{verses} verses"
+            );
+        }
+    }
+
+    #[test]
+    fn a_removal_spell_with_no_mana_for_x_is_not_cast() {
+        for (name, color, shard, oracle) in [
+            (
+                "Release the Gremlins",
+                ManaColor::Red,
+                ManaCostShard::Red,
+                "Destroy X target artifacts. Create X 2/2 red Gremlin creature tokens.",
+            ),
+            (
+                "Pest Infestation",
+                ManaColor::Green,
+                ManaCostShard::Green,
+                "Destroy up to X target artifacts and/or enchantments. Create twice X 1/1 black and green Pest creature tokens with \"When this token dies, you gain 1 life.\"",
+            ),
+        ] {
+            let x_reject = |lands| {
+                let mut scenario = scenario(2);
+                let spell = scenario
+                    .add_spell_to_hand_from_oracle(AI, name, false, oracle)
+                    .with_mana_cost(cost(&[ManaCostShard::X, ManaCostShard::X, shard], 0))
+                    .id();
+                basics(&mut scenario, AI, color, lands);
+                scenario.add_artifact_from_oracle(OPP, "Sol Ring", SOL_RING);
+                let state = built(scenario);
+                let cast = GameAction::CastSpell {
+                    object_id: spell,
+                    card_id: state.objects[&spell].card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                };
+                verdicts(&state, &cast)
+                    .into_iter()
+                    .find_map(|(id, verdict)| match verdict {
+                        PolicyVerdict::Reject { reason } if id == PolicyId::XCastGate => {
+                            Some(reason.kind)
+                        }
+                        PolicyVerdict::Reject { .. } | PolicyVerdict::Score { .. } => None,
+                    })
+            };
+            assert_eq!(x_reject(1), Some("x_cast_zero_no_op"), "{name}");
+            assert_eq!(x_reject(3), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_cost_of_more_than_one_permanent_keeps_the_veto() {
+        let (mut scenario, arsonist) = source_board(
+            |scenario| {
+                scenario
+                    .add_creature_from_oracle(AI, "Keldon Arsonist", 1, 1, KELDON_ARSONIST)
+                    .with_mana_cost(cost(&[ManaCostShard::Red], 2))
+                    .id()
+            },
+            &[(ManaColor::Red, 5)],
+        );
+        MUTAVAULT.add(&mut scenario, OPP);
+        assert_eq!(gate(&built(scenario), arsonist), TRIVIAL, "Keldon Arsonist");
+
+        let engineers_against = |add_target: fn(&mut GameScenario)| {
+            let (mut scenario, engineers) = source_board(
+                |scenario| {
+                    scenario
+                        .add_creature_from_oracle(
+                            AI,
+                            "Krark-Clan Engineers",
+                            2,
+                            2,
+                            KRARK_CLAN_ENGINEERS,
+                        )
+                        .with_mana_cost(cost(&[ManaCostShard::Red], 3))
+                        .id()
+                },
+                &[(ManaColor::Red, 1)],
+            );
+            for _ in 0..2 {
+                scenario
+                    .add_artifact_from_oracle(AI, "Sol Ring", SOL_RING)
+                    .with_mana_cost(cost(&[], 1));
+            }
+            add_target(&mut scenario);
+            gate(&built(scenario), engineers)
+        };
+        assert_eq!(
+            engineers_against(|scenario| {
+                scenario.add_artifact_from_oracle(OPP, "Sol Ring", SOL_RING);
+            }),
+            TRIVIAL,
+            "Krark-Clan Engineers"
+        );
+        // An artifact creature is judged as a creature, whatever the cost.
+        assert_eq!(
+            engineers_against(|scenario| {
+                scenario
+                    .add_creature_from_oracle(OPP, "Lodestone Myr", 2, 2, LODESTONE_MYR)
+                    .as_artifact_creature()
+                    .with_mana_cost(cost(&[], 4));
+            }),
+            Gate::Finite
+        );
+    }
+
+    /// Shivan Harvest against a lone Mutavault, with `creatures` to sacrifice.
+    fn harvest_board(creatures: &[(&str, i32, i32)]) -> (GameState, ObjectId) {
+        let (mut scenario, harvest) = source_board(
+            |scenario| {
+                scenario
+                    .add_enchantment_from_oracle(AI, "Shivan Harvest", SHIVAN_HARVEST)
+                    .with_mana_cost(cost(&[ManaCostShard::Red], 1))
+                    .id()
+            },
+            &[(ManaColor::Red, 2)],
+        );
+        for &(name, power, toughness) in creatures {
+            scenario.add_creature(AI, name, power, toughness);
+        }
+        MUTAVAULT.add(&mut scenario, OPP);
+        (built(scenario), harvest)
+    }
+
+    #[test]
+    fn a_creature_worth_more_than_a_land_is_not_traded_for_one() {
+        const APE: (&str, i32, i32) = ("Silverback Ape", 5, 5);
+        const RAIDERS: (&str, i32, i32) = ("Mons's Goblin Raiders", 1, 1);
+        const BEARS: (&str, i32, i32) = ("Grizzly Bears", 2, 2);
+        const GIANT: (&str, i32, i32) = ("Hill Giant", 3, 3);
+        for (creatures, expected) in [
+            (&[APE][..], TRIVIAL),
+            (&[GIANT], TRIVIAL),
+            (&[BEARS], Gate::Finite),
+            (&[RAIDERS], Gate::Finite),
+            (&[APE, RAIDERS], Gate::Finite),
+        ] {
+            let (state, harvest) = harvest_board(creatures);
+            assert_eq!(gate(&state, harvest), expected, "{creatures:?}");
+        }
+
+        let (mut state, harvest) = harvest_board(&[("Goblin", 1, 1)]);
+        let goblin = named(&state, "Goblin");
+        state.objects.get_mut(&goblin).unwrap().is_token = true;
+        assert_eq!(gate(&state, harvest), Gate::Finite, "a Goblin token");
+    }
+
+    /// Goblin Trashmaster is itself a Goblin, so it can always pay.
+    #[test]
+    fn a_trashmaster_is_not_traded_for_an_artifact_but_a_lesser_goblin_is() {
+        for (raiders, expected) in [(false, TRIVIAL), (true, Gate::Finite)] {
+            let mut scenario = scenario(2);
+            let trashmaster = scenario
+                .add_creature_from_oracle(AI, "Goblin Trashmaster", 3, 3, GOBLIN_TRASHMASTER)
+                .with_subtypes(vec!["Goblin", "Warrior"])
+                .with_mana_cost(cost(&[ManaCostShard::Red, ManaCostShard::Red], 2))
+                .id();
+            if raiders {
+                scenario
+                    .add_creature(AI, "Mons's Goblin Raiders", 1, 1)
+                    .with_subtypes(vec!["Goblin"])
+                    .with_mana_cost(cost(&[ManaCostShard::Red], 0));
+            }
+            scenario.add_artifact_from_oracle(OPP, "Sol Ring", SOL_RING);
+            assert_eq!(
+                gate(&built(scenario), trashmaster),
+                expected,
+                "raiders: {raiders}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_large_life_payment_for_an_artifact_keeps_the_veto() {
+        let mut scenario = scenario(2);
+        let vona = scenario
+            .add_creature_from_oracle(AI, "Vona, Butcher of Magan", 4, 4, VONA)
+            .with_mana_cost(cost(&[ManaCostShard::White, ManaCostShard::Black], 3))
+            .id();
+        scenario.add_artifact_from_oracle(OPP, "Sol Ring", SOL_RING);
+        let state = built(scenario);
+        let action = activation_paying(&state, vona, CostCategory::PaysLife);
+        assert_eq!(gate_on(&state, &action), TRIVIAL);
+    }
+
+    /// The exile takes cards out of a library, so no permanent leaves.
+    #[test]
+    fn exile_from_a_library_does_not_remove_an_artifact() {
+        let (mut scenario, cap) = source_board(
+            |scenario| {
+                scenario
+                    .add_artifact_from_oracle(AI, "Jester's Cap", JESTERS_CAP)
+                    .with_mana_cost(cost(&[], 4))
+                    .id()
+            },
+            &[(ManaColor::White, 2)],
+        );
+        scenario.add_artifact_from_oracle(OPP, "Sol Ring", SOL_RING);
+        assert_eq!(gate(&built(scenario), cap), TRIVIAL);
+    }
+
+    #[test]
+    fn an_artifact_that_comes_back_keeps_the_veto() {
+        let (mut scenario, orb) = source_board(
+            |scenario| {
+                scenario
+                    .add_enchantment_from_oracle(AI, "Dispersing Orb", DISPERSING_ORB)
+                    .with_mana_cost(cost(&[ManaCostShard::Blue, ManaCostShard::Blue], 3))
+                    .id()
+            },
+            &[(ManaColor::Blue, 5)],
+        );
+        scenario.add_artifact_from_oracle(OPP, "Sol Ring", SOL_RING);
+        assert_eq!(gate(&built(scenario), orb), TRIVIAL, "Dispersing Orb");
+
+        let (mut scenario, realm) = source_board(
+            |scenario| {
+                scenario
+                    .add_enchantment_to_hand_from_oracle(AI, "Touch the Spirit Realm", TOUCH)
+                    .with_mana_cost(cost(&[ManaCostShard::White], 2))
+                    .id()
+            },
+            &[(ManaColor::White, 2)],
+        );
+        scenario.add_artifact_from_oracle(OPP, "Sol Ring", SOL_RING);
+        let state = built(scenario);
+        let channel = activation_paying(&state, realm, CostCategory::Discards);
+        assert_eq!(gate_on(&state, &channel), TRIVIAL, "Touch the Spirit Realm");
+    }
+
+    // --- The target -------------------------------------------------------
+
+    #[test]
+    fn a_plain_dual_yields_to_a_better_land() {
+        for better in [BAZAAR, COFFERS] {
+            let (scenario, wasteland) = wasteland_board(3, &[better, TEMPLE_GARDEN]);
+            let state = at_target(built(scenario), wasteland);
+            let garden = target_penalty(&state, named(&state, TEMPLE_GARDEN.name));
+            assert!(garden.is_some_and(|delta| delta < 0.0), "{garden:?}");
+            assert_eq!(target_penalty(&state, named(&state, better.name)), None);
+        }
+    }
+
+    #[test]
+    fn a_land_with_unread_value_is_not_penalized() {
+        for (better, unread) in [(MUTAVAULT, TABERNACLE), (BAZAAR, URZAS_TOWER)] {
+            let (scenario, wasteland) = wasteland_board(3, &[better, unread]);
+            let state = at_target(built(scenario), wasteland);
+            assert_eq!(target_penalty(&state, named(&state, unread.name)), None);
+        }
+    }
+
+    #[test]
+    fn a_plain_dual_with_no_better_target_is_not_penalized() {
+        let (scenario, wasteland) = wasteland_board(3, &[TEMPLE_GARDEN]);
+        let state = at_target(built(scenario), wasteland);
+        assert_eq!(
+            target_penalty(&state, named(&state, TEMPLE_GARDEN.name)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_plain_dual_does_not_yield_to_a_land_that_would_survive() {
+        let (mut scenario, wasteland) = wasteland_board(3, &[TEMPLE_GARDEN]);
+        let city = DIAMOND_CITY.add(&mut scenario, OPP);
+        scenario.with_counter(city, CounterType::Shield, 1);
+        let state = at_target(built(scenario), wasteland);
+        assert_eq!(
+            target_penalty(&state, named(&state, TEMPLE_GARDEN.name)),
+            None
+        );
+    }
+
+    #[test]
+    fn an_enchanted_dual_is_not_penalized() {
+        let (mut scenario, wasteland) = wasteland_board(3, &[BAZAAR]);
+        let garden = TEMPLE_GARDEN.add(&mut scenario, OPP);
+        let growth = scenario
+            .add_enchantment_from_oracle(OPP, "Wild Growth", WILD_GROWTH)
+            .with_subtypes(vec!["Aura"])
+            .id();
+        let mut state = built(scenario);
+        attach_to(&mut state, growth, garden);
+        assert_eq!(state.objects[&garden].attachments, vec![growth]);
+        let state = at_target(state, wasteland);
+        assert_eq!(target_penalty(&state, garden), None);
+    }
+
+    #[test]
+    fn the_target_step_does_not_choose_between_opponents() {
+        let mut scenario = scenario(3);
+        let wasteland = Land::new("Wasteland", &[], WASTELAND).add(&mut scenario, AI);
+        basics(&mut scenario, AI, ManaColor::White, 3);
+        BAZAAR.add(&mut scenario, OPP);
+        let garden = TEMPLE_GARDEN.add(&mut scenario, OTHER_OPP);
+        let state = at_target(built(scenario), wasteland);
+        assert_eq!(target_penalty(&state, garden), None);
+    }
+
+    /// Returning the AI's own creature in response to removal saves it.
+    #[test]
+    fn saving_the_ais_own_creature_is_not_penalized() {
+        let mut scenario = scenario(2);
+        let seal = scenario
+            .add_enchantment_from_oracle(AI, "Seal of Removal", SEAL_OF_REMOVAL)
+            .id();
+        let wurm = scenario
+            .add_creature(AI, "Craw Wurm", 6, 4)
+            .with_mana_cost(cost(&[ManaCostShard::Green, ManaCostShard::Green], 4))
+            .id();
+        scenario.add_creature(OPP, "Grizzly Bears", 2, 2);
+        basics(&mut scenario, OPP, ManaColor::Black, 3);
+        let murder = scenario
+            .add_spell_to_hand_from_oracle(OPP, "Murder", true, "Destroy target creature.")
+            .with_mana_cost(cost(&[ManaCostShard::Black, ManaCostShard::Black], 1))
+            .id();
+        let mut state = built(scenario);
+        let card_id = state.objects[&murder].card_id;
+        for action in [
+            GameAction::PassPriority,
+            GameAction::CastSpell {
+                object_id: murder,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            },
+            choose(wurm),
+            GameAction::PassPriority,
+        ] {
+            apply_as_current(&mut state, action).expect("Murder is cast on Craw Wurm");
+        }
+        assert_eq!(state.stack.len(), 1);
+        assert_eq!(state.waiting_for.acting_player(), Some(AI));
+        assert_eq!(target_penalty(&at_target(state, seal), wurm), None);
+    }
+
+    // --- Played through `choose_action` -----------------------------------
+
+    /// How many seeds end the AI's turn with `target` destroyed.
+    fn seeds_that_destroy(target: Land, difficulty: AiDifficulty) -> usize {
+        SEEDS
+            .filter(|&seed| {
+                let (scenario, _) = wasteland_board(3, &[target]);
+                let mut state = built(scenario);
+                let target = named(&state, target.name);
+                let turn = state.turn_number;
+                let config = create_config(difficulty, Platform::Native).into_measurement(seed);
+                let mut rng = SmallRng::seed_from_u64(seed);
+                while state.turn_number == turn && state.objects[&target].zone == Zone::Battlefield
+                {
+                    let action = if state.waiting_for.acting_player() == Some(AI) {
+                        choose_action(&state, AI, &config, &mut rng).expect("the AI acts")
+                    } else {
+                        GameAction::PassPriority
+                    };
+                    apply_as_current(&mut state, action).expect("the action is legal");
+                }
+                state.objects[&target].zone == Zone::Graveyard
+            })
+            .count()
+    }
+
+    /// How many seeds pick `Bazaar of Baghdad` over `Temple Garden`.
+    fn seeds_that_target_the_bazaar(difficulty: AiDifficulty) -> usize {
+        let (scenario, wasteland) = wasteland_board(3, &[BAZAAR, TEMPLE_GARDEN]);
+        let state = at_target(built(scenario), wasteland);
+        let bazaar = choose(named(&state, BAZAAR.name));
+        SEEDS
+            .filter(|&seed| {
+                let config = create_config(difficulty, Platform::Native).into_measurement(seed);
+                let mut rng = SmallRng::seed_from_u64(seed);
+                choose_action(&state, AI, &config, &mut rng).as_ref() == Some(&bazaar)
+            })
+            .count()
+    }
+
+    /// One test per board and difficulty, so that no test plays more than
+    /// eight turns.
+    macro_rules! played {
+        ($($module:ident: $difficulty:ident;)*) => {$(
+            mod $module {
+                use super::*;
+
+                #[test]
+                fn the_ai_wastes_a_bazaar() {
+                    let hits = seeds_that_destroy(BAZAAR, AiDifficulty::$difficulty);
+                    println!("{hits} of 8 seeds");
+                    assert!(hits >= 6, "{hits} of 8 seeds");
+                }
+
+                #[test]
+                fn the_ai_wastes_a_mutavault() {
+                    let hits = seeds_that_destroy(MUTAVAULT, AiDifficulty::$difficulty);
+                    println!("{hits} of 8 seeds");
+                    assert!(hits >= 6, "{hits} of 8 seeds");
+                }
+
+                #[test]
+                fn the_ai_picks_the_bazaar_over_a_dual() {
+                    let hits = seeds_that_target_the_bazaar(AiDifficulty::$difficulty);
+                    println!("{hits} of 8 seeds");
+                    assert!(hits >= 7, "{hits} of 8 seeds");
+                }
+            }
+        )*};
+    }
+
+    played! {
+        very_easy: VeryEasy;
+        easy: Easy;
+        medium: Medium;
+        hard: Hard;
+        very_hard: VeryHard;
+        cedh: CEDH;
     }
 }

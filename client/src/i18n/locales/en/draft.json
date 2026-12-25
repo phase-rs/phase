@@ -163,6 +163,18 @@
     "draftSet": "Draft {{name}}",
     "fillRemaining_one": "Fill the last pack with {{name}}",
     "fillRemaining_other": "Fill the remaining {{count}} packs with {{name}}",
+    "searchPlaceholder": "Search sets or codes",
+    "filterLabel": "Filter sets",
+    "noMatches": "No sets match.",
+    "categories": {
+      "all": "All",
+      "recent": "Recent",
+      "standard": "Standard",
+      "masters": "Masters",
+      "remastered": "Remastered"
+    },
+    "fillTile": "Fill {{count}}",
+    "fillOpenPacks": "Fill {{count}} open packs with {{name}}",
     "startDraft": "Start Draft",
     "startSealed": "Start Sealed"
   },
@@ -301,6 +313,7 @@
     "inspector": { "rail": "Card and Deck", "stats": "Stats", "empty": "Hover or focus a card to inspect it." },
     "phoneLayout": { "tabs": "Tabs", "drawer": "Drawer" },
     "drawer": { "label": "Deck", "view": "View deck", "done": "Done" },
+    "picks": { "label": "Your picks", "pending": "Reading your picks…", "unavailable": "Pick statistics are unavailable." },
     "stacks": { "rail": "Deck summary", "otherLands": "Other lands" },
     "filters": {
       "label": "Filters",
