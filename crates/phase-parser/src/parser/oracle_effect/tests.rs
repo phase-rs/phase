@@ -30,14 +30,14 @@ use crate::types::ability::{
     CardSelectionMode, CastCostModifier, CastManaObjectScope, CastManaSpentMetric, ChooseOneOfKind,
     CommanderOwnership, CopyRecipient, CostCategory, CountBinding, CounterTransferMode,
     DefinitionOrigin, DigRestOrder, DigRestRemainder, DigSource, ExcessRecipient,
-    ForEachCategoryAction, LibraryShuffleMode, ModalChoice, PerpetualModification, PileSource,
-    PossessionAxis, QuantityModification, RepeatContinuation, RuntimeHandler, SeatDirection,
-    TurnJournalKind, VoteTally, VoteVisibility, VoterScope,
+    ForEachCategoryAction, LibraryShuffleMode, ModalChoice, Parity, ParitySource,
+    PerpetualModification, PileSource, PossessionAxis, QuantityModification, RepeatContinuation,
+    RuntimeHandler, SeatDirection, TurnJournalKind, VoteTally, VoteVisibility, VoterScope,
 };
-use crate::types::ability::{DamageChannel, NumberQuality, Parity, UnlessPayScaling};
+use crate::types::ability::{DamageChannel, NumberQuality, UnlessPayScaling};
 use crate::types::ability_visit::{nodes, DefinitionNode};
 use crate::types::card_type::{CoreType, SubtypeSet};
-use crate::types::mana::{CouldProduceMeasure, ManaCost, ManaCostShard};
+use crate::types::mana::{CouldProduceMeasure, ManaCost, ManaCostShard, ManaType};
 use crate::types::statics::CostModifyMode;
 
 #[test]
@@ -124785,6 +124785,80 @@ fn assert_each_player_fanout(
     );
 }
 
+/// SHAPE — CR 601.2c + CR 608.2d: only the exile declares targets.
+#[test]
+fn desecrate_reality_gates_only_the_resolution_choice() {
+    let parsed = parse_oracle_text(
+        r#"For each opponent, exile up to one target permanent that player controls with an even mana value. (Zero is even.)
+Adamant — If at least three colorless mana was spent to cast this spell, return a permanent card with an odd mana value from your graveyard to the battlefield."#,
+        "Desecrate Reality",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let [exile, return_card] = parsed.abilities.as_slice() else {
+        panic!("expected two spell instructions: {parsed:#?}");
+    };
+    for root in [exile, return_card] {
+        assert_eq!(root.kind, AbilityKind::Spell);
+        assert!(root.sub_ability.is_none() && root.else_ability.is_none());
+        assert_eq!(root.player_scope, None);
+        assert_eq!(root.repeat_for, None);
+        assert!(!root.optional);
+    }
+    let parity = |value| FilterProp::ManaValueParity {
+        parity: ParitySource::Fixed(value),
+    };
+    assert!(matches!(exile.effect.as_ref(), Effect::ChangeZone {
+        origin: None, destination: Zone::Exile, target, ..
+    } if *target == TargetFilter::Typed(TypedFilter::permanent()
+        .controller(ControllerRef::TargetPlayer)
+        .properties(vec![parity(Parity::Even)]))));
+    assert_eq!(exile.target_choice_timing, TargetChoiceTiming::Stack);
+    assert_eq!(
+        exile.multi_target,
+        Some(MultiTargetSpec::bounded(
+            0,
+            QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::Opponent
+                },
+            }
+        ))
+    );
+    assert_eq!(exile.condition, None);
+    assert!(matches!(return_card.effect.as_ref(), Effect::ChangeZone {
+        origin: Some(Zone::Graveyard), destination: Zone::Battlefield, target, ..
+    } if *target == TargetFilter::Typed(TypedFilter::permanent()
+        .controller(ControllerRef::You)
+        .properties(vec![parity(Parity::Odd), FilterProp::InZone { zone: Zone::Graveyard }]))));
+    assert_eq!(
+        return_card.target_choice_timing,
+        TargetChoiceTiming::Resolution
+    );
+    assert_eq!(return_card.multi_target, None);
+    assert_eq!(
+        return_card.condition,
+        Some(AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::ManaSpentToCast {
+                    scope: CastManaObjectScope::SelfObject,
+                    metric: CastManaSpentMetric::OfColor {
+                        color: ManaType::Colorless
+                    },
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 3 },
+        })
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+}
+
 #[test]
 fn each_player_target_fanout_parser_parity_rows() {
     use sha2::{Digest, Sha256};
@@ -124797,14 +124871,6 @@ Whenever a creature deals combat damage to a player, if that player controls one
             ["Enchantment"].as_slice(),
             [].as_slice(),
             "9b85b0fa80da453fa51e83626d52e7c1984758b1ed8bedb820871b584314c38e",
-        ),
-        (
-            "Desecrate Reality",
-            r#"For each opponent, exile up to one target permanent that player controls with an even mana value. (Zero is even.)
-Adamant — If at least three colorless mana was spent to cast this spell, return a permanent card with an odd mana value from your graveyard to the battlefield."#,
-            ["Instant"].as_slice(),
-            [].as_slice(),
-            "c4d278c9e7b6227a018e2ff1255545f3288dbf30ea6bd6a2d36faa8d5d214b03",
         ),
         (
             "Krenko's Buzzcrusher",
