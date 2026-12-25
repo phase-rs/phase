@@ -809,9 +809,10 @@ async function playForest(page: Page, index: number, height: number): Promise<Ga
       document.querySelectorAll<HTMLElement>("[data-hand-card]").forEach((card) => {
         if (card.dataset.objectId !== String(forest)) {
           others.push(Math.round(place(card).left - middle));
-          // Where it is painted, transforms included.
+          // Where it is painted, transforms included, from the hand's middle: its edges move when a card leaves.
           const face = card.querySelector("[data-hand-card-face]")!.getBoundingClientRect();
-          faces.push(face.left + face.width / 2 - hand.getBoundingClientRect().left);
+          const box = hand.getBoundingClientRect();
+          faces.push(face.left + face.width / 2 - (box.left + box.width / 2));
           return;
         }
         fading = true;
