@@ -13,8 +13,9 @@ use crate::game::mana_sources;
 use crate::game::mulligan;
 use crate::game::play_trace::AnswerOptionality;
 use crate::types::ability::{
-    ChoiceType, ChooseFromZoneConstraint, CounterCostSelection, ObjectSelectionCardinality,
-    SharedQuality, SharedQualityRelation, TapCreaturesSelectionMode, TargetRef,
+    ChoiceType, ChooseFromZoneConstraint, CoinFlipResult, CounterCostSelection,
+    ObjectSelectionCardinality, SharedQuality, SharedQualityRelation, TapCreaturesSelectionMode,
+    TargetRef,
 };
 use crate::types::actions::{
     CastChoice, GameAction, LearnOption, MulliganChoice, OutsideGameSelection,
@@ -1457,32 +1458,17 @@ pub fn candidate_actions_broad_with_probe(
                 )
             })
             .collect(),
-        WaitingFor::CoinFlipKeepChoice {
-            player,
-            results,
-            keep_count,
-            ..
-        } => {
-            // CR 705.1 + CR 614.1a: Krark's Thumb keep choice. `keep_count` is
-            // always 1 for the only consumer today, so each candidate keeps a
-            // single index. (Generalization: enumerate C(results.len(),
-            // keep_count) combos if a multi-keep effect is ever added.)
-            if *keep_count == 1 {
-                (0..results.len())
-                    .map(|index| {
-                        candidate(
-                            GameAction::SelectCoinFlips {
-                                keep_indices: vec![index],
-                            },
-                            TacticalClass::Selection,
-                            Some(*player),
-                        )
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            }
-        }
+        // CR 705.1 + CR 614.1a: Krark's Thumb keep choice, one coin per set.
+        WaitingFor::CoinFlipKeepChoice { player, sets, .. } => coin_keep_variants(sets)
+            .into_iter()
+            .map(|keep_indices| {
+                candidate(
+                    GameAction::SelectCoinFlips { keep_indices },
+                    TacticalClass::Selection,
+                    Some(*player),
+                )
+            })
+            .collect(),
         WaitingFor::DieKeepChoice {
             player,
             ignorable_indices,
@@ -7309,6 +7295,49 @@ fn permute_objects_into(
     }
 }
 
+/// The most candidates a keep choice over several sets of coins offers.
+const MAX_COIN_KEEP_VARIANTS: usize = 16;
+
+/// CR 705.1 + CR 614.1a: the keep choices worth searching. A choice matters only in how
+/// many flips are won, apart from the order of their branches, so with several sets
+/// each candidate keeps a win in the first `wins` sets that offer one and a loss in the
+/// others: all wins first, then fewer, in even steps if there are too many. One set
+/// offers each of its coins.
+fn coin_keep_variants(sets: &[Vec<CoinFlipResult>]) -> Vec<Vec<usize>> {
+    if let [coins] = sets {
+        return (0..coins.len()).map(|index| vec![index]).collect();
+    }
+    let keep_wins = |wins: usize| {
+        let mut wins_left = wins;
+        sets.iter()
+            .map(|coins| {
+                let coin = |wanted| coins.iter().position(|result| *result == wanted);
+                match (coin(CoinFlipResult::Won), coin(CoinFlipResult::Lost)) {
+                    (Some(_), Some(lost)) if wins_left == 0 => lost,
+                    (Some(won), Some(_)) => {
+                        wins_left -= 1;
+                        won
+                    }
+                    // Every coin of the set agrees.
+                    (Some(index), None) | (None, Some(index)) => index,
+                    (None, None) => 0,
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let mixed = sets
+        .iter()
+        .filter(|coins| {
+            coins.contains(&CoinFlipResult::Won) && coins.contains(&CoinFlipResult::Lost)
+        })
+        .count();
+    let steps = mixed.min(MAX_COIN_KEEP_VARIANTS - 1);
+    (0..=steps)
+        .rev()
+        .map(|step| keep_wins((step * mixed).checked_div(steps).unwrap_or(0)))
+        .collect()
+}
+
 /// CR 706.6: The die-roll ignore submissions to offer for a `DieKeepChoice`.
 ///
 /// Enumerates `C(ignorable, ignore_count)` under the shared selection caps, so a
@@ -8072,6 +8101,32 @@ fn lethal_first_distribution(
 
 #[cfg(test)]
 mod tests {
+    /// CR 705.1 + CR 614.1a: one flip offers each of its coins; several flips offer one
+    /// choice per number of wins, most wins first, and at most 16 of them.
+    #[test]
+    fn coin_keep_variants_cover_the_reachable_win_counts() {
+        use super::{coin_keep_variants, CoinFlipResult, MAX_COIN_KEEP_VARIANTS};
+        use CoinFlipResult::{Lost, Won};
+
+        assert_eq!(coin_keep_variants(&[vec![Won, Won, Lost]]), [[0], [1], [2]]);
+        assert_eq!(
+            coin_keep_variants(&[vec![Lost, Won], vec![Lost, Lost], vec![Won, Lost]]),
+            [[1, 0, 0], [1, 0, 1], [0, 0, 1]]
+        );
+        assert_eq!(
+            coin_keep_variants(&[vec![Won, Won], vec![Lost, Lost]]),
+            [[0, 0]]
+        );
+        let many = vec![vec![Won, Lost]; 31];
+        let wins: Vec<_> = coin_keep_variants(&many)
+            .iter()
+            .map(|kept| kept.iter().filter(|&&index| index == 0).count())
+            .collect();
+        assert_eq!(wins.len(), MAX_COIN_KEEP_VARIANTS);
+        assert_eq!((wins[0], wins[15]), (31, 0));
+        assert!(wins.windows(2).all(|pair| pair[0] > pair[1]));
+    }
+
     #[test]
     fn legal_actions_prune_total_mana_value_return_combinations() {
         use crate::game::scenario::{GameScenario, P0};

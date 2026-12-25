@@ -176,13 +176,22 @@ pub fn object_has_effective_keyword_kind(
 
 /// CR 702.61a: True when any spell on the stack has split second. While true,
 /// players can't cast spells or activate abilities that aren't mana abilities.
+/// CR 608.2n: `resolve_top` pops the resolving spell out of `state.stack` into
+/// `state.resolving_stack_entry` while it is still on the stack; include that
+/// carrier while `resolving_spell_is_still_on_the_stack` says it is still there
+/// (left-stack/recast cases are handled by that authority).
 pub fn stack_has_split_second(state: &GameState) -> bool {
-    state.stack.iter().any(|entry| {
+    let has_split_second = |id: ObjectId| {
         state
             .objects
-            .get(&entry.id)
+            .get(&id)
             .is_some_and(|obj| has_keyword(obj, &Keyword::SplitSecond))
-    })
+    };
+    state.stack.iter().any(|entry| has_split_second(entry.id))
+        || state.resolving_stack_entry.as_ref().is_some_and(|entry| {
+            super::stack::resolving_spell_is_still_on_the_stack(state, entry.id)
+                && has_split_second(entry.id)
+        })
 }
 
 pub fn effective_flashback_cost(state: &GameState, object_id: ObjectId) -> Option<FlashbackCost> {
@@ -463,17 +472,19 @@ fn effective_keyword_for_object(
 
 /// CR 113.2c + CR 601.2b: the casting methods whose cast elects one keyword
 /// instance — a card can have several distinct instances of that keyword
-/// (Deep Analysis' printed flashback and Lier's granted one), each its own
-/// alternative cost, and the caster announces which one they pay. `Some` of
+/// (Deep Analysis' printed flashback and Lier's granted one; Mechanozoa's
+/// printed warp and Tannuk's granted one), each its own alternative cost, and
+/// the caster announces which one they pay. `Some` of
 /// the keyword kind for those methods; `None` for every other method, which
 /// keeps its single-instance read.
 pub fn instance_elected_kind(variant: CastingVariant) -> Option<KeywordKind> {
     match variant {
-        CastingVariant::Flashback | CastingVariant::Escape => variant.cast_keyword(),
+        CastingVariant::Flashback | CastingVariant::Escape | CastingVariant::Warp => {
+            variant.cast_keyword()
+        }
         CastingVariant::Normal
         | CastingVariant::Adventure
         | CastingVariant::Omen
-        | CastingVariant::Warp
         | CastingVariant::Retrace
         | CastingVariant::Harmonize
         | CastingVariant::Mayhem
@@ -529,16 +540,20 @@ pub(crate) fn default_keyword_instance(
 pub fn has_alternative_cost_instance_choice(state: &GameState, object_id: ObjectId) -> bool {
     let effective =
         crate::game::off_zone_characteristics::effective_off_zone_keywords(state, object_id);
-    [CastingVariant::Flashback, CastingVariant::Escape]
-        .into_iter()
-        .filter_map(instance_elected_kind)
-        .any(|kind| {
-            effective
-                .iter()
-                .filter(|keyword| keyword.kind() == kind)
-                .count()
-                > 1
-        })
+    [
+        CastingVariant::Flashback,
+        CastingVariant::Escape,
+        CastingVariant::Warp,
+    ]
+    .into_iter()
+    .filter_map(instance_elected_kind)
+    .any(|kind| {
+        effective
+            .iter()
+            .filter(|keyword| keyword.kind() == kind)
+            .count()
+            > 1
+    })
 }
 
 /// CR 113.2c: every effective instance of `kind` on `object_id`, in keyword-list
