@@ -123,6 +123,7 @@ pub(crate) fn test_set_meta(
         release_date: super::set_catalog::ReleaseDate::parse(release_date),
         set_type: Some(set_type.to_string()),
         is_online_only: false,
+        is_universes_beyond: false,
         parent_code: None,
     }
 }

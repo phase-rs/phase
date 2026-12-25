@@ -21,6 +21,7 @@ fn msh_catalog() -> SetCatalog {
             release_date: ReleaseDate::parse("2026-06-26"),
             set_type: Some(set_type.into()),
             is_online_only: false,
+            is_universes_beyond: false,
             parent_code: None,
         });
     }

@@ -83,6 +83,8 @@ pub struct SetMeta {
     pub release_date: Option<ReleaseDate>,
     pub set_type: Option<String>,
     pub is_online_only: bool,
+    /// MTGJSON `isUniversesBeyond`: the set is a Universes Beyond product.
+    pub is_universes_beyond: bool,
     pub parent_code: Option<String>,
 }
 
@@ -140,6 +142,8 @@ struct SetListRawEntry {
     #[serde(default)]
     is_online_only: bool,
     #[serde(default)]
+    is_universes_beyond: bool,
+    #[serde(default)]
     parent_code: Option<String>,
 }
 
@@ -171,6 +175,7 @@ pub fn load_set_catalog_from_path(path: &Path) -> Result<SetCatalog, String> {
                 release_date: entry.release_date.as_deref().and_then(ReleaseDate::parse),
                 set_type: entry.set_type,
                 is_online_only: entry.is_online_only,
+                is_universes_beyond: entry.is_universes_beyond,
                 parent_code: entry.parent_code.map(|c| c.to_uppercase()),
             },
         );
@@ -231,10 +236,27 @@ mod tests {
             release_date: ReleaseDate::parse("2026-06-26"),
             set_type: Some("expansion".into()),
             is_online_only: false,
+            is_universes_beyond: false,
             parent_code: None,
         };
         assert!(!meta.is_released_as_of(ReleaseDate::parse("2026-06-25").unwrap()));
         assert!(meta.is_released_as_of(ReleaseDate::parse("2026-06-26").unwrap()));
         assert!(meta.is_released_as_of(ReleaseDate::parse("2026-06-30").unwrap()));
+    }
+
+    #[test]
+    fn set_list_flags_universes_beyond_sets() {
+        let json = r#"{"data":[
+            {"code":"LTR","name":"The Lord of the Rings: Tales of Middle-earth","releaseDate":"2023-06-23","type":"expansion","isUniversesBeyond":true},
+            {"code":"FDN","name":"Foundations","releaseDate":"2024-11-15","type":"core"}
+        ]}"#;
+        let dir = std::env::temp_dir().join(format!("set-catalog-ub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("SetList.json");
+        std::fs::write(&path, json).unwrap();
+        let catalog = load_set_catalog_from_path(&path).unwrap();
+        assert!(catalog.get("LTR").unwrap().is_universes_beyond);
+        assert!(!catalog.get("FDN").unwrap().is_universes_beyond);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
