@@ -299,6 +299,31 @@ const hasVisible = (call: RendererCall, name: string) =>
 
 const flightRenders = () => calls("render").filter((call) => hasVisible(call, "card-flight"));
 
+function visibleDust(call: RendererCall | undefined) {
+  return call?.children?.filter((child) => child.name === "landing-dust" && child.visible) ?? [];
+}
+
+function dustRenders() {
+  return calls("render").filter((call) => hasVisible(call, "landing-dust"));
+}
+
+function dustSpecks(): number | undefined {
+  const call = [...calls("render")].reverse().find((entry) => hasVisible(entry, "landing-dust"));
+  if (!call) return undefined;
+  return visibleDust(call).reduce(
+    (total, child) => total + (child.object as Points).geometry.getAttribute("position").count,
+    0,
+  );
+}
+
+function dustClouds(): number {
+  return new Set(dustRenders().flatMap((call) => visibleDust(call).map((child) => child.object))).size;
+}
+
+function noDustSeen(): boolean {
+  return !calls("render").some((call) => hasVisible(call, "landing-dust"));
+}
+
 function veiled(objectId: number) {
   return useAnimationStore.getState().flightVeiledObjectIds.has(objectId);
 }
@@ -1159,13 +1184,22 @@ describe("CardVfxLayer present contract", () => {
         lastCommittedSeq: state.lastCommittedSeq + 1,
       }));
     });
-    await advance(RESOLVE_FLIGHT_MS + SETTLE_MS + 5 * FRAME_MS);
+    // Under the veil, in the middle of the settle: nothing has been kicked up yet.
+    await advance(RESOLVE_FLIGHT_MS + 3 * FRAME_MS);
+    expect(veiled(X)).toBe(true);
+    expect(noDustSeen()).toBe(true);
+
+    await advance(SETTLE_MS + 5 * FRAME_MS);
     expect(veiled(X)).toBe(false);
 
-    const dustRenders = calls("render").filter((call) => hasVisible(call, "landing-dust"));
-    expect(dustRenders.length > 0).toBe(dusty);
+    // The mana value is absent, so the default landing raises 70 specks.
+    expect(dustRenders().length > 0).toBe(dusty);
+    if (dusty) {
+      expect(dustClouds()).toBe(1);
+      expect(dustSpecks()).toBe(70);
+    }
     // One landing, one dust cloud; it clears itself and the loop goes idle.
-    for (const call of dustRenders) {
+    for (const call of dustRenders()) {
       expect(call.children?.filter((child) => child.name === "landing-dust")).toHaveLength(1);
     }
     await advance(1000);
@@ -1776,31 +1810,6 @@ describe("CardVfxLayer landing dust", () => {
   const TOUCHDOWN_FRAME = Math.ceil(BOARD_LAND_MS / FRAME_MS);
   const RELEASE_FRAME = Math.ceil((BOARD_LAND_MS + BOARD_LAND_PRESS_MS) / FRAME_MS);
 
-  function visibleDust(call: RendererCall | undefined) {
-    return call?.children?.filter((child) => child.name === "landing-dust" && child.visible) ?? [];
-  }
-
-  function dustRenders() {
-    return calls("render").filter((call) => hasVisible(call, "landing-dust"));
-  }
-
-  function dustSpecks(): number | undefined {
-    const call = [...calls("render")].reverse().find((entry) => hasVisible(entry, "landing-dust"));
-    if (!call) return undefined;
-    return visibleDust(call).reduce(
-      (total, child) => total + (child.object as Points).geometry.getAttribute("position").count,
-      0,
-    );
-  }
-
-  function dustClouds(): number {
-    return new Set(dustRenders().flatMap((call) => visibleDust(call).map((child) => child.object))).size;
-  }
-
-  function noDustSeen(): boolean {
-    return !calls("render").some((call) => hasVisible(call, "landing-dust"));
-  }
-
   function seedTable(
     objectId: number,
     { manaValue, controller = 0, players = [0, 1] as number[], isToken = false }:
@@ -1904,6 +1913,21 @@ describe("CardVfxLayer landing dust", () => {
     expect(noDustSeen()).toBe(true);
   });
 
+  it("visibly lands a board flight at reduced tier with no dust", async () => {
+    const { present } = await readyLayer({ tier: "reduced" });
+    const { complete, classic } = await boardLanding(present, { id: X, name: "Colossal Dreadmaw", manaValue: 6 });
+    expect(flightRenders().length).toBeGreaterThan(0);
+    await frames(RELEASE_FRAME - 1);
+    const arrived = last(flightRenders())?.children?.find((child) => child.name === "card-flight");
+    expect(arrived?.position).toEqual([260, -340, 0]);
+    expect(complete).not.toHaveBeenCalled();
+    await frames(1);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(classic).not.toHaveBeenCalled();
+    await frames(8);
+    expect(noDustSeen()).toBe(true);
+  });
+
   it("raises seat 1's own permanent dust on touchdown in a 3-player split board", async () => {
     const split = document.createElement("div");
     split.setAttribute("data-split-seats", "");
@@ -1964,7 +1988,13 @@ describe("CardVfxLayer landing dust", () => {
       const { present } = await readyLayer();
 
       const { classic } = await presentArrival(present, arrival);
-      await advance(RESOLVE_FLIGHT_MS + SETTLE_MS + 10 * FRAME_MS);
+      // Still squashing in its settle under the veil: dust waits for the release.
+      await advance(RESOLVE_FLIGHT_MS + 3 * FRAME_MS);
+      expect(veiled(X)).toBe(true);
+      expect(noDustSeen()).toBe(true);
+
+      await advance(SETTLE_MS + 5 * FRAME_MS);
+      expect(veiled(X)).toBe(false);
       expect(classic).not.toHaveBeenCalled();
       expect(dustSpecks()).toBe(arrival.specks);
       expect(dustClouds()).toBe(1);
@@ -1981,12 +2011,32 @@ describe("CardVfxLayer landing dust", () => {
       split.appendChild(pane);
       pane.appendChild(anchor({ "data-permanent-card": String(X) }, 300, 400));
       document.body.appendChild(anchor({ "data-play-surface": "1" }, 50, 400));
+      const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
       const { present } = await readyLayer();
+      const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene;
+      const releases: string[] = [];
+      const start = scene.startCardFlight.bind(scene);
+      vi.spyOn(scene, "startCardFlight").mockImplementation((request) => {
+        const onRelease = request.onRelease;
+        request.onRelease = (reason) => {
+          releases.push(reason);
+          onRelease(reason);
+        };
+        return start(request);
+      });
 
       const { classic } = await presentArrival(present, arrival, 2);
       expect(veiled(X)).toBe(true);
       expect(flightRenders().length).toBeGreaterThan(0);
-      await advance(RESOLVE_FLIGHT_MS + SETTLE_MS + 10 * FRAME_MS);
+      // The flight reaches its destination and squashes through the settle
+      // under the veil; only the settle's end releases it, with a land.
+      await advance(RESOLVE_FLIGHT_MS + 3 * FRAME_MS);
+      expect(veiled(X)).toBe(true);
+      expect(unveilSpy).not.toHaveBeenCalled();
+      expect(releases).toEqual([]);
+
+      await advance(SETTLE_MS + 5 * FRAME_MS);
+      expect(releases).toEqual(["land"]);
       expect(unveilSpy).toHaveBeenCalledWith(X);
       expect(veiled(X)).toBe(false);
       expect(classic).not.toHaveBeenCalled();

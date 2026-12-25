@@ -263,6 +263,27 @@ it("calls onTouchdown once at a resolve-permanent touchdown, never for a cast, a
   expect(aborted.touchdowns).toEqual([]);
 });
 
+it("touches down once before releasing when a board flight's next frame skips the whole press", () => {
+  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: 6 } } }) });
+  const harness = fly(
+    { from: "Stack", to: "Battlefield", ownerId: 0 },
+    {
+      aim: () => own(TO),
+      board: { mode: "resolve-permanent", complete: vi.fn(), signal: new AbortController().signal },
+    },
+  );
+  harness.frame(0);
+  harness.frame(BOARD_LAND_MS - 1);
+  expect(harness.touchdowns).toEqual([]);
+  expect(harness.releases).toEqual([]);
+
+  // Past touchdown and the whole press in one jump: the touchdown must still
+  // be reported before the release ends the flight.
+  expect(harness.frame(BOARD_LAND_MS + BOARD_LAND_PRESS_MS + 1)).toBe(false);
+  expect(harness.touchdowns).toEqual([{ power: 1.6, pressX: 1.04, pressY: 0.93, specks: 150, dust: true }]);
+  expect(harness.releases).toEqual(["land"]);
+});
+
 it.each<CardVfxTier>(["full", "reduced"])(
   "calls board.onFirstFrame once on the first drawn frame at %s quality",
   (tier) => {
