@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAnimationStore } from "../../../../stores/animationStore.ts";
 import { type DiceRollPayload, useUiStore } from "../../../../stores/uiStore.ts";
+import { markSeatReplay, sendPressCancel } from "../../../board/seatActivation.ts";
 import { createQuietTurns, HOVER_QUIET_MS, MISSED_QUIET_MS, PATIENCE_MS, QUIET_MS, type QuietTurns } from "../quietTurns.ts";
 
 const FRAMES_MS = 40;
@@ -252,6 +253,32 @@ describe("quiet turns", () => {
     field.blur();
     await pass(600);
     expect(settled).not.toHaveBeenCalled();
+  });
+
+  it("keep a press held when the app calls off its own stale press", async () => {
+    const card = document.body.appendChild(document.createElement("div"));
+    card.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, pointerType: "touch", isPrimary: true }));
+    const settled = asked();
+    sendPressCancel([card], { pointerId: 1, pointerType: "touch", isPrimary: true });
+    await pass(600);
+    expect(settled).not.toHaveBeenCalled();
+  });
+
+  it("take no hold from a press that a seat replays", async () => {
+    const real = new PointerEvent("pointerdown", { pointerId: 1, pointerType: "touch", isPrimary: true });
+    const replay = new PointerEvent("pointerdown", { pointerId: 1, pointerType: "touch", isPrimary: true });
+    markSeatReplay(replay, real);
+    window.dispatchEvent(replay);
+    const settled = asked();
+    await pass(QUIET_MS + FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it("hold no Caps Lock, which gets no keyup until it is turned off", async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "CapsLock", code: "CapsLock" }));
+    const settled = asked();
+    await pass(QUIET_MS + FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
   });
 
   it("let a key go under another character, as with Shift lifted first", async () => {

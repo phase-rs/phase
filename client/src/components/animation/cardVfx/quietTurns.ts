@@ -6,6 +6,7 @@
 import { cardsInMotion, isOverlayMutation } from "../../../hooks/useLiveElementRects.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
+import { isPressCancel, seatReplayOf } from "../../board/seatActivation.ts";
 
 /** How long the board rests after a press, a key, a scroll or a movement. */
 export const QUIET_MS = 300;
@@ -58,7 +59,9 @@ export function createQuietTurns(effectMissed: () => boolean): QuietTurns {
   const onPress = () => {
     pressedAt = performance.now();
   };
+  // A seat replays presses from its still picture, maybe after the finger has lifted: the real ones were seen as they came.
   const onPointerDown = (event: PointerEvent) => {
+    if (seatReplayOf(event)) return;
     if (event.isPrimary) {
       for (const [id, type] of heldPointers) {
         if (type === event.pointerType) heldPointers.delete(id);
@@ -67,16 +70,21 @@ export function createQuietTurns(effectMissed: () => boolean): QuietTurns {
     heldPointers.set(event.pointerId, event.pointerType);
   };
   const onPointerRelease = (event: PointerEvent) => {
-    heldPointers.delete(event.pointerId);
+    // The app calls off a stale press of its own while the finger may still be down.
+    if (!isPressCancel(event) && !seatReplayOf(event)) heldPointers.delete(event.pointerId);
     onPress();
   };
   // By the physical key: with Shift lifted first, the same key lets go under another character.
   const keyOf = (event: KeyboardEvent) => event.code || event.key;
   const onKeyDown = (event: KeyboardEvent) => {
-    heldKeys.add(keyOf(event));
+    // macOS sends Caps Lock no keyup until it is turned off.
+    if (event.key === "CapsLock") onPress();
+    else heldKeys.add(keyOf(event));
   };
   const onKeyUp = (event: KeyboardEvent) => {
     if (event.key === "Meta") heldKeys.clear();
+    // Windows may send one keyup for both Shift keys.
+    else if (event.key === "Shift") { heldKeys.delete("ShiftLeft"); heldKeys.delete("ShiftRight"); heldKeys.delete("Shift"); }
     else heldKeys.delete(keyOf(event));
     onPress();
   };
@@ -105,7 +113,7 @@ export function createQuietTurns(effectMissed: () => boolean): QuietTurns {
   window.addEventListener("keyup", onKeyUp, { capture: true, passive: true });
   window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
   // Not in the capture phase: there, every element that loses focus would count, as a press moves focus.
-  window.addEventListener("blur", releaseAll);
+  window.addEventListener("blur", releaseAll, { capture: false, passive: true });
   document.addEventListener("visibilitychange", onVisibilityChange, { capture: true, passive: true });
   // JavaScript springs move a card by writing its style every frame, which no
   // animation API reports.
@@ -188,7 +196,7 @@ export function createQuietTurns(effectMissed: () => boolean): QuietTurns {
       window.removeEventListener("keydown", onKeyDown, { capture: true });
       window.removeEventListener("keyup", onKeyUp, { capture: true });
       window.removeEventListener("pointermove", onPointerMove, { capture: true });
-      window.removeEventListener("blur", releaseAll);
+      window.removeEventListener("blur", releaseAll, { capture: false });
       document.removeEventListener("visibilitychange", onVisibilityChange, { capture: true });
     },
   };
