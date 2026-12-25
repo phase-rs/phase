@@ -47,7 +47,7 @@ export const presentGroupedDamageFlurry: Choreography = (effect, context) => {
     landOnTimer();
     return;
   }
-  classic.particles.damageFlurry(origins, to, hit_count, total_damage + (effect.prevented ?? 0), impactDelay);
+  classic.particles.damageFlurry(origins, to, hit_count, total_damage, impactDelay);
   if (!hurts) {
     landOnTimer();
     return;

@@ -272,6 +272,8 @@ export interface ParticleEffectsPresenter {
   slamImpact(x: number, y: number, amount: number): void;
   forgeStrike(x: number, y: number, strength: number): void;
   forgeHeat(x: number, y: number, durationMs: number): void;
+  /** `hitCount` sets the projectiles; `totalDamage`, what landed, sizes the
+   *  impact, and at 0 there is none. */
   damageFlurry(
     fromPoints: Point[],
     to: Point,
