@@ -444,8 +444,8 @@ describe("a card on the board stays live", () => {
     expect(face).toHaveAttribute(RING_ATTRIBUTE);
     expect(face).toHaveAttribute(TURNING_ATTRIBUTE);
     expect(copy(TRICKSTER)).not.toBeNull();
-    expect(face.style.getPropertyValue("--turn-hit-outset")).toBe("-6px");
-    expect(face.style.getPropertyValue("--turn-hit-clip")).toContain("M106 106h106v56h-106Z");
+    expect(face.style.getPropertyValue("--turn-hit-outset")).toBe("-3px");
+    expect(face.style.getPropertyValue("--turn-hit-clip")).toContain("M100 100h106v56h-106Z");
   });
 
   it("leaves the attack arrow still while Moonmist turns the attacker over", async () => {

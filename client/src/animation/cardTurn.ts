@@ -283,8 +283,8 @@ function drawOverhang(tile: HTMLElement, measured: Overhang, sx: number, sy: num
   const px = (value: number) => Math.round(value * 100) / 100;
   const width = measured.width * sx;
   const height = measured.height * sy;
-  const radius = px(measured.radius * Math.min(sx, sy));
-  const out = measured.out * Math.max(sx, sy);
+  const radius = px(measured.radius);
+  const { out } = measured;
   // The tile's own rounded corners, then each mark, all drawn clockwise so they add up.
   const near = px(out);
   const right = px(out + width);
@@ -293,8 +293,17 @@ function drawOverhang(tile: HTMLElement, measured: Overhang, sx: number, sy: num
   const face = `M${px(near + radius)} ${near}H${px(right - radius)}${corner(right, near + radius)}`
     + `V${px(bottom - radius)}${corner(right - radius, bottom)}H${px(near + radius)}${corner(near, bottom - radius)}`
     + `V${px(near + radius)}${corner(near + radius, near)}Z`;
-  const rects = measured.boxes.map((box) =>
-    `M${px(out + box.left * sx)} ${px(out + box.top * sy)}h${px(box.width * sx)}v${px(box.height * sy)}h${px(-box.width * sx)}Z`);
+  // A mark that sticks out keeps its overhang: it is set a fixed distance past the tile's edge.
+  // Only its own size follows the card.
+  const along = (start: number, size: number, drawn: number, from: number, to: number, scale: number) =>
+    start < 0 ? start : start + size > from ? to + (start + size - from) - drawn : start * scale;
+  const rects = measured.boxes.map((box) => {
+    const w = box.width * sx;
+    const h = box.height * sy;
+    const x = along(box.left, box.width, w, measured.width, width, sx);
+    const y = along(box.top, box.height, h, measured.height, height, sy);
+    return `M${px(out + x)} ${px(out + y)}h${px(w)}v${px(h)}h${px(-w)}Z`;
+  });
   tile.style.setProperty("--turn-hit-outset", `${px(-out)}px`);
   tile.style.setProperty("--turn-hit-clip", `path("${face}${rects.join("")}")`);
 }
