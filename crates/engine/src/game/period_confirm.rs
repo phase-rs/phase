@@ -3487,7 +3487,14 @@ fn replay_cycle_judged(
     let passers = seats(replay).len();
     let mut stacked: BTreeSet<ObjectId> = replay.stack.iter().map(|entry| entry.id).collect();
     let mut pushed = 0;
+    let exp_t = std::time::Instant::now();
+    let (mut exp_rounds, mut exp_done, mut exp_done_beat) = (Vec::new(), 0usize, 0usize);
     for beat in 0.. {
+        let exp_now = done.iter().filter(|made| **made).count();
+        if exp_now != exp_done {
+            exp_done = exp_now;
+            exp_done_beat = beat;
+        }
         if let Some(reveal) = end.reveal.borrow_mut().as_mut() {
             match reveal {
                 Reveal::Watch { hidden, last } => {
@@ -3534,6 +3541,20 @@ fn replay_cycle_judged(
         // once per seat for each entry it puts on the stack, up to `MAX_OBJECT_GROWTH` entries, so
         // draining them never ends it partway.
         if beat >= CYCLE_BEATS + passers * pushed.min(MAX_OBJECT_GROWTH) {
+            let pend: Vec<String> = items
+                .iter()
+                .zip(done.iter())
+                .filter(|(_, made)| !**made)
+                .map(|(item, _)| {
+                    format!(
+                        "{:?}/{:?}/play={}",
+                        item.action.variant_name(),
+                        item.point,
+                        item.play.is_some()
+                    )
+                })
+                .collect();
+            exp_log(format!("EXHAUST\tms={}\tbeat={}\titems={}\tmade={}\tlastmade={}\trounds={}\tfirstrounds={:?}\tpending={:?}\tstack={}\tdepth={}", exp_t.elapsed().as_millis(), beat, items.len(), exp_done, exp_done_beat, exp_rounds.len(), &exp_rounds[..exp_rounds.len().min(6)], pend, replay.stack.len(), end.depth));
             break;
         }
         if replay.game_end.is_some() || !end.admits(start, replay) {
@@ -3560,6 +3581,7 @@ fn replay_cycle_judged(
             if stop.is_some() {
                 last_priority = Some(replay.clone());
             } else if beat > 0 && end.reached(start, replay) {
+                exp_rounds.push(beat);
                 OUTCOMES.with(|record| {
                     if let Some(record) = record.borrow_mut().as_mut() {
                         end.came_round(replay, record);
@@ -3572,6 +3594,14 @@ fn replay_cycle_judged(
                     if let Some(judge) = judge.take() {
                         judge.finish(replay, end, None)?;
                     }
+                    exp_log(format!(
+                        "ROUND\tus={}\tbeat={}\titems={}\tlastmade={}\trounds={}",
+                        exp_t.elapsed().as_micros(),
+                        beat,
+                        items.len(),
+                        exp_done_beat,
+                        exp_rounds.len()
+                    ));
                     return Ok(performed);
                 }
             }
