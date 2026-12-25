@@ -6,7 +6,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../test/factories/gameStateFactory.ts";
-import { growsIntoTile, warmGrowPrintings } from "../growEligibility.ts";
+import { growsIntoTile, growVerdict, sameCardPicture, warmGrowPrintings } from "../growEligibility.ts";
 
 const scryfallMock = vi.hoisted(() => ({
   resident: new Map<string, PrintingEntry[]>(),
@@ -336,5 +336,45 @@ describe("warmGrowPrintings", () => {
     scryfallMock.getCardPrintings.mockRejectedValueOnce(new Error("shard unavailable"));
     expect(() => warmGrowPrintings(X)).not.toThrow();
     await Promise.resolve();
+  });
+});
+
+describe("growVerdict", () => {
+  it("returns unknown while an otherwise growable card's printings are not resident", () => {
+    useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(card()), battlefield: [X] }) });
+    scryfallMock.resident.clear();
+    expect(growVerdict(X, faceUrl(MODERN_ELVES))).toBe("unknown");
+  });
+
+  it("returns today for a face-down card even when its printings are not resident", () => {
+    const object = card({ face_down: true });
+    useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(object), battlefield: [X] }) });
+    scryfallMock.resident.clear();
+    expect(growVerdict(X, faceUrl(MODERN_ELVES))).toBe("today");
+  });
+
+  it("returns grow when a resident printing matches the shown picture", () => {
+    useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(card()), battlefield: [X] }) });
+    scryfallMock.resident.clear();
+    scryfallMock.resident.set(LLANOWAR_ORACLE, [MODERN_ELVES]);
+    expect(growVerdict(X, faceUrl(MODERN_ELVES))).toBe("grow");
+  });
+});
+
+describe("sameCardPicture", () => {
+  const modern = MODERN_ELVES.faces[0]!;
+  const witness = MODERN_WITNESS.faces[0]!;
+
+  it("matches the same picture across normal and art crop sizes", () => {
+    expect(sameCardPicture(modern.normal!, modern.art_crop!)).toBe(true);
+  });
+
+  it("rejects a different card's picture", () => {
+    expect(sameCardPicture(modern.normal!, witness.normal!)).toBe(false);
+  });
+
+  it("rejects URLs that are not Scryfall card pictures", () => {
+    expect(sameCardPicture(modern.normal!, `https://packs.example/cards/${MODERN_ELVES.id}.jpg`)).toBe(false);
+    expect(sameCardPicture(`blob:${modern.art_crop!}`, modern.art_crop!)).toBe(false);
   });
 });

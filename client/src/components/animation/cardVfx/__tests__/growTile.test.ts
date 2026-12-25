@@ -1,0 +1,432 @@
+// @vitest-environment jsdom
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { GameObject } from "../../../../adapter/types.ts";
+import type { PrintingEntry } from "../../../../services/scryfall.ts";
+import { useGameStore } from "../../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
+import { buildGameObject, buildObjectMap } from "../../../../test/factories/gameObjectFactory.ts";
+import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
+import { createGrowTile, type GrowPaint } from "../growTile.ts";
+
+const scryfallMock = vi.hoisted(() => ({
+  resident: new Map<string, PrintingEntry[]>(),
+  getCardPrintings: vi.fn(async (_oracleId: string) => [] as PrintingEntry[]),
+}));
+
+vi.mock("../../../../services/scryfall.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../../services/scryfall.ts")>();
+  return {
+    ...actual,
+    residentOraclePrintings: (oracleId: string) => scryfallMock.resident.get(oracleId),
+    getCardPrintings: scryfallMock.getCardPrintings,
+  };
+});
+
+const X = 7;
+const ORACLE = "eef9b8a1-9b3e-4f8e-a0e6-5d1b6c4e8f21";
+const PRINT_ID = "8f7a1b2c-3d4e-4f50-9a6b-7c8d9e0f1a2b";
+const NORMAL_URL = `https://cards.scryfall.io/normal/front/8/f/${PRINT_ID}.jpg?1783905591`;
+const ART_CROP_URL = `https://cards.scryfall.io/art_crop/front/8/f/${PRINT_ID}.jpg?1783905591`;
+const OTHER_ID = "05c1ce9a-2d66-4815-aead-91257fe1ff74";
+const OTHER_ART_CROP_URL = `https://cards.scryfall.io/art_crop/front/8/f/${OTHER_ID}.jpg?1783905591`;
+const TILE_W = 100;
+const TILE_H = 80;
+const HANDOVER_MAX_FRAMES = 30;
+
+function printing(id: string, overrides: Partial<PrintingEntry> = {}): PrintingEntry {
+  return {
+    id,
+    set: "m19",
+    set_name: "Core Set 2019",
+    collector_number: "314",
+    released_at: "2018-07-13",
+    border_color: "black",
+    frame: "2015",
+    frame_effects: [],
+    full_art: false,
+    faces: [{
+      normal: `https://cards.scryfall.io/normal/front/8/f/${id}.jpg?1783905591`,
+      art_crop: `https://cards.scryfall.io/art_crop/front/8/f/${id}.jpg?1783905591`,
+    }],
+    ...overrides,
+  };
+}
+
+const MODERN_ELVES = printing(PRINT_ID);
+
+function card(overrides: Partial<GameObject> = {}): GameObject {
+  return buildGameObject({
+    id: X,
+    zone: "Battlefield",
+    name: "Llanowar Elves",
+    power: 1,
+    base_power: 1,
+    toughness: 1,
+    base_toughness: 1,
+    card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Elf", "Druid"] },
+    color: ["Green"],
+    base_color: ["Green"],
+    mana_cost: { type: "Cost", shards: ["Green"], generic: 0 },
+    printed_ref: { oracle_id: ORACLE, face_name: "Llanowar Elves" },
+    ...overrides,
+  });
+}
+
+function placeCard(object: GameObject = card(), printings: readonly PrintingEntry[] | null = [MODERN_ELVES]): void {
+  useGameStore.setState({
+    gameState: buildGameState({
+      objects: buildObjectMap(object),
+      battlefield: [object.id],
+    }),
+  });
+  scryfallMock.resident.clear();
+  const oracleId = object.printed_ref?.oracle_id.toLowerCase();
+  if (oracleId && printings) scryfallMock.resident.set(oracleId, [...printings]);
+}
+
+function makeFace(src = NORMAL_URL): HTMLImageElement {
+  const face = document.createElement("img");
+  face.src = src;
+  return face;
+}
+
+interface TileOptions {
+  grouped?: boolean;
+  artCropClass?: boolean;
+  artSrc?: string;
+  artLoaded?: boolean;
+  nameText?: string;
+}
+
+function makeTile({
+  grouped = false,
+  artCropClass = true,
+  artSrc = ART_CROP_URL,
+  artLoaded = true,
+  nameText = "Llanowar Elves",
+}: TileOptions = {}) {
+  const tile = document.createElement("div");
+  const permanentId = grouped ? X + 100 : X;
+  tile.dataset.permanentCard = String(permanentId);
+  if (grouped) tile.dataset.groupedIds = `${permanentId} ${X}`;
+  tile.dataset.objectId = String(X);
+  if (artCropClass) tile.classList.add("permanent-card-art-crop");
+  Object.assign(tile.style, { width: `${TILE_W}px`, height: `${TILE_H}px` });
+  tile.dataset.box = `0,0,${TILE_W},${TILE_H}`;
+  Object.defineProperty(tile, "offsetWidth", { configurable: true, value: TILE_W });
+  Object.defineProperty(tile, "offsetHeight", { configurable: true, value: TILE_H });
+
+  const header = document.createElement("div");
+  header.dataset.box = "8,4,82,14";
+  const name = document.createElement("span");
+  name.dataset.cardLabel = "name";
+  name.dataset.box = "10,5,60,12";
+  name.style.fontSize = "11px";
+  name.textContent = nameText;
+  header.append(name);
+
+  const artWrap = document.createElement("div");
+  artWrap.dataset.box = "6,18,88,44";
+  artWrap.style.borderTopLeftRadius = "6px";
+  const art = document.createElement("img");
+  art.className = "object-cover";
+  art.src = artSrc;
+  art.dataset.box = "6,18,88,44";
+  Object.defineProperty(art, "complete", { configurable: true, value: artLoaded });
+  Object.defineProperty(art, "naturalWidth", { configurable: true, value: artLoaded ? 1000 : 0 });
+  artWrap.append(art);
+
+  const pt = document.createElement("div");
+  pt.dataset.permanentPt = "";
+  pt.dataset.objectId = String(X);
+  pt.dataset.box = "76,64,18,12";
+
+  const icon = document.createElement("span");
+  icon.className = "permanent-keyword-trigger";
+  icon.dataset.box = "7,7,10,10";
+
+  tile.append(header, artWrap, pt, icon);
+  document.body.append(tile);
+  return { tile, art, name, pt, icon };
+}
+
+function growPose(overrides: Partial<GrowPaint> = {}): GrowPaint {
+  return {
+    x: 500,
+    y: 400,
+    angleDeg: 0,
+    scaleX: 1,
+    scaleY: 1,
+    flip: 0,
+    t: 0.5,
+    progress: 0.5 ** 1.6,
+    from: { w: 63, h: 88 },
+    toWidth: 100,
+    ...overrides,
+  };
+}
+
+const overlay = () => document.querySelector<HTMLElement>("[data-grow-tile]");
+
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+}
+
+async function readyGrowTile(options: TileOptions = {}) {
+  placeCard();
+  const dom = makeTile(options);
+  const grow = createGrowTile(X, makeFace());
+  if (!grow) throw new Error("expected the card to grow into its tile");
+  expect(grow.poll()).toBe("wait");
+  await settle();
+  expect(grow.poll()).toBe("grow");
+  return { grow, ...dom };
+}
+
+const decodeMock = vi.fn<() => Promise<void>>();
+const originalDecode = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "decode");
+const originalGetContext = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, "getContext");
+
+let frames: FrameRequestCallback[] = [];
+
+function flushAnimationFrame(): void {
+  const pending = frames;
+  frames = [];
+  for (const callback of pending) callback(0);
+}
+
+beforeEach(() => {
+  usePreferencesStore.setState({
+    battlefieldCardDisplay: "art_crop",
+    showOwnerPrintings: true,
+    artChain: [],
+    artOverrides: {},
+  });
+  scryfallMock.resident.clear();
+  scryfallMock.getCardPrintings.mockClear();
+  decodeMock.mockReset();
+  decodeMock.mockImplementation(() => Promise.resolve());
+  Object.defineProperty(HTMLImageElement.prototype, "decode", {
+    configurable: true,
+    writable: true,
+    value: decodeMock,
+  });
+  Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
+    configurable: true,
+    writable: true,
+    value: () => null,
+  });
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const box = this instanceof HTMLElement ? this.dataset.box : undefined;
+    if (!box) return new DOMRect(0, 0, 0, 0);
+    const [left, top, width, height] = box.split(",").map(Number);
+    return new DOMRect(left, top, width, height);
+  });
+  frames = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+});
+
+afterEach(() => {
+  useGameStore.getState().reset();
+  document.body.replaceChildren();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  if (originalDecode) Object.defineProperty(HTMLImageElement.prototype, "decode", originalDecode);
+  else Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
+  if (originalGetContext) Object.defineProperty(HTMLCanvasElement.prototype, "getContext", originalGetContext);
+  else Reflect.deleteProperty(HTMLCanvasElement.prototype, "getContext");
+});
+
+describe("createGrowTile", () => {
+  it("returns null when the card flies as a full card", () => {
+    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
+    placeCard();
+    makeTile();
+    expect(createGrowTile(X, makeFace())).toBeNull();
+  });
+
+  it("polls wait before decode and grow after the pictures decode", async () => {
+    placeCard();
+    makeTile();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    decodeMock.mockImplementationOnce(() => gate);
+    const grow = createGrowTile(X, makeFace());
+    if (!grow) throw new Error("expected the card to grow into its tile");
+    expect(overlay()).toBeNull();
+    expect(grow.poll()).toBe("wait");
+    expect(grow.poll()).toBe("wait");
+    expect(overlay()).not.toBeNull();
+    release();
+    await settle();
+    expect(grow.poll()).toBe("grow");
+  });
+
+  it("waits for unknown printings, warms them once, and grows when they arrive", async () => {
+    placeCard(card(), null);
+    makeTile();
+    const grow = createGrowTile(X, makeFace());
+    if (!grow) throw new Error("expected the card to grow into its tile");
+    expect(grow.poll()).toBe("wait");
+    expect(scryfallMock.getCardPrintings).toHaveBeenCalledTimes(1);
+    expect(scryfallMock.getCardPrintings).toHaveBeenCalledWith(ORACLE);
+    expect(grow.poll()).toBe("wait");
+    expect(scryfallMock.getCardPrintings).toHaveBeenCalledTimes(1);
+    scryfallMock.resident.set(ORACLE, [MODERN_ELVES]);
+    expect(grow.poll()).toBe("wait");
+    await settle();
+    expect(grow.poll()).toBe("grow");
+  });
+
+  it("turns today when the newly resident printings are not growable", () => {
+    placeCard(card(), null);
+    makeTile();
+    const grow = createGrowTile(X, makeFace());
+    if (!grow) throw new Error("expected the card to grow into its tile");
+    expect(grow.poll()).toBe("wait");
+    scryfallMock.resident.set(ORACLE, [{ ...MODERN_ELVES, full_art: true }]);
+    expect(grow.poll()).toBe("today");
+    expect(grow.poll()).toBe("today");
+  });
+
+  it("turns today when the tile is not an art crop", () => {
+    placeCard();
+    makeTile({ artCropClass: false });
+    const grow = createGrowTile(X, makeFace());
+    if (!grow) throw new Error("expected the card to grow into its tile");
+    expect(grow.poll()).toBe("today");
+  });
+
+  it("turns today when the tile shows a different picture", () => {
+    placeCard();
+    makeTile({ artSrc: OTHER_ART_CROP_URL });
+    const grow = createGrowTile(X, makeFace());
+    if (!grow) throw new Error("expected the card to grow into its tile");
+    expect(grow.poll()).toBe("today");
+  });
+
+  it("waits for a missing tile and for an unloaded art image", async () => {
+    placeCard();
+    const grow = createGrowTile(X, makeFace());
+    if (!grow) throw new Error("expected the card to grow into its tile");
+    expect(grow.poll()).toBe("wait");
+    expect(overlay()).toBeNull();
+
+    const { art } = makeTile({ artLoaded: false });
+    expect(grow.poll()).toBe("wait");
+    expect(overlay()).toBeNull();
+
+    Object.defineProperty(art, "complete", { configurable: true, value: true });
+    Object.defineProperty(art, "naturalWidth", { configurable: true, value: 1000 });
+    expect(grow.poll()).toBe("wait");
+    expect(overlay()).not.toBeNull();
+    await settle();
+    expect(grow.poll()).toBe("grow");
+  });
+
+  it("uses a grouped representative for the permanent", async () => {
+    placeCard();
+    makeTile({ grouped: true, nameText: "Grouped Llanowar" });
+    const grow = createGrowTile(X, makeFace());
+    if (!grow) throw new Error("expected the card to grow into its tile");
+    expect(grow.poll()).toBe("wait");
+    await settle();
+    expect(grow.poll()).toBe("grow");
+    expect(overlay()?.textContent).toContain("Grouped Llanowar");
+  });
+
+  it("does not paint before it is built or while the card shows its back", async () => {
+    placeCard();
+    makeTile();
+    const grow = createGrowTile(X, makeFace());
+    if (!grow) throw new Error("expected the card to grow into its tile");
+    expect(grow.paint(growPose())).toBe(false);
+    expect(grow.poll()).toBe("wait");
+    await settle();
+    expect(grow.poll()).toBe("grow");
+    expect(grow.paint(growPose({ flip: 0 }))).toBe(true);
+    expect(grow.paint(growPose({ flip: Math.PI / 3 }))).toBe(true);
+    expect(grow.paint(growPose({ flip: Math.PI * 0.6 }))).toBe(false);
+  });
+
+  it("strips live-tile markers from every copied layer", async () => {
+    const { grow } = await readyGrowTile();
+    expect(grow.paint(growPose())).toBe(true);
+    const root = overlay();
+    if (!root) throw new Error("expected the grow overlay");
+    expect(root.hasAttribute("data-permanent-card")).toBe(false);
+    expect(root.hasAttribute("data-object-id")).toBe(false);
+    expect(root.querySelectorAll("[data-permanent-card], [data-object-id]")).toHaveLength(0);
+  });
+
+  it("shows only the full tile copy at t = 1", async () => {
+    const { grow } = await readyGrowTile();
+    expect(grow.paint(growPose({ t: 0.5 }))).toBe(true);
+    const root = overlay();
+    if (!root) throw new Error("expected the grow overlay");
+    const before = [...root.children] as HTMLElement[];
+    expect(before.slice(0, -1).some((node) => node.style.display !== "none")).toBe(true);
+    expect(before[before.length - 1].style.opacity).toBe("0");
+
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe(true);
+    const after = [...root.children] as HTMLElement[];
+    expect(after.slice(0, -1).every((node) => node.style.display === "none")).toBe(true);
+    const full = after[after.length - 1];
+    expect(full.style.opacity).toBe("1");
+    expect(full.querySelector('[data-card-label="name"]')).not.toBeNull();
+    expect(full.querySelector("[data-permanent-pt]")).not.toBeNull();
+    expect(full.querySelector("img.object-cover")).not.toBeNull();
+  });
+
+  it("keeps the overlay while the tile is hidden and removes it once the tile is visible", async () => {
+    const { grow, tile } = await readyGrowTile();
+    tile.style.visibility = "hidden";
+    grow.finish();
+    expect(overlay()).not.toBeNull();
+    flushAnimationFrame();
+    expect(overlay()).not.toBeNull();
+    tile.style.visibility = "visible";
+    await settle();
+    expect(overlay()).toBeNull();
+  });
+
+  it("removes the overlay after the handover frame cap while the tile stays hidden", async () => {
+    const { grow, tile } = await readyGrowTile();
+    tile.style.visibility = "hidden";
+    grow.finish();
+    for (let frame = 0; frame < HANDOVER_MAX_FRAMES; frame++) {
+      flushAnimationFrame();
+      expect(overlay()).not.toBeNull();
+    }
+    flushAnimationFrame();
+    expect(overlay()).toBeNull();
+  });
+
+  it("dispose removes the overlay", async () => {
+    const { grow } = await readyGrowTile();
+    expect(overlay()).not.toBeNull();
+    grow.dispose();
+    expect(overlay()).toBeNull();
+  });
+
+  it("dispose after finish leaves the overlay to the handover", async () => {
+    const { grow, tile } = await readyGrowTile();
+    tile.style.visibility = "hidden";
+    grow.finish();
+    flushAnimationFrame();
+    expect(overlay()).not.toBeNull();
+    grow.dispose();
+    expect(overlay()).not.toBeNull();
+    tile.style.visibility = "visible";
+    await settle();
+    expect(overlay()).toBeNull();
+  });
+});

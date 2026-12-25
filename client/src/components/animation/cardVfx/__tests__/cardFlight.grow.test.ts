@@ -1,0 +1,268 @@
+import { Scene, Texture } from "three";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import type { ObjectId } from "../../../../adapter/types.ts";
+import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../../../animation/boardMotion.ts";
+import { CARD_ASPECT } from "../../../../constants/ui.ts";
+import { useGameStore } from "../../../../stores/gameStore.ts";
+import type { Aim, CardPose } from "../cardAnchors.ts";
+import {
+  type CardFlightParams,
+  createCardFlight,
+  type FlightRelease,
+  GROW_READY_MAX_MS,
+  type CardFlight,
+  restingState,
+} from "../cardFlight.ts";
+import type { CardFlightRoute } from "../cardFlightSpecs.ts";
+import type { EffectHost } from "../cardVfxScene.ts";
+import type { GrowPaint, GrowTile } from "../growTile.ts";
+
+const growMock = vi.hoisted(() => ({
+  create: vi.fn<(id: ObjectId, face: HTMLImageElement) => GrowTile | null>(),
+}));
+
+vi.mock("../growTile.ts", () => ({
+  createGrowTile: growMock.create,
+}));
+
+const X = 7;
+const CARD_H = 88;
+const CARD_W = CARD_H * CARD_ASPECT;
+const FROM: CardPose = { x: 100, y: 700, w: CARD_W, h: CARD_H, angleDeg: 0 };
+const TO: CardPose = { x: 300, y: 200, w: CARD_W, h: CARD_H, angleDeg: 0 };
+const ORIGIN = new DOMRect(0, 0, 1000, 800);
+const RESOLVE: CardFlightRoute = { from: "Stack", to: "Battlefield", ownerId: 0 };
+const CAST: CardFlightRoute = { from: "Hand", to: "Stack", ownerId: 0 };
+const PRESS_DONE_MS = BOARD_LAND_MS + BOARD_LAND_PRESS_MS;
+
+type PollResult = "wait" | "grow" | "today";
+
+function makeGrowTile(initial: PollResult = "grow") {
+  let pollResult: PollResult = initial;
+  let paintResult = false;
+  const paints: GrowPaint[] = [];
+  const poll = vi.fn<() => PollResult>(() => pollResult);
+  const paint = vi.fn<(pose: GrowPaint) => boolean>((pose) => {
+    paints.push(pose);
+    return paintResult;
+  });
+  const finish = vi.fn<() => void>();
+  const dispose = vi.fn<() => void>();
+  const tile: GrowTile = { poll, paint, finish, dispose };
+  return {
+    tile,
+    poll,
+    paint,
+    finish,
+    dispose,
+    paints,
+    setPoll(next: PollResult) {
+      pollResult = next;
+    },
+    setPaintResult(next: boolean) {
+      paintResult = next;
+    },
+  };
+}
+
+function setupGrow(initial: PollResult = "grow") {
+  const fake = makeGrowTile(initial);
+  growMock.create.mockReturnValue(fake.tile);
+  return fake;
+}
+
+function boardFor(mode: "resolve-permanent" | "cast"): NonNullable<CardFlightParams["board"]> {
+  return { mode, complete: vi.fn<() => void>(), signal: new AbortController().signal };
+}
+
+interface FlyOptions {
+  front?: Texture | null;
+  board?: NonNullable<CardFlightParams["board"]>;
+  route?: CardFlightRoute;
+  origin?: DOMRect;
+}
+
+function flyGrow(options: FlyOptions = {}) {
+  const faceImage = document.createElement("img");
+  const front = options.front === undefined ? new Texture(faceImage) : options.front;
+  const origin = options.origin ?? ORIGIN;
+  const effectHost: EffectHost = {
+    scene: new Scene(),
+    backTexture: new Texture(),
+    placeholderTexture: new Texture(),
+    canvasOrigin: () => origin,
+  };
+  const releases: FlightRelease[] = [];
+  const target: Aim = {
+    kind: "own",
+    el: document.createElement("div"),
+    pose: TO,
+    opacity: 1,
+    faceImagesSettled: true,
+  };
+  const flight: CardFlight = createCardFlight(effectHost, {
+    objectId: X,
+    route: options.route ?? RESOLVE,
+    from: restingState(FROM, "none"),
+    front,
+    back: effectHost.backTexture,
+    flip: "none",
+    pace: 1,
+    delayMs: 0,
+    wash: null,
+    rest: null,
+    tier: "reduced",
+    aim: () => target,
+    committed: () => false,
+    board: options.board ?? boardFor("resolve-permanent"),
+    onRelease: (reason) => releases.push(reason),
+  });
+  return {
+    flight,
+    host: effectHost,
+    releases,
+    faceImage,
+    frame: (ms: number) => flight.update(ms),
+  };
+}
+
+beforeEach(() => {
+  growMock.create.mockReset();
+});
+
+afterEach(() => {
+  document.body.replaceChildren();
+  useGameStore.getState().reset();
+});
+
+it.each<[string, () => FlyOptions]>([
+  ["a cast flight", () => ({ route: CAST, front: new Texture(document.createElement("img")), board: boardFor("cast") })],
+  ["a null front", () => ({ front: null })],
+  ["a texture whose image is not an HTMLImageElement", () => ({ front: new Texture(document.createElement("canvas")) })],
+])("does not create a grow tile for %s", (_name, makeOptions) => {
+  const harness = flyGrow(makeOptions());
+  harness.frame(0);
+  harness.frame(16);
+  expect(growMock.create).not.toHaveBeenCalled();
+});
+
+it("waits on wait and leaves once the grow tile says grow", () => {
+  const fake = setupGrow("wait");
+  const harness = flyGrow();
+  expect(harness.frame(0)).toBe(true);
+  expect(growMock.create).toHaveBeenCalledWith(X, harness.faceImage);
+  expect(fake.paints).toHaveLength(0);
+  expect(harness.releases).toEqual([]);
+
+  harness.frame(100);
+  expect(fake.paints).toHaveLength(0);
+  fake.setPoll("grow");
+  harness.frame(116);
+  expect(fake.paints).toHaveLength(1);
+  expect(fake.paints[0].t).toBe(0);
+  harness.frame(132);
+  expect(fake.paints).toHaveLength(2);
+  expect(fake.paints[1].x).toBeGreaterThan(fake.paints[0].x);
+  expect(fake.finish).not.toHaveBeenCalled();
+});
+
+it("leaves after GROW_READY_MAX_MS, disposes the grow tile and flies visible as before", () => {
+  const fake = setupGrow("wait");
+  const timeout = flyGrow();
+  timeout.frame(0);
+  expect(timeout.frame(GROW_READY_MAX_MS - 1)).toBe(true);
+  expect(fake.dispose).not.toHaveBeenCalled();
+  expect(fake.paints).toHaveLength(0);
+
+  expect(timeout.frame(GROW_READY_MAX_MS)).toBe(true);
+  expect(fake.dispose).toHaveBeenCalledTimes(1);
+  expect(fake.paints).toHaveLength(0);
+  expect(timeout.host.scene.getObjectByName("card-flight")?.visible).toBe(true);
+
+  const control = flyGrow({ front: new Texture(document.createElement("canvas")) });
+  control.frame(0);
+  timeout.frame(GROW_READY_MAX_MS + 150);
+  control.frame(150);
+  const timed = timeout.flight.currentState();
+  const baseline = control.flight.currentState();
+  expect(timed.x).toBeCloseTo(baseline.x, 6);
+  expect(timed.y).toBeCloseTo(baseline.y, 6);
+  expect(timed.w).toBeCloseTo(baseline.w, 6);
+  expect(timed.h).toBeCloseTo(baseline.h, 6);
+  expect(timed.angleDeg).toBeCloseTo(baseline.angleDeg, 6);
+  expect(timed.z).toBeCloseTo(baseline.z, 6);
+  expect(timeout.host.scene.getObjectByName("card-flight")?.visible).toBe(true);
+  expect(control.host.scene.getObjectByName("card-flight")?.visible).toBe(true);
+
+  expect(timeout.frame(GROW_READY_MAX_MS + PRESS_DONE_MS - 1)).toBe(true);
+  expect(timeout.frame(GROW_READY_MAX_MS + PRESS_DONE_MS)).toBe(false);
+  expect(timeout.releases).toEqual(["land"]);
+  expect(fake.finish).not.toHaveBeenCalled();
+  expect(growMock.create).toHaveBeenCalledTimes(1);
+});
+
+it("leaves at once when the grow tile says today", () => {
+  const fake = setupGrow("today");
+  const harness = flyGrow();
+  expect(harness.frame(0)).toBe(true);
+  expect(harness.releases).toEqual([]);
+  expect(fake.dispose).toHaveBeenCalledTimes(1);
+  expect(fake.paints).toHaveLength(0);
+  expect(fake.finish).not.toHaveBeenCalled();
+  expect(harness.host.scene.getObjectByName("card-flight")?.visible).toBe(true);
+  expect(harness.frame(PRESS_DONE_MS)).toBe(false);
+  expect(harness.releases).toEqual(["land"]);
+});
+
+it("leaves at once when there is no grow tile", () => {
+  growMock.create.mockReturnValue(null);
+  const harness = flyGrow();
+  expect(harness.frame(0)).toBe(true);
+  expect(harness.releases).toEqual([]);
+  expect(growMock.create).toHaveBeenCalledTimes(1);
+  expect(harness.host.scene.getObjectByName("card-flight")?.visible).toBe(true);
+  expect(harness.frame(PRESS_DONE_MS)).toBe(false);
+  expect(harness.releases).toEqual(["land"]);
+});
+
+it("paints in viewport coordinates and hides the GL card while paint claims the frame", () => {
+  const fake = setupGrow("grow");
+  fake.setPaintResult(true);
+  const origin = new DOMRect(11, 23, 1000, 800);
+  const harness = flyGrow({ origin });
+
+  expect(harness.frame(0)).toBe(true);
+  const first = fake.paints[0];
+  const firstState = harness.flight.currentState();
+  expect(first.x).toBeCloseTo(firstState.x + origin.left, 6);
+  expect(first.y).toBeCloseTo(firstState.y + origin.top, 6);
+  expect(harness.host.scene.getObjectByName("card-flight")?.visible).toBe(false);
+
+  fake.setPaintResult(false);
+  expect(harness.frame(16)).toBe(true);
+  const second = fake.paints[1];
+  const secondState = harness.flight.currentState();
+  expect(second.x).toBeCloseTo(secondState.x + origin.left, 6);
+  expect(second.y).toBeCloseTo(secondState.y + origin.top, 6);
+  expect(harness.host.scene.getObjectByName("card-flight")?.visible).toBe(true);
+});
+
+it("calls finish when the flight releases after the press", () => {
+  const fake = setupGrow("grow");
+  const harness = flyGrow();
+  expect(harness.frame(0)).toBe(true);
+  expect(harness.frame(PRESS_DONE_MS - 1)).toBe(true);
+  expect(fake.finish).not.toHaveBeenCalled();
+  expect(harness.frame(PRESS_DONE_MS)).toBe(false);
+  expect(fake.finish).toHaveBeenCalledTimes(1);
+  expect(harness.releases).toEqual(["land"]);
+});
+
+it("dispose disposes the grow tile", () => {
+  const fake = setupGrow("wait");
+  const harness = flyGrow();
+  expect(harness.frame(0)).toBe(true);
+  harness.flight.dispose(true);
+  expect(fake.dispose).toHaveBeenCalledTimes(1);
+});
