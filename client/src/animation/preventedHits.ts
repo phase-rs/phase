@@ -139,7 +139,9 @@ function playedHit(
 /**
  * Where a prevented hit joins `events`. A combat hit on a player goes ahead of
  * the totals of its damage step, which follow the hits that were dealt: a swarm's
- * flurry counts the hits up to its total.
+ * flurry counts the hits up to its total. Any combat hit goes ahead of what a
+ * shield dealt back: shields are reported in the order they were set up, so one
+ * may name the damage another dealt back before the hit that caused it.
  */
 function swingIndex(events: readonly GameEvent[], target: TargetRef, isCombat: boolean): number {
   if (isCombat && "Player" in target) {
@@ -150,7 +152,11 @@ function swingIndex(events: readonly GameEvent[], target: TargetRef, isCombat: b
       return index;
     }
   }
-  return events.length;
+  let end = events.length;
+  if (isCombat) {
+    for (let last = events[end - 1]; last?.type === "DamageDealt" && !last.data.is_combat; last = events[end - 1]) end--;
+  }
+  return end;
 }
 
 /**
