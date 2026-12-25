@@ -95,6 +95,10 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// formats dropped them; an older recording is rejected at such a departure unless it ends
 /// the game. Every other recording replays: within a turn, a single flip, several flips
 /// with no branch to follow, and any other flip-until-you-lose run are unchanged.
+/// Version 18 reads "that many" after a lone "choose a number" as the chosen number
+/// (CR 608.2c), and counts the flips of a finished run for the instructions after it
+/// (Yusri, Fortune's Flame). Earlier formats read another amount; `ReplayPlayer` rejects
+/// such a recording at the answer to that number choice.
 /// Version 19 removes an old object's effects from the stored face as well as from the face
 /// that is up when a permanent leaves the battlefield (CR 400.7, CR 611.2b, CR 710.4,
 /// CR 712.8a). A double-faced permanent turns to its front and a flip card to its normal half
@@ -108,10 +112,6 @@ pub const REPLAY_FORMAT_VERSION: u32 = STORED_FACE_CLEANUP_FORMAT_VERSION;
 /// of a permanent that leaves the battlefield.
 pub const STORED_FACE_CLEANUP_FORMAT_VERSION: u32 = 19;
 
-/// Version 18 reads "that many" after a lone "choose a number" as the chosen number
-/// (CR 608.2c), and counts the flips of a finished run for the instructions after it
-/// (Yusri, Fortune's Flame). Earlier formats read another amount; `ReplayPlayer` rejects
-/// such a recording at the answer to that number choice.
 /// First format version in which "that many" after a lone number choice is that number.
 pub const CHOSEN_NUMBER_COUNT_FORMAT_VERSION: u32 = 18;
 

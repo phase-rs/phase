@@ -810,6 +810,9 @@ pub fn resolve(
                             // live by every CR 613.1 pass. They must NOT be stamped
                             // `Resolution`: that would place them in base AND in the
                             // carried set, and apply them twice.
+                            // CR 400.7: the effect belongs to this object, not to a later
+                            // one under the same id; a load reads this.
+                            replacement.target_recipient_incarnation = Some(obj.incarnation);
                             std::sync::Arc::make_mut(&mut obj.base_replacement_definitions)
                                 .push(replacement.clone());
                             obj.replacement_definitions.push(replacement);

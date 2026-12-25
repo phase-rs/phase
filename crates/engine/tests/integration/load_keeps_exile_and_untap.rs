@@ -219,6 +219,32 @@ fn encored(creature: &str, hand: &[&str]) -> (GameRunner, ObjectId, Vec<ObjectId
     (runner, ids[0], ids[2..].to_vec())
 }
 
+/// CR 400.7: an effect recorded for an earlier object under this id is not the current
+/// object's: a load drops it.
+#[test]
+fn load_drops_an_effect_of_an_earlier_object() {
+    let (mut runner, bears, _) = locked_bears(&[]);
+    assert_eq!(
+        count(
+            &GameRunner::from_state(load(runner.state())),
+            bears,
+            is_lock
+        ),
+        (1, 1)
+    );
+    let state = runner.state_mut();
+    let object = state.objects.get_mut(&bears).expect("the Bears");
+    object.incarnation += 1;
+    assert_eq!(
+        count(
+            &GameRunner::from_state(load(runner.state())),
+            bears,
+            is_lock
+        ),
+        (0, 0)
+    );
+}
+
 /// Grizzly Bears of P1, tapped by Spider-Woman, Secret Agent of P0: "When Spider-Woman enters, tap
 /// target creature an opponent controls. That creature can't become untapped for as long as you
 /// control Spider-Woman." The other cards follow; the returned list starts with Spider-Woman.

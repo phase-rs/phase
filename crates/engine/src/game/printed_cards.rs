@@ -930,6 +930,8 @@ pub(crate) fn is_runtime_non_copiable_replacement(def: &ReplacementDefinition) -
 /// CR 400.7 + CR 403.3: they belong to a permanent, so one on a card in any other zone
 /// is left over from an entry that never happened (an unearth stopped by Grafdigger's
 /// Cage) and is not collected. CR 702.26d: a phased-out permanent has not changed zones.
+/// One recorded for an earlier object under this id is not collected either; one saved
+/// before the incarnation was recorded is taken to be the current object's.
 fn runtime_base_replacements(obj: &GameObject) -> Vec<ReplacementDefinition> {
     if obj.zone != Zone::Battlefield {
         return Vec::new();
@@ -937,6 +939,10 @@ fn runtime_base_replacements(obj: &GameObject) -> Vec<ReplacementDefinition> {
     obj.base_replacement_definitions
         .iter()
         .filter(|def| is_runtime_base_resident_replacement(def))
+        .filter(|def| {
+            def.target_recipient_incarnation
+                .is_none_or(|recorded| recorded == obj.incarnation)
+        })
         .cloned()
         .collect()
 }
