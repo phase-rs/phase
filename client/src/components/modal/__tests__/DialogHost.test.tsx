@@ -483,6 +483,14 @@ describe("DialogHost around an answered prompt", () => {
 
   const shown = () => screen.getByTestId("prompt").parentElement!;
   const faded = () => shown().className;
+  const expectOutOfReach = () => {
+    expect(faded()).toContain("opacity-0");
+    expect(shown().hasAttribute("inert")).toBe(true);
+  };
+  const expectInReach = () => {
+    expect(faded()).not.toContain("opacity-0");
+    expect(shown().hasAttribute("inert")).toBe(false);
+  };
   const mount = () => render(<DialogHost><div data-testid="prompt" /></DialogHost>);
 
   it("puts it out of sight and reach, through the next board", () => {
@@ -590,19 +598,21 @@ describe("DialogHost around an answered prompt", () => {
     mount();
     act(() => useUiStore.setState({ answeredPrompt: asked }));
     act(() => setWaitingFor(priority));
+    expectOutOfReach();
 
     act(() => setWaitingFor({ ...asked }));
 
-    expect(faded()).not.toContain("opacity-0");
-    expect(shown().hasAttribute("inert")).toBe(false);
+    expectInReach();
   });
 
   it("shows the next prompt", () => {
     mount();
     act(() => useUiStore.setState({ answeredPrompt: asked }));
+    expectOutOfReach();
 
     act(() => setWaitingFor({ ...asked }));
-    expect(faded()).not.toContain("opacity-0");
+
+    expectInReach();
   });
 
   it.each([
@@ -625,6 +635,7 @@ describe("DialogHost around an answered prompt", () => {
     act(() => option.focus());
 
     act(() => useUiStore.setState({ answeredPrompt: asked }));
+    expectOutOfReach();
     // jsdom leaves focus on an inert element; a browser drops it to the page.
     act(() => option.blur());
     act(() => useUiStore.setState({ answeredPrompt: null }));
@@ -639,6 +650,7 @@ describe("DialogHost around an answered prompt", () => {
     const option = screen.getByTestId("prompt");
     act(() => option.focus());
     act(() => useUiStore.setState({ answeredPrompt: asked }));
+    expectOutOfReach();
     act(() => option.blur());
     expect(document.activeElement).not.toBe(option);
 
@@ -646,8 +658,7 @@ describe("DialogHost around an answered prompt", () => {
     act(() => setWaitingFor({ ...asked }));
     expect(document.activeElement).toBe(option);
 
-    expect(faded()).not.toContain("opacity-0");
-    expect(shown().hasAttribute("inert")).toBe(false);
+    expectInReach();
   });
 
   it("ignores Escape on a dialog whose answer is in flight", () => {
