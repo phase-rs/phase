@@ -1,27 +1,52 @@
 import { cleanup, render } from "@testing-library/react";
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { addRailSolver } from "../railSolvers.ts";
 import { useRailFootprintReserve } from "../useRailFootprintReserve.ts";
 
 const rect = (left: number, top: number, width: number, height: number) =>
   ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
 
 /** Where the board stands: a test moves it and then lets the hook look again. */
-let board: { area: DOMRect; row: DOMRect; line: DOMRect; card: DOMRect; second: DOMRect; rail: DOMRect[]; lower?: DOMRect };
+let board: {
+  area: DOMRect; row: DOMRect; line: DOMRect; card: DOMRect; second: DOMRect; rail: DOMRect[]; lower?: DOMRect;
+  /** The row's box while it has room, and its card as sized beside the rail. */
+  roomed?: DOMRect; small?: DOMRect;
+};
 let frames: FrameRequestCallback[] = [];
 let resized: () => void = () => undefined;
+/** Every size the row's own sizer was told to take: true is beside the rail. */
+let sized: boolean[] = [];
 
-function Seat({ permanents, opened, rail = true, lower = false, transform }: { permanents: string; opened?: number; rail?: boolean; lower?: boolean; transform?: string }) {
+interface SeatProps {
+  permanents: string;
+  settings?: string;
+  /** The object ids the row draws. */
+  cards?: string;
+  opened?: number;
+  rail?: boolean;
+  lower?: boolean;
+  held?: boolean;
+  transform?: string;
+}
+
+function Seat({ permanents, settings = "medium", cards = "1,2", opened, rail = true, lower = false, held = false, transform }: SeatProps) {
   const area = useRef<HTMLDivElement>(null);
-  useRailFootprintReserve(area, true, 0, permanents);
+  const line = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => addRailSolver(line.current!, (besideRail) => () => {
+    sized.push(besideRail);
+    line.current!.dataset.beside = besideRail ? "yes" : "no";
+  }), []);
+  useRailFootprintReserve(area, true, 0, permanents, settings);
+  const [first, second] = cards.split(",");
   return (
     <>
-      <div ref={area} data-part="area">
+      <div ref={area} data-part="area" data-seat-held={held ? "" : undefined}>
         <div data-rail-yield="" data-part="row">
-          <div data-battlefield-row="" data-part="line" data-expanded-groups={opened}>
-            <div data-permanent-card="" data-part="card" data-tap-angle={transform ? 8 : undefined} style={{ transform }} />
-            <div data-permanent-card="" data-part="second" />
+          <div ref={line} data-battlefield-row="" data-part="line" data-expanded-groups={opened}>
+            <div data-permanent-card="" data-object-id={first} data-part="card" data-tap-angle={transform ? 8 : undefined} style={{ transform }} />
+            <div data-permanent-card="" data-object-id={second} data-part="second" />
           </div>
         </div>
         {lower && (
@@ -53,7 +78,13 @@ async function askedFor() {
   for (const frame of frames.splice(0)) frame(0);
 }
 
-const padding = () => document.querySelector<HTMLElement>("[data-part='row']")!.style.paddingRight;
+const element = (part: string) => document.querySelector<HTMLElement>(`[data-part='${part}']`)!;
+const padding = () => element("row").style.paddingRight;
+
+/** A row whose cards are clear of the rail at the size they take beside it, and under it at full size. */
+function shrinking() {
+  board = { ...board, small: rect(600, 450, 100, 90), roomed: rect(0, 300, 1000, 250) };
+}
 
 beforeEach(() => {
   // A row with its card under the rail's lower button; the upper one reaches further left, above the row.
@@ -62,6 +93,7 @@ beforeEach(() => {
     rail: [rect(500, 100, 500, 40), rect(800, 500, 200, 40)],
   };
   frames = [];
+  sized = [];
   vi.stubGlobal("ResizeObserver", class {
     constructor(callback: () => void) { resized = callback; }
     observe() {}
@@ -76,9 +108,9 @@ beforeEach(() => {
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
     const part = (this as HTMLElement).dataset.part;
     if (part === "area") return board.area;
-    if (part === "row") return board.row;
+    if (part === "row") return (this as HTMLElement).style.paddingRight ? board.roomed ?? board.row : board.row;
     if (part === "line") return board.line;
-    if (part === "card") return board.card;
+    if (part === "card") return this.closest("[data-beside='yes']") ? board.small ?? board.card : board.card;
     if (part === "lower") return board.lower!;
     if (part === "lowercard") return rect(850, 500, 120, 70);
     if (part === "second") return board.second;
@@ -95,27 +127,106 @@ afterEach(() => {
 
 describe("useRailFootprintReserve", () => {
   it("keeps the room it made when only the layout that room made has changed", () => {
+    // The narrower row is lower and shorter, and its card now stands clear of the rail.
+    board = { ...board, roomed: rect(0, 420, 1000, 130), small: rect(600, 450, 100, 90) };
+    render(<Seat permanents="1" />);
+    look();
+    expect(padding()).toBe("208px");
+    look();
+    look();
+    expect(padding()).toBe("208px");
+    // Sized once without the room and once beside the rail, then left alone.
+    expect(sized).toEqual([false, true]);
+  });
+
+  it("judges cards at full size when something else in the seat changes", async () => {
+    shrinking();
+    const view = render(<Seat permanents="1" />);
+    look();
+    expect(padding()).toBe("208px");
+
+    // A land is tapped or played: nothing this row holds or its box changes.
+    view.rerender(<Seat permanents="1,2" />);
+    await askedFor();
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true]);
+  });
+
+  it("sizes the row without its room before judging what it newly holds, and keeps the room if it still needs it", () => {
+    shrinking();
+    const view = render(<Seat permanents="1" />);
+    look();
+    view.rerender(<Seat permanents="1" cards="1,3" />);
+    look();
+    expect(padding()).toBe("208px");
+    expect(sized).toEqual([false, true, false, true]);
+  });
+
+  it("gives the room back when what the row newly holds is clear of the rail at full size", () => {
+    const view = render(<Seat permanents="1" />);
+    look();
+    expect(padding()).toBe("208px");
+
+    board = { ...board, card: rect(600, 450, 100, 90) };
+    view.rerender(<Seat permanents="1" cards="1,3" />);
+    look();
+    expect(padding()).toBe("");
+    expect(sized.at(-1)).toBe(false);
+  });
+
+  it("answers a moved rail from the full-size cards: the room follows the parts, goes and comes back", () => {
+    shrinking();
     render(<Seat permanents="1" />);
     look();
     expect(padding()).toBe("208px");
 
-    // The narrower row is lower and shorter, and its card now stands clear of the rail.
-    board = { ...board, row: rect(0, 420, 1000, 130), card: rect(600, 450, 100, 90) };
+    // The lower button drops below the card: nothing is under the rail any more.
+    board = { ...board, rail: [board.rail[0], rect(800, 560, 200, 40)] };
     look();
-    expect(padding()).toBe("208px");
+    expect(padding()).toBe("");
+
+    board = { ...board, rail: [board.rail[0], rect(700, 500, 300, 40)] };
+    look();
+    expect(padding()).toBe("308px");
+    board = { ...board, rail: [board.rail[0], rect(800, 500, 200, 40)] };
     look();
     expect(padding()).toBe("208px");
   });
 
-  it("takes more room, never less, when the padded row reaches a wider part of the rail", () => {
+  it("gives the room back when the player drags the rail away", () => {
+    shrinking();
     render(<Seat permanents="1" />);
     look();
-    board = { ...board, row: rect(0, 120, 1000, 430), card: rect(100, 450, 100, 90) };
+    board = { ...board, rail: [rect(500, 100, 500, 40), rect(300, 40, 200, 40)] };
     look();
-    expect(padding()).toBe("508px");
-    board = { ...board, row: rect(0, 300, 1000, 250) };
+    expect(padding()).toBe("");
+  });
+
+  it("changes nothing while a press is on the board, and looks again when it lifts", async () => {
+    const view = render(<Seat permanents="1" />);
     look();
-    expect(padding()).toBe("508px");
+    element("card").dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    board = { ...board, card: rect(600, 450, 100, 90) };
+    view.rerender(<Seat permanents="1" cards="1,3" />);
+    look();
+    expect(padding()).toBe("208px");
+
+    window.dispatchEvent(new Event("pointerup"));
+    await askedFor();
+    expect(padding()).toBe("");
+  });
+
+  it("changes nothing while the seat is held still", () => {
+    const view = render(<Seat permanents="1" />);
+    look();
+    board = { ...board, card: rect(600, 450, 100, 90) };
+    view.rerender(<Seat permanents="1" cards="1,3" held />);
+    look();
+    expect(padding()).toBe("208px");
+
+    view.rerender(<Seat permanents="1" cards="1,3" />);
+    look();
+    expect(padding()).toBe("");
   });
 
   it("gives the room back when the player closes a pile", () => {
@@ -144,7 +255,7 @@ describe("useRailFootprintReserve", () => {
 
     const view = render(<Seat permanents="1" transform={gliding} />);
     look();
-    const card = document.querySelector<HTMLElement>("[data-part='card']")!;
+    const card = element("card");
     expect(padding()).toBe("208px");
     expect(read).toContain("rotate(8deg)");
     expect(card.style.transform).toBe(gliding);
@@ -152,7 +263,7 @@ describe("useRailFootprintReserve", () => {
     card.style.transform = "rotate(8deg)";
     const written = vi.spyOn(card.style, "setProperty");
     read.length = 0;
-    view.rerender(<Seat permanents="1,2" transform="rotate(8deg)" />);
+    view.rerender(<Seat permanents="1,2" cards="1,3" transform="rotate(8deg)" />);
     look();
     expect(read).not.toHaveLength(0);
     expect(written).not.toHaveBeenCalledWith("transform", expect.anything(), "important");
@@ -169,14 +280,14 @@ describe("useRailFootprintReserve", () => {
     expect(padding()).toBe("208px");
   });
 
-  it("decides again when the seat's area gets its final place", () => {
+  it("decides again when the seat's area and the row get their final place", () => {
     // Half laid out: the area still reaches below the rail's lower button, and the card hangs under it.
     board = { ...board, area: rect(0, 0, 1000, 700) };
     render(<Seat permanents="1,2" />);
     look();
     expect(padding()).toBe("208px");
 
-    board = { ...board, area: rect(0, 0, 1000, 600), card: rect(600, 450, 100, 90) };
+    board = { ...board, area: rect(0, 0, 1000, 600), row: rect(0, 300, 1000, 200), card: rect(600, 450, 100, 90) };
     look();
     expect(padding()).toBe("");
   });
@@ -191,40 +302,29 @@ describe("useRailFootprintReserve", () => {
     expect(padding()).toBe("208px");
   });
 
-  it("looks again when what the seat lays out changes, though nothing changes size", async () => {
-    const view = render(<Seat permanents="1|medium" />);
+  it("judges every row afresh when a card setting changes, though nothing changes size", async () => {
+    const view = render(<Seat permanents="1" />);
     await askedFor();
     expect(padding()).toBe("208px");
 
     // Smaller cards, clear of the rail.
     board = { ...board, card: rect(600, 450, 100, 90) };
-    view.rerender(<Seat permanents="1|small" />);
+    view.rerender(<Seat permanents="1" settings="small" />);
     await askedFor();
     expect(padding()).toBe("");
   });
 
   it("judges a row where the row below leaves it once that one has made room", () => {
     board = { ...board, lower: rect(0, 450, 1000, 130) };
-    const lower = () => document.querySelector<HTMLElement>("[data-part='lower']")!.style.paddingRight;
     render(<Seat permanents="1" lower />);
-    expect(lower()).toBe("208px");
+    look();
+    expect(element("lower").style.paddingRight).toBe("208px");
     expect(padding()).toBe("208px");
 
-    // Its cards take their new, higher place only after the look in which the row below made room.
-    board = { ...board, card: rect(850, 300, 120, 90) };
+    // The row below grew with its room and lifted this one, with its cards, off the rail.
+    board = { ...board, row: rect(0, 200, 1000, 250), card: rect(850, 300, 120, 90) };
     look();
     expect(padding()).toBe("");
-    expect(lower()).toBe("208px");
-  });
-
-  it("decides again when a permanent comes or goes", () => {
-    const view = render(<Seat permanents="1,2" />);
-    look();
-    expect(padding()).toBe("208px");
-
-    board = { ...board, card: rect(600, 450, 100, 90) };
-    view.rerender(<Seat permanents="1" />);
-    look();
-    expect(padding()).toBe("");
+    expect(element("lower").style.paddingRight).toBe("208px");
   });
 });
