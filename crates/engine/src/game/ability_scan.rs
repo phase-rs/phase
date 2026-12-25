@@ -5030,7 +5030,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
         AbilityCondition::DayNightIsNeither => Axes::NONE,
         AbilityCondition::DayNightIs { state: _ } => Axes::NONE,
         // Both tallies are per-turn counters projected from this ability's own
-        // `(source_id, ability_index)` ledger entry — neither reads the
+        // ledger entry — neither reads the
         // triggering event nor any sibling's output, so the axes are identical
         // for `Resolved` and `Activated`. Destructured without `..` so a future
         // field forces re-classification here.

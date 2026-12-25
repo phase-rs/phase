@@ -7476,14 +7476,13 @@ fn bind_parent_chain_context(
     // its parent; its instructions are followed in order during a single
     // resolution. Propagate the parent's `ability_index` so chain-level
     // `AbilityCondition::AbilityUseCountThisTurn` gates can identify "this ability"
-    // when evaluated on a chained sub-ability. The per-turn resolution counter is
-    // keyed on `(source_id, ability_index)`; without this the sub carries no
-    // index and the gate always evaluates false, so e.g. Nissa, Resurgent
-    // Animist's "Then if this is the second time this ability has resolved this
-    // turn, reveal ..." never fires its second-resolution half. Sub-abilities
-    // always resolve at depth > 0, so propagating the index never causes a
-    // spurious counter bump (that happens only at the depth-0 top-level
-    // resolution). Guarded on `is_none()` to never clobber an explicit index.
+    // when evaluated on a chained sub-ability. A link with no index has no
+    // resolution key, so without this the gate always evaluates false, so e.g.
+    // Nissa, Resurgent Animist's "Then if this is the second time this ability
+    // has resolved this turn, reveal ..." never fires its second-resolution
+    // half. Sub-abilities always resolve at depth > 0, so propagating the index
+    // never causes a spurious counter bump (that happens only at the depth-0
+    // top-level resolution). Guarded on `is_none()` to never clobber an explicit index.
     child.inherit_ability_index(parent.ability_index);
     // CR 608.2c: a sub-ability is part of the same printed ability instance
     // as its parent — the announced usage key is their shared identity, so a
@@ -7491,9 +7490,7 @@ fn bind_parent_chain_context(
     // reads the same acquisition budget as the root. Mirrors the index block
     // above, including its no-clobber guard: an explicitly keyed node keeps
     // its own.
-    if child.announced_usage_key.is_none() {
-        child.announced_usage_key = parent.announced_usage_key.clone();
-    }
+    child.inherit_announced_usage_key(parent.announced_usage_key.as_deref());
     // CR 608.2c + CR 109.4: Carry the resolution-scoped chosen-players list
     // down the chain so `ControllerRef::ChosenPlayer { index }` resolves against
     // players chosen by earlier `Choose(Player)` instructions in the same resolution
@@ -32011,13 +32008,10 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
 /// The per-resolution counters `resolve_ability_chain` keeps for a top-level
 /// chain before its first instruction.
 pub(crate) fn count_top_level_resolution(state: &mut GameState, ability: &ResolvedAbility) {
-    if let Some(ability_index) = ability.ability_index {
+    if let Some(key) = crate::game::restrictions::ability_resolution_key(ability) {
         crate::game::ledger::record_turn_tally(
             state,
-            crate::types::resolved_commands::ResolvedTurnTally::AbilityResolved {
-                source: ability.source_id,
-                ability_index,
-            },
+            crate::types::resolved_commands::ResolvedTurnTally::AbilityResolved { key },
         )
         .expect("resolution tally precondition is read from the live ledger");
     }
@@ -34204,9 +34198,9 @@ fn resolve_chain_body(
                     sub_resolved.context = ability.context.clone();
                     // CR 608.2c: The false-parent ordinal escape bypasses the
                     // ordinary post-effect chain handoff, so it must explicitly
-                    // carry this printed ability's index to the next ordinal
-                    // instruction. Otherwise `AbilityUseCountThisTurn` reads no
-                    // `(source, ability_index)` ledger entry and can never match.
+                    // carry this ability's index and announced key to the next
+                    // ordinal instruction. Otherwise `AbilityUseCountThisTurn`
+                    // finds no resolution key and can never match.
                     if escape == FalseGateEscape::OrdinalSibling {
                         apply_parent_chain_context(&mut sub_resolved, ability, None, state);
                     }
@@ -39187,7 +39181,7 @@ pub(crate) enum FalseGateEscape {
     /// A `Dependent` `SequentialSibling` gated on the ordinal (`Resolved`)
     /// `AbilityUseCountThisTurn` — the next ordinal instruction of the same
     /// resolving ability, which needs the parent's chain context to read its
-    /// `(source, ability_index)` ledger entry.
+    /// resolution count.
     OrdinalSibling,
 }
 
@@ -41759,8 +41753,8 @@ fn evaluate_condition_for_reader(
         } => state.day_night == Some(DayNight::Night),
         // CR 608.2c: an ordinary resolution-time condition on how many times
         // THIS printed ability has been used this turn, not an intervening-if
-        // condition under CR 603.4. The `Resolved` tally is keyed by the
-        // `(source_id, ability_index)` pair; the `Activated` tally re-derives
+        // condition under CR 603.4. The `Resolved` tally is keyed by
+        // [`AbilityResolutionKey`]; the `Activated` tally re-derives
         // the per-acquisition [`AbilityUsageKey`] (CR 602.5c):
         //
         // - `Resolved` ("if this is the [Nth] time this ability has resolved
@@ -41785,11 +41779,11 @@ fn evaluate_condition_for_reader(
         } => {
             if let Some(idx) = ability.ability_index {
                 let count = match tally {
-                    AbilityUseTally::Resolved => state
-                        .ability_resolutions_this_turn
-                        .get(&(ability.source_id, idx))
-                        .copied()
-                        .unwrap_or(0),
+                    AbilityUseTally::Resolved => {
+                        crate::game::restrictions::ability_resolution_key(ability)
+                            .and_then(|key| state.ability_resolutions_this_turn.get(&key).copied())
+                            .unwrap_or(0)
+                    }
                     // CR 602.5c + CR 608.2b: the activation budget is per
                     // acquisition, read off the ANNOUNCED carrier — the live
                     // board may have moved since (a cost exiled the source,
@@ -75688,6 +75682,16 @@ mod tests {
     // `AbilityCondition::AbilityUseCountThisTurn` condition (not CR 603.4
     // intervening-if).
 
+    fn slot(
+        source: ObjectId,
+        ability_index: usize,
+    ) -> crate::types::game_state::AbilityResolutionKey {
+        crate::types::game_state::AbilityResolutionKey::Indexed {
+            source,
+            ability_index,
+        }
+    }
+
     /// Build a minimal `ResolvedAbility` with a stamped `ability_index` for
     /// nth-resolution tracking tests.
     fn nth_test_ability(source_id: ObjectId, idx: usize) -> ResolvedAbility {
@@ -75767,7 +75771,7 @@ mod tests {
         // Counter must read exactly 2 — the propagated index must not have
         // caused the sub to bump the counter a second time per resolution.
         assert_eq!(
-            state.ability_resolutions_this_turn[&(source_id, 0)],
+            state.ability_resolutions_this_turn[&slot(source_id, 0)],
             2,
             "counter must be bumped exactly once per top-level resolution"
         );
@@ -75855,7 +75859,7 @@ mod tests {
             0,
             "N3 must not place counters on N1"
         );
-        assert_eq!(state.ability_resolutions_this_turn[&(source_id, 0)], 1);
+        assert_eq!(state.ability_resolutions_this_turn[&slot(source_id, 0)], 1);
 
         // Resolution 2: N1 is false, so N2 must be reached and draw exactly once.
         resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
@@ -75878,7 +75882,7 @@ mod tests {
             0,
             "N3 must not place counters on N2"
         );
-        assert_eq!(state.ability_resolutions_this_turn[&(source_id, 0)], 2);
+        assert_eq!(state.ability_resolutions_this_turn[&slot(source_id, 0)], 2);
 
         // Resolution 3: N1 and N2 are false, so N3 must be reached and counter.
         resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
@@ -75901,12 +75905,12 @@ mod tests {
             1,
             "N3 must place exactly one counter"
         );
-        assert_eq!(state.ability_resolutions_this_turn[&(source_id, 0)], 3);
+        assert_eq!(state.ability_resolutions_this_turn[&slot(source_id, 0)], 3);
 
         // Resolution 4: no ordinal matches; all observables stay as they were.
         resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
         assert_eq!(
-            state.ability_resolutions_this_turn[&(source_id, 0)],
+            state.ability_resolutions_this_turn[&slot(source_id, 0)],
             4,
             "counter must be bumped exactly once per top-level resolution"
         );
@@ -75963,7 +75967,7 @@ mod tests {
         resolve_ability_chain(&mut state, &parent, &mut events, 0).unwrap();
 
         assert_eq!(
-            state.ability_resolutions_this_turn[&(source_id, 0)],
+            state.ability_resolutions_this_turn[&slot(source_id, 0)],
             1,
             "reach guard: the parent evaluated as the first resolution, not N2"
         );
@@ -76066,7 +76070,7 @@ mod tests {
         assert_eq!(
             *state
                 .ability_resolutions_this_turn
-                .get(&(source_id, 0))
+                .get(&slot(source_id, 0))
                 .expect("counter must be present"),
             1,
             "first resolution must produce count=1"
@@ -76091,7 +76095,7 @@ mod tests {
         // Resolution 2 — counter becomes 2.
         resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
         assert_eq!(
-            state.ability_resolutions_this_turn[&(source_id, 0)],
+            state.ability_resolutions_this_turn[&slot(source_id, 0)],
             2,
             "second resolution must produce count=2"
         );
@@ -76148,8 +76152,8 @@ mod tests {
         resolve_ability_chain(&mut state, &ability_a, &mut events, 0).unwrap();
         resolve_ability_chain(&mut state, &ability_b, &mut events, 0).unwrap();
 
-        assert_eq!(state.ability_resolutions_this_turn[&(omnath_a, 0)], 2);
-        assert_eq!(state.ability_resolutions_this_turn[&(omnath_b, 0)], 1);
+        assert_eq!(state.ability_resolutions_this_turn[&slot(omnath_a, 0)], 2);
+        assert_eq!(state.ability_resolutions_this_turn[&slot(omnath_b, 0)], 1);
     }
 
     #[test]
@@ -76167,8 +76171,8 @@ mod tests {
         resolve_ability_chain(&mut state, &ability_idx_0, &mut events, 0).unwrap();
         resolve_ability_chain(&mut state, &ability_idx_1, &mut events, 0).unwrap();
 
-        assert_eq!(state.ability_resolutions_this_turn[&(source_id, 0)], 2);
-        assert_eq!(state.ability_resolutions_this_turn[&(source_id, 1)], 1);
+        assert_eq!(state.ability_resolutions_this_turn[&slot(source_id, 0)], 2);
+        assert_eq!(state.ability_resolutions_this_turn[&slot(source_id, 1)], 1);
     }
 
     #[test]
@@ -76181,7 +76185,7 @@ mod tests {
 
         resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
         resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
-        assert_eq!(state.ability_resolutions_this_turn[&(source_id, 0)], 2);
+        assert_eq!(state.ability_resolutions_this_turn[&slot(source_id, 0)], 2);
 
         // Simulate turn boundary by invoking start_next_turn, which is the
         // canonical reset site for per-turn counters in the engine.

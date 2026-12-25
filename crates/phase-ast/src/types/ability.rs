@@ -43147,9 +43147,9 @@ pub enum EffectOutcomeSignal {
 /// CR 602.2a + CR 608.2c: which per-turn tally of a single printed ability
 /// [`AbilityCondition::AbilityUseCountThisTurn`] reads.
 ///
-/// The `Resolved` tally is keyed `(source_id, ability_index)` while the
-/// `Activated` tally is keyed by the per-acquisition `AbilityUsageKey`
-/// (CR 602.5c); both clear together at end-of-turn cleanup. They differ only
+/// The `Resolved` tally keys an activated ability by its announced
+/// `AbilityUsageKey`, as the `Activated` tally does (CR 602.5c), and any other
+/// ability by its source and slot; both clear together at end-of-turn cleanup. They differ only
 /// in which point of an ability's life increments them. The distinction is
 /// rules-visible: an activation that is countered before it resolves still
 /// counts as an activation (CR 602.2a puts the ability on the stack at
@@ -43705,8 +43705,8 @@ pub enum AbilityCondition {
     /// condition under CR 603.4) gating on how many times THIS printed ability
     /// has been used so far this turn.
     ///
-    /// Both tallies this reads are keyed by the same `(source_id,
-    /// ability_index)` pair, are cleared together at end-of-turn cleanup, and
+    /// Both tallies this reads key an activated ability by the same
+    /// `AbilityUsageKey`, are cleared together at end-of-turn cleanup, and
     /// address the same subject — one printed ability on one object — so
     /// `tally` is a leaf parameter here rather than a second variant:
     ///

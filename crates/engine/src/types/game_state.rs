@@ -538,68 +538,6 @@ pub(crate) struct ProductKnowledgeState {
     pub(crate) zone_change_library_knowledge_stamps: Vec<ZoneChangeLibraryKnowledgeStamp>,
 }
 
-/// Serde module for a `(ObjectId, usize) -> u32` map — JSON requires string keys,
-/// so we serialize the tuple as `"objectId_index"` (e.g. `"42_0"`).
-mod tuple_key_map {
-    use super::*;
-    use serde::de::{self, MapAccess, Visitor};
-    use serde::ser::SerializeMap;
-    use serde::{Deserializer, Serializer};
-    use std::fmt;
-
-    pub fn serialize<'a, M, S>(map: &'a M, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        &'a M: IntoIterator<Item = (&'a (ObjectId, usize), &'a u32)>,
-        S: Serializer,
-    {
-        let mut entries: Vec<_> = map.into_iter().collect();
-        entries.sort_unstable_by_key(|(key, _)| *key);
-
-        let mut ser_map = serializer.serialize_map(Some(entries.len()))?;
-        for ((oid, idx), val) in entries {
-            ser_map.serialize_entry(&format!("{}_{}", oid.0, idx), val)?;
-        }
-        ser_map.end()
-    }
-
-    pub fn deserialize<'de, D, M>(deserializer: D) -> Result<M, D::Error>
-    where
-        D: Deserializer<'de>,
-        M: Default + Extend<((ObjectId, usize), u32)>,
-    {
-        struct TupleKeyVisitor<T>(std::marker::PhantomData<T>);
-
-        impl<'de, T: Default + Extend<((ObjectId, usize), u32)>> Visitor<'de> for TupleKeyVisitor<T> {
-            type Value = T;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a map with \"objectId_index\" string keys")
-            }
-
-            fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
-            where
-                M: MapAccess<'de>,
-            {
-                let mut map = T::default();
-                while let Some((key, val)) = access.next_entry::<String, u32>()? {
-                    let (oid_str, idx_str) = key
-                        .split_once('_')
-                        .ok_or_else(|| de::Error::custom(format!("invalid tuple key: {key}")))?;
-                    let oid = oid_str
-                        .parse::<u64>()
-                        .map(ObjectId)
-                        .map_err(de::Error::custom)?;
-                    let idx = idx_str.parse::<usize>().map_err(de::Error::custom)?;
-                    map.extend([((oid, idx), val)]);
-                }
-                Ok(map)
-            }
-        }
-
-        deserializer.deserialize_map(TupleKeyVisitor(std::marker::PhantomData))
-    }
-}
-
 /// Serde module for an `AbilityUsageKey -> u32` map — JSON requires string keys,
 /// so each key encodes as `{source}#{provenance}#{has_description}#{description}`
 /// where `{provenance}` is `-` for a printed ability or `{object_id}.{incarnation}`
@@ -867,6 +805,85 @@ mod departed_activation_tally_map {
         }
 
         deserializer.deserialize_map(DepartedTallyVisitor(std::marker::PhantomData))
+    }
+}
+
+/// Serde module for an `AbilityResolutionKey -> u32` map: an `Indexed` key
+/// encodes as `"{source}_{index}"` and an `Activated` key as its usage-key
+/// encoding, which always carries `#`.
+mod ability_resolution_key_map {
+    use super::{ability_usage_key_map, AbilityResolutionKey, ObjectId};
+    use serde::{de, ser::SerializeMap, Deserializer, Serializer};
+    use std::fmt;
+
+    pub(super) fn encode_key(key: &AbilityResolutionKey) -> String {
+        match key {
+            AbilityResolutionKey::Activated(key) => ability_usage_key_map::encode_key(key),
+            AbilityResolutionKey::Indexed {
+                source,
+                ability_index,
+            } => format!("{}_{}", source.0, ability_index),
+        }
+    }
+
+    fn decode_key(raw: &str) -> Result<AbilityResolutionKey, String> {
+        if raw.contains('#') {
+            return ability_usage_key_map::decode_key(raw)
+                .map(|key| AbilityResolutionKey::Activated(Box::new(key)));
+        }
+        let invalid = || format!("invalid ability resolution key: {raw}");
+        let (source, ability_index) = raw.split_once('_').ok_or_else(invalid)?;
+        Ok(AbilityResolutionKey::Indexed {
+            source: ObjectId(source.parse::<u64>().map_err(|_| invalid())?),
+            ability_index: ability_index.parse::<usize>().map_err(|_| invalid())?,
+        })
+    }
+
+    pub fn serialize<'a, M, S>(map: &'a M, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        &'a M: IntoIterator<Item = (&'a AbilityResolutionKey, &'a u32)>,
+        S: Serializer,
+    {
+        let mut entries: Vec<_> = map.into_iter().collect();
+        entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+        let mut ser_map = serializer.serialize_map(Some(entries.len()))?;
+        for (key, val) in entries {
+            ser_map.serialize_entry(&encode_key(key), val)?;
+        }
+        ser_map.end()
+    }
+
+    pub fn deserialize<'de, D, M>(deserializer: D) -> Result<M, D::Error>
+    where
+        D: Deserializer<'de>,
+        M: Default + Extend<(AbilityResolutionKey, u32)>,
+    {
+        struct ResolutionKeyVisitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Default + Extend<(AbilityResolutionKey, u32)>> de::Visitor<'de>
+            for ResolutionKeyVisitor<T>
+        {
+            type Value = T;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a map with encoded ability resolution keys")
+            }
+
+            fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
+            where
+                M: de::MapAccess<'de>,
+            {
+                let mut map = T::default();
+                while let Some((key, val)) = access.next_entry::<String, u32>()? {
+                    let key = decode_key(&key).map_err(de::Error::custom)?;
+                    map.extend([(key, val)]);
+                }
+                Ok(map)
+            }
+        }
+
+        deserializer.deserialize_map(ResolutionKeyVisitor(std::marker::PhantomData))
     }
 }
 
@@ -2471,6 +2488,19 @@ pub struct AbilityUsageKey {
     /// budgets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grant_chain: Vec<ObjectIncarnationRef>,
+}
+
+/// CR 113.2c + CR 707.10b: the instance a "the Nth time this ability has
+/// resolved this turn" count is kept for — an activated ability by the usage
+/// key bound at its announcement (CR 602.2a), any other ability by its source
+/// and stamped slot.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum AbilityResolutionKey {
+    Activated(Box<AbilityUsageKey>),
+    Indexed {
+        source: ObjectId,
+        ability_index: usize,
+    },
 }
 
 fn battlefield_zone() -> Zone {
@@ -39486,8 +39516,7 @@ declare_game_state! {
     pub pending_attack_trigger_events: Vec<crate::types::events::GameEvent>,
     /// CR 608.2c: Per-ability per-turn resolution counter for ordinary
     /// resolution-time conditions, not intervening-if conditions under CR 603.4.
-    /// Keyed by `(source_id, ability_index)` — identifies a specific printed
-    /// ability on a specific source object. Incremented at the top of
+    /// Keyed by [`AbilityResolutionKey`]. Incremented at the top of
     /// `resolve_ability_chain` (depth 0) when the resolving ability has a
     /// `Some(ability_index)` stamp; read by
     /// `AbilityCondition::AbilityUseCountThisTurn` to gate Omnath-style
@@ -39496,9 +39525,9 @@ declare_game_state! {
     #[serde(
         default,
         skip_serializing_if = "im::HashMap::is_empty",
-        with = "tuple_key_map"
+        with = "ability_resolution_key_map"
     )]
-    pub ability_resolutions_this_turn: im::HashMap<(ObjectId, usize), u32>,
+    pub ability_resolutions_this_turn: im::HashMap<AbilityResolutionKey, u32>,
     /// CR 601.2a: Tracks which graveyard-cast permission sources have been
     /// used this turn. Keyed by the granting permanent's ObjectId.
     /// CR 400.7: a source's entry also ends when that source leaves the
@@ -64178,9 +64207,9 @@ mod tests {
     }
 
     #[derive(Serialize)]
-    struct TupleKeyFixture {
-        #[serde(serialize_with = "tuple_key_map::serialize")]
-        values: HashMap<(ObjectId, usize), u32, ReverseBuildHasher>,
+    struct ResolutionKeyFixture {
+        #[serde(serialize_with = "ability_resolution_key_map::serialize")]
+        values: HashMap<AbilityResolutionKey, u32, ReverseBuildHasher>,
     }
 
     #[derive(Serialize)]
@@ -64492,28 +64521,61 @@ mod tests {
 
     #[test]
     fn special_map_serializers_sort_typed_keys_without_changing_wire_shapes() {
-        let mut tuple_values = HashMap::with_hasher(ReverseBuildHasher);
-        tuple_values.insert((ObjectId(7), 0), 10);
-        tuple_values.insert((ObjectId(7), 1), 11);
-        tuple_values.insert((ObjectId(7), 2), 12);
-        assert_eq!(
-            tuple_values.keys().copied().collect::<Vec<_>>(),
-            vec![(ObjectId(7), 2), (ObjectId(7), 1), (ObjectId(7), 0)],
-            "hostile tuple map must expose descending native iteration"
+        let slot = |ability_index| AbilityResolutionKey::Indexed {
+            source: ObjectId(7),
+            ability_index,
+        };
+        let activated = AbilityResolutionKey::Activated(Box::new(AbilityUsageKey {
+            source: ObjectId(7),
+            provenance: Some(ObjectIncarnationRef::of(ObjectId(9), 2)),
+            description: Some("{1}{R}: Put a +1/+1 counter on ~. #3".to_string()),
+            fingerprint: "fp#1".to_string(),
+            grant_chain: vec![ObjectIncarnationRef::of(ObjectId(4), 1)],
+        }));
+        let mut resolution_values = HashMap::with_hasher(ReverseBuildHasher);
+        resolution_values.insert(slot(0), 10);
+        resolution_values.insert(slot(1), 11);
+        resolution_values.insert(slot(2), 12);
+        resolution_values.insert(activated.clone(), 13);
+        let native: Vec<_> = resolution_values.keys().cloned().collect();
+        let mut sorted = native.clone();
+        sorted.sort();
+        assert_ne!(
+            native, sorted,
+            "hostile resolution map must not iterate in sorted order"
         );
+        let AbilityResolutionKey::Activated(usage_key) = &activated else {
+            unreachable!("fixture key is activated");
+        };
+        let activated_bytes = serde_json::to_string(&ability_usage_key_map::encode_key(usage_key))
+            .expect("usage key encodes");
+        let resolution_bytes = serde_json::to_string(&ResolutionKeyFixture {
+            values: resolution_values.clone(),
+        })
+        .expect("resolution-key fixture should serialize");
         assert_eq!(
-            serde_json::to_string(&TupleKeyFixture {
-                values: tuple_values,
-            })
-            .expect("tuple-key fixture should serialize"),
-            r#"{"values":{"7_0":10,"7_1":11,"7_2":12}}"#
+            resolution_bytes,
+            format!(r#"{{"values":{{{activated_bytes}:13,"7_0":10,"7_1":11,"7_2":12}}}}"#)
         );
-        let tuple_round_trip: HashMap<(ObjectId, usize), u32> = tuple_key_map::deserialize(
-            &mut serde_json::Deserializer::from_str(r#"{"7_2":12,"7_0":10,"7_1":11}"#),
-        )
-        .expect("tuple-key object should deserialize");
-        assert_eq!(tuple_round_trip.len(), 3);
-        assert_eq!(tuple_round_trip.get(&(ObjectId(7), 1)), Some(&11));
+        let encoded_map = &resolution_bytes[r#"{"values":"#.len()..resolution_bytes.len() - 1];
+        let resolution_round_trip: HashMap<AbilityResolutionKey, u32> =
+            ability_resolution_key_map::deserialize(&mut serde_json::Deserializer::from_str(
+                encoded_map,
+            ))
+            .expect("resolution-key object should deserialize");
+        assert_eq!(
+            resolution_round_trip,
+            resolution_values.into_iter().collect::<HashMap<_, _>>()
+        );
+        for malformed in [r#"{"7":1}"#, r#"{"x_0":1}"#, r#"{"7#-#2#fp##":1}"#] {
+            assert!(
+                ability_resolution_key_map::deserialize::<_, HashMap<AbilityResolutionKey, u32>>(
+                    &mut serde_json::Deserializer::from_str(malformed),
+                )
+                .is_err(),
+                "malformed resolution key {malformed} must be refused"
+            );
+        }
 
         let mut trigger_values = HashMap::with_hasher(ReverseBuildHasher);
         trigger_values.insert(printed_trigger_ref(0), 10);

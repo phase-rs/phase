@@ -1475,11 +1475,10 @@ pub enum ResolvedLoopDecisionCounter {
 }
 
 /// The key of one per-turn tally, as its `GameState` map keys it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResolvedTurnTally {
     AbilityResolved {
-        source: ObjectId,
-        ability_index: usize,
+        key: super::game_state::AbilityResolutionKey,
     },
     /// CR 400.7: the exact incarnation that became tapped.
     ObjectTapped {
@@ -7383,7 +7382,7 @@ mod tests {
             object: ObjectIncarnationRef::of(ObjectId(3), 2),
         };
         let increase = ResolvedLedgerEdit::TurnTally {
-            tally,
+            tally: tally.clone(),
             expected_old: 0,
             by: 1,
             change: ResolvedTallyChange::Increase,

@@ -47,6 +47,7 @@
 use crate::support::shared_card_db;
 use engine::ai_support::legal_actions_for_viewer;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -55,6 +56,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -1014,5 +1016,334 @@ fn quicksilver_loses_a_licid_ability_gained_from_two_donors_once_for_both() {
         instances(&runner, ooze, &calming_text),
         2,
         "CR 113.10: only the ability's own source loses it"
+    );
+}
+
+/// Verbatim Oracle text (Ashling the Pilgrim): an activated "the third time
+/// this ability has resolved this turn" payoff.
+const ASHLING_THE_PILGRIM: &str = "{1}{R}: Put a +1/+1 counter on Ashling. If this is the third \
+time this ability has resolved this turn, remove all +1/+1 counters from Ashling, and it deals \
+that much damage to each creature and each player.";
+
+/// Verbatim Oracle text (Lithoform Engine).
+const LITHOFORM_ENGINE: &str = "{2}, {T}: Copy target activated or triggered ability you control. \
+You may choose new targets for the copy.\n{3}, {T}: Copy target instant or sorcery spell you \
+control. You may choose new targets for the copy.\n{4}, {T}: Copy target permanent spell you \
+control. (The copy becomes a token.)";
+
+fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
+    runner
+        .state()
+        .objects
+        .get(&id)
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
+        .unwrap_or(0)
+}
+
+fn ability_position(
+    runner: &GameRunner,
+    holder: ObjectId,
+    pred: fn(&Effect) -> bool,
+) -> Option<usize> {
+    runner.state().objects[&holder]
+        .abilities
+        .iter()
+        .position(|a| pred(a.effect.as_ref()))
+}
+
+fn is_ashlings(effect: &Effect) -> bool {
+    matches!(effect, Effect::PutCounter { .. })
+}
+
+fn activate_and_resolve(runner: &mut GameRunner, holder: ObjectId, index: usize) {
+    runner.activate(holder, index).resolve();
+    runner.advance_until_stack_empty();
+}
+
+/// (holder's +1/+1 counters, P0 life, P1 life).
+fn ashling_board_reading(runner: &GameRunner, holder: ObjectId) -> (u32, i32, i32) {
+    (
+        plus_one_counters(runner, holder),
+        runner.life(P0),
+        runner.life(P1),
+    )
+}
+
+/// Quicksilver Elemental gains Calming Licid's, then Ashling the Pilgrim's
+/// abilities; Ashling's resolves twice, optionally the Licid's resolves (removing
+/// the slot ahead of Ashling's), then Ashling's resolves a third time.
+fn quicksilver_ashling_leg(licid_resolves: bool) -> (u32, i32, i32) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::Blue, 2));
+    scenario.with_mana_pool(P0, mana(ManaType::Red, 6));
+    scenario.with_mana_pool(P0, mana(ManaType::White, 4));
+    let elemental = scenario
+        .add_creature_from_oracle(P0, "Quicksilver Elemental", 3, 4, QUICKSILVER_ELEMENTAL)
+        .id();
+    let licid = scenario
+        .add_creature_from_oracle(P1, "Calming Licid", 2, 2, CALMING_LICID)
+        .id();
+    let ashling = scenario
+        .add_creature(P1, "Ashling the Pilgrim", 1, 1)
+        .as_legendary()
+        .from_oracle_text(ASHLING_THE_PILGRIM)
+        .id();
+    let mut runner = scenario.build();
+    let gain = ability_position(&runner, elemental, |e| {
+        matches!(e, Effect::GainActivatedAbilitiesOfTarget { .. })
+    })
+    .expect("reach: Quicksilver Elemental's own ability");
+    for donor in [licid, ashling] {
+        runner
+            .activate(elemental, gain)
+            .target_objects(&[donor])
+            .resolve();
+        runner.advance_until_stack_empty();
+    }
+    for _ in 0..2 {
+        let index =
+            ability_position(&runner, elemental, is_ashlings).expect("reach: gained Ashling's");
+        activate_and_resolve(&mut runner, elemental, index);
+    }
+    if licid_resolves {
+        let is_licid: fn(&Effect) -> bool = |e| matches!(e, Effect::GenericEffect { .. });
+        let licid_index =
+            ability_position(&runner, elemental, is_licid).expect("reach: gained Licid's");
+        let before = ability_position(&runner, elemental, is_ashlings);
+        runner
+            .activate(elemental, licid_index)
+            .target_objects(&[ashling])
+            .resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            ability_position(&runner, elemental, is_licid),
+            None,
+            "reach: the Elemental lost the gained Licid ability"
+        );
+        let after = ability_position(&runner, elemental, is_ashlings);
+        assert!(
+            after < before,
+            "reach: Ashling's slot moved down ({before:?} -> {after:?})"
+        );
+    }
+    let index =
+        ability_position(&runner, elemental, is_ashlings).expect("Ashling's survives the removal");
+    activate_and_resolve(&mut runner, elemental, index);
+    ashling_board_reading(&runner, elemental)
+}
+
+/// CR 602.2a + CR 613.1f: an activated ability's resolution count belongs to
+/// the ability as announced, so removing a gained ability ahead of it in layer 6
+/// neither resets nor misattributes its count.
+#[test]
+fn quicksilver_keeps_ashlings_resolution_count_when_a_gained_licid_ability_is_removed() {
+    assert_eq!(
+        quicksilver_ashling_leg(false),
+        (0, 17, 17),
+        "reach: the third resolution fires without a removal"
+    );
+    assert_eq!(
+        quicksilver_ashling_leg(true),
+        (0, 17, 17),
+        "the third resolution fires after the slot ahead of it is removed"
+    );
+}
+
+/// Necrotic Ooze holds Ashling the Pilgrim's ability from P1's graveyard;
+/// Ashling's resolves twice, optionally Prodigal Sorcerer (lower id) dies so its
+/// ability is granted ahead of Ashling's, then Ashling's resolves a third time.
+fn necrotic_ooze_insertion_leg(sorcerer_dies: bool) -> (u32, i32, i32) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::Red, 6));
+    let sorcerer = scenario
+        .add_creature_from_oracle(P0, "Prodigal Sorcerer", 1, 1, PRODIGAL_SORCERER)
+        .id();
+    let ooze = scenario
+        .add_creature_from_oracle(P0, "Necrotic Ooze", 4, 3, NECROTIC_OOZE)
+        .id();
+    scenario
+        .add_creature_to_graveyard(P1, "Ashling the Pilgrim", 1, 1)
+        .as_legendary()
+        .from_oracle_text(ASHLING_THE_PILGRIM);
+    let mut runner = scenario.build();
+    runner.state_mut().layers_dirty.mark_full();
+    engine::game::layers::flush_layers(runner.state_mut());
+    for _ in 0..2 {
+        let index =
+            ability_position(&runner, ooze, is_ashlings).expect("reach: Ooze has Ashling's");
+        activate_and_resolve(&mut runner, ooze, index);
+    }
+    let is_ping: fn(&Effect) -> bool = |e| matches!(e, Effect::DealDamage { .. });
+    if sorcerer_dies {
+        let before = ability_position(&runner, ooze, is_ashlings);
+        let ping =
+            ability_position(&runner, sorcerer, is_ping).expect("reach: the Sorcerer's ping");
+        runner
+            .activate(sorcerer, ping)
+            .target_object(sorcerer)
+            .resolve();
+        runner.advance_until_stack_empty();
+        assert!(
+            ability_position(&runner, ooze, is_ping).is_some(),
+            "reach: the dead Sorcerer's ability is granted to the Ooze"
+        );
+        let after = ability_position(&runner, ooze, is_ashlings);
+        assert!(
+            after > before,
+            "reach: Ashling's slot moved up ({before:?} -> {after:?})"
+        );
+    }
+    let index = ability_position(&runner, ooze, is_ashlings).expect("Ashling's is still granted");
+    activate_and_resolve(&mut runner, ooze, index);
+    ashling_board_reading(&runner, ooze)
+}
+
+/// CR 602.2a + CR 613.1f: an earlier slot appearing under the holder does not
+/// reset an activated ability's resolution count.
+#[test]
+fn necrotic_ooze_keeps_ashlings_resolution_count_when_an_earlier_provider_arrives() {
+    assert_eq!(
+        necrotic_ooze_insertion_leg(false),
+        (0, 17, 17),
+        "reach: the third resolution fires without a new provider"
+    );
+    assert_eq!(
+        necrotic_ooze_insertion_leg(true),
+        (0, 17, 17),
+        "the third resolution fires after an earlier slot appears"
+    );
+}
+
+/// CR 113.2c: Necrotic Ooze's two instances of Ashling the Pilgrim's ability,
+/// one per graveyard Ashling, count their resolutions apart.
+#[test]
+fn necrotic_ooze_counts_two_graveyard_ashlings_abilities_apart() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::Red, 8));
+    let ooze = scenario
+        .add_creature_from_oracle(P0, "Necrotic Ooze", 4, 3, NECROTIC_OOZE)
+        .id();
+    for owner in [P0, P1] {
+        scenario
+            .add_creature_to_graveyard(owner, "Ashling the Pilgrim", 1, 1)
+            .as_legendary()
+            .from_oracle_text(ASHLING_THE_PILGRIM);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().layers_dirty.mark_full();
+    engine::game::layers::flush_layers(runner.state_mut());
+    let instances: Vec<usize> = runner.state().objects[&ooze]
+        .abilities
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| is_ashlings(a.effect.as_ref()))
+        .map(|(index, _)| index)
+        .collect();
+    let [a, b] = instances[..] else {
+        panic!("reach: the Ooze holds two Ashling instances, got {instances:?}");
+    };
+    let held = &runner.state().objects[&ooze].abilities;
+    assert_ne!(
+        held[a].granting_object, held[b].granting_object,
+        "reach: the instances record different providers"
+    );
+    let usage_key =
+        |index| engine::game::restrictions::ability_usage_key(runner.state(), ooze, index);
+    assert_ne!(
+        usage_key(a),
+        usage_key(b),
+        "reach: the instances have distinct usage keys"
+    );
+
+    for index in [a, a, b] {
+        activate_and_resolve(&mut runner, ooze, index);
+    }
+    assert_eq!(
+        ashling_board_reading(&runner, ooze),
+        (3, 20, 20),
+        "the other instance's first resolution is not the third"
+    );
+    activate_and_resolve(&mut runner, ooze, a);
+    assert_eq!(
+        ashling_board_reading(&runner, ooze),
+        (0, 16, 16),
+        "the first instance's third resolution fires"
+    );
+}
+
+/// CR 707.10b: a Lithoform Engine copy of Ashling the Pilgrim's ability counts
+/// toward that ability's resolutions this turn.
+#[test]
+fn a_lithoform_copy_counts_toward_ashlings_resolutions() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::Red, 6));
+    let ashling = scenario
+        .add_creature(P0, "Ashling the Pilgrim", 1, 1)
+        .as_legendary()
+        .from_oracle_text(ASHLING_THE_PILGRIM)
+        .id();
+    let lithoform = scenario
+        .add_artifact_from_oracle(P0, "Lithoform Engine", LITHOFORM_ENGINE)
+        .as_legendary()
+        .id();
+    let mut runner = scenario.build();
+    activate_and_resolve(&mut runner, ashling, 0);
+    assert_eq!(
+        plus_one_counters(&runner, ashling),
+        1,
+        "reach: first resolution"
+    );
+
+    activate_onto_stack(&mut runner, ashling, 0, ashling);
+    let original = runner
+        .state()
+        .stack
+        .back()
+        .expect("Ashling's on the stack")
+        .id;
+    let copy = ability_position(&runner, lithoform, |e| {
+        matches!(e, Effect::CopySpell { .. })
+    })
+    .expect("reach: Lithoform Engine's copy ability");
+    activate_onto_stack(&mut runner, lithoform, copy, original);
+    runner.pass_both_players();
+    let ashling_entries = |runner: &GameRunner| {
+        runner
+            .state()
+            .stack
+            .iter()
+            .filter_map(|entry| entry.ability())
+            .filter(|ability| ability.source_id == ashling)
+            .count()
+    };
+    assert_eq!(
+        ashling_entries(&runner),
+        2,
+        "reach: the copy and the original wait on the stack"
+    );
+    runner.resolve_top();
+    assert_eq!(
+        plus_one_counters(&runner, ashling),
+        2,
+        "reach: the copy resolved"
+    );
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        (runner.life(P0), runner.life(P1)),
+        (17, 17),
+        "CR 707.10b: the copy was the second resolution, so the original's is the third"
+    );
+    assert_eq!(
+        runner.state().objects[&ashling].zone,
+        Zone::Graveyard,
+        "Ashling took 3 damage"
     );
 }

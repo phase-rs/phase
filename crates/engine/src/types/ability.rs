@@ -7789,6 +7789,35 @@ impl ResolvedAbility {
         }
     }
 
+    /// CR 608.2c: the announced usage key pair of [`Self::inherit_ability_index`]:
+    /// a sub-ability shares its parent's announced identity. Takes `parent_key`
+    /// unless this node already carries its own key, which is never clobbered.
+    pub fn inherit_announced_usage_key(
+        &mut self,
+        parent_key: Option<&crate::types::game_state::AbilityUsageKey>,
+    ) {
+        if self.announced_usage_key.is_none() {
+            self.announced_usage_key = parent_key.cloned().map(Box::new);
+        }
+    }
+
+    /// CR 608.2c: [`Self::inherit_announced_usage_key`] applied down every
+    /// `sub_ability` / `else_ability` link, as
+    /// [`Self::inherit_ability_index_recursive`] applies the index.
+    pub fn inherit_announced_usage_key_recursive(
+        &mut self,
+        parent_key: Option<&crate::types::game_state::AbilityUsageKey>,
+    ) {
+        self.inherit_announced_usage_key(parent_key);
+        let key = self.announced_usage_key.clone();
+        if let Some(sub) = self.sub_ability.as_mut() {
+            sub.inherit_announced_usage_key_recursive(key.as_deref());
+        }
+        if let Some(else_branch) = self.else_ability.as_mut() {
+            else_branch.inherit_announced_usage_key_recursive(key.as_deref());
+        }
+    }
+
     pub fn set_context_recursive(&mut self, context: SpellContext) {
         self.context = context.clone();
         for (_, child) in self.child_links_mut() {

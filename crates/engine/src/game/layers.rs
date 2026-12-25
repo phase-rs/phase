@@ -14711,14 +14711,7 @@ fn apply_continuous_effect_filtered(
             // in `tests/integration/loses_this_ability_removal.rs`. (A static
             // grant hosted on the recipient, such as Necrotic Ooze, re-adds the
             // removed ability: the attached Aura's new timestamp (CR 613.7e)
-            // carries its static grant past the removal (CR 613.7a).) The one map
-            // still keyed `(ObjectId, live ability_index)` is
-            // `ability_resolutions_this_turn` (Ashling the Pilgrim's "third time
-            // this ability has resolved this turn"). Any live renumbering moves
-            // its keys — a graveyard change under Necrotic Ooze,
-            // `RemoveAllAbilities`, a layer-1 wholesale replacement — so this
-            // arm adds no exposure that map does not already have; re-keying it
-            // by `AbilityUsageKey` is that map's own fix.
+            // carries its static grant past the removal (CR 613.7a).)
             ContinuousModification::RemoveSourceAbility {
                 ability_index: _,
                 ability,

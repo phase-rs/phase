@@ -5,14 +5,14 @@ use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityTag, ActivationRestriction, CastTimingPermission,
     CastingPermission, CastingRestriction, CommanderOwnership, ControllerRef, CostCategory,
-    FilterProp, ParsedCondition, QuantityExpr, RestrictionPlayerScope, SpellCastingOptionKind,
-    StaticDefinition, TargetFilter, TypeFilter,
+    FilterProp, ParsedCondition, QuantityExpr, ResolvedAbility, RestrictionPlayerScope,
+    SpellCastingOptionKind, StaticDefinition, TargetFilter, TypeFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
-    AbilityUsageKey, BattlefieldEntryRecord, CastOccurrence, CastTimingRoute, CastingVariant,
-    EntryTokenStatus,
+    AbilityResolutionKey, AbilityUsageKey, BattlefieldEntryRecord, CastOccurrence, CastTimingRoute,
+    CastingVariant, EntryTokenStatus,
 };
 use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost};
@@ -1333,6 +1333,20 @@ pub fn ability_usage_key(
     let definition =
         super::casting::activation_ability_definition(state, source_id, ability_index)?;
     Some(ability_usage_key_for_definition(source_id, &definition))
+}
+
+/// CR 602.2a + CR 113.2c: the key a resolution of `ability` is counted under:
+/// its announced usage key when it carries one, else its source and stamped slot;
+/// an ability with no slot is not counted.
+pub fn ability_resolution_key(ability: &ResolvedAbility) -> Option<AbilityResolutionKey> {
+    let ability_index = ability.ability_index?;
+    Some(match ability.announced_usage_key.clone() {
+        Some(key) => AbilityResolutionKey::Activated(key),
+        None => AbilityResolutionKey::Indexed {
+            source: ability.source_id,
+            ability_index,
+        },
+    })
 }
 
 /// CR 602.2a + CR 602.5c: normalize the definition's `(cost, effect,
