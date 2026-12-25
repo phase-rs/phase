@@ -24379,7 +24379,8 @@ fn handle_crew_activation(
         .ok_or_else(|| EngineError::InvalidAction("Vehicle has no Crew keyword".to_string()))?;
 
     // CR 702.122a + CR 602.5 + CR 702.61a: Crew is a non-mana activated ability; reject
-    // it under split second or a `CantActivateDuring` static.
+    // it under split second, while the source is phased out (CR 702.26b), or under a
+    // `CantActivateDuring` static.
     check_keyword_activation_allowed(state, player, vehicle_id, "CR 702.122a")?;
 
     // CR 602.5b: "Activate only once each turn" — reject a second crew activation
@@ -24611,7 +24612,8 @@ fn handle_station_activation(
     }
 
     // CR 702.184a + CR 602.5 + CR 702.61a: Station is a non-mana activated ability; reject
-    // it under split second or a `CantActivateDuring` static.
+    // it under split second, while the source is phased out (CR 702.26b), or under a
+    // `CantActivateDuring` static.
     check_keyword_activation_allowed(state, player, spacecraft_id, "CR 702.184a")?;
 
     // CR 702.184a: "Activate only as a sorcery."
@@ -24771,7 +24773,8 @@ fn handle_saddle_activation(
         .ok_or_else(|| EngineError::InvalidAction("Object has no Saddle keyword".to_string()))?;
 
     // CR 702.171a + CR 602.5 + CR 702.61a: Saddle is a non-mana activated ability; reject
-    // it under split second or a `CantActivateDuring` static.
+    // it under split second, while the source is phased out (CR 702.26b), or under a
+    // `CantActivateDuring` static.
     check_keyword_activation_allowed(state, player, mount_id, "CR 702.171a")?;
 
     // CR 702.171a: "Activate only as a sorcery."

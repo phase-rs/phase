@@ -133,9 +133,9 @@ pub(in crate::game) fn priority_tap_payment_announcements(
         }
         // CR 602.5 + CR 702.61a + CR 702.122a + CR 702.171a + CR 702.184a: Crew,
         // Saddle, and Station are non-mana activated abilities; omit announcements
-        // when split second or a `CantActivateDuring` static prohibits activating
-        // abilities of this permanent so `preflight_priority_window` never hits
-        // `ReducerRejected`.
+        // when split second, phasing (CR 702.26b) or a `CantActivateDuring` static
+        // prohibits activating abilities of this permanent so
+        // `preflight_priority_window` never hits `ReducerRejected`.
         if super::casting::non_mana_keyword_activation_block_reason(
             state,
             controller,
