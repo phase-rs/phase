@@ -91,6 +91,7 @@ fn restored_automation_log_entry(seq: u32) -> GameLogEntry {
         category: LogCategory::Stack,
         segments: vec![LogSegment::Text("automated stack resolution".to_string())],
         presentation: Default::default(),
+        token_image_ref: None,
     }
 }
 

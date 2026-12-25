@@ -8,9 +8,9 @@
 //! control becomes saddled`, Kolodin's `Whenever a Mount you control enters, it
 //! becomes saddled`, and Alacrian Armory's combat trigger.
 //!
-//! CR 702.171c records the creatures that *saddle* a permanent (tapped to pay
-//! the cost). An effect-granted saddle has no such creatures, so `saddled_by`
-//! is unchanged and the `Saddled` event carries an empty creature list.
+//! CR 702.171c: the creatures that *saddle* a permanent are recorded as the
+//! cost is paid, not here. An effect-granted saddle has no such creatures, so
+//! the `Saddled` event carries an empty creature list.
 
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
@@ -21,9 +21,9 @@ use crate::types::game_state::GameState;
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::zones::Zone;
 
-/// CR 702.171b + CR 702.171c: retain this turn's riders and grant the
-/// designation only to a present permanent. An effect that grants the
-/// designation directly supplies no riders.
+/// CR 702.171b: grant the designation only to a present permanent and report
+/// the riders that paid. An effect that grants the designation directly
+/// supplies no riders.
 pub fn mark_saddled(
     state: &mut GameState,
     source: ObjectIncarnationRef,
@@ -37,16 +37,8 @@ pub fn mark_saddled(
     if mount.zone != Zone::Battlefield {
         return;
     }
-    // CR 400.7 + CR 702.26d: the rider history belongs to the original
-    // permanent, which keeps its identity while phased out.
+    // CR 400.7: a Mount that left and returned is a new object, not the saddle ability's source.
     let same_incarnation = ObjectIncarnationRef::from_object(mount) == source;
-    if same_incarnation {
-        for creature_id in &saddling_creatures {
-            if !mount.saddled_by.contains(creature_id) {
-                mount.saddled_by.push(*creature_id);
-            }
-        }
-    }
     // Preserve the engine's resolution-time report guard on the battlefield slot.
     if mount.is_saddled {
         return;
@@ -268,18 +260,26 @@ mod tests {
     }
 
     #[test]
-    fn mark_saddled_records_payers_without_duplicates() {
-        // CR 702.171c: the keyword path passes the saddling creatures; mark_saddled
-        // accumulates them deduped (the single authority shared with the keyword
-        // resolution in stack.rs).
+    fn saddle_payment_records_payers_without_duplicates() {
+        // CR 702.171c: payment records each rider once; resolution records none.
         let mut state = GameState::new_two_player(42);
         let mount = battlefield_mount(&mut state);
         let source = ObjectIncarnationRef::from_object(&state.objects[&mount]);
-        let rider = ObjectId(55);
+        let rider = create_object(
+            &mut state,
+            CardId(55),
+            PlayerId(0),
+            "Rider".to_string(),
+            Zone::Battlefield,
+        );
+        let rider_ref = ObjectIncarnationRef::from_object(&state.objects[&rider]);
         let mut events = Vec::new();
         mark_saddled(&mut state, source, vec![rider], &mut events);
         mark_saddled(&mut state, source, vec![rider], &mut events);
-        assert_eq!(state.objects[&mount].saddled_by, vec![rider]);
+        assert!(state.objects[&mount].saddled_by.is_empty());
+        crate::game::engine::record_saddle_payment(&mut state, mount, &[rider]);
+        crate::game::engine::record_saddle_payment(&mut state, mount, &[rider]);
+        assert_eq!(state.objects[&mount].saddled_by, vec![rider_ref]);
         // CR 702.171b: "becomes saddled" is a false→true transition — re-saddling
         // an already-saddled mount must not re-fire the trigger. Exactly one
         // `GameEvent::Saddled` is emitted across both calls. This assertion fails

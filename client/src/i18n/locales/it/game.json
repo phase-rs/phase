@@ -2323,6 +2323,18 @@
       "more": "Paga ancora una volta ({{total}} in totale)",
       "stop": "Fermati a {{declared}}"
     },
+    "teamwork": {
+      "question": "Usare lavoro di squadra {{power}}?",
+      "pay": "Usa lavoro di squadra {{power}}",
+      "description": "TAPpa un qualsiasi numero di creature che controlli con forza totale pari o superiore a {{power}}",
+      "without": "Continua senza lavoro di squadra"
+    },
+    "conspire": {
+      "question": "Cospirare?",
+      "pay": "Cospira",
+      "description": "TAPpa due creature STAPpate che controlli che condividano ciascuna un colore con questa magia",
+      "without": "Continua senza cospirare"
+    },
     "casualty": {
       "question": "Pagare danno collaterale {{power}}?",
       "pay": "Paga danno collaterale {{power}}",
@@ -3063,7 +3075,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Tieni una delle monete e ignora le altre.",
+      "subtitle_few": "Tutti i {{count}} lanci sono sul tavolo. Tieni una moneta di ciascuno e ignora le altre.",
+      "subtitle_many": "Tutti i {{count}} lanci sono sul tavolo. Tieni una moneta di ciascuno e ignora le altre.",
+      "subtitle_other": "Tutti i {{count}} lanci sono sul tavolo. Tieni una moneta di ciascuno e ignora le altre.",
+      "flipLabel": "Lancio {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },

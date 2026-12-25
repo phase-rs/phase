@@ -22473,6 +22473,7 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. } => false,
@@ -60665,8 +60666,10 @@ pub mod tests {
         // The coin-keep prompt is the pause this helper's coin-flip caller leaves behind.
         state.waiting_for = WaitingFor::CoinFlipKeepChoice {
             player: PlayerId(0),
-            results: vec![true, false],
-            keep_count: 1,
+            sets: vec![vec![
+                crate::types::ability::CoinFlipResult::Won,
+                crate::types::ability::CoinFlipResult::Lost,
+            ]],
             call: None,
         };
         (state, events)
