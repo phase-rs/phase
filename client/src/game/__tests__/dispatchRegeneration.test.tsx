@@ -11,7 +11,7 @@ import {
 } from "../../animation/regenerationRings.ts";
 import { AnimationOverlay } from "../../components/animation/AnimationOverlay.tsx";
 import { useAnimationStore } from "../../stores/animationStore.ts";
-import { useGameStore } from "../../stores/gameStore.ts";
+import { getLocalGameBinding, submitLocalMutation, useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory.ts";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
@@ -293,25 +293,48 @@ describe("regeneration ring after a committed batch", () => {
   });
 
   // The engine took the action but its pair was unreadable: the store publishes the retried read.
-  it.each<[string, (read: EngineSnapshot, post: GameState) => EngineSnapshot, number]>([
+  type Answer = (read: EngineSnapshot, post: GameState, adapter: ReturnType<typeof buildEngineAdapterMock>)
+    => EngineSnapshot | Promise<EngineSnapshot>;
+  it.each<[string, Answer, number]>([
     ["starts one ring when the retried read shows the action's board", (read) => read, 1],
     ["starts no ring when the retried read is refused", (read) => ({ ...read, localPosition: undefined }), 0],
-    ["starts no ring when the retried read answers with a later board", (read, post) => ({
+    ["starts no ring when the retried read is at a position no receipt reaches", (read, post) => ({
       ...read, localPosition: mockLocalPosition({ ...post, turn_number: post.turn_number + 1 }),
     }), 0],
+    // A second action was taken before the board was read: the store accepts that later board.
+    ["starts no ring when the retried read shows a later action's board", async (read, post, adapter) => {
+      const later = { ...post, turn_number: post.turn_number + 1 };
+      const second: LocalMutationResult = {
+        kind: "completed", before: mockLocalPosition(post), after: mockLocalPosition(later),
+        outcome: { status: "applied", result: { events: [], log_entries: [] } },
+        pair: { kind: "failed", message: "pair unreadable" },
+      };
+      vi.mocked(adapter.mutateLocal!).mockImplementationOnce(async (_request, admission) => {
+        admission.posted();
+        admission.settled(second);
+        return second;
+      });
+      await submitLocalMutation(getLocalGameBinding()!, { kind: "action", actor: 0, action: PASS });
+      return { ...read, state: later, localPosition: mockLocalPosition(later) };
+    }, 0],
   ])("%s", async (name, answer, count) => {
     const pre = board(true, BOA);
     const post = { ...pre, turn_number: 2 };
     const { adapter, receipt } = await ownedLocalMutationGame(`regen-retry-${name}`, pre, post, [REGENERATED(BOA)]);
     (receipt as { pair: unknown }).pair = { kind: "failed", message: "pair unreadable" };
     const read = adapter.getSnapshot.getMockImplementation()!;
-    adapter.getSnapshot.mockImplementation(async () => answer(await read(), post));
+    let answered: EngineSnapshot | undefined;
+    adapter.getSnapshot.mockImplementation(async () => (answered ??= await answer(await read(), post, adapter)));
     mountCard(BOA);
     render(<AnimationOverlay containerRef={containerRef} />);
 
     await act(async () => { await dispatchActionWithOutcome(PASS, 0); });
     await advanceFrames(64);
 
+    if (name.endsWith("later action's board")) {
+      // The later board is on screen, so only the superseded ring is missing.
+      expect(useGameStore.getState().localPosition).toEqual(answered!.localPosition);
+    }
     expect(getRegenerationRingsSnapshot()).toHaveLength(count);
     expect(rings()).toHaveLength(count);
   });
@@ -428,19 +451,6 @@ describe("regeneration ring after a committed batch", () => {
     expect(useGameStore.getState().gameState).toBe(pre);
     expect(getRegenerationRingsSnapshot()).toEqual([]);
     expect(rings()).toEqual([]);
-  });
-
-  it("draws one ring on a collapsed pile's card when several of its members regenerate", async () => {
-    useGameStore.setState({ gameState: board(true, BOA, BOA + 1), waitingFor: buildGameState().waiting_for, lastCommittedSeq: 0 });
-    const { card } = mountCard(BOA);
-    card.setAttribute("data-grouped-ids", `${BOA} ${BOA + 1}`);
-    render(<AnimationOverlay containerRef={containerRef} />);
-
-    await deliver(board(true, BOA, BOA + 1), [REGENERATED(BOA), REGENERATED(BOA + 1)]);
-    await advanceFrames(64);
-
-    expect(getRegenerationRingsSnapshot()).toHaveLength(2);
-    expect(rings()).toHaveLength(1);
   });
 
   // [case, card layout width, height, how the card stands, the word's display]

@@ -54,6 +54,7 @@ function fixtureCard(key: string): Json {
 }
 fixtureCard("river boa");
 fixtureCard("lightning bolt");
+fixtureCard("sol ring");
 
 const fixed = (value: unknown) => {
   if (value == null) return null;
@@ -412,6 +413,51 @@ async function coverWithRing(page: Page, target: Locator) {
   return point;
 }
 
+const SOL_RING = 102;
+/** Enough Boas that the row shows them as one pile. */
+const PILE = [BOA, 103, 104, 105, 106];
+
+/** `boardState` with these permanents in place of the lone Boa. */
+function boardWith(...permanents: Json[]): Json {
+  const state = boardState(false);
+  const bolt = (state.objects as Json)[BOLT];
+  return {
+    ...state,
+    objects: { [BOLT]: bolt, ...Object.fromEntries(permanents.map((entry) => [entry.id as number, entry])) },
+    battlefield: permanents.map((entry) => entry.id),
+  };
+}
+
+/** Opens `initial` with the ring slowed, so it can be probed while it shows. */
+async function openSlowed(page: Page, initial: Json, preferences: Json = {}) {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.route("https://cards.scryfall.io/**", (route) => route.abort());
+  return openOnlineFixture(page, initial, {
+    database: {}, playerCount: 2, preferences: { animationSpeedMultiplier: 6, ...preferences },
+  });
+}
+
+/** Where the ring and `other` come in the paint order at the ring's middle, topmost first. */
+async function paintOrder(page: Page, other: string): Promise<{ ring: number; other: number }> {
+  return page.evaluate(({ ringSelector, otherSelector }) => {
+    const ring = document.querySelector<HTMLElement>(ringSelector)!;
+    const under = document.querySelector<HTMLElement>(otherSelector)!;
+    const own = [ring.style.pointerEvents, under.style.pointerEvents];
+    ring.style.pointerEvents = under.style.pointerEvents = "auto";
+    const box = ring.getBoundingClientRect();
+    const stack = document.elementsFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    [ring.style.pointerEvents, under.style.pointerEvents] = own;
+    return { ring: stack.findIndex((el) => ring.contains(el)), other: stack.indexOf(under) };
+  }, { ringSelector: RING, otherSelector: other });
+}
+
+async function expectRingAbove(page: Page, other: string) {
+  const order = await paintOrder(page, other);
+  expect(order.ring, "the ring is painted at its middle").toBeGreaterThanOrEqual(0);
+  expect(order.other, `${other} is painted there too`).toBeGreaterThanOrEqual(0);
+  expect(order.ring, `the ring lies over ${other}`).toBeLessThan(order.other);
+}
+
 for (const device of VIEWPORTS) {
   test.describe(device.name, () => {
     test.use({ viewport: device.viewport, hasTouch: device.hasTouch, isMobile: device.isMobile });
@@ -507,6 +553,49 @@ for (const device of VIEWPORTS) {
       await expect(page.locator("[data-clicked-under-ring]")).toHaveCount(1);
       await expect(page.locator(RING), "the ring was still up at the click").toHaveCount(1);
     });
+
+    test("the ring lies over the hit flash", async ({ page }) => {
+      await ringUp(page);
+      await expectRingAbove(page, "canvas[data-particle-canvas]");
+    });
+
+    test("a Sol Ring in the open support drawer wears the ring, and the drawer still closes", async ({ page }) => {
+      const solRing = (tapped: boolean) => gameObject("sol ring", SOL_RING, 0, "Battlefield", { tapped });
+      const { deliver } = await openSlowed(page, boardWith(solRing(false)), { collapseSupport: "on" });
+      await page.locator("[data-zone-summary] > button").first().click({ timeout: 20_000 });
+      const card = `[data-battlefield-drawer] [data-permanent-card="${SOL_RING}"]`;
+      await expect(page.locator(card)).toBeVisible();
+      await page.waitForTimeout(600);
+      deliver(boardWith(solRing(true)), [{ type: "Regenerated", data: { object_id: SOL_RING } }]);
+      await expect(page.locator(RING)).toHaveCount(1, { timeout: 8_000 });
+      await expect(page.locator(RING)).toBeVisible();
+      await expectRingAbove(page, card);
+      await page.locator("[data-battlefield-drawer] button").first().click();
+      await expect(page.locator("[data-battlefield-drawer]")).toHaveCount(0);
+    });
+
+    for (const [title, members] of [
+      ["a Boa under the top of a pile rings the pile's card", 1],
+      ["two Boas of one pile wear one ring", 2],
+    ] as const) {
+      test(title, async ({ page }) => {
+        const pile = boardWith(...PILE.map((id) => gameObject("river boa", id, 0, "Battlefield", { tapped: true })));
+        const { deliver } = await openSlowed(page, pile);
+        const shared = page.locator("[data-permanent-card][data-grouped-ids]");
+        await expect(shared, "the five Boas are one pile").toHaveCount(1, { timeout: 20_000 });
+        const top = Number(await shared.getAttribute("data-permanent-card"));
+        const hidden = PILE.filter((id) => id !== top);
+        await expect(page.locator(`[data-permanent-card="${hidden[0]}"]`)).toHaveCount(0);
+        await page.waitForTimeout(1200);
+        deliver(pile, hidden.slice(0, members).map((id): GameEvent => ({ type: "Regenerated", data: { object_id: id } })));
+        await expect(page.locator(RING)).toHaveCount(1, { timeout: 8_000 });
+        // Watched over several frames: a second ring would mount beside the first.
+        await page.waitForTimeout(500);
+        await expect(page.locator(RING)).toHaveCount(1);
+        expect(aroundBoa((await page.locator(RING).boundingBox())!, (await shared.boundingBox())!),
+          "the ring is centred on the pile's card").toBe(true);
+      });
+    }
 
     test("animation speed 0: regeneration mounts no ring and shows no chip", async ({ page }) => {
       const { trace } = await runScenario(page, 0);

@@ -12,17 +12,12 @@ export function RegenerationRingLayer({ reduceMotion }: { reduceMotion: boolean 
     getRegenerationRingsSnapshot,
     getRegenerationRingsSnapshot,
   );
-  if (cues.length === 0) return null;
+  // No wrapper: each ring stacks by itself, at the height its card needs.
   return (
-    <div
-      aria-hidden="true"
-      // Above the hit flash (ParticleCanvas, 55) so the word stays readable,
-      // below the damage numbers (60).
-      style={{ position: "fixed", inset: 0, pointerEvents: "none", zIndex: 56 }}
-    >
+    <>
       {cues.map((cue) => (
         <RegenerationRing key={cue.key} cue={cue} reduceMotion={reduceMotion} />
       ))}
-    </div>
+    </>
   );
 }

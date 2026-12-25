@@ -8,10 +8,14 @@ import {
 } from "../../animation/regenerationRings.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { scrollportClip } from "../../utils/visibleRect.ts";
-import { permanentSurface, viewportCardPose, type CardPose } from "./cardVfx/cardAnchors.ts";
+import { firstRendered, permanentSurface, viewportCardPose, type CardPose } from "./cardVfx/cardAnchors.ts";
 
 const RING_PAD = REGENERATION_RING_GAP_PX + REGENERATION_RING_STROKE_PX;
 const RING_RADIUS = 10;
+/** Above the hit flash (ParticleCanvas, 55) so the word stays readable, below the damage numbers (60). */
+const RING_Z = 56;
+/** Above an open battlefield drawer (58), for a card that is shown in it. */
+const DRAWER_RING_Z = 59;
 /** Clear card the word needs on each side; a card without that room wears the ring alone. */
 const CHIP_MARGIN_PX = 2;
 
@@ -20,6 +24,7 @@ const ROOT_STYLE: CSSProperties = {
   pointerEvents: "none",
   transformOrigin: "50% 50%",
   opacity: 0,
+  zIndex: RING_Z,
   willChange: "left, top, width, height, transform, opacity",
 };
 const SVG_STYLE: CSSProperties = {
@@ -56,6 +61,7 @@ function paintRing(
   durationMs: number,
   chipFits: boolean,
   reduceMotion: boolean,
+  zIndex: number,
 ): void {
   const width = pose.w + RING_PAD * 2;
   const height = pose.h + RING_PAD * 2;
@@ -71,6 +77,7 @@ function paintRing(
   const fadeMs = Math.max(1, durationMs * 0.25);
   const opacity = elapsed <= fadeStart ? 1 : Math.max(0, 1 - (elapsed - fadeStart) / fadeMs);
   node.style.opacity = String(opacity);
+  node.style.zIndex = String(zIndex);
 
   if (stroke) {
     stroke.setAttribute("x", String(REGENERATION_RING_STROKE_PX / 2));
@@ -95,6 +102,14 @@ function wordFits(chip: { width: number; height: number }, { w, h, angleDeg }: C
   const sin = Math.abs(Math.sin((angleDeg * Math.PI) / 180));
   const half = chip.width / 2 + margin;
   return half * cos + (chip.height / 2) * sin <= w / 2 && half * sin + (chip.height / 2) * cos <= h / 2;
+}
+
+/** The card to circle. An open drawer lies over the board, so a member shown
+ *  there is taken from there. */
+function ringSurface(objectId: number): HTMLElement | null {
+  return firstRendered(`[data-battlefield-drawer] [data-permanent-card="${objectId}"]`)
+    ?? firstRendered(`[data-battlefield-drawer] [data-permanent-card][data-grouped-ids~="${objectId}"]`)
+    ?? permanentSurface(objectId);
 }
 
 /** Whether any of the card shows through the scroll boxes around it. */
@@ -126,6 +141,7 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
   const strokeRef = useRef<SVGRectElement>(null);
   const chipRef = useRef<HTMLDivElement>(null);
   const poseRef = useRef<CardPose | null>(null);
+  const zRef = useRef(RING_Z);
   const shownRef = useRef(false);
   // The word's own size, read while it is laid out, and whether it shows.
   const chipSizeRef = useRef<{ width: number; height: number } | null>(null);
@@ -160,7 +176,7 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
         }
         return;
       }
-      const card = permanentSurface(cue.objectId);
+      const card = ringSurface(cue.objectId);
       const onBattlefield = useGameStore.getState().gameState?.battlefield.includes(cue.objectId) === true;
       // A veiled card keeps its layout while an effect stands in for it; a ring there
       // would circle nothing.
@@ -178,6 +194,7 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
         return;
       }
       poseRef.current = pose;
+      zRef.current = card!.closest("[data-battlefield-drawer]") ? DRAWER_RING_Z : RING_Z;
       if (!shownRef.current) {
         shownRef.current = true;
         setMounted(true);
@@ -194,6 +211,7 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
           cue.durationMs,
           chipFitsNow(pose),
           reduceMotionRef.current,
+          zRef.current,
         );
       }
       raf = requestAnimationFrame(tick);
@@ -219,6 +237,7 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
       cue.durationMs,
       chipFitsNow(pose),
       reduceMotion,
+      zRef.current,
     );
   }, [mounted, cue, reduceMotion]);
 
