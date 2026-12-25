@@ -35,6 +35,12 @@ describe("DeckStatistics", () => {
     const [manaTable] = screen.getAllByRole("table");
     const headers = within(manaTable).getAllByRole("columnheader").map((th) => th.textContent);
     expect(headers).toEqual(["Mana Color", "Count in Cost", "Sources"]);
+    // CR 106.7: Reflecting Pool's colors come from the player's other lands, so
+    // the engine's count leaves them out and the column says so in plain sight.
+    const note = screen.getByText(/depend on other cards, a commander or the game are not counted \(Reflecting Pool/);
+    expect(note).toBeVisible();
+    expect(within(manaTable).getByRole("columnheader", { name: "Sources" }))
+      .toHaveAccessibleDescription(note.textContent!);
 
     const rows = within(manaTable).getAllByRole("row").slice(1);
     const values = rows.map((row) => [

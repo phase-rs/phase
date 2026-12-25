@@ -402,6 +402,7 @@
     "manaColor": "Couleur de mana",
     "countInCost": "Nombre dans le coût",
     "manaSources": "Sources",
+    "manaSourcesNote": "Sources compte les terrains selon les couleurs que donne leur propre carte, y compris toute couleur que vous pourriez choisir. Les couleurs qui dépendent d'autres cartes, d'un commandant ou de la partie ne sont pas comptées (Reflecting Pool, Command Tower).",
     "type": "Type",
     "count": "Nombre",
     "percent": "%",

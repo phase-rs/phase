@@ -152,7 +152,15 @@ export function resolveWorkspacePolicyFake(request: DraftWorkspacePolicyRequest)
     ...(request.addable_cards ?? []),
     ...(request.grantable_commander_fillers ?? []).map((grant) => grant.card_name),
   ])];
+  const deckCounts = new Map<string, number>();
+  for (const name of [
+    ...(request.drafted_deck ?? []),
+    ...retained.filter((copy) => copy.zone !== "pool").map((copy) => copy.name),
+  ]) deckCounts.set(name, (deckCounts.get(name) ?? 0) + 1);
   return {
+    deck_counts: [...deckCounts]
+      .sort(([left], [right]) => (left < right ? -1 : 1))
+      .map(([name, count]) => ({ name, count, land_kind: STANDARD_BASIC_LANDS.has(name) ? "basic" : null })),
     addable: names.map((name) => {
       const grant = grantFor(request, name);
       const perName = grant === undefined
@@ -234,6 +242,7 @@ function deckSections(
         mana_value: card === null ? null : card.mana_value ?? 0,
         colors: card?.colors ?? [],
         land_kind: !card ? null : !isLand(card) ? "nonland" : isBasicLand(card) ? "basic" : "nonbasic",
+        mana_colors: card === null ? null : fakeLandManaColors(card),
       };
       row.instance_ids.push(id);
       row.count += 1;

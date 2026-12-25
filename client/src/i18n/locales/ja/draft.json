@@ -485,6 +485,7 @@
     "manaColor": "マナの色",
     "countInCost": "コスト内の数",
     "manaSources": "マナ源",
+    "manaSourcesNote": "マナ源は、土地カード単体で生み出せる色（選べる色を含む）で数えます。他のカード、統率者、ゲームの状況によって決まる色は数えません（Reflecting Pool、Command Tower など）。",
     "type": "タイプ",
     "count": "枚数",
     "percent": "%",

@@ -402,6 +402,7 @@
     "manaColor": "Manafarbe",
     "countInCost": "Anzahl in Kosten",
     "manaSources": "Quellen",
+    "manaSourcesNote": "Quellen zählt Länder nach den Farben, die ihre eigene Karte liefert, einschließlich jeder wählbaren Farbe. Farben, die von anderen Karten, einem Kommandeur oder dem Spielverlauf abhängen, zählen nicht (Reflecting Pool, Command Tower).",
     "type": "Typ",
     "count": "Anzahl",
     "percent": "%",

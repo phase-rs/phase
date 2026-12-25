@@ -6764,6 +6764,7 @@ mod create_multiplayer_draft_tests {
                 addable_cards: view.addable_cards.clone(),
                 grantable_commander_fillers: view.grantable_commander_fillers.clone(),
                 virtual_copies: swamps.clone(),
+                ..Default::default()
             },
             mode: DraftWorkspaceSuggestionMode::AutoLands,
             requested: p2p

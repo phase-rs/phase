@@ -402,6 +402,7 @@
     "manaColor": "Colore del mana",
     "countInCost": "Quantità nel costo",
     "manaSources": "Fonti",
+    "manaSourcesNote": "Fonti conta le terre in base ai colori forniti dalla loro stessa carta, compreso ogni colore che potresti scegliere. I colori che dipendono da altre carte, da un comandante o dalla partita non sono contati (Reflecting Pool, Command Tower).",
     "type": "Tipo",
     "count": "Quantità",
     "percent": "%",

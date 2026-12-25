@@ -4985,7 +4985,13 @@ function ReviewBuilder({
         && workspaceRef.current.placements[basic.instanceId]?.zone === "deck");
       if (copy) install(removeVirtualBasic(workspaceRef.current, copy.instanceId));
     },
-    ...(suggestDeck ? { onAutoSuggestDeck: () => suggestDeck(store()) } : {}),
+    // Like the store, it arranges and reports only what the suggestion itself installs.
+    ...(suggestDeck ? { onAutoSuggestDeck: async (arrange) => {
+      const before = workspaceRef.current;
+      let installed: DraftWorkspaceState | undefined;
+      await suggestDeck({ workspace: before, install: (next) => (installed = install(arrange(next, view))) });
+      return installed && { before, installed };
+    } } : {}),
     ...(suggestLands ? { onAutoSuggestLands: () => suggestLands(store()) } : {}),
   }} />;
 }
@@ -5981,24 +5987,32 @@ describe("issue #12343: live Lands dialog, top-level Auto Lands, Deck Stats Sour
   const landView: BuilderView = {
     ...TEST_VIEW,
     pool: [
-      { ...TEST_VIEW.pool[0], instance_id: "u-spell", name: "Wind Drake", colors: ["U"], cmc: 3, type_line: "Creature — Drake" },
-      { ...TEST_VIEW.pool[0], instance_id: "g-spell", name: "Grizzly Bears", colors: ["G"], cmc: 2, type_line: "Creature — Bear" },
+      ...["u-spell", "u-spell-2"].map((instance_id) => (
+        { ...TEST_VIEW.pool[0], instance_id, name: "Wind Drake", colors: ["U"], cmc: 3, type_line: "Creature — Drake" })),
+      ...["g-spell", "g-spell-2", "g-spell-3"].map((instance_id) => (
+        { ...TEST_VIEW.pool[0], instance_id, name: "Grizzly Bears", colors: ["G"], cmc: 2, type_line: "Creature — Bear" })),
       { ...TEST_VIEW.pool[0], instance_id: "phys-forest", name: "Forest", colors: [], cmc: 0, type_line: "Basic Land — Forest" },
     ],
     addable_cards: ["Plains", "Island", "Swamp", "Mountain", "Forest"],
   };
 
+  /** Wind Drake costs {2}{U} and Grizzly Bears {1}{G}: one colored pip a copy. */
+  const registerLandViewSpells = () => registerFakeWorkspaceCards({
+    "Wind Drake": { core_types: ["Creature"], mana_value: 3, colors: ["U"], pips: [0, 1, 0, 0, 0] },
+    "Grizzly Bears": { core_types: ["Creature"], mana_value: 2, colors: ["G"], pips: [0, 0, 0, 0, 1] },
+  });
+
   it("displays live deck basic counts beside color pip totals and decrements virtual before physical copies", async () => {
-    registerFakeWorkspaceCards({
-      "Wind Drake": { core_types: ["Creature"], mana_value: 3, colors: ["U"], pips: [0, 2, 0, 0, 0] },
-      "Grizzly Bears": { core_types: ["Creature"], mana_value: 2, colors: ["G"], pips: [0, 0, 0, 0, 3] },
-    });
+    registerLandViewSpells();
     let initial: DraftWorkspaceState = {
       ...createDraftWorkspaceState(),
       placements: {
         "u-spell": deckAtOrder(0),
-        "g-spell": deckAtOrder(1),
-        "phys-forest": deckAtOrder(2),
+        "u-spell-2": deckAtOrder(1),
+        "g-spell": deckAtOrder(2),
+        "g-spell-2": deckAtOrder(3),
+        "g-spell-3": deckAtOrder(4),
+        "phys-forest": deckAtOrder(5),
       },
     };
     initial = addVirtualBasic(initial, landView.pool, { name: "Forest", instanceId: "virt-forest" });
@@ -6045,12 +6059,10 @@ describe("issue #12343: live Lands dialog, top-level Auto Lands, Deck Stats Sour
   });
 
   it("exposes Auto Lands top-level on desktop alongside Add Lands and displays Sources in Deck Stats", async () => {
-    registerFakeWorkspaceCards({
-      "Wind Drake": { core_types: ["Creature"], mana_value: 3, colors: ["U"], pips: [0, 2, 0, 0, 0] },
-    });
+    registerLandViewSpells();
     let initial: DraftWorkspaceState = {
       ...createDraftWorkspaceState(),
-      placements: { "u-spell": deckAtOrder(0), "phys-forest": deckAtOrder(1) },
+      placements: { "u-spell": deckAtOrder(0), "u-spell-2": deckAtOrder(1), "phys-forest": deckAtOrder(2) },
     };
     initial = addVirtualBasic(initial, landView.pool, { name: "Island", instanceId: "virt-island-1" });
     initial = addVirtualBasic(initial, landView.pool, { name: "Island", instanceId: "virt-island-2" });
@@ -6075,6 +6087,44 @@ describe("issue #12343: live Lands dialog, top-level Auto Lands, Deck Stats Sour
         .find((tr) => tr.querySelector("th")?.textContent?.trim() === color) as HTMLElement;
     expect(within(tableRowByColor("U")).getAllByRole("cell").map((td) => td.textContent)).toEqual(["2", "2"]);
     expect(within(tableRowByColor("G")).getAllByRole("cell").map((td) => td.textContent)).toEqual(["0", "1"]);
+  });
+
+  // A Custom-only cube that authorizes Island alone: the drafted Forest can go
+  // back to the Pool, but no Forest can be added -- before the card details
+  // arrive as well as after.
+  it("lists a drafted basic the event does not let the player add, with removal only", async () => {
+    registerLandViewSpells();
+    analysisControl.mode = "hold";
+    const view = { ...landView, addable_cards: ["Island"] };
+    render(<ReviewBuilder view={view} initial={{
+      ...createDraftWorkspaceState(),
+      placements: { "g-spell": deckAtOrder(0), "g-spell-2": deckAtOrder(1), "phys-forest": deckAtOrder(2) },
+    }} />);
+    await settleWorkspaceAnalysis();
+    fireEvent.click(screen.getByRole("button", { name: "Add Cards" }));
+    const count = (name: string) => document.querySelector(`[data-land-count="${name}"]`);
+    const expectRows = () => {
+      expect([...document.querySelectorAll("[data-land-row]")].map((row) => row.getAttribute("data-land-row")))
+        .toEqual(["Island", "Forest"]);
+      expect(count("Forest")).toHaveTextContent("1");
+      expect(screen.getByRole("button", { name: "Add Forest" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Remove Forest" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Add Island" })).toBeEnabled();
+    };
+    expectRows();
+
+    analysisControl.mode = "answer";
+    await act(async () => {
+      for (const release of analysisControl.held.splice(0)) release();
+    });
+    await settleWorkspaceAnalysis();
+    expectRows();
+    expect(document.querySelector('[data-land-pips="Forest"]')).toHaveTextContent("2");
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Forest" }));
+    await settleWorkspaceAnalysis();
+    expect(count("Forest")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Deck (2 cards)" })).toBeVisible();
   });
 
   it("provides Undo for Suggest Deck that restores the prior workspace and commander designation", async () => {
@@ -6196,7 +6246,7 @@ describe("issue #12343: live Lands dialog, top-level Auto Lands, Deck Stats Sour
     fireEvent.click(screen.getByRole("button", { name: "Suggest Deck" }));
     expect(suggestDeck).toHaveBeenCalledOnce();
 
-    // Decrementing a granted commander filler while Suggest Deck is still pending must cancel pending Suggest tracking.
+    // Removing a granted filler while Suggest Deck is pending changes the workspace, but the suggestion installs nothing.
     fireEvent.click(screen.getByRole("button", { name: "Remove The Prismatic Piper" }));
     await act(async () => resolveSuggest());
     await settleWorkspaceAnalysis();

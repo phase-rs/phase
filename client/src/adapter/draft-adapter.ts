@@ -1475,12 +1475,23 @@ export interface DraftWorkspacePolicyRequest {
   addable_cards: string[];
   grantable_commander_fillers: GrantableCommanderFiller[];
   virtual_copies: DraftWorkspaceVirtualCopy[];
+  /** The names of the drafted copies in the Deck, one entry per copy. */
+  drafted_deck: string[];
 }
 
 export interface DraftWorkspaceAdditionCapacity {
   name: string;
   /** Already bounded by `remaining_materialization`. */
   remaining: number;
+}
+
+/** The Deck's copies of one name, drafted and added together. */
+export interface DraftWorkspaceDeckCount {
+  name: string;
+  count: number;
+  /** "basic" for a standard basic land's name; otherwise `null`, since the
+   *  policy reads no card database (`DraftWorkspaceDeckRow.land_kind` does). */
+  land_kind: DraftWorkspaceDeckRow["land_kind"];
 }
 
 /**
@@ -1493,6 +1504,8 @@ export interface DraftWorkspacePolicy {
   remaining_materialization: number;
   virtual_deck_only_ids: string[];
   remove_virtual_ids: string[];
+  /** Every name in the Deck, in name order, whatever the event lets a player add. */
+  deck_counts: DraftWorkspaceDeckCount[];
 }
 
 export type DraftWorkspaceSuggestionMode = "FullDeck" | "AutoLands";
@@ -1561,7 +1574,8 @@ export interface DraftWorkspaceAddition {
   basic_land: boolean | null;
   land: boolean | null;
   snow: boolean | null;
-  /** Colored mana this land can produce, WUBRG; `null` when unresolved. */
+  /** Colored mana this land can produce as far as the card alone tells, WUBRG
+   *  (the scope of `color_sources`); `null` when unresolved. */
   mana_colors: boolean[] | null;
   spell_stack: { row: number; column: number } | null;
 }
@@ -1590,7 +1604,12 @@ export interface DraftWorkspaceDeckStatistics {
   type_rows: DraftWorkspaceTypeRow[];
   /** Mana symbols per color, WUBRG. */
   color_pips: number[];
-  /** Lands able to produce each color of mana, WUBRG. */
+  /**
+   * Lands able to produce each color of mana as far as each card alone tells,
+   * WUBRG. A land whose colors depend on other cards, a commander or other game
+   * state (Reflecting Pool, Command Tower) adds nothing for them, so a display
+   * states that scope beside the counts.
+   */
   color_sources: number[];
 }
 
@@ -1624,6 +1643,8 @@ export interface DraftWorkspaceDeckRow {
   mana_value: number | null;
   colors: string[];
   land_kind: "basic" | "nonbasic" | "nonland" | null;
+  /** As `DraftWorkspaceAddition.mana_colors`. */
+  mana_colors: boolean[] | null;
 }
 
 /** One Deck section, its rows in order (`draft_core::workspace::DraftWorkspaceDeckSection`). */

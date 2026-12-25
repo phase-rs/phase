@@ -19,8 +19,10 @@ use engine::database::CardDatabase;
 use engine::game::deck_loading::DeckEntry;
 use engine::game::deck_validation::GrantableCommanderFiller;
 use engine::game::mana_payment::land_subtype_to_mana_type;
-use engine::game::mana_sources::mana_type_to_color;
-use engine::types::ability::{is_mana_ability, AbilityKind, Effect, ManaProduction};
+use engine::game::mana_sources::{
+    mana_type_to_color, static_production_colors, StaticProductionColors,
+};
+use engine::types::ability::{is_mana_ability, AbilityKind, Effect};
 use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType, Supertype};
 use engine::types::mana::{ManaColor, ManaCost};
@@ -71,6 +73,9 @@ pub struct DraftWorkspacePolicyRequest {
     pub grantable_commander_fillers: Vec<GrantableCommanderFiller>,
     #[serde(default)]
     pub virtual_copies: Vec<DraftWorkspaceVirtualCopy>,
+    /// The names of the drafted copies in the Deck, one entry per copy.
+    #[serde(default)]
+    pub drafted_deck: Vec<String>,
 }
 
 /// How many more copies of an authorized name the workspace may add now.
@@ -79,6 +84,17 @@ pub struct DraftWorkspaceAdditionCapacity {
     pub name: String,
     /// Already bounded by `DraftWorkspacePolicy::remaining_materialization`.
     pub remaining: u32,
+}
+
+/// The Deck's copies of one name, drafted and added together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftWorkspaceDeckCount {
+    pub name: String,
+    pub count: usize,
+    /// CR 205.4c: `Basic` for a standard basic land's name. The policy reads no
+    /// card database, so any other name is `None` here and
+    /// [`DraftWorkspaceDeckRow::land_kind`] classifies it.
+    pub land_kind: Option<DraftWorkspaceLandKind>,
 }
 
 /// The workspace's addition capabilities, computed AFTER the repair it names.
@@ -96,6 +112,9 @@ pub struct DraftWorkspacePolicy {
     /// Saved virtual copies the event does not permit where they sit; the
     /// workspace removes exactly these (with their placements).
     pub remove_virtual_ids: Vec<String>,
+    /// Every name in the Deck with its copy count, in name order. What the Deck
+    /// holds, whether or not the event lets the player add more of it.
+    pub deck_counts: Vec<DraftWorkspaceDeckCount>,
 }
 
 /// CR 903.13e: the event's grants by card name. A name's grant is checked
@@ -190,9 +209,30 @@ pub fn resolve_workspace_policy(request: &DraftWorkspacePolicyRequest) -> DraftW
         })
         .collect();
 
+    // An unplaced copy takes its default seat, which is the Deck.
+    let mut deck_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for name in request.drafted_deck.iter().chain(
+        retained
+            .iter()
+            .filter(|copy| copy.zone != DraftWorkspaceZone::Pool)
+            .map(|copy| &copy.name),
+    ) {
+        *deck_counts.entry(name.as_str()).or_insert(0) += 1;
+    }
+
     DraftWorkspacePolicy {
         addable,
         remaining_materialization,
+        deck_counts: deck_counts
+            .into_iter()
+            .map(|(name, count)| DraftWorkspaceDeckCount {
+                name: name.to_string(),
+                count,
+                land_kind: STANDARD_BASIC_LANDS
+                    .contains(&name)
+                    .then_some(DraftWorkspaceLandKind::Basic),
+            })
+            .collect(),
         virtual_deck_only_ids: retained
             .iter()
             .filter(|copy| grants.contains_key(copy.name.as_str()))
@@ -557,8 +597,10 @@ pub struct DraftWorkspaceAddition {
     pub land: Option<bool>,
     /// CR 205.4a: the Snow supertype.
     pub snow: Option<bool>,
-    /// Colored mana this land can produce, WUBRG (CR 105.1 + CR 305.6 + CR 605.1a).
-    /// All-false for nonlands and colorless-only lands; `None` when unresolved.
+    /// Colored mana this land can produce as far as the card alone tells,
+    /// WUBRG (CR 105.1 + CR 305.6 + CR 605.1a), with the scope of
+    /// [`DraftWorkspaceDeckStatistics::color_sources`]. All-false for nonlands
+    /// and colorless-only lands; `None` when unresolved.
     pub mana_colors: Option<[bool; 5]>,
     /// Default two-row mana-value stack for an authorized spell.
     pub spell_stack: Option<DraftSpellStack>,
@@ -595,8 +637,15 @@ pub struct DraftWorkspaceDeckStatistics {
     pub type_rows: Vec<DraftWorkspaceTypeRow>,
     /// Mana symbols of each color across the deck's mana costs, WUBRG.
     pub color_pips: [usize; 5],
-    /// Lands able to produce each color of mana, WUBRG (CR 105.1 + CR 305.6 + CR 605.1a).
-    /// A land able to produce several colors counts once in each of those colors.
+    /// Lands able to produce each color of mana as far as each card alone
+    /// tells, WUBRG (CR 105.1 + CR 305.6 + CR 605.1a). A land able to produce
+    /// several colors counts once in each of those colors, and one that makes a
+    /// chosen color (CR 105.4) in all five.
+    ///
+    /// Not every source the deck has: a land whose colors depend on other cards
+    /// (CR 106.7: Reflecting Pool, Exotic Orchard), a commander's color identity
+    /// (Command Tower) or other game state adds nothing for those colors. A
+    /// display must say so beside the counts.
     pub color_sources: [usize; 5],
 }
 
@@ -638,6 +687,9 @@ pub struct DraftWorkspaceDeckRow {
     pub colors: Vec<String>,
     /// Absent only when the card could not be resolved.
     pub land_kind: Option<DraftWorkspaceLandKind>,
+    /// As [`DraftWorkspaceAddition::mana_colors`]: a drafted land the event does
+    /// not let the player add has no addition entry to read them from.
+    pub mana_colors: Option<[bool; 5]>,
 }
 
 /// One section of the Deck's listing: its rows in order and its copy count.
@@ -701,8 +753,8 @@ struct ResolvedCard {
     mana_value: u32,
     mana_costs: Vec<ManaCost>,
     colors: Vec<String>,
-    /// Colored mana this land can produce, WUBRG (CR 105.1 + CR 305.6 + CR 605.1a).
-    /// Always all-false for nonlands.
+    /// Colored mana this land can produce as far as the card alone tells
+    /// (`land_mana_colors`), WUBRG. Always all-false for nonlands.
     land_mana_colors: [bool; 5],
 }
 
@@ -735,57 +787,16 @@ impl ResolvedCard {
     }
 }
 
-/// Record the colors a [`ManaProduction`] descriptor can statically produce.
-/// Exhaustive match — no wildcard arm — so any new variant must be classified.
-fn record_mana_production_colors(produced: &ManaProduction, mark: &mut impl FnMut(ManaColor)) {
-    match produced {
-        // CR 106.1a: Fixed and mixed productions name concrete colors.
-        ManaProduction::Fixed { colors, .. } | ManaProduction::Mixed { colors, .. } => {
-            for &color in colors {
-                mark(color);
-            }
-        }
-        // CR 106.1a: One or any combination of colored mana from a fixed option list.
-        ManaProduction::AnyOneColor { color_options, .. }
-        | ManaProduction::AnyCombination { color_options, .. } => {
-            for &color in color_options {
-                mark(color);
-            }
-        }
-        // CR 106.1a: Each combination lists concrete colored mana symbols.
-        ManaProduction::ChoiceAmongCombinations { options } => {
-            for combo in options {
-                for &color in combo {
-                    mark(color);
-                }
-            }
-        }
-        // CR 105.4: A chosen color is one of WUBRG. This projection unions the legal
-        // entry choices and any fixed alternative.
-        ManaProduction::ChosenColor { .. } => {
-            for color in ManaColor::ALL {
-                mark(color);
-            }
-        }
-        // CR 105.1 + CR 106.1b: Colorless is not a color.
-        ManaProduction::Colorless { .. } => {}
-        // Runtime-state-dependent productions (exiled cards, battlefield permanents,
-        // noted types, trigger events, or commander identity) have no fixed color set
-        // determined from the card alone.
-        ManaProduction::NotedType { .. }
-        | ManaProduction::AnyCombinationOfObjectColors { .. }
-        | ManaProduction::AnyProduceableBy { .. }
-        | ManaProduction::ChoiceAmongExiledColors { .. }
-        | ManaProduction::AnyInCommandersColorIdentity { .. }
-        | ManaProduction::DistinctColorsAmongPermanents { .. }
-        | ManaProduction::AnyOneColorAmongPermanents { .. }
-        | ManaProduction::TriggerEventManaType => {}
-    }
-}
-
-/// Colored mana a land's off-stack face can produce, WUBRG.
-/// CR 305.6 covers intrinsic basic-land-type mana abilities; CR 605.1a covers
-/// explicit activated mana abilities on the land. Nonlands return all-false.
+/// Colored mana a land's off-stack face can produce, WUBRG, as far as the card
+/// alone tells. CR 305.6 covers intrinsic basic-land-type mana abilities;
+/// CR 605.1a covers explicit activated mana abilities on the land. Nonlands
+/// return all-false.
+///
+/// Each ability is read through its whole effect sequence: River of Tears'
+/// "add {B} instead" is a continuation of its "Add {U}". CR 105.4: a chosen
+/// color may be any of the five, so it counts for each of them. A color that
+/// depends on game state (Reflecting Pool, Exotic Orchard, Command Tower) is
+/// not counted, and the statistic says so where it is shown.
 fn land_mana_colors(card_type: &CardType, face: &CardFace) -> [bool; 5] {
     if !card_type.core_types.contains(&CoreType::Land) {
         return [false; 5];
@@ -813,7 +824,15 @@ fn land_mana_colors(card_type: &CardType, face: &CardFace) -> [bool; 5] {
         let mut cursor = Some(ability);
         while let Some(node) = cursor {
             if let Effect::Mana { produced, .. } = &*node.effect {
-                record_mana_production_colors(produced, &mut mark);
+                match static_production_colors(produced) {
+                    StaticProductionColors::Concrete(colors) => {
+                        colors.into_iter().for_each(&mut mark);
+                    }
+                    StaticProductionColors::Chosen => {
+                        ManaColor::ALL.into_iter().for_each(&mut mark);
+                    }
+                    StaticProductionColors::StateDependent => {}
+                }
             }
             cursor = node.sub_ability.as_deref();
         }
@@ -1027,6 +1046,7 @@ fn deck_sections<'a>(
                         DraftWorkspaceLandKind::Nonbasic
                     }
                 }),
+                mana_colors: card.map(|card| card.land_mana_colors),
             });
         row.instance_ids.push(instance_id.to_string());
         row.count += 1;
@@ -1186,6 +1206,7 @@ mod tests {
             addable_cards,
             grantable_commander_fillers,
             virtual_copies,
+            ..Default::default()
         }
     }
 
@@ -1373,6 +1394,7 @@ mod tests {
             addable_cards: names(&["Plains", "Island", "Swamp", "Mountain", "Forest"]),
             grantable_commander_fillers: vec![grant(PIPER, 2), grant(FACELESS, 2)],
             virtual_copies: copies,
+            ..Default::default()
         }
     }
 
@@ -1534,6 +1556,7 @@ mod tests {
                 addable_cards: names(addable),
                 grantable_commander_fillers: vec![grant(PIPER, 2)],
                 virtual_copies: copies,
+                ..Default::default()
             },
             mode,
             requested: requested
@@ -2269,7 +2292,8 @@ mod tests {
                 { "instance_id": "kept", "name": PIPER, "zone": "deck" },
                 { "instance_id": "displaced", "name": PIPER, "zone": "pool" },
                 { "instance_id": "loose", "name": "Island", "zone": "unplaced" }
-            ]
+            ],
+            "drafted_deck": ["Forest", PIPER]
         }))
         .unwrap();
         let policy = serde_json::to_value(resolve_workspace_policy(&request)).unwrap();
@@ -2282,7 +2306,12 @@ mod tests {
                 ],
                 "remaining_materialization": 998,
                 "virtual_deck_only_ids": ["kept"],
-                "remove_virtual_ids": ["displaced"]
+                "remove_virtual_ids": ["displaced"],
+                "deck_counts": [
+                    { "name": "Forest", "count": 1, "land_kind": "basic" },
+                    { "name": "Island", "count": 1, "land_kind": "basic" },
+                    { "name": PIPER, "count": 2, "land_kind": null }
+                ]
             })
         );
 
@@ -2547,5 +2576,80 @@ mod tests {
         let stats = analysis.statistics.expect("every fixture card resolved");
         assert_eq!(stats.color_pips, [0, 0, 0, 1, 1]);
         assert_eq!(stats.color_sources, [0, 2, 0, 0, 1]);
+    }
+
+    /// The Deck's counts need no card database and no add permission: a
+    /// Custom-only cube that authorizes only Island still reports the drafted
+    /// Forest it holds, with nothing left to add.
+    #[test]
+    fn deck_counts_include_a_drafted_basic_the_event_does_not_authorize() {
+        let policy = resolve_workspace_policy(&DraftWorkspacePolicyRequest {
+            addable_cards: names(&["Island"]),
+            virtual_copies: vec![
+                copy("added", "Island", DraftWorkspaceZone::Deck),
+                copy("staged", "Island", DraftWorkspaceZone::Pool),
+            ],
+            drafted_deck: names(&["Forest", "Grizzly Bears", "Island"]),
+            ..Default::default()
+        });
+        let count = |name: &str, count, land_kind| DraftWorkspaceDeckCount {
+            name: name.to_string(),
+            count,
+            land_kind,
+        };
+        assert_eq!(
+            policy.deck_counts,
+            [
+                count("Forest", 1, Some(DraftWorkspaceLandKind::Basic)),
+                count("Grizzly Bears", 1, None),
+                count("Island", 2, Some(DraftWorkspaceLandKind::Basic)),
+            ]
+        );
+        assert_eq!(capacity(&policy, "Forest"), None);
+    }
+
+    /// The scope of `color_sources`: colors the card alone gives. River of Tears
+    /// ("Add {U}. If you played a land this turn, add {B} instead.") counts for
+    /// both, a chosen color (Thriving Grove) for all five, and lands whose colors
+    /// depend on other cards or a commander for none, even beside a Forest that
+    /// would let Reflecting Pool make {G} (CR 106.7). `phase_ai::mana_colors`
+    /// reads the same cards for fixing lands and counts neither the chosen color
+    /// nor the continuation.
+    #[test]
+    fn color_sources_count_what_each_card_alone_gives() {
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("integration fixture loads");
+        let row = |name: &str| {
+            let analysis = analyze_workspace_deck(
+                &db,
+                &DraftWorkspaceDeckRequest {
+                    physical_deck: vec![physical("land", name, "Land")],
+                    ..Default::default()
+                },
+            );
+            analysis.sections[0].rows[0].mana_colors.unwrap()
+        };
+        assert_eq!(row("Forest"), [false, false, false, false, true]);
+        assert_eq!(row("Mana Confluence"), [true; 5]);
+        assert_eq!(row("River of Tears"), [false, true, true, false, false]);
+        assert_eq!(row("Thriving Grove"), [true; 5]);
+        for name in ["Reflecting Pool", "Exotic Orchard", "Command Tower"] {
+            assert_eq!(row(name), [false; 5], "{name}");
+        }
+
+        let statistics = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                physical_deck: vec![
+                    physical("forest", "Forest", "Basic Land — Forest"),
+                    physical("pool", "Reflecting Pool", "Land"),
+                ],
+                ..Default::default()
+            },
+        )
+        .statistics
+        .expect("both lands resolved");
+        assert_eq!(statistics.lands, 2);
+        assert_eq!(statistics.color_sources, [0, 0, 0, 0, 1]);
     }
 }

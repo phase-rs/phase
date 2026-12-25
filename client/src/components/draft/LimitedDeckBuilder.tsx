@@ -40,7 +40,14 @@ import { PreferencesModal } from "../settings/PreferencesModal";
 import type { WorkspaceOrderingSnapshot } from "./workspace/usePoolOrdering";
 import { useDraftWorkspaceDrag } from "./workspace/useDraftWorkspaceDrag";
 import { useWorkspaceDeckAnalysis } from "./workspace/useWorkspaceDeckAnalysis";
-import { workspaceStatesEqual, type DraftCardPlacement, type DraftWorkspaceState, type WorkspaceEditBaseline } from "./workspace/types";
+import {
+  workspaceStatesEqual,
+  type DraftCardPlacement,
+  type DraftWorkspaceState,
+  type WorkspaceArrangement,
+  type WorkspaceCommit,
+  type WorkspaceEditBaseline,
+} from "./workspace/types";
 import {
   activateWorkspaceInstance,
   clearWorkspaceDeck,
@@ -54,6 +61,7 @@ import {
   DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX,
   resolveDraftBuilderLayout,
   resolveDraftPhoneBuilderLayout,
+  sameBoardArrangement,
   type DraftWorkspacePreferences,
   type ResponsiveDraftLayout,
 } from "./workspace/workspacePreferences";
@@ -103,7 +111,8 @@ const DECKBUILDING_INTERACTION = {
 interface LandRowProps {
   name: string;
   colorClass: string;
-  count: number;
+  /** `null` while the draft engine has not counted the Deck. */
+  count: number | null;
   pips?: string | null;
   showPipsColumn?: boolean;
   onDecrement: () => void;
@@ -124,6 +133,7 @@ function LandRow({
   locked,
 }: LandRowProps) {
   const { t } = useTranslation("draft");
+  const removable = count !== null && count > 0;
   return (
     <div data-land-row={name} className="flex items-center gap-2">
       <div className={`h-3 w-3 shrink-0 rounded-full ${colorClass}`} />
@@ -139,13 +149,13 @@ function LandRow({
       <button
         type="button"
         onClick={onDecrement}
-        disabled={locked || count <= 0}
+        disabled={locked || !removable}
         aria-label={t("limitedDeck.removeCard", { name })}
-        className={menuButtonClass({ tone: "neutral", size: "icon", disabled: count <= 0, className: "font-bold" })}
+        className={menuButtonClass({ tone: "neutral", size: "icon", disabled: !removable, className: "font-bold" })}
       >
         -
       </button>
-      <span data-land-count={name} className="w-6 text-center text-sm tabular-nums text-white">{count}</span>
+      <span data-land-count={name} className="w-6 text-center text-sm tabular-nums text-white">{count ?? "—"}</span>
       <button
         type="button"
         onClick={onIncrement}
@@ -749,7 +759,11 @@ export type LocalDeckBuilderController = WorkspaceDeckBuilderControllerBase & {
   /** Add one copy of an authorized name; `false` reports that the store refused it. */
   onAddBasicLand: (name: string, stack?: Pick<DraftCardPlacement, "row" | "column">) => boolean | void;
   onRemoveBasicLand: (name: string) => void;
-  onAutoSuggestDeck?: () => void | Promise<void>;
+  /**
+   * Replace the Deck with the engine's suggestion, seated by `arrange` as it is
+   * installed. Resolves to that commit, or `undefined` when nothing was installed.
+   */
+  onAutoSuggestDeck?: (arrange: WorkspaceArrangement) => Promise<WorkspaceCommit | undefined>;
   onAutoSuggestLands?: () => void | Promise<void>;
 };
 
@@ -838,84 +852,40 @@ function WorkspaceDeckBuilder({
   /** Reported when the store refuses a live addition from the Lands dialog. */
   const [pickerNotice, setPickerNotice] = useState<"refused" | null>(null);
 
-  type WorkspaceUndoEntry =
-    | {
-        kind: "clear";
-        before: DraftWorkspaceState;
-        /** The workspace the store actually installed for Clear. */
-        after: DraftWorkspaceState;
-        view: DraftPlayerView;
-        preferences: DraftWorkspacePreferences;
-        returned: number;
-        removed: number;
-        /** CR 903.3: the ordered designation Clear's deck change pruned. */
-        commanders: readonly string[];
-        commanderRevision: number;
-      }
-    | {
-        kind: "suggest";
-        before: DraftWorkspaceState;
-        /** The workspace the store actually installed for Suggest Deck. */
-        after: DraftWorkspaceState;
-        view: DraftPlayerView;
-        preferences: DraftWorkspacePreferences;
-        /** CR 903.3: the ordered designation Suggest Deck's deck change pruned. */
-        commanders: readonly string[];
-        commanderRevision: number;
-      };
-  const [undoEntry, setUndoEntry] = useState<WorkspaceUndoEntry | null>(null);
-  const suggestTokenRef = useRef(0);
-  const pendingSuggestRef = useRef<{
-    token: number;
+  interface WorkspaceUndoEntry {
+    /** What the entry undoes; Clear also reports the copies it moved. */
+    action: { kind: "clear"; returned: number; removed: number } | { kind: "suggest" };
     before: DraftWorkspaceState;
+    /** The workspace the store actually installed. */
+    after: DraftWorkspaceState;
     view: DraftPlayerView;
     preferences: DraftWorkspacePreferences;
+    /** CR 903.3: the ordered designation the deck change pruned. */
     commanders: readonly string[];
     commanderRevision: number;
-    settled: boolean;
-  } | null>(null);
-  const [suggestTick, setSuggestTick] = useState(0);
-  const cancelPendingSuggest = useCallback(() => {
-    suggestTokenRef.current += 1;
-    pendingSuggestRef.current = null;
-  }, []);
+  }
+  const [undoEntry, setUndoEntry] = useState<WorkspaceUndoEntry | null>(null);
   // Undo stands while the workspace is the one Clear or Suggest Deck left, for
-  // the same drafted pool -- not the same view object: a pod re-broadcasts
-  // fresh views (another seat reconnecting, say) without touching this deck.
+  // the same drafted pool and board arrangement -- not the same view or
+  // preferences object: a pod re-broadcasts fresh views (another seat
+  // reconnecting, say) and a display choice (hiding the Pool) moves no card.
   // Undo itself is checked against the view the store holds now.
   const undoAccepted = undoEntry !== null && sameDraftedPool(undoEntry.view.pool, view.pool)
-    && undoEntry.preferences === preferences && workspaceStatesEqual(undoEntry.after, workspace);
+    && sameBoardArrangement(undoEntry.preferences, preferences) && workspaceStatesEqual(undoEntry.after, workspace);
   useEffect(() => {
-    const pending = pendingSuggestRef.current;
-    if (pending !== null) {
-      if (!sameDraftedPool(pending.view.pool, view.pool) || pending.preferences !== preferences) {
-        pendingSuggestRef.current = null;
-      } else if (!workspaceStatesEqual(pending.before, workspace)) {
-        pendingSuggestRef.current = null;
-        setUndoEntry({
-          kind: "suggest",
-          before: pending.before,
-          after: workspace,
-          view: pending.view,
-          preferences: pending.preferences,
-          commanders: pending.commanders,
-          commanderRevision: pending.commanderRevision,
-        });
-        return;
-      } else if (pending.settled) {
-        pendingSuggestRef.current = null;
-      }
-    }
     if (undoEntry !== null && !undoAccepted) setUndoEntry(null);
-  }, [preferences, suggestTick, undoAccepted, undoEntry, view.pool, workspace]);
+  }, [undoAccepted, undoEntry]);
+  // The boards a suggestion lands on, read when the store installs it rather
+  // than when it was asked for.
+  const latestPreferencesRef = useRef(preferences);
+  latestPreferencesRef.current = preferences;
 
   // A re-sort rebuilt from the store's latest state brings that state's identity.
   const handleWorkspaceChange = useCallback((next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline) => {
-    cancelPendingSuggest();
     const accepted = onWorkspaceChange(next, baseline ?? { view, workspace });
     if (accepted !== false && next !== workspace) setUndoEntry(null);
     return accepted;
-  }, [cancelPendingSuggest, onWorkspaceChange, view, workspace]);
+  }, [onWorkspaceChange, view, workspace]);
 
   const pool = view.pool;
   // Deck status, curve, land controls and validation all read the one
@@ -956,43 +926,35 @@ function WorkspaceDeckBuilder({
     deckEntries: commanderDeckEntries,
     draftSetCodes,
   });
-  // Suggest Deck captures the same pre-action snapshot as Clear Deck. A
-  // refused or no-op suggestion installs nothing and leaves any prior Undo
-  // available; an installed suggestion replaces it with its own Undo.
-  const handleSuggestDeck = () => {
+  // Undo comes from the commit the store reports, never from watching the
+  // workspace: only the suggestion itself can be undone as one. A refused or
+  // no-op suggestion reports none and leaves any prior Undo available.
+  const handleSuggestDeck = async () => {
     if (!editableController?.onAutoSuggestDeck || interactionLocked) return;
-    const token = ++suggestTokenRef.current;
-    pendingSuggestRef.current = {
-      token,
-      before: workspace,
-      view,
-      preferences,
-      commanders: [...commanders],
-      commanderRevision: commanderUserRevision(),
-      settled: false,
-    };
-    let outcome: void | Promise<void>;
+    const designation = { commanders: [...commanders], commanderRevision: commanderUserRevision() };
+    let arrangedFor = preferences;
+    let commit: WorkspaceCommit | undefined;
     try {
-      outcome = editableController.onAutoSuggestDeck();
+      commit = await editableController.onAutoSuggestDeck((next, { pool: drafted, pool_groups: groups }) => {
+        arrangedFor = latestPreferencesRef.current;
+        return normalizeWorkspaceForBoardGeometry(next, drafted, groups, arrangedFor);
+      });
     } catch {
-      if (pendingSuggestRef.current?.token === token) pendingSuggestRef.current = null;
       return;
     }
-    void Promise.resolve(outcome)
-      .then(() => {
-        const pending = pendingSuggestRef.current;
-        if (!pending || pending.token !== token) return;
-        pending.settled = true;
-        setSuggestTick((tick) => tick + 1);
-      })
-      .catch(() => {
-        if (pendingSuggestRef.current?.token === token) pendingSuggestRef.current = null;
-      });
+    if (commit === undefined) return;
+    setUndoEntry({
+      action: { kind: "suggest" },
+      before: commit.before,
+      after: commit.installed,
+      view,
+      preferences: arrangedFor,
+      ...designation,
+    });
   };
   // A land suggestion retires Undo only by installing a changed workspace;
   // a refused or no-op suggestion leaves it available.
   const handleSuggestLands = () => {
-    cancelPendingSuggest();
     void editableController?.onAutoSuggestLands?.();
   };
   const handleCompanionSelectInWorkspace = useCallback((cardName: string) => {
@@ -1006,7 +968,6 @@ function WorkspaceDeckBuilder({
       (card) => card.name === cardName && workspace.placements[card.instance_id]?.zone === "deck",
     );
     if (deckInstance) {
-      cancelPendingSuggest();
       const accepted = onWorkspaceChange({
         ...workspace,
         placements: {
@@ -1019,7 +980,7 @@ function WorkspaceDeckBuilder({
       });
       if (accepted !== false) setUndoEntry(null);
     }
-  }, [pool, workspace, onWorkspaceChange, cancelPendingSuggest]);
+  }, [pool, workspace, onWorkspaceChange]);
 
   const {
     companion,
@@ -1191,40 +1152,53 @@ function WorkspaceDeckBuilder({
     }
   };
 
-  // Every name the event authorizes, classified by the engine. A basic land
-  // sits in the snow or the ordinary partition by its Snow supertype; any
-  // other addition (a custom spell, a nonbasic land, an unknown name) is
-  // listed under both.
+  // The picker's rows: every name the event authorizes, then the Deck's other
+  // basics (CR 205.4c), which can be returned to the Pool but not added to. A
+  // basic land sits in the snow or the ordinary partition by its Snow
+  // supertype; any other addition (a custom spell, a nonbasic land, an unknown
+  // name) is listed under both.
   const additionsByName = new Map((displayedAnalysis?.additions ?? []).map((addition) => [addition.name, addition]));
-  const pickerNames = [...new Set(view.addable_cards)];
+  const landRows = displayedAnalysis?.sections.find((section) => section.kind === "lands")?.rows ?? [];
+  const phoneBasicCounts = new Map(landRows.filter((row) => row.land_kind === "basic").map((row) => [row.name, row.count]));
+  // The live counts are the policy's, so they never wait on card data. It knows
+  // the standard basics by name; the card data adds any other basic.
+  const deckCounts = new Map((workspacePolicy?.deck_counts ?? []).map((entry) => [entry.name, entry]));
+  const addableNames = [...new Set(view.addable_cards)];
+  const pickerNames = [...new Set([
+    ...addableNames,
+    ...[...deckCounts.values()]
+      .filter(({ name, land_kind }) => land_kind === "basic" || phoneBasicCounts.has(name))
+      .map(({ name }) => name),
+  ])];
+  const pickerCount = (name: string) => workspacePolicy === null ? null : deckCounts.get(name)?.count ?? 0;
   // Authorization and capacity come from the stateless policy, so the picker
   // adds with or without card data. Only its presentation needs the engine's
   // classification: until it arrives (or if card data fails to load) the snow
   // partition is not drawn and every authorized name is listed together.
   const classified = displayedAnalysis !== null;
-  const hasSnow = pickerNames.some((name) => {
+  const hasSnow = addableNames.some((name) => {
     const addition = additionsByName.get(name);
     return addition?.basic_land === true && addition.snow === true;
   });
   const showSnow = hasSnow && snowCovered;
-  const deckNameCounts = useMemo(() => countNames(deckNames), [deckNames]);
   // A row with copies already in the Deck stays listed across the snow filter,
   // so existing Deck copies are always visible and decrementable.
   const visiblePickerNames = pickerNames.filter((name) => {
     const addition = additionsByName.get(name);
-    return (deckNameCounts.get(name) ?? 0) > 0
+    return deckCounts.has(name)
       || addition?.basic_land !== true || (addition.snow === true) === showSnow;
   });
   // "Add Lands" only once the engine has confirmed every authorized choice is a
   // land; while classification is pending, failed or unresolved for any name,
   // the picker may be adding a spell, so it says "Add Cards".
-  const offersNonlands = pickerNames.some((name) => additionsByName.get(name)?.land !== true);
+  const offersNonlands = addableNames.some((name) => additionsByName.get(name)?.land !== true);
   const pickerLabel = offersNonlands ? t("limitedDeck.addCards") : t("limitedDeck.addLands");
   const landColor = (name: string) => LAND_COLOR_CLASSES[name.replace(/^Snow-Covered /, "")] ?? "bg-neutral-300";
   // Colored mana pip totals for a land's engine-classified mana colors, WUBRG.
   const rowPips = (name: string): string | null => {
     if (deckStatistics === null) return null;
-    const manaColors = additionsByName.get(name)?.mana_colors;
+    const manaColors = additionsByName.get(name)?.mana_colors
+      ?? landRows.find((row) => row.name === name)?.mana_colors;
     if (!manaColors) return null;
     const indices = manaColors.flatMap((produces, index) => (produces ? [index] : []));
     if (indices.length === 0) return null;
@@ -1234,7 +1208,6 @@ function WorkspaceDeckBuilder({
   // The picker, rail steppers and commander filler controls add through the
   // same store operation. Only board geometry can clamp the engine's destination.
   const addCard = (controller: LocalDeckBuilderController, name: string) => {
-    cancelPendingSuggest();
     const stack = preferences.deck.sort === "cmc"
       ? additionsByName.get(name)?.spell_stack : null;
     if (!stack) return controller.onAddBasicLand(name);
@@ -1246,7 +1219,6 @@ function WorkspaceDeckBuilder({
   // Removes a virtual addition in the Deck before returning a drafted physical
   // copy to the Pool.
   const removeCard = (controller: LocalDeckBuilderController, name: string) => {
-    cancelPendingSuggest();
     if (deckVirtualBasics.some((card) => card.name === name)) {
       controller.onRemoveBasicLand(name);
       return;
@@ -1259,8 +1231,6 @@ function WorkspaceDeckBuilder({
 
   const basicLandIds = new Set(displayedAnalysis?.basic_land_ids ?? []);
   const basicLandCount = displayedAnalysis?.basic_land_count ?? 0;
-  const landRows = displayedAnalysis?.sections.find((section) => section.kind === "lands")?.rows ?? [];
-  const phoneBasicCounts = new Map(landRows.filter((row) => row.land_kind === "basic").map((row) => [row.name, row.count]));
   // One stepper per basic: adds an authorized copy, and removes an added copy
   // before returning a drafted one to the Pool.
   const basicLandRow = (name: string, controller: LocalDeckBuilderController) => (
@@ -1283,7 +1253,7 @@ function WorkspaceDeckBuilder({
   // The engine's authorized basics, so each has a stepper even at zero copies;
   // snow basics join once the Deck holds one (the Add Lands picker offers them).
   const stepperBasicNames = [...new Set([
-    ...pickerNames.filter((name) => {
+    ...addableNames.filter((name) => {
       const addition = additionsByName.get(name);
       return addition?.basic_land === true && addition.snow !== true;
     }),
@@ -1379,18 +1349,15 @@ function WorkspaceDeckBuilder({
           workspace, pool, view.pool_groups, preferences, deckAnalysis,
         );
         if (next === workspace) return;
-        cancelPendingSuggest();
         const after = normalizeWorkspaceForBoardGeometry(next, pool, view.pool_groups, preferences);
         const installed = editableController.onWorkspaceTransaction(after, { view, workspace });
         if (installed === null) return;
         setUndoEntry({
-          kind: "clear",
+          action: { kind: "clear", returned, removed },
           before: workspace,
           after: installed,
           view,
           preferences,
-          returned,
-          removed,
           commanders: [...commanders],
           commanderRevision: commanderUserRevision(),
         });
@@ -1399,10 +1366,10 @@ function WorkspaceDeckBuilder({
   );
   const undoFeedback = undoAccepted && (
     <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-      {undoEntry.kind === "clear" ? (
+      {undoEntry.action.kind === "clear" ? (
         <>
-          {undoEntry.returned > 0 && t("limitedDeck.returnedToPool", { count: undoEntry.returned })}
-          {undoEntry.removed > 0 && t("limitedDeck.removedAdditions", { count: undoEntry.removed })}
+          {undoEntry.action.returned > 0 && t("limitedDeck.returnedToPool", { count: undoEntry.action.returned })}
+          {undoEntry.action.removed > 0 && t("limitedDeck.removedAdditions", { count: undoEntry.action.removed })}
         </>
       ) : (
         t("limitedDeck.deckSuggested")
@@ -1411,7 +1378,6 @@ function WorkspaceDeckBuilder({
         className={menuButtonClass({ tone: "neutral", size: "xs" })}
         onClick={() => {
           if (editableController === null) return;
-          cancelPendingSuggest();
           const entry = undoEntry;
           const installed = editableController.onWorkspaceTransaction(entry.before, { view, workspace });
           // A refused Undo keeps its entry and the current designation.
@@ -1479,7 +1445,7 @@ function WorkspaceDeckBuilder({
                 key={name}
                 name={name}
                 colorClass={landColor(name)}
-                count={deckNameCounts.get(name) ?? 0}
+                count={pickerCount(name)}
                 pips={rowPips(name)}
                 showPipsColumn={showDialogPips}
                 locked={interactionLocked}
@@ -1557,7 +1523,7 @@ function WorkspaceDeckBuilder({
   const suggestDeckControl = suggestDeckVisible ? (
     <button
       type="button"
-      onClick={handleSuggestDeck}
+      onClick={() => void handleSuggestDeck()}
       disabled={!suggestDeckEnabled}
       className={menuButtonClass({
         tone: "emerald",
@@ -1831,10 +1797,7 @@ function WorkspaceDeckBuilder({
               count={deckVirtualBasics.filter((card) => card.name === granted.card_name).length}
               locked={interactionLocked}
               incrementDisabled={additionCapacity(granted.card_name) <= 0}
-              onDecrement={() => {
-                cancelPendingSuggest();
-                editableController.onRemoveBasicLand(granted.card_name);
-              }}
+              onDecrement={() => editableController.onRemoveBasicLand(granted.card_name)}
               onIncrement={() => addCard(editableController, granted.card_name)}
             />
           )}
@@ -2032,7 +1995,7 @@ function WorkspaceDeckBuilder({
                     <div data-tablet-landscape-builder-slot="suggest" className="min-w-0">
                       <button
                         type="button"
-                        onClick={handleSuggestDeck}
+                        onClick={() => void handleSuggestDeck()}
                         disabled={!suggestDeckEnabled}
                         className={menuButtonClass({
                           tone: "emerald",
@@ -2079,7 +2042,7 @@ function WorkspaceDeckBuilder({
                   {suggestDeckVisible && (
                     <button
                       type="button"
-                      onClick={handleSuggestDeck}
+                      onClick={() => void handleSuggestDeck()}
                       disabled={!suggestDeckEnabled}
                       className={menuButtonClass({
                         tone: "emerald",

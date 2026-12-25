@@ -74,7 +74,7 @@ function policyZone(placement: DraftCardPlacement | undefined): DraftWorkspaceZo
   return placement.zone === "deck" ? "deck" : "pool";
 }
 
-/** Project the workspace's virtual additions and the view's authority for the engine. */
+/** Project the workspace's Deck, its virtual additions and the view's authority for the engine. */
 export function workspacePolicyRequest(
   state: DraftWorkspaceState,
   view: WorkspacePolicyView,
@@ -87,6 +87,9 @@ export function workspacePolicyRequest(
       name: basic.name,
       zone: policyZone(state.placements[basic.instanceId]),
     })),
+    drafted_deck: view.pool
+      .filter((card) => state.placements[card.instance_id]?.zone === "deck")
+      .map((card) => card.name),
   };
 }
 
