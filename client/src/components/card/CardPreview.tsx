@@ -16,12 +16,13 @@ import { useTranslation } from "react-i18next";
 import { carryFaceRect, springAtSpeed } from "../../animation/cardCarry.ts";
 import { SLIM_HAND_SPRING } from "../hand/handFanPresentation.ts";
 
-import type { AttackTarget, ChosenAttribute, GameObject, Keyword, ManaCost, PlayerId, Zone } from "../../adapter/types.ts";
+import type { AttackTarget, CardPrinting, ChosenAttribute, GameObject, Keyword, ManaCost, PlayerId, Zone } from "../../adapter/types.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../../viewmodel/abilityBlockReason.ts";
 import { collectObjectActions } from "../../viewmodel/cardActionChoice.ts";
 import { abilityLabel, loyaltyBadge, spellCostDisplay, stripLoyaltyCostPrefix } from "../../viewmodel/costLabel.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import type { OwnerImageFace, SourcePrinting } from "../../hooks/useCardImage.ts";
+import { useOpenedPrinting } from "../../hooks/useOpenedPrinting.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useEngineCardData, useCardParseDetails, useCardRulings, type ParsedItem } from "../../hooks/useEngineCardData.ts";
@@ -95,6 +96,8 @@ export interface CardHoverInfo {
   name: string;
   scryfallId?: string;
   sourcePrinting?: SourcePrinting;
+  /** The printing of an opened copy, for a surface that shows the card in it. */
+  printing?: CardPrinting;
   backFaceName?: string;
   /** Opens on the `backFaceName` face, for a surface showing that side. */
   showsOtherFace?: boolean;
@@ -123,6 +126,8 @@ interface CardPreviewProps {
   position?: { x: number; y: number };
   scryfallId?: string;
   sourcePrinting?: SourcePrinting;
+  /** The opened copy's printing; its art goes ahead of the art preferences. */
+  openedPrinting?: CardPrinting;
   /** When true, the desktop preview docks to the screen edge (the default
    *  top-right rail position) instead of following the cursor — keeps it from
    *  covering the board. Drives the "side" card-preview preference. Ignored
@@ -236,6 +241,7 @@ export function CardPreview({
   position,
   scryfallId,
   sourcePrinting,
+  openedPrinting,
   dockSide,
   fromDialog,
   dockPosition,
@@ -404,6 +410,7 @@ export function CardPreview({
           position={position}
           scryfallId={scryfallId}
           sourcePrinting={sourcePrinting}
+          openedPrinting={openedPrinting}
           dockSide={dockSide}
           fromDialog={fromDialog}
           dockPosition={dockPosition}
@@ -503,6 +510,7 @@ function CardPreviewInner({
   position,
   scryfallId,
   sourcePrinting,
+  openedPrinting,
   dockSide,
   fromDialog,
   dockPosition,
@@ -524,6 +532,7 @@ function CardPreviewInner({
   position?: { x: number; y: number };
   scryfallId?: string;
   sourcePrinting?: SourcePrinting;
+  openedPrinting?: CardPrinting;
   dockSide?: boolean;
   fromDialog?: boolean;
   dockPosition?: CardPreviewDockPosition;
@@ -630,6 +639,7 @@ function CardPreviewInner({
   const lookupName = suppressArtLookup ? null : obj?.name ?? frontFaceName;
   const frontParseDetails = useCardParseDetails(lookupName);
   const backParseDetails = useCardParseDetails(suppressArtLookup ? null : backFaceName);
+  const opened = useOpenedPrinting(suppressArtLookup ? null : cardName, openedPrinting);
   const primaryImage = useCardImage(
     suppressArtLookup ? "" : !obj && backCatalogName ? frontFaceName : cardName,
     {
@@ -650,6 +660,7 @@ function CardPreviewInner({
       sourcePrinting: suppressArtLookup ? undefined : sourcePrinting,
       ownerPrinting: suppressArtLookup ? undefined : ownerPrinting,
       ownerPrintedRef: suppressArtLookup ? undefined : ownerPrintedRef,
+      ...(opened && { ...opened, faceName: undefined }),
     },
   );
   const classLevel = obj?.zone === "Battlefield" ? gameReads.battlefieldClassLevel
@@ -727,6 +738,7 @@ function CardPreviewInner({
     faceName: otherFaceName,
     sourcePrinting: showOtherFace && !obj ? sourcePrinting : undefined,
     ownerPrinting: showOtherFace ? ownerPrinting : undefined,
+    ...(showOtherFace && opened && { ...opened, faceName: backFaceName ?? undefined }),
   });
 
   const activeImage = showOtherFace ? otherFaceImgResult : primaryImage;
@@ -1667,22 +1679,28 @@ function MobilePreviewOverlay({
   const [flipped, setFlipped] = useState(false);
 
   // Compact layout: dismiss on the next tap or scroll anywhere, so no separate
-  // dismiss gesture is needed.
+  // dismiss gesture is needed. A press on a control marked
+  // `data-keeps-card-preview` belongs to the card shown, so it changes the
+  // preview instead of closing it.
   // Listeners attach on a deferred tick so the very tap that opened a compact
   // preview doesn't immediately close it. Capture phase catches nested scrolls.
   useEffect(() => {
     if (layout !== "compact") return undefined;
+    const dismissOnPress = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest("[data-keeps-card-preview]")) return;
+      onDismiss();
+    };
     const id = window.setTimeout(() => {
-      document.addEventListener("pointerdown", onDismiss, true);
+      document.addEventListener("pointerdown", dismissOnPress, true);
       document.addEventListener("scroll", onDismiss, true);
-      document.addEventListener("touchmove", onDismiss, true);
+      document.addEventListener("touchmove", dismissOnPress, true);
       document.addEventListener("wheel", onDismiss, true);
     }, 0);
     return () => {
       window.clearTimeout(id);
-      document.removeEventListener("pointerdown", onDismiss, true);
+      document.removeEventListener("pointerdown", dismissOnPress, true);
       document.removeEventListener("scroll", onDismiss, true);
-      document.removeEventListener("touchmove", onDismiss, true);
+      document.removeEventListener("touchmove", dismissOnPress, true);
       document.removeEventListener("wheel", onDismiss, true);
     };
   }, [layout, onDismiss]);

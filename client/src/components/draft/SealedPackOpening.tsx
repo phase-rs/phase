@@ -25,7 +25,9 @@ interface HoveredPull {
   info: CardHoverInfo;
 }
 
-interface PullHoverHandlers {
+interface PullHover {
+  /** The pull whose zoom is open. */
+  openId: string | null;
   show: (pull: HoveredPull | null) => void;
   /** Replaces the zoom only while it is this pull's. */
   refresh: (pull: HoveredPull) => void;
@@ -51,7 +53,7 @@ function PullCard({ card, index, delay, hover }: {
   card: DraftCardInstance;
   index: number;
   delay?: number;
-  hover: PullHoverHandlers;
+  hover: PullHover;
 }) {
   const { t } = useTranslation("draft");
   const {
@@ -119,6 +121,8 @@ function PullCard({ card, index, delay, hover }: {
         <button
           type="button"
           aria-label={t("sealedOpening.flipCard", { card: card.name })}
+          // Flips an open zoom of this pull too, so the press must not close it.
+          data-keeps-card-preview={hover.openId === card.instance_id ? "" : undefined}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={toggleFace}
           className="absolute right-1 top-8 flex h-7 w-7 items-center justify-center rounded-full bg-black/75 text-sm text-white ring-1 ring-white/20 hover:bg-black"
@@ -179,7 +183,7 @@ function OpenedPack({ cards, packNumber, packCount, onNext, hover }: {
   packNumber: number;
   packCount: number;
   onNext: () => void;
-  hover: PullHoverHandlers;
+  hover: PullHover;
 }) {
   const { t } = useTranslation("draft");
 
@@ -216,7 +220,7 @@ function OpenedAllPacks({ packs, startPackNumber, packCount, hover }: {
   packs: DraftCardInstance[][];
   startPackNumber: number;
   packCount: number;
-  hover: PullHoverHandlers;
+  hover: PullHover;
 }) {
   const { t } = useTranslation("draft");
   let cardIndex = 0;
@@ -259,7 +263,7 @@ function OpenedAllPacks({ packs, startPackNumber, packCount, hover }: {
 function SealedPoolReview({ groups, poolSize, hover }: {
   groups: DraftPoolGroup[];
   poolSize: number;
-  hover: PullHoverHandlers;
+  hover: PullHover;
 }) {
   const { t } = useTranslation("draft");
 
@@ -305,7 +309,7 @@ export function SealedPackOpening({ view, onComplete }: SealedPackOpeningProps) 
   const refreshPreview = useCallback((pull: HoveredPull) => {
     setHoveredPull((current) => current?.instanceId === pull.instanceId ? pull : current);
   }, []);
-  const hover = { show: setHoveredPull, refresh: refreshPreview };
+  const hover = { openId: hoveredPull?.instanceId ?? null, show: setHoveredPull, refresh: refreshPreview };
 
   useEffect(() => {
     setOpened(false);

@@ -22,9 +22,10 @@ vi.mock("../../../hooks/useCardImage", () => ({
 
 vi.mock("../../../services/scryfall", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../services/scryfall")>(),
-  resolveAlternateCardFaceSync: (name: string) => name === "Delver of Secrets"
-    ? { name: "Insectile Aberration", faceIndex: 1 }
-    : null,
+  resolveAlternateCardFaceSync: (name: string) => ({
+    "Delver of Secrets": { name: "Insectile Aberration", faceIndex: 1 },
+    "Bloodline Keeper": { name: "Lord of Lineage", faceIndex: 1 },
+  })[name] ?? null,
 }));
 
 const pull = (name: string, collectorNumber: string): DraftCardInstance => ({
@@ -40,7 +41,7 @@ const pull = (name: string, collectorNumber: string): DraftCardInstance => ({
 
 const VIEW = {
   pack_count: 1,
-  sealed_packs: [[pull("Delver of Secrets", "51"), pull("Think Twice", "83")]],
+  sealed_packs: [[pull("Delver of Secrets", "51"), pull("Bloodline Keeper", "90"), pull("Think Twice", "83")]],
   pool: [],
   pool_groups: { type_groups: [] },
 } as unknown as DraftPlayerView;
@@ -52,11 +53,29 @@ async function openPack() {
   render(<SealedPackOpening view={VIEW} onComplete={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", { name: "Open pack" }));
   const art = await screen.findByAltText("Delver of Secrets");
+  // The cards mount in an animation callback; let their mount effects run first.
+  await act(async () => {});
   return art.closest("[data-deck-card-hover]") as HTMLElement;
 }
 
-const flip = () => fireEvent.click(screen.getByRole("button", { name: "Show other face of Delver of Secrets" }));
+/** A whole press, as a pointer makes it: the page sees the press before the click. */
+function press(target: Element, pointer: { pointerType: string }) {
+  fireEvent.pointerDown(target, pointer);
+  if (pointer.pointerType === "touch") {
+    fireEvent.touchStart(target);
+    // A finger rarely lifts without moving a little.
+    fireEvent.touchMove(target);
+    fireEvent.touchEnd(target);
+  }
+  fireEvent.pointerUp(target, pointer);
+  fireEvent.click(target);
+}
 const mouse = { pointerType: "mouse" };
+const touch = { pointerType: "touch" };
+const flipButton = (name = "Delver of Secrets") => screen.getByRole("button", { name: `Show other face of ${name}` });
+const flip = (pointer = mouse) => press(flipButton(), pointer);
+/** A closing zoom stays in the DOM until its exit ends, so wait that out. */
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 200)));
 
 describe("SealedPackOpening zoom", () => {
   beforeEach(() => {
@@ -118,11 +137,55 @@ describe("SealedPackOpening zoom", () => {
 
     fireEvent.pointerLeave(tile, { ...mouse, relatedTarget: picture });
     fireEvent.pointerMove(picture, mouse);
-    // A closing zoom stays in the DOM until its exit ends, so wait that out.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+    await settle();
     expect(zoom()).not.toBeNull();
 
     fireEvent.pointerMove(document.body, mouse);
     await waitFor(() => expect(zoom()).toBeNull());
+  });
+
+  describe("in a narrow window, where any press closes the zoom", () => {
+    beforeEach(() => vi.stubGlobal("innerWidth", 800));
+
+    async function zoomDelver(pointer: { pointerType: string }) {
+      const tile = await openPack();
+      if (pointer.pointerType === "mouse") {
+        fireEvent.pointerEnter(tile, mouse);
+      } else {
+        vi.useFakeTimers();
+        fireEvent.pointerDown(tile, { ...touch, isPrimary: true, button: 0, pointerId: 1 });
+        act(() => { vi.advanceTimersByTime(600); });
+        fireEvent.pointerUp(tile, { ...touch, pointerId: 1 });
+        act(() => { vi.advanceTimersByTime(100); });
+        vi.useRealTimers();
+      }
+      await waitFor(() => expect(zoomSrc()).toBe("/art/Delver of Secrets/0/isd-51"));
+      // The zoom starts listening for a press just after the one that opened it.
+      await settle();
+    }
+
+    it.each([["mouse", mouse], ["finger", touch]])("keeps the zoom through a %s press on its card's flip button, both ways", async (_name, pointer) => {
+      await zoomDelver(pointer);
+
+      for (const side of [1, 0]) {
+        flip(pointer);
+        await settle();
+        expect(zoomSrc()).toBe(`/art/Delver of Secrets/${side}/isd-51`);
+      }
+
+      press(document.body, pointer);
+      await waitFor(() => expect(zoom()).toBeNull());
+    });
+
+    it.each([
+      ["the page", () => document.body],
+      ["the card itself", () => flipButton().parentElement!],
+      ["another card's flip button", () => flipButton("Bloodline Keeper")],
+    ])("closes the zoom on a press on %s", async (_name, target) => {
+      await zoomDelver(touch);
+
+      press(target(), touch);
+      await waitFor(() => expect(zoom()).toBeNull());
+    });
   });
 });

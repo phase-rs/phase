@@ -35,7 +35,7 @@ import { ManaCurve } from "./ManaCurve";
 import { AverageManaCost, DeckStatistics } from "./DeckStatistics";
 import { DraftWorkspace } from "./workspace/DraftWorkspace";
 import { DeckTextList, type DeckTextListRow, type DeckTextListSection } from "./workspace/DeckTextList";
-import { CardInspector, type InspectedCardInfo } from "./workspace/CardInspector";
+import { CardInspector } from "./workspace/CardInspector";
 import { PreferencesModal } from "../settings/PreferencesModal";
 import type { WorkspaceOrderingSnapshot } from "./workspace/usePoolOrdering";
 import { useDraftWorkspaceDrag } from "./workspace/useDraftWorkspaceDrag";
@@ -797,7 +797,7 @@ function WorkspaceDeckBuilder({
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
   // The Inspector keeps the last card hovered or focused, so it never blinks
   // empty while the pointer crosses the gap between two cards.
-  const [inspectedCard, setInspectedCard] = useState<InspectedCardInfo | null>(null);
+  const [inspectedCard, setInspectedCard] = useState<CardHoverInfo | null>(null);
   const [inspectorTab, setInspectorTab] = useState<"deck" | "stats">("deck");
   const inspectorTabsId = useId();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -1064,7 +1064,7 @@ function WorkspaceDeckBuilder({
     setLocalSubmissionError(null);
   }, [workspace]);
 
-  const handleHover = (info: InspectedCardInfo | null) => {
+  const handleHover = (info: CardHoverInfo | null) => {
     setHoveredCard(info);
     if (info !== null) setInspectedCard(info);
     onCardHover?.(info);
