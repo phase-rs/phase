@@ -202,6 +202,32 @@ fn authority_matrix() -> Value {
                 "crates/engine/src/types/game_state.rs:56045:_gamestate_partition_is_total:destructure"
             ]
         }));
+    // The compressed P0 snapshot also predates the coin-result ledger. The run
+    // that flips the coins writes it and the stack-entry boundaries clear it;
+    // later clauses of the same resolution read it ("for each flip you lose",
+    // "if you won five flips this way").
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "coin_flips_this_resolution",
+            "classification": "proposed_authority",
+            "reason": "Later clauses of the same stack resolution read the kept coin results. The run writes them where it publishes CoinFlipped, and the start and end of a stack-entry resolution clear them.",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/ledger.rs",
+            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit",
+            "command_family": "Ledgers and once-per-* facts",
+            "command_scopes": [{
+                "family": "Ledgers and once-per-* facts",
+                "scope": "kept coin results of the latest coin-flip instruction, scoped to the resolving stack entry."
+            }],
+            "composition_policy": "Each coin-flip instruction clears the results and appends its kept coins; the stack-entry boundaries clear them. Nested depth-0 chains inside the resolution leave them intact.",
+            "census_site_count": 0,
+            "reachable_site_count": 0,
+            "reroute_site_ids": [],
+            "excluded_clone_site_ids": [],
+            "excluded_non_gamestate_site_ids": []
+        }));
     // The compressed P0 snapshot also predates the reaction-aware Pass turn
     // record. Its writers are the direct auto-pass install (a player's own
     // action) and the scrubs that end the request with it (cancel, finish, turn
