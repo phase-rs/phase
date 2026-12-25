@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameObject, WaitingFor } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
@@ -55,13 +56,15 @@ const LAND_ID = 500;
 
 /** A child under the real provider — the consumer whose read is being proved. */
 function AffordanceProbe() {
-  const { activatableObjectIds, manaTappableObjectIds, blockableAttackerIds } = useBoardInteractionState();
+  const { activatableObjectIds, manaTappableObjectIds, blockableAttackerIds, validAttackerIds } =
+    useBoardInteractionState();
   return (
     <div
       data-testid="affordance-probe"
       data-activatable={[...activatableObjectIds].sort((a, b) => a - b).join(",")}
       data-mana={[...manaTappableObjectIds].sort((a, b) => a - b).join(",")}
       data-blockable={[...blockableAttackerIds].sort((a, b) => a - b).join(",")}
+      data-valid-attackers={[...validAttackerIds].sort((a, b) => a - b).join(",")}
     />
   );
 }
@@ -266,5 +269,90 @@ describe("GameBoard publishes the shared activation affordances to its consumers
       });
     });
     expect(probe.getAttribute("data-blockable")).toBe("1");
+  });
+
+  // CR 805.10b + CR 508.1a: the engine publishes one scoped attacker list
+  // per living team member, and the board clicks the list for the decision
+  // owner this viewer answers for — the same list Attack with All uses, so
+  // both controls offer the same creatures. Each head holds a ready Bear;
+  // the prompt parks on the first head while both can act.
+  function declareAttackersPrompt(): WaitingFor {
+    const target = { type: "Player", data: 2 } as const;
+    return {
+      type: "DeclareAttackers",
+      data: {
+        player: 0,
+        valid_attacker_ids: [100, 101],
+        declarer_valid_attacker_ids: [100],
+        valid_attacker_ids_by_owner: { "0": [100], "1": [101] },
+        valid_attack_targets: [target],
+        valid_attack_targets_by_attacker: { "100": [target], "101": [target] },
+      },
+    };
+  }
+
+  function twoBearsState(waitingFor: WaitingFor) {
+    const hostBear = battlefieldObject({ id: 100, controller: 0, owner: 0 });
+    const allyBear = battlefieldObject({ id: 101, controller: 1, owner: 1 });
+    return buildGameState({
+      players: buildPlayers([0, 1]),
+      objects: buildObjectMap(hostBear, allyBear),
+      battlefield: [100, 101],
+      exile: [],
+      stack: [],
+      seat_order: [0, 1],
+      eliminated_players: [],
+      waiting_for: waitingFor,
+    });
+  }
+
+  it("clicks the teammate's own Bear for the second head before either submits", () => {
+    const waitingFor = declareAttackersPrompt();
+    useGameStore.setState({
+      gameMode: "online",
+      gameState: {
+        ...twoBearsState(waitingFor),
+        derived: {
+          declare_attackers_decision_bindings: [
+            { semantic_owner: 0, authorized_actor: 0 },
+            { semantic_owner: 1, authorized_actor: 1 },
+          ],
+        },
+      },
+      waitingFor,
+      legalActions: [],
+    });
+    useMultiplayerStore.setState({ activePlayerId: 1, actionPending: false });
+
+    render(
+      <GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<div />} playerHud={<div />} />,
+    );
+
+    // The prompt holder's Bear is not clickable here; the viewer's own is.
+    expect(screen.getByTestId("affordance-probe").getAttribute("data-valid-attackers")).toBe("101");
+  });
+
+  it("clicks the controlled seat's creatures for a Mindslaver controller", () => {
+    const waitingFor = declareAttackersPrompt();
+    useGameStore.setState({
+      gameMode: "online",
+      gameState: {
+        ...twoBearsState(waitingFor),
+        derived: {
+          declare_attackers_decision_bindings: [{ semantic_owner: 1, authorized_actor: 0 }],
+        },
+      },
+      waitingFor,
+      legalActions: [],
+    });
+    useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
+
+    render(
+      <GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<div />} playerHud={<div />} />,
+    );
+
+    // Seat 0 controls nothing declarable, so the old controller filter would
+    // offer nothing; the owner-scoped list offers the controlled seat's Bear.
+    expect(screen.getByTestId("affordance-probe").getAttribute("data-valid-attackers")).toBe("101");
   });
 });

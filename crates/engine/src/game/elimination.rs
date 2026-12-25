@@ -1861,17 +1861,38 @@ pub(crate) fn eliminate_players(
                         state.set_waiting_for(waiting);
                     }
                 }
-            } else if !departed.is_empty()
-                || holder.is_some_and(|waiting_pid| !players::is_alive(state, waiting_pid))
-            {
-                // A share left or the holder died: re-park on the next
-                // unstaged declarer with fresh valid ids (departed creatures
-                // excluded). A live prompt nothing disturbed is untouched.
-                if let Some(next) = super::combat::next_attacking_player_to_declare_attackers(state)
+            } else {
+                // The declaration is team-owned on a shared-team turn: the
+                // holder's living teammates jointly declare, so the holder's
+                // departure re-parks on the next teammate — even before the
+                // first share stages, and even down to one unstaged
+                // survivor. A holder with no living teammate owned the
+                // prompt alone, so the legacy dead-holder handling below
+                // advances past it instead of inventing a fresh
+                // declaration — a combat prompt can never be left parked
+                // outside combat.
+                let holder_has_living_teammate = holder.is_some_and(|waiting_pid| {
+                    players::teammates(state, waiting_pid)
+                        .into_iter()
+                        .any(|mate| players::is_alive(state, mate))
+                });
+                if (!state.staged_attack_declarations.is_empty()
+                    || !departed.is_empty()
+                    || holder_has_living_teammate)
+                    && (!departed.is_empty()
+                        || holder.is_some_and(|waiting_pid| !players::is_alive(state, waiting_pid)))
                 {
-                    state.set_waiting_for(super::combat::build_declare_attackers_waiting_for(
-                        state, next,
-                    ));
+                    // A share left, the holder died, or the team still owes
+                    // the declaration: re-park on the next unstaged declarer
+                    // with fresh valid ids (departed creatures excluded). A
+                    // live prompt nothing disturbed is untouched.
+                    if let Some(next) =
+                        super::combat::next_attacking_player_to_declare_attackers(state)
+                    {
+                        state.set_waiting_for(super::combat::build_declare_attackers_waiting_for(
+                            state, next,
+                        ));
+                    }
                 }
             }
         }

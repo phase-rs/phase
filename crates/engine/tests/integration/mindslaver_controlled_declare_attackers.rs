@@ -9,15 +9,27 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::engine::{apply, apply_as_current};
+use engine::game::interaction::{
+    bind_interaction_authority, derive_viewer_interaction, submit_interaction,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::visibility::filter_state_for_viewer;
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
+use engine::types::interaction::{
+    InteractionChoice, InteractionChoiceId, InteractionId, InteractionOpportunityResponse,
+    InteractionPresentationSurface, InteractionRelation, InteractionResponse,
+    InteractionResponseSpec, InteractionSessionId, InteractionSubmission, ViewerInteraction,
+};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 
+use super::support::shared_card_db;
+
 const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
 /// Advance to `active`'s pre-combat main with priority in hand, driving empty
 /// combats on the way. Declaration prompts before the assertion turn are
@@ -269,5 +281,177 @@ fn controlled_head_declares_on_the_shared_turn() {
     assert!(
         committed.contains(&(mate_bear, AttackTarget::Player(P2))),
         "the teammate's creature attacks: {committed:?}"
+    );
+}
+
+/// Find the attack-declaration Relations opportunity in a viewer
+/// interaction, returning its id and candidates.
+fn attack_relations_opportunity(
+    view: &ViewerInteraction,
+) -> (InteractionId, Vec<InteractionChoice>) {
+    view.opportunities
+        .iter()
+        .find_map(|opportunity| match &opportunity.response {
+            InteractionOpportunityResponse::Schema {
+                spec: InteractionResponseSpec::Relations { .. },
+                candidates,
+            } => Some((opportunity.interaction_id.clone(), candidates.clone())),
+            _ => None,
+        })
+        .expect("the attack Relations opportunity is issued")
+}
+
+/// Opaque choice id of the candidate whose Object surface names `object`.
+fn choice_id_for_object(candidates: &[InteractionChoice], object: ObjectId) -> InteractionChoiceId {
+    candidates
+        .iter()
+        .find(|choice| {
+            choice.surfaces.iter().any(|surface| {
+                matches!(
+                    surface,
+                    InteractionPresentationSurface::Object { reference, .. }
+                        if reference == &object.0.to_string()
+                )
+            })
+        })
+        .expect("the schema contains the requested object")
+        .id
+        .clone()
+}
+
+/// Opaque choice id of the candidate whose Player surface names `seat`.
+fn choice_id_for_player_seat(candidates: &[InteractionChoice], seat: u8) -> InteractionChoiceId {
+    candidates
+        .iter()
+        .find(|choice| {
+            choice.surfaces.iter().any(|surface| {
+                matches!(
+                    surface,
+                    InteractionPresentationSurface::Player { seat: s, .. } if *s == seat
+                )
+            })
+        })
+        .expect("the schema contains the requested player")
+        .id
+        .clone()
+}
+
+/// Submit one attacker→target edge through the typed interaction authority
+/// using the issued opaque ids.
+fn submit_attack_as(
+    runner: &mut GameRunner,
+    actor: PlayerId,
+    interaction_id: InteractionId,
+    attacker_choice: InteractionChoiceId,
+    target_choice: InteractionChoiceId,
+) -> Result<(), String> {
+    submit_interaction(
+        runner.state_mut(),
+        actor,
+        InteractionSubmission {
+            interaction_id,
+            response: InteractionResponse::Relations {
+                relations: vec![InteractionRelation {
+                    source_id: attacker_choice,
+                    target_id: target_choice,
+                    group: None,
+                }],
+            },
+        },
+    )
+    .map(|_| ())
+    .map_err(|error| format!("{error:?}"))
+}
+
+/// CR 723 + CR 805.8 + CR 805.10b: the printed Mindslaver ("You control
+/// target player during that player's next turn") is activated, the game
+/// advances to the controlled team's combat through public actions, and the
+/// controller submits each head's share through the controller's own issued
+/// interaction — where the authenticated actor (P2) differs from the
+/// decision owner (P0, then P1) — until combat advances. Installing the latch
+/// by hand would bypass the activation, and submitting through `apply`
+/// would bypass the issued-interaction path.
+#[test]
+fn printed_mindslaver_controlled_shares_submit_through_issued_interactions() {
+    let Some(db) = shared_card_db() else { return };
+    let mut runner = super::pass_turn_siblings::controlled_team_run(db, |scenario, _db| {
+        for (seat, name) in [(P0, "Head Bear"), (P1, "Mate Bear")] {
+            scenario.add_creature(seat, name, 2, 2);
+        }
+    });
+    for (_, object) in runner.state_mut().objects.iter_mut() {
+        if object.name == "Head Bear" || object.name == "Mate Bear" {
+            object.summoning_sick = false;
+        }
+    }
+    let head_bear = runner
+        .state()
+        .objects
+        .iter()
+        .find(|(_, object)| object.controller == P0 && object.name == "Head Bear")
+        .map(|(id, _)| *id)
+        .expect("the controlled head's bear survives to its turn");
+    let mate_bear = runner
+        .state()
+        .objects
+        .iter()
+        .find(|(_, object)| object.controller == P1 && object.name == "Mate Bear")
+        .map(|(id, _)| *id)
+        .expect("the teammate's bear survives to its turn");
+    drive_controlled_to_declare_attackers(&mut runner, P0);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { player, .. } if player == P0
+        ),
+        "reach: the controlled team's declaration parks on its first head, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // Each head's share goes through the controller's issued interaction:
+    // the slot's authenticated actor is P2 while the decision owner is the
+    // head. A reducer that re-derived the owner from the connection would
+    // answer WrongPlayer here instead of staging the share.
+    for (seat, bear, session) in [
+        (P0, head_bear, "mindslaver-issued-head"),
+        (P1, mate_bear, "mindslaver-issued-mate"),
+    ] {
+        bind_interaction_authority(
+            runner.state_mut(),
+            InteractionSessionId(session.to_string()),
+        )
+        .expect("authority binds");
+        let filtered = filter_state_for_viewer(runner.state(), P2);
+        let view = derive_viewer_interaction(runner.state(), &filtered, P2);
+        assert!(
+            view.can_submit,
+            "reach: the controller is issued the {seat:?} head's declaration"
+        );
+        let (interaction_id, candidates) = attack_relations_opportunity(&view);
+        submit_attack_as(
+            &mut runner,
+            P2,
+            interaction_id,
+            choice_id_for_object(&candidates, bear),
+            choice_id_for_player_seat(&candidates, P3.0),
+        )
+        .unwrap_or_else(|error| {
+            panic!("the controller's issued {seat:?} share must stage: {error}")
+        });
+    }
+
+    let committed = committed_attackers(&runner);
+    assert!(
+        committed.contains(&(head_bear, AttackTarget::Player(P3))),
+        "the controlled head's creature attacks: {committed:?}"
+    );
+    assert!(
+        committed.contains(&(mate_bear, AttackTarget::Player(P3))),
+        "the teammate's creature attacks: {committed:?}"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "combat advances past the controlled declaration, got {:?}",
+        runner.state().waiting_for
     );
 }

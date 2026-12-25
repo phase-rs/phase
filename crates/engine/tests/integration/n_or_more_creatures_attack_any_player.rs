@@ -193,6 +193,7 @@ fn open_two_headed_giant_declaration(runner: &mut GameRunner, valid_attacker_ids
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         declarer_valid_attacker_ids: valid_attacker_ids.clone(),
+        valid_attacker_ids_by_owner: Default::default(),
         reopened_reason: None,
         valid_attacker_ids,
         valid_attack_targets: vec![AttackTarget::Player(P2), AttackTarget::Player(P3)],

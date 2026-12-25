@@ -567,6 +567,7 @@ fn grants_extra_vote_session_forces_the_extra_ballot() {
             player: P0,
             valid_attacker_ids: vec![emissary],
             declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
             reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(P1)],
             valid_attack_targets_by_attacker: None,

@@ -1113,6 +1113,97 @@ fn illegal_band_reopens_the_whole_declaration() {
     );
 }
 
+/// CR 805.10b + CR 508.1d: two turn-boundary auto-passes do not replay the
+/// declaration up to the loop cap. The second head holds must-attack
+/// Juggernaut; both heads pre-commit to attacking with nothing. The two
+/// empty shares complete to an illegal merged set, so the declaration
+/// reopens at once with the failure reason — and the drive stops there
+/// instead of re-staging the same auto shares. A player can then submit
+/// Juggernaut to finish combat.
+#[test]
+fn two_auto_passes_hand_back_the_reopened_declaration() {
+    const JUGGERNAUT: &str = "Juggernaut attacks each combat if able.";
+    fn pass_turn(runner: &mut GameRunner, actor: PlayerId) {
+        game_engine::apply(
+            runner.state_mut(),
+            actor,
+            GameAction::SetAutoPass {
+                mode: AutoPassRequest::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                    first_pass: Default::default(),
+                },
+            },
+        )
+        .unwrap_or_else(|error| {
+            panic!("{actor:?} must be able to pre-commit to attacking with nothing: {error:?}")
+        });
+    }
+
+    let mut sc = team_board();
+    let juggernaut = sc
+        .add_creature_from_oracle(P1, "Juggernaut", 5, 3, JUGGERNAUT)
+        .id();
+    let mut runner = sc.build();
+    drive_to_declare_attackers(&mut runner);
+
+    // The second head passes first, then the first: the second install
+    // drives both empty shares, the completion fails the requirement, and
+    // the reopened prompt — not another auto share — is what comes back.
+    pass_turn(&mut runner, P1);
+    // Each journaled prompt install is one loop pass through the auto
+    // drive: without the reopen break the drive re-stages the same auto
+    // shares ~500 times (the empty-stack iteration cap), so the command
+    // count bounds the loop, not the clock.
+    let commands_before = runner
+        .state()
+        .resolved_rules_journal
+        .next_command_ordinal()
+        .0;
+    pass_turn(&mut runner, P0);
+    let commands_spent = runner
+        .state()
+        .resolved_rules_journal
+        .next_command_ordinal()
+        .0
+        - commands_before;
+    assert!(
+        commands_spent < 50,
+        "the reopened declaration must end the automatic drive, not replay it to the cap: {commands_spent} journal commands"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { player, .. } if player == P0
+        ),
+        "the reopened declaration must be handed back promptly, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().staged_attack_declarations.is_empty(),
+        "the reopened declaration must start from cleared shares"
+    );
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareAttackers {
+            reopened_reason, ..
+        } => assert!(
+            reopened_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("attack requirement(s)")),
+            "the reopened prompt must carry the failure reason, got {reopened_reason:?}"
+        ),
+        other => panic!("expected the reopened prompt, got {other:?}"),
+    }
+    // A player can submit Juggernaut to finish combat.
+    declare_as(&mut runner, P0, &[(juggernaut, AttackTarget::Player(P2))])
+        .expect("the combined share must stage");
+    let committed = attackers_of(&runner);
+    assert!(
+        committed.contains(&(juggernaut, AttackTarget::Player(P2))),
+        "Juggernaut must attack exactly once: {committed:?}"
+    );
+    assert_eq!(committed.len(), 1, "only Juggernaut attacks: {committed:?}");
+}
+
 /// CR 805.10b: a game saved after the first share restores the staged share,
 /// and the teammate's second share then commits both exactly once. A
 /// serializer that dropped the staged field would restore an empty staged

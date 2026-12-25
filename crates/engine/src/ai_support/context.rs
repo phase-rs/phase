@@ -553,6 +553,7 @@ mod tests {
             player: rep,
             valid_attacker_ids: vec![a1, a2],
             declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
             reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(2)),

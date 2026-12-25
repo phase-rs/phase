@@ -230,6 +230,99 @@ fn last_heroes_concession_completes_the_attack() {
     );
 }
 
+/// CR 800.4a + CR 805.10b: the declaration is team-owned, so departures
+/// down to one unstaged survivor still re-park on that survivor — the gate
+/// is the leaver's attacking-team membership, not the survivor count. The
+/// first hero holds the parked prompt; the second concedes; then the holder
+/// concedes, and the third hero declares and attacks alone.
+#[test]
+fn sole_surviving_hero_inherits_the_parked_declaration() {
+    let mut sc = hero_board();
+    sc.add_creature(P1, "Bear One", 2, 2);
+    sc.add_creature(P2, "Bear Two", 2, 2);
+    let bear_three = sc.add_creature(P3, "Bear Three", 2, 2).id();
+    let mut runner = sc.build();
+    runner.state_mut().archenemy = Some(P0);
+    advance_to_heroes_main(&mut runner);
+    drive_to_heroes_declare_attackers(&mut runner);
+
+    apply(
+        runner.state_mut(),
+        P2,
+        GameAction::Concede { player_id: P2 },
+    )
+    .expect("the non-holder teammate concedes");
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::Concede { player_id: P1 },
+    )
+    .expect("the parked holder concedes");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { player, .. } if player == P3
+        ),
+        "the declaration must re-park on the sole survivor, got {:?}",
+        runner.state().waiting_for
+    );
+    declare(&mut runner, P3, &[(bear_three, AttackTarget::Player(P0))])
+        .expect("the survivor declares");
+    let committed = attackers_of(&runner);
+    assert!(
+        committed.contains(&(bear_three, AttackTarget::Player(P0))),
+        "the survivor attacks: {committed:?}"
+    );
+}
+
+/// CR 800.4a + CR 805.10b: when a departure leaves the merged declaration
+/// illegal, the recovery re-parks with the failure reason — and the final
+/// departure refresh must publish that reason, not erase it with a fresh
+/// `None`. The first hero holds Juggernaut but stages empty; the second
+/// hero's Bear stages; the third hero concedes unstaged, so the commit
+/// attempt finds the must-attack requirement unmet and reopens around it.
+#[test]
+fn departed_hero_recovery_publishes_the_failure_reason() {
+    const JUGGERNAUT: &str = "Juggernaut attacks each combat if able.";
+    let mut sc = hero_board();
+    sc.add_creature_from_oracle(P1, "Juggernaut", 5, 3, JUGGERNAUT);
+    let bear_two = sc.add_creature(P2, "Bear Two", 2, 2).id();
+    sc.add_creature(P3, "Bear Three", 2, 2);
+    let mut runner = sc.build();
+    runner.state_mut().archenemy = Some(P0);
+    advance_to_heroes_main(&mut runner);
+    drive_to_heroes_declare_attackers(&mut runner);
+
+    declare(&mut runner, P1, &[]).expect("the must-attack hero may stage empty");
+    declare(&mut runner, P2, &[(bear_two, AttackTarget::Player(P0))])
+        .expect("the second hero's share must stage");
+    apply(
+        runner.state_mut(),
+        P3,
+        GameAction::Concede { player_id: P3 },
+    )
+    .expect("the unstaged hero concedes");
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareAttackers {
+            player,
+            reopened_reason: Some(reason),
+            ..
+        } => {
+            assert_eq!(
+                *player,
+                P1,
+                "the recovery must re-park on the first hero, got {:?}",
+                runner.state().waiting_for
+            );
+            assert!(
+                reason.contains("attack requirement(s)"),
+                "the recovery must explain the unmet requirement, got {reason:?}"
+            );
+        }
+        other => panic!("the departure must reopen the declaration with a reason, got {other:?}"),
+    }
+}
+
 /// The second hero's turn-boundary auto-pass stages exactly their empty
 /// share: the third hero is still prompted and decides for themselves.
 /// (Committing the first share instead would skip the third hero's attack

@@ -9390,6 +9390,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: vec![a1, a2],
             declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
             reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(PlayerId(2))],
             valid_attack_targets_by_attacker: None,
@@ -9506,6 +9507,45 @@ mod tests {
         );
     }
 
+    /// The global attack cap, parsed from printed Caverns of Despair — never
+    /// hand-built. Its Oracle text is "No more than two creatures can attack
+    /// each combat. No more than two creatures can block each combat." (a cap
+    /// on the whole combat, unlike Crawlspace's per-defender "attack you").
+    fn caverns_global_attack_cap(state: &mut GameState, owner: PlayerId) -> ObjectId {
+        let mut scenario = crate::game::scenario::GameScenario::new();
+        let caverns = scenario
+            .add_land_from_oracle(
+                owner,
+                "Caverns of Despair",
+                "No more than two creatures can attack each combat.\nNo more than two creatures can block each combat.",
+            )
+            .id();
+        let runner = scenario.build();
+        let parsed = runner
+            .state()
+            .objects
+            .get(&caverns)
+            .expect("printed Caverns of Despair parses")
+            .static_definitions
+            .iter_all()
+            .find(|definition| {
+                matches!(
+                    definition.mode,
+                    crate::types::statics::StaticMode::MaxAttackersEachCombat { .. }
+                )
+            })
+            .expect("printed Caverns of Despair yields the attack cap")
+            .clone();
+        let holder = staged_share_test_creature(state, owner, 4);
+        state
+            .objects
+            .get_mut(&holder)
+            .unwrap()
+            .static_definitions
+            .push(parsed);
+        holder
+    }
+
     /// CR 805.10b: when no proposal stages (a cap the combination would
     /// break), the candidate list still offers the empty share — which stages
     /// while the seat still owes one — instead of leaving the AI with no move.
@@ -9517,21 +9557,7 @@ mod tests {
         let bear_one = staged_share_test_creature(&mut state, PlayerId(0), 1);
         let bear_two = staged_share_test_creature(&mut state, PlayerId(0), 2);
         let bear_three = staged_share_test_creature(&mut state, PlayerId(1), 3);
-        let warden = staged_share_test_creature(&mut state, PlayerId(2), 4);
-        state
-            .objects
-            .get_mut(&warden)
-            .unwrap()
-            .static_definitions
-            .push(
-                crate::types::ability::StaticDefinition::new(
-                    crate::types::statics::StaticMode::MaxAttackersEachCombat {
-                        max: 2,
-                        defender: None,
-                    },
-                )
-                .affected(crate::types::ability::TargetFilter::SelfRef),
-            );
+        caverns_global_attack_cap(&mut state, PlayerId(2));
         state.waiting_for =
             crate::game::combat::build_declare_attackers_waiting_for(&state, PlayerId(0));
         crate::game::combat::stage_team_attack_declaration(
@@ -10265,6 +10291,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: vec![a1, a2],
             declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
             reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
             valid_attack_targets_by_attacker: None,
@@ -10319,6 +10346,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: vec![attacker],
             declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
             reopened_reason: None,
             // First target deliberately first, to catch a first-target-only generator.
             valid_attack_targets: vec![first, other_a, other_b],
@@ -10383,6 +10411,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: vec![a, b],
             declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
             reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
@@ -10462,6 +10491,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: vec![directed, goaded],
             declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
             reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(2)),

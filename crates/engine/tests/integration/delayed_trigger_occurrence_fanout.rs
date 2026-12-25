@@ -2810,6 +2810,7 @@ fn forth_eorlingas_normalizes_team_damage_separately_in_each_step() {
         player: P0,
         valid_attacker_ids: vec![first, regular, teammate],
         declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
         reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(P2), AttackTarget::Player(p3)],
         valid_attack_targets_by_attacker: None,

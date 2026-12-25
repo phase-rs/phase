@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
-import { usePlayerId } from "../../hooks/usePlayerId.ts";
+import { resolveDeclareAttackersOwner, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
 import {
   applyBlockClick,
@@ -262,6 +262,28 @@ export function ActionButton() {
   const [skipArmed, setSkipArmed] = useState<"attackers" | "blockers" | null>(null);
   const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Attacker IDs offered to this viewer for CR 508.1a ("Attack with All")
+  // and per-creature selection alike. The engine publishes one scoped list
+  // per living team member (CR 805.10b); the client looks up the decision
+  // owner this viewer answers for — their own seat, or the controlled seat
+  // on a controlled turn — and uses that list unchanged, never a local
+  // controller filter (which breaks on a controlled turn and offers a
+  // teammate the wrong head's creatures). Falls back to the holder-scoped
+  // list, then the whole-team set, when no owner-scoped entry exists.
+  const declaringOwnerId = useMemo(
+    () => resolveDeclareAttackersOwner(gameState, playerId),
+    [gameState, playerId],
+  );
+  const offeredAttackerIds = useMemo(() => {
+    if (waitingFor?.type !== "DeclareAttackers") return [];
+    const byOwner = waitingFor.data.valid_attacker_ids_by_owner;
+    if (declaringOwnerId != null && byOwner != null) {
+      const scoped = byOwner[String(declaringOwnerId)];
+      if (scoped) return scoped;
+    }
+    return waitingFor.data.declarer_valid_attacker_ids ?? waitingFor.data.valid_attacker_ids ?? [];
+  }, [waitingFor, declaringOwnerId]);
+
   // Attack target picker visibility (multiplayer)
   const [showTargetPicker, setShowTargetPicker] = useState(false);
   // The picker returns focus here on Cancel even when Safari's pointer
@@ -278,7 +300,7 @@ export function ActionButton() {
   // A chosen creature the engine no longer lists as a possible attacker leaves the selection: one that
   // left with a conceding owner (CR 800.4a) could otherwise be neither aimed nor deselected. The others
   // keep their targets.
-  const listedAttackers = mode === "combat-attackers" && waitingFor?.type === "DeclareAttackers" ? (waitingFor.data.declarer_valid_attacker_ids ?? waitingFor.data.valid_attacker_ids) : null;
+  const listedAttackers = mode === "combat-attackers" && waitingFor?.type === "DeclareAttackers" ? offeredAttackerIds : null;
   useLayoutEffect(() => {
     if (!listedAttackers) return;
     const { selectedAttackers: selected, selectAllAttackers } = useUiStore.getState();
@@ -351,18 +373,6 @@ export function ActionButton() {
   useEffect(() => {
     setPendingBlocker(null);
   }, [mode, setPendingBlocker]);
-
-  // Attacker IDs the engine scoped to the declaring seat for CR 508.1a
-  // ("Attack with All"): the engine's valid set covers the whole attacking
-  // team (CR 805.10a), so selecting it wholesale would stage the ally's
-  // creatures too. The engine publishes the declaring player's own creatures
-  // (CR 805.10b) and the client uses that list unchanged — never a local
-  // controller filter, which breaks on a controlled turn (Mindslaver), where
-  // the viewer controls none of the declarable creatures.
-  const ownValidAttackerIds = useMemo(() => {
-    if (waitingFor?.type !== "DeclareAttackers") return [];
-    return waitingFor.data.declarer_valid_attacker_ids ?? waitingFor.data.valid_attacker_ids ?? [];
-  }, [waitingFor]);
 
   // A failed multi-share completion clears every share and re-parks on the
   // first declarer; the engine attaches why so the recovery is explained.
@@ -666,7 +676,7 @@ export function ActionButton() {
               ) : (
                 <button {...corner("turn", "attackAll", "attackAll", "amber")}
                   disabled={actionBlocked}
-                  onClick={() => selectAllAttackers(ownValidAttackerIds)}
+                  onClick={() => selectAllAttackers(offeredAttackerIds)}
                   className={cornerButtonClass("amber", "secondary", actionBlocked)}
                 >
                   <CornerLabel>{t("actionButton.attackWithAll")}</CornerLabel>

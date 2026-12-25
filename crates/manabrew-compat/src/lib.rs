@@ -1462,6 +1462,7 @@ fn build_prompt_input(
             player: _,
             valid_attacker_ids,
             declarer_valid_attacker_ids: _,
+            valid_attacker_ids_by_owner: _,
             reopened_reason: _,
             valid_attack_targets,
             valid_attack_targets_by_attacker,
@@ -6389,6 +6390,7 @@ mod tests {
                     player: PlayerId(0),
                     valid_attacker_ids: vec![ObjectId(1)],
                     declarer_valid_attacker_ids: vec![],
+                    valid_attacker_ids_by_owner: Default::default(),
                     reopened_reason: None,
                     valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
                     valid_attack_targets_by_attacker: None,
@@ -6454,6 +6456,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: vec![ObjectId(1), ObjectId(2)],
             declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
             reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
@@ -6484,6 +6487,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: vec![ObjectId(1)],
             declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
             reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),

@@ -302,6 +302,7 @@ describe("ActionButton", () => {
         player: 0,
         valid_attacker_ids: [100, 101],
         declarer_valid_attacker_ids: [100],
+        valid_attacker_ids_by_owner: { "0": [100], "1": [101] },
         valid_attack_targets: [target],
         valid_attack_targets_by_attacker: { "100": [target], "101": [target] },
       },
@@ -315,6 +316,12 @@ describe("ActionButton", () => {
           buildGameObject({ id: 100, controller: 0 }),
           buildGameObject({ id: 101, controller: 1 }),
         ),
+        derived: {
+          declare_attackers_decision_bindings: [
+            { semantic_owner: 0, authorized_actor: 0 },
+            { semantic_owner: 1, authorized_actor: 1 },
+          ],
+        },
       },
       waitingFor: teamWindow,
     });
@@ -322,10 +329,59 @@ describe("ActionButton", () => {
     render(<ActionButton />);
 
     // The engine's valid set covers the whole attacking team (CR 805.10a),
-    // so the button follows the engine's declarer-scoped list instead of
+    // so the button follows this viewer's owner-scoped list instead of
     // selecting the ally's creature with ours.
     fireEvent.click(screen.getByRole("button", { name: "Attack with All" }));
     expect(useUiStore.getState().selectedAttackers).toEqual([100]);
+  });
+
+  // The prompt parks on the first head, but the second head answers for
+  // itself: both the bulk button and single clicks must offer the teammate
+  // their own creatures, not the prompt holder's.
+  it("Attack with All offers the teammate their own creatures before either submits", () => {
+    const target = { type: "Player", data: 2 } as const;
+    const teamWindow: WaitingFor = {
+      type: "DeclareAttackers",
+      data: {
+        player: 0,
+        valid_attacker_ids: [100, 101],
+        declarer_valid_attacker_ids: [100],
+        valid_attacker_ids_by_owner: { "0": [100], "1": [101] },
+        valid_attack_targets: [target],
+        valid_attack_targets_by_attacker: { "100": [target], "101": [target] },
+      },
+    };
+    useGameStore.setState({
+      gameMode: "online",
+      gameState: {
+        ...createGameState(teamWindow),
+        phase: "DeclareAttackers",
+        active_player: 0,
+        objects: buildObjectMap(
+          buildGameObject({ id: 100, controller: 0 }),
+          buildGameObject({ id: 101, controller: 1 }),
+        ),
+        derived: {
+          declare_attackers_decision_bindings: [
+            { semantic_owner: 0, authorized_actor: 0 },
+            { semantic_owner: 1, authorized_actor: 1 },
+          ],
+        },
+      },
+      waitingFor: teamWindow,
+      legalActions: [],
+    });
+    useMultiplayerStore.setState({ activePlayerId: 1, actionPending: false });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+
+    render(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Attack with All" }));
+    const confirm = screen.getByRole("button", { name: "Confirm Attackers (1)" });
+    fireEvent.click(confirm);
+    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
+      type: "DeclareAttackers",
+      data: { attacks: [[101, target]] },
+    });
   });
 
   it("shows resolve when turn decision controller differs from priority player (issue #1218)", () => {
@@ -709,6 +765,7 @@ describe("ActionButton", () => {
         player: 1,
         valid_attacker_ids: [100, 101],
         declarer_valid_attacker_ids: [101],
+        valid_attacker_ids_by_owner: { "1": [101] },
         valid_attack_targets: [target],
         valid_attack_targets_by_attacker: { "100": [target], "101": [target] },
       },
@@ -724,6 +781,9 @@ describe("ActionButton", () => {
           buildGameObject({ id: 100, controller: 0 }),
           buildGameObject({ id: 101, controller: 1 }),
         ),
+        derived: {
+          declare_attackers_decision_bindings: [{ semantic_owner: 1, authorized_actor: 0 }],
+        },
       },
       waitingFor: wf,
       legalActions: [],

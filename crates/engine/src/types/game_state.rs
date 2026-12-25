@@ -30257,6 +30257,19 @@ pub enum WaitingFor {
         /// only old test fixtures read it as empty.
         #[serde(default)]
         declarer_valid_attacker_ids: Vec<ObjectId>,
+        /// CR 805.10b: the declaring seat's own creatures, keyed by seat,
+        /// for every living member of the attacking team. The client offers
+        /// each viewer the list for the decision owner they answer for —
+        /// their own seat, or the controlled seat on a controlled turn — so
+        /// both bulk ("Attack with All") and per-creature selection always
+        /// offer the same, correct creatures. `#[serde(default)]`: legacy
+        /// snapshots predate the field.
+        #[serde(
+            default,
+            serialize_with = "crate::types::deterministic_serde::hash_map",
+            deserialize_with = "crate::types::deterministic_serde::deserialize_numeric_hash_map"
+        )]
+        valid_attacker_ids_by_owner: HashMap<PlayerId, Vec<ObjectId>>,
         /// CR 805.10b: set only when a failing multi-share completion
         /// cleared every share and re-parked: the merged-declaration
         /// failure the team must rebuild around. `None` for an ordinary
@@ -38504,10 +38517,12 @@ declare_game_state! {
     /// declaration, keyed by staging teammate. Cleared at each declare-attackers
     /// step entry and consumed (cleared) by the commit; empty while no
     /// declaration is being staged. Serialized: a mid-step save/restore must
-    /// not lose who has declared.
+    /// not lose who has declared. Boxed: the map rides in every GameState by
+    /// value (see the stack budget in `game_state_size.rs`) but is populated
+    /// only mid-declaration.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
-    pub staged_attack_declarations: HashMap<PlayerId, StagedAttackDeclaration>,
+    pub staged_attack_declarations: Box<HashMap<PlayerId, StagedAttackDeclaration>>,
 
     // Game flow
     pub waiting_for: WaitingFor,
@@ -52336,7 +52351,7 @@ impl GameState {
             rng: GameRng::seed_from_u64(seed),
             combat: None,
             block_declaration_backup: None,
-            staged_attack_declarations: HashMap::new(),
+            staged_attack_declarations: Box::default(),
             waiting_for: WaitingFor::Priority {
                 player: starting_player,
             },
@@ -82574,6 +82589,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             player: PlayerId(0),
             valid_attacker_ids: vec![],
             declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
             reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,

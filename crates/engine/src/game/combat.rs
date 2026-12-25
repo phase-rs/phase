@@ -10814,15 +10814,29 @@ fn complete_one(
         .filter(|band| band.iter().all(|id| !staged_ids.contains(id)))
         .cloned()
         .collect();
-    let proposal_legal = validate_declaration_core(
-        state,
-        &proposed_attacks,
-        &proposed_bands,
-        constraints,
-        required,
-    )
-    .is_ok();
-    let proposal_score = score_declaration(constraints, &proposed_attacks);
+    // CR 805.10b: judge the merged declaration — staged shares plus this
+    // proposal — as the legal whole, since collective checks (companions,
+    // sole-attacker, requirements, bands) belong to the whole, never to a
+    // share alone. A companion staged apart from its partner (two Mogg
+    // Flunkies across separate shares) completes here even though the share
+    // alone would fail the whole-declaration check. With nothing staged the
+    // merged set IS the proposal, so single-submit behavior is unchanged.
+    let mut merged_attacks: Vec<(ObjectId, AttackTarget)> = state
+        .staged_attack_declarations
+        .values()
+        .flat_map(|share| share.attacks.iter().copied())
+        .collect();
+    merged_attacks.extend(proposed_attacks.iter().copied());
+    let mut merged_bands: Vec<Vec<ObjectId>> = state
+        .staged_attack_declarations
+        .values()
+        .flat_map(|share| share.bands.iter().cloned())
+        .collect();
+    merged_bands.extend(proposed_bands.iter().cloned());
+    let proposal_legal =
+        validate_declaration_core(state, &merged_attacks, &merged_bands, constraints, required)
+            .is_ok();
+    let proposal_score = score_declaration(constraints, &merged_attacks);
     // CR 508.1d: the per-pair probe is the cheap gate — only a proposal that is
     // actually taxed pays for the full quote + auto-tap affordability probe.
     let proposal_taxed = proposed_attacks
@@ -12613,10 +12627,33 @@ pub fn build_declare_attackers_waiting_for(
                 .is_some_and(|object| object.controller == declarer)
         })
         .collect();
+    // CR 805.10b: one scoped list per living team member, so every viewer
+    // is offered exactly the decision owner's creatures — their own seat
+    // on an ordinary window, the controlled seat on a controlled turn.
+    let mut valid_attacker_ids_by_owner: HashMap<PlayerId, Vec<ObjectId>> = HashMap::new();
+    for member in active_attacking_team(state)
+        .into_iter()
+        .filter(|player| super::players::is_alive(state, *player))
+    {
+        valid_attacker_ids_by_owner.insert(
+            member,
+            valid_attacker_ids
+                .iter()
+                .copied()
+                .filter(|id| {
+                    state
+                        .objects
+                        .get(id)
+                        .is_some_and(|object| object.controller == member)
+                })
+                .collect(),
+        );
+    }
     crate::types::game_state::WaitingFor::DeclareAttackers {
         player: declarer,
         valid_attacker_ids,
         declarer_valid_attacker_ids,
+        valid_attacker_ids_by_owner,
         // A fresh park is never a reopen; the reopening paths patch the
         // reason onto the prompt they build.
         reopened_reason: None,
@@ -12658,7 +12695,11 @@ pub fn build_declare_blockers_waiting_for(
 
 pub fn refresh_combat_declaration_waiting_for(state: &mut GameState) {
     match &state.waiting_for {
-        crate::types::game_state::WaitingFor::DeclareAttackers { player, .. } => {
+        crate::types::game_state::WaitingFor::DeclareAttackers {
+            player,
+            reopened_reason,
+            ..
+        } => {
             // CR 508.1a: rebuild the entire payload — including the per-attacker
             // legal map — from the single constraints authority. This is the
             // in-place writer that `E0063` cannot flag (it mutates fields on an
@@ -12669,12 +12710,32 @@ pub fn refresh_combat_declaration_waiting_for(state: &mut GameState) {
             // re-excludes what teammates already staged. Outside a staged
             // flow the active player is the only legal declarer, so a stale
             // saved owner is normalized back to them instead of preserved.
+            // A reopened declaration keeps its recovery reason through the
+            // refresh (restore, departure recovery): the builder always parks
+            // a fresh `None`, so re-attach the saved reason when the rebuild
+            // is for the same declarer. A changed declarer is a different
+            // declaration — a fresh park, never a reopen.
+            let saved_owner = *player;
+            let saved_reason = reopened_reason.clone();
             let declarer = if state.staged_attack_declarations.is_empty() {
                 state.active_player
             } else {
-                *player
+                saved_owner
             };
-            let rebuilt = build_declare_attackers_waiting_for(state, declarer);
+            let mut rebuilt = build_declare_attackers_waiting_for(state, declarer);
+            if let (
+                crate::types::game_state::WaitingFor::DeclareAttackers {
+                    player: rebuilt_owner,
+                    reopened_reason: slot,
+                    ..
+                },
+                Some(reason),
+            ) = (&mut rebuilt, saved_reason)
+            {
+                if *rebuilt_owner == saved_owner {
+                    *slot = Some(reason);
+                }
+            }
             state.set_waiting_for(rebuilt);
         }
         crate::types::game_state::WaitingFor::DeclareBlockers { player, .. } => {
@@ -16277,6 +16338,7 @@ mod tests {
         state.waiting_for = crate::types::game_state::WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             declarer_valid_attacker_ids: valid_attacker_ids.clone(),
+            valid_attacker_ids_by_owner: Default::default(),
             reopened_reason: None,
             valid_attacker_ids,
             valid_attack_targets,
@@ -21943,6 +22005,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: get_valid_attacker_ids(&state),
             declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
             reopened_reason: None,
             valid_attack_targets: get_valid_attack_targets(&state),
             valid_attack_targets_by_attacker: None,
@@ -22023,6 +22086,7 @@ mod tests {
             player: PlayerId(0),
             valid_attacker_ids: get_valid_attacker_ids(&state),
             declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
             reopened_reason: None,
             valid_attack_targets: get_valid_attack_targets(&state),
             valid_attack_targets_by_attacker: None,

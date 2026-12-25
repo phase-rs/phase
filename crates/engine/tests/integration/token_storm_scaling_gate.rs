@@ -194,6 +194,7 @@ fn token_storm_declare_attackers_gate() {
     restored.waiting_for = WaitingFor::DeclareAttackers {
         player: active,
         declarer_valid_attacker_ids: valid_attacker_ids.clone(),
+        valid_attacker_ids_by_owner: Default::default(),
         reopened_reason: None,
         valid_attacker_ids,
         valid_attack_targets,

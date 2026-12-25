@@ -13274,6 +13274,22 @@ fn run_auto_pass_loop_with_event_limit(
                         sync_waiting_for(state, &wf);
                         result.events.extend(events);
                         result.waiting_for = wf;
+                        // CR 805.10b: a failed completion reopens the
+                        // declaration for a manual rebuild (a requirement died
+                        // with a share, or the merged set is illegal). Stop the
+                        // automatic drive here and hand the player the reopened
+                        // prompt: looping would re-stage the same auto shares
+                        // until the iteration cap with no chance of progress,
+                        // replaying one share per pass.
+                        if matches!(
+                            result.waiting_for,
+                            WaitingFor::DeclareAttackers {
+                                reopened_reason: Some(_),
+                                ..
+                            }
+                        ) {
+                            break;
+                        }
                     }
                     Err(_) => break,
                 }
