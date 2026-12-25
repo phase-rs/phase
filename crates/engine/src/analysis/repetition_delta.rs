@@ -653,6 +653,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         attribution: _,
         // CR 613.1: a layer cache, rebuilt by `layers::evaluate_layers`.
         remote_type_layer_recipients: _,
+        // CR 613.6: a layer cache, rebuilt by `layers::evaluate_layers`.
+        started_static_effects: _,
         day_night,
         spells_cast_this_turn,
         most_spells_cast_by_one_previous_active_player,
@@ -728,6 +730,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         match_phase,
         match_score,
         match_forfeit_result,
+        // Display-only history (likewise omitted from `PartialEq for GameState`).
+        game_record: _,
         game_number,
         current_starting_player,
         next_game_chooser,
@@ -7077,6 +7081,8 @@ impl AdvanceOperands for GameEvent {
                 source_id,
                 target,
                 amount,
+                hits: _,
+                is_combat: _,
             } => {
                 source_id.operands(f);
                 target.operands(f);
