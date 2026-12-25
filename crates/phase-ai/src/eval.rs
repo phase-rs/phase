@@ -481,8 +481,9 @@ pub fn evaluate_features(state: &GameState, player: PlayerId) -> Result<EvalFeat
     // the score. Every other read below (lethal checks, `all_opponents_dead`,
     // the branch condition, `opp_count`, the ≤1-opponent path) stays over the
     // full opponent list. The empty-pool fallback preserves today's math and
-    // is reachable only for a dead seat whose enemies all died while the game
-    // continues.
+    // is reachable when a seat's enemies are all dead while the game continues
+    // (in real games only a dead seat, since a living seat whose enemies all
+    // died has won).
     let tactical = players::tactical_targets(state, player);
     let tactical_pool: &[PlayerId] = if tactical.is_empty() {
         &opponents

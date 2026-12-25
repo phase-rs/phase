@@ -59032,7 +59032,7 @@ mod ai_seat_setup_tests {
     use seat_reducer::types::DeckChoice;
     use server_core::protocol::AiSeatRequest;
 
-    use super::ai_seat_setups;
+    use super::{ai_seat_setups, DeckResolver, ServerDeckResolver};
 
     fn db_with(names: &[&str]) -> CardDatabase {
         let entries: serde_json::Map<String, serde_json::Value> = names
@@ -59551,6 +59551,33 @@ mod ai_seat_setup_tests {
             assert_ne!(
                 deck.main_deck, azorius,
                 "a Star setup must never be Azorius Flyers"
+            );
+        }
+    }
+
+    /// Star seat-mutation transport: `ServerDeckResolver` with `FormatConfig::star()`
+    /// must draw only Star-legal mono decks (never Azorius) on `DeckChoice::Random`.
+    #[test]
+    fn star_server_deck_resolver_random_draws_only_legal_mono_decks() {
+        let db = color_faithful_starter_db();
+        let combos = ComboTable::default();
+        let format_config = FormatConfig::star();
+        let resolver = ServerDeckResolver {
+            db: &db,
+            combos: &combos,
+            manifest: AiDeckManifest::bundled(),
+            format_config: &format_config,
+            occupied: Vec::new(),
+        };
+        let azorius = expand_starter(4);
+        for _ in 0..50 {
+            let deck = resolver
+                .resolve(&DeckChoice::Random)
+                .expect("Star ServerDeckResolver Random draw must resolve");
+            assert_star_legal(&db, &deck, 5);
+            assert_ne!(
+                deck.main_deck, azorius,
+                "a Star ServerDeckResolver Random draw must never be Azorius Flyers"
             );
         }
     }
