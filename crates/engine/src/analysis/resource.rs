@@ -5947,7 +5947,8 @@ pub enum RecurrenceCover {
     CounterGrowth,
     /// Covered once per-turn and per-game history no live surface reads is equalized.
     History,
-    /// CR 121.1: covered within one turn once the caster's draws are put back in its library.
+    /// CR 121.1 + CR 701.17a: covered within one turn once the caster's draws are put back in its
+    /// library, or once a certified instructed library departure is set aside from both frames.
     LibraryDepartures,
     /// Covered once the caster's own turns and their draws are equalized.
     TurnCycle,

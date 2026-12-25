@@ -2427,10 +2427,11 @@ fn a_restored_node_is_named_from_its_first_play_since_it_was_last_restored() {
     assert!(matches!(reading, Some(corpus::Driven::Offered { .. })));
 }
 
-/// CR 701.17a + CR 603.2: on N7's board with P1's library of Grizzly Bears, Altar of Dementia's
-/// mill is offered with P1's library; beside Sidisi, Brood Tyrant ("Whenever one or more creature
-/// cards are put into your graveyard from your library, create a 2/2 black Zombie creature
-/// token."), which reads each mill, no offer carries P1's library.
+/// CR 701.17a + CR 603.2: on Emiel the Blessed + Su-Chi + Kiki-Jiki, Mirror Breaker + Altar of
+/// Dementia's board with P1's library of Grizzly Bears, Altar of Dementia's mill is offered with
+/// P1's library; beside Sidisi, Brood Tyrant ("Whenever one or more creature cards are put into
+/// your graveyard from your library, create a 2/2 black Zombie creature token."), which reads each
+/// mill, no offer carries P1's library.
 #[test]
 fn a_mill_an_observer_reads_is_not_offered_with_its_library() {
     let db = card_db();
@@ -2442,13 +2443,15 @@ fn a_mill_an_observer_reads_is_not_offered_with_its_library() {
         )
     };
     let (bare, _) = corpus::emiel_kiki_dementia_board(db, "Grizzly Bears", &[])
-        .expect("N7's board")
+        .expect(
+            "Emiel the Blessed + Su-Chi + Kiki-Jiki, Mirror Breaker + Altar of Dementia's board",
+        )
         .played_to();
     assert!(library_offered(&bare), "{bare:?}");
 
     let (watched, state) =
         corpus::emiel_kiki_dementia_board(db, "Grizzly Bears", &["Sidisi, Brood Tyrant"])
-            .expect("N7's board beside Sidisi")
+            .expect("Emiel the Blessed + Su-Chi + Kiki-Jiki, Mirror Breaker + Altar of Dementia's board beside Sidisi")
             .played_to();
     assert!(
         state
@@ -2469,10 +2472,13 @@ fn worldgorger_loop_is_performable_from_every_proposer_priority() {
     use crate::game::engine::apply;
     use crate::types::game_state::StackEntryKind;
     let (_, offer) = corpus::worldgorger_animate_board(card_db())
-        .expect("[39]'s board")
+        .expect("Worldgorger Dragon + Animate Dead's board")
         .played_to();
     let Some(corpus::Driven::Offered { count, .. }) = corpus::offered_or_over(&offer) else {
-        panic!("[39] offered: {:?}", offer.waiting_for);
+        panic!(
+            "Worldgorger Dragon + Animate Dead offered: {:?}",
+            offer.waiting_for
+        );
     };
     let mut window = offer.clone();
     apply(
