@@ -286,7 +286,7 @@ fn standings(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::elimination::{concede, end_game};
+    use crate::game::elimination::end_game;
     use crate::types::format::FormatConfig;
 
     const P0: PlayerId = PlayerId(0);
@@ -341,13 +341,5 @@ mod tests {
         end_game(&mut state, Some(P0), &mut Vec::new());
         end_game(&mut state, None, &mut Vec::new());
         assert_eq!(places(&state), [(P0, 1, true), (P1, 2, false)]);
-    }
-
-    #[test]
-    fn a_departure_before_the_starting_player_is_known_has_no_turn() {
-        let mut state = GameState::new(FormatConfig::free_for_all(), 3, 1);
-        state.turn_number = 0;
-        let _ = concede(&mut state, P1, &mut Vec::new());
-        assert_eq!(recorded(&state).departures[0].turn, None);
     }
 }

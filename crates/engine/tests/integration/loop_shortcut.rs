@@ -228,9 +228,9 @@ fn a_printed_drain_shows_a_life_total_only_where_its_repetitions_are_played() {
         assert_eq!(
             standings
                 .iter()
-                .map(|standing| (standing.players.clone(), standing.won))
+                .map(|standing| (standing.players.clone(), standing.place, standing.won))
                 .collect::<Vec<_>>(),
-            [(vec![P0], true), (vec![P1], false)]
+            [(vec![P0], 1, true), (vec![P1], 2, false)]
         );
         standings.iter().map(|standing| standing.life).collect()
     };
