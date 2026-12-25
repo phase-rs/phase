@@ -743,11 +743,9 @@ pub(crate) fn votes_due(
         // CR 109.5: "each opponent" means the opponents of the player who
         // controls the spell or ability.
         VoterScope::EachOpponent | VoterScope::AnOpponent => voter != controller,
-        // CR 101.4: `ControllerLabels` cycles the SUBJECT (labeled player)
-        // through every non-eliminated player in APNAP order from the
-        // controller. The ACTOR is the controller; `resolve` pins that via the
-        // `actor` field on the WaitingFor (invariant: `actor != player` except
-        // on the controller's own labeling step).
+        // `ControllerLabels` visits each living subject. The spell's controller
+        // starts as the labeler, and a substitute can take over (CR 800.4g).
+        // The labeler may also be the subject.
         VoterScope::ControllerLabels => true,
     };
     // CR 800.4a: a player who left the game isn't asked.
