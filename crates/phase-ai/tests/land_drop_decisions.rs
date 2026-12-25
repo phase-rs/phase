@@ -281,7 +281,7 @@ fn run(row: &Row, report: bool) {
             assert_eq!(issued.iter().any(cast), row.label == Guard);
         }
         let mut scores = score_candidates(&s, P0, &config);
-        let ordinary = (row.label == Guard).then(|| {
+        let ordinary = (row.label == Guard || !row.unranked().is_empty()).then(|| {
             let mut stable = scores.clone();
             stable.sort_by(|a, b| a.0.cmp_stable(&b.0));
             stable
@@ -289,6 +289,7 @@ fn run(row: &Row, report: bool) {
         scores.sort_by(|a, b| b.1.total_cmp(&a.1));
         let mut counts = [0usize; 3];
         let mut below_max = 0;
+        let mut ranked_picks = 0;
         let ranked = |a: &GameAction| {
             land(a).filter(|id| !row.unranked().contains(&s.objects[id].name.as_str()))
         };
@@ -332,12 +333,13 @@ fn run(row: &Row, report: bool) {
                     config.temperature,
                     &mut SmallRng::seed_from_u64(seed),
                 );
-                assert_eq!(
-                    Some(&choice),
-                    expected.as_ref(),
-                    "{} {reverse} {seed}",
-                    row.name
-                );
+                let drawn = expected.expect("ordinary draw");
+                if row.label == Guard || ranked(&drawn).is_none() {
+                    // Anything but a ranked land keeps the ordinary draw.
+                    assert_eq!(choice, drawn, "{} {reverse} {seed}", row.name);
+                } else {
+                    assert!(ranked(&choice).is_some(), "{} {reverse} {seed}", row.name);
+                }
             }
             let selected = land(&choice);
             let inferior = ranked(&choice).is_some_and(|id| {
@@ -345,6 +347,7 @@ fn run(row: &Row, report: bool) {
             });
             counts[usize::from(selected.is_none())] += 1;
             counts[2] += usize::from(inferior);
+            ranked_picks += usize::from(ranked(&choice).is_some());
             if ranked(&choice).is_some()
                 && !scores
                     .iter()
@@ -440,10 +443,10 @@ fn run(row: &Row, report: bool) {
             }
         }
         eprintln!("ROW {} reverse={reverse} {:?} counts={counts:?} below_max={below_max} scores={scores:?}",row.name,row.label);
-        results.push((counts, below_max, max_is_inferior, scores));
+        results.push((counts, ranked_picks, below_max, max_is_inferior, scores));
     }
     if !report && row.label != Guard {
-        for ([lands, _, inferior], below_max, max_is_inferior, scores) in results {
+        for ([_, _, inferior], lands, below_max, max_is_inferior, scores) in results {
             assert!(!max_is_inferior, "{} inferior maximum {scores:?}", row.name);
             assert_eq!(inferior, 0, "{} {scores:?}", row.name);
             assert_eq!(below_max, 0, "{} {scores:?}", row.name);

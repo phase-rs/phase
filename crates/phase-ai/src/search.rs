@@ -831,8 +831,8 @@ impl LandSelection {
 
 /// Keep a sampled maximum among the ranked lands, including ties. A lower
 /// ranked land moves to the first such maximum in the selector's stable order.
-/// A land the preference didn't rank is neither moved nor moved to: its score
-/// differs from a ranked land's only by the search continuation.
+/// A land the preference didn't rank is neither moved nor moved to: it retains
+/// its ordinary policy verdict and softmax draw.
 pub(crate) fn preferred_land_index(
     scored: &[(GameAction, f64)],
     sampled: usize,
