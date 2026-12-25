@@ -129,6 +129,14 @@ export function OptionalEffectModalContent(input: OptionalEffectModalProps) {
   return <OptionalEffectPrompt key={occurrence} {...props} />;
 }
 
+// The lobby rejects control characters in display names, so only the translated
+// cost slot can introduce this separator. Keep the surrounding text literal.
+const costSlot = "\u001f";
+function paymentLabel(sentence: string, cost: string, size: "xs" | "sm" | "md") {
+  const [before, after] = sentence.split(costSlot);
+  return <span>{before}<RichLabel text={cost} size={size} />{after}</span>;
+}
+
 function OptionalEffectPrompt({
   presentation,
   fallbackSource,
@@ -173,19 +181,20 @@ function OptionalEffectPrompt({
   const seat = (id: number) => getPlayerDisplayName(id, undefined, "seat");
   const cost = question?.type === "PayResolutionMana"
     ? manaCostToShards(question.cost).map(shard => `{${shard}}`).join("") || "{0}" : "";
-  const questionText = (() => {
+  const questionText = (size: "md" | "xs") => {
     switch (question?.type) {
       case "PayResolutionMana":
-        return question.payer.type === "You" ? t("choicePrompt.payQuestion", { cost })
-          : t("choicePrompt.payPlayerQuestion", { cost, player: seat(question.payer.id) });
+        return paymentLabel(question.payer.type === "You"
+          ? t("choicePrompt.payQuestion", { cost: costSlot })
+          : t("choicePrompt.payPlayerQuestion", { cost: costSlot, player: seat(question.payer.id) }), cost, size);
       case "ShuffleLibrary":
         return question.library.type === "You"
           ? t("choicePrompt.shuffleQuestion")
-          : t("choicePrompt.shufflePlayerQuestion", { player: seat(question.library.id) });
+          : <>{t("choicePrompt.shufflePlayerQuestion", { player: seat(question.library.id) })}</>;
       case "DrawCards":
         return question.player.type === "You"
           ? t("choicePrompt.drawQuestion", { count: question.count })
-          : t("choicePrompt.drawPlayerQuestion", { player: seat(question.player.id), count: question.count });
+          : <>{t("choicePrompt.drawPlayerQuestion", { player: seat(question.player.id), count: question.count })}</>;
       case "PayKeywordCost":
       case "PayKicker":
       case "PayLifeForEntry":
@@ -194,37 +203,39 @@ function OptionalEffectPrompt({
       case undefined:
         return t("optionalEffect.title", { name: sourceName });
     }
-  })();
+  };
   const drawText = (player: PlayerRef, count: number) =>
     player.type === "You"
       ? t("choicePrompt.draw", { count })
-      : t("choicePrompt.drawPlayer", { player: seat(player.id), count });
+      : <>{t("choicePrompt.drawPlayer", { player: seat(player.id), count })}</>;
   const labelText = (label: ChoiceOutcomeLabel, answer: AutoMayChoice) => {
     switch (label.type) {
       case "ResolutionPayment": {
         const accept = label.answer.type === "Accept";
         if (question?.type === "PayResolutionMana" && question.payer.type === "Player") {
           const player = seat(question.payer.id);
-          return accept ? t("choicePrompt.payPlayer", { player, cost }) : t("choicePrompt.declinePlayer", { player });
+          return accept
+            ? paymentLabel(t("choicePrompt.payPlayer", { player, cost: costSlot }), cost, "sm")
+            : <>{t("choicePrompt.declinePlayer", { player })}</>;
         }
-        return accept ? t("choicePrompt.pay", { cost }) : t("choicePrompt.dontPay");
+        return accept ? paymentLabel(t("choicePrompt.pay", { cost: costSlot }), cost, "sm") : t("choicePrompt.dontPay");
       }
       case "KeepLibraryOrder": return t("choicePrompt.keepOrder");
       case "ShuffleLibrary":
         return label.library.type === "You"
           ? t("choicePrompt.shuffle")
-          : t("choicePrompt.shufflePlayer", { player: seat(label.library.id) });
+          : <>{t("choicePrompt.shufflePlayer", { player: seat(label.library.id) })}</>;
       case "AlwaysShuffleLibrary":
         return label.library.type === "You"
           ? t("choicePrompt.alwaysShuffle")
-          : t("choicePrompt.alwaysShufflePlayer", { player: seat(label.library.id) });
+          : <>{t("choicePrompt.alwaysShufflePlayer", { player: seat(label.library.id) })}</>;
       case "NeverShuffle": return t("choicePrompt.neverShuffle");
       case "DrawCards":
         return drawText(label.player, label.count);
       case "AlwaysDraw":
         return label.player.type === "You"
           ? t("choicePrompt.alwaysDraw", { count: label.count })
-          : t("choicePrompt.alwaysDrawPlayer", { player: seat(label.player.id), count: label.count });
+          : <>{t("choicePrompt.alwaysDrawPlayer", { player: seat(label.player.id), count: label.count })}</>;
       case "DontDraw": return t("choicePrompt.dontDraw");
       case "NeverDraw": return t("choicePrompt.neverDraw");
       case "Kick":
@@ -256,7 +267,7 @@ function OptionalEffectPrompt({
 
   return (
     <ChoiceModal
-      title={questionText}
+      title={questionText("md")}
       header={presentation && {
         sourceName: presentation.source?.name,
         steps: [
@@ -267,7 +278,7 @@ function OptionalEffectPrompt({
               : t("choicePrompt.step.lookAtTopPlayer", { player: seat(library.id), count }),
             state: "done" as const,
           })),
-          { label: question?.type === "PayResolutionMana" ? <RichLabel text={questionText} size="xs" /> : questionText, state: "current" },
+          { label: questionText("xs"), state: "current" },
           ...(presentation.later_steps ?? []).map(({ player, count }) => ({
             label: drawText(player, count),
             state: "later" as const,

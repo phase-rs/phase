@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, expect, it, vi } from "vitest";
 import { paymentFrame } from "../../../adapter/__tests__/resolutionPaymentFixture";
-import type { ChoicePresentation } from "../../../adapter/types";
+import type { ChoicePresentation, PlayerRef } from "../../../adapter/types";
 import i18n from "../../../i18n";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import { useUiStore } from "../../../stores/uiStore.ts";
@@ -98,28 +98,60 @@ it.each(["ExactInstance", "SameCard"])("remembers only the answer under %s", sco
   }
 });
 
+function nonPaymentFrame(type: "Generic" | "DrawCards" | "ShuffleLibrary", player: PlayerRef) {
+  const frame = paymentFrame("Dawn");
+  const [yes, no] = frame.view.outcomes;
+  if (type === "Generic") {
+    frame.view.question = { type, description: frame.wait.data.description ?? null };
+    yes.label = { type: "Accept" };
+    no.label = { type: "Decline" };
+  } else if (type === "DrawCards") {
+    frame.view.question = { type, player, count: 1 };
+    yes.label = { type, player, count: 1 };
+    yes.remembered_label = { type: "AlwaysDraw", player, count: 1 };
+    no.label = { type: "DontDraw" };
+    no.remembered_label = { type: "NeverDraw" };
+  } else {
+    frame.view.question = { type, library: player };
+    yes.label = { type, library: player };
+    yes.remembered_label = { type: "AlwaysShuffleLibrary", library: player };
+    no.label = { type: "KeepLibraryOrder" };
+    no.remembered_label = { type: "NeverShuffle" };
+  }
+  return frame;
+}
+
+const literalName = "Alex {9}";
+it("keeps the delegated payer literal and renders only the price as mana", () => {
+  useMultiplayerStore.setState({ playerNames: new Map([[1, literalName]]) });
+  render(prompt(paymentFrame("Delegated")));
+  const pay = "Have Alex {9} pay {2}";
+  for (const element of [screen.getByRole("heading", { level: 2 }), document.querySelector('[aria-current="step"]')!, action(pay)]) {
+    expect(element).toHaveTextContent(literalName);
+    expect([...element.querySelectorAll("img")].map(img => img.alt)).toEqual(["2"]);
+  }
+  const decline = action("Have Alex {9} decline");
+  expect(decline).toHaveTextContent(literalName);
+  expect(decline.querySelector("img")).toBeNull();
+});
+
+it.each(["ShuffleLibrary", "DrawCards"] as const)("keeps the player literal in %s", type => {
+  useMultiplayerStore.setState({ playerNames: new Map([[1, literalName]]) });
+  render(prompt(nonPaymentFrame(type, { type: "Player", id: 1 })));
+  const label = type === "ShuffleLibrary" ? "Shuffle Alex {9}'s library" : "Have Alex {9} draw a card";
+  const always = type === "ShuffleLibrary" ? "Always shuffle Alex {9}'s library" : "Always have Alex {9} draw a card";
+  for (const element of [screen.getByRole("heading", { level: 2 }), document.querySelector('[aria-current="step"]')!, action(label)]) {
+    expect(element).toHaveTextContent(literalName);
+    expect(element.querySelector("img")).toBeNull();
+  }
+  fireEvent.click(screen.getAllByRole("checkbox")[0]);
+  expect(action(always)).toHaveTextContent(literalName);
+  expect(action(always).querySelector("img")).toBeNull();
+});
+
 it.each(["Generic", "DrawCards", "ShuffleLibrary"] as const)(
   "rejects remembered payment labels on keyed %s prompts", type => {
-    const frame = paymentFrame("Dawn");
-    const [yes, no] = frame.view.outcomes;
-    const player = { type: "You" } as const;
-    if (type === "Generic") {
-      frame.view.question = { type, description: frame.wait.data.description ?? null };
-      yes.label = { type: "Accept" };
-      no.label = { type: "Decline" };
-    } else if (type === "DrawCards") {
-      frame.view.question = { type, player, count: 1 };
-      yes.label = { type, player, count: 1 };
-      yes.remembered_label = { type: "AlwaysDraw", player, count: 1 };
-      no.label = { type: "DontDraw" };
-      no.remembered_label = { type: "NeverDraw" };
-    } else {
-      frame.view.question = { type, library: player };
-      yes.label = { type, library: player };
-      yes.remembered_label = { type: "AlwaysShuffleLibrary", library: player };
-      no.label = { type: "KeepLibraryOrder" };
-      no.remembered_label = { type: "NeverShuffle" };
-    }
+    const frame = nonPaymentFrame(type, { type: "You" });
     const { rerender } = render(prompt(frame));
     fireEvent.click(screen.getAllByRole("checkbox")[0]);
     const control = { Generic: "Always accept", DrawCards: "Always draw", ShuffleLibrary: "Always shuffle" }[type];
