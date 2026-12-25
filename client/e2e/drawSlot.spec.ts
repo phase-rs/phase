@@ -566,6 +566,16 @@ function controlsOutside(page: Page, zone: string) {
   });
 }
 
+/** How far the widget's rightmost control stands from the board column's right edge. */
+function rightGap(page: Page, zone: string) {
+  return page.locator(`[data-flex-zone='${zone}']`).evaluate((widget) => {
+    const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+    const controls = widget.querySelectorAll<HTMLElement>("button, a[href], input, select, [tabindex]:not([tabindex='-1']), [data-hud-plate]");
+    return column.right - Math.max(...Array.from(controls, (control) => control.getBoundingClientRect())
+      .filter((box) => box.width && box.height).map((box) => box.right));
+  });
+}
+
 /** The zoom an element is drawn at: the product of CSS `zoom` over it and its ancestors. */
 function drawnZoom(page: Page, selector: string) {
   return page.locator(selector).evaluate((node) => {
@@ -810,8 +820,10 @@ test("a HUD in a zoomed split seat keeps its controls on the board and saves whe
   await expect(hud.locator("[data-hud-plate]")).toBeVisible();
   // The viewer's own seat is drawn below 1x, so the test cannot pass vacuously.
   await expect.poll(() => drawnZoom(page, "[data-flex-zone='playerHud']"), { timeout: 10_000 }).toBeLessThan(0.95);
-  // (a) A saved offset far out of bounds is shown inside the board.
+  // (a) A saved offset far out of bounds is shown inside the board, and at its edge: limits left over
+  // from before the seat was zoomed, or worked out in screen pixels, leave a gap there.
   await expect.poll(() => controlsOutside(page, "playerHud")).toEqual([]);
+  await expect.poll(() => rightGap(page, "playerHud")).toBeLessThanOrEqual(2);
   // (b) Dragged past the right edge in Customize layout, it lands inside and saves where it draws.
   await page.getByRole("button", { name: "Game menu", exact: true }).click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();

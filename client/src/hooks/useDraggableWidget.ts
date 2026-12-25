@@ -82,10 +82,11 @@ function drawnZoom(el: Element): number {
 }
 
 /** The offsets along one axis that keep the span `from`–`to` inside the board. The dock (0) is always
- *  allowed; along an axis where the span is larger than the board, the dock is the only place. */
-function keptOffsets(from: number, to: number, boardFrom: number, boardTo: number): [number, number] {
+ *  allowed; along an axis where the span is larger than the board, the dock is the only place.
+ *  Spans are in screen pixels; the offsets are in the widget's own, `zoom` screen pixels each. */
+function keptOffsets(from: number, to: number, boardFrom: number, boardTo: number, zoom: number): [number, number] {
   if (to - from > boardTo - boardFrom) return [0, 0];
-  return [Math.min(0, Math.round(boardFrom - from)), Math.max(0, Math.round(boardTo - to))];
+  return [Math.min(0, Math.round((boardFrom - from) / zoom)), Math.max(0, Math.round((boardTo - to) / zoom))];
 }
 
 /**
@@ -114,20 +115,17 @@ function measureOwnLimits(el: HTMLElement | null): WidgetReleaseLimits | undefin
   const { transform } = getComputedStyle(el);
   const { e: dx, f: dy } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
   // The translation is in the widget's own CSS pixels; the boxes and the board are in
-  // screen pixels. Convert the translation to screen pixels, then the room back to own pixels.
+  // screen pixels. Convert the translation to screen pixels; the room comes back in own pixels.
   const zoom = drawnZoom(el);
-  const [leftScreen, rightScreen] = keptOffsets(
+  const [left, right] = keptOffsets(
     Math.min(...boxes.map((box) => box.left)) - dx * zoom, Math.max(...boxes.map((box) => box.right)) - dx * zoom,
-    room.left, room.right,
+    room.left, room.right, zoom,
   );
-  const [topScreen, bottomScreen] = keptOffsets(
+  const [top, bottom] = keptOffsets(
     Math.min(...boxes.map((box) => box.top)) - dy * zoom, Math.max(...boxes.map((box) => box.bottom)) - dy * zoom,
-    room.top, room.bottom,
+    room.top, room.bottom, zoom,
   );
-  return {
-    left: Math.round(leftScreen / zoom), right: Math.round(rightScreen / zoom),
-    top: Math.round(topScreen / zoom), bottom: Math.round(bottomScreen / zoom),
-  };
+  return { left, right, top, bottom };
 }
 
 /** `measureOwnLimits` when the widget appears, when it or the board changes size (a window resize,
