@@ -23,8 +23,13 @@ export const TURNING_ATTRIBUTE = "data-card-turning";
  *  direct part of the tile that `PermanentCard` marks. It is about the card on
  *  the board, not the face, so no copy holds it, and it neither hides nor turns. */
 const LIVE_MARK = "[data-live-mark]";
-/** Parts that stay live during a turn: their own cards, passing effects and live marks. */
-const LIVE_PARTS = `[data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], ${LIVE_MARK}`;
+/** Parts that stand still while the card turns and lifts: other cards, each with a
+ *  tile of its own to click and turn, the attack arrow and the live marks. */
+const STILL_PARTS = `[data-attach-peek], [data-exile-ghost], [data-attack-arrow], ${LIVE_MARK}`;
+/** Parts that stay live, so no copy holds them. The three rules in `index.css` that
+ *  hide a tile's parts leave out all of these. A tap's flash is a wash over the
+ *  card's face, so it turns with it. */
+export const LIVE_PARTS = `${STILL_PARTS}, [data-tap-flash]`;
 /** Keyword and status markers: styles that name their place in the tile, and
  *  measured fits in data attributes, decide how they look. */
 const MARKERS = ".permanent-keyword-trigger, .counted-keyword-strip, .permanent-status-lane";
@@ -275,7 +280,8 @@ function ownTranslate(element: HTMLElement): [number, number] {
 
 /**
  * Animates what is inside the tile, every part around the tile's own centre,
- * but not its live marks: a target outline must not go edge-on with the card.
+ * but those that are not of the card's face: a target outline or an attached card
+ * must not go edge-on with it.
  * The tile's box never moves, so a resting pointer stays on the card and the
  * board's measurements stay true. The individual `rotate` and `scale`
  * properties compose with whatever `transform` a part already has.
@@ -287,7 +293,7 @@ export function animateTileParts(
   options: KeyframeAnimationOptions,
 ): Animation[] {
   return Array.from(tile.children).flatMap((child) => {
-    if (!(child instanceof HTMLElement) || typeof child.animate !== "function" || child.matches(LIVE_MARK)) return [];
+    if (!(child instanceof HTMLElement) || typeof child.animate !== "function" || child.matches(STILL_PARTS)) return [];
     const [x, y] = ownTranslate(child);
     // Markers undo the board's zoom: their offsets and their origin count in their own pixels.
     const zoom = (child.currentCSSZoom || 1) / (tile.currentCSSZoom || 1);

@@ -214,9 +214,8 @@ export function CardTurnLayer() {
         used.add(turn.copy);
       }
       for (const [tile, turn] of placed) {
-        // An attachment turns with its host, not a second time inside it.
-        if ([...placed.keys()].some((host) => host !== tile && host.contains(tile))) release(turn);
-        else if (cover(turn, tile)) watch(turn);
+        // An attached card stands still in its host's turn, so it has its own here.
+        if (cover(turn, tile)) watch(turn);
         else release(turn);
       }
     };

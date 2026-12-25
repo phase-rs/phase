@@ -749,20 +749,20 @@ html.game-viewport-lock #root {
 }
 
 /* A tile whose picture is still loading behind a meld's finished card
-   (MeldForgeAnimation): only its live marks are seen, such as its legal-choice
-   outline, yet it keeps focus and hits. */
-[data-tile-unpainted] > :not([data-live-mark]) {
+   (MeldForgeAnimation): only its live parts are seen, such as its legal-choice
+   outline, its attack arrow and cards attached to it, yet it keeps focus and hits. */
+[data-tile-unpainted] > :not([data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark]) {
   opacity: 0 !important;
 }
 
 /* The melded tile once its picture is there: a copy of the picture slides in from
    the forge, markers included, over the other cards, to the tile, which stands in
-   its place with its live marks. */
+   its place with its live parts. */
 [data-tile-landing] {
   z-index: 60 !important;
 }
 
-[data-tile-landing] > :not(.card-turn-copy, [data-live-mark], [data-attack-arrow], [data-tap-flash]) {
+[data-tile-landing] > :not(.card-turn-copy, [data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark]) {
   opacity: 0 !important;
 }
 

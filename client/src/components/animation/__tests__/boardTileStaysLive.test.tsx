@@ -5,8 +5,9 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameEvent, GameObject, ObjectId, TargetRef } from "../../../adapter/types.ts";
-import { faceKey, LANDING_ATTRIBUTE, TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
+import type { CombatState, GameEvent, GameObject, GameState, ObjectId, TargetRef } from "../../../adapter/types.ts";
+import { faceKey, LANDING_ATTRIBUTE, LIVE_PARTS, TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
+import { flashCardArrival } from "../../../animation/cardLanding.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
@@ -71,6 +72,8 @@ vi.mock("framer-motion", async () => {
 
 interface Played {
   element: HTMLElement;
+  /** Its first keyframe. */
+  from: Keyframe | PropertyIndexedKeyframes;
   animation: { onfinish: (() => void) | null; cancel: () => void; finished: Promise<void> };
 }
 let played: Played[] = [];
@@ -82,27 +85,41 @@ const originals = ["animate", "decode"].map((key) => {
 
 const css = readFileSync(join(__dirname, "../../../index.css"), "utf8");
 
+/** The parts of a tile that carries `attribute` which `index.css` does not hide. */
+const shownBy = (attribute: string) =>
+  new RegExp(`^\\[${attribute}\\] > :not\\(([^)]*)\\) \\{\\s*opacity: 0 !important;`, "m").exec(css)![1]
+    .split(",").map((selector) => selector.trim());
+
 /** Whether `index.css` hides this part of a tile that carries `attribute`. */
-function hiddenBy(attribute: string, part: Element): boolean {
-  const excepted = new RegExp(`^\\[${attribute}\\] > :not\\(([^)]*)\\) \\{\\s*opacity: 0 !important;`, "m").exec(css)![1];
-  return part.parentElement!.hasAttribute(attribute)
-    && !excepted.split(",").some((selector) => part.matches(selector.trim()));
-}
+const hiddenBy = (attribute: string, part: Element) =>
+  part.parentElement!.hasAttribute(attribute) && !shownBy(attribute).some((selector) => part.matches(selector));
 
 const tile = (id: ObjectId) => document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!;
 const outline = (id: ObjectId) => tile(id).querySelector<HTMLElement>(":scope > [data-card-affordance-highlight]")!;
 const copy = (id: ObjectId) => tile(id).querySelector<HTMLElement>(":scope > .card-turn-copy");
+const part = (id: ObjectId, selector: string) => tile(id).querySelector<HTMLElement>(`:scope > ${selector}`)!;
+
+/** What moves `element` on the screen: it, or anything it lies in, turns, grows or slides. */
+const movedWith = (element: HTMLElement) => played.filter(({ element: moving, from }) =>
+  moving.contains(element) && ["rotate", "scale", "translate", "transform"].some((property) => property in from));
+const turns = (from: string) => played.filter((item) => item.from.rotate === from);
+const lifts = () => played.filter((item) => "scale" in item.from);
+/** Ends this half of the turn. */
+const finish = (from: string) => act(() => { for (const { animation } of turns(from)) animation.onfinish?.(); });
 
 async function pass(ms: number) {
   await act(() => vi.advanceTimersByTimeAsync(ms));
 }
 
 async function arrive(id: ObjectId) {
-  const picture = [...tile(id).querySelectorAll("img")].find((image) => !image.closest(".card-turn-copy"))!;
+  const picture = [...tile(id).querySelectorAll("img")]
+    .find((image) => !image.closest(".card-turn-copy") && image.closest("[data-permanent-card]") === tile(id))!;
   await act(async () => { fireEvent.load(picture); });
 }
 
-function show(objects: GameObject[], extra: { targets?: ObjectId[]; events?: GameEvent[]; seq?: number } = {}) {
+function show(objects: GameObject[], extra: {
+  targets?: ObjectId[]; events?: GameEvent[]; seq?: number; state?: Partial<GameState>;
+} = {}) {
   const legal: TargetRef[] = (extra.targets ?? []).map((Object) => ({ Object }));
   const board = gameStateFactory.withPlayers(0, 1).activePlayer(0).withObjects(...objects).build();
   const waitingFor = legal.length > 0
@@ -116,7 +133,7 @@ function show(objects: GameObject[], extra: { targets?: ObjectId[]; events?: Gam
     : board.waiting_for;
   act(() => {
     useGameStore.setState({
-      gameState: { ...board, waiting_for: waitingFor }, waitingFor, legalActions: [], legalActionsByObject: {},
+      gameState: { ...board, ...extra.state, waiting_for: waitingFor }, waitingFor, legalActions: [], legalActionsByObject: {},
       viewerInteraction: null, events: extra.events ?? [], eventsPresented: extra.events !== undefined,
       lastCommittedSeq: extra.seq ?? 0,
     });
@@ -153,9 +170,10 @@ beforeEach(() => {
   played = [];
   Object.defineProperty(HTMLElement.prototype, "animate", {
     configurable: true,
-    value(this: HTMLElement) {
+    value(this: HTMLElement, keyframes: Keyframe[] | PropertyIndexedKeyframes) {
+      const from = Array.isArray(keyframes) ? keyframes[0] : keyframes;
       const animation = { onfinish: null, cancel: () => {}, finished: new Promise<void>(() => {}) };
-      played.push({ element: this, animation });
+      played.push({ element: this, from, animation });
       return animation;
     },
   });
@@ -243,6 +261,146 @@ describe("a card on the board stays live", () => {
     expect(tile(TRICKSTER).querySelector(".ring-lime-300")).toBeNull();
   });
 
+  it.each([
+    ["turning", TURNING_ATTRIBUTE], ["waiting", UNPAINTED_ATTRIBUTE], ["sliding in", LANDING_ATTRIBUTE],
+  ])("hides none of the parts that stay live on a %s tile", (_name, attribute) => {
+    expect(shownBy(attribute)).toEqual(expect.arrayContaining(LIVE_PARTS.split(", ")));
+  });
+
+  // Rancor {G}, Aura. "Enchant creature. Enchanted creature gets +2/+0 and has trample."
+  const RANCOR = 42;
+  const rancorOn = (host: ObjectId) => gameObjectFactory.enchantment().onBattlefield().withId(RANCOR).named("Rancor").colored("Green")
+    .withCost(["Green"]).params({
+      incarnation: 1, display_visible_to_viewer: true, attached_to: { type: "Object", data: host }, card_types: { subtypes: ["Aura"] },
+    }).build();
+
+  it("leaves Rancor still, and open to a pick, through both halves of Coral Trickster's turn", async () => {
+    const enchanted = { attachments: [RANCOR] };
+    show([faceDown.build({ ...enchanted, power: 4 }), rancorOn(TRICKSTER), bears.build()]);
+    render(<>{boardView}<CardTurnLayer /></>);
+    await arrive(RANCOR);
+    show([trickster.build({ ...enchanted, power: 4 }), rancorOn(TRICKSTER), bears.build()], {
+      targets: [TRICKSTER, RANCOR, BEARS],
+      events: [{ type: "TurnedFaceUp", data: { object_id: TRICKSTER, incarnation: 1, zone: "Battlefield" } }],
+    });
+    await pass(50);
+    const peek = part(TRICKSTER, "[data-attach-peek]");
+    expect(peek.contains(tile(RANCOR))).toBe(true);
+    const expectStill = () => {
+      expect(movedWith(tile(RANCOR))).toEqual([]);
+      expect(hiddenBy(TURNING_ATTRIBUTE, peek)).toBe(false);
+      expect(outline(RANCOR)).toHaveClass("ring-lime-300");
+      expectChooses(RANCOR);
+    };
+    expect(copy(TRICKSTER)!.textContent).not.toContain("Rancor");
+    expectStill();
+
+    await arrive(TRICKSTER);
+    await pass(50);
+    expect(turns("y 0deg").map(({ element }) => element)).toContain(copy(TRICKSTER));
+    expect(lifts().length).toBeGreaterThan(0);
+    expectStill();
+
+    finish("y 0deg");
+    expect(turns("y -90deg").length).toBeGreaterThan(0);
+    expectStill();
+  });
+
+  it("turns an attached card on its own tile when it turns in the same update as its host", async () => {
+    // Neglected Heirloom: "When equipped creature transforms, transform this Equipment." It becomes Ashmouth Blade.
+    const DELVER = 43;
+    const HEIRLOOM = 44;
+    const delver = gameObjectFactory.creature(2, 2).onBattlefield().withId(DELVER).named("Delver of Secrets").colored("Blue")
+      .params({ incarnation: 1, attachments: [HEIRLOOM], display_visible_to_viewer: true, card_types: { subtypes: ["Human", "Wizard"] } });
+    const heirloom = gameObjectFactory.artifact().onBattlefield().withId(HEIRLOOM).named("Neglected Heirloom").params({
+      incarnation: 1, display_visible_to_viewer: true, attached_to: { type: "Object", data: DELVER }, card_types: { subtypes: ["Equipment"] },
+    });
+    show([delver.build(), heirloom.build()]);
+    render(<>{boardView}<CardTurnLayer /></>);
+    await arrive(DELVER);
+    await arrive(HEIRLOOM);
+
+    show([
+      delver.named("Insectile Aberration").build({ power: 6, toughness: 5, transformed: true }),
+      heirloom.named("Ashmouth Blade").build({ transformed: true }),
+    ], {
+      events: [{ type: "Transformed", data: { object_id: DELVER } }, { type: "Transformed", data: { object_id: HEIRLOOM } }],
+    });
+    await pass(50);
+
+    expect(copy(DELVER)!.textContent).toContain("Delver of Secrets");
+    expect(copy(DELVER)!.textContent).not.toContain("Neglected Heirloom");
+    expect(copy(HEIRLOOM)?.textContent).toContain("Neglected Heirloom");
+  });
+
+  const attack = (attacker: ObjectId): CombatState => ({
+    attackers: [{ object_id: attacker, defending_player: 1, attack_target: { type: "Player", data: 1 }, band_id: null, blocked: false }],
+    blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [], pending_blocker_declaration_events: [],
+    damage_assignments: {}, first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
+  });
+
+  it("leaves the attack arrow still while Moonmist turns the attacker over", async () => {
+    // Moonmist: "Transform all Humans." Village Ironsmith becomes Ironfang.
+    const IRONSMITH = 45;
+    const ironsmith = gameObjectFactory.creature(1, 1).onBattlefield().withId(IRONSMITH).named("Village Ironsmith").colored("Red").tapped()
+      .params({ incarnation: 1, display_visible_to_viewer: true, card_types: { subtypes: ["Human", "Werewolf"] } });
+    const state = { combat: attack(IRONSMITH) };
+    show([ironsmith.build()], { state });
+    render(<>{boardView}<CardTurnLayer /></>);
+    await arrive(IRONSMITH);
+    show([ironsmith.named("Ironfang").build({ power: 3, transformed: true })], {
+      state, events: [{ type: "Transformed", data: { object_id: IRONSMITH } }],
+    });
+    await arrive(IRONSMITH);
+    await pass(50);
+
+    expect(turns("y 0deg").length).toBeGreaterThan(0);
+    expect(movedWith(part(IRONSMITH, "[data-attack-arrow]"))).toEqual([]);
+    expect(hiddenBy(TURNING_ATTRIBUTE, part(IRONSMITH, "[data-attack-arrow]"))).toBe(false);
+    finish("y 0deg");
+    expect(turns("y -90deg").length).toBeGreaterThan(0);
+    expect(movedWith(part(IRONSMITH, "[data-attack-arrow]"))).toEqual([]);
+  });
+
+  it("leaves the card Brutal Cathar exiled still while Brutal Cathar turns over", async () => {
+    // "Whenever this creature enters or transforms into Brutal Cathar, exile target creature an opponent controls until
+    // this creature leaves the battlefield." At night it becomes Moonrage Brute.
+    const CATHAR = 46;
+    const cathar = gameObjectFactory.creature(2, 2).onBattlefield().withId(CATHAR).named("Brutal Cathar").colored("White")
+      .params({ incarnation: 1, display_visible_to_viewer: true, card_types: { subtypes: ["Human", "Soldier", "Werewolf"] } });
+    const exiled = bears.ownedBy(1).inExile().build();
+    const state = { exile: [BEARS], derived: { linked_exile_ids: { [CATHAR]: [BEARS] } } };
+    show([cathar.build(), exiled], { state });
+    render(<>{boardView}<CardTurnLayer /></>);
+    await arrive(CATHAR);
+    show([cathar.named("Moonrage Brute").build({ power: 3, toughness: 3, transformed: true }), exiled], {
+      state, events: [{ type: "Transformed", data: { object_id: CATHAR } }],
+    });
+    await arrive(CATHAR);
+    await pass(50);
+
+    expect(turns("y 0deg").length).toBeGreaterThan(0);
+    expect(movedWith(part(CATHAR, "[data-exile-ghost]"))).toEqual([]);
+    finish("y 0deg");
+    expect(turns("y -90deg").length).toBeGreaterThan(0);
+    expect(movedWith(part(CATHAR, "[data-exile-ghost]"))).toEqual([]);
+  });
+
+  it("keeps the ring of a card that just arrived out of the copy of its old face", async () => {
+    show([faceDown.build(), bears.build()]);
+    render(<>{boardView}<CardTurnLayer /></>);
+    flashCardArrival(tile(TRICKSTER), 1, 1);
+    show([trickster.build(), bears.build()], {
+      events: [{ type: "TurnedFaceUp", data: { object_id: TRICKSTER, incarnation: 1, zone: "Battlefield" } }],
+    });
+    await pass(50);
+
+    const ring = part(TRICKSTER, "[data-arrival-flash]");
+    expect(hiddenBy(TURNING_ATTRIBUTE, ring)).toBe(false);
+    expect([...copy(TRICKSTER)!.children].map((child) => (child as HTMLElement).style.cssText)
+      .filter((style) => style.includes("box-shadow"))).toEqual([]);
+  });
+
   const BATTLEMENTS = 50;
   const GARRISON = 51;
   const SEQ = 7;
@@ -257,8 +415,8 @@ describe("a card on the board stays live", () => {
       incarnation: 2, keywords: ["Trample", "Haste"], display_visible_to_viewer: true, card_types: { subtypes: ["Eldrazi", "Ooze"] },
     });
 
-  it("leaves a melded permanent's tile in its place, open to clicks, while its picture loads and slides in", async () => {
-    show([battlements.build(), garrison.build()]);
+  /** The board, and the forge of `survivor` and `partner` into `result`. */
+  function renderMeld(survivor: ObjectId, partner: ObjectId, result: GameObject) {
     const piece = { snapshot: null, offset: { x: 0, y: 0 }, tilt: 0, size: 1 };
     render(
       <>
@@ -270,11 +428,11 @@ describe("a card on the board stays live", () => {
           partner={piece}
           result={null}
           durationMs={LENGTH}
-          survivorId={BATTLEMENTS}
-          partnerId={GARRISON}
+          survivorId={survivor}
+          partnerId={partner}
           snapshotSeq={SEQ}
           survivorIncarnation={2}
-          tileFace={faceKey(township.build())}
+          tileFace={faceKey(result)}
           tileRequest={null}
           tileSize={{ width: 112, height: 157 }}
           cues={{ cancelled: false }}
@@ -282,6 +440,11 @@ describe("a card on the board stays live", () => {
         />
       </>,
     );
+  }
+
+  it("leaves a melded permanent's tile in its place, open to clicks, while its picture loads and slides in", async () => {
+    show([battlements.build(), garrison.build()]);
+    renderMeld(BATTLEMENTS, GARRISON, township.build());
     const landTile = tile(BATTLEMENTS);
 
     show([township.build()], { targets: [BATTLEMENTS], seq: SEQ });
@@ -309,5 +472,57 @@ describe("a card on the board stays live", () => {
     act(() => { played.find(({ element }) => element === picture)!.animation.onfinish?.(); });
     expect(copy(BATTLEMENTS)).toBeNull();
     expect(tile(BATTLEMENTS)).not.toHaveAttribute(LANDING_ATTRIBUTE);
+  });
+
+  it("shows the attack arrow of a meld that enters attacking while its picture loads and slides in", async () => {
+    // Mishra, Claimed by Gix: "exile them, then meld them into Mishra, Lost to Phyrexia. It enters tapped and attacking."
+    const MISHRA = 60;
+    const ENGINE = 61;
+    const mishra = gameObjectFactory.creature(3, 5).legendary().onBattlefield().withId(MISHRA).named("Mishra, Claimed by Gix")
+      .colored("Black", "Red").tapped()
+      .params({ incarnation: 1, display_visible_to_viewer: true, card_types: { subtypes: ["Phyrexian", "Human", "Artificer"] } });
+    const engine = gameObjectFactory.creature(2, 2).onBattlefield().withId(ENGINE).named("Phyrexian Dragon Engine").tapped()
+      .params({ incarnation: 1, display_visible_to_viewer: true, card_types: { core_types: ["Artifact", "Creature"], subtypes: ["Phyrexian", "Dragon"] } });
+    const lost = gameObjectFactory.creature(9, 9).legendary().melded([MISHRA, ENGINE]).withId(MISHRA)
+      .named("Mishra, Lost to Phyrexia").colored("Black", "Red").tapped().params({
+        incarnation: 2, display_visible_to_viewer: true,
+        card_types: { core_types: ["Artifact", "Creature"], subtypes: ["Phyrexian", "Artificer"] },
+      }).build();
+    show([mishra.build(), engine.build()]);
+    renderMeld(MISHRA, ENGINE, lost);
+    show([lost], { seq: SEQ, state: { combat: attack(MISHRA) } });
+    await pass(50);
+
+    const arrow = () => part(MISHRA, "[data-attack-arrow]");
+    expect(tile(MISHRA)).toHaveAttribute(UNPAINTED_ATTRIBUTE);
+    expect(hiddenBy(UNPAINTED_ATTRIBUTE, arrow())).toBe(false);
+
+    await arrive(MISHRA);
+    await pass(50);
+    expect(tile(MISHRA)).toHaveAttribute(LANDING_ATTRIBUTE);
+    expect(copy(MISHRA)).not.toBeNull();
+    expect(hiddenBy(LANDING_ATTRIBUTE, arrow())).toBe(false);
+    expect(movedWith(arrow())).toEqual([]);
+  });
+
+  it("shows a card attached to a meld once, in its place, while the meld's picture loads and slides in", async () => {
+    show([battlements.build(), garrison.build()]);
+    const enchanted = township.build({ attachments: [RANCOR], power: 9 });
+    renderMeld(BATTLEMENTS, GARRISON, enchanted);
+    show([enchanted, rancorOn(BATTLEMENTS)], { seq: SEQ });
+    await pass(50);
+
+    const peek = () => part(BATTLEMENTS, "[data-attach-peek]");
+    expect(peek().contains(tile(RANCOR))).toBe(true);
+    expect(tile(BATTLEMENTS)).toHaveAttribute(UNPAINTED_ATTRIBUTE);
+    expect(hiddenBy(UNPAINTED_ATTRIBUTE, peek())).toBe(false);
+
+    await arrive(BATTLEMENTS);
+    await pass(50);
+    expect(tile(BATTLEMENTS)).toHaveAttribute(LANDING_ATTRIBUTE);
+    expect(copy(BATTLEMENTS)!.textContent).toContain("Hanweir, the Writhing Township");
+    expect(copy(BATTLEMENTS)!.textContent).not.toContain("Rancor");
+    expect(hiddenBy(LANDING_ATTRIBUTE, peek())).toBe(false);
+    expect(movedWith(tile(RANCOR))).toEqual([]);
   });
 });
