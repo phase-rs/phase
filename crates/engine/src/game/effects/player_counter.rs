@@ -42,6 +42,24 @@ impl PlayerCounterSource {
             .collect()
     }
 
+    /// CR 810.10d: the kinds of counter `player` has, counting the poison counters
+    /// their team shares (CR 810.10).
+    pub(super) fn present_on_player_or_team(state: &GameState, player: &Player) -> Vec<Self> {
+        Self::all()
+            .filter(|source| match source {
+                Self::Kind(PlayerCounterKind::Poison) => {
+                    crate::game::players::team_poison_total(state, player.id) > 0
+                }
+                Self::Kind(
+                    PlayerCounterKind::Experience
+                    | PlayerCounterKind::Rad
+                    | PlayerCounterKind::Ticket,
+                )
+                | Self::Energy => source.count_on(player) > 0,
+            })
+            .collect()
+    }
+
     pub(super) fn count_on(self, player: &Player) -> u32 {
         match self {
             Self::Kind(kind) => player.player_counter(&kind),

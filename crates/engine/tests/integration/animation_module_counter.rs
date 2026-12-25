@@ -11,12 +11,15 @@
 //! counter is putting one on a permanent or having a player get one, so effects
 //! that watch or replace either event apply.
 
+use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
+use engine::game::players::team_poison_total;
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
 use engine::types::ability::{AbilityDefinition, AbilityKind, Effect, EffectKind};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -242,6 +245,62 @@ fn player_with_one_kind_gets_another_without_a_prompt() {
         ),
         "{gained:?}"
     );
+}
+
+/// CR 810.10d: in Two-Headed Giant a player also has the kinds of counters their team has. Combat
+/// damage from an infect creature poisons P2 (CR 120.3b); the Module gives another poison counter
+/// to P3, who has none of their own, and nothing to P1, whose team has none.
+#[test]
+fn player_whose_teammate_is_poisoned_gets_a_poison_counter() {
+    let (p2, p3) = (PlayerId(2), PlayerId(3));
+    for (target, poison) in [(p3, [0, 0, 1, 1]), (P1, [0, 0, 1, 0])] {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let module = add_module(&mut scenario);
+        let elf = scenario
+            .add_creature_from_oracle(P0, "Glistener Elf", 1, 1, "Infect")
+            .id();
+        let mut runner = scenario.build();
+        let index = module_ability(&runner, module);
+
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(elf, AttackTarget::Player(p2))])
+            .expect("Glistener Elf attacks P2");
+        for _ in 0..40 {
+            if runner.state().phase == Phase::PostCombatMain {
+                break;
+            }
+            match runner.state().waiting_for {
+                WaitingFor::DeclareBlockers { .. } => {
+                    runner.declare_blockers(&[]).unwrap();
+                }
+                _ => {
+                    runner.pass_holding_team().unwrap();
+                }
+            }
+        }
+        assert_settled(&runner);
+        let poison_of = |runner: &GameRunner| {
+            [P0, P1, p2, p3].map(|id| player_counters(runner, id, PlayerCounterKind::Poison))
+        };
+        assert_eq!(poison_of(&runner), [0, 0, 1, 0]);
+
+        let mana = ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]);
+        for _ in 0..3 {
+            runner.state_mut().players[0].mana_pool.add(mana.clone());
+        }
+        runner
+            .activate(module, index)
+            .target_player(target)
+            .resolve();
+        assert_settled(&runner);
+        assert_eq!(poison_of(&runner), poison, "{target:?}");
+        assert_eq!(
+            team_poison_total(runner.state(), p2),
+            poison.iter().sum::<u32>()
+        );
+    }
 }
 
 /// CR 608.2d + CR 107.14: energy counters are among the kinds a player has, and

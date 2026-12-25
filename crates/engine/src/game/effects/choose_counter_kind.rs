@@ -117,12 +117,14 @@ pub fn resolve(
     // place nothing.
     let kinds: Vec<CounterType> = match kind_source {
         CounterKindDomain::OnTarget => match player_referent(state, ability, kind_domain) {
-            // CR 122.1: a player's counters are not an object census.
+            // CR 122.1 + CR 810.10d: a player's counters are not an object census, and
+            // a team shares its poison counters.
             Some(player) => {
-                let mut kinds: Vec<CounterType> = PlayerCounterSource::present_on(player)
-                    .into_iter()
-                    .map(PlayerCounterSource::counter_type)
-                    .collect();
+                let mut kinds: Vec<CounterType> =
+                    PlayerCounterSource::present_on_player_or_team(state, player)
+                        .into_iter()
+                        .map(PlayerCounterSource::counter_type)
+                        .collect();
                 kinds.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
                 kinds
             }
