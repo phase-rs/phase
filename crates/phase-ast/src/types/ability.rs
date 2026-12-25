@@ -6288,9 +6288,9 @@ impl ManaSpendPermission {
 /// are granted distinct permissions tied to different players:
 /// - `ObjectOwner` — Suspend Aggression: "its owner may play it". Each object
 ///   in the tracked set is granted to its own owner (CR 108.3).
-/// - `ParentTargetController` — Expedited Inheritance: "its controller may
-///   exile [N] ... They may play those cards". The grant is tied to the
-///   parent effect's player target rather than the triggered-ability controller.
+/// - `ParentTargetController` — "they may play those cards". The grant is
+///   tied to the parent effect's player target rather than the
+///   triggered-ability controller.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum PermissionGrantee {
@@ -11076,6 +11076,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
@@ -11959,6 +11960,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
@@ -14564,6 +14566,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
@@ -16357,6 +16360,10 @@ pub enum QuantityRef {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin_ordinal: Option<u32>,
     },
+    /// CR 702.122c + CR 400.7: the number of crew-ledger pairs this turn on
+    /// `relation`'s side of the source incarnation; a pair still counts after its
+    /// other object has left.
+    CrewHistoryCount { relation: CrewRelation },
     /// CR 702.51c: Number of creatures that convoked the source spell or the
     /// spell that became the source permanent. Reads `GameObject::convoked_creatures`;
     /// ETB replacement contexts resolve against the entering object.
@@ -16621,6 +16628,7 @@ impl QuantityRef {
             | QuantityRef::AdditionalCostPaymentCount
             | QuantityRef::AdditionalCostPaymentCountFor { .. }
             | QuantityRef::ConvokedCreatureCount
+            | QuantityRef::CrewHistoryCount { .. }
             | QuantityRef::TimesCostPaidThisResolution
             | QuantityRef::ManaSpentToCast { .. }
             | QuantityRef::ColorsInCommandersColorIdentity
@@ -16790,6 +16798,7 @@ impl QuantityRef {
             | QuantityRef::AdditionalCostPaymentCount
             | QuantityRef::AdditionalCostPaymentCountFor { .. }
             | QuantityRef::ConvokedCreatureCount
+            | QuantityRef::CrewHistoryCount { .. }
             | QuantityRef::TimesCostPaidThisResolution
             | QuantityRef::ColorsInCommandersColorIdentity
             | QuantityRef::CommanderCastFromCommandZoneCount
@@ -16910,6 +16919,7 @@ impl QuantityRef {
             | QuantityRef::AdditionalCostPaymentCount
             | QuantityRef::AdditionalCostPaymentCountFor { .. }
             | QuantityRef::ConvokedCreatureCount
+            | QuantityRef::CrewHistoryCount { .. }
             | QuantityRef::TimesCostPaidThisResolution
             | QuantityRef::ManaSpentToCast { .. }
             | QuantityRef::ColorsInCommandersColorIdentity
@@ -17902,6 +17912,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::DungeonsCompleted | QuantityRef::CostXPaid | QuantityRef::KickerCount
         | QuantityRef::AdditionalCostPaymentCount | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount | QuantityRef::TimesCostPaidThisResolution
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::ColorsInCommandersColorIdentity | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => ObjectScopeRead::Unscoped,
@@ -24237,14 +24248,25 @@ pub enum CopyRecipient {
     /// Niko's "Shards you control") and untargeted single-object anaphors such
     /// as `AttachedTo` (Assimilation Aegis' enchanted/equipped host).
     Untargeted(TargetFilter),
+    /// CR 707.2 + CR 707.2b: the ability's own source and the copied object
+    /// each become a copy of the other (Kallist Rhoka: "Kallist Rhoka becomes a
+    /// copy of that creature or planeswalker, and that creature or planeswalker
+    /// becomes a copy of Kallist Rhoka").
+    ///
+    /// Both sets of copiable values are read before either copy applies. Under a
+    /// sequential reading, the chosen permanent would copy the values Kallist
+    /// Rhoka just acquired from it (CR 707.3). This implementation reads the
+    /// whole sentence as a swap (CR 608.2c).
+    Exchange,
 }
 
 impl CopyRecipient {
     /// The recipient's selection filter, when it has one. `Source` carries no
-    /// filter — it names the ability source directly.
+    /// filter — it names the ability source directly — and neither does
+    /// `Exchange`, whose second recipient is the copied object itself.
     pub fn filter(&self) -> Option<&TargetFilter> {
         match self {
-            CopyRecipient::Source => None,
+            CopyRecipient::Source | CopyRecipient::Exchange => None,
             CopyRecipient::Target(filter) | CopyRecipient::Untargeted(filter) => Some(filter),
         }
     }
@@ -24263,7 +24285,7 @@ impl CopyRecipient {
     pub fn announced_filter(&self) -> Option<&TargetFilter> {
         match self {
             CopyRecipient::Target(filter) => Some(filter),
-            CopyRecipient::Source | CopyRecipient::Untargeted(_) => None,
+            CopyRecipient::Source | CopyRecipient::Untargeted(_) | CopyRecipient::Exchange => None,
         }
     }
 
@@ -28040,8 +28062,11 @@ pub enum Effect {
         /// `PaymentCost::ScaledMana`). When `Some(times)` the mana `cost` base
         /// is multiplied by `times` at payment ("pay {N} for each object chosen
         /// this way"); `times == 0` yields `{0}`, a trivial no-op success.
-        /// That first producer is the per-object `TrackedSetSize` payment
-        /// (Thelon's Curse; CR 118.1). The second producer is a `times` that
+        /// That first producer is a count (CR 118.1): a chosen set's
+        /// `TrackedSetSize` (Thelon's Curse), or a printed "for each" count
+        /// (Overencumbered, Rogue Skycaptain), which an optional payment fixes
+        /// when it is offered (`pay::fix_counted_payment_cost`).
+        /// The second producer is a `times` that
         /// still carries the unannounced X (`times.contains_x()`): the
         /// multiplier is then the player-chosen amount of a resolution-time
         /// prompt (`pay::resolve` → `PayableResource::Mana { composition:
@@ -28596,7 +28621,7 @@ pub enum Effect {
         /// resolution. Defaults to `AbilityController` for every pre-existing
         /// parse site. `ObjectOwner` powers per-object iteration grants
         /// (Suspend Aggression). `ParentTargetController` binds to the parent
-        /// effect's player target (Expedited Inheritance).
+        /// effect's player target.
         #[serde(default, skip_serializing_if = "is_default_grantee")]
         grantee: PermissionGrantee,
     },
@@ -30007,6 +30032,30 @@ pub fn whole_hand_reveal_target(effect: &Effect) -> Option<&TargetFilter> {
         } if cardinality.is_single() => Some(target),
         _ => None,
     }
+}
+
+/// CR 201.2a + CR 201.5: a literal name qualifies the card noun independently
+/// of the source's own name.
+pub fn is_card_with_literal_name(filter: &TargetFilter) -> bool {
+    matches!(filter, TargetFilter::Typed(card)
+        if card.type_filters == [TypeFilter::Card] && card.controller.is_none()
+            && matches!(card.properties.as_slice(), [FilterProp::Named { .. }]))
+}
+
+/// CR 608.2c: "those cards" places the entire active population.
+pub fn places_whole_tracked_set(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::PutAtLibraryPosition {
+            target: TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            },
+            count: QuantityExpr::Ref {
+                qty: QuantityRef::TrackedSetSize
+            },
+            ..
+        }
+    )
 }
 
 /// CR 201.2a + CR 201.4: the card noun qualified only by the chosen name.
@@ -32043,6 +32092,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount

@@ -5912,6 +5912,8 @@ fn entry_announces(
     //     built exactly as the gate builds it; `player` is `proposer` only because `&&`
     //     short-circuits left to right and (a) has already proved them equal. Present ⇒
     //     refuse; `may_trigger_origin: None` ⇒ no key exists ⇒ nothing to refuse.
+    //     The gate does prompt over a stored accept whose payment needs mana made by
+    //     hand (CR 608.2g); no slot is minted for that prompt either.
     // (c) CARDINALITY. CR 732.2a: the shortcut describes THE sequence of choices, so one
     //     published slot may stand for exactly ONE CR 603.5 prompt. Production suppresses
     //     the single up-front gate for three `repeat_for` shapes and re-fires optionality
@@ -24267,6 +24269,27 @@ pub(crate) fn record_crew_payment(
     state.crew_history_this_turn.extend(pairs);
 }
 
+/// CR 702.171c + CR 400.7: records each creature tapped to pay the Mount's saddle cost at
+/// its current incarnation, at payment, so a countered activation still records its payers.
+pub(crate) fn record_saddle_payment(
+    state: &mut GameState,
+    mount_id: ObjectId,
+    paid_creature_ids: &[ObjectId],
+) {
+    let payers: Vec<_> = paid_creature_ids
+        .iter()
+        .filter_map(|id| state.objects.get(id).map(ObjectIncarnationRef::from_object))
+        .collect();
+    let Some(mount) = state.objects.get_mut(&mount_id) else {
+        return;
+    };
+    for payer in payers {
+        if !mount.saddled_by.contains(&payer) {
+            mount.saddled_by.push(payer);
+        }
+    }
+}
+
 fn handle_crew_activation(
     state: &mut GameState,
     player: PlayerId,
@@ -24840,6 +24863,7 @@ fn handle_saddle_announcement(
     for &cid in creature_ids {
         crate::game::restrictions::tap_permanent_for_cost(state, cid, events)?;
     }
+    record_saddle_payment(state, mount_id, creature_ids);
 
     Ok(push_keyword_action(
         state,
@@ -28553,11 +28577,13 @@ mod stage2_injector_tests {
             .filter(|l| l.contains(&authority))
             .count();
         assert_eq!(
-            authority_code_hits, 4,
-            "one definition + three calls — the CR 603.5 gate's `let prompt_player = ..`, the \
-             repeated-payment offer, which asks the named player per iteration, and \
+            authority_code_hits, 5,
+            "one definition + four calls — the CR 603.5 gate's `let prompt_player = ..`, the \
+             repeated-payment offer, which asks the named player per iteration, \
              `optional_rider_chooser`, which only names who a combat prevention rider's \
-             \"may\" would ask so Phase D orders the choices in APNAP order. A fourth call \
+             \"may\" would ask so Phase D orders the choices in APNAP order, and the `Mill` \
+             arm of `optional_instruction_is_infeasible`, which only asks whether the chooser \
+             is the player who mills (CR 701.17b). A fifth call \
              inside `effects/mod.rs` means another producer started consulting the authority \
              and this row's partition needs re-deriving"
         );
@@ -29664,7 +29690,7 @@ mod bounded_offer_conjunct_tests {
                 3,
             ),
             (format!("is_repeated_optional{}payment(", '_'), 2),
-            (format!("optional_prompt{}player(", '_'), 4),
+            (format!("optional_prompt{}player(", '_'), 5),
             // The boolean wrapper and the reason-returning authority are ONE gate
             // family, counted in the same census: the wrapper is the authority's
             // `.is_some()`, and the decline route in `resolve_chain_body` reads the
@@ -29751,9 +29777,10 @@ mod bounded_offer_conjunct_tests {
              which only names who is asked a driver's per-iteration offer, and \
              `optional_rider_chooser`, which only names who a combat prevention rider's \
              \"may\" would ask so Phase D orders the choices in APNAP order (CR 101.4), \
-             and `direct_optional_sacrifice_is_admitted`, which only names the announced \
+             `direct_optional_sacrifice_is_admitted`, which only names the announced \
              chooser to prove ownership of the already-open direct sacrifice picker at \
-             departure. A NEW site is a decision to adjudicate here and not a number to \
+             departure, and the `Mill` arm of `optional_instruction_is_infeasible`, which only \
+             asks whether the chooser is the player who mills (CR 701.17b). A NEW site is a decision to adjudicate here and not a number to \
              move. Within the gate family \
              itself, moving a site between the wrapper spelling (`optional_effect_is_infeasible`) \
              and the reason spelling (`optional_effect_infeasibility`) is not a count change.\

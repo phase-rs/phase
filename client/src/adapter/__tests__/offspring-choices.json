@@ -5164,10 +5164,1455 @@
       "type": "OptionalCostChoice"
     }
   },
-  "Conspire": {
+  "CompetingTap": {
     "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.2",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
     "viewers": [
       {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "collective": false,
+                "comparator": "GE",
+                "requirement": "aggregate",
+                "stat": "TotalPower",
+                "value": 2
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Teamwork",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Conspire": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "combat.0.9",
+            "response": {
+              "data": {
+                "choiceId": "combat.0.9.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "combat.0.9"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "combat.0.9",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "combat.0.9.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "combat.0.9.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "combat.0.9.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "combat.0.9",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "type": "Conspire"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Aethertow",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [
+                  {
+                    "quality": "Color",
+                    "reference": {
+                      "type": "SelfRef"
+                    },
+                    "type": "SharesQuality"
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "count": 2,
+                "requirement": "count"
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Conspire",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "ConspireDelegated": {
+    "chooser": 1,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        1
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "wire.0.72",
+            "response": {
+              "data": {
+                "choiceId": "wire.0.72.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "wire.0.72"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "wire.0.72",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "wire.0.72.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "wire.0.72.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "wire.0.72.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {},
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "wire.0.72",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "type": "Conspire"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Ghastly Discovery",
+            "object_id": 1
+          },
+          "trigger_events": []
+        }
+      }
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [
+                  {
+                    "quality": "Color",
+                    "reference": {
+                      "type": "SelfRef"
+                    },
+                    "type": "SharesQuality"
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "count": 2,
+                "requirement": "count"
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Conspire",
+        "pending_cast": {
+          "object_id": 1
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "ConspireDiscovery": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.2",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "type": "Conspire"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Ghastly Discovery",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [
+                  {
+                    "quality": "Color",
+                    "reference": {
+                      "type": "SelfRef"
+                    },
+                    "type": "SharesQuality"
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "count": 2,
+                "requirement": "count"
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Conspire",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "ConspireHidden": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.8",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.8.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.8"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.8",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.8.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.8.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.8.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [
+                  {
+                    "quality": "Color",
+                    "reference": {
+                      "type": "SelfRef"
+                    },
+                    "type": "SharesQuality"
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "count": 2,
+                "requirement": "count"
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Conspire",
+        "pending_cast": {
+          "object_id": 4
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "ConspireOwner": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "wire.0.2",
+            "response": {
+              "data": {
+                "choiceId": "wire.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "wire.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "wire.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "wire.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "wire.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "wire.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "wire.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "type": "Conspire"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Ghastly Discovery",
+            "object_id": 1
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [
+                  {
+                    "quality": "Color",
+                    "reference": {
+                      "type": "SelfRef"
+                    },
+                    "type": "SharesQuality"
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "count": 2,
+                "requirement": "count"
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Conspire",
+        "pending_cast": {
+          "object_id": 1
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "ConspireRecast": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.4",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.4.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.4"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.4",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.4.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.4.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.4.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.4",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "type": "Conspire"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Ghastly Discovery",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
       {}
     ],
     "wait": {
@@ -5650,6 +7095,189 @@
       "type": "OptionalCostChoice"
     }
   },
+  "GrantedTap": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.2",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [
+                  {
+                    "quality": "Color",
+                    "reference": {
+                      "type": "SelfRef"
+                    },
+                    "type": "SharesQuality"
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "count": 2,
+                "requirement": "count"
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Conspire",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
   "Horror": {
     "chooser": 0,
     "viewers": [
@@ -6031,6 +7659,184 @@
           "type": "Choice"
         },
         "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "ModalTap": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "tap.0.4",
+            "response": {
+              "data": {
+                "choiceId": "tap.0.4.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "tap.0.4"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "tap.0.4",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "tap.0.4.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "tap.0.4.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "tap.0.4.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "collective": false,
+                "comparator": "GE",
+                "requirement": "aggregate",
+                "stat": "TotalPower",
+                "value": 4
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Teamwork",
         "pending_cast": {
           "object_id": 3
         },
@@ -7157,6 +8963,1475 @@
   },
   "Teamwork": {
     "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.2",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 4,
+                "type": "Teamwork"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Too Evil to Stay Dead",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "collective": false,
+                "comparator": "GE",
+                "requirement": "aggregate",
+                "stat": "TotalPower",
+                "value": 4
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Teamwork",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "TeamworkBeast": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "tap.0.3",
+            "response": {
+              "data": {
+                "choiceId": "tap.0.3.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "tap.0.3"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "tap.0.3",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "tap.0.3.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "tap.0.3.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "tap.0.3.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "tap.0.3",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 1,
+                "type": "Teamwork"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Beast Mode",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "collective": false,
+                "comparator": "GE",
+                "requirement": "aggregate",
+                "stat": "TotalPower",
+                "value": 1
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Teamwork",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "TeamworkCrossover": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.2",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 2,
+                "type": "Teamwork"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Crossover Collaboration",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "collective": false,
+                "comparator": "GE",
+                "requirement": "aggregate",
+                "stat": "TotalPower",
+                "value": 2
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Teamwork",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "TeamworkDelegated": {
+    "chooser": 1,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        1
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "wire.0.72",
+            "response": {
+              "data": {
+                "choiceId": "wire.0.72.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "wire.0.72"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "wire.0.72",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "wire.0.72.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "wire.0.72.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "wire.0.72.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {},
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "wire.0.72",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 2,
+                "type": "Teamwork"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Crossover Collaboration",
+            "object_id": 1
+          },
+          "trigger_events": []
+        }
+      }
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "collective": false,
+                "comparator": "GE",
+                "requirement": "aggregate",
+                "stat": "TotalPower",
+                "value": 2
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Teamwork",
+        "pending_cast": {
+          "object_id": 1
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "TeamworkHeroes": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "tap.0.2",
+            "response": {
+              "data": {
+                "choiceId": "tap.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "tap.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "tap.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "tap.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "tap.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "tap.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "tap.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 5,
+                "type": "Teamwork"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Earth's Mightiest Heroes",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "collective": false,
+                "comparator": "GE",
+                "requirement": "aggregate",
+                "stat": "TotalPower",
+                "value": 5
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Teamwork",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "TeamworkHeroic": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "tap.0.3",
+            "response": {
+              "data": {
+                "choiceId": "tap.0.3.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "tap.0.3"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "tap.0.3",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "tap.0.3.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "tap.0.3.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "tap.0.3.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "tap.0.3",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 3,
+                "type": "Teamwork"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Heroic Teamwork",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "collective": false,
+                "comparator": "GE",
+                "requirement": "aggregate",
+                "stat": "TotalPower",
+                "value": 3
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Teamwork",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "TeamworkHidden": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.8",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.8.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.8"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.8",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.8.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.8.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.8.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
     "viewers": [
       {},
       {}
@@ -7179,7 +10454,451 @@
                 "comparator": "GE",
                 "requirement": "aggregate",
                 "stat": "TotalPower",
-                "value": 4
+                "value": 2
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Teamwork",
+        "pending_cast": {
+          "object_id": 4
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "TeamworkOwner": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "wire.0.2",
+            "response": {
+              "data": {
+                "choiceId": "wire.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "wire.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "wire.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "wire.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "wire.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "wire.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "wire.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 2,
+                "type": "Teamwork"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Crossover Collaboration",
+            "object_id": 1
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "collective": false,
+                "comparator": "GE",
+                "requirement": "aggregate",
+                "stat": "TotalPower",
+                "value": 2
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Teamwork",
+        "pending_cast": {
+          "object_id": 1
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "TeamworkRecast": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.4",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.4.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.4"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.4",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.4.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.4.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.4.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.4",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 2,
+                "type": "Teamwork"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Crossover Collaboration",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "collective": false,
+                "comparator": "GE",
+                "requirement": "aggregate",
+                "stat": "TotalPower",
+                "value": 2
               },
               "type": "TapCreatures"
             }
