@@ -11477,9 +11477,9 @@ describe("WebSocketAdapter — initialization-owned fallback (salvaged and held 
     }).initialFallback.pregameReturn;
 
     /** A join that has accepted its SessionAttached (and, optionally, a delivered waiting snapshot). */
-    async function startHeld(waitingSnapshot: boolean) {
+    async function startHeld(waitingSnapshot: boolean, seat = HELD_SESSION.playerId) {
       const join = await startJoin();
-      join.raw.dispatchSynthetic("message", sessionAttached());
+      join.raw.dispatchSynthetic("message", sessionAttached({ player_id: seat }));
       await vi.waitFor(() => expect(typesOf(join.events)).toContain("sessionAttached"));
       if (waitingSnapshot) {
         deliverCodec(join.raw, "Full", returnedFromWaiting());
@@ -11488,16 +11488,16 @@ describe("WebSocketAdapter — initialization-owned fallback (salvaged and held 
       }
       // Reach guards: the held session is published and the join is still pending.
       expect(typesOf(join.events)).toEqual(prefixOf(waitingSnapshot));
-      expect(join.adapter.nativeSession).toEqual(HELD_SESSION);
+      expect(join.adapter.nativeSession).toEqual({ ...HELD_SESSION, playerId: seat });
       expect(join.outcome.value).toBe("never settled");
       return join;
     }
 
     /** A held join whose bootstrap failed, with the replacement attachment's socket open. */
     async function heldFallback(options: {
-      waitingSnapshot?: boolean; reason?: FirstFullFailure; envelope?: unknown; kind?: "Full" | "Delta";
+      waitingSnapshot?: boolean; reason?: FirstFullFailure; envelope?: unknown; kind?: "Full" | "Delta"; seat?: number;
     } = {}) {
-      const join = await startHeld(options.waitingSnapshot ?? false);
+      const join = await startHeld(options.waitingSnapshot ?? false, options.seat);
       await failFirstFull(
         join, options.reason ?? "decodeFailure", options.envelope ?? tokenlessStarted(), options.kind ?? "Full",
       );
@@ -11883,6 +11883,71 @@ describe("WebSocketAdapter — initialization-owned fallback (salvaged and held 
         } finally {
           join.adapter.dispose();
         }
+      });
+
+      describe("a seat removed while the recovered join waits for the start", () => {
+        /** A guest recovered at seat 2, with the recovery's own events cleared away. */
+        async function waitingAtSeatTwo() {
+          const { join, fallback } = await heldFallback({ seat: 2 });
+          fallback.dispatchSynthetic("message", gameCreated());
+          fallback.dispatchSynthetic("message", sessionAttached({ player_id: 2 }));
+          await vi.waitFor(() => expect(fallbackOf(join.adapter)).toBe("awaitingGameStarted"));
+          expect(join.adapter.nativeSession).toEqual({ ...HELD_SESSION, playerId: 2 });
+          join.events.length = 0;
+          return { join, fallback };
+        }
+
+        it("starts the game at the new seat", async () => {
+          const { join, fallback } = await waitingAtSeatTwo();
+          try {
+            fallback.dispatchSynthetic("message", sessionAttached({ player_id: 1 }));
+            await vi.waitFor(() => expect(typesOf(join.events)).toEqual(["sessionChanged", "sessionAttached"]));
+            const moved = { ...HELD_SESSION, playerId: 1 };
+            expect(join.adapter.nativeSession).toEqual(moved);
+            expect(join.events[1]).toEqual({ type: "sessionAttached", attachment: moved });
+            expect(join.outcome.value).toBe("never settled");
+
+            fallback.dispatchSynthetic("message", plainStarted(5, { your_player: 1 }));
+            await expect(settledAs(join)).resolves.toEqual({ resolvedWith: undefined });
+            expect(join.adapter.nativeSession).toEqual(moved);
+            expect((await join.adapter.getSnapshot()).state.turn_number).toBe(5);
+            expect(fallback.close).not.toHaveBeenCalled();
+          } finally {
+            join.adapter.dispose();
+          }
+        });
+
+        it("no longer accepts a start at the old seat", async () => {
+          const { join, fallback } = await waitingAtSeatTwo();
+          try {
+            fallback.dispatchSynthetic("message", sessionAttached({ player_id: 1 }));
+            fallback.dispatchSynthetic("message", plainStarted(5, { your_player: 2 }));
+            await expect(settledAs(join)).resolves.toMatchObject({
+              code: "WS_ERROR", message: "Reconnect attached player 2, expected 1", recoverable: false,
+            });
+          } finally {
+            join.adapter.dispose();
+          }
+        });
+
+        it.each([
+          ["another game", { game_code: "OTHER1" }, "Reconnect attached game OTHER1, expected GAME01"],
+          ["another token", { player_token: "other-token" }, "Reconnect changed the player token"],
+          ["another generation", { full_key: { game_code: "GAME01", generation: 8 } }, "Server changed the Full session identity"],
+          ["no Full key", { full_key: undefined }, "Server omitted a valid Full session identity"],
+        ])("rejects a new seat that comes with %s", async (_name, overrides, message) => {
+          const { join, fallback } = await waitingAtSeatTwo();
+          try {
+            fallback.dispatchSynthetic("message", sessionAttached({ player_id: 1, ...overrides }));
+            await expect(settledAs(join)).resolves.toMatchObject({ code: "WS_ERROR", message, recoverable: false });
+            // Nothing of the rejected frame was published.
+            expect(typesOf(join.events)).toEqual(["error"]);
+            expect(join.adapter.nativeSession).toEqual({ ...HELD_SESSION, playerId: 2 });
+            expect(fallback.close).toHaveBeenCalled();
+          } finally {
+            join.adapter.dispose();
+          }
+        });
       });
 
       describe("pregame prefix", () => {
