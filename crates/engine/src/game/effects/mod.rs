@@ -19619,8 +19619,9 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
         }
     }
     // Deliberately narrow: Resplendent Marshal's "another" is misread once its
-    // source has left the battlefield, so publishing for its shared-type filter
-    // would let the card exile itself for its own death trigger.
+    // source has left the battlefield, so its death trigger can exile the card
+    // itself; publishing for its shared-type filter would then put counters on
+    // creatures that share a type with it.
     if let Effect::PutCounterAll { target, .. } = effect {
         if filter_references_tracked_set(target) {
             return true;

@@ -311,11 +311,12 @@ fn shuffle_target(
 fn add_opposing_creature(
     scenario: &mut GameScenario,
     name: &str,
+    size: i32,
     shards: Vec<ManaCostShard>,
     generic: u32,
 ) -> ObjectId {
     scenario
-        .add_creature(P1, name, 2, 2)
+        .add_creature(P1, name, size, size)
         .with_mana_cost(ManaCost::Cost { shards, generic })
         .id()
 }
@@ -324,9 +325,15 @@ fn add_opposing_creature(
 fn teferi_bounds_the_target_by_the_creatures_tapped() {
     let (mut board, (elves, bears, courser)) = teferi_board(|scenario| {
         (
-            add_opposing_creature(scenario, "Llanowar Elves", vec![ManaCostShard::Green], 0),
-            add_opposing_creature(scenario, "Grizzly Bears", vec![ManaCostShard::Green], 1),
-            add_opposing_creature(scenario, "Nessian Courser", vec![ManaCostShard::Green], 2),
+            add_opposing_creature(scenario, "Llanowar Elves", 1, vec![ManaCostShard::Green], 0),
+            add_opposing_creature(scenario, "Grizzly Bears", 2, vec![ManaCostShard::Green], 1),
+            add_opposing_creature(
+                scenario,
+                "Nessian Courser",
+                3,
+                vec![ManaCostShard::Green],
+                2,
+            ),
         )
     });
     tap_for_teferi(&mut board, 2);
@@ -346,7 +353,8 @@ fn teferi_tapping_none_bounds_the_target_at_zero() {
                 .id()
         };
         let (first, second) = (thopter(), thopter());
-        let bears = add_opposing_creature(scenario, "Grizzly Bears", vec![ManaCostShard::Green], 1);
+        let bears =
+            add_opposing_creature(scenario, "Grizzly Bears", 2, vec![ManaCostShard::Green], 1);
         (first, second, bears)
     });
     tap_for_teferi(&mut board, 0);
