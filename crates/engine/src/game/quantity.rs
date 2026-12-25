@@ -2733,6 +2733,7 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
@@ -3091,6 +3092,7 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CommanderCastFromCommandZoneCount => false,
     }
@@ -3435,6 +3437,7 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => CharacteristicKinds::EMPTY,
     }
 }
@@ -3738,6 +3741,7 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CommanderCastFromCommandZoneCount => false,
     }
@@ -7320,6 +7324,15 @@ fn resolve_ref_exact(
                 .die_results_this_resolution
                 .iter()
                 .filter(|&&result| filter.matches(result))
+                .count(),
+        ),
+        // CR 705.2 + CR 608.2c: count the kept flips of this resolution's most
+        // recent coin-flip instruction that match `filter`.
+        QuantityRef::CoinFlipCount { filter } => usize_to_i32_saturating(
+            state
+                .coin_flips_this_resolution
+                .iter()
+                .filter(|flip| flip.matches(*filter))
                 .count(),
         ),
         // CR 305.6: Count distinct basic land types among lands controlled by
@@ -31569,7 +31582,7 @@ mod tests {
             &mut state,
             pending,
             None,
-            vec![true],
+            vec![crate::types::ability::CoinFlipResult::Won],
             &mut events,
         )
         .expect("resuming after the keep choice must not error");

@@ -1268,9 +1268,11 @@ fn answer_optionality(prompt: &WaitingFor, answer: Answer) -> AnswerOptionality 
         WaitingFor::PayAmountChoice { min, .. } => optional_if(*min == 0),
         WaitingFor::PayCost { min_count, .. }
         | WaitingFor::DrawnThisTurnTopdeckChoice { min_count, .. } => optional_if(*min_count == 0),
+        // CR 608.2c + CR 608.2d: an exact pick follows its instruction whatever `min_count`
+        // holds; only a zero-floored up-to range can be declined.
         WaitingFor::EffectZoneChoice {
             up_to, min_count, ..
-        } => optional_if(*up_to || *min_count == 0),
+        } => optional_if(*up_to && *min_count == 0),
         WaitingFor::DigChoice {
             up_to, keep_count, ..
         } => optional_if(*up_to || *keep_count == 0),
@@ -2692,6 +2694,42 @@ mod tests {
         }
     }
 
+    /// A three-card graveyard-to-hand `EffectZoneChoice`, exact or "up to" with floor `min_count`.
+    fn effect_zone_choice(count: usize, min_count: usize, up_to: bool) -> WaitingFor {
+        WaitingFor::EffectZoneChoice {
+            player: PlayerId(0),
+            cards: vec![ObjectId(1), ObjectId(2), ObjectId(3)],
+            prior_choices: Default::default(),
+            count,
+            min_count,
+            up_to,
+            source_id: ObjectId(1),
+            effect_kind: crate::types::ability::EffectKind::ChangeZone,
+            zone: Zone::Graveyard,
+            destination: Some(Zone::Hand),
+            enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            enter_transformed: false,
+            enters_under_player: None,
+            enters_attacking: false,
+            owner_library: false,
+            track_exiled_by_source: false,
+            face_down_in_exile: crate::types::ability::ExileConcealment::Public,
+            face_down_profile: None,
+            with_entry_effect: None,
+            enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
+            count_param: 0,
+            library_position: None,
+            library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
+            mass_library_order: None,
+            is_cost_payment: false,
+            enters_modified_if: None,
+            duration: None,
+            performed_by: None,
+            privacy_zones: None,
+        }
+    }
+
     fn retarget(scope: RetargetScope) -> WaitingFor {
         WaitingFor::RetargetChoice {
             player: PlayerId(0),
@@ -2870,6 +2908,13 @@ mod tests {
                 Mandatory,
             ),
             ("discard two cards", discard_choice(false, 0), Mandatory),
+            ("return a card", effect_zone_choice(1, 0, false), Mandatory),
+            ("up to one card", effect_zone_choice(1, 0, true), Optional),
+            (
+                "one or more cards",
+                effect_zone_choice(3, 1, true),
+                Mandatory,
+            ),
         ];
         let select = GameAction::SelectCards { cards: vec![] };
         let priority = WaitingFor::Priority { player };

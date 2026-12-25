@@ -4,9 +4,16 @@ import { DRAFT_WORKSPACE_COLUMN_MAX, DRAFT_WORKSPACE_COLUMN_MIN } from "./types"
 
 export { DRAFT_WORKSPACE_COLUMN_MAX, DRAFT_WORKSPACE_COLUMN_MIN };
 
-export const DRAFT_WORKSPACE_PREFERENCES_SCHEMA_VERSION = 4 as const;
+export const DRAFT_WORKSPACE_PREFERENCES_SCHEMA_VERSION = 5 as const;
 export const DRAFT_WORKSPACE_BOARD_BREAKPOINT_PX = 1024;
-export const DRAFT_WORKSPACE_PACK_SCALE_DEFAULT = 1.65;
+/**
+ * Sized for the desktop draft: a 15-card booster shows whole in two rows, with
+ * the Pool board still in view beneath it. `draftPickBoard.spec.ts` measures it
+ * at the common window sizes.
+ */
+export const DRAFT_WORKSPACE_PACK_SCALE_DEFAULT = 0.85;
+/** The default before schema v5, which showed four cards to a row at 1440px. */
+const LEGACY_PACK_SCALE_DEFAULT = 1.65;
 export const DRAFT_WORKSPACE_PACK_SCALE_MIN = 0.4;
 export const DRAFT_WORKSPACE_PACK_SCALE_MAX = 2.9;
 export const DRAFT_WORKSPACE_PACK_SCALE_STEP = 0.01;
@@ -29,8 +36,9 @@ export const DRAFT_WORKSPACE_PILE_SCALE_MIN = 0.4;
 export const DRAFT_WORKSPACE_PILE_SCALE_MAX = 2.9;
 export const DRAFT_WORKSPACE_PILE_SCALE_STEP = 0.01;
 export const DRAFT_PACK_CARD_BASE_WIDTH_PX = 146;
+/** The between-games editor's collapsed Pool column. No pack shares its screen, so it keeps larger cards. */
 export const DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX
-  = DRAFT_PACK_CARD_BASE_WIDTH_PX * DRAFT_WORKSPACE_PACK_SCALE_DEFAULT;
+  = DRAFT_PACK_CARD_BASE_WIDTH_PX * 1.65;
 
 export type DraftWorkspaceView = "board" | "compact";
 export type ResponsiveDraftLayout =
@@ -201,6 +209,16 @@ export function repairDraftWorkspacePackScale(value: unknown): number {
 }
 
 /**
+ * The pack scale saved before schema v5. Every save wrote the whole blob, so a
+ * player who never touched the slider has the old default stored; it reads as
+ * today's default. Any other value is the player's own and stays.
+ */
+function repairLegacyPackScale(value: unknown): number {
+  const scale = repairDraftWorkspacePackScale(value);
+  return scale === LEGACY_PACK_SCALE_DEFAULT ? DRAFT_WORKSPACE_PACK_SCALE_DEFAULT : scale;
+}
+
+/**
  * The pile-scale half of the same repair, and the reason the schema version did
  * NOT move for this field: every stored-shape branch below runs this, and it is
  * total — a preferences blob written before `pileScale` existed has `undefined`
@@ -277,7 +295,7 @@ function repairSchemaV1Preferences(value: Record<string, unknown>): DraftWorkspa
       ? value.explicitView
       : null,
     cardPreviewMode: isDraftCardPreviewMode(value.cardPreviewMode) ? value.cardPreviewMode : "none",
-    packScale: repairDraftWorkspacePackScale(value.packScale),
+    packScale: repairLegacyPackScale(value.packScale),
     pileScale: repairDraftWorkspacePileScale(value.pileScale),
     sideboardCollapsed: value.sideboardCollapsed === null || typeof value.sideboardCollapsed === "boolean"
       ? value.sideboardCollapsed
@@ -323,7 +341,7 @@ export function repairDraftWorkspacePreferences(value: unknown): DraftWorkspaceP
         ? value.explicitView
         : null,
       cardPreviewMode: isDraftCardPreviewMode(value.cardPreviewMode) ? value.cardPreviewMode : "none",
-      packScale: repairDraftWorkspacePackScale(value.packScale),
+      packScale: repairLegacyPackScale(value.packScale),
       pileScale: repairDraftWorkspacePileScale(value.pileScale),
       sideboardCollapsed: value.sideboardCollapsed === null || typeof value.sideboardCollapsed === "boolean"
         ? value.sideboardCollapsed
@@ -339,8 +357,13 @@ export function repairDraftWorkspacePreferences(value: unknown): DraftWorkspaceP
       sideboard: repairBoardPreferences(value.sideboard, SIDEBOARD_DEFAULTS, true),
     };
   }
-  // Schema v3 has the current shape without the boards' secondary order.
-  if (value.schemaVersion !== 3 && value.schemaVersion !== DRAFT_WORKSPACE_PREFERENCES_SCHEMA_VERSION) {
+  // Schema v3 has the current shape without the boards' secondary order; v4 has
+  // the current shape with the old default pack scale.
+  if (
+    value.schemaVersion !== 3
+    && value.schemaVersion !== 4
+    && value.schemaVersion !== DRAFT_WORKSPACE_PREFERENCES_SCHEMA_VERSION
+  ) {
     return createDefaultDraftWorkspacePreferences();
   }
   const legacyBoards = value.schemaVersion === 3;
@@ -351,7 +374,9 @@ export function repairDraftWorkspacePreferences(value: unknown): DraftWorkspaceP
       ? value.explicitView
       : null,
     cardPreviewMode: isDraftCardPreviewMode(value.cardPreviewMode) ? value.cardPreviewMode : "none",
-    packScale: repairDraftWorkspacePackScale(value.packScale),
+    packScale: value.schemaVersion === DRAFT_WORKSPACE_PREFERENCES_SCHEMA_VERSION
+      ? repairDraftWorkspacePackScale(value.packScale)
+      : repairLegacyPackScale(value.packScale),
     pileScale: repairDraftWorkspacePileScale(value.pileScale),
     sideboardCollapsed: value.sideboardCollapsed === null || typeof value.sideboardCollapsed === "boolean"
       ? value.sideboardCollapsed
@@ -569,11 +594,10 @@ export function resolveDraftWorkspaceSideboardCollapsed(
   if (responsiveContext === "builder" && (responsiveLayout === "phone-portrait" || responsiveLayout === "phone-landscape")) {
     return builderPhoneSideboardCollapsed;
   }
-  if (responsiveContext === "draft" && responsiveLayout === "phone-portrait") {
-    return explicitValue ?? true;
-  }
-  if (responsiveContext === "draft" && responsiveLayout === "phone-landscape") {
-    return explicitValue ?? true;
+  // Picks rest in the Pool, so a compact draft opens with it shown. The desktop
+  // draft never collapses it: there the Pool is the main board.
+  if (responsiveContext === "draft" && responsiveLayout !== undefined && responsiveLayout !== "desktop") {
+    return explicitValue ?? false;
   }
   if (responsiveLayout === "tablet-portrait" || responsiveLayout === "tablet-landscape") {
     return explicitValue ?? true;

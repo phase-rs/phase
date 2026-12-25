@@ -16,7 +16,8 @@ use engine::ai_support::{
 };
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, Effect, ResolvedAbility, TargetFilter, TargetRef,
+    AbilityCost, AbilityDefinition, CoinFlipResult, Effect, ResolvedAbility, TargetFilter,
+    TargetRef,
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction, MulliganChoice};
 use engine::types::card_type::CoreType;
@@ -2264,10 +2265,18 @@ pub fn fallback_action(
         WaitingFor::MemberOrderChoice { choices, .. } => choices
             .first()
             .map(|&id| GameAction::SelectCards { cards: vec![id] }),
-        // CR 705.1 + CR 614.1a: Krark's Thumb keep choice — keep the first
-        // `keep_count` flips (always in range, since keep_count <= results.len()).
-        WaitingFor::CoinFlipKeepChoice { keep_count, .. } => Some(GameAction::SelectCoinFlips {
-            keep_indices: (0..*keep_count).collect(),
+        // CR 705.1 + CR 614.1a: Krark's Thumb keep choice — keep a won coin of each
+        // flip that has one, which is a combination the candidate enumerator offers.
+        WaitingFor::CoinFlipKeepChoice { sets, .. } => Some(GameAction::SelectCoinFlips {
+            keep_indices: sets
+                .iter()
+                .map(|coins| {
+                    coins
+                        .iter()
+                        .position(|coin| *coin == CoinFlipResult::Won)
+                        .unwrap_or(0)
+                })
+                .collect(),
         }),
         // CR 706.6: die-roll ignore choice — ignore the first `ignore_count`
         // offered rolls. Only `ignorable_indices` are legal, so this is always a
@@ -3292,6 +3301,10 @@ pub fn score_candidates(
 /// The caller then uses [`choose_action_with_issued_contract`] on the authoritative
 /// worker, which performs proposal drafting and route arming atomically with
 /// root selection.
+///
+/// Only finite scores leave the worker: JSON turns a rejected candidate's `-inf` into
+/// `null`, which the pool's merge adds as 0. When every candidate is rejected the result is
+/// empty, and the caller again decides on the authoritative worker.
 pub fn score_candidates_for_parallel_worker(
     state: &GameState,
     ai_player: PlayerId,
@@ -3308,7 +3321,9 @@ pub fn score_candidates_for_parallel_worker(
     let session = session
         .cloned()
         .unwrap_or_else(|| AiSession::arc_from_game(state));
-    score_candidates_with_session(state, ai_player, config, &session)
+    let mut scored = score_candidates_with_session(state, ai_player, config, &session);
+    scored.retain(|(_, score)| score.is_finite());
+    scored
 }
 
 /// Canonical serialization key for aggregating action scores across
@@ -8137,6 +8152,124 @@ mod tests {
             !matches!(action, Some(GameAction::CastSpell { object_id, .. }) if object_id == pact),
             "a Pact that loses at its next upkeep must not remain a selectable root"
         );
+    }
+
+    /// A pool worker's scores cross to the main worker as JSON, which has no `-inf`: a
+    /// rejected row arrives as `null`, and the pool's merge adds that as 0, above every
+    /// accepted row of a losing seat.
+    ///
+    /// P0 faces five Baneslayer Angels in its own main phase with Evolving Wilds ("{T},
+    /// Sacrifice this land: Search your library for a basic land card, put it onto the
+    /// battlefield tapped, then shuffle."), two Forests and Grizzly Bears in hand.
+    /// `FetchLandPatiencePolicy` rejects the early crack.
+    #[test]
+    fn parallel_worker_scores_omit_a_rejected_fetch_crack() {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let wilds = scenario.add_real_card(P0, "Evolving Wilds", Zone::Battlefield, db);
+        for _ in 0..2 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        }
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+        for _ in 0..5 {
+            scenario.add_real_card(P1, "Baneslayer Angel", Zone::Battlefield, db);
+        }
+        for player in [P0, P1] {
+            for _ in 0..10 {
+                scenario.add_real_card(player, "Forest", Zone::Library, db);
+            }
+        }
+        let runner = scenario.build();
+        let state = runner.state();
+        let config = create_config(AiDifficulty::VeryHard, Platform::Wasm).into_measurement(1);
+
+        let every_row = score_candidates(state, P0, &config);
+        assert_eq!(
+            activate_score(&every_row, wilds),
+            Some(f64::NEG_INFINITY),
+            "reach guard: the early crack is a scored, rejected row"
+        );
+        let accepted: Vec<_> = every_row
+            .into_iter()
+            .filter(|(action, _)| {
+                !matches!(action, GameAction::ActivateAbility { source_id, .. } if *source_id == wilds)
+            })
+            .collect();
+        assert!(
+            accepted.iter().all(|(_, score)| *score < 0.0),
+            "reach guard: every accepted row is below the 0 a `null` becomes: {accepted:?}"
+        );
+        assert!(accepted
+            .iter()
+            .any(|(action, _)| *action == GameAction::PassPriority));
+        assert!(accepted.iter().any(
+            |(action, _)| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == bears)
+        ));
+
+        let worker_rows = score_candidates_for_parallel_worker(state, P0, &config, None);
+        assert_eq!(
+            worker_rows, accepted,
+            "a worker sends every accepted row with its score, and no rejected row"
+        );
+    }
+
+    /// When every answer is rejected the worker sends no scores, and the authoritative
+    /// chooser still answers the prompt.
+    ///
+    /// P0 casts Dowsing Dagger ("When this Equipment enters, target opponent creates two 0/2
+    /// green Plant creature tokens with defender.") against two opponents. CR 603.3d: the
+    /// trigger's controller must choose a target, and `AntiSelfHarmPolicy` rejects giving
+    /// either opponent the tokens.
+    #[test]
+    fn parallel_worker_sends_no_scores_when_every_answer_is_rejected() {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new_n_player(3, 1);
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..2 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        }
+        let dagger = scenario.add_real_card(P0, "Dowsing Dagger", Zone::Hand, db);
+        for player in [P0, P1, PlayerId(2)] {
+            for _ in 0..10 {
+                scenario.add_real_card(player, "Forest", Zone::Library, db);
+            }
+        }
+        let mut runner = scenario.build();
+        runner.cast(dagger).commit();
+        runner.advance_until_stack_empty();
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::TriggerTargetSelection { player: P0, .. }
+            ),
+            "reach guard: the enters trigger awaits its target, got {:?}",
+            state.waiting_for
+        );
+        let config = create_config_for_players(AiDifficulty::VeryHard, Platform::Wasm, 3)
+            .into_measurement(1);
+
+        let every_row = score_candidates(state, P0, &config);
+        assert_eq!(
+            every_row.len(),
+            2,
+            "reach guard: one row for each opponent, got {every_row:?}"
+        );
+        assert!(
+            every_row
+                .iter()
+                .all(|(_, score)| *score == f64::NEG_INFINITY),
+            "reach guard: every row is rejected, got {every_row:?}"
+        );
+
+        assert_eq!(
+            score_candidates_for_parallel_worker(state, P0, &config, None),
+            vec![]
+        );
+        let action = choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(1))
+            .expect("the authoritative chooser answers a prompt whose every row is rejected");
+        runner.act(action).expect("the chosen target is legal");
     }
 
     #[test]
