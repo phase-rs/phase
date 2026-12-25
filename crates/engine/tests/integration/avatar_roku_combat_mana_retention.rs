@@ -27,6 +27,9 @@ const ROKU: &str = "Whenever a player attacks, add six {R}. Until end of combat,
 const OZAI: &str = "Whenever Fire Lord Ozai attacks, you may sacrifice another creature. If you do, add an amount of {R} equal to the sacrificed creature's power. Until end of combat, you don't lose this mana as steps end.\n{6}: Exile the top card of each opponent's library. Until end of turn, you may play one of those cards without paying its mana cost.";
 
 /// Verbatim Oracle text (MTGJSON).
+const ZUKO: &str = "Firebending 3 (Whenever this creature attacks, add {R}{R}{R}. This mana lasts until end of combat.)\n{3}: Exile the top card of your library. You may play that card this turn.";
+
+/// Verbatim Oracle text (MTGJSON).
 const AURELIA: &str = "Flying, vigilance, haste\nWhenever Aurelia attacks for the first time each turn, untap all creatures you control. After this phase, there is an additional combat phase.";
 
 fn precombat_main() -> GameScenario {
@@ -56,7 +59,8 @@ fn drive_until(runner: &mut GameRunner, done: impl Fn(&GameState) -> bool) {
             WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
                 assignments: vec![],
             },
-            _ => GameAction::PassPriority,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            ref other => panic!("unexpected prompt while advancing the turn: {other:?}"),
         };
         runner.act(action).expect("the turn advances");
     }
@@ -225,12 +229,45 @@ fn roku_mana_does_not_reach_an_additional_combat_phase() {
     attack_with(&mut runner, aurelia);
     resolve_attack_triggers(&mut runner);
 
-    drive_to_step(&mut runner, Phase::EndCombat);
-    assert_eq!(red(&runner, P0), 6);
-    assert_eq!(combats_begun(&runner), 1);
+    assert_mana_stays_in_its_combat(&mut runner, 6);
+}
 
-    drive_to_step(&mut runner, Phase::BeginCombat);
-    assert_eq!(combats_begun(&runner), 2);
+/// CR 702.189a + CR 500.8: the same boundary for firebending, whose mana comes
+/// from the keyword's own trigger rather than from a parsed sentence.
+#[test]
+fn firebending_mana_does_not_reach_an_additional_combat_phase() {
+    let mut scenario = precombat_main();
+    let zuko = scenario
+        .add_creature(P0, "Zuko, Exiled Prince", 4, 3)
+        .from_oracle_text_with_keywords(&["Firebending"], ZUKO)
+        .id();
+    let aurelia = scenario
+        .add_creature_from_oracle(P0, "Aurelia, the Warleader", 3, 4, AURELIA)
+        .id();
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[
+            (zuko, AttackTarget::Player(P1)),
+            (aurelia, AttackTarget::Player(P1)),
+        ])
+        .expect("the attack is legal");
+    assert_eq!(pool_total(&runner, P0), 0);
+    resolve_attack_triggers(&mut runner);
+    assert_eq!(red(&runner, P0), 3, "firebending 3");
+
+    assert_mana_stays_in_its_combat(&mut runner, 3);
+}
+
+/// From the first combat of a turn with an additional one: `mana` red is still
+/// there at its end of combat step and gone at the next beginning of combat.
+fn assert_mana_stays_in_its_combat(runner: &mut GameRunner, mana: usize) {
+    drive_to_step(runner, Phase::EndCombat);
+    assert_eq!(red(runner, P0), mana);
+    assert_eq!(combats_begun(runner), 1);
+
+    drive_to_step(runner, Phase::BeginCombat);
+    assert_eq!(combats_begun(runner), 2);
     assert_eq!(
         runner
             .state()
@@ -239,16 +276,16 @@ fn roku_mana_does_not_reach_an_additional_combat_phase() {
         0,
         "no main phase came between the two combats"
     );
-    assert_eq!(pool_total(&runner, P0), 0);
+    assert_eq!(pool_total(runner, P0), 0);
 
-    drive_until(&mut runner, |state| {
+    drive_until(runner, |state| {
         matches!(
             state.waiting_for,
             WaitingFor::DeclareAttackers { player: P0, .. }
         )
     });
-    assert_eq!(combats_begun(&runner), 2);
-    assert_eq!(pool_total(&runner, P0), 0);
+    assert_eq!(combats_begun(runner), 2);
+    assert_eq!(pool_total(runner, P0), 0);
 }
 
 /// Fire Lord Ozai has attacked; its controller, who also controls two creatures
@@ -272,16 +309,7 @@ fn ozai_offer() -> OzaiOffer {
     let opponent_second = scenario.add_card_to_library_top(P1, "Second card");
     let opponent_top = scenario.add_card_to_library_top(P1, "Top card");
     let mut runner = scenario.build();
-    attack_with(&mut runner, ozai);
-    pass_until_prompt(&mut runner);
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::OptionalEffectChoice { player: P0, .. }
-        ),
-        "the printed \"you may\" is offered: {:?}",
-        runner.state().waiting_for
-    );
+    attack_until_sacrifice_offer(&mut runner, ozai);
     OzaiOffer {
         runner,
         ozai,
@@ -290,6 +318,20 @@ fn ozai_offer() -> OzaiOffer {
         opponent_top,
         opponent_second,
     }
+}
+
+/// Attacks with Ozai and stops at the printed "you may".
+fn attack_until_sacrifice_offer(runner: &mut GameRunner, ozai: ObjectId) {
+    attack_with(runner, ozai);
+    pass_until_prompt(runner);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ),
+        "the printed \"you may\" is offered: {:?}",
+        runner.state().waiting_for
+    );
 }
 
 /// Accepts the offer and sacrifices the 6-power creature.
@@ -337,6 +379,29 @@ fn ozai_sacrifice_mana_lasts_and_pays_for_its_activated_ability() {
     assert_eq!(pool_total(runner, P0), 0);
     assert_eq!(zone_of(runner, offer.opponent_top), Zone::Exile);
     assert_eq!(zone_of(runner, offer.opponent_second), Zone::Library);
+}
+
+/// CR 701.21a + CR 500.5a: with one other creature there is nothing to choose,
+/// so accepting sacrifices it at once, and the mana lasts the same way.
+#[test]
+fn ozai_sole_creature_sacrifice_mana_lasts_into_the_next_step() {
+    let mut scenario = precombat_main();
+    let ozai = scenario
+        .add_creature_from_oracle(P0, "Fire Lord Ozai", 4, 4, OZAI)
+        .id();
+    let power_six = scenario.add_vanilla(P0, 6, 6);
+    let mut runner = scenario.build();
+    attack_until_sacrifice_offer(&mut runner, ozai);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept the sacrifice");
+    assert_settled(&runner);
+    assert_eq!(zone_of(&runner, power_six), Zone::Graveyard);
+    assert_eq!(zone_of(&runner, ozai), Zone::Battlefield);
+    assert_eq!(red(&runner, P0), 6);
+
+    drive_to_step(&mut runner, Phase::DeclareBlockers);
+    assert_eq!(red(&runner, P0), 6);
 }
 
 /// CR 118.12: "If you do" — declining the sacrifice adds no mana.
