@@ -317,6 +317,21 @@ async function turnTo(page: Page, half: "closing" | "opening", share: number) {
   }, share);
 }
 
+/** The resting points of the same part while its turn is held edge-on, for a tile the row has resized. */
+async function restingOverhang(page: Page, part: string): Promise<Hits["at"]> {
+  return page.evaluate(({ host, aura, part }) => {
+    const turning = window as unknown as Turning;
+    const times = turning.__turn.map((animation) => animation.currentTime);
+    for (const animation of turning.__turn) animation.currentTime = 0;
+    const face = document.querySelector(host)!.getBoundingClientRect();
+    const behind = document.querySelector(aura)!.getBoundingClientRect();
+    const box = document.querySelector(part)!.getBoundingClientRect();
+    turning.__turn.forEach((animation, index) => { animation.currentTime = times[index]; });
+    const y = box.top + box.height / 2;
+    return { face: [box.right - 0.5, y], peek: [(box.right + behind.right) / 2, y] } as Hits["at"];
+  }, { host: `[data-permanent-card="${CARD}"]`, aura: `[data-permanent-card="${RANCOR}"]`, part });
+}
+
 /** The resting points of a face part that sticks past the tile's right edge: its outer half pixel, and the Aura strip beyond it. */
 async function overhangPoints(page: Page, part: string): Promise<Hits["at"]> {
   const found = await page.waitForFunction(({ host, aura, part }) => {
@@ -445,6 +460,98 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     await tap(edge, RANCOR, "after the turn");
   });
 
+  test("a tap on the art-crop P/T box's overhang goes with a tile the row grows mid-turn, and the turn goes on", async ({ page }) => {
+    await holdTurn(page);
+    const { deliver, picks } = await join(page, boardState([
+      permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor,
+    ], true), TRICKSTER);
+    const host = `[data-permanent-card="${CARD}"]`;
+    const tile = page.locator(host);
+    const before = (await tile.boundingBox())!;
+    deliver(boardState([
+      permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
+        color: ["Blue"], base_color: ["Blue"], power: 4, attachments: [RANCOR],
+      }), rancor,
+    ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
+    await turnTo(page, "closing", 0.99);
+    const clip = await tile.evaluate((node) => (node as HTMLElement).style.getPropertyValue("--turn-hit-clip"));
+
+    // Above 1920x1080 the art-crop row's ceiling grows with the viewport (BattlefieldRow's MAX_CARD_H).
+    await page.setViewportSize({ width: 2560, height: 1440 });
+    await page.waitForFunction(({ selector, width }) => {
+      const box = document.querySelector(selector)?.getBoundingClientRect();
+      return box !== undefined && box.width > width + 2;
+    }, { selector: host, width: before.width }, { polling: "raf", timeout: 30_000 });
+    await page.waitForFunction(({ selector, before }) =>
+      (document.querySelector(selector) as HTMLElement | null)?.style.getPropertyValue("--turn-hit-clip") !== before,
+    { selector: host, before: clip }, { polling: "raf", timeout: 30_000 });
+    // A resize only rescales the click area; the turn is still held edge-on.
+    await expect(tile).toHaveAttribute("data-card-turning", "");
+    await expect(tile).toHaveAttribute("data-card-turn-ring", "");
+    await expect(page.locator("[data-card-turn-ring]")).toHaveCount(1);
+
+    const at = await restingOverhang(page, `${host} [data-card-label="power"]`);
+    const edge = await edgeMidpoint(page);
+    const overlap: [number, number] = [at.face[0] - 1, at.face[1]];
+    const picked: { Object: number }[] = [];
+    await page.touchscreen.tap(...overlap);
+    picked.push({ Object: CARD });
+    await expect.poll(picks, "card CARD at its new overhang").toEqual(picked);
+    await page.waitForTimeout(250);
+    await page.touchscreen.tap(...edge);
+    picked.push({ Object: RANCOR });
+    await expect.poll(picks, "card RANCOR on the exposed strip").toEqual(picked);
+  });
+
+  test("a tap on the art-crop P/T box's overhang goes with a tile one more creature shrinks mid-turn", async ({ page }) => {
+    const companions = ["Grizzly Bears", "Hill Giant", "Grey Ogre", "Runeclaw Bear", "Balduvian Bears", "Bear Cub"]
+      .map((name, index) => permanent(400 + index, name, "Creature", ["Bear"], [2, 2], {
+        color: ["Green"], base_color: ["Green"],
+      }));
+    const newcomer = permanent(410, "Craw Wurm", "Creature", ["Wurm"], [6, 4], {
+      color: ["Green"], base_color: ["Green"],
+    });
+    const turned = permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
+      color: ["Blue"], base_color: ["Blue"], power: 4, attachments: [RANCOR],
+    });
+    await holdTurn(page);
+    const { deliver, picks } = await join(page, boardState([
+      permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor, ...companions,
+    ], true), TRICKSTER);
+    const host = `[data-permanent-card="${CARD}"]`;
+    const tile = page.locator(host);
+    const before = (await tile.boundingBox())!;
+    deliver(boardState([turned, rancor, ...companions], true), [
+      { type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } },
+    ]);
+    await turnTo(page, "closing", 0.99);
+    const clip = await tile.evaluate((node) => (node as HTMLElement).style.getPropertyValue("--turn-hit-clip"));
+
+    // One more creature joins the row, so the row refits its cards smaller; the turn goes on.
+    deliver(boardState([turned, rancor, ...companions, newcomer], true), []);
+    await page.waitForFunction(({ selector, width }) => {
+      const box = document.querySelector(selector)?.getBoundingClientRect();
+      return box !== undefined && box.width < width - 2;
+    }, { selector: host, width: before.width }, { polling: "raf", timeout: 30_000 });
+    await page.waitForFunction(({ selector, before }) =>
+      (document.querySelector(selector) as HTMLElement | null)?.style.getPropertyValue("--turn-hit-clip") !== before,
+    { selector: host, before: clip }, { polling: "raf", timeout: 30_000 });
+    await expect(tile).toHaveAttribute("data-card-turning", "");
+    await expect(page.locator("[data-card-turn-ring]")).toHaveCount(1);
+
+    const at = await restingOverhang(page, `${host} [data-card-label="power"]`);
+    const edge = await edgeMidpoint(page);
+    const overlap: [number, number] = [at.face[0] - 1, at.face[1]];
+    const picked: { Object: number }[] = [];
+    await page.touchscreen.tap(...overlap);
+    picked.push({ Object: CARD });
+    await expect.poll(picks, "card CARD at its new overhang").toEqual(picked);
+    await page.waitForTimeout(250);
+    await page.touchscreen.tap(...edge);
+    picked.push({ Object: RANCOR });
+    await expect.poll(picks, "card RANCOR on the exposed strip").toEqual(picked);
+  });
+
   for (const spot of ["inside the tile", "on the overhang"] as const) {
     test(`a mouse press on the art-crop P/T box ${spot} that outlasts the turn clicks the host`, async ({ page }) => {
       await holdTurn(page);
@@ -528,54 +635,50 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     }
   }
 
-  test("a tap on the art-crop loyalty badge's overhang picks the turning host, not the Aura behind it", async ({ page }) => {
-    // Garruk Relentless // Garruk, the Veil-Cursed, a planeswalker that transforms in place;
-    // Faith's Fetters is an Aura with "Enchant permanent".
-    const GARRUK = "Garruk, the Veil-Cursed";
-    const garrukTypes = { supertypes: ["Legendary"], core_types: ["Planeswalker"], subtypes: ["Garruk"] };
-    const fetters = permanent(RANCOR, "Faith's Fetters", "Enchantment", ["Aura"], null, {
+  test("the art-crop loyalty badge's overhang belongs to the turning planeswalker, not the Aura behind it", async ({ page }) => {
+    // Arlinn Kord // Arlinn, Embraced by the Moon: {2}{R}{G}, loyalty 3; her [0] creates a 2/2 green Wolf and
+    // transforms her. Indestructibility {3}{W} is an Aura with "Enchant permanent".
+    const ARLINN_BACK = "Arlinn, Embraced by the Moon";
+    const arlinnTypes = { supertypes: ["Legendary"], core_types: ["Planeswalker"], subtypes: ["Arlinn"] };
+    const indestructibility = permanent(RANCOR, "Indestructibility", "Enchantment", ["Aura"], null, {
       color: ["White"], base_color: ["White"], attached_to: { type: "Object", data: CARD },
     });
-    const garruk = (name: string, overrides: Record<string, unknown> = {}) =>
-      permanent(CARD, name, "Planeswalker", ["Garruk"], null, {
-        color: ["Green"], base_color: ["Green"], loyalty: 2, attachments: [RANCOR],
-        card_types: garrukTypes, base_card_types: garrukTypes, ...overrides,
-      });
+    const arlinn = (name: string) => permanent(CARD, name, "Planeswalker", ["Arlinn"], null, {
+      color: ["Red", "Green"], base_color: ["Red", "Green"], loyalty: 3, attachments: [RANCOR],
+      card_types: arlinnTypes, base_card_types: arlinnTypes,
+    });
+    // Her [0]'s Wolf, made in the same resolution as the transform.
+    const wolf = permanent(250, "Wolf", "Creature", ["Wolf"], [2, 2], {
+      color: ["Green"], base_color: ["Green"], is_token: true,
+    });
     await holdTurn(page);
-    const { deliver, picks } = await join(page, boardState([
-      garruk("Garruk Relentless"), fetters,
-    ], true), GARRUK);
-    const at = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-loyalty-badge]`);
+    // Priority, not a target choice: the transform is her own [0] resolving, with no prompt.
+    const { deliver } = await join(page, boardState([arlinn("Arlinn Kord"), indestructibility], false), ARLINN_BACK);
+    const host = `[data-permanent-card="${CARD}"]`;
+    const ownerAt = (point: [number, number]) => page.evaluate(([x, y]) => {
+      const card = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-permanent-card]");
+      return card ? Number(card.dataset.permanentCard) : null;
+    }, point);
+    const at = await overhangPoints(page, `${host} [data-loyalty-badge]`);
     const edge = await edgeMidpoint(page);
+    expect(await ownerAt(at.face), "at rest, the badge's overhang").toBe(CARD);
+    expect(await ownerAt(at.peek), "at rest, past the badge").toBe(RANCOR);
+    expect(await ownerAt(edge), "at rest, the Aura strip").toBe(RANCOR);
 
-    const picked: { Object: number }[] = [];
-    const tap = async ([x, y]: [number, number], card: number, moment: string) => {
-      await page.touchscreen.tap(x, y);
-      picked.push({ Object: card });
-      await expect.poll(picks, `card ${card} ${moment}`).toEqual(picked);
-      await page.waitForTimeout(250);
-    };
-    await tap(at.face, CARD, "before the turn");
-    await tap(at.peek, RANCOR, "before the turn");
-    await tap(edge, RANCOR, "before the turn");
-
-    deliver(boardState([
-      garruk(GARRUK, { color: ["Black", "Green"], base_color: ["Black", "Green"] }), fetters,
-    ], true), [{ type: "Transformed", data: { object_id: CARD } }]);
-
-    for (const [moment, half, share] of [
-      ["closing edge-on", "closing", 0.99], ["opening edge-on", "opening", 0.01],
-    ] as const) {
+    deliver(boardState([arlinn(ARLINN_BACK), indestructibility, wolf], false), [
+      { type: "Transformed", data: { object_id: CARD } },
+    ]);
+    for (const [half, share] of [["closing", 0.99], ["opening", 0.01]] as const) {
       await turnTo(page, half, share);
-      await tap(at.face, CARD, moment);
-      await tap(at.peek, RANCOR, moment);
-      await tap(edge, RANCOR, moment);
+      expect(await ownerAt(at.face), `the badge's overhang while ${half}`).toBe(CARD);
+      expect(await ownerAt(at.peek), `past the badge while ${half}`).toBe(RANCOR);
+      expect(await ownerAt(edge), `the Aura strip while ${half}`).toBe(RANCOR);
       await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
     }
     await expect(page.locator("[data-card-turn-ring]")).toHaveCount(0);
-    await tap(at.face, CARD, "after the turn");
-    await tap(at.peek, RANCOR, "after the turn");
-    await tap(edge, RANCOR, "after the turn");
+    expect(await ownerAt(at.face), "at rest, the badge's overhang").toBe(CARD);
+    expect(await ownerAt(at.peek), "at rest, past the badge").toBe(RANCOR);
+    expect(await ownerAt(edge), "at rest, the Aura strip").toBe(RANCOR);
   });
 });
 

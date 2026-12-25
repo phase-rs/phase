@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CombatState, GameEvent, GameObject, GameState, ObjectId, TargetRef } from "../../../adapter/types.ts";
-import { faceKey, LANDING_ATTRIBUTE, LIVE_PARTS, RING_ATTRIBUTE, TURN_OVERHANG_ATTRIBUTE, TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
+import { faceKey, LANDING_ATTRIBUTE, LIVE_PARTS, refitOverhangHits, RING_ATTRIBUTE, TURN_OVERHANG_ATTRIBUTE, TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
 import { flashCardArrival } from "../../../animation/cardLanding.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
@@ -356,8 +356,9 @@ describe("a card on the board stays live", () => {
     await arrive(HEIRLOOM);
 
     // Delver transforms first; the Equipment's own trigger resolves in a later update.
+    // Insectile Aberration is 3/2 and the still front-face-up Neglected Heirloom gives it +1/+1.
     show([
-      delver.named("Insectile Aberration").build({ power: 6, toughness: 5, transformed: true }),
+      delver.named("Insectile Aberration").build({ power: 4, toughness: 3, transformed: true }),
       heirloom.build(),
     ], {
       seq: 1,
@@ -365,6 +366,8 @@ describe("a card on the board stays live", () => {
     });
     await pass(50);
     const delverCopy = copy(DELVER)!;
+    const stats = () => tile(DELVER).querySelector<HTMLElement>(":scope > [data-painted-face] [data-permanent-pt]")?.textContent;
+    expect(stats()).toBe("4/3");
     // Its new picture arrives, so its closing half runs while the Equipment's trigger is still to resolve.
     await arrive(DELVER);
     await pass(50);
@@ -376,6 +379,7 @@ describe("a card on the board stays live", () => {
     expect(copy(HEIRLOOM)).toBeNull();
 
     // That update arrives while Delver is still closing: its copy and closing half stay the ones already running.
+    // Ashmouth Blade gives the equipped creature +3/+3, so the transformed Insectile Aberration is 6/5.
     show([
       delver.named("Insectile Aberration").build({ power: 6, toughness: 5, transformed: true }),
       heirloom.named("Ashmouth Blade").build({ transformed: true }),
@@ -386,6 +390,7 @@ describe("a card on the board stays live", () => {
     await pass(50);
     expect(copy(DELVER)).toBe(delverCopy);
     expect(delverClosings()).toBe(1);
+    expect(stats()).toBe("6/5");
     expect(copy(HEIRLOOM)?.textContent).toContain("Neglected Heirloom");
 
     // The Equipment's own picture arrives; its own copy then turns, while Delver's is untouched.
@@ -400,6 +405,47 @@ describe("a card on the board stays live", () => {
     attackers: [{ object_id: attacker, defending_player: 1, attack_target: { type: "Player", data: 1 }, band_id: null, blocked: false }],
     blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [], pending_blocker_declaration_events: [],
     damage_assignments: {}, first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
+  });
+
+  it("rescales the grown click area of a turning tile when its layout size changes, without ending the turn", async () => {
+    const enchanted = { attachments: [RANCOR] };
+    show([faceDown.build({ ...enchanted, power: 4 }), rancorOn(TRICKSTER), bears.build()]);
+    render(<>{boardView}<CardTurnLayer /></>);
+    await arrive(RANCOR);
+    show([trickster.build({ ...enchanted, power: 4 }), rancorOn(TRICKSTER), bears.build()], {
+      targets: [TRICKSTER, RANCOR, BEARS],
+      events: [{ type: "TurnedFaceUp", data: { object_id: TRICKSTER, incarnation: 1, zone: "Battlefield" } }],
+    });
+    await pass(50);
+    const face = tile(TRICKSTER);
+    const rect = (left: number, top: number, right: number, bottom: number) => ({
+      left, top, right, bottom, x: left, y: top, width: right - left, height: bottom - top, toJSON: () => ({}),
+    }) as DOMRect;
+    // The tile is 100×75; the P/T box reaches 3 px past its right and bottom edges.
+    vi.spyOn(face, "getBoundingClientRect").mockReturnValue(rect(100, 100, 200, 175));
+    vi.spyOn(face.querySelector<HTMLElement>("[data-permanent-pt]")!, "getBoundingClientRect")
+      .mockReturnValue(rect(150, 150, 203, 178));
+    let width = 100;
+    let height = 75;
+    Object.defineProperty(face, "offsetWidth", { configurable: true, get: () => width });
+    Object.defineProperty(face, "offsetHeight", { configurable: true, get: () => height });
+
+    await arrive(TRICKSTER);
+    await pass(50);
+    expect(face).toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
+    expect(face.style.getPropertyValue("--turn-hit-outset")).toBe("-3px");
+    expect(face.style.getPropertyValue("--turn-hit-clip")).toContain("M53 53h53v28h-53Z");
+
+    // A row that refits its cards grows the tile while it turns: the click area goes with it, and the turn goes on.
+    width = 200;
+    height = 150;
+    refitOverhangHits(face);
+    expect(face).toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
+    expect(face).toHaveAttribute(RING_ATTRIBUTE);
+    expect(face).toHaveAttribute(TURNING_ATTRIBUTE);
+    expect(copy(TRICKSTER)).not.toBeNull();
+    expect(face.style.getPropertyValue("--turn-hit-outset")).toBe("-6px");
+    expect(face.style.getPropertyValue("--turn-hit-clip")).toContain("M106 106h106v56h-106Z");
   });
 
   it("leaves the attack arrow still while Moonmist turns the attacker over", async () => {
@@ -576,21 +622,26 @@ describe("a card on the board stays live", () => {
     await pass(50);
     expect(tile(BATTLEMENTS)).toHaveAttribute(UNPAINTED_ATTRIBUTE);
 
-    await arrive(BATTLEMENTS);
-    await pass(50);
-    expect(tile(BATTLEMENTS)).toHaveAttribute(LANDING_ATTRIBUTE);
-
-    // Rancor is cast on the Township in a later update, while the melded card's picture still slides in to its tile.
+    // Rancor is cast on the Township while its meld picture is still loading, so the Aura is on the live tile
+    // before the slide's copy of the face is taken.
     const enchanted = township.build({ attachments: [RANCOR], power: 9 });
     show([enchanted, rancorOn(BATTLEMENTS)], { seq: SEQ + 1 });
     await pass(50);
+    expect(tile(BATTLEMENTS)).toHaveAttribute(UNPAINTED_ATTRIBUTE);
 
     const peek = () => part(BATTLEMENTS, "[data-attach-peek]");
-    expect(tile(BATTLEMENTS).querySelectorAll(":scope > [data-attach-peek]")).toHaveLength(1);
     expect(peek().contains(tile(RANCOR))).toBe(true);
+    expect(hiddenBy(UNPAINTED_ATTRIBUTE, peek())).toBe(false);
+
+    await arrive(BATTLEMENTS);
+    await pass(50);
     expect(tile(BATTLEMENTS)).toHaveAttribute(LANDING_ATTRIBUTE);
+    // The copier skips live parts: the Aura stays on the tile and appears once across the tile and the slide.
+    expect(tile(BATTLEMENTS).querySelectorAll("[data-attach-peek]")).toHaveLength(1);
+    expect(peek().contains(tile(RANCOR))).toBe(true);
     expect(copy(BATTLEMENTS)!.textContent).toContain("Hanweir, the Writhing Township");
     expect(copy(BATTLEMENTS)!.textContent).not.toContain("Rancor");
+    expect(copy(BATTLEMENTS)!.querySelector("[data-attach-peek]")).toBeNull();
     expect(hiddenBy(LANDING_ATTRIBUTE, peek())).toBe(false);
     expect(movedWith(tile(RANCOR))).toEqual([]);
   });
