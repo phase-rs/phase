@@ -3962,6 +3962,25 @@ pub(super) fn graveyard_change_of_cost_node(node: &AbilityCost) -> GraveyardChan
     }
 }
 
+/// Whether this mana ability can sacrifice its own source as it resolves: the
+/// depletion lands and Gemstone Mine ("If there are no depletion counters on this
+/// land, sacrifice it"). They are the only printed mana abilities whose effect,
+/// rather than cost, puts a card into a graveyard. The condition isn't judged.
+pub(super) fn may_sacrifice_source_on_resolution(ability: &AbilityDefinition) -> bool {
+    std::iter::successors(ability.sub_ability.as_deref(), |link| {
+        link.sub_ability.as_deref()
+    })
+    .any(|link| {
+        matches!(
+            &*link.effect,
+            Effect::Sacrifice {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        )
+    })
+}
+
 fn takes_cards_from_graveyard(ability: &AbilityDefinition) -> bool {
     let mut takes = false;
     if let Some(cost) = &ability.cost {

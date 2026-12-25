@@ -21,8 +21,11 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::TargetRef;
-use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, ManaChoice, PayCostKind, WaitingFor};
+use engine::types::actions::{AlternativeCastDecision, GameAction};
+use engine::types::counter::parse_counter_type;
+use engine::types::game_state::{
+    CastPaymentMode, CastingVariant, ManaChoice, PayCostKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionOpportunityResponse, InteractionPresentationSurface, InteractionResponseSpec,
@@ -88,6 +91,14 @@ fn board_with<T>(
 }
 
 impl Board {
+    /// `land` untapped with exactly `count` counters, as after some turns of use.
+    fn ready_with_counters(&mut self, land: ObjectId, counter: &str, count: u32) {
+        let land = self.runner.state_mut().objects.get_mut(&land).unwrap();
+        land.tapped = false;
+        land.counters_mut(Reader::Outside)
+            .insert(parse_counter_type(counter), count);
+    }
+
     fn activation(&self, payment_mode: CastPaymentMode) -> GameAction {
         GameAction::ActivateAbility {
             source_id: self.source,
@@ -1239,6 +1250,249 @@ fn winter_does_not_count_lions_eye_diamond() {
         assert_eq!(b.x_range(), (0, 0), "hand: {hand:?}");
         b.refuses(GameAction::ChooseX { value: 1 });
     }
+}
+
+/// `size` after a -`by`/-`by` effect.
+fn smaller((power, toughness): (Option<i32>, Option<i32>), by: i32) -> (Option<i32>, Option<i32>) {
+    (power.map(|n| n - by), toughness.map(|n| n - by))
+}
+
+/// CR 605.3b: Peat Bog ("{T}, Remove a depletion counter from this land: Add {B}{B}. If there are no
+/// depletion counters on this land, sacrifice it.") and the lands like it are sacrificed as the mana
+/// ability resolves, before Necropolis Fiend's exile is paid.
+#[test]
+fn necropolis_fiend_exiles_the_depletion_land_that_paid_for_him() {
+    for (land, counter) in [
+        ("Peat Bog", "depletion"),
+        ("Hickory Woodlot", "depletion"),
+        ("Remote Farm", "depletion"),
+        ("Sandstone Needle", "depletion"),
+        ("Saprazzan Skerry", "depletion"),
+        ("Gemstone Mine", "mining"),
+    ] {
+        let depletion_board = |counters: u32| {
+            let (mut b, extra) = board_with(FIEND, &[], &[], |s| permanents(s, &[land]));
+            b.ready_with_counters(extra[0], counter, counters);
+            (b, extra[0])
+        };
+        let (mut b, id) = depletion_board(1);
+        let before = b.size(b.source);
+        b.activate();
+        assert_eq!(b.x_range(), (0, 1), "{land}");
+        b.choose_x(1);
+        assert_eq!(b.exile_prompt(), (vec![id], 1), "{land}");
+        b.exile(&[id]);
+        b.resolve();
+        assert_eq!(b.zones(&[id]), [Zone::Exile], "{land}");
+        assert_eq!(b.size(b.source), smaller(before, 1), "{land}");
+
+        // With a counter left, the land stays on the battlefield.
+        let (mut b, _) = depletion_board(2);
+        b.activate();
+        assert_eq!(b.x_range(), (0, 0), "{land} with two counters");
+    }
+}
+
+/// When automatic payment taps a Swamp instead, the mana window opens for the Bog.
+#[test]
+fn necropolis_fiend_opens_the_mana_window_for_peat_bog() {
+    let (mut b, extra) = board_with(FIEND, &[], &[], |s| permanents(s, &["Swamp", "Peat Bog"]));
+    let bog = extra[1];
+    b.ready_with_counters(bog, "depletion", 1);
+    let before = b.size(b.source);
+    b.activate();
+    assert_eq!(b.x_range(), (0, 1));
+    b.choose_x(1);
+    if b.zones(&[bog]) == [Zone::Battlefield] {
+        b.make_mana(bog, "Add {B}{B}", ManaType::Black, None);
+        b.pass();
+    }
+    assert_eq!(b.exile_prompt(), (vec![bog], 1));
+    b.exile(&[bog]);
+    b.resolve();
+    assert_eq!(b.size(b.source), smaller(before, 1));
+}
+
+/// CR 712.8a: Treasure Cove is Treasure Map again in the graveyard, an artifact card. Squandered
+/// Resources: "Sacrifice a land: Add one mana of any type the sacrificed land could produce."
+#[test]
+fn winter_exiles_the_treasure_map_behind_treasure_cove() {
+    let mana = [
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Blue,
+        ManaType::Black,
+    ];
+    let (mut b, extra) = board_with(WINTER, &[], &mana, |s| {
+        let extra = permanents(s, &["Treasure Map", "Squandered Resources"]);
+        s.with_counter(extra[0], parse_counter_type("landmark"), 2);
+        extra
+    });
+    let [map, squandered] = extra[..] else {
+        unreachable!()
+    };
+    let transform = b.mana_ability(map, "Scry 1");
+    b.runner
+        .act(transform)
+        .expect("Treasure Map can be activated");
+    b.runner.advance_until_stack_empty();
+    assert!(b.runner.state().objects[&map].transformed);
+    assert_eq!(b.runner.state().objects[&map].name, "Treasure Cove");
+    assert_eq!(b.mana_left(), 3);
+
+    b.activate_manually();
+    assert_eq!(b.x_range(), (0, 1));
+    b.choose_x(1);
+    b.make_mana(
+        squandered,
+        "Sacrifice a land",
+        ManaType::Colorless,
+        Some(map),
+    );
+    b.pass();
+    assert_eq!(b.exile_prompt(), (vec![map], 1));
+    assert_eq!(b.runner.state().objects[&map].name, "Treasure Map");
+    b.exile(&[map]);
+    b.resolve();
+    assert_eq!(b.zones(&[map]), [Zone::Exile]);
+}
+
+/// CR 113.7a: Ludevic's ability has no {T}, so nothing needs him on the battlefield. Phyrexian Altar
+/// ("Sacrifice a creature: Add one mana of any color.") turns him into the sixth mana and the second
+/// creature card.
+#[test]
+fn ludevic_exiles_himself_after_a_sacrifice() {
+    let (mut b, altar) = board_with(LUDEVIC, &["Grizzly Bears"], &LUDEVIC_X2[1..], |s| {
+        s.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db())
+    });
+    let (ludevic, bears) = (b.source, b.graveyard[0]);
+    b.activate();
+    assert_eq!(b.x_range(), (1, 2));
+    b.choose_x(2);
+    b.make_mana(altar, "Sacrifice a creature", ManaType::Red, Some(ludevic));
+    b.pass();
+    let (mut offered, count) = b.exile_prompt();
+    offered.sort_unstable();
+    let mut both = vec![ludevic, bears];
+    both.sort_unstable();
+    assert_eq!((offered, count), (both.clone(), 2));
+    b.exile(&both);
+    b.resolve();
+    assert_eq!(b.zones(&[ludevic, bears]), [Zone::Exile; 2]);
+    let card = &b.runner.state().objects[&ludevic];
+    assert!(!card.transformed);
+    assert_eq!(card.name, LUDEVIC);
+}
+
+/// Necropolis Fiend must still be untapped on the battlefield to pay {T}.
+#[test]
+fn necropolis_fiend_does_not_count_himself() {
+    let (mut b, _) = board_with(FIEND, &[], &[ManaType::Black], |s| {
+        permanents(s, &["Phyrexian Altar"])
+    });
+    b.activate();
+    assert_eq!(b.x_range(), (0, 0));
+}
+
+/// CR 730.3: a merged creature is put into the graveyard as each of its cards.
+#[test]
+fn necropolis_fiend_exiles_both_cards_of_a_merged_creature() {
+    let mana = [
+        ManaType::Colorless,
+        ManaType::Green,
+        ManaType::Green,
+        ManaType::Colorless,
+    ];
+    let (mut b, (bears, altar, gemrazer)) = board_with(FIEND, &[], &mana, |s| {
+        (
+            s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db()),
+            s.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db()),
+            s.add_real_card(P0, "Gemrazer", Zone::Hand, db()),
+        )
+    });
+    engine::game::rehydrate_game_from_card_db(b.runner.state_mut(), db());
+    b.runner
+        .cast(gemrazer)
+        .casting_variant(CastingVariant::Mutate)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(bears)
+        .commit();
+    b.runner.advance_until_stack_empty();
+    b.runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: engine::game::merge::MergeSide::Top,
+        })
+        .expect("Gemrazer merges with Grizzly Bears");
+    b.runner.advance_until_stack_empty();
+    assert_eq!(b.runner.state().objects[&bears].merged_components.len(), 2);
+    assert_eq!(b.mana_left(), 1);
+
+    let before = b.size(b.source);
+    b.activate();
+    assert_eq!(b.x_range(), (0, 2));
+    b.choose_x(2);
+    b.choose_target(b.source);
+    b.make_mana(altar, "Sacrifice a creature", ManaType::Black, Some(bears));
+    b.pass();
+    let (mut offered, count) = b.exile_prompt();
+    offered.sort_unstable();
+    let mut both = vec![bears, gemrazer];
+    both.sort_unstable();
+    assert_eq!((offered, count), (both.clone(), 2));
+    b.exile(&both);
+    b.resolve();
+    assert_eq!(b.size(b.source), smaller(before, 2));
+}
+
+/// An ability activated from the graveyard may exile its own card, unless its cost says "other".
+#[test]
+fn an_ability_exiles_its_own_card_unless_the_cost_says_other() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let titan = scenario.add_real_card(P0, "Salvage Titan", Zone::Graveyard, db());
+    let artifacts: Vec<ObjectId> = (0..3)
+        .map(|_| scenario.add_real_card(P0, "Sol Ring", Zone::Graveyard, db()))
+        .collect();
+    let mut b = Board {
+        runner: scenario.build(),
+        source: titan,
+        graveyard: artifacts.clone(),
+    };
+    b.activate();
+    let (offered, count) = b.exile_prompt();
+    assert_eq!((offered.len(), count), (4, 3));
+    assert!(offered.contains(&titan));
+    let paid = [titan, artifacts[0], artifacts[1]];
+    b.exile(&paid);
+    b.resolve();
+    assert_eq!(b.zones(&paid), [Zone::Exile; 3]);
+    assert_eq!(b.zones(&artifacts[2..]), [Zone::Graveyard]);
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let dragon = scenario
+        .add_creature_to_graveyard(P0, "Bone Dragon", 5, 4)
+        .from_oracle_text(
+            "Flying\n{3}{B}{B}, Exile seven other cards from your graveyard: Return this card from \
+             your graveyard to the battlefield tapped.",
+        )
+        .id();
+    let others: Vec<ObjectId> = (0..8)
+        .map(|_| scenario.add_real_card(P0, "Sol Ring", Zone::Graveyard, db()))
+        .collect();
+    scenario.with_mana_pool(
+        P0,
+        [ManaType::Black; 5]
+            .map(|kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
+            .to_vec(),
+    );
+    let mut b = Board {
+        runner: scenario.build(),
+        source: dragon,
+        graveyard: others.clone(),
+    };
+    b.activate();
+    assert_eq!(b.exile_prompt(), (others, 7));
 }
 
 /// Listing the legal actions never searches the mana window: the copies it makes don't grow with the

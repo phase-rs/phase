@@ -34017,15 +34017,36 @@ pub(crate) fn find_eligible_reveal_targets(
     find_eligible_hand_cost_targets(state, player, source, granting_object, Some(filter))
 }
 
+/// Whether the object whose cost exiles cards from a graveyard can be one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExileCostSource {
+    /// CR 601.2a: a spell being cast is on the stack, not in the graveyard.
+    Spell,
+    /// CR 113.7a + CR 602.2a: the ability is on the stack independently of its
+    /// source, so a source that has reached the graveyard is a card like any other
+    /// there. "Other" in the cost excludes it through the cost's filter.
+    Ability,
+}
+
+impl ExileCostSource {
+    pub(super) fn of(pending: &PendingCast) -> Self {
+        match pending.activation_ability_index {
+            Some(_) => Self::Ability,
+            None => Self::Spell,
+        }
+    }
+}
+
 /// CR 601.2b + CR 601.2h: Eligible cards for an `AbilityCost::Exile` payment
 /// whose `zone` is `Hand` (pitch spells) or `Graveyard` (escape, CR 702.138a).
-/// The cast source itself is never eligible. The cost's `TargetFilter` is
+/// `source_card` says whether `source` itself is eligible in the graveyard. The cost's `TargetFilter` is
 /// applied uniformly in both branches — escape today carries no filter, but
 /// any future graveyard-source exile cost with a filter relies on this.
 pub(crate) fn find_eligible_exile_for_cost_targets(
     state: &GameState,
     player: PlayerId,
     source: ObjectId,
+    source_card: ExileCostSource,
     granting_object: Option<ObjectIncarnationRef>,
     zone: ExileCostSourceZone,
     filter: Option<&TargetFilter>,
@@ -34050,7 +34071,7 @@ pub(crate) fn find_eligible_exile_for_cost_targets(
                         .iter()
                         .copied()
                         .filter(|&id| {
-                            id != source
+                            (id != source || source_card == ExileCostSource::Ability)
                                 && filter_ref.is_none_or(|f| {
                                     super::filter::matches_target_filter(state, id, f, &ctx)
                                 })
@@ -36825,14 +36846,17 @@ pub(super) struct ExileWindowSearch {
     conclusive: bool,
     /// The cards that could pay the exile, wherever they are now.
     payers: HashSet<ObjectId>,
+    /// The source, if the cost still needs it in place ({T}).
+    reserved: HashSet<ObjectId>,
 }
 
 impl ExileWindowSearch {
-    pub(super) fn new(copies: u32, payers: HashSet<ObjectId>) -> Self {
+    pub(super) fn new(copies: u32, payers: HashSet<ObjectId>, reserved: HashSet<ObjectId>) -> Self {
         Self {
             remaining_copies: copies,
             conclusive: true,
             payers,
+            reserved,
         }
     }
 
@@ -37452,7 +37476,7 @@ fn manual_activation_untap_witness_successors(
             // a simulation copies the game too, and the activation below
             // succeeds or fails by itself.
             WitnessSearch::GraveyardExile(exile) => {
-                if src == outer_source
+                if exile.reserved.contains(&src)
                     || super::mana_sources::mana_window_use(
                         witness,
                         player,
@@ -38244,13 +38268,13 @@ impl ExileWindowKey {
     }
 }
 
-/// CR 601.2g: use every mana ability on this (already copied) `board` that only
-/// sacrifices its own source, a card in `payers`, so those cards are in the
-/// graveyard when costs are paid. The mana isn't needed, so any color does.
+/// CR 601.2g: use every mana ability on this (already copied) `board` that
+/// sacrifices its own source, a card in `payers`, as its cost or as it resolves, so
+/// those cards are in the graveyard when costs are paid. The mana isn't needed, so
+/// any color does.
 pub(super) fn sacrifice_remaining_payers(
     board: &mut GameState,
     player: PlayerId,
-    source_id: ObjectId,
     search: &mut ExileWindowSearch,
 ) {
     let gates = super::mana_abilities::ManaActivationGates::compute_for(
@@ -38258,9 +38282,9 @@ pub(super) fn sacrifice_remaining_payers(
         super::mana_abilities::ManaActivationPurpose::Explicit,
     );
     for (id, index, ability) in witness_mana_ability_candidates(board, player) {
-        if id == source_id
-            || !search.payers.contains(&id)
-            || !super::mana_sources::has_unambiguous_self_sacrifice_component(&ability.cost)
+        if !search.payers.contains(&id)
+            || !(super::mana_sources::has_unambiguous_self_sacrifice_component(&ability.cost)
+                || super::mana_sources::may_sacrifice_source_on_resolution(&ability))
             || !super::mana_abilities::mana_ability_ready_without_simulation_gated(
                 board,
                 player,
@@ -41460,6 +41484,7 @@ fn activate_with_cost_carrier_inner(
                     state,
                     player,
                     source_id,
+                    ExileCostSource::Ability,
                     ability_def.granting_object,
                     narrow_zone,
                     filter,

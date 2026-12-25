@@ -2904,8 +2904,8 @@ fn tighten_activation_tap_x_max(
 struct GraveyardExileSupply {
     /// The cards that match now.
     present: Vec<ObjectId>,
-    /// The other cards that match and that the cost of one of the player's mana
-    /// abilities could put into the graveyard first.
+    /// The other cards that match and that one of the player's mana abilities could
+    /// put into the graveyard first, as its cost or as it resolves.
     arrivals: Vec<ObjectId>,
     /// Every card that is, or could be put, there, matching or not.
     cards_in_reach: usize,
@@ -2921,18 +2921,20 @@ impl GraveyardExileSupply {
 }
 
 /// CR 601.2g + CR 605.3a: read [`GraveyardExileSupply`] from the board, without
-/// copying it. `filter` is the leg's, with X in it or bound.
+/// copying it. `filter` is the leg's, with X in it or bound. `reserved` holds the
+/// source if the cost still needs it in place.
 fn graveyard_exile_supply(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
+    reserved: &HashSet<ObjectId>,
     granting_object: Option<ObjectIncarnationRef>,
     filter: Option<&TargetFilter>,
 ) -> GraveyardExileSupply {
     let mut reachable: Vec<ObjectId> = Vec::new();
     let mut window_exiles = false;
     for (id, _, ability) in super::casting::witness_mana_ability_candidates(state, player) {
-        let Some(cost) = ability.cost.as_ref().filter(|_| id != source_id) else {
+        let Some(cost) = ability.cost.as_ref().filter(|_| !reserved.contains(&id)) else {
             continue;
         };
         // CR 118.3 + CR 302.6: a source that can't be tapped now can't pay {T}.
@@ -2952,33 +2954,43 @@ fn graveyard_exile_supply(
                 mana_sources::GraveyardChange::Unchanged => {}
             },
         );
+        // CR 605.3b: the ability resolves at once, still before costs are paid.
+        if mana_sources::may_sacrifice_source_on_resolution(&ability) {
+            reachable.push(id);
+        }
     }
+    reachable.retain(|id| !reserved.contains(id));
+    // CR 730.3: a merged permanent is put there as each of its components.
+    let mut reachable: Vec<ObjectId> = reachable
+        .into_iter()
+        .flat_map(|id| match state.objects.get(&id) {
+            Some(object) if !object.merged_components.is_empty() => {
+                object.merged_components.clone()
+            }
+            _ => vec![id],
+        })
+        .collect();
     reachable.sort_unstable();
     reachable.dedup();
     // CR 400.3: objects go to their owners' graveyards.
     // CR 111.8: a token there can't move again to pay the exile cost.
-    reachable.retain(|&id| {
-        id != source_id
-            && state
-                .objects
-                .get(&id)
-                .is_some_and(|object| !object.is_token && object.owner == player)
+    reachable.retain(|id| {
+        state.objects.get(id).is_some_and(|object| {
+            // CR 730.2d: a merged permanent's own card may be under a token.
+            !object.pre_merge_is_token.unwrap_or(object.is_token) && object.owner == player
+        })
     });
 
     let present = super::casting::find_eligible_exile_for_cost_targets(
         state,
         player,
         source_id,
+        super::casting::ExileCostSource::Ability,
         granting_object,
         ExileCostSourceZone::Graveyard,
         filter,
     );
-    let cards_in_reach = reachable.len()
-        + state
-            .graveyard_of(player)
-            .iter()
-            .filter(|&&id| id != source_id)
-            .count();
+    let cards_in_reach = reachable.len() + state.graveyard_of(player).len();
     let filter = super::cost_payability::cost_filter_before_x_announcement(filter);
     let ctx = super::filter::FilterContext::from_source_with_controller(source_id, player)
         .with_granting_object(granting_object);
@@ -2986,7 +2998,7 @@ fn graveyard_exile_supply(
         filter.as_ref().is_none_or(|filter| {
             super::filter::matches_target_filter_on_object(
                 state,
-                &as_graveyard_card(&state.objects[id]),
+                &as_graveyard_card(state, *id),
                 filter,
                 &ctx,
             )
@@ -3000,10 +3012,17 @@ fn graveyard_exile_supply(
     }
 }
 
-/// CR 400.7: `object` as the card it is in its owner's graveyard, without what
-/// changes it where it is now (an animated land isn't a creature card there).
-fn as_graveyard_card(object: &super::game_object::GameObject) -> super::game_object::GameObject {
-    let mut card = object.clone();
+/// CR 400.7 + CR 712.8a: `id` as the card it is in its owner's graveyard, with that
+/// zone's face and without what changes it where it is now (an animated land isn't a
+/// creature card there).
+fn as_graveyard_card(state: &GameState, id: ObjectId) -> super::game_object::GameObject {
+    let mut card = state.objects[&id].clone();
+    super::zones::restore_card_face_on_exit(
+        &mut card,
+        state.card_identity_rules,
+        Zone::Battlefield,
+        Zone::Graveyard,
+    );
     card.revert_layered_characteristics_to_base();
     // allow-raw-zone: a detached copy for filter matching; the object itself does not move.
     card.zone = Zone::Graveyard;
@@ -3045,23 +3064,21 @@ impl GraveyardExileX<'_> {
     ) -> Option<(u32, u32)> {
         let (highest, mut paid) = self.pay_highest(board, search)?;
         let source_id = self.pending.object_id;
-        super::casting::sacrifice_remaining_payers(&mut paid, self.player, source_id, search);
-        let source_in_place = paid.objects.get(&source_id).map(|object| object.zone)
-            == board.objects.get(&source_id).map(|object| object.zone);
-        if !source_in_place
-            || !super::casting::activation_cost_source_rotation_payable(
-                &paid,
-                self.player,
-                source_id,
-                self.residual,
-            )
-        {
+        super::casting::sacrifice_remaining_payers(&mut paid, self.player, search);
+        // CR 113.7a: only a {T} still to be paid needs the source.
+        if !super::casting::activation_cost_source_rotation_payable(
+            &paid,
+            self.player,
+            source_id,
+            self.residual,
+        ) {
             return None;
         }
         let cards = super::casting::find_eligible_exile_for_cost_targets(
             &paid,
             self.player,
             source_id,
+            super::casting::ExileCostSource::Ability,
             self.pending.ability.context.granting_object,
             ExileCostSourceZone::Graveyard,
             self.filter,
@@ -3143,6 +3160,7 @@ impl GraveyardExileX<'_> {
                 board,
                 self.player,
                 self.pending.object_id,
+                super::casting::ExileCostSource::Ability,
                 self.pending.ability.context.granting_object,
                 ExileCostSourceZone::Graveyard,
                 self.filter,
@@ -3264,10 +3282,13 @@ fn graveyard_exile_x_range(
         return unchanged;
     }
     let filter = super::casting::find_non_self_exile(exile).and_then(|(_, _, filter)| filter);
+    let excluded =
+        super::casting::ability_mana_payment_excluded_sources(residual, pending.object_id);
     let supply = graveyard_exile_supply(
         state,
         player,
         pending.object_id,
+        &excluded,
         pending.ability.context.granting_object,
         filter,
     );
@@ -3295,7 +3316,7 @@ fn graveyard_exile_x_range(
         let arriving = supply
             .arrivals
             .iter()
-            .map(|id| as_graveyard_card(&state.objects[id]).effective_mana_value());
+            .map(|id| as_graveyard_card(state, *id).effective_mana_value());
         present
             .chain(arriving)
             .filter(|x| (floor..=mana_max).contains(x))
@@ -3321,7 +3342,7 @@ fn graveyard_exile_x_range(
         .chain(&supply.arrivals)
         .copied()
         .collect();
-    let mut search = super::casting::ExileWindowSearch::new(copies, payers);
+    let mut search = super::casting::ExileWindowSearch::new(copies, payers, excluded.clone());
     let query = GraveyardExileX {
         player,
         pending,
@@ -3331,8 +3352,6 @@ fn graveyard_exile_x_range(
         supply,
         candidates,
     };
-    let excluded =
-        super::casting::ability_mana_payment_excluded_sources(residual, pending.object_id);
     if mana_sources::mana_window_may_be_underused(state, player, &excluded, &query.supply.arrivals)
     {
         search.mark_inconclusive();
@@ -12810,6 +12829,7 @@ fn surface_next_interactive_activation_cost_leg(
             state,
             player,
             source_id,
+            super::casting::ExileCostSource::Ability,
             granting_object,
             zone,
             filter,
@@ -14410,6 +14430,9 @@ fn graveyard_exile_mana_values<'a>(
         state,
         player,
         source_id,
+        // Read before X is announced, when a spell being cast may still be in the
+        // graveyard and an ability's source can't have reached it yet.
+        super::casting::ExileCostSource::Spell,
         granting_object,
         ExileCostSourceZone::Graveyard,
         Some(filter),
@@ -17613,6 +17636,7 @@ fn pay_additional_cost_with_source(
             state,
             player,
             pending.object_id,
+            super::casting::ExileCostSource::of(&pending),
             pending.ability.context.granting_object,
             zone,
             Some(filter),
@@ -18177,6 +18201,7 @@ fn pay_additional_cost_with_source(
                 state,
                 player,
                 pending.object_id,
+                super::casting::ExileCostSource::of(&pending),
                 pending.ability.context.granting_object,
                 narrow_zone,
                 filter.as_ref(),
@@ -18883,6 +18908,8 @@ fn additional_cost_x_max(
                     state,
                     player,
                     source_id,
+                    // As in `graveyard_exile_mana_values`.
+                    super::casting::ExileCostSource::Spell,
                     granting_object,
                     ExileCostSourceZone::Graveyard,
                     filter.as_ref(),
@@ -19207,6 +19234,7 @@ pub(crate) fn activation_cost_is_payable_after_x_choice(
                 state,
                 player,
                 source_id,
+                super::casting::ExileCostSource::Ability,
                 granting_object,
                 ExileCostSourceZone::Graveyard,
                 filter.as_ref(),
@@ -19218,6 +19246,8 @@ pub(crate) fn activation_cost_is_payable_after_x_choice(
                         state,
                         player,
                         source_id,
+                        // The announced range already keeps a source that {T} needs.
+                        &HashSet::new(),
                         granting_object,
                         filter.as_ref(),
                     );
@@ -19906,6 +19936,7 @@ fn exile_any_number_cost_reduction_capacity(
         state,
         player,
         spell_id,
+        super::casting::ExileCostSource::Spell,
         None,
         zone,
         cost_filter,
@@ -27780,6 +27811,8 @@ fn graveyard_exile_depends_on_mana_payment(
     }
     let mut depends = false;
     if let Some(residual) = &pending.activation_cost {
+        let reserved =
+            super::casting::ability_mana_payment_excluded_sources(residual, pending.object_id);
         for_each_joint_cost_leg(residual, &mut |leg| {
             if let Some((_, _, filter)) =
                 super::casting::find_non_self_exile(leg).filter(|_| is_bound_graveyard_exile(leg))
@@ -27788,6 +27821,7 @@ fn graveyard_exile_depends_on_mana_payment(
                     state,
                     player,
                     pending.object_id,
+                    &reserved,
                     pending.ability.context.granting_object,
                     filter,
                 )
