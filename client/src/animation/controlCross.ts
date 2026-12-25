@@ -43,6 +43,14 @@ export interface CardPicture {
   height: number;
 }
 
+/**
+ * How strongly a tile paints its card. A held seat (a fitting trial's still copy is up) is unpainted;
+ * its zero is that of the seat, not of the card.
+ */
+export function paintedOpacity(tile: HTMLElement): number {
+  return measureSurface(tile, { left: 0, top: 0 } as DOMRectReadOnly, (node) => node.hasAttribute("data-seat-held")).opacity;
+}
+
 export function pictureOf(tile: HTMLElement, crosses: (id: number) => boolean = () => true): CardPicture {
   const element = combatCardCopy(tile);
   const copies = element.querySelectorAll("*");
@@ -56,8 +64,7 @@ export function pictureOf(tile: HTMLElement, crosses: (id: number) => boolean = 
   Object.assign(element.style, {
     position: "absolute", left: "0", top: "0", margin: "0", width: `${width}px`, height: `${height}px`,
     transform: "none", translate: "none", rotate: "none", scale: "none", zoom: "1", visibility: "visible",
-    // A held seat (a fitting trial's still copy is up) is unpainted; its zero is that of the seat, not of the card.
-    opacity: String(measureSurface(tile, { left: 0, top: 0 } as DOMRectReadOnly, (node) => node.hasAttribute("data-seat-held")).opacity),
+    opacity: String(paintedOpacity(tile)),
   });
   return { element, width, height };
 }

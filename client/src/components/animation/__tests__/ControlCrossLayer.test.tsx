@@ -54,9 +54,11 @@ interface TileProps {
   held?: boolean;
   tapAngle?: number;
   attached?: ObjectId;
+  /** The seat on which the tile has only just mounted and still paints nothing. */
+  fadingAt?: PlayerId;
 }
 
-function Tile({ id, top = (seat) => 500 - seat * 200, grouped, held, tapAngle, attached }: TileProps) {
+function Tile({ id, top = (seat) => 500 - seat * 200, grouped, held, tapAngle, attached, fadingAt }: TileProps) {
   const object = useGameStore((s) => s.gameState?.objects[id]);
   if (!object || object.zone !== "Battlefield") return null;
   const box = `box:${id * 200},${top(object.controller)},120,90`;
@@ -67,6 +69,7 @@ function Tile({ id, top = (seat) => 500 - seat * 200, grouped, held, tapAngle, a
       data-grouped-ids={grouped}
       data-tap-angle={tapAngle}
       title={box}
+      style={object.controller === fadingAt ? { opacity: 0 } : undefined}
     >
       {grouped && <span data-permanent-count="pile">x3</span>}
       {grouped && (
@@ -278,6 +281,15 @@ describe("ControlCrossLayer", () => {
 
   it("takes the card's picture from a held seat as painted", () => {
     show(board(card(1, 0)), [{ id: 1, held: true }]);
+    commit(board(card(1, 1)), [changed(1)]);
+
+    expect(flights()).toHaveLength(1);
+    const picture = (flights()[0].firstElementChild as HTMLElement).firstElementChild as HTMLElement;
+    expect(picture.style.opacity).toBe("1");
+  });
+
+  it("flies the card it saw while the new tile is still fading in", () => {
+    show(board(card(1, 0)), [{ id: 1, fadingAt: 1 }]);
     commit(board(card(1, 1)), [changed(1)]);
 
     expect(flights()).toHaveLength(1);

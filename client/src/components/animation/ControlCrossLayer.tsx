@@ -10,6 +10,7 @@ import {
   CROSSING_ATTRIBUTE,
   crossPace,
   glided,
+  paintedOpacity,
   pictured,
   pictureOf,
   STILL_ATTRIBUTE,
@@ -133,10 +134,13 @@ export function ControlCrossLayer() {
         // The tile's own picture, with what the new side shows on it, once it has loaded.
         if (!repictured && pictured(current)) {
           current.removeAttribute(CROSSING_ATTRIBUTE);
-          const next = pictureOf(current);
-          picture.element.replaceWith(next.element);
-          picture = next;
-          repictured = true;
+          // A tile just mounted on its new side is still fading in: its picture would fly unseen.
+          if (paintedOpacity(current) >= Number(picture.element.style.opacity)) {
+            const next = pictureOf(current);
+            picture.element.replaceWith(next.element);
+            picture = next;
+            repictured = true;
+          }
         }
         if (!joinsPile) current.setAttribute(CROSSING_ATTRIBUTE, "");
         const t = Math.min(1, Math.max(0, (now - began) / duration));
