@@ -184,6 +184,32 @@ describe("free attack room: an attacker in a scrolling grid is not cut off", () 
     });
     expect(result.current.room).toBe(15);
   });
+
+  it("is not drawn again while its drawer scrolls and its step stays the same", async () => {
+    area(0, { left: 0, top: 300, right: 800, bottom: 900 });
+    const card = permanent(0, 350, 420);
+    const box = scroller(document.body, 360, 700, [card]);
+    const ref = { current: card };
+    let renders = 0;
+    const { result } = renderHook(() => {
+      renders++;
+      return useAttackRoom(ref, true, -1, 0);
+    });
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    await act(async () => { await frame(); await frame(); });
+    expect(result.current.room).toBe(60);
+    const drawn = renders;
+    // Ten scrolled frames, a pixel each: the room shrinks, the step stays the whole 30 px.
+    for (let step = 1; step <= 10; step++) {
+      await act(async () => {
+        card.getBoundingClientRect = () => new DOMRect(350, 420 - step, 100, 80);
+        box.dispatchEvent(new Event("scroll"));
+        await frame();
+      });
+      expect(attackStepPx(result.current.room, 30)).toBe(30);
+    }
+    expect(renders).toBe(drawn);
+  });
 });
 
 describe("attack step", () => {
