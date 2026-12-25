@@ -1128,6 +1128,9 @@ for (const x of [2, 10, 100]) {
     await expect(badge).toHaveText("Copy");
     const pill = copy.getByTestId("stack-controller-name-pill");
     await expect(pill).toBeVisible();
+    // No room for the name here: its glyph stands whole in the pill, with no cut-off text beside it.
+    await expect(pill).toHaveText("");
+    expect(await pill.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
     const button = copy.getByTestId("stack-controller-name");
     const [chipBox, badgeBox, pillBox, buttonBox] = await Promise.all([
       rectangle(chip), rectangle(badge), rectangle(pill), rectangle(button),
@@ -1155,18 +1158,20 @@ for (const x of [2, 10, 100]) {
   });
 }
 
-// Card sizes of a 1440 px window. The wider card has room for the mana beside X, the other hasn't.
-for (const { below, size, chipText } of [
-  { below: false, size: [204, 285], chipText: "X=2 \u00b7 4 mana" },
-  { below: true, size: [166, 232], chipText: "X=2" },
+// From 160px of card the X chip stands beside the name, from 200px the mana spent stands in it.
+for (const { below, viewport, widths, chipText } of [
+  { below: false, viewport: { width: 2560, height: 1440 }, widths: [200, 400], chipText: "X=2 \u00b7 4 mana" },
+  { below: false, viewport: { width: 1440, height: 820 }, widths: [160, 199], chipText: "X=2" },
+  { below: true, viewport: { width: 1440, height: 820 }, widths: [130, 159], chipText: "X=2" },
 ]) {
-  test(`a covered Braingeyser copy keeps its X, its controller's name and its Copy badge on a ${size[0]}px card`, async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 820 });
+  test(`a covered Braingeyser copy keeps its X, its controller's name and its Copy badge on a card ${widths.join(" to ")}px wide`, async ({ page }) => {
+    await page.setViewportSize(viewport);
     const { state, copyId } = braingeyserCopyState(2, below);
     await loadBoard(page, { custom: { state, count: state.stack.length }, scale: 1 });
     const copy = page.locator(`[data-stack-entry="${copyId}"]`);
     const card = await rectangle(copy);
-    expect([card.width, card.height].map(Math.round)).toEqual(size);
+    expect(card.width).toBeGreaterThanOrEqual(widths[0]!);
+    expect(card.width).toBeLessThanOrEqual(widths[1]!);
     const chip = copy.getByTestId("stack-x-badge");
     await expect(chip).toHaveText(chipText);
     const pill = copy.getByTestId("stack-controller-name-pill");

@@ -39,7 +39,7 @@ import {
   stackCalloutFontPx, stackCalloutWidthPx, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
   stackNameTagMaxWidthInRowPx, stackNameTagMaxWidthStyle, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
   stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx, stackCopyTagTopPx, stackCornerBadgeStyle, stackCopyBadgeColumnBottomPx,
-  stackCalloutToggleBox, stackCalloutToggleHitBox, stackNameTagLeftPx, stackSpellTargetsLeftPx, stackSpellTargetsRightInsetPx, stackToggleClearRightPx, STACK_NAME_TAG_LEFT_PX,
+  stackCalloutToggleBox, stackCalloutToggleHitBox, stackNameTagLeftPx, stackSpellTargetsLeftPx, stackSpellTargetsRightInsetPx, stackToggleClearRightPx, STACK_NAME_TAG_LEFT_PX, STACK_TIGHT_PAD_X_PX,
 } from "./stackLayout.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
@@ -910,7 +910,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   );
 
   // On a narrow covered copy the row has no room for the X chip, a 44px button and the tag side
-  // by side: the chip goes into the button, and the tag gives up half its side padding.
+  // by side: the chip goes into the button in the smaller chip text, the tag gives up half its side
+  // padding, and on the narrowest cards the name is its glyph alone; a tap on the button still tells it.
   const copyChipInRow = copyTagInRow && xValue !== undefined && cardSize.width < 160;
   // No card represents a copy: say so for as long as it is on the stack.
   const copyTag = isSpellCopy && (
@@ -936,8 +937,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         marginTop: insideButton ? 0 : stackNameTagPillOffsetPx(cardSize.height),
         height: stackNameTagPillHeightPx(cardSize.height),
         minWidth: stackNameTagPillHeightPx(cardSize.height),
-        paddingInline: stackNameTagPadXPx(cardSize.height),
-        fontSize: stackNameTagFontPx(cardSize.height),
+        paddingInline: insideButton ? STACK_TIGHT_PAD_X_PX : stackNameTagPadXPx(cardSize.height),
+        fontSize: insideButton ? stackChipFontPx(cardSize.height) : stackNameTagFontPx(cardSize.height),
         lineHeight: `${stackNameTagPillHeightPx(cardSize.height)}px`,
       }}
       title={xChipText}
@@ -962,7 +963,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         setShowControllerName((shown) => !shown);
       }}
       onBlur={() => setShowControllerName(false)}
-      className={`group z-20 flex items-start bg-transparent p-0 outline-none ${copyChipInRow && inRow ? "gap-1" : ""} ${inRow ? `${held ? "pointer-events-none" : "pointer-events-auto"} relative min-w-0` : "absolute"}`}
+      className={`group z-20 flex items-start bg-transparent p-0 outline-none ${copyChipInRow && inRow ? "gap-0.5" : ""} ${inRow ? `${held ? "pointer-events-none" : "pointer-events-auto"} relative min-w-0` : "absolute"}`}
       style={{
         ...(inRow ? (isSpellCopy && !copyChipInRow ? { maxWidth: stackNameTagMaxWidthInRowPx(cardSize.width, cardSize.height) } : {}) : {
           left: nameTagLeft,
@@ -977,7 +978,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       }}
     >
       {copyChipInRow && inRow && xChip(true)}
-      <ControllerNamePill cardSize={cardSize} seatColor={seatColor} name={controllerName} />
+      <ControllerNamePill cardSize={cardSize} seatColor={seatColor} name={controllerName} tight={copyChipInRow && inRow} />
     </button>
   );
   return (
@@ -1270,7 +1271,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           A copy's name stays in the row when nothing covers it, so its button keeps the focus. */}
       {xValue === undefined && !isSpellCopy ? nameTagButton(false) : (
         <div
-          className="pointer-events-none absolute z-20 flex items-start gap-1"
+          className={`pointer-events-none absolute z-20 flex items-start ${copyChipInRow ? "gap-0.5" : "gap-1"}`}
           style={{
             left: nameTagLeft,
             top: stackNameTagHitTopPx(cardSize.height),
@@ -1278,8 +1279,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             // The X chip never shrinks; the name truncates only past the card's width less both
             // margins. Only a spell has an X chip (the paid snapshot is a cast's), and a spell's
             // row has no bolt to clear, so this is main's calc(100% - 14px).
-            // The copy tag stands 4px from the card's right edge.
-            ...(copyTagInRow ? { width: `calc(100% - ${nameTagLeft + 4}px)` } : { maxWidth: nameRowMaxWidth }),
+            // The copy tag stands 4px from the card's right edge, 2px in the crowded row.
+            ...(copyTagInRow ? { width: `calc(100% - ${nameTagLeft + (copyChipInRow ? 2 : 4)}px)` } : { maxWidth: nameRowMaxWidth }),
           }}
         >
           {xValue !== undefined && !copyChipInRow && xChip(false)}

@@ -20,6 +20,10 @@ const NAME_TAG_MAX_WIDTH_BASE_PX = 80;
 /** The pill's row is never wider than this share of its card. */
 export const STACK_NAME_TAG_CARD_WIDTH_SHARE = 0.65;
 export const STACK_NAME_TAG_HIT_PX = 44;
+/** Side padding of the pills in a narrow covered copy's row, where X, name and Copy tag share about 100px. */
+export const STACK_TIGHT_PAD_X_PX = 3;
+/** On a card narrower than this, that row leaves no room for a readable piece of the name. */
+export const STACK_TIGHT_NAME_MIN_CARD_WIDTH_PX = 130;
 const NAME_TAG_CLEARANCE_PX = 4;
 // Where the printed title bar ends, as a share of the card's height (measured on real art at
 // 156, 335 and 570px: 0.11 to 0.12; 0.125 keeps a few pixels of margin).
