@@ -2288,4 +2288,69 @@ describe("PackDisplay local workspace controller", () => {
     expect(screen.queryByText(/^Pack \d+ Pick \d+$/)).not.toBeInTheDocument();
     expect(screen.queryByText(/in your queue/)).not.toBeInTheDocument();
   });
+
+  it("reports_hovered_and_focused_pack_cards_and_clears_hover_when_the_pack_step_advances", () => {
+    const onPackCardHover = vi.fn();
+    const firstCard = packCard("pk-a");
+    const secondCard = packCard("pk-b");
+    const baseView = {
+      status: "Drafting",
+      kind: "QuickDraft",
+      current_pack_number: 0,
+      pick_number: 0,
+      pass_direction: "Left",
+      current_pack: [firstCard, secondCard],
+      required_pick_count: 1,
+      pool: [],
+      draft_effects: [],
+      pool_groups: {
+        color_groups: [], type_groups: [], cmc_groups: [], rarity_groups: [],
+        type_filter_options: [], color_filter_options: [],
+        color_counts: { white: 0, blue: 0, black: 0, red: 0, green: 0 },
+        workspace_capabilities: { rarity_group_order: null },
+        workspace_row_classification: { creature_instance_ids: [], noncreature_instance_ids: [] },
+      },
+      seats: [],
+      cards_per_pack: 15,
+      pack_count: 3,
+      min_deck_size: 40,
+      addable_cards: [],
+      timer_remaining_ms: null,
+      standings: [],
+      current_round: 0,
+      tournament_format: "Swiss",
+      pod_policy: "Casual",
+      pairings: [],
+      match_config: { match_type: "Bo1" },
+    } as unknown as DraftPlayerView;
+
+    const { rerender } = render(
+      <PackDisplay
+        controller={controller({ view: baseView })}
+        presentation={{ packScale: 1, setPackScale: vi.fn() }}
+        onCardHover={vi.fn()}
+        onPackCardHover={onPackCardHover}
+      />,
+    );
+
+    const cardButton = screen.getByRole("button", { name: firstCard.name });
+    fireEvent.mouseEnter(cardButton.closest("[data-instance-id]")!);
+    expect(onPackCardHover).toHaveBeenLastCalledWith(firstCard);
+    fireEvent.mouseLeave(cardButton.closest("[data-instance-id]")!);
+    expect(onPackCardHover).toHaveBeenLastCalledWith(null);
+
+    fireEvent.focus(cardButton);
+    expect(onPackCardHover).toHaveBeenLastCalledWith(firstCard);
+
+    // Advancing the pick clears any active hover even if the card unmounts without onBlur/onMouseLeave.
+    rerender(
+      <PackDisplay
+        controller={controller({ view: { ...baseView, pick_number: 1, current_pack: [secondCard] } })}
+        presentation={{ packScale: 1, setPackScale: vi.fn() }}
+        onCardHover={vi.fn()}
+        onPackCardHover={onPackCardHover}
+      />,
+    );
+    expect(onPackCardHover).toHaveBeenLastCalledWith(null);
+  });
 });

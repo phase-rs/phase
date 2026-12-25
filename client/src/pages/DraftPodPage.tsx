@@ -58,6 +58,7 @@ import {
 } from "../components/draft/workspace/workspacePreferences";
 import { useDraftWorkspacePreferences } from "../components/draft/workspace/useDraftWorkspacePreferences";
 import { DraftWorkspace } from "../components/draft/workspace/DraftWorkspace";
+import { resolveCandidatePackCards } from "../components/draft/workspace/useWorkspaceDeckAnalysis";
 import type { WorkspaceOrderingSnapshot } from "../components/draft/workspace/usePoolOrdering";
 import { DEFAULT_PHYSICAL_DRAFT_ZONE, NO_DECK_ONLY_IDS, resolveWorkspacePickPlacement } from "../components/draft/workspace/workspacePlacement";
 import {
@@ -1196,6 +1197,8 @@ function DraftingPhaseContent({
   const draftCardPreviewMode = usePreferencesStore((s) => s.draftCardPreviewMode);
   const draftDoubleClickConfirmPick = usePreferencesStore((s) => s.draftDoubleClickConfirmPick);
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
+  const [hoveredPackCardId, setHoveredPackCardId] = useState<string | null>(null);
+  const [additionalSelectedIds, setAdditionalSelectedIds] = useState<readonly string[]>([]);
   const [introDismissed, setIntroDismissed] = useState(false);
   const [workspacePreferences, setWorkspacePreferences] = useDraftWorkspacePreferences();
   const view = useMultiplayerDraftStore((s) => s.view);
@@ -1212,6 +1215,20 @@ function DraftingPhaseContent({
   // public, so the comparison needs the seat the transport assigned us.
   const seatIndex = useMultiplayerDraftStore((s) => s.seatIndex);
   const presentation = view ? draftViewPresentation(view) : null;
+  const hasSharedStack = view?.shared_stack != null;
+  useEffect(() => {
+    setHoveredPackCardId(null);
+    setAdditionalSelectedIds([]);
+  }, [view?.current_pack_number, view?.pick_number, hasSharedStack]);
+  const candidateCards = useMemo(() => {
+    const shared = view?.shared_stack ?? null;
+    if (shared !== null) {
+      if (shared.active_seat !== seatIndex) return [];
+      const activePile = shared.piles.find((pile) => pile.index === shared.active_pile);
+      return activePile?.revealed ?? [];
+    }
+    return resolveCandidatePackCards(view?.current_pack, hoveredPackCardId, selectedCard, additionalSelectedIds);
+  }, [additionalSelectedIds, hoveredPackCardId, seatIndex, selectedCard, view?.current_pack, view?.shared_stack]);
   const phoneToolbarPinned = phoneLayout && !mobileWorkspaceOpen;
   const handlePreferencesChange = useCallback((next: DraftWorkspacePreferences) => {
     if (useMultiplayerDraftStore.getState().pickInteractionLocked) {
@@ -1472,6 +1489,8 @@ function DraftingPhaseContent({
               presentation={{ packScale: workspacePreferences.packScale, setPackScale }}
               enableDraftEffects
               onCardHover={setHoveredCard}
+              onPackCardHover={(card) => setHoveredPackCardId(card?.instance_id ?? null)}
+              onAdditionalSelectedChange={setAdditionalSelectedIds}
               responsiveLayout={responsiveLayout}
               phoneToolbarPinned={phoneToolbarPinned}
               mobileWorkspaceOpen={mobileWorkspaceOpen}
@@ -1503,6 +1522,7 @@ function DraftingPhaseContent({
               mobileOverlay
               mobileWorkspaceOpen={mobileWorkspaceOpen}
               onMobileWorkspaceOpenChange={setMobileWorkspaceOpen}
+              candidateCards={candidateCards}
             />
           </div>
         )}

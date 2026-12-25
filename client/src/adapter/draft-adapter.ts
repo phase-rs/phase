@@ -1588,6 +1588,8 @@ export interface DraftWorkspaceDeckStatistics {
   type_rows: DraftWorkspaceTypeRow[];
   /** Mana symbols per color, WUBRG. */
   color_pips: number[];
+  /** Cards of each color across the analyzed set (multicolor counts once per color). */
+  color_counts?: DraftPoolColorCounts;
 }
 
 export interface DraftWorkspaceDeckAnalysis {

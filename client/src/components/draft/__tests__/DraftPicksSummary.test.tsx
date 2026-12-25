@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -7,7 +7,8 @@ import type {
   DraftWorkspaceDeckAnalysis,
   DraftWorkspaceDeckRequest,
 } from "../../../adapter/draft-adapter";
-import { DraftPicksSummary } from "../workspace/DraftPicksSummary";
+import { DraftPicksInlineCurve, DraftPicksSummary } from "../workspace/DraftPicksSummary";
+import { resolveCandidatePackCards } from "../workspace/useWorkspaceDeckAnalysis";
 
 const engine = vi.hoisted(() => ({ analyze: vi.fn() }));
 vi.mock("../../../adapter/draft-adapter", async (importOriginal) => ({
@@ -19,10 +20,10 @@ afterEach(() => {
   engine.analyze.mockReset();
 });
 
-function pick(instanceId: string, name: string): DraftCardInstance {
+function pick(instanceId: string, name: string, colors: string[] = []): DraftCardInstance {
   return {
     instance_id: instanceId, name, set_code: "TST", collector_number: "1",
-    rarity: "common", colors: [], cmc: 0, type_line: "",
+    rarity: "common", colors, cmc: 0, type_line: "",
   };
 }
 
@@ -32,13 +33,20 @@ const NO_COLORS: DraftPoolColorCounts = { white: 0, blue: 0, black: 0, red: 0, g
  * An answer unlike anything the picks' own fields say, so a number that shows
  * can only be the engine's.
  */
-function answer(creatures: number, spells: number, curve: number[]): DraftWorkspaceDeckAnalysis {
+function answer(
+  creatures: number,
+  spells: number,
+  curve: number[],
+  extra?: Partial<NonNullable<DraftWorkspaceDeckAnalysis["statistics"]>>,
+): DraftWorkspaceDeckAnalysis {
   return {
     additions: [], total: creatures + spells, basic_land_ids: [], basic_land_count: 0, stack_counts: [],
     virtual_spells: [], nonbasic_physical_deck_ids: [], removable_virtual_ids: [], unresolved_ids: [], land_ids: [],
     statistics: {
       lands: 0, spells: creatures + spells, basic_lands: 0, curve, mean_mana_value: 0, type_rows: [],
       color_pips: [0, 0, 0, 0, 0],
+      color_counts: { ...NO_COLORS },
+      ...extra,
     },
     // The engine leaves out a section that holds no card.
     sections: [
@@ -121,5 +129,133 @@ describe("DraftPicksSummary", () => {
     expect(await screen.findByText("Pick statistics are unavailable.")).toBeInTheDocument();
     expect(typeCount("creatures")).toBe("\u2014");
     expect(curveCounts()).toEqual([]);
+  });
+
+  it("previews how candidate pack cards affect curve, type counts, average mana value and colors before committing", async () => {
+    const pool = [pick("a", "Alpha", ["U"])];
+    const candidate = pick("cand", "Serra Angel", ["W"]);
+    const baseAnswer = answer(1, 0, [0, 0, 1, 0, 0, 0, 0], {
+      mean_mana_value: 2.0,
+      color_pips: [0, 1, 0, 0, 0],
+      color_counts: { ...NO_COLORS, blue: 1 },
+    });
+    const previewAnswer = answer(2, 0, [0, 0, 1, 0, 0, 1, 0], {
+      mean_mana_value: 3.5,
+      color_pips: [2, 1, 0, 0, 0],
+      color_counts: { ...NO_COLORS, white: 1, blue: 1 },
+    });
+    engine.analyze.mockImplementation(async (req: DraftWorkspaceDeckRequest) => (
+      req.physical_deck.length === 2 ? previewAnswer : baseAnswer
+    ));
+
+    render(
+      <DraftPicksSummary
+        pool={pool}
+        colorCounts={{ ...NO_COLORS, blue: 1 }}
+        candidateCards={[candidate]}
+      />,
+    );
+
+    const summary = await screen.findByRole("region", { name: "Your picks" });
+    await screen.findByText("\u21923.5");
+    expect(summary.querySelector('[data-picks-type-delta="creatures"]')).toHaveTextContent("+1");
+    expect(summary.querySelector('[data-picks-type-delta="noncreature_spells"]')).toBeNull();
+    expect(within(summary).getByText("Average mana value: 2.0, 3.5 with preview")).toBeInTheDocument();
+    expect(summary.querySelector("[data-picks-avg-mv]")).toHaveTextContent("2.0");
+    expect(summary.querySelector("[data-picks-avg-mv-preview]")).toHaveTextContent("\u21923.5");
+    expect(within(summary).getByRole("listitem", { name: "White: 0 (+1 preview)" })).toBeInTheDocument();
+    expect(summary.querySelector('[data-mana-curve-meter="5"] [data-mana-curve-preview-bar]')).not.toBeNull();
+    expect(summary.querySelector('[data-mana-curve-meter="5"]')).toHaveAttribute("aria-valuenow", "0");
+    expect(summary.querySelector('[data-mana-curve-meter="5"]')).toHaveAttribute("aria-valuetext", "0 (+1 preview)");
+    expect(engine.analyze).toHaveBeenCalledWith({
+      physical_deck: [...pool, candidate], virtual_deck: [], authorized_addition_names: [],
+    } satisfies DraftWorkspaceDeckRequest);
+  });
+
+  it("opens a full DeckStatistics popover live while picking", async () => {
+    const pool = [pick("a", "Alpha", ["U"]), pick("b", "Beta", ["W"])];
+    engine.analyze.mockResolvedValue(
+      answer(1, 1, [0, 1, 0, 1, 0, 0, 0], {
+        mean_mana_value: 2.0,
+        color_pips: [2, 1, 0, 0, 0],
+        type_rows: [
+          { core_type: "Creature", count: 1 },
+          { core_type: "Instant", count: 1 },
+        ],
+      }),
+    );
+
+    render(<DraftPicksSummary pool={pool} colorCounts={{ ...NO_COLORS, white: 1, blue: 1 }} />);
+    await screen.findAllByRole("meter");
+
+    fireEvent.click(screen.getByRole("button", { name: "Stats" }));
+    const dialog = screen.getByRole("dialog", { name: "Pick statistics" });
+    expect(within(dialog).getByText("Average Mana Cost")).toBeInTheDocument();
+    expect(within(dialog).getByText("2.00")).toBeInTheDocument();
+    expect(within(dialog).getByText("Creature")).toBeInTheDocument();
+    expect(within(dialog).getByText("Instant")).toBeInTheDocument();
+    expect(within(dialog).getAllByRole("meter")).toHaveLength(7);
+  });
+
+  it("renders a tiny live curve with preview deltas via DraftPicksInlineCurve", async () => {
+    const pool = [pick("a", "Alpha", ["U"])];
+    const candidate = pick("cand", "Shock", ["R"]);
+    engine.analyze.mockImplementation(async (req: DraftWorkspaceDeckRequest) => (
+      req.physical_deck.length === 2
+        ? answer(1, 1, [0, 1, 1, 0, 0, 0, 0])
+        : answer(1, 0, [0, 0, 1, 0, 0, 0, 0])
+    ));
+
+    const { container } = render(<DraftPicksInlineCurve pool={pool} candidateCards={[candidate]} />);
+    expect(await screen.findAllByRole("meter")).toHaveLength(7);
+    expect(container.querySelector('[data-mana-curve-meter="1"] [data-mana-curve-preview-bar]')).not.toBeNull();
+  });
+
+  it("withholds color, type, curve and avg MV preview deltas while preview analysis is pending or unresolved", async () => {
+    const pool = [pick("a", "Alpha", ["U"])];
+    const candidate = pick("cand", "Serra Angel", ["W"]);
+    const baseAnswer = answer(1, 0, [0, 0, 1, 0, 0, 0, 0], {
+      mean_mana_value: 2.0,
+      color_counts: { ...NO_COLORS, blue: 1 },
+    });
+    let resolvePreview!: (next: DraftWorkspaceDeckAnalysis) => void;
+    engine.analyze.mockImplementation((req: DraftWorkspaceDeckRequest) => (
+      req.physical_deck.length === 1
+        ? Promise.resolve(baseAnswer)
+        : new Promise<DraftWorkspaceDeckAnalysis>((settle) => { resolvePreview = settle; })
+    ));
+
+    render(
+      <DraftPicksSummary
+        pool={pool}
+        colorCounts={{ ...NO_COLORS, blue: 1 }}
+        candidateCards={[candidate]}
+      />,
+    );
+
+    const summary = await screen.findByRole("region", { name: "Your picks" });
+    await within(summary).findAllByRole("meter");
+    // Preview is still pending: no engine-unsynchronized color delta or curve preview may appear.
+    expect(summary.querySelector('[data-picks-color-delta="white"]')).toBeNull();
+    expect(within(summary).getByRole("listitem", { name: "White: 0" })).toBeInTheDocument();
+    expect(summary.querySelector("[data-mana-curve-preview-bar]")).toBeNull();
+
+    // Unresolved preview response also withholds every delta.
+    await act(async () => resolvePreview({ ...baseAnswer, statistics: null, unresolved_ids: ["cand"] }));
+    expect(summary.querySelector('[data-picks-color-delta="white"]')).toBeNull();
+    expect(summary.querySelector("[data-mana-curve-preview-bar]")).toBeNull();
+  });
+
+  it("resolves candidate pack cards with hover precedence and multi-pick support", () => {
+    const first = pick("p1", "Opt", ["U"]);
+    const second = pick("p2", "Shock", ["R"]);
+    const third = pick("p3", "Serra Angel", ["W"]);
+    const pack = [first, second, third];
+
+    expect(resolveCandidatePackCards(pack, "p2", "p1", ["p3"])).toEqual([second]);
+    expect(resolveCandidatePackCards(pack, null, "p1", ["p3"])).toEqual([first, third]);
+    expect(resolveCandidatePackCards(pack, "missing", "p1")).toEqual([first]);
+    expect(resolveCandidatePackCards(pack, "missing", "gone")).toEqual([]);
+    expect(resolveCandidatePackCards(null, "p1", "p2")).toEqual([]);
   });
 });

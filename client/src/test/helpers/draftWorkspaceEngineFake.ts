@@ -238,9 +238,17 @@ export async function analyzeWorkspaceDeckFake(request: DraftWorkspaceDeckReques
   const resolvedDeck = deck.flatMap(({ card }) => (card === null ? [] : [card]));
   const curve = [0, 0, 0, 0, 0, 0, 0];
   const pips = [0, 0, 0, 0, 0];
+  const colorCounts = { white: 0, blue: 0, black: 0, red: 0, green: 0 };
   let spells = 0;
   let manaValueSum = 0;
   for (const card of resolvedDeck) {
+    for (const color of card.colors ?? []) {
+      if (color === "W") colorCounts.white += 1;
+      else if (color === "U") colorCounts.blue += 1;
+      else if (color === "B") colorCounts.black += 1;
+      else if (color === "R") colorCounts.red += 1;
+      else if (color === "G") colorCounts.green += 1;
+    }
     (card.pips ?? [0, 0, 0, 0, 0]).forEach((count, index) => { pips[index] += count; });
     if (isLand(card)) continue;
     spells += 1;
@@ -303,6 +311,7 @@ export async function analyzeWorkspaceDeckFake(request: DraftWorkspaceDeckReques
         count: resolvedDeck.filter((card) => card.core_types.includes(coreType)).length,
       })),
       color_pips: pips,
+      color_counts: colorCounts,
     } : null,
     sections: deckSections(deck),
     land_ids: deck.filter(({ card }) => card !== null && isLand(card)).map(({ id }) => id),

@@ -26,6 +26,7 @@ use crate::types::DraftCardInstance;
 use crate::validation::{
     drafted_copies_outside_deck, remaining_grant_copies, DraftedPoolCopy, STANDARD_BASIC_LANDS,
 };
+use crate::view::DraftPoolColorCounts;
 
 /// The most virtual additions one workspace may materialize. Mirrored by the
 /// client's structural admission of saved and networked workspaces
@@ -588,6 +589,9 @@ pub struct DraftWorkspaceDeckStatistics {
     pub type_rows: Vec<DraftWorkspaceTypeRow>,
     /// Mana symbols of each color across the deck's mana costs, WUBRG.
     pub color_pips: [usize; 5],
+    /// Cards of each color across the analyzed set (multicolor counts once per color).
+    #[serde(default)]
+    pub color_counts: DraftPoolColorCounts,
 }
 
 /// A section of the Deck's listing, in display order.
@@ -957,7 +961,18 @@ fn deck_statistics(deck: &[&ResolvedCard]) -> DraftWorkspaceDeckStatistics {
     let mut mana_value_sum = 0u64;
     let mut spells = 0usize;
     let mut color_pips = [0usize; 5];
+    let mut color_counts = DraftPoolColorCounts::default();
     for card in deck {
+        for color in &card.colors {
+            match color.as_str() {
+                "W" => color_counts.white += 1,
+                "U" => color_counts.blue += 1,
+                "B" => color_counts.black += 1,
+                "R" => color_counts.red += 1,
+                "G" => color_counts.green += 1,
+                _ => {}
+            }
+        }
         // CR 709.4b: a split card's symbols are read from each half's cost.
         // A hybrid symbol shows each of its colors; a Phyrexian or monocolored
         // symbol its one color.
@@ -1001,6 +1016,7 @@ fn deck_statistics(deck: &[&ResolvedCard]) -> DraftWorkspaceDeckStatistics {
             })
             .collect(),
         color_pips,
+        color_counts,
     }
 }
 
@@ -1777,6 +1793,67 @@ mod tests {
         );
         assert_eq!(analysis.virtual_spells[0].cmc, 7);
         assert_eq!(analysis.statistics.unwrap().curve, [0, 0, 0, 0, 0, 0, 2]);
+    }
+
+    #[test]
+    fn deck_statistics_counts_cards_per_color_including_multicolor() {
+        let db = fixture_db(&[
+            (
+                "serra angel",
+                face(
+                    "Serra Angel",
+                    "o-serra",
+                    cost(&["White", "White"], 3),
+                    &[],
+                    &["Creature"],
+                    &["Angel"],
+                ),
+            ),
+            (
+                "lightning helix",
+                face(
+                    "Lightning Helix",
+                    "o-helix",
+                    cost(&["Red", "White"], 0),
+                    &[],
+                    &["Instant"],
+                    &[],
+                ),
+            ),
+            (
+                "ornithopter",
+                face(
+                    "Ornithopter",
+                    "o-thopter",
+                    cost(&[], 0),
+                    &[],
+                    &["Artifact", "Creature"],
+                    &["Thopter"],
+                ),
+            ),
+        ]);
+        let analysis = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                physical_deck: vec![
+                    physical("a", "Serra Angel", "Creature — Angel"),
+                    physical("b", "Lightning Helix", "Instant"),
+                    physical("c", "Ornithopter", "Artifact Creature — Thopter"),
+                ],
+                ..Default::default()
+            },
+        );
+        let stats = analysis.statistics.expect("all cards resolved");
+        assert_eq!(
+            stats.color_counts,
+            DraftPoolColorCounts {
+                white: 2,
+                blue: 0,
+                black: 0,
+                red: 1,
+                green: 0,
+            }
+        );
     }
 
     #[test]

@@ -22,6 +22,7 @@ vi.mock("../../hooks/useCardImage", () => ({
  *  invoked directly -- outside `act`, which is what makes the timing visible. */
 const workspaceProps = vi.hoisted(() => ({
   onPreferencesChange: null as null | ((next: unknown) => void),
+  candidateCards: undefined as readonly { instance_id: string; name: string }[] | undefined,
 }));
 const arrivingPreferences = vi.hoisted(() => vi.fn());
 
@@ -202,8 +203,12 @@ vi.mock("../../components/draft/PackDisplay", () => ({
   PackDisplay: () => <div data-testid="pack-display" />,
 }));
 vi.mock("../../components/draft/workspace/DraftWorkspace", () => ({
-  DraftWorkspace: (props: { onPreferencesChange: (next: unknown) => void }) => {
+  DraftWorkspace: (props: {
+    onPreferencesChange: (next: unknown) => void;
+    candidateCards?: readonly { instance_id: string; name: string }[];
+  }) => {
     workspaceProps.onPreferencesChange = props.onPreferencesChange;
+    workspaceProps.candidateCards = props.candidateCards;
     return <div data-testid="workspace" />;
   },
 }));
@@ -363,5 +368,16 @@ describe("DraftPodPage drafting-phase surface dispatch", () => {
 
     expect(arrivingPreferences).toHaveBeenCalledTimes(1);
     expect(arrivingPreferences).toHaveBeenCalledWith(next.sideboard);
+  });
+
+  it("passes the active Winston pile's revealed cards as candidateCards only for the active seat", () => {
+    store.state.seatIndex = 0;
+    renderDrafting();
+    expect(workspaceProps.candidateCards?.map((card) => card.instance_id)).toEqual(["pile-card-1"]);
+
+    cleanup();
+    store.state.seatIndex = 1;
+    renderDrafting();
+    expect(workspaceProps.candidateCards).toEqual([]);
   });
 });

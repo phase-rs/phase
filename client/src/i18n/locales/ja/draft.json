@@ -85,7 +85,8 @@
   },
   "manaCurve": {
     "title": "マナカーブ",
-    "bucketLabel": "マナ総量{{bucket}}"
+    "bucketLabel": "マナ総量{{bucket}}",
+    "bucketPreviewValue": "{{count}}（プレビュー +{{delta}}）"
   },
   "pickTimer": {
     "label": "ピックの制限時間",
@@ -361,7 +362,18 @@
       "view": "デッキを見る",
       "done": "完了"
     },
-    "picks": { "label": "ピックしたカード", "pending": "ピックしたカードを読み込んでいます…", "unavailable": "ピックの統計は利用できません。" },
+    "picks": {
+      "label": "ピックしたカード",
+      "pending": "ピックしたカードを読み込んでいます…",
+      "unavailable": "ピックの統計は利用できません。",
+      "averageManaValue": "平均MV",
+      "averageManaValueLabel": "平均マナ総量: {{value}}",
+      "averageManaValuePreview": "平均マナ総量: {{value}}（プレビュー {{next}}）",
+      "stats": "統計",
+      "statsLabel": "ピックの統計",
+      "previewHeading": "{{names}} を含むプレビュー",
+      "colorPreview": "{{color}}: {{count}}（プレビュー +{{delta}}）"
+    },
     "stacks": {
       "rail": "デッキの概要",
       "otherLands": "その他の土地"

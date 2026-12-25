@@ -85,7 +85,8 @@
   },
   "manaCurve": {
     "title": "Curva del mana",
-    "bucketLabel": "Valore di mana {{bucket}}"
+    "bucketLabel": "Valore di mana {{bucket}}",
+    "bucketPreviewValue": "{{count}} (+{{delta}} anteprima)"
   },
   "pickTimer": {
     "label": "Timer di scelta",
@@ -313,7 +314,18 @@
     "inspector": { "rail": "Carta e mazzo", "stats": "Statistiche", "empty": "Passa sopra o seleziona una carta per esaminarla." },
     "phoneLayout": { "tabs": "Schede", "drawer": "Cassetto" },
     "drawer": { "label": "Mazzo", "view": "Vedi mazzo", "done": "Fatto" },
-    "picks": { "label": "Le tue scelte", "pending": "Lettura delle tue scelte...", "unavailable": "Le statistiche delle tue scelte non sono disponibili." },
+    "picks": {
+      "label": "Le tue scelte",
+      "pending": "Lettura delle tue scelte...",
+      "unavailable": "Le statistiche delle tue scelte non sono disponibili.",
+      "averageManaValue": "VM med.",
+      "averageManaValueLabel": "Valore di mana medio: {{value}}",
+      "averageManaValuePreview": "Valore di mana medio: {{value}}, {{next}} con anteprima",
+      "stats": "Statistiche",
+      "statsLabel": "Statistiche delle scelte",
+      "previewHeading": "Anteprima con {{names}}",
+      "colorPreview": "{{color}}: {{count}} (+{{delta}} anteprima)"
+    },
     "stacks": { "rail": "Riepilogo del mazzo", "otherLands": "Altre terre" },
     "filters": {
       "label": "Filtri",

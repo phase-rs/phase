@@ -172,7 +172,21 @@ test("confirmed picks land on the Pool board and the summary counts them", async
   const deck = page.locator('[data-draft-deck-rail] [data-zone="deck"]');
 
   await packCard(page, "Serra Angel").click();
+  // Before committing, the selected pack card previews its curve, type, avg MV and color impact.
+  await expect(summary.locator('[data-mana-curve-meter="5"] [data-mana-curve-preview-bar]')).toBeVisible();
+  await expect(summary.locator('[data-picks-type-delta="creatures"]')).toHaveText("+1");
+  await expect(summary.locator('[data-picks-color-delta="white"]')).toHaveText("+1");
+  await expect(summary.locator("[data-picks-avg-mv-preview]")).toHaveText("\u21925.0");
+
   await page.getByRole("button", { name: "Confirm Pick", exact: true }).click();
+  // Open the full live DeckStatistics popover while still drafting.
+  await summary.getByRole("button", { name: "Stats", exact: true }).click();
+  const statsDialog = page.getByRole("dialog", { name: "Pick statistics" });
+  await expect(statsDialog).toBeVisible();
+  await expect(statsDialog.getByText("Average Mana Cost")).toBeVisible();
+  await expect(statsDialog.getByText("5.00")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(statsDialog).toBeHidden();
   await expect(pool.locator("[data-board-column] [data-instance-id]")).toHaveCount(1);
   await expect(pool.getByRole("button", { name: "Inspect Serra Angel" })).toBeInViewport();
   await expect(summary.locator('[data-picks-type="creatures"] dd')).toHaveText("1");
@@ -246,6 +260,7 @@ test.describe("tablet drafting", () => {
         await expect(page.locator("[data-pack-toolbar]")).toContainText(`Pick ${count + 1}`);
       };
 
+      await expect(page.locator("[data-draft-picks-summary]")).toBeVisible();
       await pick(packCard(page, "Serra Angel"), 1);
       await expect(inspect(pool)).toHaveAccessibleName("Inspect Serra Angel");
       await expect(inspect(pool)).toBeInViewport();

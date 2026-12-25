@@ -24,6 +24,7 @@ import type {
   DraftZone,
 } from "./workspace/types";
 import { useArrangementFocus } from "./workspace/useArrangementFocus";
+import { DraftPicksSummary } from "./workspace/DraftPicksSummary";
 import { PoolOrderingControls } from "./workspace/PoolOrderingControls";
 import type { DraftBoardOrdering, DraftBoardPreferences } from "./workspace/workspacePreferences";
 
@@ -35,13 +36,7 @@ const EMPTY_COLOR_COUNTS: DraftPoolColorCounts = {
   green: 0,
 };
 
-const COLOR_COUNT_KEYS = {
-  W: "white",
-  U: "blue",
-  B: "black",
-  R: "red",
-  G: "green",
-} as const;
+
 
 // ── Rarity badge ────────────────────────────────────────────────────────
 
@@ -131,6 +126,7 @@ interface PoolPanelProps {
   onCardHover?: (info: CardHoverInfo | null) => void;
   view?: DraftPlayerView | null;
   controlledWorkspace?: ControlledWorkspacePool;
+  candidateCards?: readonly DraftCardInstance[];
 }
 
 /** The phone builder's two zone tabs, Pool first. */
@@ -384,6 +380,7 @@ export function PoolPanel({
   onCardHover,
   view: viewOverride,
   controlledWorkspace,
+  candidateCards,
 }: PoolPanelProps = {}) {
   const { t } = useTranslation("draft");
   const quickView = useDraftStore((s) => s.view);
@@ -443,18 +440,14 @@ export function PoolPanel({
               })}
             </div>
           ))}
-          {/* WUBRG color-count strip (design mockup): how deep the pool is in
-              each color. */}
-          <div className="grid grid-cols-5 gap-1.5 border-b border-white/8 px-3 py-2">
-            {(["W", "U", "B", "R", "G"] as const).map((c) => (
-              <div key={c} className="flex flex-col items-center gap-1 rounded-[8px] bg-black/24 py-1.5">
-                <span className={`h-3 w-3 rounded-full ${COLOR_PIP[c]} shadow-[inset_0_0_0_1px_rgba(0,0,0,0.3)]`} />
-                <span className={`font-mono text-[11px] tabular-nums ${colorCounts[COLOR_COUNT_KEYS[c]] ? "text-slate-300" : "text-slate-600"}`}>
-                  {colorCounts[COLOR_COUNT_KEYS[c]]}
-                </span>
-              </div>
-            ))}
-          </div>
+          {/* Live curve, type counts, average mana value, WUBRG color counts and
+              expandable deck statistics over the drafted pool. */}
+          <DraftPicksSummary
+            pool={pool}
+            colorCounts={colorCounts}
+            candidateCards={candidateCards}
+            presentation="compact"
+          />
 
           {/* Sort tabs */}
           <div className="flex gap-1 border-b border-white/8 px-3 py-2">

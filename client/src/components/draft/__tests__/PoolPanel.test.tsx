@@ -142,5 +142,15 @@ describe("PoolPanel — CR 903.13e granted filler", () => {
     // Reach-guard: the collapsed header still renders.
     expect(screen.getByText("1 card drafted")).toBeInTheDocument();
     expect(screen.queryByText(GRANTED)).toBeNull();
+    expect(screen.queryByRole("region", { name: "Your picks" })).toBeNull();
+  });
+
+  it("renders live pick curve and statistics summary inside the expanded pool panel", () => {
+    render(<PoolPanel view={TEST_VIEW} />);
+
+    const summary = screen.getByRole("region", { name: "Your picks" });
+    expect(summary).toBeInTheDocument();
+    expect(summary.querySelector('[data-picks-color="blue"]')).toHaveAttribute("aria-label", "Blue: 1");
+    expect(screen.getByRole("button", { name: "Stats" })).toBeInTheDocument();
   });
 });

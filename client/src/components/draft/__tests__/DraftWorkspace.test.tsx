@@ -12,6 +12,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as draftAdapter from "../../../adapter/draft-adapter";
 import {
   DraftAdapter,
   type DraftCardInstance,
@@ -5490,5 +5491,97 @@ describe("the engine arranges, orders and counts the workspace", () => {
     const placements = lastWorkspaceChange(workspaceChanges).placements;
     expect(placements.creature).toMatchObject({ zone: "deck", column: 2, row: 0 });
     expect(placements.spell).toMatchObject({ zone: "deck", column: 1, row: 1 });
+  });
+
+  it.each(["tablet-portrait", "tablet-landscape"] as const)(
+    "renders the compact picks summary while drafting on %s",
+    (responsiveLayout) => {
+      const cards = [card("picked", "Grizzly Bears")];
+      render(
+        <StatefulWorkspace
+          cards={cards}
+          initialWorkspace={state({ picked: { zone: "sideboard", row: 0, column: 0, order: 0 } })}
+          initialPreferences={preferences()}
+          responsiveLayout={responsiveLayout}
+          responsiveContext="draft"
+        />,
+      );
+
+      const summary = screen.getByRole("region", { name: "Your picks" });
+      expect(summary).toHaveAttribute("data-draft-picks-presentation", "compact");
+    },
+  );
+
+  it("renders the compact picks summary when the phone draft workspace overlay is open", () => {
+    const cards = [card("picked", "Grizzly Bears")];
+    const { rerender } = render(
+      <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
+        pool={cards}
+        poolGroups={groups(cards)}
+        workspace={state({ picked: { zone: "sideboard", row: 0, column: 0, order: 0 } })}
+        preferences={preferences()}
+        responsiveLayout="phone-portrait"
+        responsiveContext="draft"
+        mobileOverlay
+        mobileWorkspaceOpen={false}
+        onWorkspaceChange={vi.fn()}
+        onPreferencesChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole("region", { name: "Your picks" })).not.toBeInTheDocument();
+
+    rerender(
+      <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
+        pool={cards}
+        poolGroups={groups(cards)}
+        workspace={state({ picked: { zone: "sideboard", row: 0, column: 0, order: 0 } })}
+        preferences={preferences()}
+        responsiveLayout="phone-portrait"
+        responsiveContext="draft"
+        mobileOverlay
+        mobileWorkspaceOpen={true}
+        onWorkspaceChange={vi.fn()}
+        onPreferencesChange={vi.fn()}
+      />,
+    );
+
+    const summary = screen.getByRole("region", { name: "Your picks" });
+    expect(summary).toHaveAttribute("data-draft-picks-presentation", "compact");
+  });
+
+  it("shows the live inline curve in the closed phone summary bar when pool analysis resolves", async () => {
+    const picked = card("picked", "Grizzly Bears");
+    const candidate = { ...card("cand", "Shock"), colors: ["R"], cmc: 1, type_line: "Instant" };
+    const analyzeSpy = vi.spyOn(draftAdapter, "analyzeWorkspaceDeck").mockImplementation(analyzeWorkspaceDeckFake);
+    try {
+      const { container } = render(
+        <DraftWorkspace
+          deckOnlyIds={NO_DECK_ONLY_IDS}
+          pool={[picked]}
+          poolGroups={groups([picked])}
+          workspace={state({ picked: { zone: "sideboard", row: 0, column: 0, order: 0 } })}
+          preferences={preferences()}
+          responsiveLayout="phone-portrait"
+          responsiveContext="draft"
+          mobileOverlay
+          mobileWorkspaceOpen={false}
+          candidateCards={[candidate]}
+          onWorkspaceChange={vi.fn()}
+          onPreferencesChange={vi.fn()}
+        />,
+      );
+
+      const bar = container.querySelector<HTMLElement>("[data-mobile-workspace-summary]")!;
+      await waitFor(() => {
+        expect(bar.querySelector("[data-mobile-picks-curve]")).not.toBeNull();
+      });
+      expect(bar.querySelectorAll('[data-mobile-picks-curve] [role="meter"]')).toHaveLength(7);
+      expect(bar.querySelector('[data-mana-curve-meter="1"] [data-mana-curve-preview-bar]')).not.toBeNull();
+    } finally {
+      analyzeSpy.mockRestore();
+    }
   });
 });

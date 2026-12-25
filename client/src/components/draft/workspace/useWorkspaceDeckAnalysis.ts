@@ -16,6 +16,32 @@ export type WorkspaceDeckAnalysisState =
   | { status: "error" };
 
 const PENDING_ANALYSIS: WorkspaceDeckAnalysisState = { status: "pending" };
+const EMPTY_CANDIDATE_CARDS: readonly DraftCardInstance[] = [];
+
+/**
+ * Resolves the pack card(s) currently under consideration before committing a pick:
+ * the hovered/focused pack card takes precedence so a drafter can compare options
+ * without unselecting, falling back to all selected pack cards (supporting both
+ * single-pick and multi-pick Commander / draft-effect steps).
+ */
+export function resolveCandidatePackCards(
+  pack: readonly DraftCardInstance[] | null | undefined,
+  hoveredPackCardId: string | null,
+  selectedCardId: string | null,
+  additionalSelectedIds: readonly string[] = [],
+): readonly DraftCardInstance[] {
+  if (!pack || pack.length === 0) return EMPTY_CANDIDATE_CARDS;
+  if (hoveredPackCardId !== null) {
+    const hovered = pack.find((card) => card.instance_id === hoveredPackCardId);
+    if (hovered !== undefined) return [hovered];
+  }
+  const selectedIds = new Set<string>();
+  if (selectedCardId !== null) selectedIds.add(selectedCardId);
+  for (const id of additionalSelectedIds) selectedIds.add(id);
+  if (selectedIds.size === 0) return EMPTY_CANDIDATE_CARDS;
+  const selected = pack.filter((card) => selectedIds.has(card.instance_id));
+  return selected.length > 0 ? selected : EMPTY_CANDIDATE_CARDS;
+}
 
 interface WorkspaceDeckAnalysisReading {
   current: WorkspaceDeckAnalysisState;
@@ -30,10 +56,13 @@ interface WorkspaceDeckAnalysisReading {
  * keeps showing the previous one, so a readout does not blink out (or drop
  * focus) on every edit.
  */
-function useDeckRequestAnalysis(candidate: DraftWorkspaceDeckRequest): WorkspaceDeckAnalysisReading {
+function useDeckRequestAnalysis(
+  candidate: DraftWorkspaceDeckRequest,
+  enabled = true,
+): WorkspaceDeckAnalysisReading {
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
-  const key = useMemo(() => JSON.stringify(candidate), [candidate]);
+  const key = useMemo(() => (enabled ? JSON.stringify(candidate) : ""), [candidate, enabled]);
   // Keep the same request while its serialized engine input is unchanged.
   // A retry needs a fresh identity even with the same cards.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -43,6 +72,7 @@ function useDeckRequestAnalysis(candidate: DraftWorkspaceDeckRequest): Workspace
     state: WorkspaceDeckAnalysisState;
   } | null>(null);
   useEffect(() => {
+    if (!enabled) return;
     let cancelled = false;
     analyzeWorkspaceDeck(request).then(
       (analysis) => {
@@ -55,7 +85,7 @@ function useDeckRequestAnalysis(candidate: DraftWorkspaceDeckRequest): Workspace
     return () => {
       cancelled = true;
     };
-  }, [request]);
+  }, [enabled, request]);
   const current = answer?.request === request ? answer.state : PENDING_ANALYSIS;
   return { current, display: current.status === "pending" && answer !== null ? answer.state : current, retry };
 }
@@ -103,4 +133,23 @@ export function usePickedCardsAnalysis(pool: readonly DraftCardInstance[]): Work
     authorized_addition_names: [],
   }), [pool]);
   return useDeckRequestAnalysis(candidate).current;
+}
+
+/**
+ * The engine's reading of the picked pool plus candidate pack card(s) under
+ * consideration before committing a pick. Disabled (making no engine request)
+ * when no candidate is active.
+ */
+export function usePickedCardsPreviewAnalysis(
+  pool: readonly DraftCardInstance[],
+  candidateCards: readonly DraftCardInstance[],
+): WorkspaceDeckAnalysisState | null {
+  const enabled = candidateCards.length > 0;
+  const candidate = useMemo<DraftWorkspaceDeckRequest>(() => ({
+    physical_deck: enabled ? [...pool, ...candidateCards] : [],
+    virtual_deck: [],
+    authorized_addition_names: [],
+  }), [candidateCards, enabled, pool]);
+  const reading = useDeckRequestAnalysis(candidate, enabled);
+  return enabled ? reading.current : null;
 }

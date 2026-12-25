@@ -85,7 +85,8 @@
   },
   "manaCurve": {
     "title": "Mana Curve",
-    "bucketLabel": "Mana value {{bucket}}"
+    "bucketLabel": "Mana value {{bucket}}",
+    "bucketPreviewValue": "{{count}} (+{{delta}} preview)"
   },
   "pickTimer": {
     "label": "Pick Timer",
@@ -313,7 +314,18 @@
     "inspector": { "rail": "Card and Deck", "stats": "Stats", "empty": "Hover or focus a card to inspect it." },
     "phoneLayout": { "tabs": "Tabs", "drawer": "Drawer" },
     "drawer": { "label": "Deck", "view": "View deck", "done": "Done" },
-    "picks": { "label": "Your picks", "pending": "Reading your picks…", "unavailable": "Pick statistics are unavailable." },
+    "picks": {
+      "label": "Your picks",
+      "pending": "Reading your picks…",
+      "unavailable": "Pick statistics are unavailable.",
+      "averageManaValue": "Avg MV",
+      "averageManaValueLabel": "Average mana value: {{value}}",
+      "averageManaValuePreview": "Average mana value: {{value}}, {{next}} with preview",
+      "stats": "Stats",
+      "statsLabel": "Pick statistics",
+      "previewHeading": "Preview with {{names}}",
+      "colorPreview": "{{color}}: {{count}} (+{{delta}} preview)"
+    },
     "stacks": { "rail": "Deck summary", "otherLands": "Other lands" },
     "filters": {
       "label": "Filters",

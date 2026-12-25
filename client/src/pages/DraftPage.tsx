@@ -11,6 +11,7 @@ import {
   type DraftPickPlacementHint,
 } from "../stores/draftStore";
 import { setPackSequence } from "../adapter/draft-adapter";
+import { resolveCandidatePackCards } from "../components/draft/workspace/useWorkspaceDeckAnalysis";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import type { CardHoverInfo } from "../components/card/CardPreview";
 import { HoverCardPreview } from "../components/card/HoverCardPreview";
@@ -407,6 +408,16 @@ export function DraftPage() {
   const [searchParams] = useSearchParams();
   const requestedSetupMode = searchParams.get("mode");
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
+  const [hoveredPackCardId, setHoveredPackCardId] = useState<string | null>(null);
+  const [additionalSelectedIds, setAdditionalSelectedIds] = useState<readonly string[]>([]);
+  useEffect(() => {
+    setHoveredPackCardId(null);
+    setAdditionalSelectedIds([]);
+  }, [draftView?.current_pack_number, draftView?.pick_number]);
+  const candidateCards = useMemo(
+    () => resolveCandidatePackCards(draftView?.current_pack, hoveredPackCardId, selectedCard, additionalSelectedIds),
+    [additionalSelectedIds, draftView?.current_pack, hoveredPackCardId, selectedCard],
+  );
   const [introDismissed, setIntroDismissed] = useState(false);
   const [resumeLoading, setResumeLoading] = useState(false);
   const [launchPending, setLaunchPending] = useState(false);
@@ -859,6 +870,8 @@ export function DraftPage() {
                 controller={packController}
                 presentation={packPresentation}
                 onCardHover={setHoveredCard}
+                onPackCardHover={(card) => setHoveredPackCardId(card?.instance_id ?? null)}
+                onAdditionalSelectedChange={setAdditionalSelectedIds}
                 responsiveLayout={responsiveLayout}
                 phoneToolbarPinned={phoneLayout && !mobileWorkspaceOpen}
                 mobileWorkspaceOpen={mobileWorkspaceOpen}
@@ -891,6 +904,7 @@ export function DraftPage() {
                   onWorkspaceChange={(next, baseline) => useDraftStore.getState().setWorkspaceState(next, baseline)}
                   onPreferencesChange={handleWorkspacePreferencesChange}
                   onCardHover={setHoveredCard}
+                  candidateCards={candidateCards}
                 />
               </div>
             )}
