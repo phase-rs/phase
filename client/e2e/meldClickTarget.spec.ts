@@ -472,6 +472,47 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     });
   }
 
+  for (const pointer of ["touch", "mouse"] as const) {
+    for (const spot of ["P/T overhang", "exposed Aura strip"] as const) {
+      // As at rest: a mouse press on the strip goes to the host, which captures the pointer.
+      const inspected = spot === "exposed Aura strip" && pointer === "touch" ? "Rancor" : TRICKSTER;
+      test(`a long ${pointer} press on the ${spot} during the turn shows ${inspected} and picks nothing`, async ({ page }) => {
+        await holdTurn(page);
+        const { deliver, picks } = await join(page, boardState([
+          permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, attachments: [RANCOR] }), rancor,
+        ], false), TRICKSTER);
+        const at = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-card-label="power"]`);
+        const [x, y] = spot === "P/T overhang" ? at.face : at.peek;
+        deliver(boardState([
+          permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
+            color: ["Blue"], base_color: ["Blue"], power: 4, attachments: [RANCOR],
+          }), rancor,
+        ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
+
+        await turnTo(page, "closing", 0.99);
+        const touches = pointer === "touch" ? await page.context().newCDPSession(page) : null;
+        if (touches) await touches.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+        else {
+          await page.mouse.move(x, y);
+          await page.mouse.down();
+        }
+        // The hold fires while the card is edge-on.
+        const preview = page.locator("[data-card-preview]").first();
+        await expect(preview).toBeVisible();
+        expect(await preview.innerHTML()).toContain(inspected);
+        // And it is still held when the turn ends.
+        await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
+        await turnTo(page, "opening", 0.99);
+        await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
+        await page.waitForFunction(() => document.querySelector("[data-card-turn-ring]") === null, undefined, { polling: "raf" });
+        if (touches) await touches.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        else await page.mouse.up();
+        await page.waitForTimeout(250);
+        expect(picks(), "a long press is no pick").toEqual([]);
+      });
+    }
+  }
+
   test("a tap on the art-crop loyalty badge's overhang picks the turning host, not the Aura behind it", async ({ page }) => {
     // Garruk Relentless // Garruk, the Veil-Cursed, a planeswalker that transforms in place;
     // Faith's Fetters is an Aura with "Enchant permanent".
