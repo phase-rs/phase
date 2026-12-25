@@ -877,7 +877,11 @@ test.describe("desktop, a drop while a played card still fades", () => {
     await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
     await mouseDrag(page, land, { x: land.x, y: land.y - 1080 * 0.45 });
     const leaving = `[inert] [data-hand-card][data-object-id="${forest}"]`;
-    for (let i = 0; i < 40 && (await page.locator(leaving).count()) === 0; i++) await page.clock.runFor(16);
+    // The engine answers in real time; the fade starts with its answer, on the stepped clock.
+    await expect.poll(async () => {
+      await page.clock.runFor(16);
+      return page.locator(leaving).count();
+    }, { intervals: [50] }).toBe(1);
     await page.evaluate((selector) => {
       const card = document.querySelector<HTMLElement>(selector)!;
       const offsetLeft = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetLeft")!.get!;
