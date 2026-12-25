@@ -2505,11 +2505,11 @@ pub(crate) enum CostResourceImperativeAst {
     /// The Effect is already fully constructed by try_parse_damage.
     DamageEffect(Box<Effect>),
     /// CR 118.1: `pay {cost}` as an effect verb (mana, life, energy, …) carrying
-    /// the unified `AbilityCost`, plus the resolution-time multiplier when the
-    /// clause scales the cost by a player-chosen amount (`pay any amount of {R}`,
-    /// CR 107.1c + CR 107.3f): lowered to `Effect::PayCost { cost, scale, .. }`;
-    /// `scale` is `Some(Ref(Variable "X"))` only for that clause and `None` for
-    /// every other payment.
+    /// the unified `AbilityCost`, lowered to `Effect::PayCost { cost, scale, .. }`.
+    /// `scale` is the resolution-time multiplier: the bare `Variable "X"` for a
+    /// player-chosen amount (`pay any amount of {R}`, CR 107.1c), a
+    /// count for `pay {1} for each artifact they control` (CR 608.2h), and `None`
+    /// for every other payment.
     Pay {
         cost: AbilityCost,
         scale: Option<QuantityExpr>,

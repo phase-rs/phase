@@ -2029,6 +2029,87 @@ fn with_mana_value_constraint_fixed_and_comparators() {
     );
 }
 
+/// SHAPE: a threshold with trailing arithmetic is read whole, never cut to its
+/// leading number. `Another` keeps the source out of the aggregate.
+#[test]
+fn with_mana_value_constraint_reads_arithmetic_threshold_whole() {
+    let constraint = parse_cast_permission_constraint(
+        "you may cast a permanent spell from your hand with mana value equal to 1 plus \
+             the greatest mana value among other permanents you control without paying its mana cost",
+    );
+    let Some(CastPermissionConstraint::ManaValue {
+        comparator: Comparator::EQ,
+        value: QuantityExpr::Offset { inner, offset: 1 },
+    }) = constraint
+    else {
+        panic!("expected ManaValue{{EQ, 1 + aggregate}}, got {constraint:?}");
+    };
+    let QuantityExpr::Ref {
+        qty: QuantityRef::PropertyAggregate(aggregate),
+    } = *inner
+    else {
+        panic!("expected property aggregate, got {inner:?}");
+    };
+    assert_eq!(aggregate.function(), AggregateFunction::Max);
+    assert_eq!(aggregate.property(), ObjectProperty::ManaValue);
+    let CardTypeSetSource::Objects {
+        filter: TargetFilter::Typed(filter),
+    } = aggregate.source()
+    else {
+        panic!("expected typed objects, got {:?}", aggregate.source());
+    };
+    assert_eq!(filter.type_filters, [TypeFilter::Permanent]);
+    assert_eq!(filter.controller, Some(ControllerRef::You));
+    assert_eq!(filter.properties, [FilterProp::Another]);
+}
+
+/// SHAPE: the whole card keeps its threshold and its "If you don't" scry.
+#[test]
+fn in_search_of_greatness_keeps_its_threshold() {
+    let parsed = parse_oracle_text(
+        "At the beginning of your upkeep, you may cast a permanent spell from your hand with mana value equal to 1 plus the greatest mana value among other permanents you control without paying its mana cost. If you don't, scry 1.",
+        "In Search of Greatness",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    let execute = parsed.triggers[0].execute.as_ref().expect("execute");
+    assert!(execute.optional);
+    assert!(
+        matches!(
+            *execute.effect,
+            Effect::CastFromZone {
+                constraint: Some(CastPermissionConstraint::ManaValue {
+                    comparator: Comparator::EQ,
+                    value: QuantityExpr::Offset { offset: 1, .. },
+                }),
+                without_paying_mana_cost: true,
+                ..
+            }
+        ),
+        "got {:?}",
+        execute.effect
+    );
+    let scry = execute.sub_ability.as_ref().expect("scry fallback");
+    assert!(matches!(*scry.effect, Effect::Scry { .. }));
+    assert_eq!(
+        scry.condition,
+        Some(AbilityCondition::Not {
+            condition: Box::new(AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::OptionalEffectPerformed,
+            }),
+        })
+    );
+    assert!(
+        !parsed.parse_warnings.iter().any(|warning| matches!(
+            warning,
+            OracleDiagnostic::SwallowedClause { detector, .. } if detector == "DynamicQty"
+        )),
+        "got {:?}",
+        parsed.parse_warnings
+    );
+}
+
 /// A1 regression guard: the Beseech post-value suffix form is untouched by
 /// the refactor (still dispatched by `parse_beseech_mv_constraint`).
 #[test]
@@ -121327,8 +121408,8 @@ mod targeted_opponent_causative_tests {
     }
 
     /// Q2 — Bane, Lord of Darkness: the decline body's put is the controller's,
-    /// from the controller's hand (CR 109.5 + CR 400.1). The toughness property
-    /// is a different seam and is not asserted.
+    /// from the controller's hand (CR 109.5 + CR 400.1). The toughness limit is
+    /// asserted by `relative_pt_trigger_filters_bind_trigger_event_source`.
     #[test]
     fn bane_decline_put_is_from_the_controllers_hand() {
         let parsed = parse(
