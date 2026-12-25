@@ -45665,15 +45665,7 @@ fn try_parse_mana_retention_rider(text: &str) -> Option<ManaExpiry> {
         )
         .parse(input)?;
         let (input, ()) = player_does_not_lose(input)?;
-        value(
-            ManaExpiry::EndOfCombat,
-            (
-                tag("this mana as steps"),
-                opt(tag(" and phases")),
-                tag(" end"),
-            ),
-        )
-        .parse(input)
+        value(ManaExpiry::EndOfCombat, tag("this mana as steps end")).parse(input)
     }
 
     nom_on_lower(text, &text.to_lowercase(), |input| {

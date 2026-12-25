@@ -18,6 +18,8 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
+use crate::support::pass_until_prompt;
+
 /// Verbatim Oracle text (MTGJSON).
 const ROKU: &str = "Whenever a player attacks, add six {R}. Until end of combat, you don't lose this mana as steps end.\n{R}{R}{R}: Target creature gets +3/+0 until end of turn.";
 
@@ -73,20 +75,9 @@ fn drive_to_step(runner: &mut GameRunner, step: Phase) {
     assert_eq!(runner.state().phase, step);
 }
 
-/// Drives to the active player's attack declaration.
-fn drive_to_attack_prompt(runner: &mut GameRunner) {
-    drive_until(runner, |state| {
-        matches!(
-            state.waiting_for,
-            WaitingFor::DeclareAttackers { player: P0, .. }
-        )
-    });
-    assert_eq!(runner.state().phase, Phase::DeclareAttackers);
-}
-
 /// P0 attacks P1 with `attacker` alone.
 fn attack_with(runner: &mut GameRunner, attacker: ObjectId) {
-    drive_to_attack_prompt(runner);
+    runner.advance_to_combat();
     runner
         .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
         .expect("the attack is legal");
@@ -240,9 +231,22 @@ fn roku_mana_does_not_reach_an_additional_combat_phase() {
 
     drive_to_step(&mut runner, Phase::BeginCombat);
     assert_eq!(combats_begun(&runner), 2);
+    assert_eq!(
+        runner
+            .state()
+            .steps_started_this_turn
+            .count(Phase::PostCombatMain),
+        0,
+        "no main phase came between the two combats"
+    );
     assert_eq!(pool_total(&runner, P0), 0);
 
-    drive_to_attack_prompt(&mut runner);
+    drive_until(&mut runner, |state| {
+        matches!(
+            state.waiting_for,
+            WaitingFor::DeclareAttackers { player: P0, .. }
+        )
+    });
     assert_eq!(combats_begun(&runner), 2);
     assert_eq!(pool_total(&runner, P0), 0);
 }
@@ -269,9 +273,7 @@ fn ozai_offer() -> OzaiOffer {
     let opponent_top = scenario.add_card_to_library_top(P1, "Top card");
     let mut runner = scenario.build();
     attack_with(&mut runner, ozai);
-    drive_until(&mut runner, |state| {
-        !matches!(state.waiting_for, WaitingFor::Priority { .. })
-    });
+    pass_until_prompt(&mut runner);
     assert!(
         matches!(
             runner.state().waiting_for,
