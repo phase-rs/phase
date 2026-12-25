@@ -6284,7 +6284,9 @@ fn extract_effect_verb_put_counter_returns_put() {
 
 /// S3. CR 608.2c: a move to hand lends "return" to a verbless conjunct when it comes
 /// from the battlefield or a graveyard. From the library ("put it into your hand") or
-/// from an unstated zone it lends no verb.
+/// from an unstated zone it lends no verb. The rows are synthetic, to isolate the origin.
+/// Rise ("Return target creature card from a graveyard and target creature on the
+/// battlefield to their owners' hands.") is the printed graveyard case.
 #[test]
 fn extract_effect_verb_move_to_hand_returns_return_by_origin() {
     for (origin, verb) in [
