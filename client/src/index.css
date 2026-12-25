@@ -782,9 +782,13 @@ html.game-viewport-lock #root {
   pointer-events: none;
 }
 
-/* The face's own place, over the face (z-10) and what lies behind it, under the
-   tile's marks and buttons. An attached card stays free where it peeks out. */
-.card-turn-hits {
+/* The turning tile's click area, in its face's place: over the face (z-10) and what
+   lies behind it, under the tile's marks and buttons. An attached card stays free
+   where it peeks out. Part of the tile and no node of its own, so a press that
+   outlasts the turn still clicks the tile. `::after` is the 44px touch area of a
+   creature beside the action rail (data-rail-targets), which stays as it is. */
+[data-card-turn-ring]::before {
+  content: "";
   position: absolute;
   inset: 0;
   z-index: 11;

@@ -349,8 +349,20 @@ for (const pointer of ["mouse", "touch"] as const) {
         await turnTo(page, half, share);
         await press(before.at.face, CARD, moment);
         await press(before.at.peek, RANCOR, moment);
+        // A press that starts in the turn and ends after it is still a click on the card.
+        const outlasting = pointer === "mouse" && half === "opening";
+        if (outlasting) {
+          await page.mouse.move(...before.at.face);
+          await page.mouse.down();
+        }
         if (share === 0.99 || half === "opening") {
           await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
+        }
+        if (outlasting) {
+          await page.waitForFunction(() => document.querySelector("[data-card-turn-ring]") === null, undefined, { polling: "raf" });
+          await page.mouse.up();
+          picked.push({ Object: CARD });
+          await expect.poll(picks, "a press that outlasts the turn").toEqual(picked);
         }
       }
       await expect(page.locator("[data-card-turn-ring]")).toHaveCount(0);

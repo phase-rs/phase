@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CombatState, GameEvent, GameObject, GameState, ObjectId, TargetRef } from "../../../adapter/types.ts";
-import { faceKey, LANDING_ATTRIBUTE, LIVE_PARTS, TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
+import { faceKey, LANDING_ATTRIBUTE, LIVE_PARTS, RING_ATTRIBUTE, TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
 import { flashCardArrival } from "../../../animation/cardLanding.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
@@ -292,34 +292,32 @@ describe("a card on the board stays live", () => {
       expect(outline(RANCOR)).toHaveClass("ring-lime-300");
       expectChooses(RANCOR);
     };
-    const hits = () => part(TRICKSTER, ".card-turn-hits");
-    /** The Trickster's click area lies still over its face's place, and takes its pick. */
+    /** The Trickster's click area lies still over its face's place: a pseudo-element of the tile, over the face's z-10. */
     const expectFaceHeld = () => {
-      expect(movedWith(hits())).toEqual([]);
-      vi.mocked(dispatchAction).mockClear();
-      fireEvent.click(hits());
-      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "ChooseTarget", data: { target: { Object: TRICKSTER } } });
+      expect(tile(TRICKSTER)).toHaveAttribute(RING_ATTRIBUTE);
+      expect(movedWith(tile(TRICKSTER))).toEqual([]);
+      expectChooses(TRICKSTER);
     };
+    const area = new RegExp(`^\\[${RING_ATTRIBUTE}\\]::before \\{([^}]*)\\}`, "m").exec(css)?.[1] ?? "";
+    for (const rule of ['content: "";', "position: absolute;", "inset: 0;", "z-index: 11;"]) expect(area).toContain(rule);
     expect(copy(TRICKSTER)!.textContent).not.toContain("Rancor");
-    expect(hits()).toBeNull();
+    expect(tile(TRICKSTER)).not.toHaveAttribute(RING_ATTRIBUTE);
     expectStill();
 
     await arrive(TRICKSTER);
     await pass(50);
     expect(turns("y 0deg").map(({ element }) => element)).toContain(copy(TRICKSTER));
     expect(lifts().length).toBeGreaterThan(0);
-    expect(hits()).not.toBeNull();
     expectFaceHeld();
     expectStill();
 
     finish("y 0deg");
     expect(turns("y -90deg").length).toBeGreaterThan(0);
-    expect(hits()).not.toBeNull();
     expectFaceHeld();
     expectStill();
 
     finish("y -90deg");
-    expect(hits()).toBeNull();
+    expect(tile(TRICKSTER)).not.toHaveAttribute(RING_ATTRIBUTE);
   });
 
   it("turns an attached card on its own tile when it turns in the same update as its host", async () => {
