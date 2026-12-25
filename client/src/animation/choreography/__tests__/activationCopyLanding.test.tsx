@@ -278,6 +278,20 @@ describe("the handover to the stack row", () => {
     expect(shown).toBe("/art/Clone-small.png");
   });
 
+  it("stays with its own picture when that loads before the row's", async () => {
+    unloaded.set("/art/row.png", []);
+    const copy = cloneActivates();
+    Object.defineProperty(copy.element.querySelector("img")!, "currentSrc", { value: "/art/row.png" });
+    const seen = new Set<string>();
+    const { shown, doneAt } = await fly(copy, () => {
+      if (document.querySelector("[data-board-card-flight]")) seen.add(onScreenPicture());
+      if (clock === 350) arrives("/art/row.png");
+    });
+    expect(doneAt).toBeGreaterThanOrEqual(350);
+    expect(shown).toBe("/art/Clone.png");
+    expect(seen).not.toContain("/art/row.png");
+  });
+
   it("ends the hold and a late fade at the same deadline", async () => {
     unloaded.set("/art/Clone.png", []);
     unloaded.set("/art/row.png", []);
