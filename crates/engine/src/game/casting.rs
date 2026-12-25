@@ -29060,6 +29060,23 @@ pub(crate) fn spell_has_delve_payment_for(
         .any(|keyword| matches!(keyword, Keyword::Delve))
 }
 
+/// CR 702.66a: whether delve may pay for `pending`. Delve pays only a spell's
+/// total cost, so a permanent's own delve never pays for its activated ability
+/// (Necropolis Fiend; Tasigur, the Golden Fang).
+pub(crate) fn pending_has_delve_payment(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+) -> bool {
+    pending.activation_ability_index.is_none()
+        && spell_has_delve_payment_for(
+            state,
+            player,
+            pending.object_id,
+            pending.casting_variant == CastingVariant::Fuse,
+        )
+}
+
 /// CR 601.2c + CR 601.2f: Target selection may precede locking the final
 /// mana obligation. Return true only when none of the production cost axes can
 /// still change the amount or the sources available before payment.

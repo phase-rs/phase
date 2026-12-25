@@ -25706,22 +25706,23 @@ fn counted_max_x_value(
     // CR 702.66a-b: Delve applies after total cost is determined and can pay
     // only generic mana by exiling cards from the caster's graveyard. Unlike
     // tap-payment keywords, this is an additional graveyard-card channel rather
-    // than an alternative use of battlefield permanents. CR 702.66a: it pays for
-    // the spell itself, never for an activated ability of the card (Necropolis
-    // Fiend).
-    let delve_spell = spell_id.filter(|_| activation.is_none());
-    let delve_capacity = if delve_spell.is_some_and(|oid| {
-        let fused = state.pending_cast.as_ref().is_some_and(|pending| {
-            pending.object_id == oid && pending.casting_variant == CastingVariant::Fuse
-        });
-        super::casting::spell_has_delve_payment_for(state, player, oid, fused)
-    }) {
+    // than an alternative use of battlefield permanents.
+    let delve_spell = spell_id.filter(|&oid| {
+        match state
+            .pending_cast
+            .as_deref()
+            .filter(|pending| pending.object_id == oid)
+        {
+            Some(pending) => super::casting::pending_has_delve_payment(state, player, pending),
+            None => super::casting::spell_has_delve_payment_for(state, player, oid, false),
+        }
+    });
+    let delve_capacity = if let Some(spell) = delve_spell {
         state
             .objects
             .keys()
             .filter(|&&id| {
-                delve_spell.is_some_and(|spell| state.is_delve_fuel_for(player, spell, id))
-                    && !excluded_sources.contains(&id)
+                state.is_delve_fuel_for(player, spell, id) && !excluded_sources.contains(&id)
             })
             .count() as u32
     } else {
@@ -25993,6 +25994,10 @@ fn eligible_tap_payment_mode(
                 pending.object_id,
                 pending.casting_variant == CastingVariant::Fuse,
             )
+            .filter(|mode| {
+                *mode != ConvokeMode::Delve
+                    || super::casting::pending_has_delve_payment(state, player, pending)
+            })
         })
 }
 

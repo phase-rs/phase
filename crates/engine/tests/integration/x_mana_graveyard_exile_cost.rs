@@ -2,7 +2,7 @@
 //! graveyard announces its X, whether X is the number of cards (Necropolis Fiend, Ludevic, Taigam,
 //! Winter) or their mana value (Osgir), and whether or not the same X is also paid as `{X}` mana.
 //! The announced X then fixes the mana, the exile prompt and the effect, and the mana is paid before
-//! any card is exiled (CR 601.2g).
+//! any card is exiled (CR 601.2g). A source's own delve pays for none of it (CR 702.66a).
 //!
 //! Every card is the printed card from the integration fixture, placed with `add_real_card` and
 //! driven through the public `GameRunner` actions from `GameAction::ActivateAbility` until the stack
@@ -11,13 +11,20 @@
 use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
 use engine::game::engine::EngineError;
+use engine::game::interaction::{
+    bind_interaction_authority, derive_viewer_interaction, interaction_action_id,
+};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::interaction::{
+    InteractionOpportunityResponse, InteractionPresentationSurface, InteractionSessionId,
+};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -30,6 +37,7 @@ const FIEND: &str = "Necropolis Fiend";
 const LUDEVIC: &str = "Ludevic, Necrogenius";
 const TAIGAM: &str = "Taigam, Sidisi's Hand";
 const WINTER: &str = "Winter, Cursed Rider";
+const TASIGUR: &str = "Tasigur, the Golden Fang";
 
 fn db() -> &'static CardDatabase {
     shared_card_db().expect("the committed integration card fixture is present")
@@ -188,6 +196,55 @@ impl Board {
         };
         assert_eq!(self.snapshot(), before, "a refused action changes nothing");
         error
+    }
+
+    /// Whether P0's interaction view offers exactly `action`.
+    fn view_offers(&self, action: &GameAction) -> bool {
+        let mut bound = self.runner.state().clone();
+        bind_interaction_authority(&mut bound, InteractionSessionId("viewer".to_string()))
+            .expect("the interaction authority binds");
+        let filtered = filter_state_for_viewer(&bound, P0);
+        let wanted = interaction_action_id(action);
+        derive_viewer_interaction(&bound, &filtered, P0)
+            .opportunities
+            .iter()
+            .flat_map(|opportunity| match &opportunity.response {
+                InteractionOpportunityResponse::ExactChoices { choices } => choices.iter(),
+                InteractionOpportunityResponse::Schema { candidates, .. } => candidates.iter(),
+            })
+            .flat_map(|choice| &choice.surfaces)
+            .any(|surface| {
+                matches!(
+                    surface,
+                    InteractionPresentationSurface::Action { action_id: Some(id), .. }
+                        if *id == wanted
+                )
+            })
+    }
+
+    /// CR 702.66a: in the open mana window, no graveyard card can be delved to pay.
+    fn refuses_every_delve_tap(&mut self) {
+        assert!(
+            matches!(
+                self.runner.state().waiting_for,
+                WaitingFor::ManaPayment { player: P0, .. }
+            ),
+            "expected the mana window, found {:?}",
+            self.runner.state().waiting_for
+        );
+        assert!(!self.graveyard.is_empty());
+        let legal = legal_actions(self.runner.state());
+        assert!(legal.contains(&GameAction::PassPriority));
+        assert!(self.view_offers(&GameAction::PassPriority));
+        for object_id in self.graveyard.clone() {
+            let tap = GameAction::TapForConvoke {
+                object_id,
+                mana_type: ManaType::Colorless,
+            };
+            assert!(!legal.contains(&tap), "{tap:?}");
+            assert!(!self.view_offers(&tap), "{tap:?}");
+            self.refuses(tap);
+        }
     }
 
     /// The ability reached the stack; resolve it and check that play returned to P0.
@@ -426,16 +483,7 @@ fn necropolis_fiend_x_sets_the_mana_the_count_and_the_size() {
     assert_eq!(b.x_range(), (0, 3));
     b.choose_x(2);
     b.choose_target(giant);
-    if matches!(b.runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
-        b.runner
-            .act(GameAction::PassPriority)
-            .expect("the pool pays X=2");
-    }
-    assert_eq!(
-        b.mana_left(),
-        1,
-        "X=2 is paid with mana, before the exile prompt"
-    );
+    assert_eq!(b.mana_left(), 1, "X=2 is paid before the exile prompt");
     assert_eq!(b.exile_prompt(), (cards.clone(), 2));
     for wrong in [&cards[..1], &cards[..3]] {
         b.refuses(GameAction::SelectCards {
@@ -450,6 +498,116 @@ fn necropolis_fiend_x_sets_the_mana_the_count_and_the_size() {
         [Zone::Exile, Zone::Exile, Zone::Graveyard, Zone::Graveyard]
     );
     assert_eq!(b.size(giant), (Some(1), Some(1)));
+}
+
+/// An automatic payment taps lands and goes straight to the exile prompt.
+#[test]
+fn necropolis_fiend_auto_payment_taps_lands_without_a_mana_window() {
+    let (mut b, (giant, swamps)) = board_with(FIEND, &["Mind Stone", "Sol Ring"], &[], |s| {
+        (
+            s.add_real_card(P1, "Hill Giant", Zone::Battlefield, db()),
+            [(); 2].map(|()| s.add_real_card(P0, "Swamp", Zone::Battlefield, db())),
+        )
+    });
+    let cards = b.graveyard.clone();
+    b.activate();
+    assert_eq!(b.x_range(), (0, 2));
+    b.choose_x(2);
+    b.choose_target(giant);
+    assert_eq!(b.exile_prompt(), (cards.clone(), 2));
+    for swamp in swamps {
+        assert!(b.runner.state().objects[&swamp].tapped);
+    }
+    b.exile(&cards);
+    b.resolve();
+    assert_eq!(b.zones(&cards), [Zone::Exile; 2]);
+    assert_eq!(b.size(giant), (Some(1), Some(1)));
+}
+
+/// CR 702.66a: delve pays for the spell with delve, not for that card's activated ability.
+#[test]
+fn necropolis_fiend_delve_does_not_pay_for_his_ability() {
+    let (mut b, giant) = board_with(
+        FIEND,
+        &["Mind Stone", "Sol Ring", "Ornithopter"],
+        &colorless::<2>(),
+        |s| s.add_real_card(P1, "Hill Giant", Zone::Battlefield, db()),
+    );
+    let cards = b.graveyard.clone();
+    let action = b.activation(CastPaymentMode::Manual);
+    b.runner.act(action).expect("the activation is legal");
+    b.choose_x(2);
+    b.choose_target(giant);
+    b.refuses_every_delve_tap();
+    b.runner
+        .act(GameAction::PassPriority)
+        .expect("the pool pays X=2");
+    assert_eq!(b.mana_left(), 0);
+    assert_eq!(b.exile_prompt(), (cards.clone(), 2));
+    b.exile(&cards[..2]);
+    b.resolve();
+    assert_eq!(b.size(giant), (Some(1), Some(1)));
+}
+
+/// Tasigur: "Delve" and "{2}{G/U}{G/U}: Mill two cards, then return a nonland card of an opponent's
+/// choice from your graveyard to your hand."
+#[test]
+fn tasigur_delve_does_not_pay_for_his_ability() {
+    let mut b = board(
+        TASIGUR,
+        &["Mind Stone", "Sol Ring"],
+        &[
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Green,
+            ManaType::Blue,
+        ],
+    );
+    let action = b.activation(CastPaymentMode::Manual);
+    b.runner.act(action).expect("the activation is legal");
+    b.refuses_every_delve_tap();
+    b.runner
+        .act(GameAction::PassPriority)
+        .expect("the pool pays {2}{G/U}{G/U}");
+    assert_eq!(b.mana_left(), 0);
+    assert_eq!(b.runner.state().stack.len(), 1);
+    assert_eq!(b.zones(&b.graveyard), [Zone::Graveyard; 2]);
+}
+
+/// Control for the refusals above: the same delve taps are listed, offered and accepted while
+/// Tasigur himself is being cast.
+#[test]
+fn tasigur_delve_pays_for_his_spell() {
+    let (mut b, tasigur) = board_with(
+        FIEND,
+        &["Mind Stone", "Sol Ring"],
+        &[ManaType::Black; 4],
+        |s| s.add_real_card(P0, TASIGUR, Zone::Hand, db()),
+    );
+    let card_id = b.runner.state().objects[&tasigur].card_id;
+    b.runner
+        .act(GameAction::CastSpell {
+            object_id: tasigur,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("cast Tasigur");
+    for object_id in b.graveyard.clone() {
+        let tap = GameAction::TapForConvoke {
+            object_id,
+            mana_type: ManaType::Colorless,
+        };
+        assert!(legal_actions(b.runner.state()).contains(&tap), "{tap:?}");
+        assert!(b.view_offers(&tap), "{tap:?}");
+        b.runner.act(tap).expect("delve pays generic mana");
+    }
+    b.runner
+        .act(GameAction::PassPriority)
+        .expect("four mana and two delved cards pay {5}{B}");
+    b.resolve();
+    assert_eq!(b.zones(&b.graveyard), [Zone::Exile; 2]);
+    assert_eq!(b.zones(&[tasigur]), [Zone::Battlefield]);
 }
 
 #[test]
