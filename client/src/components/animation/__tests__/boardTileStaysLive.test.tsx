@@ -58,6 +58,12 @@ vi.mock("../../zone/ExilePile.tsx", () => ({ ExilePile: () => null }));
 vi.mock("../../zone/GraveyardPile.tsx", () => ({ GraveyardPile: () => null }));
 vi.mock("../../zone/LibraryPile.tsx", () => ({ LibraryPile: () => null }));
 
+// The frame sets `--card-w` from a copy of itself, one element up. The test DOM reads variables without their scope, so
+// computing a style under it never ends. It only sizes the card, and nothing has a size here.
+vi.mock("../../board/MeldedCardFrame.tsx", () => ({
+  MeldedCardFrame: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+
 // Motion drives its own Web Animations; these cases record only the layers'.
 vi.mock("framer-motion", async () => {
   const actual = await vi.importActual<typeof import("framer-motion")>("framer-motion");
@@ -111,9 +117,11 @@ async function pass(ms: number) {
   await act(() => vi.advanceTimersByTimeAsync(ms));
 }
 
+/** Loads the picture of the card's own face; a card it exiled has one too, before it in the tile. */
 async function arrive(id: ObjectId) {
   const picture = [...tile(id).querySelectorAll("img")]
-    .find((image) => !image.closest(".card-turn-copy") && image.closest("[data-permanent-card]") === tile(id))!;
+    .find((image) => !image.closest(".card-turn-copy") && image.closest("[data-permanent-card]") === tile(id)
+      && !image.closest("[data-exile-ghost]"))!;
   await act(async () => { fireEvent.load(picture); });
 }
 
@@ -394,6 +402,7 @@ describe("a card on the board stays live", () => {
     await pass(50);
 
     expect(turns("y 0deg").length).toBeGreaterThan(0);
+    expect(part(CATHAR, "[data-exile-ghost]")).not.toBeNull();
     expect(movedWith(part(CATHAR, "[data-exile-ghost]"))).toEqual([]);
     finish("y 0deg");
     expect(turns("y -90deg").length).toBeGreaterThan(0);
