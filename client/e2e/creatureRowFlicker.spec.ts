@@ -1,0 +1,502 @@
+// The page callbacks below run in the browser; the Node project this spec is
+// type-checked in has no DOM types of its own.
+/// <reference lib="dom" />
+import { readFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+
+// A crowded board beside the action rail must settle on one layout. With no input, the rows must not take turns:
+// the room kept for the rail used to follow where the cards were drawn, which that room changes.
+function readContract(name: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(readFileSync(new URL(`../../fixtures/adapter-contract/${name}`, import.meta.url), "utf8"));
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${name} is not an object`);
+  return Object.fromEntries(Object.entries(value));
+}
+const nativeDefaults = (() => {
+  const data = readContract("state_update.json").data;
+  if (!data || typeof data !== "object" || !("state" in data) || !data.state || typeof data.state !== "object") {
+    throw new Error("StateUpdate contract fixture has no state");
+  }
+  return Object.fromEntries(Object.entries(data.state));
+})();
+const nativeObjectDefaults = readContract("game_object.json");
+const nativePlayerDefaults = (() => {
+  const players = nativeDefaults.players;
+  const first: unknown = Array.isArray(players) ? players[0] : undefined;
+  if (!first || typeof first !== "object") throw new Error("StateUpdate contract fixture has no players");
+  return Object.fromEntries(Object.entries(first));
+})();
+
+const noAbilities = { abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [] };
+const database = {
+  island: {
+    name: "Island", mana_cost: { type: "NoCost" }, card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Island"] },
+    power: null, toughness: null, loyalty: null, defense: null, oracle_text: "({T}: Add {U}.)", ...noAbilities,
+  },
+  "sol ring": {
+    name: "Sol Ring", mana_cost: { type: "Cost", generic: 1, shards: [] }, card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
+    power: null, toughness: null, loyalty: null, defense: null, oracle_text: "{T}: Add {C}{C}.", ...noAbilities,
+  },
+  "grizzly bears": {
+    name: "Grizzly Bears", mana_cost: { type: "Cost", generic: 1, shards: ["Green"] }, card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
+    power: { type: "Fixed", value: 2 }, toughness: { type: "Fixed", value: 2 }, loyalty: null, defense: null, oracle_text: null, ...noAbilities,
+  },
+};
+
+function boardObject(id: number, owner: number, kind: "land" | "artifact" | "creature", overrides: Record<string, unknown> = {}) {
+  const card = kind === "land" ? database.island : kind === "artifact" ? database["sol ring"] : database["grizzly bears"];
+  const stat = kind === "creature" ? 2 : null;
+  return {
+    ...nativeObjectDefaults, id, card_id: id, owner, controller: owner, zone: "Battlefield",
+    name: card.name, base_name: card.name, card_types: card.card_type, base_card_types: card.card_type,
+    mana_cost: card.mana_cost, base_mana_cost: card.mana_cost, power: stat, base_power: stat, toughness: stat, base_toughness: stat,
+    loyalty: null, base_loyalty: null, color: [], base_color: [], keywords: [], base_keywords: [], abilities: [], base_abilities: [],
+    trigger_definitions: [], base_trigger_definitions: [], static_definitions: [], base_static_definitions: [],
+    replacement_definitions: [], base_replacement_definitions: [], counters: {}, timestamp: 1, entered_battlefield_turn: 0, ...overrides,
+  };
+}
+
+type Seat = { lands: number; creatures: number; tokens: number; artifacts?: number; commander?: boolean };
+/** The viewer's turn 5 before combat. */
+function boardState(seats: Seat[]) {
+  const objects: ReturnType<typeof boardObject>[] = [];
+  const commanders: ReturnType<typeof boardObject>[] = [];
+  seats.forEach(({ lands, creatures, tokens, artifacts = 0, commander = false }, seat) => {
+    for (let i = 0; i < lands; i++) objects.push(boardObject(1000 + seat * 100 + i, seat, "land", { counters: { charge: i + 1 } }));
+    for (let i = 0; i < creatures; i++) objects.push(boardObject(1050 + seat * 100 + i, seat, "creature", { counters: { P1P1: i + 1 } }));
+    for (let i = 0; i < artifacts; i++) objects.push(boardObject(1080 + seat * 100 + i, seat, "artifact", { counters: { charge: i + 1 } }));
+    if (commander) commanders.push(boardObject(1090 + seat * 100, seat, "creature", { zone: "Command", is_commander: true }));
+    for (let i = 0; i < tokens; i++) objects.push(boardObject(3000 + seat * 100 + i, seat, "creature", { is_token: true }));
+  });
+  const hand = Array.from({ length: 5 }, (_, i) => ({ ...boardObject(5000 + i, 0, i % 2 ? "creature" : "land"), zone: "Hand" }));
+  return {
+    ...nativeDefaults, rng_seed: 1, turn_number: 5, active_player: 0, phase: "PreCombatMain",
+    players: seats.map((_, id) => ({ ...nativePlayerDefaults, id, library: [], hand: id === 0 ? hand.map((card) => card.id) : [], graveyard: [] })),
+    seat_order: seats.map((_, id) => id),
+    objects: Object.fromEntries([...objects, ...hand, ...commanders].map((object) => [object.id, object])),
+    battlefield: objects.map((object) => object.id), stack: [], exile: [], command_zone: commanders.map((object) => object.id), next_object_id: 9000,
+    priority_player: 0, priority_passes: [], waiting_for: { type: "Priority", data: { player: 0 } }, priority_passing_modes: { 0: "FullControl" },
+  };
+}
+
+const BOARD = (creatures: number): Seat[] => [{ lands: 11, creatures, tokens: 4, artifacts: 7, commander: true }, { lands: 3, creatures: 2, tokens: 0 }];
+
+async function loadBoard(page: Page, seats: Seat[], viewport = { width: 1920, height: 1080 }, preferences: Record<string, unknown> = {}) {
+  await page.setViewportSize(viewport);
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
+  await page.addInitScript((overrides) => {
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 42,
+      state: {
+        language: "en", masterVolume: 0, sfxVolume: 0, musicVolume: 0, nativeEngineEnabled: false,
+        priorityPassingMode: "FullControl", battlefieldCardDisplay: "art_crop", ...overrides,
+      },
+    }));
+  }, preferences);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats)));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(page.getByTestId("player-area-0")).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1500 }).catch(() => undefined);
+}
+
+/** How often the viewer's board changes over 60 frames without input, the layout it shows, and the cards under a button. */
+function watch(page: Page) {
+  return page.evaluate(async () => {
+    const area = document.querySelector('[data-testid="player-area-0"]');
+    if (!area) throw new Error("no viewer area");
+    const read = () => {
+      const band = area.querySelector<HTMLElement>('[data-debug-label="Creatures"]');
+      const card = band?.querySelector("[data-permanent-card]")?.getBoundingClientRect();
+      const rows = Array.from(area.querySelectorAll<HTMLElement>("[data-rail-yield]"),
+        (row) => `${row.clientHeight}:${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`);
+      return `lane=${band?.clientHeight} card=${Math.round(card?.width ?? 0)} rows=${rows.join(" ")}`;
+    };
+    let last = read();
+    let changes = 0;
+    for (let frame = 0; frame < 60; frame += 1) {
+      await new Promise(requestAnimationFrame);
+      const now = read();
+      if (now !== last) changes += 1;
+      last = now;
+    }
+    // The first-run hint is passing: the board does not make room for it.
+    const buttons = Array.from(document.querySelectorAll("[data-mobile-action-right] button, [data-testid='turn-status-line'], [data-commander-home] [data-command-dock]"))
+      .filter((button) => !button.closest("[data-rail-nudge]"))
+      .map((button) => button.getBoundingClientRect())
+      .filter((box) => box.width && box.height);
+    const covered = Array.from(area.querySelectorAll("[data-rail-yield] [data-permanent-card]"), (card) => card.getBoundingClientRect())
+      .filter((card) => buttons.some((button) =>
+        card.right > button.left && card.left < button.right && card.bottom > button.top && card.top < button.bottom)).length;
+    return { changes, covered, layout: last, buttons: buttons.length };
+  });
+}
+
+/** The rows' turns take a few frames to show, and the seat's settling a moment: watch once the board has had both. */
+async function still(page: Page, at: string) {
+  await page.waitForTimeout(2500);
+  const seen = await watch(page);
+  console.log(`FLICK ${at} changes=${seen.changes} covered=${seen.covered} ${seen.layout}`);
+  expect.soft(seen.buttons, `${at}: the rail shows its buttons`).toBeGreaterThan(0);
+  expect.soft(seen.changes, `${at}: changes without input`).toBe(0);
+  expect.soft(seen.covered, `${at}: cards under the rail`).toBe(0);
+  return seen.layout;
+}
+
+/** Replaces the game state from the in-game debug panel: the board stays mounted, as in a game. */
+async function restore(page: Page, seats: Seat[]) {
+  await restoreState(page, boardState(seats));
+}
+
+async function restoreState(page: Page, state: ReturnType<typeof boardState>) {
+  await page.keyboard.press("Backquote");
+  await page.getByPlaceholder("Paste GameState JSON...").fill(JSON.stringify(state));
+  await page.getByRole("button", { name: "Restore", exact: true }).click();
+  await expect(page.getByText("State restored from import", { exact: true }).first()).toBeVisible();
+  await page.keyboard.press("Backquote");
+  await expect(page.getByPlaceholder("Paste GameState JSON...")).toBeHidden();
+}
+
+for (const creatures of [20, 24]) {
+  test(`${creatures + 4} creatures beside the rail hold still through resizes and creatures coming and going`, async ({ page }) => {
+    test.setTimeout(420_000);
+    await loadBoard(page, BOARD(creatures));
+    const first = await still(page, "1920x1080 on load");
+    expect.soft(first, "a row makes room for the rail on this board").toMatch(/\/[1-9]\d*px/);
+    await page.setViewportSize({ width: 1540, height: 900 });
+    await still(page, "1540x900");
+    await page.setViewportSize({ width: 1920, height: 980 });
+    await still(page, "1920x980");
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    const resized = await still(page, "1920x1080 after two resizes");
+    expect.soft(resized, "a load and a load with two resizes after it end the same").toBe(first);
+    await restore(page, BOARD(creatures + 1));
+    await still(page, "one creature more");
+    await restore(page, BOARD(creatures));
+    expect.soft(await still(page, "one creature less again"), "the same board, the same layout").toBe(resized);
+  });
+}
+
+/** Every padding the viewer's rows go through, in turn, from the moment a restored board is applied. */
+async function paddingsThrough(page: Page, seats: Seat[]) {
+  await page.keyboard.press("Backquote");
+  await page.getByPlaceholder("Paste GameState JSON...").fill(JSON.stringify(boardState(seats)));
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { railPaddings: string[] }).railPaddings = seen;
+    const look = () => {
+      const now = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-rail-yield]'),
+        (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
+      if (now !== seen[seen.length - 1]) seen.push(now);
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  await page.getByRole("button", { name: "Restore", exact: true }).click();
+  await page.waitForTimeout(2500);
+  const seen = await page.evaluate(() => (window as unknown as { railPaddings: string[] }).railPaddings.slice());
+  await page.keyboard.press("Backquote");
+  await expect(page.getByPlaceholder("Paste GameState JSON...")).toBeHidden();
+  return seen;
+}
+
+const SMALL = (creatures: number): Seat[] => [{ lands: 7, creatures, tokens: 0 }, { lands: 3, creatures: 2, tokens: 0 }];
+
+const ONE_LINE = (creatures: number): Seat[] => [{ lands: 7, creatures, tokens: 0, commander: true }, { lands: 3, creatures: 2, tokens: 0 }];
+
+for (const [label, board, creatures] of [["28 creatures", BOARD, 24], ["24 creatures", BOARD, 20], ["8 creatures and 7 lands", SMALL, 8],
+  ["12 creatures beside the commander", ONE_LINE, 12], ["15 creatures beside the commander", ONE_LINE, 15]] as const) {
+  test(`${label}: a creature arriving or leaving pads the rows at most twice`, async ({ page }) => {
+    test.setTimeout(420_000);
+    await loadBoard(page, board(creatures));
+    await page.waitForTimeout(2500);
+    for (const [step, count] of [["one arrives", creatures + 1], ["it leaves", creatures]] as const) {
+      const seen = await paddingsThrough(page, board(count));
+      // The board did change: the creature beyond the first count is there, or gone again.
+      await expect.soft(page.locator(`[data-testid="player-area-0"] [data-object-id="${1050 + creatures}"]`)).toHaveCount(count - creatures);
+      console.log(`FLICK ${label}, ${step}: ${seen.join(" then ")}`);
+      // A row can be measured while its cards still have the previous layout's size, so one change can move it twice.
+      expect.soft(seen.length, `${step}: the paddings in turn were ${seen.join(" then ")}`).toBeLessThanOrEqual(3);
+    }
+  });
+}
+
+// 25 single creatures and a pile of 3, 11 lands and 7 artifacts: a board on which nothing needs the room at 1920x1080.
+const WIDE = (): Seat[] => [{ lands: 11, creatures: 25, tokens: 3, artifacts: 7 }, { lands: 3, creatures: 2, tokens: 0 }];
+
+/** Where the viewer's rows end and how wide a creature is drawn. */
+function ending(page: Page) {
+  return page.evaluate(() => {
+    const area = document.querySelector('[data-testid="player-area-0"]')!;
+    const rows = Array.from(area.querySelectorAll<HTMLElement>("[data-rail-yield]"), (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`);
+    const card = area.querySelector('[data-debug-label="Creatures"] [data-permanent-card]')?.getBoundingClientRect();
+    return `rows=${rows.join(" ")} card=${Math.round(card?.width ?? 0)}`;
+  });
+}
+
+for (const [width, height] of [[1920, 1080], [1600, 900], [1366, 768]]) {
+  const room = width > 1366 ? "keep the same rail room" : "keep no more rail room than main";
+  test(`at ${width}x${height} a load, a resize and a load after it ${room}`, async ({ page }) => {
+    test.setTimeout(420_000);
+    await loadBoard(page, WIDE(), { width, height });
+    await still(page, `wide ${width}x${height} on load`);
+    const loaded = await ending(page);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.waitForTimeout(2500);
+    await page.setViewportSize({ width, height });
+    await still(page, `wide ${width}x${height} resized back`);
+    const resized = await ending(page);
+    await page.reload();
+    await expect(page.getByTestId("player-area-0")).toBeVisible();
+    await still(page, `wide ${width}x${height} reloaded`);
+    const reloaded = await ending(page);
+    console.log(`FLICK wide ${width}x${height} load ${loaded} | resized ${resized} | reloaded ${reloaded}`);
+    // On main nothing lies under the rail here with no room kept, so none may be.
+    if (width > 1366) expect.soft(loaded, "a board that needs no room").toContain("rows=0/0 0/0");
+    if (width > 1366) {
+      expect.soft(resized, "after a resize").toBe(loaded);
+      expect.soft(reloaded, "after loading again").toBe(loaded);
+    } else {
+      // Main rests with either none or 156px on the first row after a load here, with nothing under the rail
+      // either way, so both are allowed.
+      for (const seen of [loaded, resized, reloaded]) {
+        expect.soft(seen, "no more room than main keeps").toMatch(/rows=0\/(0|156px) 0\/0 /);
+      }
+    }
+  });
+}
+
+/** How often the rows' own boxes are read over 60 frames: the rail hook reads them on every look it takes. */
+function looks(page: Page) {
+  return page.evaluate(async () => {
+    const counted = window as unknown as { rowReads: number };
+    const before = counted.rowReads;
+    for (let frame = 0; frame < 60; frame += 1) await new Promise(requestAnimationFrame);
+    return counted.rowReads - before;
+  });
+}
+
+test("after a load and after creatures tap, the rail hook stops looking", async ({ page }) => {
+  test.setTimeout(420_000);
+  await page.addInitScript(() => {
+    const counted = window as unknown as { rowReads: number };
+    counted.rowReads = 0;
+    const original = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      if (this.hasAttribute("data-rail-yield")) counted.rowReads += 1;
+      return original.call(this);
+    };
+  });
+  await loadBoard(page, BOARD(24));
+  await page.waitForTimeout(3000);
+  expect.soft(await page.evaluate(() => (window as unknown as { rowReads: number }).rowReads), "the hook's reads are counted").toBeGreaterThan(0);
+  expect.soft(await looks(page), "looks after the load").toBe(0);
+  const before = await ending(page);
+  const tapped = boardState(BOARD(24));
+  for (const object of Object.values(tapped.objects) as unknown as { id: number; tapped: boolean }[]) {
+    if (object.id >= 1050 && object.id < 1062) object.tapped = true;
+  }
+  await restoreState(page, tapped);
+  await page.waitForTimeout(3000);
+  await expect(page.locator('[data-testid="player-area-0"] [data-tap-angle]').first(), "creatures are drawn tapped").toBeVisible();
+  expect.soft(await looks(page), "looks after creatures tap").toBe(0);
+  const after = await ending(page);
+  console.log(`FLICK tap: ${before} | ${after}`);
+  // The paddings only: the first creature is tapped, and its tilt widens its box.
+  expect.soft(after.split(" card=")[0], "a tap moves nothing").toBe(before.split(" card=")[0]);
+});
+
+/** A row's room must never move the seat's area: the area's place is part of what a row is asked. */
+function areaWithRoom(page: Page) {
+  return page.evaluate(() => {
+    const seat = document.querySelector<HTMLElement>('[data-testid="player-area-0"]')!;
+    // The element the hook measures: the seat's content, which the split view zooms.
+    const content = seat.querySelector<HTMLElement>(":scope > div.flex-col.px-1")!;
+    const rows = Array.from(seat.querySelectorAll<HTMLElement>("[data-rail-yield]"));
+    const place = () => {
+      const box = content.getBoundingClientRect();
+      return `${Math.round(box.top)}+${Math.round(box.height)}`;
+    };
+    const kept = rows.map((row) => row.style.paddingRight);
+    const places = ["", "600px"].map((room) => {
+      for (const row of rows) row.style.paddingRight = room;
+      return place();
+    });
+    rows.forEach((row, index) => { row.style.paddingRight = kept[index]; });
+    return places;
+  });
+}
+
+async function areaHolds(page: Page, at: string) {
+  const [without, withRoom] = await areaWithRoom(page);
+  console.log(`FLICK area ${at}: ${without} without room, ${withRoom} with`);
+  expect.soft(withRoom, `${at}: the seat's area with and without room`).toBe(without);
+}
+
+test("a row's rail room never moves the seat's area", async ({ page }) => {
+  test.setTimeout(420_000);
+  await loadBoard(page, BOARD(24));
+  await page.waitForTimeout(2500);
+  await areaHolds(page, "1920x1080, log docked");
+  await page.getByTestId("player-area-0").getByRole("button", { name: /^Expand .* group$/ }).first().click();
+  await page.waitForTimeout(1500);
+  await still(page, "a pile opened");
+  await areaHolds(page, "a pile opened");
+  await restore(page, [...BOARD(20), { lands: 4, creatures: 3, tokens: 0 }, { lands: 4, creatures: 3, tokens: 0 }]);
+  await page.waitForTimeout(2500);
+  await areaHolds(page, "four players");
+});
+
+test.describe("a phone held upright", () => {
+  test.use({ hasTouch: true });
+  test("keeps its seat area and settles", async ({ page }) => {
+    test.setTimeout(420_000);
+    await loadBoard(page, BOARD(12), { width: 390, height: 844 });
+    await still(page, "390x844");
+    await areaHolds(page, "390x844");
+  });
+});
+
+test("a row at the edge of wrapping holds still", async ({ page }) => {
+  test.setTimeout(420_000);
+  await loadBoard(page, ONE_LINE(9), { width: 1366, height: 768 });
+  await still(page, "9 creatures 1366x768");
+  for (const creatures of [10, 11, 12, 13, 14]) {
+    await restore(page, ONE_LINE(creatures));
+    await still(page, `${creatures} creatures 1366x768`);
+  }
+});
+
+/** How often the seat's room, zoom, place or creature size changes over 120 frames, and what it shows. */
+function zoomedSeat(page: Page) {
+  return page.evaluate(async () => {
+    const seat = document.querySelector<HTMLElement>('[data-testid="player-area-0"]')!;
+    const content = seat.querySelector<HTMLElement>(":scope > div.flex-col.px-1")!;
+    const read = () => {
+      const box = content.getBoundingClientRect();
+      const card = seat.querySelector('[data-debug-label="Creatures"] [data-permanent-card]')?.getBoundingClientRect();
+      const rows = Array.from(seat.querySelectorAll<HTMLElement>("[data-rail-yield]"), (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`);
+      return `zoom=${content.style.zoom || 1} area=${Math.round(box.top)}+${Math.round(box.height)}x${Math.round(box.width)} rows=${rows.join(" ")} card=${Math.round(card?.width ?? 0)}`;
+    };
+    let last = read();
+    let changes = 0;
+    for (let frame = 0; frame < 120; frame += 1) {
+      await new Promise(requestAnimationFrame);
+      const now = read();
+      if (now !== last) changes += 1;
+      last = now;
+    }
+    return { changes, layout: last, zoomed: Number(content.style.zoom || 1) < 1 };
+  });
+}
+
+// Four players in the split view: the viewer's seat is zoomed to fit, from what its padded rows show.
+// At 1366x768 this board never settles, on main as well: a fault of the seat fit, not of the rail room.
+test("four players split at 1920x1080: a zoomed seat holds still with crowded rows", async ({ page }) => {
+  test.setTimeout(900_000);
+  const table = (creatures: number): Seat[] => [{ lands: 11, creatures, tokens: 4, artifacts: 7, commander: true },
+    ...[0, 1, 2].map(() => ({ lands: 4, creatures: 3, tokens: 0 }))];
+  await loadBoard(page, table(8), { width: 1920, height: 1080 }, { multiplayerBoardLayout: "split", multiplayerSplitLayoutNudgeDismissed: true });
+  let zoomed = 0;
+  for (const creatures of [8, 11, 14, 17, 20, 23, 26, 29]) {
+    await restore(page, table(creatures));
+    await page.waitForTimeout(3000);
+    // The seat's own zoom may still be settling: count only once two looks a second apart agree.
+    let layout = (await zoomedSeat(page)).layout;
+    for (let tries = 0; tries < 10; tries += 1) {
+      await page.waitForTimeout(1000);
+      const next = (await zoomedSeat(page)).layout;
+      if (next === layout) break;
+      layout = next;
+    }
+    const seen = await zoomedSeat(page);
+    console.log(`FLICK split 1920x1080 ${creatures} creatures changes=${seen.changes} ${seen.layout}`);
+    expect.soft(seen.changes, `${creatures} creatures: changes without input`).toBe(0);
+    if (seen.zoomed) zoomed += 1;
+  }
+  console.log(`FLICK split 1920x1080 zoomed on ${zoomed} boards`);
+  expect.soft(zoomed, "the seat was zoomed on some board").toBeGreaterThan(0);
+});
+
+// The crowded board takes one move more: the creature row is asked again once the lands row has made room.
+const LOAD_BOARDS: { name: string; seats: Seat[]; moves: number }[] = [
+  { name: "7 lands and 7 support cards, 12 creatures", moves: 2,
+    seats: [{ lands: 7, artifacts: 7, creatures: 12, tokens: 0, commander: true }, { lands: 3, creatures: 2, tokens: 0 }] },
+  { name: "7 lands and 7 support cards, 20 creatures", moves: 2,
+    seats: [{ lands: 7, artifacts: 7, creatures: 20, tokens: 0, commander: true }, { lands: 3, creatures: 2, tokens: 0 }] },
+  { name: "11 lands and 7 support cards, 20 creatures and 4 tokens", moves: 3,
+    seats: [{ lands: 11, artifacts: 7, creatures: 20, tokens: 4, commander: true }, { lands: 3, creatures: 2, tokens: 0 }] },
+];
+
+/** Every layout the viewer's rows and first creature show in turn, from the first frame a card exists. */
+function recordLoad(page: Page) {
+  return page.addInitScript(() => {
+    const seen: string[] = [];
+    (window as unknown as { loadStates: string[] }).loadStates = seen;
+    const look = () => {
+      const area = document.querySelector('[data-testid="player-area-0"]');
+      const card = area?.querySelector<HTMLElement>('[data-debug-label="Creatures"] [data-permanent-card]');
+      if (area && card) {
+        const rows = Array.from(area.querySelectorAll<HTMLElement>("[data-rail-yield]"),
+          (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
+        const now = `${rows} card=${card.offsetWidth}`;
+        if (now !== seen[seen.length - 1]) seen.push(now);
+      }
+      requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  });
+}
+
+// A flip goes back to a layout it left again and again. Once is the creature row letting its room go and taking
+// it again. Main flips on most loads of these boards, not on every one, so one load would not show it.
+const LOADS = 5;
+
+for (const { name: board, seats, moves } of LOAD_BOARDS) {
+  test(`${board}: a load moves the board at most ${moves} times and goes back to a layout once at most`, async ({ page }) => {
+    test.setTimeout(420_000);
+    await recordLoad(page);
+    await loadBoard(page, seats);
+    for (let load = 1; load <= LOADS; load += 1) {
+      if (load > 1) {
+        await page.reload();
+        await expect(page.getByTestId("player-area-0")).toBeVisible();
+      }
+      await page.waitForTimeout(6000);
+      const states = await page.evaluate(() => (window as unknown as { loadStates: string[] }).loadStates);
+      console.log(`FLICK load ${board} ${load}: ${states.length - 1} moves, ${states.slice(0, 8).join(" then ")}`);
+      expect.soft(states.length, `load ${load}: the board was seen`).toBeGreaterThan(0);
+      expect.soft(states.length - 1, `load ${load}: moves`).toBeLessThanOrEqual(moves);
+      expect.soft(states.length - new Set(states).size, `load ${load}: returns to a layout it left`).toBeLessThanOrEqual(1);
+      await still(page, `load ${load} of ${board}`);
+    }
+  });
+}
+
+test("a rail whose parts move moves the board at most twice each way", async ({ page }) => {
+  test.setTimeout(420_000);
+  await loadBoard(page, BOARD(24));
+  await page.waitForTimeout(3000);
+  for (const [step, transform] of [["dragged up", "-260px -260px"], ["put back", ""]]) {
+    const seen = await page.evaluate(async (next) => {
+      const read = () => Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-rail-yield]'),
+        (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
+      const paddings = [read()];
+      document.querySelector<HTMLElement>("[data-flex-zone='actionRail']")!.style.translate = next;
+      for (let frame = 0; frame < 150; frame += 1) {
+        await new Promise(requestAnimationFrame);
+        const now = read();
+        if (now !== paddings[paddings.length - 1]) paddings.push(now);
+      }
+      return paddings;
+    }, transform);
+    console.log(`FLICK rail ${step}: ${seen.join(" then ")}`);
+    if (step === "dragged up") expect.soft(seen.length, `rail ${step}: the paddings changed`).toBeGreaterThan(1);
+    // A row can be measured while its cards still have the previous layout's size, so one change can move it twice.
+    expect.soft(seen.length, `rail ${step}: the paddings in turn were ${seen.join(" then ")}`).toBeLessThanOrEqual(3);
+  }
+});
