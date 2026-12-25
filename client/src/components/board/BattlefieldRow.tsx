@@ -764,6 +764,9 @@ function useGroupOutsets(probe: React.RefObject<HTMLSpanElement | null>, entries
           if (el.closest('[role="dialog"],[role="tooltip"],[data-row-overlay]')) continue;
           // The count belongs to the face, not the row's decoration budget.
           if (el.hasAttribute("data-permanent-count")) continue;
+          // An attached tile on its way still glides in from where the card was (AttachLayer draws a copy instead). Its
+          // wrapper already stands where it will stay; the tile would hand the row room for the whole way there.
+          if (el.parentElement?.closest("[data-attach-arriving]")) continue;
           if (unit.contains(el.parentElement?.closest(".overflow-hidden, .overflow-clip") ?? null)) continue;
           const rect = el.getBoundingClientRect();
           if (!rect.width || !rect.height) continue;
@@ -783,7 +786,8 @@ function useGroupOutsets(probe: React.RefObject<HTMLSpanElement | null>, entries
         const id = Number(unit.dataset.rowUnit);
         const drawn = `${id}:${cards.length}:${stack ? "pile" : "open"}`;
         const rest = resting.current.get(drawn);
-        if (!unit.matches(":hover, :focus-within")) resting.current.set(drawn, out);
+        // An effect's enlarged parts count like a hover, once there is a resting measure to keep.
+        if (!unit.matches(":hover, :focus-within") && !(rest && unit.querySelector("[data-tile-held]"))) resting.current.set(drawn, out);
         else {
           held.add(id);
           if (rest) rests.set(id, rest);

@@ -4484,6 +4484,10 @@ export type GameEvent =
   // CR 701.42a: a meld pair entered the battlefield as one melded permanent.
   // `object_id` is the melded permanent; `partner_id` is the pair's other card.
   | { type: "Melded"; data: { object_id: ObjectId; partner_id: ObjectId; controller: PlayerId } }
+  // CR 701.3a: an Aura, Equipment or Fortification became attached.
+  | { type: "Attached"; data: { attachment_id: ObjectId; target: TargetRef } }
+  // CR 701.3d: it came off; a move to another host reports both.
+  | { type: "Unattached"; data: { attachment_id: ObjectId; old_target: TargetRef } }
   | { type: "DayNightChanged"; data: { new_state: string; previous?: DayNight | null } }
   | { type: "TurnedFaceUp"; data: { object_id: ObjectId; incarnation?: number; zone?: Zone } }
   | { type: "TurnedFaceDown"; data: { object_id: ObjectId } }

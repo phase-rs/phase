@@ -787,6 +787,66 @@ html.game-viewport-lock #root {
   pointer-events: none;
 }
 
+/* An attachment's copy on its way to its host (animation/cardAttach.ts). The
+   layer covers the screen, so a clip on it is in screen pixels. */
+.card-attach-layer {
+  position: fixed;
+  inset: 0;
+  /* With the other board flights: over the board and stack, under modals. */
+  z-index: 46;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* The attachment whose copy is on its way: unseen, yet it keeps focus and hits
+   (AttachLayer). */
+[data-attach-arriving] {
+  opacity: 0 !important;
+}
+
+.card-attach-card,
+.card-attach-face {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+.card-attach-face {
+  /* The copy's own layers stay under the whole card. */
+  isolation: isolate;
+}
+
+/* The spell as the stack showed it, as wide as the tile it turns into. */
+.card-attach-whole {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 100%;
+  aspect-ratio: 488 / 680;
+  translate: 0 -50%;
+  overflow: hidden;
+  border-radius: 5% / 3.6%;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 0.55);
+}
+
+.card-attach-whole img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.card-attach-glow {
+  position: absolute;
+  inset: -3px;
+  z-index: 12;
+  border-radius: 8px;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 2px #fff3c4,
+    0 0 26px 8px rgb(255 214 110 / 0.85),
+    inset 0 0 26px 6px rgb(255 236 170 / 0.75);
+}
+
 /* Hidden tab (attribute owned by animation/hiddenDocumentMotion.ts): no CSS
    animation or transition may start. A hidden tab renders no frames, so
    Chromium holds every CSSAnimation/CSSTransition created by a forced style

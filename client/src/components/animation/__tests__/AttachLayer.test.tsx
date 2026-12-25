@@ -1,0 +1,885 @@
+import { readFileSync } from "node:fs";
+import type { ReactElement } from "react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { motion } from "framer-motion";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { CardType, GameEvent, GameObject, GameState, ManaCost, ObjectId, Zone } from "../../../adapter/types.ts";
+import { clearCardLandings, rememberCardLanding, takeCardLanding } from "../../../animation/cardLanding.ts";
+import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
+import { useCardImage } from "../../../hooks/useCardImage.ts";
+import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
+import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
+import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { ArtCropCard } from "../../card/ArtCropCard.tsx";
+import { AttachLayer } from "../AttachLayer.tsx";
+import { CardTurnLayer } from "../CardTurnLayer.tsx";
+
+vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardBackImage: () => ({ src: "/back.png", isLoading: false }),
+  useCardImage: vi.fn((name: string) => ({
+    src: name ? `/${name}.png` : null,
+    isLoading: false,
+    advanceFailedSource: () => {},
+  })),
+}));
+
+vi.mock("../../../hooks/useEngineCardData.ts", () => ({
+  useEngineCardData: () => null,
+  useLocalizedCardName: (name: string | null) => name,
+}));
+
+const BEARS = 1;
+const CARD = 2;
+const GIANT = 3;
+const SECOND = 4;
+const STRENGTH = "Holy Strength";
+const SPLITTER = "Bonesplitter";
+const HEIRLOOM = "Neglected Heirloom";
+const BLADE = "Ashmouth Blade";
+
+/** jsdom lays nothing out: an element titled `box:left,top,width,height` stands there. */
+const boxOf = (element: Element) =>
+  element.getAttribute("title")?.match(/^box:(.*)$/)?.[1].split(",").map(Number);
+const HOST_BOXES: Record<ObjectId, number[]> = { [BEARS]: [100, 300, 120, 90], [GIANT]: [300, 300, 120, 90] };
+/** Smaller than the creatures, as a row of artifacts can be. */
+const LOOSE_BOX = [600, 500, 60, 45];
+/** The viewer's library pile, on screen. */
+const LIBRARY_BOX = [700, 100, 100, 140];
+/** An attached tile shows 22px past its host's right edge. */
+const boxFor = (object: GameObject) => {
+  const host = object.attached_to?.type === "Object" ? HOST_BOXES[object.attached_to.data] : undefined;
+  if (!host) return HOST_BOXES[object.id] ?? LOOSE_BOX;
+  // Among full cards main squeezes an attached one to a line past its host's right edge.
+  if (usePreferencesStore.getState().battlefieldCardDisplay === "full_card") {
+    return [host[0] + host[2] + 20, host[1], 2, host[3]];
+  }
+  return [host[0] + 22, ...host.slice(1)];
+};
+
+interface Played {
+  element: HTMLElement;
+  keyframes: Keyframe[];
+  duration: number;
+  animation: { onfinish: (() => void) | null; cancel: () => void };
+}
+let played: Played[] = [];
+let reducedMotion = false;
+const motionListeners = new Set<(event: { matches: boolean }) => void>();
+const originals = ["animate", "decode", "offsetWidth", "offsetHeight", "getBoundingClientRect"].map((key) => {
+  const target = key === "decode" ? HTMLImageElement.prototype : HTMLElement.prototype;
+  return { target, key, descriptor: Object.getOwnPropertyDescriptor(target, key) };
+});
+
+interface Printed {
+  cost: ManaCost;
+  types: CardType;
+  power: number | null;
+  toughness: number | null;
+  /** What the card gives its host while attached, as [power, toughness]. */
+  bonus?: [number, number];
+}
+
+/** As printed in `card-data.json`. */
+const PRINTED: Record<string, Printed> = {
+  "Grizzly Bears": {
+    cost: { type: "Cost", shards: ["Green"], generic: 1 },
+    types: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
+    power: 2, toughness: 2,
+  },
+  "Hill Giant": {
+    cost: { type: "Cost", shards: ["Red"], generic: 3 },
+    types: { supertypes: [], core_types: ["Creature"], subtypes: ["Giant"] },
+    power: 3, toughness: 3,
+  },
+  "Holy Strength": {
+    cost: { type: "Cost", shards: ["White"], generic: 0 },
+    types: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura"] },
+    power: null, toughness: null, bonus: [1, 2],
+  },
+  Bonesplitter: {
+    cost: { type: "Cost", shards: [], generic: 1 },
+    types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Equipment"] },
+    power: null, toughness: null, bonus: [2, 0],
+  },
+  "Vulshok Morningstar": {
+    cost: { type: "Cost", shards: [], generic: 2 },
+    types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Equipment"] },
+    power: null, toughness: null, bonus: [2, 2],
+  },
+  "Neglected Heirloom": {
+    cost: { type: "Cost", shards: [], generic: 1 },
+    types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Equipment"] },
+    power: null, toughness: null,
+  },
+  "Ashmouth Blade": {
+    cost: { type: "NoCost" },
+    types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Equipment"] },
+    power: null, toughness: null,
+  },
+};
+
+function card(id: ObjectId, name: string, extra: Partial<GameObject> = {}): GameObject {
+  const printed = PRINTED[name];
+  if (!printed) throw new Error(`no printed values for ${name}`);
+  return buildGameObject({
+    id, name, zone: "Battlefield", incarnation: 1, display_visible_to_viewer: true,
+    card_types: printed.types,
+    mana_cost: printed.cost,
+    power: printed.power,
+    toughness: printed.toughness,
+    base_power: printed.power,
+    base_toughness: printed.toughness,
+    ...extra,
+  });
+}
+
+const on = (host: ObjectId): Partial<GameObject> => ({ attached_to: { type: "Object", data: host } });
+
+/** Bears and Giant, with `cards` beside or on them. */
+function table(...cards: GameObject[]): GameState {
+  const host = (id: ObjectId, name: string): GameObject => ({
+    ...card(id, name),
+    attachments: cards.filter(({ attached_to: to }) => to?.type === "Object" && to.data === id).map(({ id: one }) => one),
+  });
+  const all = [host(BEARS, "Grizzly Bears"), host(GIANT, "Hill Giant")]
+    .filter(({ id }) => !cards.some((other) => other.id === id))
+    .concat(cards)
+    .map((object) => {
+      if (object.attachments.length === 0) return object;
+      let bonusPower = 0;
+      let bonusToughness = 0;
+      for (const id of object.attachments) {
+        const attached = cards.find((one) => one.id === id);
+        const [power, toughness] = (attached && PRINTED[attached.name]?.bonus) || [0, 0];
+        bonusPower += power;
+        bonusToughness += toughness;
+      }
+      return {
+        ...object,
+        power: object.base_power === null ? null : object.base_power + bonusPower,
+        toughness: object.base_toughness === null ? null : object.base_toughness + bonusToughness,
+      };
+    });
+  return buildGameState({
+    objects: buildObjectMap(...all),
+    battlefield: all.filter(({ zone }) => zone === "Battlefield").map(({ id }) => id),
+  });
+}
+
+const attached = (host: ObjectId, id: ObjectId = CARD): GameEvent =>
+  ({ type: "Attached", data: { attachment_id: id, target: { Object: host } } });
+const unattached = (host: ObjectId): GameEvent =>
+  ({ type: "Unattached", data: { attachment_id: CARD, old_target: { Object: host } } });
+const entered = (from: Zone): GameEvent => ({ type: "ZoneChanged", data: { object_id: CARD, from, to: "Battlefield" } });
+
+const casting = (spell: Partial<GameObject> = {}) => table(card(CARD, STRENGTH, { zone: "Stack", ...spell }));
+const enchanted = (extra: Partial<GameObject> = {}) => table(card(CARD, STRENGTH, { ...on(BEARS), ...extra }));
+const RESOLVES = [entered("Stack"), attached(BEARS)];
+const loose = () => table(card(CARD, SPLITTER));
+const equipped = (host: ObjectId = BEARS, extra: Partial<GameObject> = {}) =>
+  table(card(CARD, SPLITTER, { ...on(host), ...extra }));
+
+interface Layout {
+  hidden?: boolean;
+  /** Tiles slide to a new place, as the board's do. */
+  glide?: boolean;
+}
+
+/** `shown` attachments of one host have a tile; the rest are behind its "+N". */
+function Board({ shown, hidden, glide }: { shown: number } & Layout) {
+  const objects = useGameStore((s) => s.gameState?.objects) ?? {};
+  const permanents = Object.values(objects).filter(({ zone }) => zone === "Battlefield");
+  const tileFor = (object: GameObject): ReactElement => {
+    const attachments = object.attachments.map((id) => objects[id]);
+    return (
+      <motion.div
+        key={object.id}
+        layoutId={glide ? `permanent-${object.id}` : undefined}
+        data-permanent-card={object.id}
+        data-object-incarnation={object.incarnation ?? 0}
+        data-tap-angle={object.tapped ? 90 : undefined}
+        className={hidden && object.id === CARD ? "invisible" : undefined}
+        title={`box:${boxFor(object)}`}
+      >
+        {attachments.slice(0, shown).map((one) => <div key={one.id} data-attach-peek="22">{tileFor(one)}</div>)}
+        <div className="z-10"><ArtCropCard objectId={object.id} keepsFace /></div>
+      </motion.div>
+    );
+  };
+  return permanents.filter(({ attached_to: to }) => to === null || to === undefined).map(tileFor);
+}
+
+const tile = (id: ObjectId = CARD) => document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!;
+const layers = () => [...document.querySelectorAll<HTMLElement>(".card-attach-layer")];
+const drawn = () => layers().filter(({ style }) => style.visibility === "visible");
+/** The one copy on screen. */
+const copy = () => {
+  expect(drawn()).toHaveLength(1);
+  return drawn()[0].querySelector<HTMLElement>(".card-attach-card")!;
+};
+const whole = () => document.querySelector<HTMLElement>(".card-attach-whole");
+const glows = () => document.querySelectorAll<HTMLElement>(".card-attach-glow");
+const seen = (id: ObjectId = CARD) => {
+  for (let element: HTMLElement | null = tile(id); element; element = element.parentElement) {
+    if (getComputedStyle(element).opacity === "0") return false;
+  }
+  return true;
+};
+const centreOf = (card: HTMLElement) => {
+  const [x, y] = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(card.style.transform)!.slice(1).map(Number);
+  return [x + Number.parseFloat(card.style.width) / 2, y + Number.parseFloat(card.style.height) / 2];
+};
+const centre = () => centreOf(copy());
+const middle = ([x, y, w, h]: number[]) => [x + w / 2, y + h / 2];
+const expectCentre = ([x, y]: number[]) => {
+  expect(centre()[0]).toBeCloseTo(x, 0);
+  expect(centre()[1]).toBeCloseTo(y, 0);
+};
+const clips = (layer: HTMLElement) => layer.style.clipPath;
+
+async function pass(ms: number) {
+  await act(() => vi.advanceTimersByTimeAsync(ms));
+}
+
+async function loadImages(root: ParentNode = document) {
+  await act(async () => {
+    for (const image of root.querySelectorAll("img")) fireEvent.load(image);
+  });
+}
+
+function commit(gameState: GameState, events: GameEvent[] = [], eventsPresented = true) {
+  act(() => { useGameStore.setState({ gameState, events, eventsPresented }); });
+}
+
+async function board(before: GameState, shown = 1, layout: Layout = {}, attachFirst = false) {
+  act(() => { useGameStore.setState({ gameState: before, events: [], eventsPresented: false }); });
+  const view = render(
+    <>
+      <Board shown={shown} {...layout} />
+      {attachFirst ? <><AttachLayer /><CardTurnLayer /></> : <><CardTurnLayer /><AttachLayer /></>}
+    </>,
+  );
+  await loadImages();
+  return view;
+}
+
+/** The Aura has resolved from the stack at 800,100 and every picture is there. */
+async function enchant() {
+  const view = await board(casting());
+  stackEntry();
+  commit(enchanted(), RESOLVES);
+  await loadImages();
+  await pass(16);
+  return view;
+}
+
+/** The Equipment is on its way from its own tile. */
+async function equip() {
+  const view = await board(loose());
+  commit(equipped(), [attached(BEARS)]);
+  await loadImages();
+  await pass(16);
+  return view;
+}
+
+function stackEntry() {
+  const element = document.createElement("div");
+  element.setAttribute("data-stack-entry", String(CARD));
+  element.title = "box:800,100,100,140";
+  document.body.append(element);
+}
+
+function libraryPile() {
+  const element = document.createElement("div");
+  element.setAttribute("data-library-pile", "0");
+  element.title = `box:${LIBRARY_BOX}`;
+  document.body.append(element);
+}
+
+function finishGlow() {
+  act(() => { for (const { animation } of played) animation.onfinish?.(); });
+}
+
+function expectAtRest() {
+  expect(layers()).toHaveLength(0);
+  expect(glows()).toHaveLength(0);
+  expect(document.querySelectorAll(`[data-attach-arriving], [data-permanent-card="${BEARS}"][data-tile-held]`)).toHaveLength(0);
+  expect(flightVeilCovers(useAnimationStore.getState(), CARD, "Stack")).toBe(false);
+}
+
+let hidingRule: HTMLStyleElement;
+
+beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"],
+  });
+  useGameStore.getState().reset();
+  useGameStore.setState({ lastCommittedSeq: 0, pendingUndoId: null });
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1, battlefieldCardDisplay: "art_crop" });
+  vi.mocked(useCardImage).mockClear();
+  played = [];
+  reducedMotion = false;
+  motionListeners.clear();
+  // As `index.css` hides the arriving tile.
+  hidingRule = document.createElement("style");
+  hidingRule.textContent = "[data-attach-arriving] { opacity: 0 }";
+  document.head.append(hidingRule);
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+    media: query,
+    get matches() { return reducedMotion; },
+    onchange: null,
+    addEventListener: (_type: string, listener: (event: { matches: boolean }) => void) => {
+      motionListeners.add(listener);
+    },
+    removeEventListener: (_type: string, listener: (event: { matches: boolean }) => void) => {
+      motionListeners.delete(listener);
+    },
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  }) as unknown as MediaQueryList);
+  Object.defineProperties(HTMLElement.prototype, {
+    animate: {
+      configurable: true,
+      value(this: HTMLElement, keyframes: Keyframe[], options: KeyframeAnimationOptions) {
+        const animation = { onfinish: null, cancel: () => {} };
+        played.push({ element: this, keyframes, duration: Number(options.duration), animation });
+        return animation;
+      },
+    },
+    offsetWidth: { configurable: true, get(this: HTMLElement) { return boxOf(this)?.[2] ?? 0; } },
+    offsetHeight: { configurable: true, get(this: HTMLElement) { return boxOf(this)?.[3] ?? 0; } },
+    getBoundingClientRect: {
+      configurable: true,
+      value(this: HTMLElement) {
+        const [x = 0, y = 0, w = 0, h = 0] = boxOf(this) ?? [];
+        return new DOMRect(x, y, w, h);
+      },
+    },
+  });
+  Object.defineProperty(HTMLImageElement.prototype, "decode", { configurable: true, value: () => Promise.resolve() });
+});
+
+afterEach(() => {
+  cleanup();
+  clearCardLandings();
+  useGameStore.getState().reset();
+  for (const { target, key, descriptor } of originals) {
+    if (descriptor) Object.defineProperty(target, key, descriptor);
+    else Reflect.deleteProperty(target, key);
+  }
+  Reflect.deleteProperty(document, "visibilityState");
+  hidingRule.remove();
+  document.querySelectorAll("[data-stack-entry]").forEach((element) => element.remove());
+  document.querySelectorAll("[data-library-pile]").forEach((element) => element.remove());
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const stopMotion: Array<[string, () => void]> = [
+  ["a hidden tab", () => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }],
+  ["speed zero", () => usePreferencesStore.setState({ animationSpeedMultiplier: 0 })],
+  ["reduced motion", () => {
+    reducedMotion = true;
+    for (const listener of [...motionListeners]) listener({ matches: true });
+  }],
+];
+const interruptions: Array<[string, () => void]> = [
+  ["a takeback", () => useGameStore.setState({ rewindCount: useGameStore.getState().rewindCount + 1 })],
+  ["a pending undo", () => useGameStore.setState({ pendingUndoId: 1 })],
+  ["a new game", () => useGameStore.setState({ gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1 })],
+  ["the Equipment leaving", () => useGameStore.setState({ gameState: table() })],
+  ["the Equipment coming off", () => useGameStore.setState({ gameState: loose() })],
+  ["its host leaving", () => useGameStore.setState({
+    gameState: table(card(BEARS, "Grizzly Bears", { zone: "Graveyard" }), card(CARD, SPLITTER)),
+  })],
+  ...stopMotion,
+];
+
+describe("AttachLayer", () => {
+  it("brings an Aura from the stack as the whole card, once", async () => {
+    await board(casting());
+    stackEntry();
+    const arrive = vi.fn();
+    rememberCardLanding(CARD, 1, useGameStore.getState().gameSessionGeneration, 1, arrive);
+    commit(enchanted(), RESOLVES);
+    await loadImages();
+    await pass(16);
+
+    expectCentre([850, 170]);
+    expect(whole()!.querySelector("img")).toHaveAttribute("src", `/${STRENGTH}.png`);
+    expect(whole()!.style.opacity).toBe("1");
+    // Neither the spell on the stack nor the board's own arrival shows it a second time.
+    expect(flightVeilCovers(useAnimationStore.getState(), CARD, "Stack")).toBe(true);
+    takeCardLanding(CARD, 1, useGameStore.getState().gameSessionGeneration, 1, tile());
+    expect(arrive).not.toHaveBeenCalled();
+  });
+
+  it("keeps the whole card up until the tile's picture has decoded", async () => {
+    await board(casting());
+    stackEntry();
+    commit(enchanted(), RESOLVES);
+    await loadImages(whole()!);
+    await pass(900);
+
+    expect(whole()!.style.opacity).toBe("1");
+    expect(seen()).toBe(false);
+
+    await loadImages(tile());
+    await pass(200);
+    expect(whole()!.style.opacity).toBe("0");
+    expect(copy().querySelector(".card-attach-face")).not.toBeNull();
+  });
+
+  it("starts an Equipment at its own tile, in its tile's look", async () => {
+    await equip();
+
+    expectCentre(middle(LOOSE_BOX));
+    expect(whole()).toBeNull();
+    expect(copy().textContent).toContain(SPLITTER);
+    // Laid out for the size it will have, not blown up from the one it had.
+    expect(copy().style.width).toBe("120px");
+    expect(copy().style.transform).toContain("scale(0.5)");
+    expect(copy().querySelectorAll(".card-attach-face")).toHaveLength(1);
+  });
+
+  it("moves an attachment from its old host to the new one", async () => {
+    await board(equipped(GIANT));
+    commit(equipped(BEARS), [unattached(GIANT), attached(BEARS)]);
+    await loadImages();
+    await pass(16);
+
+    const [x, ...rest] = HOST_BOXES[GIANT];
+    expectCentre(middle([x + 22, ...rest]));
+    await pass(1000);
+    expect(tile(BEARS).contains(glows()[0])).toBe(true);
+  });
+
+  it("leaves the real tile in its place on each new host", async () => {
+    // framer-motion took the page's own clock before the test replaced it.
+    vi.useRealTimers();
+    await board(loose(), 1, { glide: true });
+
+    for (const [events, host] of [[[attached(BEARS)], BEARS], [[unattached(BEARS), attached(GIANT)], GIANT]] as const) {
+      commit(equipped(host), [...events]);
+      await loadImages();
+      await vi.waitFor(() => expect(drawn()).toHaveLength(1), { timeout: 4000 });
+      expect(["", "none"]).toContain(tile().style.transform);
+      await vi.waitFor(() => expect(tile(host).querySelector(".card-attach-glow")).not.toBeNull(), { timeout: 4000 });
+      finishGlow();
+      expect(["", "none"]).toContain(tile().style.transform);
+    }
+  });
+
+  it("shows itself in front of its host, sinks behind it, and only then is the real tile seen", async () => {
+    await equip();
+    // The host's corner starts a hole in what must pass behind it.
+    const hostHole = "M 106 300";
+    expect(clips(drawn()[0])).toContain(hostHole);
+
+    await pass(260);
+    // Nor does it cover the host's neighbour on its way past.
+    expect(clips(drawn()[0])).toContain("M 306 300");
+
+    await pass(240);
+    expectCentre(middle(HOST_BOXES[BEARS]));
+    expect(clips(drawn()[0])).not.toContain(hostHole);
+    expect(copy().style.transform).toContain("scale(0.82)");
+
+    await pass(200);
+    expect(drawn()).toHaveLength(2);
+    expect(drawn().map(clips).filter((clip) => clip.includes(hostHole))).toHaveLength(1);
+    expect(seen()).toBe(false);
+
+    await pass(200);
+    expect(layers()).toHaveLength(0);
+    expect(seen()).toBe(true);
+    expect(glows()).toHaveLength(1);
+    expect(played.map(({ element }) => element)).not.toContain(tile(BEARS));
+    // The host's parts grow a little: its row must not make room for that.
+    expect(tile(BEARS)).toHaveAttribute("data-tile-held");
+    const nudge = played.find(({ element, keyframes, duration }) =>
+      element.parentElement === tile(BEARS)
+      && keyframes.map((frame) => frame["scale"]).join() === "1,1.04,1"
+      && duration === 260);
+    expect(nudge).toBeDefined();
+
+    finishGlow();
+    expectAtRest();
+  });
+
+  it("sinks to its own place behind its host", async () => {
+    await equip();
+    await pass(800);
+
+    const behind = drawn().find((layer) => clips(layer).includes("M 106 300"));
+    expect(behind).toBeDefined();
+    const [x, y] = centreOf(behind!.querySelector<HTMLElement>(".card-attach-card")!);
+    expect(x).toBeCloseTo(182, 0);
+    expect(y).toBeCloseTo(345, 0);
+  });
+
+  it("does not land before the real tile has its picture", async () => {
+    await board(loose());
+    commit(equipped(), [attached(BEARS)]);
+    await pass(1200);
+    expect(seen()).toBe(false);
+
+    await loadImages(tile());
+    await pass(32);
+    expect(seen()).toBe(true);
+  });
+
+  it("rises at its host when the spell's picture never comes", async () => {
+    await board(casting());
+    stackEntry();
+    commit(enchanted(), RESOLVES);
+    await loadImages(tile());
+    await pass(1400);
+    expect(drawn()).toHaveLength(0);
+
+    // The first frame at the deadline: the whole is gone and the card rises from below its host.
+    await pass(104);
+    expect(whole()).toBeNull();
+    expectCentre([182, 445]);
+    expect(copy().style.opacity).toBe("0");
+  });
+
+  it("lands at the deadline without the tile's picture", async () => {
+    await board(loose());
+    commit(equipped(), [attached(BEARS)]);
+    await pass(1200);
+    expect(seen()).toBe(false);
+
+    await pass(400);
+    expect(seen()).toBe(true);
+    expect(glows()).toHaveLength(1);
+  });
+
+  it("stands at a tapped host's angle", async () => {
+    const tapped = card(BEARS, "Grizzly Bears", { tapped: true, attachments: [CARD] });
+    await board(loose());
+    commit(table(tapped, card(CARD, SPLITTER, on(BEARS))), [attached(BEARS)]);
+    await loadImages();
+    await pass(550);
+
+    expect(copy().style.transform).toContain("rotate(90deg)");
+  });
+
+  it("only rises at its host when it was not on screen before", async () => {
+    await board(table(card(CARD, STRENGTH, { zone: "Library", display_visible_to_viewer: false })));
+    libraryPile();
+    commit(enchanted(), [entered("Library"), attached(BEARS)]);
+    await loadImages();
+    await pass(16);
+
+    expect(whole()).toBeNull();
+    expectCentre([182, 445]);
+    expect(copy().style.opacity).toBe("0");
+  });
+
+  it("comes from its own place in a zone other than the stack when the viewer may see it", async () => {
+    await board(table(card(CARD, STRENGTH, { zone: "Library" })));
+    libraryPile();
+    commit(enchanted(), [entered("Library"), attached(BEARS)]);
+    expect(whole()).not.toBeNull();
+    await loadImages(whole()!);
+    await pass(16);
+
+    expectCentre(middle(LIBRARY_BOX));
+  });
+
+  it.each<[string, Partial<GameObject>]>([
+    ["both states face down", { face_down: true }],
+    ["only the new state face down", {}],
+  ])("names nothing of a face-down card (%s)", async (_name, old) => {
+    await board(casting(old));
+    stackEntry();
+    vi.mocked(useCardImage).mockClear();
+    commit(enchanted({ face_down: true }), RESOLVES);
+    await loadImages(tile());
+    await pass(100);
+
+    expect(drawn()).not.toHaveLength(0);
+    for (const layer of layers()) expect(layer.textContent).not.toContain(STRENGTH);
+    expect(vi.mocked(useCardImage).mock.calls.map(([name]) => name)).not.toContain(STRENGTH);
+  });
+
+  it("does not draw a whole card for an old state that is face down", async () => {
+    await board(casting({ face_down: true }));
+    stackEntry();
+    commit(enchanted(), RESOLVES);
+    await loadImages(tile());
+    await pass(100);
+
+    expect(drawn()).not.toHaveLength(0);
+    expect(whole()).toBeNull();
+  });
+
+  it("glows only, on the host, for a card behind the count", async () => {
+    const first = card(SECOND, STRENGTH, on(BEARS));
+    await board(table(first, card(CARD, SPLITTER)));
+    commit(table(first, card(CARD, SPLITTER, on(BEARS))), [attached(BEARS)]);
+
+    expect(tile()).toBeNull();
+    expect(layers()).toHaveLength(0);
+    expect(glows()).toHaveLength(1);
+    expect(tile(BEARS).contains(glows()[0])).toBe(true);
+  });
+
+  it("glows once for two cards arriving together", async () => {
+    await board(table(card(CARD, SPLITTER), card(SECOND, "Vulshok Morningstar")), 2);
+    commit(
+      table(card(CARD, SPLITTER, on(BEARS)), card(SECOND, "Vulshok Morningstar", on(BEARS))),
+      [attached(BEARS), attached(BEARS, SECOND)],
+    );
+    await loadImages();
+    await pass(900);
+
+    expect(seen(CARD) && seen(SECOND)).toBe(true);
+    expect(glows()).toHaveLength(1);
+  });
+
+  it.each(interruptions)("ends at once on %s", async (_name, interrupt) => {
+    await equip();
+    expect(drawn()).toHaveLength(1);
+
+    act(interrupt);
+
+    expectAtRest();
+  });
+
+  it.each(interruptions)("ends the glow on %s", async (_name, interrupt) => {
+    await equip();
+    await pass(850);
+    expect(glows()).toHaveLength(1);
+
+    act(interrupt);
+
+    expectAtRest();
+  });
+
+  it("takes a spell's card off the page on a takeback", async () => {
+    await enchant();
+
+    act(() => { useGameStore.setState({ gameState: casting() }); });
+
+    expectAtRest();
+    expect(whole()).toBeNull();
+  });
+
+  it("just shows a card that attaches again on its way", async () => {
+    await equip();
+
+    commit(equipped(GIANT), [unattached(BEARS), attached(GIANT)]);
+    await pass(50);
+
+    expectAtRest();
+  });
+
+  it("ends with the layer", async () => {
+    const view = await enchant();
+
+    view.unmount();
+
+    expectAtRest();
+  });
+
+  it.each(stopMotion)("just shows the attachment under %s", async (_name, stop) => {
+    await board(casting());
+    act(stop);
+    commit(enchanted(), RESOLVES);
+
+    expectAtRest();
+    expect(seen()).toBe(true);
+  });
+
+  it.each<[string, GameState, GameEvent[], boolean?]>([
+    ["events that are not presented", equipped(), [attached(BEARS)], false],
+    ["an attachment nothing reported", equipped(), []],
+    ["an attachment that came loose", loose(), [unattached(BEARS)]],
+    ["an Aura on a player", table(card(CARD, STRENGTH, { attached_to: { type: "Player", data: 1 } })), [
+      { type: "Attached", data: { attachment_id: CARD, target: { Player: 1 } } },
+    ]],
+  ])("plays nothing for %s", async (_name, after, events, presented) => {
+    await board(loose());
+    commit(after, events, presented);
+    await pass(50);
+
+    expectAtRest();
+  });
+
+  it("leaves a tile alone that another effect hides", async () => {
+    await board(loose(), 1, { hidden: true });
+    commit(equipped(), [attached(BEARS)]);
+    await pass(50);
+
+    expectAtRest();
+  });
+
+  it.each([false, true])(
+    "leaves a card that turns over in the same update to its turn (attach layer first: %s)",
+    async (attachFirst) => {
+      await board(table(card(CARD, HEIRLOOM)), 1, {}, attachFirst);
+      commit(table(card(CARD, BLADE, on(BEARS))), [
+        attached(BEARS), { type: "Transformed", data: { object_id: CARD } },
+      ]);
+
+      expectAtRest();
+      expect(tile()).toHaveAttribute("data-card-turning");
+    },
+  );
+
+  it("leaves a card that melded in the same update to its meld", async () => {
+    await board(loose());
+    commit(equipped(), [
+      attached(BEARS), { type: "Melded", data: { object_id: CARD, partner_id: SECOND, controller: 0 } },
+    ]);
+
+    expectAtRest();
+  });
+
+  it("follows the user's speed", async () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
+    await equip();
+    await pass(1000);
+    expect(drawn()).toHaveLength(1);
+
+    await pass(700);
+    expect(seen()).toBe(true);
+    expect(played.map(({ duration }) => duration)).toContain(600);
+  });
+
+  it("stays out of the way of pointers and screen readers", async () => {
+    await equip();
+    for (const layer of layers()) expect(layer).toHaveAttribute("aria-hidden", "true");
+    expect(copy().querySelector("[inert]")).not.toBeNull();
+  });
+
+  it("keeps the arriving tile out of sight and the layers out of pointers' way", () => {
+    const css = readFileSync(`${process.cwd()}/src/index.css`, "utf8");
+    const rule = (selector: string) => {
+      const start = css.indexOf(selector);
+      expect(start).toBeGreaterThanOrEqual(0);
+      return css.slice(start, css.indexOf("}", start));
+    };
+
+    expect(rule("[data-attach-arriving] {")).toMatch(/opacity:\s*0\s*!important/);
+    const layersRule = rule(".card-attach-layer {");
+    expect(layersRule).toMatch(/position:\s*fixed/);
+    expect(layersRule).toMatch(/visibility:\s*hidden/);
+    expect(layersRule).toMatch(/pointer-events:\s*none/);
+  });
+
+  describe("on a board of full cards", () => {
+    beforeEach(() => usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" }));
+
+    const [HOST_W, HOST_H] = HOST_BOXES[BEARS].slice(2);
+    const scale = (card: HTMLElement) => Number(/scale\((-?[\d.]+)\)/.exec(card.style.transform)![1]);
+    const copies = () => drawn().map((layer) => layer.querySelector<HTMLElement>(".card-attach-card")!);
+
+    /** Every frame's copy is a card of its host's size, with the card's own picture. */
+    async function watchCopies(ms: number, picture: string) {
+      let frames = 0;
+      for (let passed = 0; passed < ms; passed += 16) {
+        for (const card of copies()) {
+          frames += 1;
+          expect([card.style.width, card.style.height]).toEqual([`${HOST_W}px`, `${HOST_H}px`]);
+          expect(card.querySelector(".card-attach-whole img")).toHaveAttribute("src", `/${picture}.png`);
+          expect(card.querySelector<HTMLElement>(".card-attach-whole")!.style.opacity).toBe("1");
+        }
+        await pass(16);
+      }
+      return frames;
+    }
+
+    it.each([
+      ["an Equipment from its own tile", loose(), equipped(), [attached(BEARS)], SPLITTER],
+      ["a move from one creature to another", equipped(GIANT), equipped(), [unattached(GIANT), attached(BEARS)], SPLITTER],
+      ["an Aura from the stack", casting(), enchanted(), RESOLVES, STRENGTH],
+    ] as const)("keeps a whole card of the host's size for %s", async (_name, before, after, events, picture) => {
+      await board(before);
+      stackEntry();
+      commit(after, [...events]);
+      await loadImages();
+      await pass(16);
+
+      expect(await watchCopies(700, picture)).toBeGreaterThan(20);
+    });
+
+    it("shows the Aura that came from the stack even if its picture never loads", async () => {
+      await board(casting());
+      stackEntry();
+      commit(enchanted(), RESOLVES);
+      await pass(1600);
+
+      expect(drawn()).toHaveLength(1);
+      expect(copy().textContent).toContain(STRENGTH);
+    });
+
+    it("ends out of sight behind the host, then shows main's line without waiting for its picture", async () => {
+      await board(loose());
+      commit(equipped(), [attached(BEARS)]);
+      for (const layer of layers()) await loadImages(layer);
+      await pass(780);
+
+      // Sinking: what stays behind the host lies wholly inside it.
+      expect(copies()).toHaveLength(2);
+      const [behind] = copies();
+      expect(scale(behind)).toBeLessThan(1);
+      const [x, y] = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(behind.style.transform)!.slice(1).map(Number);
+      expect([x + HOST_W / 2, y + HOST_H / 2]).toEqual(middle(HOST_BOXES[BEARS]));
+      expect(behind.querySelector<HTMLElement>(".card-attach-whole")!.style.boxShadow).toBe("none");
+      expect(seen()).toBe(false);
+
+      // The line's own picture never loads.
+      await pass(80);
+      expect(layers()).toHaveLength(0);
+      expect(seen()).toBe(true);
+      expect(glows()).toHaveLength(1);
+    });
+
+    it("comes out from behind the creature it was on", async () => {
+      await board(equipped(GIANT));
+      commit(equipped(BEARS), [unattached(GIANT), attached(BEARS)]);
+      for (const layer of layers()) await loadImages(layer);
+      await pass(16);
+
+      expect(clips(drawn()[0])).toContain("M 306 300");
+      const [card] = copies();
+      const [x, y] = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(card.style.transform)!.slice(1).map(Number);
+      expect(x + HOST_W / 2).toBeCloseTo(middle(HOST_BOXES[GIANT])[0], 0);
+      expect(y + HOST_H / 2).toBeCloseTo(middle(HOST_BOXES[GIANT])[1], 0);
+      expect(scale(card)).toBeCloseTo(1, 2);
+    });
+
+    it("glows only for a face-down card, whose line it cannot show as a card", async () => {
+      await board(loose());
+      commit(equipped(BEARS, { face_down: true }), [attached(BEARS)]);
+
+      expect(layers()).toHaveLength(0);
+      expect(glows()).toHaveLength(1);
+    });
+
+    it("ends at once when the board changes to art crops", async () => {
+      await board(loose());
+      commit(equipped(), [attached(BEARS)]);
+      await loadImages();
+      await pass(16);
+
+      act(() => usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop" }));
+
+      expectAtRest();
+    });
+  });
+
+  it("holds up no update with a step of its own", () => {
+    expect(normalizeEvents([unattached(GIANT), attached(BEARS)])).toEqual([]);
+  });
+});

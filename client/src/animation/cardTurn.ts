@@ -175,7 +175,7 @@ export function copyTileFace(tile: HTMLElement): HTMLElement {
   markers.style.height = `${tile.offsetHeight}px`;
   for (const child of tile.children) {
     if (child.matches(LIVE_PARTS) || child.classList.contains(TURN_COPY_CLASS)
-      || child.classList.contains(TURN_RING_CLASS)) continue;
+      || child.classList.contains(TURN_RING_CLASS) || child.classList.contains("card-attach-glow")) continue;
     if (child instanceof HTMLElement && child.matches(MARKERS)) {
       const marker = combatCardCopy(child);
       // Hidden with the tile or the forge that shows the copy, like the rest of it.
