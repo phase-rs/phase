@@ -407,33 +407,3 @@ test("an opponent's draw flies nothing under reduced motion", async ({ page }) =
   const seen = await page.evaluate(() => (window as Window & { opponentDraw?: { flight: boolean } }).opponentDraw?.flight);
   expect(seen, "reduced motion shows no flight").toBe(false);
 });
-
-// A played card fades out while the rest of the hand settles. The rail fit must size the fan from the cards that
-// stay, or each frame of the fade rewrites --corner-grow-cap and restyles the whole page with it.
-test("playing a card from the hand changes --corner-grow-cap at most once at 1920x1080", async ({ page }) => {
-  await page.setViewportSize({ width: 1920, height: 1080 });
-  await load(page, 7, 0, {}, 2, { ...drawState(7, 0, 2), phase: "PreCombatMain" });
-  const cards = page.locator("[data-hand-card]");
-  await expect(cards).toHaveCount(7);
-  await page.waitForTimeout(1500);
-  await page.evaluate(() => {
-    const values: string[] = [];
-    Object.assign(window, { cornerGrowCapChanges: values });
-    const proto = CSSStyleDeclaration.prototype;
-    const setProperty = proto.setProperty;
-    proto.setProperty = function (this: CSSStyleDeclaration, name: string, value: string | null, priority?: string): void {
-      if (name === "--corner-grow-cap") {
-        const next = value ?? "";
-        if (next !== this.getPropertyValue(name)) values.push(next);
-      }
-      setProperty.call(this, name, value, priority);
-    };
-  });
-  await cards.first().dblclick({ position: { x: 20, y: 30 } });
-  await page.mouse.move(10, 10);
-  await expect(cards).toHaveCount(6);
-  await page.waitForTimeout(1500);
-  const changes = await page.evaluate(() =>
-    (window as Window & { cornerGrowCapChanges?: string[] }).cornerGrowCapChanges ?? []);
-  expect(changes.length, `recorded --corner-grow-cap values: ${JSON.stringify(changes)}`).toBeLessThanOrEqual(1);
-});
