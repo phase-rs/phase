@@ -42,7 +42,7 @@ use std::collections::VecDeque;
 /// power's positive magnitude without changing the creature's actual power
 /// (CR 101.1). `apply_damage_assignment_basis` keeps toughness winning when
 /// both apply. If `assigns_no_combat_damage` is set, returns 0.
-fn combat_damage_amount(obj: &GameObject) -> u32 {
+pub fn combat_damage_amount(obj: &GameObject) -> u32 {
     // CR 510.1a: "~ assigns no combat damage" — creature deals 0 combat damage.
     if obj.assigns_no_combat_damage {
         return 0;
