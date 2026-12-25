@@ -1,6 +1,9 @@
 //! Phase 1 TRK production-path regressions. Full Oracle from the pinned Scryfall appendix.
 
 use engine::game::ability_utils::{build_resolved_from_def, build_target_slots};
+use engine::game::filter::{
+    battlefield_entry_projection_builds, reset_battlefield_entry_projection_builds,
+};
 use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -2207,6 +2210,215 @@ fn vault_101_second_chapter_offers_equipment_without_the_unhostable_aura() {
     assert_eq!(runner.state().objects[&equipment.1].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&pacifisms.0].zone, Zone::Hand);
     assert_eq!(runner.state().objects[&pacifisms.1].zone, Zone::Graveyard);
+}
+
+/// `count` copies of one of P0's enchant-creature Auras, in P0's hand or graveyard.
+fn vault_auras(
+    scenario: &mut GameScenario,
+    zone: Zone,
+    count: usize,
+    (name, cost, text): (&str, &str, &str),
+) -> Vec<ObjectId> {
+    (0..count)
+        .map(|_| {
+            let mut card = if zone == Zone::Hand {
+                scenario.add_spell_to_hand(P0, name, false)
+            } else {
+                scenario.add_spell_to_graveyard(P0, name, false)
+            };
+            card.as_enchantment()
+                .with_subtypes(vec!["Aura"])
+                .from_oracle_text_with_keywords(&["Enchant"], text)
+                .with_mana_cost(parse_mtgjson_mana_cost(cost))
+                .id()
+        })
+        .collect()
+}
+
+const PACIFISM_CARD: (&str, &str, &str) = ("Pacifism", "{1}{W}", PACIFISM);
+const HOLY_STRENGTH_CARD: (&str, &str, &str) = (
+    "Holy Strength",
+    "{W}",
+    "Enchant creature\nEnchanted creature gets +1/+2.",
+);
+const DEAD_WEIGHT_CARD: (&str, &str, &str) = (
+    "Dead Weight",
+    "{B}",
+    "Enchant creature\nEnchanted creature gets -2/-2.",
+);
+const UNHOLY_STRENGTH_CARD: (&str, &str, &str) = (
+    "Unholy Strength",
+    "{B}",
+    "Enchant creature\nEnchanted creature gets +2/+1.",
+);
+
+/// P0's only Equipment, in hand.
+fn vault_bonesplitter(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_to_hand(P0, "Bonesplitter", 0, 0)
+        .from_oracle_text_with_keywords(&["Equip"], BONESPLITTER)
+        .as_artifact()
+        .with_subtypes(vec!["Equipment"])
+        .id()
+}
+
+/// [`vault_second_chapter_on`], with the battlefield-entry projections it built.
+fn counted_vault_second_chapter<T>(
+    stage: impl FnOnce(&mut GameScenario) -> T,
+) -> (GameRunner, T, usize) {
+    reset_battlefield_entry_projection_builds();
+    let (runner, staged) = vault_second_chapter_on(stage);
+    let offer = battlefield_entry_projection_builds();
+    (runner, staged, offer)
+}
+
+/// Accept the put; the cards offered, and the projections built to list them.
+fn accept_vault_put(runner: &mut GameRunner) -> (Vec<ObjectId>, usize) {
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    reset_battlefield_entry_projection_builds();
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    let WaitingFor::EffectZoneChoice {
+        player: P0, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected a card choice: {:?}", runner.state().waiting_for);
+    };
+    (cards.clone(), battlefield_entry_projection_builds())
+}
+
+fn assert_same_cards(mut offered: Vec<ObjectId>, mut expected: Vec<ObjectId>) {
+    offered.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(offered, expected);
+}
+
+// CR 303.4g + CR 608.2d: equal Aura cards are judged on one projection, for the
+// offer and again for the list, however many there are.
+#[test]
+fn vault_101_projects_equal_auras_once() {
+    for count in [3, 12] {
+        let (mut runner, auras, offer) = counted_vault_second_chapter(|scenario| {
+            scenario.add_creature(P0, "Grizzly Bears", 2, 2);
+            vault_auras(scenario, Zone::Hand, count, PACIFISM_CARD)
+        });
+        let (cards, list) = accept_vault_put(&mut runner);
+        assert_same_cards(cards, auras);
+        assert_eq!((offer, list), (1, 1), "{count} Pacifisms");
+    }
+}
+
+// CR 303.4g + CR 608.2d: the same when nothing can host them and no put is offered.
+#[test]
+fn vault_101_projects_equal_unhostable_auras_once() {
+    for count in [3, 12] {
+        let (runner, auras, offer) = counted_vault_second_chapter(|scenario| {
+            vault_auras(scenario, Zone::Hand, count, PACIFISM_CARD)
+        });
+        finished(&runner);
+        for aura in auras {
+            assert_eq!(runner.state().objects[&aura].zone, Zone::Hand);
+        }
+        assert_eq!(offer, 1, "{count} Pacifisms");
+    }
+}
+
+// CR 608.2d: a card that isn't an Aura makes the put possible without judging one.
+#[test]
+fn vault_101_offers_an_equipment_without_projecting_an_aura() {
+    let (mut runner, expected, offer) = counted_vault_second_chapter(|scenario| {
+        scenario.add_creature(P0, "Grizzly Bears", 2, 2);
+        let mut cards = vault_auras(scenario, Zone::Hand, 12, PACIFISM_CARD);
+        cards.push(vault_bonesplitter(scenario));
+        cards
+    });
+    assert_eq!(offer, 0);
+    let (cards, list) = accept_vault_put(&mut runner);
+    assert_same_cards(cards, expected);
+    assert_eq!(list, 1);
+}
+
+/// P0's fourteen white and black Auras: three each of four cards in hand, and
+/// two in the graveyard, so six distinct cards by zone.
+struct MixedAuras {
+    white: Vec<ObjectId>,
+    black: Vec<ObjectId>,
+    unholy_strength: ObjectId,
+}
+
+fn vault_mixed_auras(scenario: &mut GameScenario) -> MixedAuras {
+    let mut white = vault_auras(scenario, Zone::Hand, 3, PACIFISM_CARD);
+    white.extend(vault_auras(scenario, Zone::Hand, 3, HOLY_STRENGTH_CARD));
+    white.extend(vault_auras(scenario, Zone::Graveyard, 1, PACIFISM_CARD));
+    let mut black = vault_auras(scenario, Zone::Hand, 3, UNHOLY_STRENGTH_CARD);
+    let unholy_strength = black[0];
+    black.extend(vault_auras(scenario, Zone::Hand, 3, DEAD_WEIGHT_CARD));
+    black.extend(vault_auras(scenario, Zone::Graveyard, 1, DEAD_WEIGHT_CARD));
+    MixedAuras {
+        white,
+        black,
+        unholy_strength,
+    }
+}
+
+// CR 702.16c: every one of these Auras has "Enchant creature", but the only
+// creature can't be enchanted by the white ones.
+#[test]
+fn vault_101_keeps_apart_auras_only_some_of_which_can_be_hosted() {
+    let (mut runner, (knight, auras, equipment), offer) =
+        counted_vault_second_chapter(|scenario| {
+            let knight = scenario
+                .add_creature(P0, "Black Knight", 2, 2)
+                .from_oracle_text_with_keywords(
+                    &["First strike", "Protection"],
+                    "First strike\nProtection from white",
+                )
+                .id();
+            let auras = vault_mixed_auras(scenario);
+            (knight, auras, vault_bonesplitter(scenario))
+        });
+    assert_eq!(offer, 0);
+    let (cards, list) = accept_vault_put(&mut runner);
+    let mut expected = auras.black.clone();
+    expected.push(equipment);
+    assert_same_cards(cards, expected);
+    assert_eq!(list, 6, "one projection per distinct card");
+    assert!(runner
+        .act(GameAction::SelectCards {
+            cards: vec![auras.white[0]],
+        })
+        .is_err());
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![auras.unholy_strength],
+        })
+        .unwrap();
+    assert_eq!(
+        runner.state().objects[&auras.unholy_strength].attached_to,
+        Some(AttachTarget::Object(knight))
+    );
+}
+
+// CR 303.4g + CR 608.2d: different Auras are judged one by one in the list, while
+// the offer stops at the first that can be hosted.
+#[test]
+fn vault_101_offer_stops_at_the_first_hostable_aura() {
+    let (mut runner, auras, offer) = counted_vault_second_chapter(|scenario| {
+        scenario.add_creature(P0, "Grizzly Bears", 2, 2);
+        vault_mixed_auras(scenario)
+    });
+    assert_eq!(offer, 1);
+    let (cards, list) = accept_vault_put(&mut runner);
+    assert_same_cards(cards, [auras.white, auras.black].concat());
+    assert_eq!(list, 6, "one projection per distinct card");
 }
 
 // CR 608.2d: declining the put moves nothing and opens no attach option.

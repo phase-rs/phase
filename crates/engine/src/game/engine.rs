@@ -5927,8 +5927,9 @@ fn entry_announces(
     // `Probe` is the right mode here: this caller has NOT run the probe (production's `Known`
     // belongs to a resolve that is not happening yet) and the authority evaluates it LAST, so the
     // clone-bearing arms need `optional ∧ ¬optional_for ∧ ¬repeat` and an effect that is
-    // `CastFromZone`, or a `ChangeZone` pick onto the battlefield with an Aura candidate (one
-    // entry projection per Aura).
+    // `CastFromZone`, or a `ChangeZone` pick onto the battlefield with an Aura candidate (at
+    // most one entry projection per distinct Aura card, stopping at the first card that can be
+    // chosen, and none when a card that isn't an Aura can be).
     //
     // This withholds the slot for an `optional_for` ability (CR 608.2d + CR 101.4 — a fan-out
     // is an APNAP cascade of up to one window PER LIVING PLAYER, and one published slot
