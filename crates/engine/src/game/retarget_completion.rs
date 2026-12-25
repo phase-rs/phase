@@ -19,7 +19,9 @@
 //! # Components (W3)
 //! Positions are coupled only by what the validator evaluates across positions:
 //! CR 115.3 distinctness inside a multi-target run, and filters that read
-//! another declared slot or exclude all earlier occurrences.
+//! another declared slot or exclude all earlier occurrences. A per-player
+//! fanout also allows one object per seat (CR 115.7e); its positions already
+//! share one run.
 //! [`retarget_dependencies`] classifies target-dependent filter reads
 //! exhaustively; any read it does not name
 //! (`SharesQuality`, target-dependent quantities, target-relative

@@ -10289,17 +10289,27 @@ pub(crate) fn per_player_target_fanout_population(
 /// CR 102.2 + CR 102.3: the population is read through the player-scope
 /// authority, so a teammate has no seat in "for each opponent".
 fn per_player_fanout_players(state: &GameState, ability: &ResolvedAbility) -> Vec<PlayerId> {
+    per_player_fanout_players_for(state, ability, ability.controller)
+}
+
+/// The same seats as `controller` counts them. A retarget reads the stack
+/// entry's current controller (`retarget_pool_controller`, CR 109.5).
+fn per_player_fanout_players_for(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    controller: PlayerId,
+) -> Vec<PlayerId> {
     let Some(population) = per_player_target_fanout_population(ability) else {
         return Vec::new();
     };
-    players::apnap_order_from(state, None, ability.controller)
+    players::apnap_order_from(state, None, controller)
         .into_iter()
         .filter(|&id| {
             super::effects::matches_player_scope(
                 state,
                 id,
                 population,
-                ability.controller,
+                controller,
                 ability.source_id,
             ) && players::player_exists_for_choice(state, id)
         })
@@ -10425,19 +10435,22 @@ fn legal_object_targets_for_fanout_seat(
 }
 
 /// CR 115.1 + CR 115.7d: the flat retarget pool for a per-player fanout —
-/// the union of each included seat's legal object set.
+/// the union of the legal object sets of the seats `controller` counts.
 ///
-/// A fanout slot is legal only for the player its header names, so the
-/// `You`/unbound controller in the printed filter must not be read against the
-/// retargeting spell's `pool_controller` (that offers the caster's own
-/// permanents). The pool is necessarily flat — the addressing layer marks every
-/// fanout position non-exact (`declared_position_addresses`) — so this is a
-/// UI/AI superset whose per-position legality the assignment seam still owns.
+/// A fanout slot is legal only for one seat's objects: the player its header
+/// names or, once that player left the population, a seat with no target yet
+/// (`fanout_open_seat_targets`). So the `You`/unbound controller in the printed
+/// filter must not be read against the retargeting spell's `pool_controller`
+/// (that offers the caster's own permanents). The pool is necessarily flat —
+/// the addressing layer marks every fanout position non-exact
+/// (`declared_position_addresses`) — so this is a UI/AI superset whose
+/// per-position legality the assignment seam still owns.
 pub(crate) fn per_player_fanout_retarget_options(
     state: &GameState,
     ability: &ResolvedAbility,
+    controller: PlayerId,
 ) -> Vec<TargetRef> {
-    per_player_fanout_players(state, ability)
+    per_player_fanout_players_for(state, ability, controller)
         .into_iter()
         .flat_map(|player| per_player_fanout_legal_object_targets(state, ability, player))
         .collect()
@@ -15213,7 +15226,9 @@ fn emit_node(
 
 /// CR 115.3 + CR 115.7a: a fanout's object positions share one instance of
 /// "target". Each position has its own address and a filter bound to the
-/// preceding player binder, which is omitted from the retarget choices.
+/// preceding player binder, which is omitted from the retarget choices. Once
+/// that player is outside the fanout's population,
+/// `widen_dependent_retarget_pools` replaces the position's pool.
 fn emit_fanout_objects(
     node: &ResolvedAbility,
     path: &[ChainStep],
@@ -15222,15 +15237,11 @@ fn emit_fanout_objects(
     run: usize,
 ) {
     for &slot in positions {
-        let Some(TargetRef::Player(bound)) = node.targets[..slot]
-            .iter()
-            .rev()
-            .find(|target| matches!(target, TargetRef::Player(_)))
-        else {
+        let Some(bound) = fanout_seat_of(node, slot) else {
             continue;
         };
         let Some(filter) =
-            per_player_fanout_object_filter_as(node, ControllerRef::SpecificPlayer { id: *bound })
+            per_player_fanout_object_filter_as(node, ControllerRef::SpecificPlayer { id: bound })
         else {
             continue;
         };
@@ -15244,6 +15255,99 @@ fn emit_fanout_objects(
             run: Some(run),
         });
     }
+}
+
+/// The position of the player header the fanout object at `slot` belongs to.
+fn fanout_header_position(node: &ResolvedAbility, slot: usize) -> Option<usize> {
+    node.targets
+        .get(..slot)?
+        .iter()
+        .rposition(|target| matches!(target, TargetRef::Player(_)))
+}
+
+fn fanout_seat_of(node: &ResolvedAbility, slot: usize) -> Option<PlayerId> {
+    match node.targets[fanout_header_position(node, slot)?] {
+        TargetRef::Player(seat) => Some(seat),
+        TargetRef::Object(_) => None,
+    }
+}
+
+/// CR 115.7d + CR 707.10c: a fanout target whose header names no player in the
+/// population `controller` reads may stay, or change to an object of a seat
+/// that has no target yet ("for each opponent, ... up to one target"). Each
+/// such seat with its legal objects; `None` while the header is in the
+/// population, where the slot keeps its own seat.
+fn fanout_open_seat_targets(
+    state: &GameState,
+    node: &ResolvedAbility,
+    slot: usize,
+    controller: PlayerId,
+    trigger_context: Option<targeting::StackTriggerContext<'_>>,
+) -> Option<Vec<(PlayerId, Vec<TargetRef>)>> {
+    per_player_target_fanout_population(node)?;
+    let seat = fanout_seat_of(node, slot)?;
+    let seats = per_player_fanout_players_for(state, node, controller);
+    if seats.contains(&seat) {
+        return None;
+    }
+    let held: Vec<PlayerId> = chain_node_positions(node)
+        .into_iter()
+        .filter_map(|position| fanout_seat_of(node, position))
+        .collect();
+    Some(
+        seats
+            .into_iter()
+            .filter(|seat| !held.contains(seat))
+            .filter_map(|seat| {
+                let filter = per_player_fanout_object_filter_as(
+                    node,
+                    ControllerRef::SpecificPlayer { id: seat },
+                )?;
+                let targets =
+                    targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+                        state,
+                        &filter,
+                        node,
+                        controller,
+                        trigger_context,
+                    );
+                Some((seat, targets))
+            })
+            .collect(),
+    )
+}
+
+/// CR 115.7e + CR 707.10c: after a retarget is written, name each changed
+/// fanout target's own seat in its header. `false` when a new target belongs
+/// to no open seat, including a second target for one player.
+pub(crate) fn reseat_changed_fanout_targets<'a>(
+    state: &GameState,
+    post: &mut ResolvedAbility,
+    changed: impl Iterator<Item = &'a RetargetSlotAddress>,
+    controller: PlayerId,
+    trigger_context: Option<targeting::StackTriggerContext<'_>>,
+) -> bool {
+    for address in changed {
+        let Some(node) = node_at(post, &address.path) else {
+            continue;
+        };
+        let Some(open) =
+            fanout_open_seat_targets(state, node, address.slot, controller, trigger_context)
+        else {
+            continue;
+        };
+        let target = &node.targets[address.slot];
+        let seat = open
+            .iter()
+            .find_map(|(seat, targets)| targets.contains(target).then_some(*seat));
+        let (Some(seat), Some(header)) = (seat, fanout_header_position(node, address.slot)) else {
+            return false;
+        };
+        if let Some(node) = node_at_mut(post, &address.path) {
+            node.set_target_at(header, TargetRef::Player(seat), None);
+        }
+    }
+    true
 }
 
 /// CR 601.2c + CR 115.10a: the positions of each node's targets that are
@@ -16186,6 +16290,18 @@ pub(crate) fn widen_dependent_retarget_pools(
         let Some(node) = node_at(stack_ability, &bindings[i].address.path) else {
             continue;
         };
+        // CR 707.10c + CR 102.3: a copy's controller, or a new controller of the
+        // spell, need not count the announced seat among its opponents.
+        if let Some(open) = fanout_open_seat_targets(
+            state,
+            node,
+            bindings[i].address.slot,
+            pool_controller,
+            trigger_context,
+        ) {
+            pools[i] = open.into_iter().flat_map(|(_, targets)| targets).collect();
+            continue;
+        }
         // CR 115.7d + CR 601.2c + CR 608.2c: a filter naming a local declared player
         // (`DeclaredPlayer { group }`, `TargetPlayer`, `TargetOpponent`) is widened
         // over each candidate player its declaring slot may hold after the edit,
@@ -28158,8 +28274,7 @@ mod tests {
     /// CR 608.2b + CR 115.1: resolution validation pairs each chosen object
     /// with the player header that precedes it, and that header must itself
     /// still be in the fanout's population. An object controlled by a different
-    /// opponent is dropped, and so is one whose header is no opponent of the
-    /// ability's current controller.
+    /// opponent is dropped.
     #[test]
     fn per_opponent_fanout_validates_each_object_against_its_own_header() {
         let mut state = GameState::new(FormatConfig::standard(), 3, 42);
@@ -28184,22 +28299,6 @@ mod tests {
                 OccurrenceVerdict::Legal,
             ],
             "headers are grouping markers (never stored); each object is legal for its own opponent"
-        );
-
-        // CR 707.10 + CR 109.5: a copy keeps the announced targets, but its
-        // "opponent" is read from the copy's own controller. Player 1 is not
-        // its own opponent; player 2 still is.
-        let mut copied = ability.clone();
-        copied.controller = PlayerId(1);
-        assert_eq!(
-            validate_per_player_target_fanout_targets(&state, &copied),
-            vec![
-                OccurrenceVerdict::Dropped,
-                OccurrenceVerdict::Dropped,
-                OccurrenceVerdict::Dropped,
-                OccurrenceVerdict::Legal,
-            ],
-            "a header outside the current controller's opponents makes its object illegal"
         );
 
         ability.targets = vec![
@@ -28303,7 +28402,7 @@ mod tests {
         ] {
             let ability = repeated_per_opponent_object_choice(filter, TargetChoiceTiming::Stack);
             assert_eq!(
-                per_player_fanout_retarget_options(&state, &ability),
+                per_player_fanout_retarget_options(&state, &ability, ability.controller),
                 vec![
                     TargetRef::Object(opp_one_creature),
                     TargetRef::Object(opp_two_creature),
@@ -28311,7 +28410,7 @@ mod tests {
                 "the pool is each opponent's own set, in APNAP order"
             );
             assert!(
-                !per_player_fanout_retarget_options(&state, &ability)
+                !per_player_fanout_retarget_options(&state, &ability, ability.controller)
                     .contains(&TargetRef::Object(controller_creature)),
                 "the caster's creature is never a legal new target for any fanout slot"
             );

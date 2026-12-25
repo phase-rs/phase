@@ -504,23 +504,25 @@ struct OmegaTable {
 }
 
 fn omega_table() -> (GameRunner, OmegaTable) {
-    table(|s| {
-        // X counts P0's nonbasic lands only: two Tropical Islands for P0, one for P1 (not counted),
-        // and a basic Forest for P0 (not counted).
-        s.add_real_card(P0, "Tropical Island", Zone::Battlefield, db());
-        s.add_real_card(P0, "Tropical Island", Zone::Battlefield, db());
-        s.add_real_card(P1, "Tropical Island", Zone::Battlefield, db());
-        s.add_basic_land(P0, ManaColor::Green);
-        OmegaTable {
-            omega: s.add_real_card(P0, "Omega, Heartless Evolution", Zone::Hand, db()),
-            p1_bear: s.add_creature(P1, "P1 Bear", 2, 2).id(),
-            p1_charm: s.add_enchantment_from_oracle(P1, "P1 Charm", "").id(),
-            p1_land: s.add_basic_land(P1, ManaColor::Red),
-            p2_bear: s.add_creature(P2, "P2 Bear", 2, 2).id(),
-            p2_trinket: s.add_artifact_from_oracle(P2, "P2 Trinket", "").id(),
-            my_bear: s.add_creature(P0, "My Bear", 2, 2).id(),
-        }
-    })
+    table(omega_cards)
+}
+
+fn omega_cards(s: &mut GameScenario) -> OmegaTable {
+    // X counts P0's nonbasic lands only: two Tropical Islands for P0, one for P1 (not counted),
+    // and a basic Forest for P0 (not counted).
+    s.add_real_card(P0, "Tropical Island", Zone::Battlefield, db());
+    s.add_real_card(P0, "Tropical Island", Zone::Battlefield, db());
+    s.add_real_card(P1, "Tropical Island", Zone::Battlefield, db());
+    s.add_basic_land(P0, ManaColor::Green);
+    OmegaTable {
+        omega: s.add_real_card(P0, "Omega, Heartless Evolution", Zone::Hand, db()),
+        p1_bear: s.add_creature(P1, "P1 Bear", 2, 2).id(),
+        p1_charm: s.add_enchantment_from_oracle(P1, "P1 Charm", "").id(),
+        p1_land: s.add_basic_land(P1, ManaColor::Red),
+        p2_bear: s.add_creature(P2, "P2 Bear", 2, 2).id(),
+        p2_trinket: s.add_artifact_from_oracle(P2, "P2 Trinket", "").id(),
+        my_bear: s.add_creature(P0, "My Bear", 2, 2).id(),
+    }
 }
 
 #[test]
@@ -1040,13 +1042,9 @@ fn add_favor(s: &mut GameScenario, copier: PlayerId) -> ObjectId {
     s.add_real_card(copier, "Return the Favor", Zone::Hand, db())
 }
 
-/// With one ability of P0's on the stack, `copier` copies it with `favor` and leaves every target
-/// unchanged. Returns the stack ids of the original and of the copy above it.
-fn copy_keeping_targets(
-    r: &mut GameRunner,
-    copier: PlayerId,
-    favor: ObjectId,
-) -> (ObjectId, ObjectId) {
+/// With one ability of P0's on the stack, `copier` copies it with `favor`, up to the choice of the
+/// copy's new targets. Returns the original's stack id.
+fn copy_to_target_choice(r: &mut GameRunner, copier: PlayerId, favor: ObjectId) -> ObjectId {
     assert_eq!(
         r.state().stack.len(),
         1,
@@ -1055,7 +1053,6 @@ fn copy_keeping_targets(
     let entry = &r.state().stack[0];
     assert_eq!(entry.controller, P0);
     let original = entry.id;
-    let announced = entry.ability().expect("an ability").targets.clone();
 
     r.pass_holding_team().expect("pass to the copier");
     assert!(
@@ -1071,10 +1068,9 @@ fn copy_keeping_targets(
         }
         r.pass_holding_team().expect("pass");
     }
-    let copy = match &r.state().waiting_for {
+    match &r.state().waiting_for {
         WaitingFor::CopyRetarget {
             player,
-            copy_id,
             can_keep_rest,
             ..
         } => {
@@ -1083,29 +1079,100 @@ fn copy_keeping_targets(
                 *can_keep_rest,
                 "CR 707.10c: the targets may be left unchanged even if they would be illegal"
             );
-            *copy_id
         }
         o => panic!("expected the copy's target choice, got {o:?}"),
-    };
-    r.act(GameAction::KeepAllCopyTargets)
-        .expect("keep every target");
+    }
+    original
+}
 
+/// `targets` in one order, so that offers compare as sets.
+fn sorted(targets: impl IntoIterator<Item = TargetRef>) -> Vec<TargetRef> {
+    let mut targets: Vec<TargetRef> = targets.into_iter().collect();
+    targets.sort_by_key(|target| match target {
+        TargetRef::Object(id) => (0, id.0),
+        TargetRef::Player(player) => (1, u64::from(player.0)),
+    });
+    targets
+}
+
+/// The new targets offered for the copy's target now being chosen.
+fn offered_now(r: &GameRunner) -> Vec<TargetRef> {
+    match &r.state().waiting_for {
+        WaitingFor::CopyRetarget {
+            target_slots,
+            current_slot,
+            ..
+        } => sorted(target_slots[*current_slot].legal_alternatives.clone()),
+        o => panic!("expected the copy's target choice, got {o:?}"),
+    }
+}
+
+fn choose_target(r: &mut GameRunner, id: ObjectId) {
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(id)),
+    })
+    .expect("a legal new target");
+}
+
+/// Choosing `id` for the copy's current target is refused and leaves the choice open.
+fn assert_target_refused(r: &mut GameRunner, id: ObjectId) {
+    let before = r.state().waiting_for.clone();
+    assert!(
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(id)),
+        })
+        .is_err(),
+        "{id:?} is not a legal new target"
+    );
+    assert_eq!(r.state().waiting_for, before, "the choice is still open");
+}
+
+/// The targets of the stack object `id`, player seats included.
+fn targets_of(r: &GameRunner, id: ObjectId) -> Vec<TargetRef> {
+    let entry = r.state().stack.iter().find(|entry| entry.id == id);
+    entry
+        .and_then(|entry| entry.ability())
+        .expect("an ability on the stack")
+        .targets
+        .clone()
+}
+
+/// The copy above `original`, once its targets are chosen: `copier` controls it (CR 707.10).
+fn copy_above(r: &GameRunner, original: ObjectId, copier: PlayerId) -> ObjectId {
     let stack = &r.state().stack;
     assert_eq!(stack.len(), 2, "the copy is above the original");
     assert_eq!(stack[0].id, original);
-    let top = &stack[1];
-    assert_eq!(top.id, copy);
-    assert_ne!(copy, original);
+    assert_ne!(stack[1].id, original);
     assert_eq!(
-        top.controller, copier,
+        stack[1].controller, copier,
         "CR 707.10: the copy is the copier's"
     );
+    stack[1].id
+}
+
+/// `copier` copies P0's ability with `favor` and leaves every target unchanged. Returns the stack
+/// ids of the original and of the copy above it.
+fn copy_keeping_targets(
+    r: &mut GameRunner,
+    copier: PlayerId,
+    favor: ObjectId,
+) -> (ObjectId, ObjectId) {
+    let original = copy_to_target_choice(r, copier, favor);
+    (original, keep_copy_targets(r, original, copier))
+}
+
+/// Answer the copy's target choice by leaving every target unchanged. Returns the copy's stack id.
+fn keep_copy_targets(r: &mut GameRunner, original: ObjectId, copier: PlayerId) -> ObjectId {
+    let announced = targets_of(r, original);
+    r.act(GameAction::KeepAllCopyTargets)
+        .expect("keep every target");
+    let copy = copy_above(r, original, copier);
     assert_eq!(
-        top.ability().expect("an ability").targets,
+        targets_of(r, copy),
         announced,
         "the copy kept the original's targets"
     );
-    (original, copy)
+    copy
 }
 
 /// Pass priority until the stack object `id` leaves the stack; returns how it left.
@@ -1121,19 +1188,24 @@ fn resolve_top_entry(r: &mut GameRunner, id: ObjectId) -> StackResolutionOutcome
     panic!("resolve_top_entry: {id:?} never left the stack");
 }
 
-/// P0 targets P3's Grizzly Bears, and P2 copies the ability and keeps that target. The copy is P2's
+/// P0 targets one of P3's two Grizzly Bears, and P2 copies the ability. The copy is P2's
 /// (CR 707.10), so its "each opponent" is read from P2 (CR 109.5) and P2's teammate P3 is not among
-/// them (CR 102.3). The Bears are the copy's only target and are illegal, so the copy does not
-/// resolve (CR 608.2b). The original is P0's and still returns them.
+/// them (CR 102.3): the new targets offered are P0's and P1's creatures, and P3's other Bears is
+/// refused (CR 707.10c). P2 keeps the target. It is the copy's only target and is illegal, so the
+/// copy does not resolve (CR 608.2b). The original is P0's and still returns it.
 #[test]
 fn theorist_copy_cannot_return_a_teammates_creature_in_two_headed_giant() {
-    let (mut r, (theorist, favor, bears)) = two_headed_giant_table(|s| {
-        (
-            s.add_real_card(P0, THEORIST, Zone::Hand, db()),
-            add_favor(s, P2),
-            s.add_real_card(P3, "Grizzly Bears", Zone::Battlefield, db()),
-        )
-    });
+    let (mut r, (theorist, favor, bears, other_bears, p0_bear, p1_bear)) =
+        two_headed_giant_table(|s| {
+            (
+                s.add_real_card(P0, THEORIST, Zone::Hand, db()),
+                add_favor(s, P2),
+                s.add_real_card(P3, "Grizzly Bears", Zone::Battlefield, db()),
+                s.add_real_card(P3, "Grizzly Bears", Zone::Battlefield, db()),
+                s.add_creature(P0, "P0 Bear", 2, 2).id(),
+                s.add_creature(P1, "P1 Bear", 2, 2).id(),
+            )
+        });
     cast_and_resolve(&mut r, theorist, &[]);
     activate_loyalty(&mut r, theorist, -2, &[bears]);
     let objects: Vec<TargetRef> = r.state().stack[0]
@@ -1146,13 +1218,22 @@ fn theorist_copy_cannot_return_a_teammates_creature_in_two_headed_giant() {
         .collect();
     assert_eq!(objects, vec![TargetRef::Object(bears)]);
 
-    let (original, copy) = copy_keeping_targets(&mut r, P2, favor);
+    let original = copy_to_target_choice(&mut r, P2, favor);
+    assert_eq!(
+        offered_now(&r),
+        sorted([p0_bear, p1_bear].map(TargetRef::Object)),
+        "one creature of each of P2's opponents, and nothing of its teammate's"
+    );
+    assert_target_refused(&mut r, other_bears);
+    let copy = keep_copy_targets(&mut r, original, P2);
     assert_eq!(
         resolve_top_entry(&mut r, copy),
         StackResolutionOutcome::AllTargetsIllegal,
         "the copy's only target belongs to its controller's teammate"
     );
-    assert_eq!(zone_of(&r, bears), Zone::Battlefield);
+    for kept in [bears, other_bears, p0_bear, p1_bear] {
+        assert_eq!(zone_of(&r, kept), Zone::Battlefield);
+    }
     assert_eq!(r.state().stack.len(), 1);
     assert_eq!(r.state().stack[0].id, original);
 
@@ -1162,6 +1243,9 @@ fn theorist_copy_cannot_return_a_teammates_creature_in_two_headed_giant() {
     );
     assert_eq!(zone_of(&r, bears), Zone::Hand);
     assert!(r.state().players[3].hand.contains(&bears));
+    for kept in [other_bears, p0_bear, p1_bear] {
+        assert_eq!(zone_of(&r, kept), Zone::Battlefield);
+    }
     assert!(r.state().stack.is_empty());
     assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
 }
@@ -1200,6 +1284,278 @@ fn theorist_copy_returns_only_its_own_controllers_opponents_creature() {
         StackResolutionOutcome::Resolved
     );
     assert_eq!(zone_of(&r, p1_bears), Zone::Hand);
+}
+
+/// P0 targets a creature of P2 and one of P3, and P2 copies the ability and moves both targets to
+/// its own opponents (CR 707.10c). "For each opponent, ... up to one target" gives each of them one:
+/// once P0's first creature is chosen, P0's second is no longer legal and P1's is.
+#[test]
+fn theorist_copy_may_target_each_of_its_own_controllers_opponents_once() {
+    let (mut r, (theorist, favor, [p0_a, p0_b, p1_bear, p2_bear, p3_bear])) =
+        two_headed_giant_table(|s| {
+            (
+                s.add_real_card(P0, THEORIST, Zone::Hand, db()),
+                add_favor(s, P2),
+                [
+                    (P0, "P0 Bear A"),
+                    (P0, "P0 Bear B"),
+                    (P1, "P1 Bear"),
+                    (P2, "P2 Bear"),
+                    (P3, "P3 Bear"),
+                ]
+                .map(|(player, name)| s.add_creature(player, name, 2, 2).id()),
+            )
+        });
+    cast_and_resolve(&mut r, theorist, &[]);
+    activate_loyalty(&mut r, theorist, -2, &[p2_bear, p3_bear]);
+
+    let original = copy_to_target_choice(&mut r, P2, favor);
+    assert_eq!(
+        offered_now(&r),
+        sorted([p0_a, p0_b, p1_bear].map(TargetRef::Object))
+    );
+    choose_target(&mut r, p0_a);
+    assert_eq!(
+        offered_now(&r),
+        vec![TargetRef::Object(p1_bear)],
+        "P0 already has its one target"
+    );
+    assert_target_refused(&mut r, p0_b);
+    choose_target(&mut r, p1_bear);
+
+    let copy = copy_above(&r, original, P2);
+    assert_eq!(
+        targets_of(&r, copy),
+        vec![
+            TargetRef::Player(P0),
+            TargetRef::Object(p0_a),
+            TargetRef::Player(P1),
+            TargetRef::Object(p1_bear),
+        ]
+    );
+    assert_eq!(
+        resolve_top_entry(&mut r, copy),
+        StackResolutionOutcome::Resolved
+    );
+    for returned in [p0_a, p1_bear] {
+        assert_eq!(zone_of(&r, returned), Zone::Hand);
+    }
+    for kept in [p0_b, p2_bear, p3_bear] {
+        assert_eq!(zone_of(&r, kept), Zone::Battlefield);
+    }
+
+    assert_eq!(
+        resolve_top_entry(&mut r, original),
+        StackResolutionOutcome::Resolved
+    );
+    for returned in [p2_bear, p3_bear] {
+        assert_eq!(zone_of(&r, returned), Zone::Hand);
+    }
+    assert_eq!(zone_of(&r, p0_b), Zone::Battlefield);
+}
+
+/// In a two-player game P1's copy of an ability that targets P1's creature can only be moved to a
+/// creature of P1's one opponent, P0, who controls the original (CR 102.2, CR 707.10c).
+#[test]
+fn theorist_copy_may_target_the_original_controllers_creature() {
+    let (mut r, (theorist, favor, p0_bear, p1_bear, p1_other)) =
+        table_of(GameScenario::new_n_player(2, 42), &[P0, P1], |s| {
+            (
+                s.add_real_card(P0, THEORIST, Zone::Hand, db()),
+                add_favor(s, P1),
+                s.add_creature(P0, "P0 Bear", 2, 2).id(),
+                s.add_creature(P1, "P1 Bear", 2, 2).id(),
+                s.add_creature(P1, "P1 Other Bear", 2, 2).id(),
+            )
+        });
+    cast_and_resolve(&mut r, theorist, &[]);
+    activate_loyalty(&mut r, theorist, -2, &[p1_bear]);
+
+    let original = copy_to_target_choice(&mut r, P1, favor);
+    assert_eq!(offered_now(&r), vec![TargetRef::Object(p0_bear)]);
+    choose_target(&mut r, p0_bear);
+    let copy = copy_above(&r, original, P1);
+    assert_eq!(
+        resolve_top_entry(&mut r, copy),
+        StackResolutionOutcome::Resolved
+    );
+    assert_eq!(zone_of(&r, p0_bear), Zone::Hand);
+    assert_eq!(zone_of(&r, p1_bear), Zone::Battlefield);
+
+    assert_eq!(
+        resolve_top_entry(&mut r, original),
+        StackResolutionOutcome::Resolved
+    );
+    assert_eq!(zone_of(&r, p1_bear), Zone::Hand);
+    assert_eq!(zone_of(&r, p1_other), Zone::Battlefield);
+}
+
+/// Cast Omega, resolve it, and choose `picks` as its enters trigger goes on the stack (CR 603.3d).
+/// The trigger is left as the only object on the stack.
+fn omega_trigger_on_stack(r: &mut GameRunner, omega: ObjectId, picks: &[ObjectId]) {
+    cast_and_announce(r, omega, &[]);
+    for _ in 0..20 {
+        if matches!(
+            r.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ) {
+            announce(r, picks).expect("the trigger's targets");
+            return;
+        }
+        r.pass_holding_team().expect("pass");
+    }
+    panic!("omega_trigger_on_stack: the enters trigger never asked for targets");
+}
+
+fn stun_counters(r: &GameRunner, id: ObjectId) -> u32 {
+    r.state().objects[&id]
+        .counters(Reader::Outside)
+        .get(&CounterType::Stun)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// The other printed wording of the fan-out, "for each opponent, tap up to one target nonland
+/// permanent that opponent controls". P0's Omega targets P1's Grizzly Bears, and P1 copies the
+/// trigger and keeps the target. P1 is not its own opponent (CR 102.2), so the copy's only target is
+/// illegal and the copy does not resolve (CR 608.2b): nothing is tapped or stunned, and P1, whose
+/// Tropical Island would make X 1, gains no life.
+#[test]
+fn omega_copy_cannot_tap_its_own_controllers_permanent() {
+    let (mut r, (t, favor, bears)) = table(|s| {
+        (
+            omega_cards(s),
+            add_favor(s, P1),
+            s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db()),
+        )
+    });
+    omega_trigger_on_stack(&mut r, t.omega, &[bears]);
+
+    let (original, copy) = copy_keeping_targets(&mut r, P1, favor);
+    assert_eq!(
+        resolve_top_entry(&mut r, copy),
+        StackResolutionOutcome::AllTargetsIllegal,
+        "the copy's only target is its own controller's"
+    );
+    assert!(!r.state().objects[&bears].tapped);
+    assert_eq!(stun_counters(&r, bears), 0);
+    assert_eq!(r.state().players[1].life, 20);
+
+    assert_eq!(
+        resolve_top_entry(&mut r, original),
+        StackResolutionOutcome::Resolved
+    );
+    assert!(r.state().objects[&bears].tapped);
+    assert_eq!(stun_counters(&r, bears), 2);
+    assert_eq!(r.state().players[0].life, 22);
+    assert_eq!(r.state().players[1].life, 20);
+}
+
+/// P0's Omega targets P1's Grizzly Bears and nothing of P2's, and P1 copies the trigger and chooses
+/// P2's Bear. P0 and P2 are P1's opponents and neither has a target yet, so either's nonland
+/// permanents may be chosen (CR 707.10c). Only the targets are asserted for the copy: its X is read
+/// from the original trigger's controller today, a separate defect of copied triggered abilities.
+#[test]
+fn omega_copy_may_take_the_declined_opponents_seat() {
+    let (mut r, (t, favor, bears)) = table(|s| {
+        (
+            omega_cards(s),
+            add_favor(s, P1),
+            s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db()),
+        )
+    });
+    omega_trigger_on_stack(&mut r, t.omega, &[bears]);
+
+    let original = copy_to_target_choice(&mut r, P1, favor);
+    assert_eq!(
+        offered_now(&r),
+        sorted([t.omega, t.my_bear, t.p2_bear, t.p2_trinket].map(TargetRef::Object))
+    );
+    choose_target(&mut r, t.p2_bear);
+    let copy = copy_above(&r, original, P1);
+    assert_eq!(
+        resolve_top_entry(&mut r, copy),
+        StackResolutionOutcome::Resolved
+    );
+    assert!(r.state().objects[&t.p2_bear].tapped);
+    assert!(!r.state().objects[&bears].tapped);
+    assert_eq!(stun_counters(&r, bears), 0);
+
+    assert_eq!(
+        resolve_top_entry(&mut r, original),
+        StackResolutionOutcome::Resolved
+    );
+    assert!(r.state().objects[&bears].tapped);
+    assert_eq!(stun_counters(&r, bears), 2);
+    assert_eq!(r.state().players[0].life, 22);
+}
+
+/// "For each opponent, gain control of target permanent that player controls." P0 casts it on a
+/// creature of P1 and one of P2, and P1 takes the spell with Commandeer ("Gain control of target
+/// noncreature spell. You may choose new targets for it."). The spell's opponents are now P1's
+/// (CR 109.5): the target P1 controls may move to P0's creature and to nothing of P1's, and P2's
+/// creature stays a legal target.
+#[test]
+fn commandeered_blatant_thievery_takes_from_its_new_controllers_opponents() {
+    let (mut r, (thievery, commandeer, p0_bear, p1_bear, p1_other, p2_bear)) = table(|s| {
+        s.with_mana_pool(
+            P1,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 7],
+        );
+        (
+            s.add_real_card(P0, "Blatant Thievery", Zone::Hand, db()),
+            s.add_real_card(P1, "Commandeer", Zone::Hand, db()),
+            s.add_creature(P0, "P0 Bear", 2, 2).id(),
+            s.add_creature(P1, "P1 Bear", 2, 2).id(),
+            s.add_creature(P1, "P1 Other Bear", 2, 2).id(),
+            s.add_creature(P2, "P2 Bear", 2, 2).id(),
+        )
+    });
+    cast_and_announce(&mut r, thievery, &[p1_bear, p2_bear]);
+    r.pass_holding_team().expect("pass to P1");
+    r.cast(commandeer).target_object(thievery).commit();
+    for _ in 0..20 {
+        match r.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                r.pass_holding_team().expect("pass");
+            }
+            WaitingFor::OptionalEffectChoice { player: P1, .. } => {
+                r.act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("choose new targets");
+            }
+            _ => break,
+        }
+    }
+    assert_eq!(controller(&r, thievery), P1, "Commandeer took the spell");
+    match &r.state().waiting_for {
+        WaitingFor::RetargetChoice {
+            player,
+            current_targets,
+            slot_pools,
+            legal_new_targets,
+            ..
+        } => {
+            assert_eq!(*player, P1);
+            assert_eq!(*current_targets, [p1_bear, p2_bear].map(TargetRef::Object));
+            assert_eq!(
+                *slot_pools,
+                [[p0_bear], [p2_bear]].map(|pool| pool.map(TargetRef::Object).to_vec()),
+                "P1's own target may move to P0's creature; P2's stays with P2"
+            );
+            for own in [p1_bear, p1_other] {
+                assert!(!legal_new_targets.contains(&TargetRef::Object(own)));
+            }
+        }
+        o => panic!("expected the spell's new targets, got {o:?}"),
+    }
+    r.act(GameAction::RetargetSpell {
+        new_targets: vec![Some(TargetRef::Object(p0_bear)), None],
+    })
+    .expect("a legal final set of targets");
+    settle(&mut r, &[]);
+    for held in [p0_bear, p1_bear, p1_other, p2_bear] {
+        assert_eq!(controller(&r, held), P1);
+    }
 }
 
 /// "[+1]: Create a 1/1 blue Illusion creature token."

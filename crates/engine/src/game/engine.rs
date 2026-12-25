@@ -21979,6 +21979,27 @@ pub(crate) fn validate_retarget_submission(
             node.set_target_at(address.slot, new_target.clone(), pin);
         }
     }
+    let pool_controller =
+        crate::game::effects::change_targets::retarget_pool_controller(state, entry, &mutated);
+    // CR 115.7d + CR 707.10c: "the new targets must be legal". A fanout target
+    // that changed to another player's object takes that player's seat. Outer-
+    // empty `slots` are root positions of an old payload, not fanout addresses.
+    if !slots.is_empty()
+        && !crate::game::ability_utils::reseat_changed_fanout_targets(
+            state,
+            &mut mutated,
+            slots
+                .iter()
+                .zip(&positions_changed)
+                .filter_map(|(address, changed)| changed.then_some(address)),
+            pool_controller,
+            trigger_context,
+        )
+    {
+        return Err(EngineError::InvalidAction(
+            "Retarget: a new target belongs to no open seat of the declaration".into(),
+        ));
+    }
     crate::game::ability_utils::restamp_derived_chain_targets(&mut mutated);
 
     // CR 115.7d + CR 400.7: every retained position still names its announced
@@ -22004,8 +22025,6 @@ pub(crate) fn validate_retarget_submission(
     // LEGAL before must still be legal, and every CHANGED slot whose filter
     // reads another declared slot must be legal for the edited referent. A
     // slot ALREADY illegal stays accepted (CR 115.7d first clause).
-    let pool_controller =
-        crate::game::effects::change_targets::retarget_pool_controller(state, entry, &mutated);
     let changed = |j: usize| {
         derived.get(j).is_some_and(|binding| {
             written

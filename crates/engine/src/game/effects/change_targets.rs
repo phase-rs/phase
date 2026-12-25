@@ -724,13 +724,16 @@ fn legal_new_targets_for_entry(
     }
 
     // CR 115.1 + CR 115.7d: the flat fanout pool is the union of the legal
-    // object pools for the seats in the fanout. The addressing layer enforces
-    // the original seat binding per position. An empty union still belongs
+    // object pools for the seats in the fanout, as the entry's current
+    // controller counts them (CR 109.5). The addressing layer enforces the
+    // original seat binding per position, or, once that seat left the fanout's
+    // population, the seats with no target yet. An empty union still belongs
     // to this branch so the generic filter cannot offer unrelated objects.
     if crate::game::ability_utils::per_player_target_fanout_population(active_ability).is_some() {
         return crate::game::ability_utils::per_player_fanout_retarget_options(
             state,
             active_ability,
+            pool_controller,
         );
     }
 
