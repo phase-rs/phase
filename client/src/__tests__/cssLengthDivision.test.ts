@@ -12,17 +12,18 @@ import { describe, expect, it } from "vitest";
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const LENGTH = "(px|r?em|ex|ch|vw|vh|vmin|vmax|[sld]v[wh]|cq[whib]|cqmin|cqmax|pt|cm|mm|in)";
 /** A "/" whose divisor is a length. Unitless, angle and percentage divisors are left alone. */
-const BY_LENGTH = new RegExp(`/[\\s_(]*-?(?:\\d*\\.)?\\d+${LENGTH}(?![a-z])`, "g");
+const BY_LENGTH = new RegExp(`/[\\s_(]*-?(?:\\d*\\.)?\\d+${LENGTH}(?![a-z])`, "gi");
 // In a Tailwind arbitrary value "_" stands for a space, so it may stand before a number or a function.
-const LITERAL = new RegExp(`(?<![A-Za-z0-9.])(?<![A-Za-z0-9]-)(?:\\d*\\.)?\\d+${LENGTH}(?![a-z])`, "g");
+const LITERAL = new RegExp(`(?<![A-Za-z0-9.])(?<![A-Za-z0-9]-)(?:\\d*\\.)?\\d+${LENGTH}(?![a-z])`, "gi");
 
-/** The source without its comments, in lower case: CSS reads CALC( and 768PX as calc( and 768px. */
-const cssCode = (source: string) =>
-  source.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " ")).toLowerCase();
+// Function names and units are read in either case, as CSS reads them. The names of custom properties keep theirs.
+/** The source with its CSS comments blanked out. */
+const withoutComments = (source: string) =>
+  source.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "));
 
 /** What stands between the brackets of each call of `name`, and where it starts. A call may span lines. */
 function calls(source: string, name: string): { start: number; inside: string }[] {
-  return Array.from(source.matchAll(new RegExp(`(?<![A-Za-z0-9.])(?:${name})\\(`, "g")), (match) => {
+  return Array.from(source.matchAll(new RegExp(`(?<![A-Za-z0-9.])(?:${name})\\(`, "gi")), (match) => {
     const start = match.index + match[0].length;
     let end = start;
     for (let depth = 1; end < source.length; end++) {
@@ -35,17 +36,17 @@ function calls(source: string, name: string): { start: number; inside: string }[
 
 /** The registered <length> properties: their value is in px wherever it is used. */
 function registeredLengths(source: string): Set<string> {
-  return new Set(Array.from(cssCode(source).matchAll(/@property\s+(--[\w-]+)\s*\{[^}]*syntax:\s*["']<length>["']/g), (match) => match[1]));
+  return new Set(Array.from(withoutComments(source).matchAll(/@property\s+(--[\w-]+)\s*\{[^}]*syntax:\s*["']<length>["']/g), (match) => match[1]));
 }
 
 /** The units one side of atan2() arrives in. A property that is not registered keeps the unit it was written in. */
 function units(side: string, registered: Set<string>): string[] {
   const variables = Array.from(side.matchAll(/var\(\s*(--[\w-]+)/g), (match) => (registered.has(match[1]) ? "px" : match[1]));
-  return [...Array.from(side.matchAll(LITERAL), (match) => match[1]), ...variables];
+  return [...Array.from(side.matchAll(LITERAL), (match) => match[1].toLowerCase()), ...variables];
 }
 
 function refused(source: string, registered = registeredLengths(source)): string[] {
-  const code = cssCode(source);
+  const code = withoutComments(source);
   const at: number[] = [];
   for (const { start, inside } of calls(code, "calc|clamp|min|max")) {
     for (const match of inside.matchAll(BY_LENGTH)) at.push(start + match.index);
@@ -97,6 +98,7 @@ describe("CSS sizes", () => {
     const use = ":root { --k: tan(atan2(var(--screen), 768px)); }";
     expect(refused(`${registration}\n${use}`)).toEqual([]);
     expect(refused(`/* ${registration} */\n${use}`)).toHaveLength(1);
+    expect(refused(`${registration.replace("--screen", "--SCREEN")}\n${use}`)).toHaveLength(1);
   });
 
   it("checks client/src for unsupported CSS math patterns", () => {
