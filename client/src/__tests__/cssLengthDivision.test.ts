@@ -13,14 +13,15 @@ const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const LENGTH = "(px|r?em|ex|ch|vw|vh|vmin|vmax|[sld]v[wh]|cq[whib]|cqmin|cqmax|pt|cm|mm|in)";
 /** A "/" whose divisor is a length. Unitless, angle and percentage divisors are left alone. */
 const BY_LENGTH = new RegExp(`/[\\s_(]*-?(?:\\d*\\.)?\\d+${LENGTH}(?![a-z])`, "g");
-const LITERAL = new RegExp(`(?<![\\w-])(?:\\d*\\.)?\\d+${LENGTH}(?![a-z])`, "g");
+// In a Tailwind arbitrary value "_" stands for a space, so it may stand before a number or a function.
+const LITERAL = new RegExp(`(?<![A-Za-z0-9.])(?<![A-Za-z0-9]-)(?:\\d*\\.)?\\d+${LENGTH}(?![a-z])`, "g");
 
 const withoutComments = (source: string) =>
   source.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "));
 
 /** What stands between the brackets of each call of `name`, and where it starts. A call may span lines. */
 function calls(source: string, name: string): { start: number; inside: string }[] {
-  return Array.from(source.matchAll(new RegExp(`(?<![\\w.])(?:${name})\\(`, "g")), (match) => {
+  return Array.from(source.matchAll(new RegExp(`(?<![A-Za-z0-9.])(?:${name})\\(`, "g")), (match) => {
     const start = match.index + match[0].length;
     let end = start;
     for (let depth = 1; end < source.length; end++) {
@@ -68,6 +69,7 @@ describe("CSS sizes", () => {
     expect(refused("--k: clamp(1, calc(100dvh\n  / 768px), 2.9);")).toHaveLength(1);
     expect(refused("--k: calc(100dvh /\n  768px);")).toHaveLength(1);
     expect(refused("w-[calc(100vw_/_2rem)]")).toHaveLength(1);
+    expect(refused("grid-cols-[1fr_calc(100vw/2rem)]")).toHaveLength(1);
   });
 
   it("leaves a slash outside a sum, and a division by a number, alone", () => {
@@ -79,6 +81,8 @@ describe("CSS sizes", () => {
   it("finds two units in one atan2()", () => {
     const registered = new Set(["--screen"]);
     expect(refused("--k: tan(atan2(100dvh, 768px));", registered)).toHaveLength(1);
+    expect(refused("[--k:tan(atan2(100dvh,_768px))]", registered)).toHaveLength(1);
+    expect(refused("--k: tan(atan2(100dvh, -768px));", registered)).toHaveLength(1);
     expect(refused("--k: tan(atan2(var(--unregistered), 768px));", registered)).toHaveLength(1);
     expect(refused("--k: tan(atan2(var(--screen), 768px));", registered)).toEqual([]);
     expect(refused("--k: tan(atan2(790px, 768px));", registered)).toEqual([]);
