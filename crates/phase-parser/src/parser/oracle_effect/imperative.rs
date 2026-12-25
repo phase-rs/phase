@@ -5153,7 +5153,7 @@ fn parse_search_outside_game_ast(
         SearchSelectionConstraint,
     );
 
-    // CR 608.2d + CR 107.1c: Parse the count & up-to quantifier before the
+    // CR 608.2d: Parse the count and any upper-bound qualifier before the
     // outside-game card description ("up to N ", "exactly N ", "a "/"an ", "N ").
     // "a "/"an " precedes generic `parse_number` so singular Wish wording
     // ("reveal a sorcery card ...") preserves its `up_to: true` contract.

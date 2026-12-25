@@ -980,7 +980,7 @@ fn vm8_visibility_redaction_stage1_private_vs_stage1_5_and_stage2_public() {
     assert!(
         runner.state().exile.contains(&dark_ritual_id)
             && runner.state().exile.contains(&unrevealed_hand_card),
-        "CR 800.4a: both cards owned by departed P0 must leave the game to exile"
+        "The engine stores both cards that left the game in its exile collection"
     );
     for (label, view) in [
         ("P1", filter_state_for_viewer(runner.state(), P1)),
