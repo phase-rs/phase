@@ -10,8 +10,9 @@
 //! CR 117.5). When the activator left the game, CR 800.4a says where priority
 //! goes (the next player in turn order); the restart itself is CR 117.4.
 //!
-//! A mana ability that places nothing keeps the engine's unchanged existing
-//! behavior on every route: a single-step `ActivateAbility` restarts the pass
+//! A mana ability that places nothing and leaves its activator in the game
+//! keeps the engine's unchanged existing behavior on every route: a single-step
+//! `ActivateAbility` restarts the pass
 //! sequence, and a land tap, a mana-source activation or a mana ability
 //! finished on its own prompt keeps the recorded passes. These rows pin that
 //! existing behavior; no CR mandate is claimed for keeping the passes.

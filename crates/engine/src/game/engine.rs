@@ -21345,7 +21345,7 @@ fn apply_non_priority_pass_action(
             .or_else(|| {
                 finished_declaration_recipient(pre_action_play_window, &events, &waiting_for)
             });
-            // CR 117.3c: base's recipient chain first (unchanged, including the
+            // CR 117.3c: the existing recipient chain first (unchanged, including the
             // single-step mana-ability restart); otherwise a priority holder's mana
             // ability names its activator without restarting the pass sequence here.
             let settlement = match ordinary_action_actor {
