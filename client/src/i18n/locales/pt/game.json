@@ -3025,6 +3025,7 @@
   "outsideGame": {
     "fromExile": "Do exílio",
     "fromCompanion": "Do companheiro",
+    "fromBasicLandSupply": "Do suprimento de terrenos básicos",
     "fromSideboard": "Do sideboard",
     "fromBoosterPack": "De um booster de {{setCode}}",
     "fromCubeBoosterPack": "De um booster do cube"

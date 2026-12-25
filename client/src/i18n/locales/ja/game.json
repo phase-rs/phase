@@ -3048,6 +3048,7 @@
   "outsideGame": {
     "fromExile": "追放領域から",
     "fromCompanion": "相棒から",
+    "fromBasicLandSupply": "基本土地の供給から",
     "fromSideboard": "サイドボードから",
     "fromBoosterPack": "{{setCode}}ブースターパックから",
     "fromCubeBoosterPack": "キューブ・ブースターパックから"

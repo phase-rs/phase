@@ -1721,6 +1721,15 @@ fn back_face_for_card_face_with_printed_ref(
     let second_face = db
         .get_by_name(&card_face.name)
         .and_then(|card_rules| match &card_rules.layout {
+            // CR 709.3: Split cards expose both halves; attach whichever half is not `card_face`.
+            CardLayout::Split(front, back) => {
+                let other = if front.name.eq_ignore_ascii_case(&card_face.name) {
+                    back
+                } else {
+                    front
+                };
+                Some((LayoutKind::Split, other))
+            }
             // CR 715: Adventurer cards have alternative Adventure characteristics.
             CardLayout::Adventure(_, back) => Some((LayoutKind::Adventure, back)),
             // CR 712: Transforming, modal, meld, and omen DFCs need their other face.
@@ -1795,6 +1804,43 @@ pub fn populate_back_face_if_dfc(obj: &mut GameObject, db: &CardDatabase, card_f
     if obj.back_face.is_none() {
         obj.back_face =
             back_face_for_card_face_with_printed_ref(db, card_face, obj.printed_ref.as_ref());
+    }
+}
+
+/// CR 400.11b + CR 709.3 + CR 712.8a: Initialize a newly materialized
+/// outside-game `GameObject` with its complete printed card data (front face
+/// if registered under an alternate DFC face, plus `back_face` with
+/// `layout_kind` and `specialize_faces`). Consults `state.card_db` first,
+/// falling back to `state.outside_game_back_faces` when `card_db` was not
+/// installed (e.g. `load_and_hydrate_decks` without `install_card_db`).
+pub(crate) fn initialize_printed_card_from_face(
+    state: &mut GameState,
+    obj_id: ObjectId,
+    card_face: &CardFace,
+) {
+    let primary_face = card_face
+        .metadata
+        .off_stack_face
+        .as_deref()
+        .unwrap_or(card_face);
+    let card_db = state
+        .card_db
+        .as_ref()
+        .map(|handle| Arc::clone(handle.arc()));
+    let back_faces = Arc::clone(&state.outside_game_back_faces);
+    let Some(obj) = state.objects.get_mut(&obj_id) else {
+        return;
+    };
+    apply_card_face_to_object(obj, primary_face);
+    if let Some(db) = card_db.as_deref() {
+        populate_back_face_if_dfc(obj, db, primary_face);
+        populate_specialize_faces(obj, db, primary_face);
+    } else if obj.back_face.is_none() {
+        if let Some(printed_ref) = obj.printed_ref.as_ref() {
+            if let Some(back) = back_faces.get(printed_ref) {
+                obj.back_face = Some(back.clone());
+            }
+        }
     }
 }
 
@@ -2079,6 +2125,27 @@ fn rehydrate_card_db_metadata(state: &mut GameState, db: &CardDatabase) {
         state.card_face_registry = std::sync::Arc::new(registry);
     }
 
+    // CR 100.4b + CR 305.6: Limited games with sideboards include an arbitrary
+    // supply of the five basic lands outside the game. Seed any missing basic
+    // land faces into `card_face_registry` so `limited_basic_land_face` can
+    // serve database-backed printed faces even when `state.card_db` is absent.
+    if crate::game::effects::search_outside_game::has_limited_basic_land_supply(state) {
+        let missing_basics: Vec<(String, CardFace)> = crate::types::ability::BasicLandType::all()
+            .iter()
+            .filter_map(|land_type| {
+                let name = land_type.as_subtype_str();
+                let key = name.to_lowercase();
+                if state.card_face_registry.contains_key(&key) {
+                    return None;
+                }
+                db.get_face_by_name(name).cloned().map(|face| (key, face))
+            })
+            .collect();
+        if !missing_basics.is_empty() {
+            Arc::make_mut(&mut state.card_face_registry).extend(missing_basics);
+        }
+    }
+
     // Restore the `#[serde(skip)]` "name a card" validation list. Without this,
     // a NamedChoice { choice_type: CardName, options: [] } (e.g. Petrified Hamlet's
     // "choose a land card name") leaves the AI with zero legal candidates after a
@@ -2104,6 +2171,89 @@ fn rehydrate_card_db_metadata(state: &mut GameState, db: &CardDatabase) {
             Some(names) => crate::game::boosters::build_pool_shelf(db, names),
             None => crate::game::boosters::build_shelf(db, state.rng_seed),
         });
+    }
+
+    // CR 709.3 + CR 712.8a + CR 400.11b: Populate companion back-face metadata
+    // for multi-face cards in outside-the-game pools AFTER stocking
+    // `booster_shelf` so split/DFC cards in sideboards, companions, active
+    // prompts, and booster shelves are all captured on first rehydration.
+    populate_outside_game_back_faces(state, db);
+}
+
+fn populate_outside_game_back_faces(state: &mut GameState, db: &CardDatabase) {
+    use crate::types::game_state::{BoosterShelf, OutsideGameChoiceSource, WaitingFor};
+    use std::collections::BTreeMap;
+
+    let mut discovered: BTreeMap<PrintedCardRef, BackFaceData> = BTreeMap::new();
+    let mut record = |face: &CardFace| {
+        let primary = face.metadata.off_stack_face.as_deref().unwrap_or(face);
+        let Some(printed_ref) = printed_ref_from_face(primary) else {
+            return;
+        };
+        if state.outside_game_back_faces.contains_key(&printed_ref)
+            || discovered.contains_key(&printed_ref)
+        {
+            return;
+        }
+        if let Some(back) =
+            back_face_for_card_face_with_printed_ref(db, primary, Some(&printed_ref))
+        {
+            discovered.insert(printed_ref, back);
+        }
+    };
+
+    for pool in &state.deck_pools {
+        for entry in pool
+            .registered_main
+            .iter()
+            .chain(pool.current_main.iter())
+            .chain(pool.registered_sideboard.iter())
+            .chain(pool.current_sideboard.iter())
+            .chain(pool.registered_companion.iter())
+            .chain(pool.current_companion.iter())
+        {
+            record(&entry.card);
+        }
+    }
+    for player in &state.players {
+        if let Some(companion) = &player.companion {
+            record(&companion.card.card);
+        }
+    }
+    if let WaitingFor::OutsideGameChoice { choices, .. } = &state.waiting_for {
+        for choice in choices {
+            match &choice.source {
+                OutsideGameChoiceSource::Sideboard { card, .. } => record(card),
+                OutsideGameChoiceSource::Companion { card }
+                | OutsideGameChoiceSource::BoosterPack { card, .. }
+                | OutsideGameChoiceSource::LimitedBasicLand { card, .. } => record(card),
+                OutsideGameChoiceSource::FaceUpExile { .. } => {}
+            }
+        }
+    }
+    match state.booster_shelf.as_ref() {
+        BoosterShelf::Cube(cards) => {
+            for card in cards {
+                record(card);
+            }
+        }
+        BoosterShelf::Products(products) => {
+            for product in products {
+                for card in product
+                    .commons
+                    .iter()
+                    .chain(&product.uncommons)
+                    .chain(&product.rares)
+                    .chain(&product.mythics)
+                {
+                    record(card);
+                }
+            }
+        }
+    }
+
+    if !discovered.is_empty() {
+        Arc::make_mut(&mut state.outside_game_back_faces).extend(discovered);
     }
 }
 
@@ -2228,6 +2378,7 @@ fn restore_missing_back_face_layout(
     back_face.layout_kind = db
         .get_by_name(&card_face.name)
         .and_then(|rules| match &rules.layout {
+            CardLayout::Split(..) => Some(LayoutKind::Split),
             CardLayout::Adventure(..) => Some(LayoutKind::Adventure),
             CardLayout::Transform(..) => Some(LayoutKind::Transform),
             CardLayout::Modal(..) => Some(LayoutKind::Modal),
@@ -6802,5 +6953,126 @@ mod tests {
             crate::game::keywords::effective_disturb_cost(&state, ObjectId(1)).is_none(),
             "a printed back face must not grant Disturb"
         );
+    }
+
+    #[test]
+    fn initialize_printed_card_from_face_populates_split_back_face_with_and_without_card_db() {
+        let oracle_id = "fire-ice-test-oracle";
+        let fire = test_face(
+            "Fire",
+            oracle_id,
+            vec![CoreType::Instant],
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 1,
+            },
+        );
+        let ice = test_face(
+            "Ice",
+            oracle_id,
+            vec![CoreType::Instant],
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 1,
+            },
+        );
+
+        // MTGJSON split-card layout: verify `back_face_for_card_face_with_printed_ref`
+        // handles `CardLayout::Split` for BOTH front ("Fire") and back ("Ice") halves.
+        let mtgjson = serde_json::json!({
+            "data": {
+                "Fire // Ice": [
+                    {
+                        "name": "Fire // Ice",
+                        "faceName": "Fire",
+                        "side": "a",
+                        "layout": "split",
+                        "colors": ["R"],
+                        "colorIdentity": ["R", "U"],
+                        "manaCost": "{1}{R}",
+                        "manaValue": 2.0,
+                        "type": "Instant",
+                        "types": ["Instant"],
+                        "subtypes": [],
+                        "supertypes": [],
+                        "text": "Fire deals 2 damage divided as you choose among one or two targets.",
+                        "identifiers": { "scryfallOracleId": oracle_id }
+                    },
+                    {
+                        "name": "Fire // Ice",
+                        "faceName": "Ice",
+                        "side": "b",
+                        "layout": "split",
+                        "colors": ["U"],
+                        "colorIdentity": ["R", "U"],
+                        "manaCost": "{1}{U}",
+                        "manaValue": 2.0,
+                        "type": "Instant",
+                        "types": ["Instant"],
+                        "subtypes": [],
+                        "supertypes": [],
+                        "text": "Tap target permanent.\nDraw a card.",
+                        "identifiers": { "scryfallOracleId": oracle_id }
+                    }
+                ]
+            }
+        });
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut tmp, mtgjson.to_string().as_bytes()).unwrap();
+        let db = Arc::new(CardDatabase::from_mtgjson(tmp.path()).expect("MTGJSON split loads"));
+
+        let fire_back = back_face_for_card_face(&db, &fire).expect("Fire -> Ice back face");
+        assert_eq!(fire_back.name, "Ice");
+        assert_eq!(fire_back.layout_kind, Some(LayoutKind::Split));
+
+        let ice_back = back_face_for_card_face(&db, &ice).expect("Ice -> Fire back face");
+        assert_eq!(ice_back.name, "Fire");
+        assert_eq!(ice_back.layout_kind, Some(LayoutKind::Split));
+
+        // Path 1: `state.card_db` installed (no `outside_game_back_faces` pre-seeded).
+        let mut with_db = GameState::new_two_player(42);
+        install_card_db(&mut with_db, Arc::clone(&db));
+        let obj1 = create_object(
+            &mut with_db,
+            CardId(1),
+            PlayerId(0),
+            "Fire".to_string(),
+            Zone::Hand,
+        );
+        initialize_printed_card_from_face(&mut with_db, obj1, &fire);
+        let back1 = with_db.objects[&obj1]
+            .back_face
+            .as_ref()
+            .expect("card_db path must populate split back_face");
+        assert_eq!(back1.name, "Ice");
+        assert_eq!(back1.layout_kind, Some(LayoutKind::Split));
+
+        // Path 2: `state.card_db` is None, hydrated via `rehydrate_card_db_metadata`
+        // (populates `outside_game_back_faces` from `deck_pools` sideboard).
+        let mut without_db = GameState::new_two_player(42);
+        without_db.deck_pools = vec![crate::types::game_state::PlayerDeckPool {
+            player: PlayerId(0),
+            current_sideboard: Arc::new(vec![crate::game::deck_loading::DeckEntry {
+                card: fire.clone(),
+                count: 1,
+            }]),
+            ..Default::default()
+        }];
+        rehydrate_card_db_metadata(&mut without_db, &db);
+        assert!(without_db.card_db.is_none());
+        let obj2 = create_object(
+            &mut without_db,
+            CardId(2),
+            PlayerId(0),
+            "Fire".to_string(),
+            Zone::Hand,
+        );
+        initialize_printed_card_from_face(&mut without_db, obj2, &fire);
+        let back2 = without_db.objects[&obj2]
+            .back_face
+            .as_ref()
+            .expect("outside_game_back_faces fallback must populate split back_face");
+        assert_eq!(back2.name, "Ice");
+        assert_eq!(back2.layout_kind, Some(LayoutKind::Split));
     }
 }

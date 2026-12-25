@@ -2493,6 +2493,7 @@
     "fromCubeBoosterPack": "来自 Cube 补充包",
     "fromExile": "来自放逐区",
     "fromCompanion": "来自伙伴",
+    "fromBasicLandSupply": "来自基本地供应",
     "fromSideboard": "来自备牌"
   },
   "markers": {

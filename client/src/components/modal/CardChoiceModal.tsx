@@ -960,6 +960,8 @@ function entryKey(entry: OutsideGameChoiceEntry): string {
       return `bp:${entry.source.data.pack_slot}`;
     case "Companion":
       return "companion";
+    case "LimitedBasicLand":
+      return `basic:${entry.source.data.land_type}`;
   }
 }
 
@@ -987,6 +989,11 @@ function entryToSelection(entry: OutsideGameChoiceEntry): OutsideGameSelection {
       };
     case "Companion":
       return { type: "Companion" };
+    case "LimitedBasicLand":
+      return {
+        type: "LimitedBasicLand",
+        data: { land_type: entry.source.data.land_type },
+      };
   }
 }
 
@@ -1141,6 +1148,8 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
               ? t("outsideGame.fromExile")
               : entry.source.type === "Companion"
                 ? t("outsideGame.fromCompanion")
+              : entry.source.type === "LimitedBasicLand"
+                ? t("outsideGame.fromBasicLandSupply")
               : entry.source.type === "BoosterPack"
                 ? entry.source.data.origin.type === "Set"
                   ? t("outsideGame.fromBoosterPack", {

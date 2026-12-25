@@ -1774,6 +1774,19 @@ pub fn candidate_actions_broad_with_probe(
                     OutsideGameChoiceSource::Companion { .. } => {
                         pool.push(OutsideGameSelection::Companion);
                     }
+                    // CR 100.4b + CR 305.6: basic land from Limited supply.
+                    OutsideGameChoiceSource::LimitedBasicLand { land_type, .. } => {
+                        let copies = if distinct_names {
+                            choice.count.min(1)
+                        } else {
+                            choice.count
+                        };
+                        for _ in 0..copies {
+                            pool.push(OutsideGameSelection::LimitedBasicLand {
+                                land_type: *land_type,
+                            });
+                        }
+                    }
                 }
             }
             let sizes = if *up_to {

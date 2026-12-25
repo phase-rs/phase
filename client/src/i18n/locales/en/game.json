@@ -3066,6 +3066,7 @@
   "outsideGame": {
     "fromExile": "From exile",
     "fromCompanion": "From companion",
+    "fromBasicLandSupply": "From basic land supply",
     "fromSideboard": "From sideboard",
     "fromBoosterPack": "From {{setCode}} booster pack",
     "fromCubeBoosterPack": "From a Cube booster pack"

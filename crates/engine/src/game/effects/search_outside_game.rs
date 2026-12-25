@@ -7,97 +7,196 @@ use crate::game::filter::{
     matches_target_filter, matches_target_filter_against_face, object_shared_quality_values_public,
     FilterContext,
 };
-use crate::game::printed_cards::apply_card_face_to_object;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::zones;
 use crate::types::ability::{
-    Comparator, Effect, EffectError, EffectKind, LibraryShuffleMode, OutsideGameSourcePool,
+    AbilityCost, AbilityDefinition, AbilityKind, BasicLandType, Comparator, Effect, EffectError,
+    EffectKind, LibraryShuffleMode, ManaContribution, ManaProduction, OutsideGameSourcePool,
     ResolvedAbility, SearchSelectionConstraint, SharedQuality, SharedQualityRelation, TargetFilter,
 };
 use crate::types::actions::OutsideGameSelection;
+use crate::types::card::CardFace;
 use crate::types::card_printing::DeckSection;
+use crate::types::card_type::{CardType, CoreType, Supertype};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     GameState, OutsideGameCardUse, OutsideGameChoiceEntry, OutsideGameChoiceSource,
     OutsideGameChoiceStage, OutsideGameSelectionMode, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId};
+use crate::types::mana::ManaCost;
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
-/// CR 400.11a + CR 406.3 + CR 702.139a: Single authority assembling the
-/// eligible outside-game candidate pool (sideboard, revealed unused companion,
-/// and format/pool-gated owned face-up exile). Shared by `resolve` and
-/// `optional_search_is_infeasible` so feasibility and prompting never drift.
+/// CR 100.4b + CR 305.6 + CR 400.11a: Limited formats with sideboards
+/// include an arbitrary number of the five basic lands (Plains, Island,
+/// Swamp, Mountain, Forest) outside the game. Commander Draft has
+/// `SideboardPolicy::Forbidden` and must not offer the Limited supply.
+pub(crate) fn has_limited_basic_land_supply(state: &GameState) -> bool {
+    state.format_config.format == crate::types::format::GameFormat::Limited
+        && !matches!(
+            state.format_config.sideboard_policy,
+            crate::types::format::SideboardPolicy::Forbidden
+        )
+}
+
+/// CR 305.6: Resolve a `CardFace` for one of the five Limited basic lands.
+/// Prefers `state.card_db`, then `state.card_face_registry`, falling back to
+/// the canonical CR 305.6 basic land face with its intrinsic tap mana ability.
+fn limited_basic_land_face(state: &GameState, land_type: BasicLandType) -> CardFace {
+    let name = land_type.as_subtype_str();
+    if let Some(face) = state
+        .card_db
+        .as_deref()
+        .and_then(|db| db.get_face_by_name(name))
+    {
+        return face.clone();
+    }
+    if let Some(face) = state.card_face_registry.get(&name.to_lowercase()) {
+        return face.clone();
+    }
+    let color = land_type.mana_color();
+    let tap_mana = AbilityDefinition::new(
+        AbilityKind::Activated,
+        Effect::Mana {
+            produced: ManaProduction::Fixed {
+                colors: vec![color],
+                contribution: ManaContribution::Base,
+            },
+            restrictions: vec![],
+            grants: vec![],
+            expiry: None,
+            target: None,
+        },
+    )
+    .cost(AbilityCost::Tap);
+    CardFace {
+        name: name.to_string(),
+        mana_cost: ManaCost::NoCost,
+        card_type: CardType {
+            supertypes: vec![Supertype::Basic],
+            core_types: vec![CoreType::Land],
+            subtypes: vec![name.to_string()],
+        },
+        abilities: vec![tap_mana],
+        color_identity: vec![color],
+        ..Default::default()
+    }
+}
+
+/// CR 400.11a + CR 406.3 + CR 702.139a + CR 723.4 + CR 100.4b: Single authority
+/// assembling the eligible outside-game candidate pool (sideboard, Limited basic
+/// land supply, revealed unused companion, and format/pool-gated owned face-up
+/// exile). Shared by `resolve` and `optional_search_is_infeasible` so
+/// feasibility and prompting never drift.
 fn collect_outside_game_candidates(
     state: &GameState,
     ability: &ResolvedAbility,
     filter: &TargetFilter,
     source_pool: OutsideGameSourcePool,
+    supply_count: u32,
 ) -> Vec<OutsideGameChoiceEntry> {
-    // CR 400.11a: Sideboard half of the candidate pool. Absent when no deck
-    // pool is registered for the controller (casual play / no sideboard).
-    let mut choices: Vec<OutsideGameChoiceEntry> = state
-        .deck_pools
-        .iter()
-        .find(|pool| pool.player == ability.controller)
-        .map(|pool| {
-            pool.current_sideboard
-                .iter()
-                .enumerate()
-                .filter_map(|(sideboard_index, entry)| {
-                    let available_count = available_sideboard_count(
-                        state,
-                        ability.controller,
-                        sideboard_index,
-                        entry.count,
-                    );
-                    // CR 407.3: an ante card may not be in a sideboard in the
-                    // first place, and may not be brought in from outside the
-                    // game — so it is not offered.
-                    (available_count > 0
-                        && matches_target_filter_against_face(&entry.card, filter)
-                        && crate::game::ante::admits_face_from_outside_game(state, &entry.card))
-                    .then(|| OutsideGameChoiceEntry {
-                        source: OutsideGameChoiceSource::Sideboard {
+    // CR 723.4: Controlling another player does NOT allow viewing their
+    // sideboard or choosing any card from outside the game for them. Public
+    // in-game face-up exile candidates (CR 406.3) remain accessible below.
+    let controlled_by_another =
+        crate::game::turn_control::is_controlled_by_another_player(state, ability.controller);
+
+    let mut choices: Vec<OutsideGameChoiceEntry> = if controlled_by_another {
+        Vec::new()
+    } else {
+        // CR 400.11a: Sideboard half of the candidate pool. Absent when no deck
+        // pool is registered for the controller (casual play / no sideboard).
+        let mut outside: Vec<OutsideGameChoiceEntry> = state
+            .deck_pools
+            .iter()
+            .find(|pool| pool.player == ability.controller)
+            .map(|pool| {
+                pool.current_sideboard
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(sideboard_index, entry)| {
+                        let available_count = available_sideboard_count(
+                            state,
+                            ability.controller,
                             sideboard_index,
-                            card: entry.card.clone(),
+                            entry.count,
+                        );
+                        // CR 407.3: an ante card may not be in a sideboard in the
+                        // first place, and may not be brought in from outside the
+                        // game — so it is not offered.
+                        (available_count > 0
+                            && matches_target_filter_against_face(&entry.card, filter)
+                            && crate::game::ante::admits_face_from_outside_game(state, &entry.card))
+                        .then(|| OutsideGameChoiceEntry {
+                            source: OutsideGameChoiceSource::Sideboard {
+                                sideboard_index,
+                                card: entry.card.clone(),
+                            },
+                            count: available_count,
+                            name: entry.card.name.clone(),
+                            max_selectable: None,
+                            conflict_keys: Vec::new(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        // CR 100.4b + CR 305.6 + CR 400.11a: Limited events with sideboards
+        // include an arbitrary supply of the five basic lands (Plains, Island,
+        // Swamp, Mountain, Forest — never Wastes or Snow-Covered basics).
+        if has_limited_basic_land_supply(state) {
+            let finite_supply = supply_count.max(1);
+            for &land_type in BasicLandType::all() {
+                let face = limited_basic_land_face(state, land_type);
+                if matches_target_filter_against_face(&face, filter)
+                    && crate::game::ante::admits_face_from_outside_game(state, &face)
+                {
+                    outside.push(OutsideGameChoiceEntry {
+                        source: OutsideGameChoiceSource::LimitedBasicLand {
+                            land_type,
+                            card: Box::new(face),
                         },
-                        count: available_count,
-                        name: entry.card.name.clone(),
+                        count: finite_supply,
+                        name: land_type.as_subtype_str().to_string(),
                         max_selectable: None,
                         conflict_keys: Vec::new(),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    // CR 702.139a + CR 400.11: a revealed companion that has not been put into
-    // hand yet is still a card outside the game. It left the sideboard pool at
-    // the reveal, so it is offered here, filtered and ante-gated like a
-    // sideboard card.
-    if let Some(companion) =
-        crate::game::companion::outside_game_companion(state, ability.controller)
-    {
-        let face = &companion.card.card;
-        if matches_target_filter_against_face(face, filter)
-            && crate::game::ante::admits_face_from_outside_game(state, face)
-        {
-            choices.push(OutsideGameChoiceEntry {
-                source: OutsideGameChoiceSource::Companion {
-                    card: Box::new(face.clone()),
-                },
-                count: 1,
-                name: face.name.clone(),
-                max_selectable: None,
-                conflict_keys: Vec::new(),
-            });
+                    });
+                }
+            }
         }
-    }
 
-    // CR 406.3 + CR 400.11: Karn/Coax-class (and pre-M10 Wish scope) — also
-    // append face-up exile cards the controller owns and that match the filter.
+        // CR 702.139a + CR 400.11: a revealed companion that has not been put into
+        // hand yet is still a card outside the game. It left the sideboard pool at
+        // the reveal, so it is offered here, filtered and ante-gated like a
+        // sideboard card.
+        if let Some(companion) =
+            crate::game::companion::outside_game_companion(state, ability.controller)
+        {
+            let face = &companion.card.card;
+            if matches_target_filter_against_face(face, filter)
+                && crate::game::ante::admits_face_from_outside_game(state, face)
+            {
+                outside.push(OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Companion {
+                        card: Box::new(face.clone()),
+                    },
+                    count: 1,
+                    name: face.name.clone(),
+                    max_selectable: None,
+                    conflict_keys: Vec::new(),
+                });
+            }
+        }
+
+        outside
+    };
+
+    // CR 406.3 + CR 400.11 + CR 723.4: Karn/Coax-class (and pre-M10 Wish scope)
+    // — also append face-up exile cards the controller owns and that match the
+    // filter. Exile is an in-game public zone, so it remains accessible even
+    // while another player controls the controller's turn.
     if crate::game::wish_scope::effective_pool(state, source_pool).includes_face_up_exile() {
         let exile_candidates = collect_face_up_exile_candidates(state, ability, filter);
         choices.extend(exile_candidates);
@@ -106,7 +205,7 @@ fn collect_outside_game_candidates(
     choices
 }
 
-/// CR 400.11 + CR 406.3 + CR 702.139a: Single authority mapping an
+/// CR 400.11 + CR 406.3 + CR 702.139a + CR 100.4b: Single authority mapping an
 /// `OutsideGameSelection` back to its offered `OutsideGameChoiceEntry`.
 /// Exhaustive over `OutsideGameChoiceSource` so any new source variant forces
 /// lockstep handling.
@@ -132,6 +231,10 @@ pub(crate) fn find_choice_entry<'a>(
         OutsideGameChoiceSource::Companion { .. } => {
             matches!(selection, OutsideGameSelection::Companion)
         }
+        OutsideGameChoiceSource::LimitedBasicLand { land_type: a, .. } => matches!(
+            selection,
+            OutsideGameSelection::LimitedBasicLand { land_type: b } if a == b
+        ),
     })
 }
 
@@ -214,11 +317,10 @@ fn entry_shared_quality_values(
             &state.all_creature_types,
         )),
         OutsideGameChoiceSource::Companion { card }
-        | OutsideGameChoiceSource::BoosterPack { card, .. } => Some(face_shared_quality_values(
-            card,
-            quality,
-            &state.all_creature_types,
-        )),
+        | OutsideGameChoiceSource::BoosterPack { card, .. }
+        | OutsideGameChoiceSource::LimitedBasicLand { card, .. } => Some(
+            face_shared_quality_values(card, quality, &state.all_creature_types),
+        ),
         OutsideGameChoiceSource::FaceUpExile { object_id } => {
             let obj = state.objects.get(object_id)?;
             Some(object_shared_quality_values_public(
@@ -234,7 +336,8 @@ fn entry_effective_mana_value(state: &GameState, entry: &OutsideGameChoiceEntry)
     match &entry.source {
         OutsideGameChoiceSource::Sideboard { card, .. } => Some(face_effective_mana_value(card)),
         OutsideGameChoiceSource::Companion { card }
-        | OutsideGameChoiceSource::BoosterPack { card, .. } => {
+        | OutsideGameChoiceSource::BoosterPack { card, .. }
+        | OutsideGameChoiceSource::LimitedBasicLand { card, .. } => {
             Some(face_effective_mana_value(card))
         }
         OutsideGameChoiceSource::FaceUpExile { object_id } => {
@@ -253,7 +356,8 @@ fn entry_matches_filter(
             matches_target_filter_against_face(card, filter)
         }
         OutsideGameChoiceSource::Companion { card }
-        | OutsideGameChoiceSource::BoosterPack { card, .. } => {
+        | OutsideGameChoiceSource::BoosterPack { card, .. }
+        | OutsideGameChoiceSource::LimitedBasicLand { card, .. } => {
             matches_target_filter_against_face(card, filter)
         }
         OutsideGameChoiceSource::FaceUpExile { object_id } => {
@@ -419,9 +523,15 @@ fn has_legal_selection_with_stats(
                 }
             }
             OutsideGameChoiceSource::Companion { .. } => OutsideGameSelection::Companion,
+            OutsideGameChoiceSource::LimitedBasicLand { land_type, .. } => {
+                OutsideGameSelection::LimitedBasicLand {
+                    land_type: *land_type,
+                }
+            }
         };
         let copies = match &choice.source {
-            OutsideGameChoiceSource::Sideboard { .. } => {
+            OutsideGameChoiceSource::Sideboard { .. }
+            | OutsideGameChoiceSource::LimitedBasicLand { .. } => {
                 let cap = if distinct_names { 1 } else { count };
                 (choice.count as usize).min(cap)
             }
@@ -570,7 +680,10 @@ pub(crate) fn optional_search_is_infeasible(state: &GameState, ability: &Resolve
     if resolved_count == 0 {
         return true;
     }
-    let choices = collect_outside_game_candidates(state, ability, filter, *source_pool);
+    let supply_count =
+        resolved_count.clamp(1, crate::types::interaction::MAX_INTERACTION_LIST_LEN) as u32;
+    let choices =
+        collect_outside_game_candidates(state, ability, filter, *source_pool, supply_count);
     if up_to {
         choices.is_empty()
     } else {
@@ -607,7 +720,9 @@ pub fn resolve(
 
     let (inner_count, up_to) = count.peel_up_to();
     let count = resolve_quantity_with_targets(state, inner_count, ability).max(0) as usize;
-    let mut choices = collect_outside_game_candidates(state, ability, filter, *source_pool);
+    let supply_count = count.clamp(1, crate::types::interaction::MAX_INTERACTION_LIST_LEN) as u32;
+    let mut choices =
+        collect_outside_game_candidates(state, ability, filter, *source_pool, supply_count);
 
     // CR 101.3 + CR 608.2d: An exact-count outside-game instruction that has no
     // legal selection (e.g., fewer than 2 distinct-named cards outside the game)
@@ -868,11 +983,20 @@ pub(crate) fn put_outside_game_face_into(
     if !crate::game::ante::admits_face_from_outside_game(state, card_face) {
         return None;
     }
+    let primary_face = card_face
+        .metadata
+        .off_stack_face
+        .as_deref()
+        .unwrap_or(card_face);
     let card_id = CardId(state.next_object_id);
-    let obj_id = zones::create_object(state, card_id, player, card_face.name.clone(), destination);
-    if let Some(obj) = state.objects.get_mut(&obj_id) {
-        apply_card_face_to_object(obj, card_face);
-    }
+    let obj_id = zones::create_object(
+        state,
+        card_id,
+        player,
+        primary_face.name.clone(),
+        destination,
+    );
+    crate::game::printed_cards::initialize_printed_card_from_face(state, obj_id, card_face);
     Some(obj_id)
 }
 
@@ -2654,5 +2778,283 @@ mod tests {
             GameEvent::CardsRevealed { card_names, .. }
                 if card_names == &["Lightning Bolt".to_string()]
         )));
+    }
+
+    #[test]
+    fn turn_control_excludes_outside_game_candidates_but_preserves_public_face_up_exile() {
+        let mut state = state_with_sideboard(vec![
+            entry("Doom Blade", CoreType::Instant, 1),
+            entry("Dark Ritual", CoreType::Instant, 1),
+        ]);
+        state.active_player = PlayerId(0);
+        state.turn_decision_controller = Some(PlayerId(1));
+
+        let exiled_eldrazi = create_object(
+            &mut state,
+            CardId(201),
+            PlayerId(0),
+            "Eldrazi Displacer".to_string(),
+            Zone::Exile,
+        );
+        state.objects.get_mut(&exiled_eldrazi).unwrap().card_types = CardType {
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Eldrazi".to_string()],
+            ..Default::default()
+        };
+
+        let src = create_object(
+            &mut state,
+            CardId(202),
+            PlayerId(0),
+            "Wish Probe".to_string(),
+            Zone::Stack,
+        );
+
+        // F1: Sideboard-only Extrapolate is infeasible under turn control and resolves
+        // without opening an unanswerable OutsideGameChoice prompt.
+        let extrapolate = ResolvedAbility::new(
+            Effect::SearchOutsideGame {
+                filter: TargetFilter::Any,
+                count: QuantityExpr::Fixed { value: 2 },
+                reveal: true,
+                destination: Zone::Hand,
+                source_pool: OutsideGameSourcePool::Sideboard,
+                selection_constraint: SearchSelectionConstraint::SharesQualities {
+                    qualities: vec![SharedQuality::Name],
+                    relation: SharedQualityRelation::DoesNotShare,
+                },
+                opponent_choice: Some(crate::types::ability::OutsideGameOpponentChoice {
+                    chooser: crate::types::ability::Chooser::Opponent,
+                    count: 1,
+                }),
+            },
+            vec![],
+            src,
+            PlayerId(0),
+        );
+        assert!(
+            optional_search_is_infeasible(&state, &extrapolate),
+            "CR 723.4: sideboard-only search must be infeasible under turn control"
+        );
+        let mut events = Vec::new();
+        resolve(&mut state, &extrapolate, &mut events).unwrap();
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::OutsideGameChoice { .. }),
+            "CR 723.4: direct resolve under turn control must not open OutsideGameChoice"
+        );
+
+        // F2: Coax-class SideboardOrFaceUpExile keeps ONLY the face-up exiled Eldrazi.
+        let coax = ResolvedAbility::new(
+            Effect::SearchOutsideGame {
+                filter: TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![TypeFilter::Subtype("Eldrazi".to_string())],
+                    ..Default::default()
+                }),
+                count: QuantityExpr::Fixed { value: 1 },
+                reveal: true,
+                destination: Zone::Hand,
+                source_pool: OutsideGameSourcePool::SideboardAndFaceUpExile,
+                selection_constraint: SearchSelectionConstraint::None,
+                opponent_choice: None,
+            },
+            vec![],
+            src,
+            PlayerId(0),
+        );
+        assert!(
+            !optional_search_is_infeasible(&state, &coax),
+            "CR 406.3: public face-up exiled Eldrazi remains legal under turn control"
+        );
+        events.clear();
+        resolve(&mut state, &coax, &mut events).unwrap();
+        match &state.waiting_for {
+            WaitingFor::OutsideGameChoice { choices, count, .. } => {
+                assert_eq!(*count, 1);
+                assert_eq!(choices.len(), 1);
+                assert!(matches!(
+                    choices[0].source,
+                    OutsideGameChoiceSource::FaceUpExile { object_id } if object_id == exiled_eldrazi
+                ));
+            }
+            other => panic!("expected OutsideGameChoice with FaceUpExile only, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn limited_basic_land_supply_respects_format_filter_turn_control_and_different_names() {
+        let make_limited = |format_config| {
+            let mut state = GameState::new(format_config, 2, 42);
+            state.deck_pools = vec![PlayerDeckPool {
+                player: PlayerId(0),
+                current_sideboard: Arc::new(Vec::new()),
+                ..Default::default()
+            }];
+            state
+        };
+
+        let make_wish = |src: ObjectId, filter: TargetFilter, count: i32, distinct: bool| {
+            ResolvedAbility::new(
+                Effect::SearchOutsideGame {
+                    filter,
+                    count: QuantityExpr::Fixed { value: count },
+                    reveal: true,
+                    destination: Zone::Hand,
+                    source_pool: OutsideGameSourcePool::Sideboard,
+                    selection_constraint: if distinct {
+                        SearchSelectionConstraint::SharesQualities {
+                            qualities: vec![SharedQuality::Name],
+                            relation: SharedQualityRelation::DoesNotShare,
+                        }
+                    } else {
+                        SearchSelectionConstraint::None
+                    },
+                    opponent_choice: None,
+                },
+                vec![],
+                src,
+                PlayerId(0),
+            )
+        };
+
+        // 1. Limited Living Wish (creature or land) offers all 5 basic lands even with empty sideboard.
+        let mut limited = make_limited(crate::types::format::FormatConfig::limited());
+        let src = create_object(
+            &mut limited,
+            CardId(301),
+            PlayerId(0),
+            "Living Wish".to_string(),
+            Zone::Stack,
+        );
+        let living_wish = make_wish(
+            src,
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::AnyOf(vec![
+                    TypeFilter::Creature,
+                    TypeFilter::Land,
+                ])],
+                ..Default::default()
+            }),
+            1,
+            false,
+        );
+        let mut events = Vec::new();
+        resolve(&mut limited, &living_wish, &mut events).unwrap();
+        match &limited.waiting_for {
+            WaitingFor::OutsideGameChoice { choices, .. } => {
+                let names: Vec<&str> = choices.iter().map(|c| c.name.as_str()).collect();
+                assert_eq!(
+                    names,
+                    vec!["Plains", "Island", "Swamp", "Mountain", "Forest"]
+                );
+                assert!(choices
+                    .iter()
+                    .all(|c| matches!(c.source, OutsideGameChoiceSource::LimitedBasicLand { .. })));
+            }
+            other => {
+                panic!("expected 5 LimitedBasicLand choices for Limited Living Wish, got {other:?}")
+            }
+        }
+
+        // 2. Limited Burning Wish (sorcery) offers 0 basics.
+        let mut limited_bw = make_limited(crate::types::format::FormatConfig::limited());
+        let src_bw = create_object(
+            &mut limited_bw,
+            CardId(302),
+            PlayerId(0),
+            "Burning Wish".to_string(),
+            Zone::Stack,
+        );
+        let burning_wish = make_wish(
+            src_bw,
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Sorcery)),
+            1,
+            false,
+        );
+        assert!(optional_search_is_infeasible(&limited_bw, &burning_wish));
+
+        // 3. Commander Draft has SideboardPolicy::Forbidden -> 0 basics offered.
+        let mut cmd_draft = make_limited(crate::types::format::FormatConfig::commander_draft());
+        let src_cd = create_object(
+            &mut cmd_draft,
+            CardId(303),
+            PlayerId(0),
+            "Extrapolate".to_string(),
+            Zone::Stack,
+        );
+        let extrapolate_cd = make_wish(src_cd, TargetFilter::Any, 2, true);
+        assert!(
+            !has_limited_basic_land_supply(&cmd_draft),
+            "CommanderDraft must not grant Limited basic-land supply"
+        );
+        assert!(optional_search_is_infeasible(&cmd_draft, &extrapolate_cd));
+
+        // 4. Limited under Mindslaver offers 0 basics (CR 723.4).
+        let mut limited_controlled = make_limited(crate::types::format::FormatConfig::limited());
+        limited_controlled.active_player = PlayerId(0);
+        limited_controlled.turn_decision_controller = Some(PlayerId(1));
+        let src_mc = create_object(
+            &mut limited_controlled,
+            CardId(304),
+            PlayerId(0),
+            "Extrapolate".to_string(),
+            Zone::Stack,
+        );
+        let extrapolate_mc = make_wish(src_mc, TargetFilter::Any, 2, true);
+        assert!(
+            optional_search_is_infeasible(&limited_controlled, &extrapolate_mc),
+            "CR 723.4: Limited basic-land supply must be excluded under turn control"
+        );
+
+        // 5. Physical sideboard Forest + LimitedBasicLand(Forest) share conflict_keys and
+        //    are rejected under DifferentNames.
+        let mut limited_dup = make_limited(crate::types::format::FormatConfig::limited());
+        limited_dup.deck_pools[0].current_sideboard =
+            Arc::new(vec![entry("Forest", CoreType::Land, 1)]);
+        let src_dup = create_object(
+            &mut limited_dup,
+            CardId(305),
+            PlayerId(0),
+            "Extrapolate".to_string(),
+            Zone::Stack,
+        );
+        let extrapolate_dup = make_wish(src_dup, TargetFilter::Any, 2, true);
+        events.clear();
+        resolve(&mut limited_dup, &extrapolate_dup, &mut events).unwrap();
+        let WaitingFor::OutsideGameChoice { choices, .. } = &limited_dup.waiting_for else {
+            panic!("expected OutsideGameChoice");
+        };
+        let sb_forest = choices
+            .iter()
+            .find(|c| matches!(c.source, OutsideGameChoiceSource::Sideboard { .. }))
+            .expect("physical sideboard Forest present");
+        let supply_forest = choices
+            .iter()
+            .find(|c| {
+                matches!(
+                    c.source,
+                    OutsideGameChoiceSource::LimitedBasicLand {
+                        land_type: BasicLandType::Forest,
+                        ..
+                    }
+                )
+            })
+            .expect("LimitedBasicLand Forest present");
+        assert_eq!(sb_forest.conflict_keys, vec!["Name:forest".to_string()]);
+        assert_eq!(supply_forest.conflict_keys, vec!["Name:forest".to_string()]);
+        assert!(
+            crate::game::apply_as_current(
+                &mut limited_dup,
+                GameAction::ChooseOutsideGameCards {
+                    selections: vec![
+                        OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                        OutsideGameSelection::LimitedBasicLand {
+                            land_type: BasicLandType::Forest,
+                        },
+                    ],
+                },
+            )
+            .is_err(),
+            "CR 201.2b: physical Forest + LimitedBasicLand(Forest) must be rejected"
+        );
     }
 }

@@ -147,6 +147,11 @@ pub enum OutsideGameSelection {
     /// CR 702.139a + CR 400.11: the player's revealed, not-yet-used companion.
     /// There is at most one per player, so the selection needs no identity.
     Companion,
+    /// CR 100.4b + CR 305.6 + CR 400.11a: A basic land from the Limited
+    /// outside-the-game basic-land supply.
+    LimitedBasicLand {
+        land_type: crate::types::ability::BasicLandType,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

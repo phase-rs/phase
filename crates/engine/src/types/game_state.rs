@@ -19469,6 +19469,14 @@ pub enum OutsideGameChoiceSource {
     Companion {
         card: Box<crate::types::card::CardFace>,
     },
+    /// CR 100.4b + CR 305.6 + CR 400.11a: One of the five basic lands
+    /// (Plains, Island, Swamp, Mountain, Forest) available in arbitrary
+    /// quantity in a Limited event's sideboard / outside-the-game pool.
+    /// Boxed `CardFace` keeps `WaitingFor` within the `GameState` stack budget.
+    LimitedBasicLand {
+        land_type: crate::types::ability::BasicLandType,
+        card: Box<crate::types::card::CardFace>,
+    },
 }
 
 /// Where an opened booster pack came from, for display. Every card in one pack
@@ -40734,6 +40742,22 @@ declare_game_state! {
     #[serde(skip)]
     pub meld_pair_registry: Arc<HashMap<String, MeldPairRecord>>,
 
+    /// CR 709.3 + CR 712.8a + CR 400.11b: Companion back-face data for
+    /// multi-face cards in outside-the-game pools (sideboard, companion,
+    /// booster shelf), keyed by `PrintedCardRef`. Populated by
+    /// `rehydrate_card_db_metadata` so `put_outside_game_face_into` can
+    /// materialize complete multi-face cards even when `state.card_db` is
+    /// absent (e.g. `load_and_hydrate_decks` without `install_card_db`).
+    /// Deterministic `BTreeMap` inside `Arc` keeps clones O(1) and stack
+    /// footprint to 8 bytes.
+    #[serde(skip)]
+    pub outside_game_back_faces: Arc<
+        std::collections::BTreeMap<
+            crate::types::card::PrintedCardRef,
+            crate::game::game_object::BackFaceData,
+        >,
+    >,
+
     /// Handle to the loaded card database, for the rare resolver that must
     /// query the WHOLE card corpus at resolution time instead of pre-staging a
     /// copy of it into state.
@@ -52701,6 +52725,7 @@ impl GameState {
             all_card_names: Arc::from([]),
             card_face_registry: Arc::new(HashMap::new()),
             meld_pair_registry: Arc::new(HashMap::new()),
+            outside_game_back_faces: Arc::new(std::collections::BTreeMap::new()),
             card_db: None,
             card_identity_rules: CardIdentityRules::default(),
             copied_card_data: CopiedCardData::default(),
@@ -57562,6 +57587,7 @@ impl GameState {
             all_card_names: _,
             card_face_registry: _,
             meld_pair_registry: _,
+            outside_game_back_faces: _,
             card_db: _,
             card_identity_rules: _,
             copied_card_data: _,
@@ -59037,6 +59063,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         all_card_names: _,
         card_face_registry: _,
         meld_pair_registry: _,
+        outside_game_back_faces: _,
         card_db: _,
         card_identity_rules: _,
         copied_card_data: _,

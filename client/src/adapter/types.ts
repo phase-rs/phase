@@ -885,6 +885,17 @@ export interface DeckPoolEntry {
 }
 
 /**
+ * The five basic land types (CR 305.6). Mirrors Rust `BasicLandType`
+ * (`phase-ast/src/types/ability.rs`).
+ */
+export type BasicLandType =
+  | "Plains"
+  | "Island"
+  | "Swamp"
+  | "Mountain"
+  | "Forest";
+
+/**
  * Discriminated source for a single outside-game candidate. Sideboard entries
  * carry their full `CardFace` so the UI can render them without a sideboard
  * lookup; face-up exile candidates are addressed by their in-game `ObjectId`.
@@ -898,7 +909,12 @@ export type OutsideGameChoiceSource =
       data: { pack_slot: number; origin: PackOrigin; card: CardFacePartial };
     }
   /** CR 702.139a: the player's revealed companion, still outside the game. */
-  | { type: "Companion"; data: { card: CardFacePartial } };
+  | { type: "Companion"; data: { card: CardFacePartial } }
+  /** CR 100.4b + CR 305.6: basic land from Limited outside-the-game supply. */
+  | {
+      type: "LimitedBasicLand";
+      data: { land_type: BasicLandType; card: CardFacePartial };
+    };
 
 /**
  * Where an opened booster pack came from, for display. Mirrors Rust
@@ -939,7 +955,8 @@ export type OutsideGameSelection =
   | { type: "Sideboard"; data: { sideboard_index: number } }
   | { type: "FaceUpExile"; data: { object_id: ObjectId } }
   | { type: "BoosterPack"; data: { pack_slot: number } }
-  | { type: "Companion" };
+  | { type: "Companion" }
+  | { type: "LimitedBasicLand"; data: { land_type: BasicLandType } };
 
 export interface OutsideGameCardUse {
   player: PlayerId;

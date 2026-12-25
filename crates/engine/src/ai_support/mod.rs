@@ -694,6 +694,10 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 selections.len() == *count
             };
             let mut sideboard_counts: HashMap<usize, usize> = HashMap::new();
+            let mut limited_basic_counts: HashMap<
+                crate::types::ability::BasicLandType,
+                usize,
+            > = HashMap::new();
             let mut exile_seen: HashSet<ObjectId> = HashSet::new();
             let mut exile_dup = false;
             let mut pack_slots_seen: HashSet<usize> = HashSet::new();
@@ -703,6 +707,9 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 match selection {
                     OutsideGameSelection::Sideboard { sideboard_index } => {
                         *sideboard_counts.entry(*sideboard_index).or_insert(0) += 1;
+                    }
+                    OutsideGameSelection::LimitedBasicLand { land_type } => {
+                        *limited_basic_counts.entry(*land_type).or_insert(0) += 1;
                     }
                     OutsideGameSelection::FaceUpExile { object_id } => {
                         if !exile_seen.insert(*object_id) {
@@ -734,6 +741,18 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                     })
                     .is_none_or(|choice| *count > choice.count as usize)
             });
+            let bad_limited_basic = limited_basic_counts.iter().any(|(land_type, count)| {
+                choices
+                    .iter()
+                    .find(|choice| {
+                        matches!(
+                            &choice.source,
+                            OutsideGameChoiceSource::LimitedBasicLand { land_type: lt, .. }
+                                if lt == land_type
+                        )
+                    })
+                    .is_none_or(|choice| *count > choice.count as usize)
+            });
             let bad_exile =
                 exile_seen.iter().any(|object_id| {
                     !choices.iter().any(|choice| matches!(
@@ -751,6 +770,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 || exile_dup
                 || pack_slot_dup
                 || bad_sideboard
+                || bad_limited_basic
                 || bad_exile
                 || bad_pack_slot
                 || bad_companion

@@ -7505,11 +7505,35 @@ pub(super) fn handle_resolution_choice(
                     selections.len()
                 )));
             }
+            // CR 723.4: Defense-in-depth — a player controlling another player
+            // cannot choose cards from outside the game (sideboard, Limited
+            // basic-land supply, or companion). Public in-game face-up exile
+            // (CR 406.3) and already-revealed booster packs remain legal.
+            if !stage.choices_are_public()
+                && super::turn_control::is_controlled_by_another_player(state, player)
+            {
+                for selection in &selections {
+                    let forbidden = match selection {
+                        OutsideGameSelection::Sideboard { .. }
+                        | OutsideGameSelection::LimitedBasicLand { .. }
+                        | OutsideGameSelection::Companion => true,
+                        OutsideGameSelection::FaceUpExile { .. }
+                        | OutsideGameSelection::BoosterPack { .. } => false,
+                    };
+                    if forbidden {
+                        return Err(EngineError::InvalidAction(
+                            "A player controlling another player can't choose cards from outside the game (CR 723.4)".to_string(),
+                        ));
+                    }
+                }
+            }
             // CR 400.11 + CR 406.3: Each selection must match an offered choice
-            // and (for sideboard) not exceed the remaining copies. Face-up
-            // exile selections are single-object so duplicates of the same
-            // object_id are illegal.
+            // and (for sideboard / Limited basic land supply) not exceed the
+            // remaining copies. Face-up exile selections are single-object so
+            // duplicates of the same object_id are illegal.
             let mut sideboard_counts: HashMap<usize, usize> = HashMap::new();
+            let mut limited_basic_counts: HashMap<crate::types::ability::BasicLandType, usize> =
+                HashMap::new();
             let mut exile_seen: std::collections::HashSet<ObjectId> =
                 std::collections::HashSet::new();
             let mut pack_slots_seen: std::collections::HashSet<usize> =
@@ -7519,6 +7543,9 @@ pub(super) fn handle_resolution_choice(
                 match selection {
                     OutsideGameSelection::Sideboard { sideboard_index } => {
                         *sideboard_counts.entry(*sideboard_index).or_insert(0) += 1;
+                    }
+                    OutsideGameSelection::LimitedBasicLand { land_type } => {
+                        *limited_basic_counts.entry(*land_type).or_insert(0) += 1;
                     }
                     OutsideGameSelection::FaceUpExile { object_id } => {
                         if !exile_seen.insert(*object_id) {
@@ -7555,6 +7582,23 @@ pub(super) fn handle_resolution_choice(
                 return Err(EngineError::InvalidAction(
                     "Selected companion not in outside-game choices".to_string(),
                 ));
+            }
+            for (land_type, requested_count) in &limited_basic_counts {
+                let Some(choice) = choices.iter().find(|choice| match &choice.source {
+                    OutsideGameChoiceSource::LimitedBasicLand { land_type: lt, .. } => {
+                        lt == land_type
+                    }
+                    _ => false,
+                }) else {
+                    return Err(EngineError::InvalidAction(
+                        "Selected basic land not in outside-game choices".to_string(),
+                    ));
+                };
+                if *requested_count > choice.count as usize {
+                    return Err(EngineError::InvalidAction(
+                        "Selected more copies than are available outside the game".to_string(),
+                    ));
+                }
             }
             for (sideboard_index, requested_count) in &sideboard_counts {
                 let Some(choice) = choices.iter().find(|choice| match &choice.source {
@@ -7654,6 +7698,20 @@ pub(super) fn handle_resolution_choice(
                             continue;
                         }
                     }
+                    if let OutsideGameChoiceSource::LimitedBasicLand { land_type, .. } =
+                        entry.source
+                    {
+                        if let Some(existing) = revealed_entries.iter_mut().find(|existing| {
+                            matches!(
+                                existing.source,
+                                OutsideGameChoiceSource::LimitedBasicLand { land_type: lt, .. }
+                                    if lt == land_type
+                            )
+                        }) {
+                            existing.count += 1;
+                            continue;
+                        }
+                    }
                     revealed_entries.push(crate::types::game_state::OutsideGameChoiceEntry {
                         source: entry.source.clone(),
                         count: 1,
@@ -7664,9 +7722,9 @@ pub(super) fn handle_resolution_choice(
                 }
 
                 // CR 701.20a + CR 400.11: Reveal outside-game cards by name
-                // (empty `card_ids` for sideboard/companion, matching
-                // `open_booster_pack`, plus object IDs for any pre-M10 face-up
-                // exile cards). Cards remain outside the game (CR 701.20b).
+                // (empty `card_ids` for sideboard/companion/Limited basic land,
+                // matching `open_booster_pack`, plus object IDs for any pre-M10
+                // face-up exile cards). Cards remain outside the game (CR 701.20b).
                 // Guard non-empty so declining an `up_to` Stage 1 emits no
                 // spurious empty `CardsRevealed` event (CR 701.20a).
                 if reveal && !revealed_entries.is_empty() {
@@ -7675,6 +7733,7 @@ pub(super) fn handle_resolution_choice(
                         .filter_map(|entry| match entry.source {
                             OutsideGameChoiceSource::FaceUpExile { object_id } => Some(object_id),
                             OutsideGameChoiceSource::Sideboard { .. }
+                            | OutsideGameChoiceSource::LimitedBasicLand { .. }
                             | OutsideGameChoiceSource::Companion { .. }
                             | OutsideGameChoiceSource::BoosterPack { .. } => None,
                         })
@@ -7833,6 +7892,38 @@ pub(super) fn handle_resolution_choice(
                             delivery_owner,
                             destination,
                         )?;
+                        chosen_ids.push(object_id);
+                    }
+                    // CR 100.4b + CR 305.6 + CR 400.11b: materialize a basic
+                    // land from the Limited basic-land supply without touching
+                    // `deck_pools` or `outside_game_cards_brought_in`.
+                    OutsideGameSelection::LimitedBasicLand { land_type } => {
+                        let card = choices
+                            .iter()
+                            .find_map(|choice| match &choice.source {
+                                OutsideGameChoiceSource::LimitedBasicLand {
+                                    land_type: lt,
+                                    card,
+                                } if *lt == land_type => Some(card.clone()),
+                                _ => None,
+                            })
+                            .ok_or_else(|| {
+                                EngineError::InvalidAction(
+                                    "Selected basic land not in outside-game choices".to_string(),
+                                )
+                            })?;
+                        let object_id = effects::search_outside_game::put_outside_game_face_into(
+                            state,
+                            delivery_owner,
+                            &card,
+                            destination,
+                        )
+                        .ok_or_else(|| {
+                            EngineError::InvalidAction(format!(
+                                "{} can't be brought into the game from outside the game (CR 407.3)",
+                                card.name
+                            ))
+                        })?;
                         chosen_ids.push(object_id);
                     }
                     OutsideGameSelection::FaceUpExile { object_id } => {

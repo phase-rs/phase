@@ -538,4 +538,101 @@ describe("OutsideGameModal", () => {
       },
     });
   });
+
+  it("renders LimitedBasicLand rows, enforces conflict_keys against physical sideboard Forest, and dispatches LimitedBasicLand on confirm", () => {
+    // F4 (CR 100.4b + CR 305.6 + CR 201.2b): Limited basic-land supply rows
+    // render with "From basic land supply", respect mutual exclusion with a
+    // physical sideboard Forest via `conflict_keys`, and dispatch the typed
+    // `OutsideGameSelection::LimitedBasicLand` wire shape.
+    const waitingFor: WaitingFor = {
+      type: "OutsideGameChoice",
+      data: {
+        player: 0,
+        source_id: 1,
+        choices: [
+          {
+            source: {
+              type: "Sideboard",
+              data: { sideboard_index: 0, card: { name: "Forest" } },
+            },
+            count: 1,
+            name: "Forest",
+            max_selectable: 1,
+            conflict_keys: ["Name:forest"],
+          },
+          {
+            source: {
+              type: "LimitedBasicLand",
+              data: { land_type: "Forest", card: { name: "Forest" } },
+            },
+            count: 2,
+            name: "Forest",
+            max_selectable: 1,
+            conflict_keys: ["Name:forest"],
+          },
+          {
+            source: {
+              type: "LimitedBasicLand",
+              data: { land_type: "Swamp", card: { name: "Swamp" } },
+            },
+            count: 2,
+            name: "Swamp",
+            max_selectable: 1,
+            conflict_keys: ["Name:swamp"],
+          },
+        ],
+        count: 2,
+        reveal: true,
+        up_to: false,
+        destination: "Hand",
+        selection_mode: "DifferentNames",
+        stage: {
+          type: "RevealForSubsetChoice",
+          data: { chooser: "Opponent", choose_count: 1 },
+        },
+      },
+    };
+    setWaitingFor(waitingFor);
+    render(<CardChoiceModal />);
+
+    expect(screen.getAllByText("From basic land supply")).toHaveLength(2);
+
+    const sideboardForest = screen.getByRole("button", {
+      name: /Forest.*From sideboard/i,
+    });
+    const supplyForest = screen.getByRole("button", {
+      name: /Forest.*From basic land supply/i,
+    });
+    const supplySwamp = screen.getByRole("button", {
+      name: /Swamp.*From basic land supply/i,
+    });
+    const confirmBtn = screen.getByRole("button", { name: "Confirm" });
+
+    // Selecting physical sideboard Forest disables LimitedBasicLand(Forest).
+    fireEvent.click(sideboardForest);
+    expect(supplyForest).toBeDisabled();
+    fireEvent.click(supplyForest);
+    expect(confirmBtn).toBeDisabled();
+
+    // Deselecting sideboard Forest re-enables LimitedBasicLand(Forest); selecting
+    // [LimitedBasicLand(Forest), LimitedBasicLand(Swamp)] dispatches both.
+    fireEvent.click(sideboardForest);
+    expect(supplyForest).toBeEnabled();
+    fireEvent.click(supplyForest);
+    expect(sideboardForest).toBeDisabled();
+    fireEvent.click(supplySwamp);
+    expect(confirmBtn).toBeEnabled();
+    fireEvent.click(confirmBtn);
+
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    expect(dispatchMock).toHaveBeenCalledWith({
+      type: "ChooseOutsideGameCards",
+      data: {
+        selections: [
+          { type: "LimitedBasicLand", data: { land_type: "Forest" } },
+          { type: "LimitedBasicLand", data: { land_type: "Swamp" } },
+        ],
+      },
+    });
+  });
 });

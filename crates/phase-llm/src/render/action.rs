@@ -964,6 +964,12 @@ impl ActionIds<'_> {
                 OutsideGameChoiceSource::Companion { .. } => {
                     matches!(selection, OutsideGameSelection::Companion).then_some("companion")
                 }
+                OutsideGameChoiceSource::LimitedBasicLand { land_type, .. } => matches!(
+                    selection,
+                    OutsideGameSelection::LimitedBasicLand { land_type: chosen }
+                        if chosen == land_type
+                )
+                .then_some("basic land supply"),
                 // An exiled card is an object in the game, already named by
                 // its object label above.
                 OutsideGameChoiceSource::FaceUpExile { .. } => None,

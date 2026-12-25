@@ -2437,6 +2437,11 @@ fn outside_selection_projection(
         } else {
             total.checked_add(match &choice.source {
                 OutsideGameChoiceSource::Sideboard { .. } => choice.count as usize,
+                // CR 100.4b + CR 305.6: cap Limited basic land candidates to the
+                // prompt's selection count so `candidate_count` stays small.
+                OutsideGameChoiceSource::LimitedBasicLand { .. } => {
+                    choice.count.min(*count as u32) as usize
+                }
                 // CR 400.11b + CR 406.3: a single physical card each.
                 OutsideGameChoiceSource::FaceUpExile { .. }
                 | OutsideGameChoiceSource::BoosterPack { .. }
@@ -2469,9 +2474,17 @@ fn outside_selection_projection(
                     }
                 }
                 OutsideGameChoiceSource::Companion { .. } => OutsideGameSelection::Companion,
+                OutsideGameChoiceSource::LimitedBasicLand { land_type, .. } => {
+                    OutsideGameSelection::LimitedBasicLand {
+                        land_type: *land_type,
+                    }
+                }
             };
             let copies = match &choice.source {
                 OutsideGameChoiceSource::Sideboard { .. } => choice.count as usize,
+                OutsideGameChoiceSource::LimitedBasicLand { .. } => {
+                    choice.count.min(*count as u32) as usize
+                }
                 OutsideGameChoiceSource::FaceUpExile { .. }
                 | OutsideGameChoiceSource::BoosterPack { .. }
                 | OutsideGameChoiceSource::Companion { .. } => 1,
@@ -7037,6 +7050,11 @@ fn project_action_payload(
                     OutsideGameSelection::Companion => {
                         push_value_surface(surfaces, InteractionRoleCode::Companion, "companion")
                     }
+                    OutsideGameSelection::LimitedBasicLand { land_type } => push_value_surface(
+                        surfaces,
+                        InteractionRoleCode::CardName,
+                        land_type.as_subtype_str(),
+                    ),
                 }
             }
         }
@@ -8761,6 +8779,13 @@ fn outside_selection_choices(
                     push_value_surface(
                         &mut surfaces,
                         InteractionRoleCode::Companion,
+                        &candidate.name,
+                    );
+                }
+                OutsideGameSelection::LimitedBasicLand { .. } => {
+                    push_value_surface(
+                        &mut surfaces,
+                        InteractionRoleCode::CardName,
                         &candidate.name,
                     );
                 }

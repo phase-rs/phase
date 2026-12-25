@@ -10,28 +10,36 @@ use std::sync::Arc;
 
 use engine::ai_support;
 use engine::database::ComboTable;
-use engine::game::deck_loading::{resolve_player_deck_list, DeckEntry, PlayerDeckList};
-use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
+use engine::game::deck_loading::{
+    load_and_hydrate_decks, resolve_accepted_limited_registration, resolve_deck_list,
+    resolve_player_deck_list, AcceptedLimitedCopy, AcceptedLimitedRegistration,
+    AcceptedLimitedSlot, DeckEntry, DeckList, DeckPayload, PlayerDeckList,
+};
+use engine::game::interaction::{
+    bind_interaction_authority, derive_viewer_interaction, submit_interaction,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{
     filter_state_for_unseated_viewer, filter_state_for_viewer, HIDDEN_CARD_NAME,
 };
-use engine::types::ability::{Chooser, EffectKind, TargetRef};
-use engine::types::actions::{GameAction, OutsideGameSelection};
-use engine::types::card::CardFace;
+use engine::types::ability::{BasicLandType, Chooser, EffectKind, TargetRef};
+use engine::types::actions::{GameAction, MulliganChoice, OutsideGameSelection};
+use engine::types::card::{CardFace, LayoutKind};
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::custom_format::{test_rules_with_legacy, LegacyRuleSet, WishOutsideGameScope};
 use engine::types::display_only::DisplayOnly;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    CastPaymentMode, OutsideGameChoiceSource, OutsideGameChoiceStage, OutsideGameSelectionMode,
-    PlayerDeckPool, WaitingFor, ZoneOpponentChooserPurpose,
+    CastPaymentMode, GameState, OutsideGameChoiceEntry, OutsideGameChoiceSource,
+    OutsideGameChoiceStage, OutsideGameSelectionMode, PlayerDeckPool, WaitingFor,
+    ZoneOpponentChooserPurpose,
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::interaction::{
-    InteractionAvailability, InteractionOpportunityResponse, InteractionSessionId,
+    InteractionAvailability, InteractionOpportunityResponse, InteractionResponse,
+    InteractionSessionId, InteractionSubmission,
 };
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -40,6 +48,8 @@ use engine::types::zones::Zone;
 
 const EXTRAPOLATE_ORACLE: &str = "You may reveal exactly two cards you own with different names from outside the game. An opponent chooses one of them. You put that card into your hand.";
 const BURNING_WISH_ORACLE: &str = "You may reveal a sorcery card you own from outside the game and put it into your hand. Exile Burning Wish.";
+const LIVING_WISH_ORACLE: &str = "You may reveal a creature or land card you own from outside the game and put it into your hand. Exile Living Wish.";
+const COAX_ORACLE: &str = "You may reveal an Eldrazi card you own from outside the game or choose a face-up Eldrazi card you own in exile. Put that card into your hand.";
 
 fn card_face(name: &str, core_type: CoreType) -> CardFace {
     CardFace {
@@ -1414,43 +1424,55 @@ fn advance_to_main_phase_of(runner: &mut GameRunner, player: PlayerId) {
     panic!("never reached {player:?}'s precombat main phase");
 }
 
-/// F1 (CR 723.4 + CR 701.20a): While P1 controls P0's turn via Mindslaver,
-/// P0's unrevealed Stage 1 outside-game pool is visible ONLY to P0, NOT to P1
-/// — across both `filter_state_for_viewer` AND `derive_viewer_interaction`
-/// (with `InputRequired` reach-guard proving `outside_selection_projection` ran
-/// on the redacted state). Once Stage 1 completes, Stage 2's revealed pair
-/// becomes public to both P0 and P1 while the unrevealed 3rd card stays hidden.
+/// F1 (CR 723.4 + CR 101.3 + Mindslaver ruling 2024-04-12): While P1 controls
+/// P0's turn via Mindslaver, P0 cannot be instructed to choose any card from
+/// outside the game — casting P0's `Extrapolate the Impossible` resolves
+/// cleanly directly to `Priority { player: P0 }` with zero prompts, zero
+/// reveals, zero cards brought in, and Extrapolate in P0's graveyard. Also
+/// verifies defense-in-depth visibility/reducer rejection on a manually seeded
+/// Stage 1 sideboard prompt under turn control, plus an uncontrolled paired
+/// positive control that opens Stage 1 and reveals `[Doom Blade, Dark Ritual]`.
 #[test]
-fn f1_mindslaver_turn_controller_cannot_see_unrevealed_stage1_sideboard() {
+fn f1_mindslaver_extrapolate_finishes_without_prompt_and_uncontrolled_reveals_pair() {
     let db = crate::support::shared_card_db().expect("integration fixture card DB must load");
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let mindslaver = scenario.add_real_card(P1, "Mindslaver", Zone::Battlefield, db);
-    for _ in 0..4 {
-        scenario.add_basic_land(P1, ManaColor::Blue);
-    }
-    let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Extrapolate the Impossible", false, EXTRAPOLATE_ORACLE)
-        .with_mana_cost(extrapolate_mana_cost())
-        .id();
-    for seat in [P0, P1] {
+    let build_scenario = || {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mindslaver = scenario.add_real_card(P1, "Mindslaver", Zone::Battlefield, db);
         for _ in 0..4 {
-            scenario.add_real_card(seat, "Grizzly Bears", Zone::Library, db);
+            scenario.add_basic_land(P1, ManaColor::Blue);
         }
-    }
-    let mut runner = scenario.build();
-    engine::game::printed_cards::rehydrate_game_from_card_db(runner.state_mut(), db);
-    runner.state_mut().deck_pools = vec![PlayerDeckPool {
-        player: P0,
-        current_sideboard: Arc::new(vec![
-            sb_entry("Doom Blade", CoreType::Instant, 1),
-            sb_entry("Dark Ritual", CoreType::Instant, 1),
-            sb_entry("Swamp", CoreType::Land, 1),
-        ]),
-        ..Default::default()
-    }];
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Extrapolate the Impossible",
+                false,
+                EXTRAPOLATE_ORACLE,
+            )
+            .with_mana_cost(extrapolate_mana_cost())
+            .id();
+        for seat in [P0, P1] {
+            for _ in 0..4 {
+                scenario.add_real_card(seat, "Grizzly Bears", Zone::Library, db);
+            }
+        }
+        let mut runner = scenario.build();
+        engine::game::printed_cards::rehydrate_game_from_card_db(runner.state_mut(), db);
+        runner.state_mut().deck_pools = vec![PlayerDeckPool {
+            player: P0,
+            current_sideboard: Arc::new(vec![
+                sb_entry("Doom Blade", CoreType::Instant, 1),
+                sb_entry("Dark Ritual", CoreType::Instant, 1),
+                sb_entry("Swamp", CoreType::Land, 1),
+            ]),
+            ..Default::default()
+        }];
+        (runner, mindslaver, spell)
+    };
 
-    // Advance to P1's main phase; P1 activates real printed Mindslaver targeting P0.
+    // 1. Controlled branch: P1 activates real Mindslaver targeting P0, then casts
+    //    P0's Extrapolate on P0's controlled turn -> resolves cleanly with 0 prompts.
+    let (mut runner, mindslaver, spell) = build_scenario();
     advance_to_main_phase_of(&mut runner, P1);
     runner
         .act(GameAction::ActivateAbility {
@@ -1470,7 +1492,6 @@ fn f1_mindslaver_turn_controller_cannot_see_unrevealed_stage1_sideboard() {
             .expect("P0 is a legal Mindslaver target");
     }
 
-    // Advance to P0's controlled turn; verify Mindslaver turn control is active.
     advance_to_main_phase_of(&mut runner, P0);
     assert_eq!(
         runner.state().turn_decision_controller,
@@ -1478,10 +1499,10 @@ fn f1_mindslaver_turn_controller_cannot_see_unrevealed_stage1_sideboard() {
         "reach guard: Mindslaver must make P1 control P0's turn"
     );
 
-    // Cast P0's Extrapolate the Impossible during P0's controlled turn and accept optional.
+    let hand_before = runner.state().players[P0.0 as usize].hand.len();
     add_mana_for_extrapolate(&mut runner, P0);
     let spell_card_id = runner.state().objects[&spell].card_id;
-    engine::game::engine::apply(
+    let cast_res = engine::game::engine::apply(
         runner.state_mut(),
         P1,
         GameAction::CastSpell {
@@ -1492,152 +1513,1069 @@ fn f1_mindslaver_turn_controller_cannot_see_unrevealed_stage1_sideboard() {
         },
     )
     .expect("P1 casts Extrapolate the Impossible for controlled P0");
-    // Pass priority for both seats until OptionalEffectChoice opens.
+    let mut all_events = cast_res.events;
+
+    // Pass priority until the stack empties; verify ZERO OptionalEffectChoice or
+    // OutsideGameChoice prompt ever opens.
     for _ in 0..8 {
-        if matches!(
-            runner.state().waiting_for,
-            WaitingFor::OptionalEffectChoice { .. }
-        ) {
+        assert!(
+            !matches!(
+                runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { .. } | WaitingFor::OutsideGameChoice { .. }
+            ),
+            "CR 723.4 + CR 101.3: controlled Extrapolate must not open an unanswerable prompt, got {:?}",
+            runner.state().waiting_for
+        );
+        if runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0)
+        {
             break;
         }
-        runner.act(GameAction::PassPriority).expect("pass priority");
-    }
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::OptionalEffectChoice { player, .. } if player == P0
-    ));
-    engine::game::engine::apply(
-        runner.state_mut(),
-        P1,
-        GameAction::DecideOptionalEffect { accept: true },
-    )
-    .expect("accepting optional opens Stage 1");
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::OutsideGameChoice {
-            player,
-            stage: OutsideGameChoiceStage::RevealForSubsetChoice { .. },
-            ..
-        } if player == P0
-    ));
-
-    // Bind interaction authority and inspect Stage 1 visibility for P0 vs turn-controller P1.
-    bind_interaction_authority(
-        runner.state_mut(),
-        InteractionSessionId("f1-stage1".to_string()),
-    )
-    .expect("bind Stage 1 interaction authority");
-
-    // Paired positive reach-guard: P0 (pool owner) sees all 3 unrevealed sideboard cards.
-    let p0_s1 = filter_state_for_viewer(runner.state(), P0);
-    match &p0_s1.waiting_for {
-        WaitingFor::OutsideGameChoice { choices, count, .. } => {
-            assert_eq!(*count, 2);
-            assert_eq!(choices.len(), 3);
-        }
-        other => panic!("expected unredacted Stage 1 for owner P0, got {other:?}"),
+        let step = runner.act(GameAction::PassPriority).expect("pass priority");
+        all_events.extend(step.events);
     }
 
-    // CR 723.4: Turn-controller P1 must see ZERO unrevealed sideboard identities
-    // in BOTH `filter_state_for_viewer` AND `derive_viewer_interaction`.
-    let p1_s1 = filter_state_for_viewer(runner.state(), P1);
-    match &p1_s1.waiting_for {
-        WaitingFor::OutsideGameChoice { choices, count, .. } => {
-            assert!(
-                choices.is_empty(),
-                "CR 723.4: Stage 1 must redact unrevealed choices from Mindslaver controller P1"
-            );
-            assert_eq!(
-                *count, 0,
-                "CR 723.4: Stage 1 must redact count from Mindslaver controller P1"
-            );
-        }
-        other => panic!("expected redacted Stage 1 OutsideGameChoice for P1, got {other:?}"),
-    }
-    let p1_s1_json = serde_json::to_string(&p1_s1).expect("serialize p1_s1");
-    for secret in ["Doom Blade", "Dark Ritual", "Swamp"] {
-        assert!(
-            !p1_s1_json.contains(secret),
-            "CR 723.4: filtered Stage 1 state for turn-controller P1 leaked `{secret}`"
-        );
-    }
-
-    let p1_s1_interaction = derive_viewer_interaction(runner.state(), &p1_s1, P1);
     assert!(
-        p1_s1_interaction.can_submit,
-        "reach-guard: P1 is the authorized turn-control submitter at Stage 1"
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "CR 723.4: controlled Extrapolate must settle cleanly to Priority {{ player: P0 }}, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(runner.state().stack.is_empty());
+    assert!(
+        runner.state().players[P0.0 as usize]
+            .graveyard
+            .contains(&spell),
+        "Extrapolate the Impossible must finish resolution into P0's graveyard"
     );
     assert_eq!(
-        p1_s1_interaction.availability,
-        InteractionAvailability::InputRequired,
-        "reach-guard: derive_viewer_interaction must run outside_selection_projection rather than returning AuthorityUnbound"
+        runner.state().players[P0.0 as usize].hand.len(),
+        hand_before - 1,
+        "CR 723.4: zero cards may be brought into P0's hand"
     );
-    assert_eq!(
-        p1_s1_interaction.opportunities.len(),
-        1,
-        "reach-guard: exactly one OutsideSelection opportunity expected"
+    assert!(runner.state().outside_game_cards_brought_in.is_empty());
+    assert!(
+        !all_events.iter().any(|ev| matches!(
+            ev,
+            GameEvent::CardsRevealed { .. }
+                | GameEvent::EffectResolved {
+                    kind: EffectKind::SearchOutsideGame,
+                    ..
+                }
+        )),
+        "CR 723.4: controlled Extrapolate must emit zero CardsRevealed and zero EffectResolved(SearchOutsideGame), got {all_events:?}"
     );
-    match &p1_s1_interaction.opportunities[0].response {
-        InteractionOpportunityResponse::Schema { candidates, .. } => {
-            assert!(
-                candidates.is_empty(),
-                "CR 723.4: Stage 1 interaction projection for P1 must contain zero candidate identities, got {candidates:?}"
-            );
-        }
-        other => panic!("expected Select schema opportunity, got {other:?}"),
-    }
-    let p1_s1_interaction_json =
-        serde_json::to_string(&p1_s1_interaction).expect("serialize p1_s1_interaction");
-    for secret in ["Doom Blade", "Dark Ritual", "Swamp"] {
-        assert!(
-            !p1_s1_interaction_json.contains(secret),
-            "CR 723.4: Stage 1 viewer interaction for P1 leaked `{secret}`"
-        );
-    }
 
-    // Paired positive reach-guard: once Stage 1 completes, Stage 2's revealed pair
-    // IS public to both P0 and P1 (CR 701.20a), while unrevealed Swamp stays hidden.
-    runner
+    // 2. Defense-in-depth: manually seed a Stage 1 sideboard prompt while P1 still
+    //    controls P0's turn -> visibility + interaction conceal all sideboard names
+    //    AND the reducer rejects any forged sideboard selection.
+    let mut defense_state = runner.state().clone();
+    defense_state.set_waiting_for(WaitingFor::OutsideGameChoice {
+        player: P0,
+        source_id: spell,
+        choices: vec![
+            OutsideGameChoiceEntry {
+                source: OutsideGameChoiceSource::Sideboard {
+                    sideboard_index: 0,
+                    card: card_face("Doom Blade", CoreType::Instant),
+                },
+                count: 1,
+                name: "Doom Blade".to_string(),
+                max_selectable: Some(1),
+                conflict_keys: vec!["Name:doom blade".to_string()],
+            },
+            OutsideGameChoiceEntry {
+                source: OutsideGameChoiceSource::Sideboard {
+                    sideboard_index: 1,
+                    card: card_face("Dark Ritual", CoreType::Instant),
+                },
+                count: 1,
+                name: "Dark Ritual".to_string(),
+                max_selectable: Some(1),
+                conflict_keys: vec!["Name:dark ritual".to_string()],
+            },
+            OutsideGameChoiceEntry {
+                source: OutsideGameChoiceSource::Sideboard {
+                    sideboard_index: 2,
+                    card: card_face("Swamp", CoreType::Land),
+                },
+                count: 1,
+                name: "Swamp".to_string(),
+                max_selectable: Some(1),
+                conflict_keys: vec!["Name:swamp".to_string()],
+            },
+        ],
+        count: 2,
+        reveal: true,
+        up_to: false,
+        destination: Zone::Hand,
+        constraint: engine::types::ability::SearchSelectionConstraint::SharesQualities {
+            qualities: vec![engine::types::ability::SharedQuality::Name],
+            relation: engine::types::ability::SharedQualityRelation::DoesNotShare,
+        },
+        stage: OutsideGameChoiceStage::RevealForSubsetChoice {
+            chooser: Chooser::Opponent,
+            choose_count: 1,
+        },
+        selection_mode: OutsideGameSelectionMode::DifferentNames,
+    });
+    bind_interaction_authority(
+        &mut defense_state,
+        InteractionSessionId("f1-defense".to_string()),
+    )
+    .expect("bind defense interaction authority");
+    let p1_view = filter_state_for_viewer(&defense_state, P1);
+    match &p1_view.waiting_for {
+        WaitingFor::OutsideGameChoice { choices, count, .. } => {
+            assert!(choices.is_empty());
+            assert_eq!(*count, 0);
+        }
+        other => panic!("expected redacted OutsideGameChoice for P1, got {other:?}"),
+    }
+    let p1_view_json = serde_json::to_string(&p1_view).expect("serialize p1_view");
+    let p1_interaction = derive_viewer_interaction(&defense_state, &p1_view, P1);
+    let p1_interaction_json =
+        serde_json::to_string(&p1_interaction).expect("serialize p1_interaction");
+    for secret in ["Doom Blade", "Dark Ritual", "Swamp"] {
+        assert!(!p1_view_json.contains(secret));
+        assert!(!p1_interaction_json.contains(secret));
+    }
+    assert!(
+        engine::game::engine::apply(
+            &mut defense_state,
+            P1,
+            GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                    OutsideGameSelection::Sideboard { sideboard_index: 1 },
+                ],
+            },
+        )
+        .is_err(),
+        "CR 723.4 defense-in-depth: reducer must reject forged Sideboard selection under turn control"
+    );
+
+    // 3. Paired positive control: uncontrolled P0 turn with the exact same
+    //    3-card sideboard opens Stage 1, reveals [Doom Blade, Dark Ritual],
+    //    exposes the revealed pair publicly to both P0 & P1 at Stage 2 without
+    //    Swamp, and delivers P1's pick to P0's hand.
+    let (mut uncontrolled, _, spell_pos) = build_scenario();
+    add_mana_for_extrapolate(&mut uncontrolled, P0);
+    cast_and_accept_extrapolate(&mut uncontrolled, spell_pos);
+    uncontrolled
         .act(GameAction::ChooseOutsideGameCards {
             selections: vec![
                 OutsideGameSelection::Sideboard { sideboard_index: 0 },
                 OutsideGameSelection::Sideboard { sideboard_index: 1 },
             ],
         })
-        .expect("Stage 1 advances to Stage 2");
+        .expect("uncontrolled Stage 1 reveals pair");
     bind_interaction_authority(
-        runner.state_mut(),
+        uncontrolled.state_mut(),
         InteractionSessionId("f1-stage2".to_string()),
     )
     .expect("bind Stage 2 interaction authority");
-
     for viewer in [P0, P1] {
-        let s2 = filter_state_for_viewer(runner.state(), viewer);
+        let s2 = filter_state_for_viewer(uncontrolled.state(), viewer);
         match &s2.waiting_for {
             WaitingFor::OutsideGameChoice { choices, count, .. } => {
                 assert_eq!(*count, 1);
                 let names: Vec<&str> = choices.iter().map(|c| c.name.as_str()).collect();
-                assert_eq!(
-                    names,
-                    vec!["Doom Blade", "Dark Ritual"],
-                    "CR 701.20a: Stage 2 revealed pair must be public to {viewer:?} without Swamp"
-                );
+                assert_eq!(names, vec!["Doom Blade", "Dark Ritual"]);
             }
             other => panic!("expected public Stage 2 for {viewer:?}, got {other:?}"),
         }
     }
-    let p1_s2 = filter_state_for_viewer(runner.state(), P1);
-    let p1_s2_interaction = derive_viewer_interaction(runner.state(), &p1_s2, P1);
-    assert!(p1_s2_interaction.can_submit);
+    uncontrolled
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![OutsideGameSelection::Sideboard { sideboard_index: 1 }],
+        })
+        .expect("Stage 2 delivers Dark Ritual");
+    assert!(hand_names(&uncontrolled, P0)
+        .iter()
+        .any(|name| name == "Dark Ritual"));
+}
+
+/// F2 (CR 406.3 + CR 723.4): While P1 controls P0's turn via Mindslaver and
+/// casts P0's `Coax from the Blind Eternities`, P1 can see and select P0's
+/// face-up exiled `Eldrazi Displacer` through `filter_state_for_viewer` +
+/// `derive_viewer_interaction` + `submit_interaction`, while P0's sideboard
+/// `Thought-Knot Seer` stays completely concealed and rejected if forged.
+#[test]
+fn f2_mindslaver_coax_selects_public_exile_eldrazi_while_concealing_sideboard() {
+    let db = crate::support::shared_card_db().expect("integration fixture card DB must load");
+    let resolved_sb = resolve_player_deck_list(
+        db,
+        &ComboTable::default(),
+        &PlayerDeckList {
+            sideboard: vec!["Thought-Knot Seer".to_string()],
+            ..Default::default()
+        },
+    );
+    assert_eq!(resolved_sb.sideboard.len(), 1);
+    assert_eq!(resolved_sb.sideboard[0].card.name, "Thought-Knot Seer");
+
+    let build_coax_board = || {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let eldrazi = scenario.add_real_card(P0, "Eldrazi Displacer", Zone::Battlefield, db);
+        let swords = scenario.add_real_card(P1, "Swords to Plowshares", Zone::Hand, db);
+        let mindslaver = scenario.add_real_card(P1, "Mindslaver", Zone::Battlefield, db);
+        scenario.add_basic_land(P1, ManaColor::White);
+        for _ in 0..4 {
+            scenario.add_basic_land(P1, ManaColor::Blue);
+        }
+        let coax = scenario
+            .add_spell_to_hand_from_oracle(P0, "Coax from the Blind Eternities", false, COAX_ORACLE)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 2,
+            })
+            .id();
+        for seat in [P0, P1] {
+            for _ in 0..4 {
+                scenario.add_real_card(seat, "Grizzly Bears", Zone::Library, db);
+            }
+        }
+        let mut runner = scenario.build();
+        engine::game::printed_cards::rehydrate_game_from_card_db(runner.state_mut(), db);
+        runner.state_mut().deck_pools = vec![PlayerDeckPool {
+            player: P0,
+            current_sideboard: Arc::new(resolved_sb.sideboard.clone()),
+            ..Default::default()
+        }];
+        (runner, eldrazi, swords, mindslaver, coax)
+    };
+
+    let add_coax_mana = |runner: &mut GameRunner| {
+        for mt in [ManaType::Blue, ManaType::Colorless, ManaType::Colorless] {
+            runner.state_mut().players[P0.0 as usize]
+                .mana_pool
+                .add(ManaUnit::new(mt, ObjectId(0), false, vec![]));
+        }
+    };
+
+    // 1. Controlled branch: P1 exiles P0's Eldrazi Displacer with Swords to
+    //    Plowshares, activates Mindslaver, then casts Coax during P0's turn.
+    let (mut runner, eldrazi, swords, mindslaver, coax) = build_coax_board();
+    advance_to_main_phase_of(&mut runner, P1);
+    runner.cast(swords).target_object(eldrazi).resolve();
+    assert!(
+        runner.state().exile.contains(&eldrazi) && !runner.state().objects[&eldrazi].face_down,
+        "reach-guard: Swords to Plowshares must exile Eldrazi Displacer face up"
+    );
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: mindslaver,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 activates Mindslaver");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P0)),
+            })
+            .expect("P0 is a legal Mindslaver target");
+    }
+
+    advance_to_main_phase_of(&mut runner, P0);
+    assert_eq!(runner.state().turn_decision_controller, Some(P1));
+
+    add_coax_mana(&mut runner);
+    let coax_card_id = runner.state().objects[&coax].card_id;
+    engine::game::engine::apply(
+        runner.state_mut(),
+        P1,
+        GameAction::CastSpell {
+            object_id: coax,
+            card_id: coax_card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("P1 casts Coax from the Blind Eternities for controlled P0");
+    for _ in 0..8 {
+        match runner.state().waiting_for {
+            WaitingFor::OptionalEffectChoice { .. } => {
+                engine::game::engine::apply(
+                    runner.state_mut(),
+                    P1,
+                    GameAction::DecideOptionalEffect { accept: true },
+                )
+                .expect("accepting optional Coax");
+            }
+            WaitingFor::OutsideGameChoice { .. } => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            ref other => panic!("unexpected waiting_for while resolving Coax: {other:?}"),
+        }
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OutsideGameChoice { player, .. } if player == P0
+    ));
+
+    bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("f2-coax-controlled".to_string()),
+    )
+    .expect("bind Coax interaction authority");
+
+    let p1_view = filter_state_for_viewer(runner.state(), P1);
+    match &p1_view.waiting_for {
+        WaitingFor::OutsideGameChoice { choices, count, .. } => {
+            assert_eq!(*count, 1);
+            assert_eq!(choices.len(), 1);
+            assert!(matches!(
+                choices[0].source,
+                OutsideGameChoiceSource::FaceUpExile { object_id } if object_id == eldrazi
+            ));
+        }
+        other => panic!("expected OutsideGameChoice with FaceUpExile for P1, got {other:?}"),
+    }
+    let p1_view_json = serde_json::to_string(&p1_view).expect("serialize p1_view");
+    assert!(
+        !p1_view_json.contains("Thought-Knot Seer"),
+        "CR 723.4: Mindslaver controller P1 must not see P0's sideboard Thought-Knot Seer"
+    );
+    assert!(
+        p1_view_json.contains("Eldrazi Displacer"),
+        "CR 406.3: Mindslaver controller P1 must see face-up exiled Eldrazi Displacer"
+    );
+
+    // Unrelated unseated spectator still sees redacted choices/count on Direct prompt.
+    let spectator_view = filter_state_for_unseated_viewer(runner.state());
+    match &spectator_view.waiting_for {
+        WaitingFor::OutsideGameChoice { choices, count, .. } => {
+            assert!(choices.is_empty());
+            assert_eq!(*count, 0);
+        }
+        other => panic!("expected redacted Direct prompt for spectator, got {other:?}"),
+    }
+
+    let p1_interaction = derive_viewer_interaction(runner.state(), &p1_view, P1);
     assert_eq!(
-        p1_s2_interaction.availability,
+        p1_interaction.availability,
         InteractionAvailability::InputRequired
     );
-    let p1_s2_interaction_json =
-        serde_json::to_string(&p1_s2_interaction).expect("serialize p1_s2_interaction");
-    assert!(p1_s2_interaction_json.contains("Doom Blade"));
-    assert!(p1_s2_interaction_json.contains("Dark Ritual"));
-    assert!(!p1_s2_interaction_json.contains("Swamp"));
+    assert!(p1_interaction.can_submit);
+    assert_eq!(p1_interaction.opportunities.len(), 1);
+    let p1_interaction_json =
+        serde_json::to_string(&p1_interaction).expect("serialize p1_interaction");
+    assert!(!p1_interaction_json.contains("Thought-Knot Seer"));
+
+    let interaction_id = p1_interaction.opportunities[0].interaction_id.clone();
+    let choice_id = match &p1_interaction.opportunities[0].response {
+        InteractionOpportunityResponse::Schema { candidates, .. } => {
+            assert_eq!(candidates.len(), 1);
+            candidates[0].id.clone()
+        }
+        other => panic!("expected Select schema opportunity, got {other:?}"),
+    };
+
+    // Hostile defense-in-depth: forged Sideboard selection rejected by reducer.
+    assert!(
+        engine::game::engine::apply(
+            runner.state_mut(),
+            P1,
+            GameAction::ChooseOutsideGameCards {
+                selections: vec![OutsideGameSelection::Sideboard { sideboard_index: 0 }],
+            },
+        )
+        .is_err(),
+        "CR 723.4: forged Sideboard selection under Mindslaver must be rejected"
+    );
+
+    // Submit the FaceUpExile candidate through the full production `submit_interaction` path.
+    submit_interaction(
+        runner.state_mut(),
+        P1,
+        InteractionSubmission {
+            interaction_id,
+            response: InteractionResponse::Select {
+                choice_ids: vec![choice_id],
+            },
+        },
+    )
+    .expect("P1 submits face-up exiled Eldrazi Displacer through interaction pipeline");
+    assert!(
+        runner.state().players[P0.0 as usize]
+            .hand
+            .contains(&eldrazi),
+        "CR 406.3: exiled Eldrazi Displacer must move into P0's hand"
+    );
+    assert!(!runner.state().exile.contains(&eldrazi));
+
+    // 2. Paired positive control: uncontrolled P0 casting Coax with the exact
+    //    same exile + sideboard sees BOTH Thought-Knot Seer and Eldrazi Displacer.
+    let (mut uncontrolled, eldrazi_pos, swords_pos, _, coax_pos) = build_coax_board();
+    advance_to_main_phase_of(&mut uncontrolled, P1);
+    uncontrolled
+        .cast(swords_pos)
+        .target_object(eldrazi_pos)
+        .resolve();
+    advance_to_main_phase_of(&mut uncontrolled, P0);
+    assert_eq!(uncontrolled.state().turn_decision_controller, None);
+    add_coax_mana(&mut uncontrolled);
+    uncontrolled.cast(coax_pos).commit().resolve();
+    if matches!(
+        uncontrolled.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { .. }
+    ) {
+        uncontrolled
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("accept uncontrolled Coax");
+    }
+    match &uncontrolled.state().waiting_for {
+        WaitingFor::OutsideGameChoice { choices, .. } => {
+            assert!(
+                choices.iter().any(|c| matches!(
+                    &c.source,
+                    OutsideGameChoiceSource::Sideboard { card, .. } if card.name == "Thought-Knot Seer"
+                )),
+                "uncontrolled Coax must offer sideboard Thought-Knot Seer, got {choices:?}"
+            );
+            assert!(
+                choices.iter().any(|c| matches!(
+                    c.source,
+                    OutsideGameChoiceSource::FaceUpExile { object_id } if object_id == eldrazi_pos
+                )),
+                "uncontrolled Coax must offer face-up exiled Eldrazi Displacer, got {choices:?}"
+            );
+        }
+        other => panic!("expected OutsideGameChoice for uncontrolled Coax, got {other:?}"),
+    }
+}
+
+fn inject_sorcery_into_hand_from_oracle(
+    state: &mut GameState,
+    player: PlayerId,
+    name: &str,
+    mana_cost: ManaCost,
+    oracle_text: &str,
+) -> ObjectId {
+    let parsed =
+        engine::parser::parse_oracle_text(oracle_text, name, &[], &["Sorcery".to_string()], &[]);
+    let face = CardFace {
+        name: name.to_string(),
+        mana_cost,
+        card_type: CardType {
+            core_types: vec![CoreType::Sorcery],
+            ..Default::default()
+        },
+        oracle_text: Some(oracle_text.to_string()),
+        abilities: parsed.abilities,
+        triggers: parsed.triggers,
+        static_abilities: parsed.statics,
+        replacements: parsed.replacements,
+        ..Default::default()
+    };
+    let card_id = CardId(state.next_object_id);
+    let id =
+        engine::game::zones::create_object(state, card_id, player, name.to_string(), Zone::Hand);
+    engine::game::printed_cards::apply_card_face_to_object(
+        state.objects.get_mut(&id).unwrap(),
+        &face,
+    );
+    id
+}
+
+fn keep_opening_hands_and_reach_p0_main(runner: &mut GameRunner) {
+    for _ in 0..80 {
+        let state = runner.state();
+        if state.active_player == P0
+            && state.phase == Phase::PreCombatMain
+            && matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0)
+            && state.stack.is_empty()
+        {
+            return;
+        }
+        let action = match state.waiting_for {
+            WaitingFor::MulliganDecision { .. } => GameAction::MulliganDecision {
+                choice: MulliganChoice::Keep,
+            },
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            ref other => panic!("unexpected waiting_for while starting match: {other:?}"),
+        };
+        runner
+            .act(action)
+            .expect("match setup must advance cleanly");
+    }
+    panic!("never reached P0 PreCombatMain");
+}
+
+/// F3 (CR 709.3 + CR 400.11b): `put_outside_game_face_into` initializes the
+/// complete printed card (`back_face` with `LayoutKind::Split`) both when
+/// `state.card_db` is `None` (hydrated via `load_and_hydrate_decks(..., Some(db))`)
+/// and when `state.card_db` is installed, whether registered under `"Fire"` or
+/// `"Ice"`, so BOTH halves of delivered `Fire // Ice` are castable from hand.
+#[test]
+fn f3_extrapolate_delivers_complete_split_card_both_halves_castable() {
+    let db = crate::support::shared_card_db().expect("integration fixture card DB must load");
+
+    for (registered_half, expected_front, expected_back, install_db) in
+        [("Fire", "Fire", "Ice", false), ("Ice", "Ice", "Fire", true)]
+    {
+        let main_deck: Vec<String> = (0..30)
+            .map(|_| "Grizzly Bears".to_string())
+            .chain((0..30).map(|_| "Swamp".to_string()))
+            .collect();
+        let deck_list = DeckList {
+            player: PlayerDeckList {
+                main_deck: main_deck.clone(),
+                sideboard: vec![registered_half.to_string(), "Dark Ritual".to_string()],
+                ..Default::default()
+            },
+            opponent: PlayerDeckList {
+                main_deck,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let payload = resolve_deck_list(db, &ComboTable::default(), &deck_list);
+        let mut state = GameState::new(FormatConfig::legacy(), 2, 42);
+        load_and_hydrate_decks(&mut state, &payload, Some(db));
+        if install_db {
+            let db_arc = Arc::new(
+                engine::database::CardDatabase::from_integration_fixture_cached()
+                    .expect("cached fixture DB loads"),
+            );
+            engine::game::install_card_db(&mut state, db_arc);
+            assert!(state.card_db.is_some());
+        } else {
+            assert!(
+                state.card_db.is_none(),
+                "reach-guard: load_and_hydrate_decks path runs without state.card_db"
+            );
+        }
+        engine::game::start_game_with_starting_player(&mut state, P0);
+        let mut runner = GameRunner::from_state(state);
+        keep_opening_hands_and_reach_p0_main(&mut runner);
+
+        // Place an untapped Grizzly Bears on P1's battlefield so `Ice` has a clear tap target.
+        let bears_face = db
+            .get_face_by_name("Grizzly Bears")
+            .expect("Grizzly Bears in fixture DB");
+        let bears_card_id = CardId(runner.state().next_object_id);
+        let p1_bears = engine::game::zones::create_object(
+            runner.state_mut(),
+            bears_card_id,
+            P1,
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        engine::game::printed_cards::apply_card_face_to_object(
+            runner.state_mut().objects.get_mut(&p1_bears).unwrap(),
+            bears_face,
+        );
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&p1_bears)
+            .unwrap()
+            .tapped = false;
+
+        let extrapolate = inject_sorcery_into_hand_from_oracle(
+            runner.state_mut(),
+            P0,
+            "Extrapolate the Impossible",
+            extrapolate_mana_cost(),
+            EXTRAPOLATE_ORACLE,
+        );
+        add_mana_for_extrapolate(&mut runner, P0);
+        cast_and_accept_extrapolate(&mut runner, extrapolate);
+
+        // Stage 1: P0 reveals [Fire // Ice, Dark Ritual].
+        runner
+            .act(GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                    OutsideGameSelection::Sideboard { sideboard_index: 1 },
+                ],
+            })
+            .expect("Stage 1 reveals split card + Dark Ritual");
+
+        // Sibling single-face positive control: if P1 picks Dark Ritual instead,
+        // it arrives in P0's hand with `back_face == None`.
+        let mut single_face_probe = runner.state().clone();
+        engine::game::apply_as_current(
+            &mut single_face_probe,
+            GameAction::ChooseOutsideGameCards {
+                selections: vec![OutsideGameSelection::Sideboard { sideboard_index: 1 }],
+            },
+        )
+        .expect("Stage 2 Dark Ritual pick");
+        let ritual_id = single_face_probe.players[P0.0 as usize]
+            .hand
+            .iter()
+            .copied()
+            .find(|id| single_face_probe.objects[id].name == "Dark Ritual")
+            .expect("Dark Ritual delivered to P0 hand");
+        assert!(
+            single_face_probe.objects[&ritual_id].back_face.is_none(),
+            "single-face Dark Ritual must keep back_face == None"
+        );
+
+        // Stage 2: P1 picks the split card (sideboard_index 0).
+        runner
+            .act(GameAction::ChooseOutsideGameCards {
+                selections: vec![OutsideGameSelection::Sideboard { sideboard_index: 0 }],
+            })
+            .expect("Stage 2 delivers split card");
+
+        let split_id = runner.state().players[P0.0 as usize]
+            .hand
+            .iter()
+            .copied()
+            .find(|id| runner.state().objects[id].name == expected_front)
+            .expect("delivered split card must be in P0's hand");
+        let delivered = &runner.state().objects[&split_id];
+        let back_face = delivered
+            .back_face
+            .as_ref()
+            .expect("CR 709.3 + CR 400.11b: delivered split card must have back_face populated");
+        assert_eq!(back_face.name, expected_back);
+        assert_eq!(back_face.layout_kind, Some(LayoutKind::Split));
+
+        // Seed {1}{R}{1}{U} mana so P0 can cast either half in cloned branches.
+        for mt in [
+            ManaType::Red,
+            ManaType::Blue,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ] {
+            runner.state_mut().players[P0.0 as usize]
+                .mana_pool
+                .add(ManaUnit::new(mt, ObjectId(0), false, vec![]));
+        }
+
+        let ice_is_back = expected_back == "Ice";
+        let fire_is_back = expected_back == "Fire";
+
+        // Branch A: Cast `Ice` (Tap target permanent. Draw a card.).
+        let mut branch_ice = GameRunner::from_state(runner.state().clone());
+        let hand_before_ice = branch_ice.state().players[P0.0 as usize].hand.len();
+        let split_card_id = branch_ice.state().objects[&split_id].card_id;
+        branch_ice
+            .act(GameAction::CastSpell {
+                object_id: split_id,
+                card_id: split_card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("casting split card opens ModalFaceChoice");
+        assert!(
+            matches!(
+                branch_ice.state().waiting_for,
+                WaitingFor::ModalFaceChoice { .. }
+            ),
+            "CR 709.3: casting delivered split card ({registered_half}) must open ModalFaceChoice, got {:?}",
+            branch_ice.state().waiting_for
+        );
+        branch_ice
+            .act(GameAction::ChooseModalFace {
+                back_face: ice_is_back,
+            })
+            .expect("choosing Ice half");
+        for _ in 0..12 {
+            match branch_ice.state().waiting_for {
+                WaitingFor::TargetSelection { .. } => {
+                    branch_ice
+                        .act(GameAction::ChooseTarget {
+                            target: Some(TargetRef::Object(p1_bears)),
+                        })
+                        .expect("Ice targets P1's Grizzly Bears");
+                }
+                WaitingFor::Priority { .. } => {
+                    if branch_ice.state().stack.is_empty() {
+                        break;
+                    }
+                    branch_ice
+                        .act(GameAction::PassPriority)
+                        .expect("resolve Ice");
+                }
+                ref other => panic!("unexpected waiting_for while resolving Ice: {other:?}"),
+            }
+        }
+        assert!(
+            branch_ice.state().objects[&p1_bears].tapped,
+            "CR 709.3 ({registered_half}): Ice half must tap P1's Grizzly Bears"
+        );
+        assert_eq!(
+            branch_ice.state().players[P0.0 as usize].hand.len(),
+            hand_before_ice,
+            "CR 709.3 ({registered_half}): casting Ice (-1) and drawing a card (+1) must leave hand size unchanged"
+        );
+
+        // Branch B: Cast `Fire` (Fire deals 2 damage divided as you choose among one or two targets.).
+        let mut branch_fire = GameRunner::from_state(runner.state().clone());
+        let p1_life_before = branch_fire.state().players[P1.0 as usize].life;
+        branch_fire
+            .act(GameAction::CastSpell {
+                object_id: split_id,
+                card_id: split_card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("casting split card opens ModalFaceChoice");
+        assert!(matches!(
+            branch_fire.state().waiting_for,
+            WaitingFor::ModalFaceChoice { .. }
+        ));
+        branch_fire
+            .act(GameAction::ChooseModalFace {
+                back_face: fire_is_back,
+            })
+            .expect("choosing Fire half");
+        for _ in 0..12 {
+            match branch_fire.state().waiting_for {
+                WaitingFor::TargetSelection { .. } => {
+                    branch_fire
+                        .act(GameAction::SelectTargets {
+                            targets: vec![TargetRef::Player(P1)],
+                        })
+                        .expect("Fire targets P1");
+                }
+                WaitingFor::DistributeAmong { .. } => {
+                    branch_fire
+                        .act(GameAction::DistributeAmong {
+                            distribution: vec![(TargetRef::Player(P1), 2)],
+                        })
+                        .expect("Fire assigns 2 damage to P1");
+                }
+                WaitingFor::Priority { .. } => {
+                    if branch_fire.state().stack.is_empty() {
+                        break;
+                    }
+                    branch_fire
+                        .act(GameAction::PassPriority)
+                        .expect("resolve Fire");
+                }
+                ref other => panic!("unexpected waiting_for while resolving Fire: {other:?}"),
+            }
+        }
+        assert_eq!(
+            branch_fire.state().players[P1.0 as usize].life,
+            p1_life_before - 2,
+            "CR 709.3 ({registered_half}): Fire half must deal 2 damage to P1"
+        );
+    }
+}
+
+/// F4 (CR 100.4b + CR 305.6 + CR 400.11a + Extrapolate ruling 2026-08-21):
+/// A real Limited match launched via `resolve_accepted_limited_registration`
+/// with an empty drafted sideboard complement (`sideboard: vec![]`) offers the
+/// five basic lands (`Plains`, `Island`, `Swamp`, `Mountain`, `Forest`) outside
+/// the game, delivers the opponent's pick into hand playable as a land tapping
+/// for mana, and excludes Limited basics in Constructed / CommanderDraft /
+/// non-matching filters / same-name sideboard duplicates.
+#[test]
+fn f4_limited_empty_complement_extrapolate_reveals_and_delivers_playable_basic_land() {
+    let db = crate::support::shared_card_db().expect("integration fixture card DB must load");
+    let limited_format = FormatConfig::limited();
+
+    let build_limited_seat = || {
+        let mut main_deck: Vec<String> = Vec::with_capacity(40);
+        let mut main_slots: Vec<AcceptedLimitedSlot> = Vec::with_capacity(40);
+        for _ in 0..23 {
+            main_deck.push("Grizzly Bears".to_string());
+            main_slots.push(AcceptedLimitedSlot::Physical(AcceptedLimitedCopy {
+                name: "Grizzly Bears".to_string(),
+                printing: None,
+            }));
+        }
+        for _ in 0..17 {
+            main_deck.push("Swamp".to_string());
+            main_slots.push(AcceptedLimitedSlot::Virtual);
+        }
+        let mut list = PlayerDeckList {
+            main_deck,
+            ..Default::default()
+        };
+        let registration = AcceptedLimitedRegistration {
+            main_slots,
+            sideboard: vec![],
+            companion_index: None,
+        };
+        resolve_accepted_limited_registration(
+            db,
+            &ComboTable::default(),
+            &mut list,
+            &limited_format,
+            &registration,
+        )
+        .expect("valid 40-card Limited registration with empty sideboard complement")
+    };
+
+    let payload = DeckPayload {
+        player: build_limited_seat(),
+        opponent: build_limited_seat(),
+        ai_decks: vec![],
+        booster_pack_pool: None,
+        ai_difficulties: vec![],
+    };
+
+    let mut state = GameState::new(limited_format, 2, 42);
+    load_and_hydrate_decks(&mut state, &payload, Some(db));
+    engine::game::start_game_with_starting_player(&mut state, P0);
+    let mut runner = GameRunner::from_state(state);
+    keep_opening_hands_and_reach_p0_main(&mut runner);
+
+    // Reach-guard: physical drafted sideboard complement is empty!
+    assert!(
+        runner.state().deck_pools[0].current_sideboard.is_empty(),
+        "reach-guard: drafted Limited sideboard complement must be empty"
+    );
+
+    let extrapolate = inject_sorcery_into_hand_from_oracle(
+        runner.state_mut(),
+        P0,
+        "Extrapolate the Impossible",
+        extrapolate_mana_cost(),
+        EXTRAPOLATE_ORACLE,
+    );
+    add_mana_for_extrapolate(&mut runner, P0);
+    cast_and_accept_extrapolate(&mut runner, extrapolate);
+
+    match &runner.state().waiting_for {
+        WaitingFor::OutsideGameChoice {
+            player,
+            choices,
+            count,
+            selection_mode,
+            ..
+        } => {
+            assert_eq!(*player, P0);
+            assert_eq!(*count, 2);
+            assert_eq!(*selection_mode, OutsideGameSelectionMode::DifferentNames);
+            let names: Vec<&str> = choices.iter().map(|c| c.name.as_str()).collect();
+            assert_eq!(
+                names,
+                vec!["Plains", "Island", "Swamp", "Mountain", "Forest"],
+                "CR 100.4b + CR 305.6: exact five basic lands (never Wastes or Snow-Covered)"
+            );
+            for choice in choices {
+                assert!(matches!(
+                    choice.source,
+                    OutsideGameChoiceSource::LimitedBasicLand { .. }
+                ));
+                assert_eq!(choice.max_selectable, Some(1));
+                assert_eq!(
+                    choice.conflict_keys,
+                    vec![format!("Name:{}", choice.name.to_lowercase())]
+                );
+            }
+        }
+        other => panic!("expected Stage 1 OutsideGameChoice with 5 Limited basics, got {other:?}"),
+    }
+
+    // Verify AI legal actions & viewer interaction projection both handle LimitedBasicLand.
+    let ai_actions = ai_support::legal_actions(runner.state());
+    assert!(
+        ai_actions.iter().any(|action| matches!(
+            action,
+            GameAction::ChooseOutsideGameCards { selections }
+                if selections.len() == 2
+                    && selections.iter().all(|s| matches!(s, OutsideGameSelection::LimitedBasicLand { .. }))
+        )),
+        "AI legal_actions must enumerate distinct LimitedBasicLand pairs"
+    );
+    bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("f4-limited-stage1".to_string()),
+    )
+    .expect("bind Stage 1 interaction authority");
+    let p0_view = filter_state_for_viewer(runner.state(), P0);
+    let p0_interaction = derive_viewer_interaction(runner.state(), &p0_view, P0);
+    assert_eq!(
+        p0_interaction.availability,
+        InteractionAvailability::InputRequired
+    );
+    assert!(p0_interaction.can_submit);
+
+    // Stage 1: P0 reveals [LimitedBasicLand(Forest), LimitedBasicLand(Swamp)].
+    runner
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::LimitedBasicLand {
+                    land_type: BasicLandType::Forest,
+                },
+                OutsideGameSelection::LimitedBasicLand {
+                    land_type: BasicLandType::Swamp,
+                },
+            ],
+        })
+        .expect("Stage 1 reveals Forest and Swamp from Limited basic land supply");
+
+    // Stage 2: P1 chooses Forest.
+    runner
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![OutsideGameSelection::LimitedBasicLand {
+                land_type: BasicLandType::Forest,
+            }],
+        })
+        .expect("Stage 2 delivers Forest into P0's hand");
+    assert!(
+        runner.state().outside_game_cards_brought_in.is_empty(),
+        "CR 100.4b: Limited basic land supply must not consume physical sideboard tracking"
+    );
+
+    let forest_id = runner.state().players[P0.0 as usize]
+        .hand
+        .iter()
+        .copied()
+        .find(|id| runner.state().objects[id].name == "Forest")
+        .expect("Forest must enter P0's hand");
+    let forest_card_id = runner.state().objects[&forest_id].card_id;
+
+    // P0 plays Forest and taps it for {G}!
+    runner
+        .act(GameAction::PlayLand {
+            object_id: forest_id,
+            card_id: forest_card_id,
+        })
+        .expect("P0 plays delivered Forest");
+    assert!(runner.state().battlefield.contains(&forest_id));
+
+    let (_, _, per_object_actions) = engine::ai_support::legal_actions_full(runner.state());
+    let tap_forest = per_object_actions
+        .get(&forest_id)
+        .and_then(|actions| {
+            actions
+                .iter()
+                .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+        })
+        .cloned()
+        .expect("priority holder must be offered TapLandForMana for delivered Forest");
+    runner
+        .act(tap_forest)
+        .expect("P0 taps delivered Forest for green mana");
+    assert!(
+        runner.state().players[P0.0 as usize]
+            .mana_pool
+            .count_color(ManaType::Green)
+            >= 1,
+        "CR 305.6: delivered Limited Forest must tap for {{G}}"
+    );
+
+    // Paired negative controls:
+    // (a) CommanderDraft & Legacy with empty sideboard auto-decline Extrapolate.
+    for (label, fmt) in [
+        ("CommanderDraft", FormatConfig::commander_draft()),
+        ("Legacy", FormatConfig::legacy()),
+    ] {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let sp = sc
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Extrapolate the Impossible",
+                false,
+                EXTRAPOLATE_ORACLE,
+            )
+            .with_mana_cost(extrapolate_mana_cost())
+            .id();
+        let mut r = sc.build();
+        r.state_mut().format_config = fmt;
+        r.state_mut().deck_pools = vec![PlayerDeckPool {
+            player: P0,
+            current_sideboard: Arc::new(vec![]),
+            ..Default::default()
+        }];
+        add_mana_for_extrapolate(&mut r, P0);
+        r.cast(sp).commit().stop_at_optional().resolve();
+        assert!(
+            matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+            "{label}: empty sideboard must auto-decline Extrapolate without offering Limited basics"
+        );
+    }
+
+    // (b) Limited Burning Wish (sorcery filter) offers 0 basics while Limited Living Wish
+    //     (creature or land filter) offers all 5 basics.
+    let mut bw_sc = GameScenario::new();
+    bw_sc.at_phase(Phase::PreCombatMain);
+    let bw = bw_sc
+        .add_spell_to_hand_from_oracle(P0, "Burning Wish", false, BURNING_WISH_ORACLE)
+        .with_mana_cost(burning_wish_mana_cost())
+        .id();
+    let mut bw_runner = bw_sc.build();
+    bw_runner.state_mut().format_config = FormatConfig::limited();
+    bw_runner.state_mut().deck_pools = vec![PlayerDeckPool {
+        player: P0,
+        current_sideboard: Arc::new(vec![]),
+        ..Default::default()
+    }];
+    add_mana_for_burning_wish(&mut bw_runner, P0);
+    bw_runner.cast(bw).commit().resolve();
+    assert!(
+        matches!(bw_runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "Limited Burning Wish (sorcery filter) must offer 0 basic lands"
+    );
+
+    let mut lw_sc = GameScenario::new();
+    lw_sc.at_phase(Phase::PreCombatMain);
+    let lw = lw_sc
+        .add_spell_to_hand_from_oracle(P0, "Living Wish", false, LIVING_WISH_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 1,
+        })
+        .id();
+    let mut lw_runner = lw_sc.build();
+    lw_runner.state_mut().format_config = FormatConfig::limited();
+    lw_runner.state_mut().deck_pools = vec![PlayerDeckPool {
+        player: P0,
+        current_sideboard: Arc::new(vec![]),
+        ..Default::default()
+    }];
+    for mt in [ManaType::Green, ManaType::Colorless] {
+        lw_runner.state_mut().players[P0.0 as usize]
+            .mana_pool
+            .add(ManaUnit::new(mt, ObjectId(0), false, vec![]));
+    }
+    lw_runner.cast(lw).commit().resolve();
+    match &lw_runner.state().waiting_for {
+        WaitingFor::OutsideGameChoice { choices, .. } => {
+            let names: Vec<&str> = choices.iter().map(|c| c.name.as_str()).collect();
+            assert_eq!(
+                names,
+                vec!["Plains", "Island", "Swamp", "Mountain", "Forest"],
+                "Limited Living Wish (creature or land) must offer all 5 basic lands"
+            );
+        }
+        other => panic!("expected OutsideGameChoice for Limited Living Wish, got {other:?}"),
+    }
+
+    // (c) Limited with physical sideboard Forest rejects [Sideboard(Forest), LimitedBasicLand(Forest)].
+    let (mut dup_runner, dup_spell) =
+        setup_extrapolate_2p(vec![sb_entry("Forest", CoreType::Land, 1)]);
+    dup_runner.state_mut().format_config = FormatConfig::limited();
+    cast_and_accept_extrapolate(&mut dup_runner, dup_spell);
+    assert!(
+        dup_runner
+            .act(GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                    OutsideGameSelection::LimitedBasicLand {
+                        land_type: BasicLandType::Forest,
+                    },
+                ],
+            })
+            .is_err(),
+        "CR 201.2b: [Sideboard(Forest), LimitedBasicLand(Forest)] must be rejected under DifferentNames"
+    );
 }
 
 /// F2 (CR 709.4a + CR 201.2b): A split card (`Fire // Ice`) has BOTH names off
@@ -1818,6 +2756,26 @@ fn f2_split_card_fire_and_ice_cannot_satisfy_different_names() {
     });
     legacy.state_mut().format_config = FormatConfig::for_custom_rules(&rules);
     cast_and_accept_extrapolate(&mut legacy, spell_legacy);
+    // F5 (CR 709.4a): Assert the live FaceUpExile(Fire // Ice) entry publishes BOTH
+    // half names in `conflict_keys` BEFORE submitting either pair (reverts if
+    // `filter.rs::object_shared_quality_values` split half-name append is removed).
+    match &legacy.state().waiting_for {
+        WaitingFor::OutsideGameChoice { choices, .. } => {
+            let exiled_entry = choices
+                .iter()
+                .find(|c| matches!(
+                    c.source,
+                    OutsideGameChoiceSource::FaceUpExile { object_id } if object_id == exiled_fire_ice
+                ))
+                .expect("FaceUpExile(Fire // Ice) must be offered");
+            assert_eq!(
+                exiled_entry.conflict_keys,
+                vec!["Name:fire".to_string(), "Name:ice".to_string()],
+                "CR 709.4a: live exiled Fire // Ice must publish both half-name conflict keys"
+            );
+        }
+        other => panic!("expected Stage 1 OutsideGameChoice, got {other:?}"),
+    }
     assert!(
         legacy
             .act(GameAction::ChooseOutsideGameCards {
@@ -1841,6 +2799,116 @@ fn f2_split_card_fire_and_ice_cannot_satisfy_different_names() {
             ],
         })
         .expect("FaceUpExile(Fire // Ice) + Sideboard(Dark Ritual) must succeed");
+
+    // 4. F5 asymmetric database-backed cross-source pair: live FaceUpExile(Bind // Liberate)
+    //    vs standalone printed Sideboard(Liberate) (whose `off_stack_names` is empty).
+    //    Collision depends solely on `filter.rs::object_shared_quality_values` publishing
+    //    both half names for the live exiled split card.
+    let resolved_standalone = resolve_player_deck_list(
+        db,
+        &ComboTable::default(),
+        &PlayerDeckList {
+            sideboard: vec!["Liberate".to_string(), "Dark Ritual".to_string()],
+            ..Default::default()
+        },
+    );
+    assert_eq!(resolved_standalone.sideboard.len(), 2);
+    assert_eq!(resolved_standalone.sideboard[0].card.name, "Liberate");
+    assert!(
+        resolved_standalone.sideboard[0]
+            .card
+            .metadata
+            .off_stack_names
+            .is_empty(),
+        "reach-guard: standalone printed Liberate has empty off_stack_names"
+    );
+
+    let mut bind_scenario = GameScenario::new();
+    bind_scenario.at_phase(Phase::PreCombatMain);
+    let spell_bind = bind_scenario
+        .add_spell_to_hand_from_oracle(P0, "Extrapolate the Impossible", false, EXTRAPOLATE_ORACLE)
+        .with_mana_cost(extrapolate_mana_cost())
+        .id();
+    let exiled_bind_liberate = bind_scenario.add_real_card(
+        P0,
+        "bind [ff7c12dd-1a1a-417a-b08a-d1346430858e]",
+        Zone::Exile,
+        db,
+    );
+    let mut bind_runner = bind_scenario.build();
+    let exiled_obj = &bind_runner.state().objects[&exiled_bind_liberate];
+    assert_eq!(exiled_obj.name, "Bind");
+    assert_eq!(
+        exiled_obj
+            .back_face
+            .as_ref()
+            .map(|bf| (bf.name.as_str(), bf.layout_kind)),
+        Some(("Liberate", Some(LayoutKind::Split))),
+        "reach-guard: exiled Bind // Liberate must carry split back face Liberate"
+    );
+    bind_runner.state_mut().deck_pools = vec![PlayerDeckPool {
+        player: P0,
+        current_sideboard: Arc::new(resolved_standalone.sideboard),
+        ..Default::default()
+    }];
+    add_mana_for_extrapolate(&mut bind_runner, P0);
+    bind_runner.state_mut().format_config = FormatConfig::for_custom_rules(&rules);
+    cast_and_accept_extrapolate(&mut bind_runner, spell_bind);
+
+    match &bind_runner.state().waiting_for {
+        WaitingFor::OutsideGameChoice { choices, .. } => {
+            let exiled_entry = choices
+                .iter()
+                .find(|c| matches!(
+                    c.source,
+                    OutsideGameChoiceSource::FaceUpExile { object_id } if object_id == exiled_bind_liberate
+                ))
+                .expect("FaceUpExile(Bind // Liberate) must be offered");
+            assert_eq!(
+                exiled_entry.conflict_keys,
+                vec!["Name:bind".to_string(), "Name:liberate".to_string()],
+                "CR 709.4a: live exiled Bind // Liberate must publish both half names"
+            );
+            let sb_liberate = choices
+                .iter()
+                .find(|c| {
+                    matches!(
+                        c.source,
+                        OutsideGameChoiceSource::Sideboard {
+                            sideboard_index: 0,
+                            ..
+                        }
+                    )
+                })
+                .expect("Sideboard(Liberate) must be offered");
+            assert_eq!(sb_liberate.conflict_keys, vec!["Name:liberate".to_string()]);
+        }
+        other => panic!("expected Stage 1 OutsideGameChoice, got {other:?}"),
+    }
+
+    assert!(
+        bind_runner
+            .act(GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::FaceUpExile {
+                        object_id: exiled_bind_liberate,
+                    },
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                ],
+            })
+            .is_err(),
+        "CR 709.4a + CR 201.2b: FaceUpExile(Bind // Liberate) + standalone Sideboard(Liberate) must be rejected"
+    );
+    bind_runner
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::FaceUpExile {
+                    object_id: exiled_bind_liberate,
+                },
+                OutsideGameSelection::Sideboard { sideboard_index: 1 },
+            ],
+        })
+        .expect("FaceUpExile(Bind // Liberate) + Sideboard(Dark Ritual) must succeed");
 }
 
 /// F3 (CR 201.2b + CR 702.139a): Engine publishes `OutsideGameSelectionMode::DifferentNames`,
