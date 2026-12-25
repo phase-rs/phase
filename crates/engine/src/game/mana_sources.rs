@@ -28,7 +28,7 @@ use crate::types::card_type::Supertype;
 use crate::types::events::{GameEvent, ManaTapState};
 use crate::types::game_state::{
     CastPaymentMode, GameState, ManaAbilityResume, ProductionOverride, TapsForManaOccurrence,
-    WaitingFor,
+    TriggerSourceContext, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::keywords::Keyword;
@@ -3207,15 +3207,15 @@ pub(super) fn reserved_offer_coverage(
     cost: &ManaCost,
     held: &[(ObjectId, super::casting::ReservedUse)],
 ) -> ManaCoverage {
-    if has_uncounted_mana_effect(state) {
-        return ManaCoverage::MayFallShort;
-    }
     let mut sources = super::casting::witness_mana_ability_candidates(state, player);
     // A tapped permanent's {T} ability adds nothing more: no counted ability
     // untaps anything.
     sources.retain(|(id, _, ability)| {
         *id != spell && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
     });
+    if has_uncounted_mana_effect(state, player, &sources) {
+        return ManaCoverage::MayFallShort;
+    }
     // CR 702.51a + CR 702.126a + CR 702.66a + CR 702.132a: convoke, improvise,
     // delve and assist are counted in full on their own, and for a generic cost
     // beside sources like an Island. Skirk Prospector makes {R} and is then a
@@ -3273,15 +3273,13 @@ pub(super) fn usable_mana_coverage(
 ) -> ManaCoverage {
     // No payment context: Grand Architect's mana can't pay for a sorcery, but it can for
     // an artifact's mana ability.
-    if has_uncounted_mana_effect(state)
-        || has_activatable_player_choice_mana_ability_for_payment(
-            state,
-            player,
-            Some(spell),
-            None,
-            ManualManaAbilityScope::AnyManual,
-        )
-    {
+    if has_activatable_player_choice_mana_ability_for_payment(
+        state,
+        player,
+        Some(spell),
+        None,
+        ManualManaAbilityScope::AnyManual,
+    ) {
         return ManaCoverage::MayFallShort;
     }
     let mut abilities = super::casting::witness_mana_ability_candidates(state, player);
@@ -3289,6 +3287,9 @@ pub(super) fn usable_mana_coverage(
     abilities.retain(|(id, _, ability)| {
         *id != spell && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
     });
+    if has_uncounted_mana_effect(state, player, &abilities) {
+        return ManaCoverage::MayFallShort;
+    }
     // For Chalice of the Void the Auto payer plans two Islands and Celestial Prism ("{2},
     // {T}: Add one mana of any color."), without the {2}.
     if abilities
@@ -3384,25 +3385,80 @@ pub(super) fn usable_mana_coverage(
     }
 }
 
-/// Mana that no count of a permanent's own abilities includes: triggered mana
-/// (CR 605.4a) and changed production (CR 106.12b).
-fn has_uncounted_mana_effect(state: &GameState) -> bool {
+/// CR 605.1b: whether `trigger` could add mana when it resolves. A recipient that is no
+/// target counts as well (Mana Flare: "that player adds one mana of any type that land
+/// produced"), which `mana_abilities::is_triggered_mana_ability_definition` leaves out.
+fn trigger_adds_mana(trigger: &TriggerDefinition) -> bool {
+    use crate::types::ability_visit::{visit_ability_def_scoped, ResolutionScope};
+    use std::ops::ControlFlow;
+
+    trigger.execute.as_deref().is_some_and(|body| {
+        visit_ability_def_scoped(body, ResolutionScope::OwnResolutionOnly, &mut |effect| {
+            if effect.adds_mana_on_resolution() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_break()
+    })
+}
+
+/// Mana that no count of `sources`' own abilities includes, `sources` being the permanents
+/// and cards `player` can make mana with: a mana trigger one of them can fire (CR 605.4a),
+/// or a replacement that can apply to what one of them produces (CR 106.12b). An opponent's
+/// Badgermole Cub ("Whenever you tap a creature for mana, add an additional {G}.") or Mana
+/// Reflection does neither.
+fn has_uncounted_mana_effect(
+    state: &GameState,
+    player: PlayerId,
+    sources: &[(ObjectId, usize, AbilityDefinition)],
+) -> bool {
     use crate::types::ability::DelayedTriggerCondition;
     use crate::types::triggers::trigger_mode_observes_mana_event;
 
-    super::replacement::produced_mana_may_be_replaced(state)
+    let may_fire = |trigger: &TriggerDefinition, context: &TriggerSourceContext| {
+        // `ManaAdded` triggers read neither the source nor the player.
+        trigger.mode == TriggerMode::ManaAdded
+            || (super::trigger_matchers::valid_player_matches(trigger, state, player, context)
+                && sources.iter().any(|&(id, ..)| {
+                    super::trigger_matchers::taps_for_mana_card_matches(trigger, state, id, context)
+                }))
+    };
+    sources
+        .iter()
+        .any(|&(id, ..)| super::replacement::mana_from_source_may_be_replaced(state, id, player))
         || state
             .battlefield
             .iter()
             .chain(state.command_zone.iter())
             .filter_map(|id| state.objects.get(id))
-            .flat_map(|object| object.trigger_definitions.iter_all())
-            .any(|entry| trigger_mode_observes_mana_event(&entry.definition.mode))
+            .any(|object| {
+                let mut triggers = object
+                    .trigger_definitions
+                    .iter_all()
+                    .map(|entry| entry.definition())
+                    // Any other trigger (Manabarbs) adds nothing to this payment.
+                    .filter(|trigger| {
+                        trigger_mode_observes_mana_event(&trigger.mode)
+                            && trigger_adds_mana(trigger)
+                    })
+                    .peekable();
+                triggers.peek().is_some() && {
+                    let context = trigger_source_context_for_latch(state, object);
+                    triggers.any(|trigger| may_fire(trigger, &context))
+                }
+            })
         || state.delayed_triggers.iter().any(|delayed| {
             matches!(
                 &delayed.condition,
                 DelayedTriggerCondition::WheneverEvent { trigger, .. }
                     if trigger_mode_observes_mana_event(&trigger.mode)
+                        && delayed
+                            .ability
+                            .trigger_source
+                            .as_ref()
+                            .is_none_or(|context| may_fire(trigger, context))
             )
         })
 }

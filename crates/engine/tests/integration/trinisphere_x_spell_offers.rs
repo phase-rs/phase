@@ -17,7 +17,9 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{AlternativeCastKeyword, CastPaymentMode, WaitingFor};
+use engine::types::game_state::{
+    AlternativeCastKeyword, CastPaymentMode, CastingVariant, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType};
 use engine::types::phase::Phase;
@@ -370,11 +372,116 @@ fn nyxborn_hydra_board(
     (runner, hydra)
 }
 
-/// Muldrotha, the Gravetide lets P0 cast Nyxborn Hydra from the graveyard: for {G} with X = 0, or
-/// bestowed on Muldrotha for {G}{G} (CR 702.103a). With Lurrus of the Dream-Den as a second
-/// permission, bestow is an option of its own.
+/// How the cast from the graveyard is announced.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HydraCast {
+    /// Under Muldrotha, the Gravetide alone: one option, with a prompt for the bestow cost.
+    Prompt,
+    /// With Lurrus of the Dream-Den as a second permission: a menu that names the permission of
+    /// each option.
+    LurrusOption,
+}
+
+/// Casts Nyxborn Hydra up to its bestow option, which it chooses if there is one. Its creature
+/// cast ({X}{G}) must always be on offer. Two Forests and Shaman of Forgotten Ways pay for that,
+/// but the Shaman's mana can't be spent on the bestowed Aura.
+fn choose_bestow(announced: HydraCast, lands: usize) -> (GameRunner, ObjectId, bool) {
+    let (mut runner, hydra) = nyxborn_hydra_board(Untapped, lands, |scenario| {
+        real_card(scenario, P0, "Shaman of Forgotten Ways", Zone::Battlefield);
+        if announced == HydraCast::LurrusOption {
+            real_card(scenario, P0, "Lurrus of the Dream-Den", Zone::Battlefield);
+        }
+    });
+    assert!(offered(&runner, hydra));
+    cast(&mut runner, hydra);
+    let answer = match (announced, runner.state().waiting_for.clone()) {
+        (HydraCast::LurrusOption, WaitingFor::CastingVariantChoice { options, .. }) => {
+            assert!(options.iter().any(|option| matches!(
+                option.variant,
+                CastingVariant::GraveyardPermission { .. }
+            )));
+            let lurrus = runner
+                .state()
+                .objects
+                .values()
+                .find(|object| object.name == "Lurrus of the Dream-Den")
+                .expect("Lurrus is on the battlefield")
+                .id;
+            options
+                .iter()
+                .position(|option| {
+                    option.variant == CastingVariant::Bestow
+                        && option.authority.as_ref().is_some_and(|authority| {
+                            authority.announcement.permission.source == lurrus
+                        })
+                })
+                .map(|index| GameAction::ChooseCastingVariant { index })
+        }
+        (HydraCast::Prompt, WaitingFor::AlternativeCastChoice { keyword, .. }) => {
+            assert_eq!(keyword, AlternativeCastKeyword::Bestow);
+            Some(GameAction::ChooseAlternativeCast {
+                choice: AlternativeCastDecision::Alternative,
+            })
+        }
+        // Without the bestow option Muldrotha's only question is the permanent type.
+        (HydraCast::Prompt, WaitingFor::ChoosePermanentTypeSlot { .. }) => None,
+        (_, prompt) => panic!("unexpected prompt {prompt:?}"),
+    };
+    let bestowed = answer.is_some();
+    if let Some(answer) = answer {
+        runner.act(answer).expect("the option can be chosen");
+    }
+    (runner, hydra, bestowed)
+}
+
+/// Each option is priced by itself: with two Forests the bestow cost, {X}{G}{G} and at least
+/// three mana under Trinisphere, isn't on offer beside the payable creature cast. With three
+/// Forests it is, and the bestowed Hydra resolves as an Aura (CR 702.103a).
+fn assert_bestow_is_offered_only_when_payable(announced: HydraCast) {
+    let (_, _, bestowed) = choose_bestow(announced, 2);
+    assert!(!bestowed);
+
+    let (mut runner, hydra, bestowed) = choose_bestow(announced, 3);
+    assert!(bestowed);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChoosePermanentTypeSlot { .. }
+    ) {
+        runner
+            .act(GameAction::ChoosePermanentTypeSlot {
+                slot: CoreType::Enchantment,
+            })
+            .expect("the bestowed spell is an enchantment");
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ));
+    runner
+        .choose_first_legal_target()
+        .expect("P0 has creatures to enchant");
+    announce_x(&mut runner, 0, 1);
+    assert_eq!(runner.state().objects[&hydra].zone, Zone::Stack);
+    assert_eq!(untapped_lands(&runner), 0);
+    runner.advance_until_stack_empty();
+    let aura = &runner.state().objects[&hydra];
+    assert_eq!(aura.zone, Zone::Battlefield);
+    assert!(aura.attached_to.is_some());
+}
+
 #[test]
-fn nyxborn_hydra_bestowed_from_the_graveyard_counts_trinisphere() {
+fn nyxborn_hydra_bestow_prompt_opens_only_when_bestow_is_payable() {
+    assert_bestow_is_offered_only_when_payable(HydraCast::Prompt);
+}
+
+#[test]
+fn nyxborn_hydra_bestow_option_under_lurrus_is_listed_only_when_payable() {
+    assert_bestow_is_offered_only_when_payable(HydraCast::LurrusOption);
+}
+
+/// Without the Shaman no cast is payable with two Forests, and either is with three.
+#[test]
+fn nyxborn_hydra_from_the_graveyard_counts_trinisphere() {
     for lurrus in [false, true] {
         for (trinisphere, lands, expected) in
             [(Untapped, 2, false), (Untapped, 3, true), (Absent, 1, true)]
@@ -1137,4 +1244,106 @@ fn emblazoned_golem_is_kicked_with_two_krark_clan_ironworks_sacrifices() {
         .act(GameAction::PassPriority)
         .expect("the cost is payable");
     assert_eq!(runner.state().objects[&golem].zone, Zone::Stack);
+}
+
+/// Badgermole Cub ("Whenever you tap a creature for mana, add an additional {G}."), Mana
+/// Reflection ("If you tap a permanent for mana, it produces twice as much") and Manabarbs add
+/// nothing to P0's payment under P1's control, nor does Badgermole Cub for a land.
+#[test]
+fn chalice_of_the_void_is_not_offered_for_mana_effects_that_cannot_apply() {
+    for (controller, card, elves, lands, expected) in [
+        (P1, "Badgermole Cub", 0, 2, false),
+        (P1, "Badgermole Cub", 1, 1, false),
+        (P1, "Badgermole Cub", 0, 3, true),
+        (P1, "Mana Reflection", 0, 2, false),
+        (P1, "Manabarbs", 0, 2, false),
+        (P0, "Badgermole Cub", 0, 2, false),
+        (P0, "Badgermole Cub", 1, 1, true),
+        (P0, "Mana Reflection", 0, 2, true),
+    ] {
+        let (runner, chalice) = board(Untapped, lands, ManaColor::White, |scenario| {
+            real_card(scenario, controller, card, Zone::Battlefield);
+            for _ in 0..elves {
+                real_card(scenario, P0, "Llanowar Elves", Zone::Battlefield);
+            }
+            real_card(scenario, P0, "Chalice of the Void", Zone::Hand)
+        });
+        assert_eq!(
+            offered(&runner, chalice),
+            expected,
+            "{card} of {controller:?}, {elves} Llanowar Elves, {lands} lands"
+        );
+    }
+}
+
+/// Mana Flare ("Whenever a player taps a land for mana, that player adds one mana of any type
+/// that land produced.") helps every player. Mishra's Workshop's own mana can't pay for Blaze, a
+/// sorcery, but the {C} it adds can, and with two from the Mountain that makes three (CR 605.4a).
+#[test]
+fn blaze_is_offered_with_mana_flare_of_either_player() {
+    for (flare, expected) in [(Some(P0), true), (Some(P1), true), (None, false)] {
+        let (runner, blaze) = board(Untapped, 1, ManaColor::Red, |scenario| {
+            real_card(scenario, P0, "Mishra's Workshop", Zone::Battlefield);
+            if let Some(controller) = flare {
+                real_card(scenario, controller, "Mana Flare", Zone::Battlefield);
+            }
+            real_card(scenario, P0, "Blaze", Zone::Hand)
+        });
+        assert_eq!(offered(&runner, blaze), expected, "Mana Flare of {flare:?}");
+    }
+}
+
+/// High Tide ("Until end of turn, whenever a player taps an Island for mana, that player adds an
+/// additional {U}.") costs three mana itself. After it two Islands make four mana, two Plains two.
+#[test]
+fn chalice_of_the_void_after_high_tide_counts_only_islands() {
+    for (color, expected) in [(ManaColor::Blue, true), (ManaColor::White, false)] {
+        let (mut runner, (tide, chalice)) = board(Untapped, 2, color, |scenario| {
+            for _ in 0..3 {
+                scenario.add_basic_land(P0, ManaColor::Blue);
+            }
+            (
+                real_card(scenario, P0, "High Tide", Zone::Hand),
+                real_card(scenario, P0, "Chalice of the Void", Zone::Hand),
+            )
+        });
+        // The three Islands added last pay for High Tide.
+        let mut lands: Vec<_> = runner
+            .state()
+            .objects
+            .values()
+            .filter(|o| o.card_types.core_types.contains(&CoreType::Land))
+            .map(|o| o.id)
+            .collect();
+        lands.sort_unstable();
+        let kept = [lands[0], lands[1]];
+        set_tapped(&mut runner, kept, true);
+        cast(&mut runner, tide);
+        runner.advance_until_stack_empty();
+        assert_eq!(untapped_lands(&runner), 0);
+        set_tapped(&mut runner, kept, false);
+        assert_eq!(offered(&runner, chalice), expected, "{color:?}");
+    }
+}
+
+/// Two Mox Opals ("Activate only if you control three or more artifacts.") stay on the battlefield
+/// with Mirror Gallery ("The \"legend rule\" doesn't apply."), which is their third artifact.
+#[test]
+fn chalice_of_the_void_counts_two_mox_opals_beside_mirror_gallery() {
+    assert_offers(
+        ManaColor::White,
+        |scenario| {
+            for name in ["Mirror Gallery", "Mox Opal", "Mox Opal"] {
+                real_card(scenario, P0, name, Zone::Battlefield);
+            }
+            real_card(scenario, P0, "Chalice of the Void", Zone::Hand)
+        },
+        &[(Untapped, 0, false), (Untapped, 1, true), (Absent, 0, true)],
+    );
+}
+
+fn set_tapped(runner: &mut GameRunner, permanents: [ObjectId; 2], tapped: bool) {
+    for id in permanents {
+        runner.state_mut().objects.get_mut(&id).unwrap().tapped = tapped;
+    }
 }

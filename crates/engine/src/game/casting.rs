@@ -15595,7 +15595,10 @@ pub(super) fn cast_mana_totals(
 /// CR 601.2f + CR 601.2h + CR 119.4: whether some total [`cast_mana_totals`]
 /// prices for a printed or alternative `base` can be paid now, by the Auto
 /// payer, with the cast's other unpaid costs (`pricing.reserved`) and, for the
-/// Defiler total, the Defiler's life spoken for.
+/// Defiler total, the Defiler's life spoken for. An unannounced {X} in `base` is
+/// priced at the lowest X the caster may announce, floors (Trinisphere)
+/// included, and left symbolic only where that refusal isn't final
+/// ([`lowest_x_refusal_is_final`]).
 pub(super) fn cast_mana_affordable(
     state: &GameState,
     player: PlayerId,
@@ -15605,9 +15608,28 @@ pub(super) fn cast_mana_affordable(
 ) -> bool {
     let terms_state = cast_base_terms_state(state, object_id, base);
     let state = terms_state.as_ref().unwrap_or(state);
-    cast_mana_totals(state, player, object_id, CastBase::Printed(base), pricing)
-        .with_reservations(pricing.reserved)
-        .any(|(total, reserved)| reserved_mana_payable(state, player, object_id, total, &reserved))
+    let priced = |base: &ManaCost| {
+        cast_mana_totals(state, player, object_id, CastBase::Printed(base), pricing)
+    };
+    let payable = |totals: &CastTotals| {
+        totals
+            .with_reservations(pricing.reserved)
+            .any(|(total, reserved)| {
+                reserved_mana_payable(state, player, object_id, total, &reserved)
+            })
+    };
+    let totals = priced(base);
+    if !casting_costs::cost_has_x(base) {
+        return payable(&totals);
+    }
+    // CR 601.2b + CR 601.2f: X is announced before the total cost is determined.
+    let x = spell_announced_x_floor(state, object_id, 0);
+    let mut base_at_x = base.clone();
+    base_at_x.concretize_x(x);
+    let at_x = priced(&base_at_x);
+    payable(&at_x)
+        || (!lowest_x_refusal_is_final(state, player, object_id, x, &totals.plain, &at_x.plain)
+            && payable(&totals))
 }
 
 /// CR 601.2f + CR 601.2g: Re-derive a pending cast's total mana cost after an
@@ -28150,10 +28172,9 @@ fn can_cast_prepared_now_with_probe(
     }
 
     // CR 601.2b + CR 118.9: the card's own Blitz / Bestow option from the
-    // graveyard is castable when the cast handler's offer for it stands, priced
-    // under the permission this option is announced under, and its mana is
-    // payable at the lowest X. CR 601.2b + CR 601.2f: the offer alone leaves a
-    // symbolic {X} without the cost floor (Trinisphere).
+    // graveyard is castable exactly when the cast handler's offer for it is,
+    // priced under the permission this option is announced under: one
+    // authority for the menu, the single-option auto-route and the handler.
     if let Some(castable) = graveyard_rider_option_castable(
         state,
         player,
@@ -28164,9 +28185,7 @@ fn can_cast_prepared_now_with_probe(
             .as_ref()
             .map(GraveyardAuthorityResolution::authority),
     ) {
-        return castable
-            && prepared_mana_is_payable(state, player, prepared, probe)
-            && spell_has_legal_targets_with_probe(state, obj.id, player, probe);
+        return castable && spell_has_legal_targets_with_probe(state, obj.id, player, probe);
     }
 
     // CR 702.172a / CR 702.183a: Spree and Tiered spells must afford at least
@@ -28248,14 +28267,14 @@ fn can_cast_prepared_now_with_probe(
     // CR 601.2a + CR 601.2f: when the graveyard's printed-cost option also
     // stands for the card's one Blitz / Bestow alternative (no separate option
     // was added; the cast handler's two-way choice makes it), that option is
-    // castable by either route, judged as the option it would be on the menu.
+    // castable by either route, judged by the same offer the handler reads.
     if targets_ok
         && matches!(
             prepared.casting_variant,
             CastingVariant::GraveyardPermission { .. }
         )
         && graveyard_permission_option_folds_rider(state, player, obj.id)
-        && graveyard_alternative_cost_castable(state, player, obj, probe)
+        && graveyard_alternative_cost_castable(state, player, obj)
     {
         return true;
     }
@@ -35090,7 +35109,7 @@ struct BlitzOffer {
 /// `GraveyardCastPermission` that admits it ("You may cast this card from your
 /// graveyard using its blitz ability." — Sabin, Master Monk). The single
 /// authority for the Blitz offer, read by the cast handler and by legal-action
-/// castability, which also applies a cost floor to {X} at its lowest value.
+/// castability so the two can't disagree.
 fn blitz_offer(
     state: &GameState,
     player: PlayerId,
@@ -35160,8 +35179,8 @@ struct BestowOffer {
 /// BESTOWED form, the spell as it will be cast (CR 702.103b): an Aura
 /// enchantment, and under Encroaching Mycosynth an artifact too, so Muldrotha
 /// offers a slot for each type. The single authority for the Bestow offer,
-/// read by the cast handler and by legal-action castability, which also applies
-/// a cost floor to {X} at its lowest value.
+/// read by the cast handler and by legal-action castability so the two can't
+/// disagree.
 fn bestow_offer(
     state: &GameState,
     player: PlayerId,
@@ -35319,35 +35338,20 @@ fn alternative_cost_offer_payable(
 /// CR 601.2a + CR 601.2f + CR 118.9: the single graveyard-permission casting
 /// candidate is prepared against the printed cost, but the cast handler also
 /// takes it for the card's own Blitz or Bestow cost from the graveyard. It is
-/// castable when that alternative, prepared as its own casting option, is
-/// (`graveyard_rider_option_castable` and the mana at the lowest X).
+/// castable when that alternative is on offer and payable, judged by the same
+/// offers the handler reads.
 fn graveyard_alternative_cost_castable(
     state: &GameState,
     player: PlayerId,
     obj: &GameObject,
-    probe: Option<&PriorityCastProbe>,
 ) -> bool {
-    graveyard_rider_candidates(state, player, obj.id, obj)
-        .iter()
-        .any(|rider| {
-            prepare_casting_variant(
-                state,
-                player,
-                obj.id,
-                rider.variant,
-                CastingMode::Actual,
-                rider.announcement.as_ref(),
-                rider.election(),
-            )
-            .is_ok_and(|option| {
-                can_cast_prepared_now_with_probe(
-                    &option.transformed_state,
-                    player,
-                    &option.prepared,
-                    probe,
-                )
-            })
-        })
+    if obj.zone != Zone::Graveyard {
+        return false;
+    }
+    blitz_offer(state, player, obj.id, obj, OfferRoute::Unannounced)
+        .is_some_and(|offer| offer.affordable)
+        || bestow_offer(state, player, obj.id, obj, OfferRoute::Unannounced)
+            .is_some_and(|offer| offer.offerable)
 }
 
 /// CR 601.2a + CR 601.2b + CR 118.9b: the card's own alternative-cost casts
@@ -35415,12 +35419,12 @@ fn graveyard_permission_option_folds_rider(
         .any(|variant| matches!(variant, CastingVariant::Blitz | CastingVariant::Bestow))
 }
 
-/// CR 601.2f + CR 118.9: whether the card's own Blitz / Bestow option from the
-/// graveyard stands, before any cost floor on {X}: the offer the cast handler
-/// reads, under the permission the option is announced under (`authority`, from
-/// the prepared cast): mana with any Defiler reduction and its combined life,
-/// the non-mana residual and that permission's extra cost, and for Bestow a
-/// creature to enchant. `None` for any other variant or zone.
+/// CR 601.2f + CR 118.9: castability of the card's own Blitz / Bestow option
+/// from the graveyard is the offer the cast handler reads, under the
+/// permission the option is announced under (`authority`, from the prepared
+/// cast): mana with any Defiler reduction and its combined life, the non-mana
+/// residual and that permission's extra cost, and for Bestow a creature to
+/// enchant. `None` for any other variant or zone.
 fn graveyard_rider_option_castable(
     state: &GameState,
     player: PlayerId,
