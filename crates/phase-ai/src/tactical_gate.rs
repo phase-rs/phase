@@ -24,6 +24,7 @@ use engine::game::functioning_abilities::{
     active_replacements, active_trigger_definitions, battlefield_active_triggers,
     game_active_statics, game_functioning_statics,
 };
+use engine::game::life_safety::{preview_commit_life_safety, CandidateLifeSafety};
 use engine::game::quantity::{
     ability_definition_has_only_unbound_variable_quantities_for_pre_cast,
     ability_definition_is_cast_stable_for_pre_cast, additional_cost_is_cast_stable_for_pre_cast,
@@ -240,6 +241,9 @@ fn assess_candidate(stack: &mut StackForecast<'_>, ctx: &PolicyContext<'_>) -> G
         GameAction::CastSpell { .. } | GameAction::ActivateAbility { .. } => {
             assess_pre_cast(stack, ctx)
         }
+        GameAction::CastPreparedCopy { .. } if first_action_loses_the_game(ctx) => {
+            GateDecision::Reject
+        }
         GameAction::ChooseX { .. } | GameAction::SelectModes { .. } => {
             assess_counter_announcement(ctx).unwrap_or(GateDecision::Allow)
         }
@@ -312,7 +316,19 @@ fn assess_candidate(stack: &mut StackForecast<'_>, ctx: &PolicyContext<'_>) -> G
     }
 }
 
+/// CR 704.5a: the AI loses while paying for the action, before it does anything.
+fn first_action_loses_the_game(ctx: &PolicyContext<'_>) -> bool {
+    matches!(
+        preview_commit_life_safety(ctx.state, ctx.candidate),
+        CandidateLifeSafety::Unsafe { .. }
+    )
+}
+
 fn assess_pre_cast(stack: &mut StackForecast<'_>, ctx: &PolicyContext<'_>) -> GateDecision {
+    if first_action_loses_the_game(ctx) {
+        return GateDecision::Reject;
+    }
+
     if zero_direct_spell_is_safe_to_reject(ctx) {
         return GateDecision::Reject;
     }
