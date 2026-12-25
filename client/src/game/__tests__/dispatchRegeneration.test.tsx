@@ -483,6 +483,11 @@ describe("regeneration ring after a committed batch", () => {
     expect(ring.style.transform).toBe("rotate(0deg)");
     expect(ring.querySelector("rect")?.getAttribute("stroke")).toBe("#4ade80");
     expect(ring.querySelector("[data-regeneration-chip]")?.textContent).toBe(CHIP);
+    // Takes no clicks, so whatever lies under the ring stays usable.
+    expect(ring.parentElement!.style.pointerEvents).toBe("none");
+    for (const part of [ring, ...ring.querySelectorAll<HTMLElement>("*")]) {
+      expect(["", "none"]).toContain(part.style?.pointerEvents ?? "");
+    }
 
     mounted.move(500, 300);
     await advanceFrames(20);
