@@ -291,6 +291,11 @@ mod tests {
     /// CR 122.1 + CR 608.2c: a player referent honors the chosen-kind predicate,
     /// gets nothing of a kind no player can have, and is not the referent when an
     /// object is also a target.
+    ///
+    /// Synthetic: no printed card puts the predicate on a player or pairs a player
+    /// with an object target here. The nearest printed cards are Animation Module
+    /// (the player referent) and Aven Courier ("if it doesn't have a counter of that
+    /// kind on it").
     #[test]
     fn player_referent_placement_respects_kind_condition_and_object_targets() {
         let (mut state, source, target) = setup();

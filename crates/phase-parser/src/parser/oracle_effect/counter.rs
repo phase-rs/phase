@@ -2232,6 +2232,10 @@ mod tests {
 
     /// CR 122.1: every referent of the shared "give ... another counter of that
     /// kind" clause is consumed whole, and nearby wordings are not.
+    ///
+    /// Only "that permanent or player" is printed (Animation Module, Skyship
+    /// Plunderer, Maulfist Revolutionary, Powerful Broker). The shorter referents are
+    /// synthetic; the shared clause already accepted them.
     #[test]
     fn give_another_counter_of_that_kind_reads_each_referent() {
         for referent in [

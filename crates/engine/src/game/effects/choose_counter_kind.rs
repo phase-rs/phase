@@ -42,7 +42,7 @@ pub(super) fn player_referent<'a>(
     }
     let player_id: PlayerId = ability.targets.iter().find_map(|target| match target {
         TargetRef::Player(id) => Some(*id),
-        _ => None,
+        TargetRef::Object(_) => None,
     })?;
     state
         .players
