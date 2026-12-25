@@ -465,6 +465,8 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
       await turnTo(page, "opening", 0.5);
       await page.mouse.move(x, y);
       await page.mouse.down();
+      // A move past the long-press threshold, still on the box: however slow the runner, this stays a click.
+      await page.mouse.move(x - 15, y);
       await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
       await page.waitForFunction(() => document.querySelector("[data-card-turn-ring]") === null, undefined, { polling: "raf" });
       await page.mouse.up();
