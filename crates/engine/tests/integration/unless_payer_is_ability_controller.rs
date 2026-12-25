@@ -493,7 +493,7 @@ fn shared_upkeep(name: &str, db: &CardDatabase) -> SharedUpkeep {
         .map(|player| scenario.add_real_card(player, "Grizzly Bears", Zone::Battlefield, db));
     let mut runner = scenario.build();
     runner.advance_to_upkeep();
-    // CR 603.3b: the controller of both triggers orders them.
+    // CR 805.7 + CR 603.3b: a team orders its triggers; P2 answers for theirs.
     if let WaitingFor::OrderTriggers { player, triggers } = &runner.state().waiting_for {
         assert_eq!((*player, triggers.len()), (P2, 2));
         runner
