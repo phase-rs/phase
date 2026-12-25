@@ -480,7 +480,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     await tap(edge, RANCOR, "after the turn");
   });
 
-  test("a tap on the art-crop P/T box's overhang goes with a tile the row grows mid-turn, and the turn goes on", async ({ page }) => {
+  for (const size of [{ width: 1920, height: 1080 }, { width: 2560, height: 1440 }]) test(`a tap on the art-crop P/T box's overhang goes with a tile the row grows mid-turn to ${size.width} wide, and the turn goes on`, async ({ page }) => {
     await holdTurn(page);
     const { deliver, picks } = await join(page, boardState([
       permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, keywords: ["Trample"], attachments: [RANCOR] }), rancor,
@@ -496,8 +496,8 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     await turnTo(page, "closing", 0.99);
     const clip = await tile.evaluate((node) => (node as HTMLElement).style.getPropertyValue("--turn-hit-clip"));
 
-    // Above 1920x1080 the art-crop row's ceiling grows with the viewport (BattlefieldRow's MAX_CARD_H).
-    await page.setViewportSize({ width: 2560, height: 1440 });
+    // The row's cards grow with the viewport; above 1920x1080 so does their ceiling (BattlefieldRow's MAX_CARD_H).
+    await page.setViewportSize(size);
     await page.waitForFunction(({ selector, width }) => {
       const box = document.querySelector(selector)?.getBoundingClientRect();
       return box !== undefined && box.width > width + 2;
@@ -523,19 +523,47 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     picked.push({ Object: CARD });
     await expect.poll(picks, "card CARD near the top of its new overhang").toEqual(picked);
     await page.waitForTimeout(250);
-    const ownerAt = (point: [number, number]) => page.evaluate(([x, y]) =>
-      Number(document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-permanent-card]")?.dataset.permanentCard), point);
-    expect(await ownerAt(at.above), "what lies just above the box").toBe(RANCOR);
-    expect(await ownerAt(edge), "what lies on the exposed strip").toBe(RANCOR);
-    // The taps go one pixel further out than those points: a touch has a radius, and at this size the
-    // browser gives one that starts a pixel from the edge to the grown click area.
-    await page.touchscreen.tap(at.above[0] + 1, at.above[1]);
+    await page.touchscreen.tap(...at.above);
     picked.push({ Object: RANCOR });
-    await expect.poll(picks, "card RANCOR beside the tile, above the box").toEqual(picked);
+    await expect.poll(picks, "card RANCOR just above the box").toEqual(picked);
     await page.waitForTimeout(250);
-    await page.touchscreen.tap(edge[0] + 1, edge[1]);
+    await page.touchscreen.tap(...edge);
     picked.push({ Object: RANCOR });
     await expect.poll(picks, "card RANCOR on the exposed strip").toEqual(picked);
+    // The area ends where the tile does: its face reaches the outset plus the tile's own width.
+    const [right, out, width] = await tile.evaluate((node) => {
+      const style = (node as HTMLElement).style;
+      const corner = /A\S+ \S+ 0 0 1 (\S+) /.exec(style.getPropertyValue("--turn-hit-clip"))!;
+      return [Number(corner[1]), -Number.parseFloat(style.getPropertyValue("--turn-hit-outset")), node.getBoundingClientRect().width];
+    });
+    expect(Math.abs(right - out - width), "the click area's width against the tile's").toBeLessThan(0.1);
+    await page.waitForTimeout(250);
+
+    // A mouse on the strip meets the Aura too; the host then captures the pointer, so the click is the host's.
+    const mouseMeets = async ([x, y]: [number, number], moment: string) => {
+      await page.evaluate(() => document.addEventListener("pointerdown", (event) => {
+        (window as unknown as { __met?: string }).__met = (event.target as Element).closest("[data-permanent-card]")?.getAttribute("data-permanent-card") ?? "";
+      }, { capture: true, once: true }));
+      await page.mouse.click(x, y);
+      expect(await page.evaluate(() => (window as unknown as { __met?: string }).__met), `mouse ${moment}`).toBe(String(RANCOR));
+      picked.push({ Object: CARD });
+      await expect.poll(picks, `the mouse click ${moment}`).toEqual(picked);
+      await page.waitForTimeout(250);
+    };
+    await mouseMeets(edge, "on the strip, turning");
+
+    for (const animation of ["closing", "opening"] as const) {
+      await turnTo(page, animation, 0.99);
+      await page.evaluate(() => { for (const part of (window as unknown as Turning).__turn) part.play(); });
+    }
+    await expect(page.locator("[data-card-turn-ring]")).toHaveCount(0);
+    await settled(page, host);
+    const rest = await edgeMidpoint(page);
+    await page.touchscreen.tap(...rest);
+    picked.push({ Object: RANCOR });
+    await expect.poll(picks, "card RANCOR on the strip at rest").toEqual(picked);
+    await page.waitForTimeout(250);
+    await mouseMeets(rest, "on the strip, at rest");
   });
 
   test("a tap on the art-crop P/T box's overhang goes with a tile one more creature shrinks mid-turn", async ({ page }) => {

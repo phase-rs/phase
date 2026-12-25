@@ -282,6 +282,13 @@ function watchSize(tile: HTMLElement): void {
   resizes.observe(tile);
 }
 
+/** An element's layout size, which its transforms leave alone. Not `offsetWidth`: that is in whole
+ *  pixels, and a click area scaled by it can reach a pixel past its tile, where a touch finds it. */
+function layoutSize(element: HTMLElement): [number, number] {
+  const style = window.getComputedStyle(element);
+  return [Number.parseFloat(style.width) || element.offsetWidth, Number.parseFloat(style.height) || element.offsetHeight];
+}
+
 /** The area grown by the largest overhang and clipped to the tile and the marks, at the scale of its layout. */
 function drawOverhang(tile: HTMLElement, measured: Overhang, sx: number, sy: number): void {
   const px = (value: number) => Math.round(value * 100) / 100;
@@ -302,8 +309,9 @@ function drawOverhang(tile: HTMLElement, measured: Overhang, sx: number, sy: num
   const along = (start: number, size: number, drawn: number, from: number, to: number, scale: number) =>
     start < 0 ? start : start + size > from ? to + (start + size - from) - drawn : start * scale;
   const rects = measured.boxes.map((box) => {
-    const w = box.width * (box.mark.offsetWidth / box.layout[0] || 1);
-    const h = box.height * (box.mark.offsetHeight / box.layout[1] || 1);
+    const [markWidth, markHeight] = layoutSize(box.mark);
+    const w = box.width * (markWidth / box.layout[0] || 1);
+    const h = box.height * (markHeight / box.layout[1] || 1);
     const x = along(box.left, box.width, w, measured.width, width, sx);
     const y = along(box.top, box.height, h, measured.height, height, sy);
     return `M${px(out + x)} ${px(out + y)}h${px(w)}v${px(h)}h${px(-w)}Z`;
@@ -313,11 +321,12 @@ function drawOverhang(tile: HTMLElement, measured: Overhang, sx: number, sy: num
 }
 
 /** A row may resize its cards during a turn, as when another permanent arrives: the click area goes
- *  with the tile. `offsetWidth` is layout, which the turn's rotation does not change. */
+ *  with the tile. */
 export function refitOverhangHits(tile: HTMLElement): void {
   const measured = overhangs.get(tile);
   if (!measured || !measured.layoutWidth || !measured.layoutHeight) return;
-  drawOverhang(tile, measured, tile.offsetWidth / measured.layoutWidth, tile.offsetHeight / measured.layoutHeight);
+  const [layoutWidth, layoutHeight] = layoutSize(tile);
+  drawOverhang(tile, measured, layoutWidth / measured.layoutWidth, layoutHeight / measured.layoutHeight);
 }
 
 /** The face's marks that lie past the tile at rest, measured while nothing of the
@@ -342,7 +351,7 @@ export function measureOverhang(tile: HTMLElement): Overhang | null {
       width: box.width / zoom,
       height: box.height / zoom,
       mark,
-      layout: [mark.offsetWidth, mark.offsetHeight] as [number, number],
+      layout: layoutSize(mark),
     };
   });
   tile.style.transform = transform;
@@ -350,9 +359,10 @@ export function measureOverhang(tile: HTMLElement): Overhang | null {
     Math.max(-box.left, -box.top, box.left + box.width - width, box.top + box.height - height);
   const over = boxes.filter((box) => box.width > 0 && box.height > 0 && past(box) > 0);
   if (over.length === 0) return null;
+  const [layoutWidth, layoutHeight] = layoutSize(tile);
   return {
-    layoutWidth: tile.offsetWidth,
-    layoutHeight: tile.offsetHeight,
+    layoutWidth,
+    layoutHeight,
     width,
     height,
     radius: Number.parseFloat(window.getComputedStyle(tile).borderTopLeftRadius) || 0,
