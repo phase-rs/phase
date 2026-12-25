@@ -4,8 +4,7 @@ use rusqlite::{params, Connection};
 
 pub type Db = Arc<Mutex<Connection>>;
 
-const MIGRATIONS: &[&str] = &[
-    r#"
+const MIGRATIONS: &[&str] = &[r#"
     CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         handle TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -166,8 +165,7 @@ const MIGRATIONS: &[&str] = &[
         expires_at_ms INTEGER NOT NULL,
         accepted_by INTEGER
     );
-    "#,
-];
+    "#];
 
 pub fn open_memory() -> rusqlite::Result<Connection> {
     let conn = Connection::open_in_memory()?;
@@ -208,7 +206,13 @@ pub fn table_count(conn: &Connection, table: &str) -> i64 {
 }
 
 #[allow(dead_code)]
-pub fn insert_ledger(conn: &Connection, user_id: i64, kind: &str, detail: &str, now_ms: i64) -> rusqlite::Result<()> {
+pub fn insert_ledger(
+    conn: &Connection,
+    user_id: i64,
+    kind: &str,
+    detail: &str,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO ledger (user_id, kind, detail_json, created_at) VALUES (?1, ?2, ?3, ?4)",
         params![user_id, kind, detail, now_ms],

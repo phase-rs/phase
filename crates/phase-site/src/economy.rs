@@ -39,11 +39,31 @@ pub struct QuestDef {
 }
 
 pub const QUESTS: &[QuestDef] = &[
-    QuestDef { id: "play_matches_1", target: 1, counter: CounterKind::Matches },
-    QuestDef { id: "play_matches_3", target: 3, counter: CounterKind::Matches },
-    QuestDef { id: "cast_spells_10", target: 10, counter: CounterKind::SpellsCast },
-    QuestDef { id: "attack_creatures_10", target: 10, counter: CounterKind::CreaturesAttacked },
-    QuestDef { id: "deal_damage_15", target: 15, counter: CounterKind::DamageDealt },
+    QuestDef {
+        id: "play_matches_1",
+        target: 1,
+        counter: CounterKind::Matches,
+    },
+    QuestDef {
+        id: "play_matches_3",
+        target: 3,
+        counter: CounterKind::Matches,
+    },
+    QuestDef {
+        id: "cast_spells_10",
+        target: 10,
+        counter: CounterKind::SpellsCast,
+    },
+    QuestDef {
+        id: "attack_creatures_10",
+        target: 10,
+        counter: CounterKind::CreaturesAttacked,
+    },
+    QuestDef {
+        id: "deal_damage_15",
+        target: 15,
+        counter: CounterKind::DamageDealt,
+    },
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -168,7 +188,12 @@ impl Rng {
 
 // ---------- welcome grant ----------
 
-pub fn grant_welcome(conn: &Connection, user_id: i64, pool: &EconomyPool, now: i64) -> rusqlite::Result<()> {
+pub fn grant_welcome(
+    conn: &Connection,
+    user_id: i64,
+    pool: &EconomyPool,
+    now: i64,
+) -> rusqlite::Result<()> {
     // Idempotent: the ledger marker is written in the same transaction.
     let already: Option<i64> = conn
         .query_row(
@@ -227,7 +252,13 @@ pub fn grant_welcome(conn: &Connection, user_id: i64, pool: &EconomyPool, now: i
             params![user_id, code],
         )?;
     }
-    insert_ledger(conn, user_id, "welcome", &json!({"starter_cards": 36, "packs": 3}).to_string(), now)?;
+    insert_ledger(
+        conn,
+        user_id,
+        "welcome",
+        &json!({"starter_cards": 36, "packs": 3}).to_string(),
+        now,
+    )?;
     Ok(())
 }
 
@@ -258,7 +289,11 @@ fn quest_def(id: &str) -> Option<QuestDef> {
     QUESTS.iter().find(|q| q.id == id).copied()
 }
 
-pub fn ensure_quests(conn: &Connection, user_id: i64, day: &str) -> rusqlite::Result<Vec<QuestView>> {
+pub fn ensure_quests(
+    conn: &Connection,
+    user_id: i64,
+    day: &str,
+) -> rusqlite::Result<Vec<QuestView>> {
     let picked = choose_quests(user_id, day);
     for (slot, q) in picked.iter().enumerate() {
         conn.execute(
@@ -270,12 +305,19 @@ pub fn ensure_quests(conn: &Connection, user_id: i64, day: &str) -> rusqlite::Re
         "SELECT slot, quest_id, progress, claimed FROM quest_progress WHERE user_id = ?1 AND day = ?2 ORDER BY slot",
     )?;
     let rows = stmt.query_map(params![user_id, day], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, i64>(3)?,
+        ))
     })?;
     let mut out = Vec::new();
     for row in rows {
         let (slot, quest_id, progress, claimed) = row?;
-        let Some(def) = quest_def(&quest_id) else { continue };
+        let Some(def) = quest_def(&quest_id) else {
+            continue;
+        };
         out.push(QuestView {
             slot: slot as u32,
             quest_id,
@@ -338,11 +380,23 @@ fn roll_slot(
     }
     if missing.is_empty() {
         add_wildcard(conn, user_id, rarity, 1)?;
-        return Ok((None, Some(WildcardGrant { rarity: rarity.to_string(), count: 1 })));
+        return Ok((
+            None,
+            Some(WildcardGrant {
+                rarity: rarity.to_string(),
+                count: 1,
+            }),
+        ));
     }
     let pick = missing[(rng.next() as usize) % missing.len()];
     add_copy(conn, user_id, &pick.name, &pick.rarity)?;
-    Ok((Some(OpenedCard { name: pick.name.clone(), rarity: pick.rarity.clone() }), None))
+    Ok((
+        Some(OpenedCard {
+            name: pick.name.clone(),
+            rarity: pick.rarity.clone(),
+        }),
+        None,
+    ))
 }
 
 pub fn open_pack_with_seed(
@@ -353,7 +407,9 @@ pub fn open_pack_with_seed(
     seed_hex: &str,
     now: i64,
 ) -> Result<OpenResult, String> {
-    let by_rarity = pool.pool_for(set_code).ok_or_else(|| "unknown pack set".to_string())?;
+    let by_rarity = pool
+        .pool_for(set_code)
+        .ok_or_else(|| "unknown pack set".to_string())?;
     let count: Option<i64> = conn
         .query_row(
             "SELECT count FROM packs WHERE user_id = ?1 AND set_code = ?2",
@@ -365,7 +421,8 @@ pub fn open_pack_with_seed(
     if count.unwrap_or(0) <= 0 {
         return Err("no packs of that set to open".into());
     }
-    let seed = u64::from_str_radix(seed_hex.get(0..16).unwrap_or(seed_hex), 16).unwrap_or(0x1234_5678_9abc_def0);
+    let seed = u64::from_str_radix(seed_hex.get(0..16).unwrap_or(seed_hex), 16)
+        .unwrap_or(0x1234_5678_9abc_def0);
     let mut rng = Rng::new(seed);
     let empty: Vec<&PoolCard> = Vec::new();
     let commons = by_rarity.get("common").unwrap_or(&empty);
@@ -381,12 +438,14 @@ pub fn open_pack_with_seed(
         }
     };
     for _ in 0..PACK_SPEC.0 {
-        let (c, w) = roll_slot(conn, user_id, commons, "common", &mut rng).map_err(|e| e.to_string())?;
+        let (c, w) =
+            roll_slot(conn, user_id, commons, "common", &mut rng).map_err(|e| e.to_string())?;
         cards.extend(c);
         record_wild(w);
     }
     for _ in 0..PACK_SPEC.1 {
-        let (c, w) = roll_slot(conn, user_id, uncommons, "uncommon", &mut rng).map_err(|e| e.to_string())?;
+        let (c, w) =
+            roll_slot(conn, user_id, uncommons, "uncommon", &mut rng).map_err(|e| e.to_string())?;
         cards.extend(c);
         record_wild(w);
     }
@@ -397,25 +456,39 @@ pub fn open_pack_with_seed(
         } else {
             ("rare", rares)
         };
-        let (c, w) = roll_slot(conn, user_id, pool_slice, rarity, &mut rng).map_err(|e| e.to_string())?;
+        let (c, w) =
+            roll_slot(conn, user_id, pool_slice, rarity, &mut rng).map_err(|e| e.to_string())?;
         cards.extend(c);
         record_wild(w);
     }
 
     // Pity wildcards on pack count n (1-based).
     let prior: i64 = conn
-        .query_row("SELECT COUNT(*) FROM pack_openings WHERE user_id = ?1", params![user_id], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM pack_openings WHERE user_id = ?1",
+            params![user_id],
+            |r| r.get(0),
+        )
         .map_err(|e| e.to_string())?;
     let n = prior + 1;
     let mut pity: Vec<WildcardGrant> = Vec::new();
     if n as u32 % WILDCARD_PITY.0 == 0 {
-        pity.push(WildcardGrant { rarity: "uncommon".into(), count: 1 });
+        pity.push(WildcardGrant {
+            rarity: "uncommon".into(),
+            count: 1,
+        });
     }
     if n as u32 % WILDCARD_PITY.1 == 0 {
-        pity.push(WildcardGrant { rarity: "rare".into(), count: 1 });
+        pity.push(WildcardGrant {
+            rarity: "rare".into(),
+            count: 1,
+        });
     }
     if n as u32 % WILDCARD_PITY.2 == 0 {
-        pity.push(WildcardGrant { rarity: "mythic".into(), count: 1 });
+        pity.push(WildcardGrant {
+            rarity: "mythic".into(),
+            count: 1,
+        });
     }
     for w in &pity {
         add_wildcard(conn, user_id, &w.rarity, w.count).map_err(|e| e.to_string())?;
@@ -442,8 +515,14 @@ pub fn open_pack_with_seed(
         ],
     )
     .map_err(|e| e.to_string())?;
-    insert_ledger(conn, user_id, "pack_open", &json!({"set_code": set_code, "cards": cards.len()}).to_string(), now)
-        .map_err(|e| e.to_string())?;
+    insert_ledger(
+        conn,
+        user_id,
+        "pack_open",
+        &json!({"set_code": set_code, "cards": cards.len()}).to_string(),
+        now,
+    )
+    .map_err(|e| e.to_string())?;
     let remaining: i64 = conn
         .query_row(
             "SELECT count FROM packs WHERE user_id = ?1 AND set_code = ?2",
@@ -461,7 +540,13 @@ pub fn open_pack_with_seed(
 
 // ---------- match reports / rewards ----------
 
-fn quests_completed_points(conn: &Connection, user_id: i64, day: &str, quests: &mut [QuestView], now: i64) -> rusqlite::Result<u32> {
+fn quests_completed_points(
+    conn: &Connection,
+    user_id: i64,
+    day: &str,
+    quests: &mut [QuestView],
+    now: i64,
+) -> rusqlite::Result<u32> {
     let mut points = 0u32;
     for q in quests.iter_mut() {
         if !q.claimed && q.progress >= q.target {
@@ -550,9 +635,21 @@ pub fn apply_match_report(
 
     let is_ai = mode == "ai";
     let inc_matches = counts.matches.unwrap_or(1).min(1) as u32;
-    let inc_spells = if is_ai { 0 } else { counts.spells_cast.unwrap_or(0).min(20) };
-    let inc_creatures = if is_ai { 0 } else { counts.creatures_attacked.unwrap_or(0).min(20) };
-    let inc_damage = if is_ai { 0 } else { counts.damage_dealt.unwrap_or(0).min(30) };
+    let inc_spells = if is_ai {
+        0
+    } else {
+        counts.spells_cast.unwrap_or(0).min(20)
+    };
+    let inc_creatures = if is_ai {
+        0
+    } else {
+        counts.creatures_attacked.unwrap_or(0).min(20)
+    };
+    let inc_damage = if is_ai {
+        0
+    } else {
+        counts.damage_dealt.unwrap_or(0).min(30)
+    };
 
     for q in quests.iter_mut() {
         let inc = match quest_def(&q.quest_id).map(|d| d.counter) {
@@ -572,7 +669,8 @@ pub fn apply_match_report(
             .map_err(|e| e.to_string())?;
         }
     }
-    let quest_points = quests_completed_points(conn, user_id, &day, &mut quests, now).map_err(|e| e.to_string())?;
+    let quest_points = quests_completed_points(conn, user_id, &day, &mut quests, now)
+        .map_err(|e| e.to_string())?;
 
     conn.execute(
         "INSERT INTO economy_counters (user_id, matches_total, pack_points, packs_minted, created_at) VALUES (?1, 1, 0, 0, ?2)
@@ -592,7 +690,11 @@ pub fn apply_match_report(
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
-    let match_points = if is_ai { 0 } else { (cap_points as i64 - already_points).clamp(0, 1) as u32 };
+    let match_points = if is_ai {
+        0
+    } else {
+        (cap_points as i64 - already_points).clamp(0, 1) as u32
+    };
     if match_points > 0 {
         conn.execute(
             "UPDATE match_reports SET pack_points = ?1 WHERE user_id = ?2 AND match_id = ?3",
@@ -637,7 +739,10 @@ pub fn apply_match_report(
         if let Some(last) = packs_minted.last_mut().filter(|p| &p.set_code == set) {
             last.count += 1;
         } else {
-            packs_minted.push(PacksMinted { set_code: set.clone(), count: 1 });
+            packs_minted.push(PacksMinted {
+                set_code: set.clone(),
+                count: 1,
+            });
         }
     }
     conn.execute(
@@ -646,8 +751,15 @@ pub fn apply_match_report(
     )
     .map_err(|e| e.to_string())?;
     for m in &packs_minted {
-        insert_ledger(conn, user_id, "pack_minted", &json!({"set_code": m.set_code, "count": m.count, "source": "matches_quests"}).to_string(), now)
-            .map_err(|e| e.to_string())?;
+        insert_ledger(
+            conn,
+            user_id,
+            "pack_minted",
+            &json!({"set_code": m.set_code, "count": m.count, "source": "matches_quests"})
+                .to_string(),
+            now,
+        )
+        .map_err(|e| e.to_string())?;
     }
 
     // Weekly human-match packs with idempotent ledger markers.
@@ -683,8 +795,14 @@ pub fn apply_match_report(
                     .map_err(|e| e.to_string())?;
                     weekly_packs += 1;
                 }
-                insert_ledger(conn, user_id, &kind, &json!({"threshold": threshold, "packs": packs}).to_string(), now)
-                    .map_err(|e| e.to_string())?;
+                insert_ledger(
+                    conn,
+                    user_id,
+                    &kind,
+                    &json!({"threshold": threshold, "packs": packs}).to_string(),
+                    now,
+                )
+                .map_err(|e| e.to_string())?;
             }
         }
     }
@@ -740,8 +858,14 @@ pub fn craft_card(
     )
     .map_err(|e| e.to_string())?;
     let copies = add_copy(conn, user_id, &card.name, &card.rarity).map_err(|e| e.to_string())?;
-    insert_ledger(conn, user_id, "craft", &json!({"card": card.name, "rarity": card.rarity}).to_string(), now)
-        .map_err(|e| e.to_string())?;
+    insert_ledger(
+        conn,
+        user_id,
+        "craft",
+        &json!({"card": card.name, "rarity": card.rarity}).to_string(),
+        now,
+    )
+    .map_err(|e| e.to_string())?;
     Ok((card.name.clone(), copies))
 }
 
@@ -775,28 +899,44 @@ pub async fn economy_summary(State(state): State<AppState>) -> Response {
 }
 
 pub async fn economy_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Ok(user) = require_session(&state, &headers) else { return err(axum::http::StatusCode::UNAUTHORIZED, "not signed in") };
+    let Ok(user) = require_session(&state, &headers) else {
+        return err(axum::http::StatusCode::UNAUTHORIZED, "not signed in");
+    };
     let conn = db(&state);
     let now = now_ms(&state);
     let day = day_string(now);
     let packs: Vec<Value> = conn
-        .prepare("SELECT set_code, count FROM packs WHERE user_id = ?1 AND count > 0 ORDER BY set_code")
+        .prepare(
+            "SELECT set_code, count FROM packs WHERE user_id = ?1 AND count > 0 ORDER BY set_code",
+        )
         .and_then(|mut stmt| {
-            let rows = stmt.query_map(params![user.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            let rows = stmt.query_map(params![user.id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
         })
-        .map(|v| v.into_iter().map(|(code, count)| json!({"set_code": code, "count": count})).collect())
+        .map(|v| {
+            v.into_iter()
+                .map(|(code, count)| json!({"set_code": code, "count": count}))
+                .collect()
+        })
         .unwrap_or_default();
     let mut wildcards = serde_json::Map::new();
     if let Ok(mut stmt) = conn.prepare("SELECT rarity, count FROM wildcards WHERE user_id = ?1") {
-        if let Ok(rows) = stmt.query_map(params![user.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+        if let Ok(rows) = stmt.query_map(params![user.id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        }) {
             for row in rows.flatten() {
                 wildcards.insert(row.0, json!(row.1));
             }
         }
     }
     let pack_points: i64 = conn
-        .query_row("SELECT pack_points FROM economy_counters WHERE user_id = ?1", params![user.id], |r| r.get(0))
+        .query_row(
+            "SELECT pack_points FROM economy_counters WHERE user_id = ?1",
+            params![user.id],
+            |r| r.get(0),
+        )
         .optional()
         .unwrap_or(None)
         .unwrap_or(0);
@@ -826,7 +966,9 @@ pub async fn economy_me(State(state): State<AppState>, headers: HeaderMap) -> Re
 }
 
 pub async fn collection_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Ok(user) = require_session(&state, &headers) else { return err(axum::http::StatusCode::UNAUTHORIZED, "not signed in") };
+    let Ok(user) = require_session(&state, &headers) else {
+        return err(axum::http::StatusCode::UNAUTHORIZED, "not signed in");
+    };
     let conn = db(&state);
     let cards: Vec<Value> = conn
         .prepare("SELECT card_name, rarity, copies FROM collections WHERE user_id = ?1 ORDER BY rarity, card_name")
@@ -844,7 +986,9 @@ pub async fn collection_me(State(state): State<AppState>, headers: HeaderMap) ->
 }
 
 pub async fn quests_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Ok(user) = require_session(&state, &headers) else { return err(axum::http::StatusCode::UNAUTHORIZED, "not signed in") };
+    let Ok(user) = require_session(&state, &headers) else {
+        return err(axum::http::StatusCode::UNAUTHORIZED, "not signed in");
+    };
     let now = now_ms(&state);
     let day = day_string(now);
     let conn = db(&state);
@@ -860,7 +1004,9 @@ pub async fn open_pack(
     if let Err(e) = require_origin(&state, &headers) {
         return e.into_response();
     }
-    let Ok(user) = require_session(&state, &headers) else { return err(axum::http::StatusCode::UNAUTHORIZED, "not signed in") };
+    let Ok(user) = require_session(&state, &headers) else {
+        return err(axum::http::StatusCode::UNAUTHORIZED, "not signed in");
+    };
     let now = now_ms(&state);
     let mut seed = [0u8; 16];
     rand::rng().fill_bytes(&mut seed);
@@ -877,11 +1023,17 @@ pub struct CraftBody {
     pub card_name: String,
 }
 
-pub async fn craft(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<CraftBody>) -> Response {
+pub async fn craft(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CraftBody>,
+) -> Response {
     if let Err(e) = require_origin(&state, &headers) {
         return e.into_response();
     }
-    let Ok(user) = require_session(&state, &headers) else { return err(axum::http::StatusCode::UNAUTHORIZED, "not signed in") };
+    let Ok(user) = require_session(&state, &headers) else {
+        return err(axum::http::StatusCode::UNAUTHORIZED, "not signed in");
+    };
     let now = now_ms(&state);
     let conn = db(&state);
     match craft_card(&conn, &state.pool, user.id, &body.card_name, now) {
@@ -900,11 +1052,17 @@ pub struct MatchReportBody {
     pub counts: MatchCounts,
 }
 
-pub async fn report_match(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<MatchReportBody>) -> Response {
+pub async fn report_match(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<MatchReportBody>,
+) -> Response {
     if let Err(e) = require_origin(&state, &headers) {
         return e.into_response();
     }
-    let Ok(user) = require_session(&state, &headers) else { return err(axum::http::StatusCode::UNAUTHORIZED, "not signed in") };
+    let Ok(user) = require_session(&state, &headers) else {
+        return err(axum::http::StatusCode::UNAUTHORIZED, "not signed in");
+    };
     if state.catalog.format(&body.format_id).is_none() {
         return err(axum::http::StatusCode::BAD_REQUEST, "unknown format");
     }
@@ -956,11 +1114,35 @@ mod tests {
         let (conn, pool) = setup();
         let now = 1_798_200_000_000;
         grant_welcome(&conn, 1, &pool, now).unwrap();
-        let c1: i64 = conn.query_row("SELECT COUNT(*) FROM collections WHERE user_id = 1", [], |r| r.get(0)).unwrap();
-        let p1: i64 = conn.query_row("SELECT COALESCE(SUM(count),0) FROM packs WHERE user_id = 1", [], |r| r.get(0)).unwrap();
+        let c1: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM collections WHERE user_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let p1: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(count),0) FROM packs WHERE user_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         grant_welcome(&conn, 1, &pool, now).unwrap();
-        let c2: i64 = conn.query_row("SELECT COUNT(*) FROM collections WHERE user_id = 1", [], |r| r.get(0)).unwrap();
-        let p2: i64 = conn.query_row("SELECT COALESCE(SUM(count),0) FROM packs WHERE user_id = 1", [], |r| r.get(0)).unwrap();
+        let c2: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM collections WHERE user_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let p2: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(count),0) FROM packs WHERE user_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(c1, 36);
         assert_eq!(c2, 36);
         assert_eq!(p1, p2);
@@ -973,36 +1155,66 @@ mod tests {
         let now = 1_798_200_000_000;
         grant_welcome(&conn, 1, &pool, now).unwrap();
         // Give the user plenty of packs.
-        conn.execute("UPDATE packs SET count = 30 WHERE user_id = 1 AND set_code = 'FRA'", []).unwrap();
+        conn.execute(
+            "UPDATE packs SET count = 30 WHERE user_id = 1 AND set_code = 'FRA'",
+            [],
+        )
+        .unwrap();
         let mut total_cards = 0;
         let mut wildcards_seen = 0;
         for i in 0..3 {
             let seed = format!("{:032x}", 0xabcdu64 + i);
-            let res = open_pack_with_seed(&conn, &pool, 1, "FRA", &seed, now + i as i64 * 1000).unwrap();
+            let res =
+                open_pack_with_seed(&conn, &pool, 1, "FRA", &seed, now + i as i64 * 1000).unwrap();
             total_cards += res.cards.len();
             for w in &res.wildcards {
                 wildcards_seen += w.count;
             }
             for c in &res.cards {
                 let copies: i64 = conn
-                    .query_row("SELECT copies FROM collections WHERE user_id = 1 AND card_name = ?1", params![c.name], |r| r.get(0))
+                    .query_row(
+                        "SELECT copies FROM collections WHERE user_id = 1 AND card_name = ?1",
+                        params![c.name],
+                        |r| r.get(0),
+                    )
                     .unwrap();
                 assert!(copies <= 4, "opened a fifth copy of {}", c.name);
             }
         }
         assert!(total_cards <= 30 && total_cards >= 18);
         // 3rd pack opened triggers the uncommon pity wildcard.
-        assert!(wildcards_seen >= 1, "expected at least one wildcard from pity or fallback");
-        let wild_after: i64 = conn.query_row("SELECT count FROM wildcards WHERE user_id = 1 AND rarity = 'uncommon'", [], |r| r.get(0)).unwrap();
-        assert!(wild_after >= 3, "uncommon wildcard started at 2, pity adds at pack 3 (got {wild_after})");
+        assert!(
+            wildcards_seen >= 1,
+            "expected at least one wildcard from pity or fallback"
+        );
+        let wild_after: i64 = conn
+            .query_row(
+                "SELECT count FROM wildcards WHERE user_id = 1 AND rarity = 'uncommon'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            wild_after >= 3,
+            "uncommon wildcard started at 2, pity adds at pack 3 (got {wild_after})"
+        );
     }
 
     #[test]
     fn pack_open_rolls_back_nothing_when_no_packs() {
         let (conn, pool) = setup();
         grant_welcome(&conn, 1, &pool, 0).unwrap();
-        conn.execute("DELETE FROM packs WHERE user_id = 1", []).unwrap();
-        assert!(open_pack_with_seed(&conn, &pool, 1, "FRA", "00000000000000000000000000000001", 0).is_err());
+        conn.execute("DELETE FROM packs WHERE user_id = 1", [])
+            .unwrap();
+        assert!(open_pack_with_seed(
+            &conn,
+            &pool,
+            1,
+            "FRA",
+            "00000000000000000000000000000001",
+            0
+        )
+        .is_err());
     }
 
     #[test]
@@ -1022,7 +1234,13 @@ mod tests {
         let (conn, pool) = setup();
         let now = 1_798_200_000_000;
         grant_welcome(&conn, 1, &pool, now).unwrap();
-        let before_packs: i64 = conn.query_row("SELECT COALESCE(SUM(count),0) FROM packs WHERE user_id = 1", [], |r| r.get(0)).unwrap();
+        let before_packs: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(count),0) FROM packs WHERE user_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         // Four human losses -> 4 points -> 1 pack, independent of result.
         let mut last = None;
         for i in 0..4 {
@@ -1034,7 +1252,12 @@ mod tests {
                 "standard",
                 "casual",
                 "loss",
-                &MatchCounts { matches: Some(1), spells_cast: Some(12), creatures_attacked: Some(6), damage_dealt: Some(10) },
+                &MatchCounts {
+                    matches: Some(1),
+                    spells_cast: Some(12),
+                    creatures_attacked: Some(6),
+                    damage_dealt: Some(10),
+                },
                 now + i * 1000,
             )
             .unwrap();
@@ -1042,15 +1265,41 @@ mod tests {
         }
         let award = last.unwrap();
         assert!(!award.duplicate);
-        let after_packs: i64 = conn.query_row("SELECT COALESCE(SUM(count),0) FROM packs WHERE user_id = 1", [], |r| r.get(0)).unwrap();
-        assert!(after_packs >= before_packs + 1, "4 match points should mint a pack (quests may add more)");
+        let after_packs: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(count),0) FROM packs WHERE user_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            after_packs >= before_packs + 1,
+            "4 match points should mint a pack (quests may add more)"
+        );
         assert!(award.quests.iter().any(|q| q.claimed || q.progress > 0));
         // Duplicate match_id changes nothing.
         let packs_before_dup = after_packs;
-        let dup = apply_match_report(&conn, &pool, 1, "m0", "standard", "casual", "win", &MatchCounts::default(), now + 9000).unwrap();
+        let dup = apply_match_report(
+            &conn,
+            &pool,
+            1,
+            "m0",
+            "standard",
+            "casual",
+            "win",
+            &MatchCounts::default(),
+            now + 9000,
+        )
+        .unwrap();
         assert!(dup.duplicate);
         assert_eq!(dup.pack_points_awarded, 0);
-        let packs_after_dup: i64 = conn.query_row("SELECT COALESCE(SUM(count),0) FROM packs WHERE user_id = 1", [], |r| r.get(0)).unwrap();
+        let packs_after_dup: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(count),0) FROM packs WHERE user_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(packs_before_dup, packs_after_dup);
     }
 
@@ -1067,7 +1316,12 @@ mod tests {
             "standard",
             "ai",
             "win",
-            &MatchCounts { matches: Some(1), spells_cast: Some(20), creatures_attacked: Some(20), damage_dealt: Some(30) },
+            &MatchCounts {
+                matches: Some(1),
+                spells_cast: Some(20),
+                creatures_attacked: Some(20),
+                damage_dealt: Some(30),
+            },
             now,
         )
         .unwrap();
@@ -1087,7 +1341,18 @@ mod tests {
         // 20 human reports => capped at 8 points (2 packs worth) from matches.
         let mut sum_points = 0;
         for i in 0..20 {
-            let a = apply_match_report(&conn, &pool, 1, &format!("cap{i}"), "standard", "casual", "win", &MatchCounts::default(), now + i * 100).unwrap();
+            let a = apply_match_report(
+                &conn,
+                &pool,
+                1,
+                &format!("cap{i}"),
+                "standard",
+                "casual",
+                "win",
+                &MatchCounts::default(),
+                now + i * 100,
+            )
+            .unwrap();
             sum_points += a.pack_points_awarded;
         }
         assert_eq!(sum_points, MATCH_PACK_DAILY_CAP * PACK_POINTS_PER_PACK);
@@ -1098,7 +1363,13 @@ mod tests {
         let (conn, pool) = setup();
         let now = 1_798_200_000_000;
         grant_welcome(&conn, 1, &pool, now).unwrap();
-        let card = pool.all_cards().into_iter().find(|c| c.rarity == "rare").unwrap().name.clone();
+        let card = pool
+            .all_cards()
+            .into_iter()
+            .find(|c| c.rarity == "rare")
+            .unwrap()
+            .name
+            .clone();
         // Starter grant already has 1 rare wildcard; craft until capped or out of wildcards.
         let mut crafted = 0;
         for _ in 0..4 {

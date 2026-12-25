@@ -54,17 +54,27 @@ pub fn normalize_handle(raw: &str) -> Result<String, String> {
     if h.len() < 3 || h.len() > 24 {
         return Err("handle must be 3–24 characters".into());
     }
-    if !h.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+    if !h
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    {
         return Err("handle may only use letters, digits and underscore".into());
     }
-    if !h.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false) {
+    if !h
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_alphanumeric())
+        .unwrap_or(false)
+    {
         return Err("handle must start with a letter or digit".into());
     }
     Ok(h)
 }
 
 pub fn normalize_display_name(raw: Option<&str>, fallback: &str) -> Result<String, String> {
-    let Some(s) = raw else { return Ok(fallback.to_string()) };
+    let Some(s) = raw else {
+        return Ok(fallback.to_string());
+    };
     let cleaned: String = s.chars().filter(|c| !c.is_control()).collect();
     let cleaned = cleaned.trim().to_string();
     if cleaned.is_empty() {
@@ -94,7 +104,9 @@ pub fn hash_password(password: &str) -> Result<String, String> {
 
 pub fn verify_password(password: &str, encoded: &str) -> bool {
     match PasswordHash::new(encoded) {
-        Ok(parsed) => Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok(),
+        Ok(parsed) => Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok(),
         Err(_) => false,
     }
 }
@@ -118,11 +130,15 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 pub fn session_cookie(state: &AppState, raw: &str) -> HeaderValue {
-    let mut v = format!("{SESSION_COOKIE}={raw}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax", SESSION_DAYS * 86_400);
+    let mut v = format!(
+        "{SESSION_COOKIE}={raw}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax",
+        SESSION_DAYS * 86_400
+    );
     if state.cfg.cookie_secure {
         v.push_str("; Secure");
     }
-    HeaderValue::from_str(&v).unwrap_or_else(|_| HeaderValue::from_static("site_session=; Path=/; Max-Age=0"))
+    HeaderValue::from_str(&v)
+        .unwrap_or_else(|_| HeaderValue::from_static("site_session=; Path=/; Max-Age=0"))
 }
 
 pub fn clear_session_cookie() -> HeaderValue {
@@ -143,7 +159,13 @@ pub fn session_user(state: &AppState, headers: &HeaderMap) -> Option<SessionUser
         .ok()?;
     let row = stmt
         .query_row(rusqlite::params![hash, now], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
         })
         .ok()?;
     drop(stmt);
@@ -154,7 +176,11 @@ pub fn session_user(state: &AppState, headers: &HeaderMap) -> Option<SessionUser
         );
     }
     let _ = row.3;
-    Some(SessionUser { id: row.0, handle: row.1, display_name: row.2 })
+    Some(SessionUser {
+        id: row.0,
+        handle: row.1,
+        display_name: row.2,
+    })
 }
 
 pub fn origin_allowed(state: &AppState, headers: &HeaderMap) -> bool {
@@ -185,7 +211,10 @@ pub fn require_origin(state: &AppState, headers: &HeaderMap) -> Result<(), AuthE
     if origin_allowed(state, headers) {
         Ok(())
     } else {
-        Err(AuthError(StatusCode::FORBIDDEN, "cross-origin request refused"))
+        Err(AuthError(
+            StatusCode::FORBIDDEN,
+            "cross-origin request refused",
+        ))
     }
 }
 
@@ -197,7 +226,10 @@ pub fn require_session(state: &AppState, headers: &HeaderMap) -> Result<SessionU
 pub fn sweep_sessions(state: &AppState) {
     let now = now_ms_global();
     let conn = db(state);
-    let _ = conn.execute("DELETE FROM sessions WHERE expires_at <= ?1", rusqlite::params![now]);
+    let _ = conn.execute(
+        "DELETE FROM sessions WHERE expires_at <= ?1",
+        rusqlite::params![now],
+    );
 }
 
 #[allow(dead_code)]

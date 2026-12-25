@@ -1,0 +1,21 @@
+{$SITE_DOMAIN} {
+	encode zstd gzip
+	handle /ws {
+		reverse_proxy phase-server:9374
+	}
+	handle /api/* {
+		reverse_proxy phase-site:8787
+	}
+	handle /health {
+		reverse_proxy phase-site:8787
+	}
+	handle /r/* {
+		reverse_proxy phase-site:8787
+	}
+	handle /tutorial {
+		reverse_proxy phase-site:8787
+	}
+	handle {
+		reverse_proxy web:8080
+	}
+}

@@ -29,12 +29,36 @@ pub struct Tier {
     pub division_span: u32,
 }
 
-pub const BRONZE: Tier = Tier { key: "bronze", floor: 800, division_span: 200 };
-pub const SILVER: Tier = Tier { key: "silver", floor: 1000, division_span: 200 };
-pub const GOLD: Tier = Tier { key: "gold", floor: 1200, division_span: 200 };
-pub const PLATINUM: Tier = Tier { key: "platinum", floor: 1400, division_span: 200 };
-pub const DIAMOND: Tier = Tier { key: "diamond", floor: 1600, division_span: 200 };
-pub const MYTHIC: Tier = Tier { key: "mythic", floor: 1800, division_span: 0 };
+pub const BRONZE: Tier = Tier {
+    key: "bronze",
+    floor: 800,
+    division_span: 200,
+};
+pub const SILVER: Tier = Tier {
+    key: "silver",
+    floor: 1000,
+    division_span: 200,
+};
+pub const GOLD: Tier = Tier {
+    key: "gold",
+    floor: 1200,
+    division_span: 200,
+};
+pub const PLATINUM: Tier = Tier {
+    key: "platinum",
+    floor: 1400,
+    division_span: 200,
+};
+pub const DIAMOND: Tier = Tier {
+    key: "diamond",
+    floor: 1600,
+    division_span: 200,
+};
+pub const MYTHIC: Tier = Tier {
+    key: "mythic",
+    floor: 1800,
+    division_span: 0,
+};
 
 pub fn tier_for(mmr: u32) -> Tier {
     if mmr >= MYTHIC.floor {
@@ -170,18 +194,38 @@ pub struct DeckChoice {
 
 impl DeckChoice {
     pub fn normalized(&self) -> Result<Self, String> {
-        let kind = if self.kind.is_empty() { "premade" } else { self.kind.as_str() };
+        let kind = if self.kind.is_empty() {
+            "premade"
+        } else {
+            self.kind.as_str()
+        };
         match kind {
             "premade" => {
-                let pid = self.premade_id.clone().ok_or_else(|| "premade deck id required".to_string())?;
-                Ok(Self { kind: "premade".into(), premade_id: Some(pid), main: None, sideboard: None })
+                let pid = self
+                    .premade_id
+                    .clone()
+                    .ok_or_else(|| "premade deck id required".to_string())?;
+                Ok(Self {
+                    kind: "premade".into(),
+                    premade_id: Some(pid),
+                    main: None,
+                    sideboard: None,
+                })
             }
             "custom" => {
-                let main = self.main.clone().ok_or_else(|| "custom deck needs main".to_string())?;
+                let main = self
+                    .main
+                    .clone()
+                    .ok_or_else(|| "custom deck needs main".to_string())?;
                 if main.is_empty() {
                     return Err("custom deck main is empty".into());
                 }
-                Ok(Self { kind: "custom".into(), premade_id: None, main: Some(main), sideboard: self.sideboard.clone() })
+                Ok(Self {
+                    kind: "custom".into(),
+                    premade_id: None,
+                    main: Some(main),
+                    sideboard: self.sideboard.clone(),
+                })
             }
             _ => Err("deck kind must be premade or custom".into()),
         }
@@ -241,7 +285,13 @@ fn season_end_ms(state: &AppState, season: u32) -> i64 {
     (weeks * 604_800 - 3 * 86_400) as i64 * 1000
 }
 
-fn ensure_profile(conn: &Connection, user_id: i64, queue_id: &str, season: u32, now: i64) -> rusqlite::Result<()> {
+fn ensure_profile(
+    conn: &Connection,
+    user_id: i64,
+    queue_id: &str,
+    season: u32,
+    now: i64,
+) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR IGNORE INTO ranked_profiles (user_id, queue_id, season, mmr, peak_mmr, wins, losses, draws, updated_at)
          VALUES (?1, ?2, ?3, 1200, 1200, 0, 0, 0, ?4)",
@@ -250,7 +300,12 @@ fn ensure_profile(conn: &Connection, user_id: i64, queue_id: &str, season: u32, 
     Ok(())
 }
 
-fn load_profile(conn: &Connection, user_id: i64, queue_id: &str, season: u32) -> rusqlite::Result<ProfileRow> {
+fn load_profile(
+    conn: &Connection,
+    user_id: i64,
+    queue_id: &str,
+    season: u32,
+) -> rusqlite::Result<ProfileRow> {
     conn.query_row(
         "SELECT mmr, peak_mmr, wins, losses, draws, updated_at FROM ranked_profiles WHERE user_id = ?1 AND queue_id = ?2 AND season = ?3",
         params![user_id, queue_id, season],
@@ -293,13 +348,22 @@ pub struct TicketBody {
     pub deck: Option<DeckChoice>,
 }
 
-pub async fn issue_ticket(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<TicketBody>) -> Response {
+pub async fn issue_ticket(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<TicketBody>,
+) -> Response {
     if let Err(e) = require_origin(&state, &headers) {
         return e.into_response();
     }
-    let Ok(user) = require_session(&state, &headers) else { return err(StatusCode::UNAUTHORIZED, "not signed in") };
+    let Ok(user) = require_session(&state, &headers) else {
+        return err(StatusCode::UNAUTHORIZED, "not signed in");
+    };
     if !RANKED_QUEUES.contains(&body.queue_id.as_str()) {
-        return err(StatusCode::BAD_REQUEST, "ranked queues are standard, pioneer and modern only");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "ranked queues are standard, pioneer and modern only",
+        );
     }
     let now = state.clock.now_ms();
     let season = season_for_ms(&state, now);
@@ -313,11 +377,19 @@ pub async fn issue_ticket(State(state): State<AppState>, headers: HeaderMap, Jso
             let Some(p) = state.premades.for_format(&body.queue_id).into_iter().next() else {
                 return err(StatusCode::BAD_REQUEST, "no premade deck for queue");
             };
-            DeckChoice { kind: "premade".into(), premade_id: Some(p.id.clone()), main: None, sideboard: None }
+            DeckChoice {
+                kind: "premade".into(),
+                premade_id: Some(p.id.clone()),
+                main: None,
+                sideboard: None,
+            }
         }
     };
     let premade = if choice.kind == "premade" {
-        match state.premades.by_id(choice.premade_id.as_deref().unwrap_or("")) {
+        match state
+            .premades
+            .by_id(choice.premade_id.as_deref().unwrap_or(""))
+        {
             Some(p) => {
                 if !p.format_ids.iter().any(|f| f == &body.queue_id) {
                     return err(StatusCode::BAD_REQUEST, "premade deck does not match queue");
@@ -389,11 +461,17 @@ fn report_view(status: &str, profile: Option<&ProfileRow>, delta: i32) -> serde_
     }
 }
 
-pub async fn report_ranked(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<ReportBody>) -> Response {
+pub async fn report_ranked(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ReportBody>,
+) -> Response {
     if let Err(e) = require_origin(&state, &headers) {
         return e.into_response();
     }
-    let Ok(user) = require_session(&state, &headers) else { return err(StatusCode::UNAUTHORIZED, "not signed in") };
+    let Ok(user) = require_session(&state, &headers) else {
+        return err(StatusCode::UNAUTHORIZED, "not signed in");
+    };
     if !matches!(body.result.as_str(), "win" | "loss" | "draw") {
         return err(StatusCode::BAD_REQUEST, "result must be win, loss or draw");
     }
@@ -406,11 +484,20 @@ pub async fn report_ranked(State(state): State<AppState>, headers: HeaderMap, Js
         .query_row(
             "SELECT user_id, queue_id, season, used FROM ranked_tickets WHERE ticket = ?1",
             params![body.ticket],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u32, r.get::<_, i64>(3)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get::<_, i64>(2)? as u32,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
         )
         .optional()
         .unwrap();
-    let Some((owner, queue_id, season, used)) = mine else { return err(StatusCode::NOT_FOUND, "unknown ticket") };
+    let Some((owner, queue_id, season, used)) = mine else {
+        return err(StatusCode::NOT_FOUND, "unknown ticket");
+    };
     if owner != user.id {
         return err(StatusCode::FORBIDDEN, "ticket belongs to another account");
     }
@@ -421,16 +508,31 @@ pub async fn report_ranked(State(state): State<AppState>, headers: HeaderMap, Js
         .query_row(
             "SELECT user_id, queue_id, season, used FROM ranked_tickets WHERE ticket = ?1",
             params![body.opponent_ticket],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u32, r.get::<_, i64>(3)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get::<_, i64>(2)? as u32,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
         )
         .optional()
         .unwrap();
-    let Some((opp_user, opp_queue, opp_season, opp_used)) = opp else { return err(StatusCode::BAD_REQUEST, "unknown opponent ticket") };
+    let Some((opp_user, opp_queue, opp_season, opp_used)) = opp else {
+        return err(StatusCode::BAD_REQUEST, "unknown opponent ticket");
+    };
     if opp_user == user.id {
-        return err(StatusCode::BAD_REQUEST, "cannot report a match against yourself");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "cannot report a match against yourself",
+        );
     }
     if queue_id != opp_queue || season != opp_season || opp_used != 0 {
-        return err(StatusCode::BAD_REQUEST, "tickets are not from the same open match");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "tickets are not from the same open match",
+        );
     }
     // Same-match guarantee: tickets were issued in the same season/queue; an
     // opponent ticket already paired to a different ticket blocks new pairings.
@@ -475,12 +577,17 @@ pub async fn report_ranked(State(state): State<AppState>, headers: HeaderMap, Js
     }
     // Resolve both profiles atomically.
     let tx_result: Result<(ProfileRow, i32), String> = (|| {
-        conn.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
+        conn.execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| e.to_string())?;
         let a = load_profile(&conn, user.id, &queue_id, season).map_err(|e| e.to_string())?;
         let b = load_profile(&conn, opp_user, &queue_id, season).map_err(|e| e.to_string())?;
         let a_mmr = apply_decay(a.mmr, a.updated_at, now);
         let b_mmr = apply_decay(b.mmr, b.updated_at, now);
-        let k = if profile_games(&a) < PLACEMENT_GAMES { K_PLACEMENT } else { K_BASE };
+        let k = if profile_games(&a) < PLACEMENT_GAMES {
+            K_PLACEMENT
+        } else {
+            K_BASE
+        };
         let score = match body.result.as_str() {
             "win" => 1.0,
             "loss" => 0.0,
@@ -519,8 +626,11 @@ pub async fn report_ranked(State(state): State<AppState>, headers: HeaderMap, Js
             params![new_b as i64, ow, ol, od, now, opp_user, &queue_id, season],
         )
         .map_err(|e| e.to_string())?;
-        conn.execute("UPDATE ranked_tickets SET used = 1 WHERE ticket IN (?1, ?2)", params![&body.ticket, &body.opponent_ticket])
-            .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE ranked_tickets SET used = 1 WHERE ticket IN (?1, ?2)",
+            params![&body.ticket, &body.opponent_ticket],
+        )
+        .map_err(|e| e.to_string())?;
         let mut pair: Vec<&str> = vec![&body.ticket, &body.opponent_ticket];
         pair.sort_unstable();
         let pair_key = pair.join(":");
@@ -545,7 +655,13 @@ pub async fn report_ranked(State(state): State<AppState>, headers: HeaderMap, Js
             &format!("ranked-{pair_key}-{}", user.id),
             &queue_id,
             "ranked",
-            if body.result == "win" { "win" } else if body.result == "loss" { "loss" } else { "draw" },
+            if body.result == "win" {
+                "win"
+            } else if body.result == "loss" {
+                "loss"
+            } else {
+                "draw"
+            },
             &economy::MatchCounts::default(),
             now,
         );
@@ -556,11 +672,24 @@ pub async fn report_ranked(State(state): State<AppState>, headers: HeaderMap, Js
             &format!("ranked-{pair_key}-{}", opp_user),
             &queue_id,
             "ranked",
-            if body.result == "win" { "loss" } else if body.result == "loss" { "win" } else { "draw" },
+            if body.result == "win" {
+                "loss"
+            } else if body.result == "loss" {
+                "win"
+            } else {
+                "draw"
+            },
             &economy::MatchCounts::default(),
             now,
         );
-        let _ = insert_ledger(&conn, user.id, "ranked_result", &json!({"queue_id": queue_id, "season": season, "result": body.result, "delta": delta}).to_string(), now);
+        let _ = insert_ledger(
+            &conn,
+            user.id,
+            "ranked_result",
+            &json!({"queue_id": queue_id, "season": season, "result": body.result, "delta": delta})
+                .to_string(),
+            now,
+        );
         conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
         let updated = load_profile(&conn, user.id, &queue_id, season).map_err(|e| e.to_string())?;
         Ok((updated, delta))
@@ -575,14 +704,18 @@ pub async fn report_ranked(State(state): State<AppState>, headers: HeaderMap, Js
 }
 
 pub async fn my_rank(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Ok(user) = require_session(&state, &headers) else { return err(StatusCode::UNAUTHORIZED, "not signed in") };
+    let Ok(user) = require_session(&state, &headers) else {
+        return err(StatusCode::UNAUTHORIZED, "not signed in");
+    };
     let now = state.clock.now_ms();
     let season = season_for_ms(&state, now);
     let conn = db(&state);
     let mut out = Vec::new();
     for queue_id in RANKED_QUEUES {
         let _ = ensure_profile(&conn, user.id, queue_id, season, now);
-        let Ok(p) = load_profile(&conn, user.id, queue_id, season) else { continue };
+        let Ok(p) = load_profile(&conn, user.id, queue_id, season) else {
+            continue;
+        };
         let mmr = apply_decay(p.mmr, p.updated_at, now);
         let tier = tier_for(mmr);
         let games = profile_games(&p);
@@ -613,11 +746,17 @@ pub struct ClaimBody {
     pub queue_id: String,
 }
 
-pub async fn claim_reward(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<ClaimBody>) -> Response {
+pub async fn claim_reward(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ClaimBody>,
+) -> Response {
     if let Err(e) = require_origin(&state, &headers) {
         return e.into_response();
     }
-    let Ok(user) = require_session(&state, &headers) else { return err(StatusCode::UNAUTHORIZED, "not signed in") };
+    let Ok(user) = require_session(&state, &headers) else {
+        return err(StatusCode::UNAUTHORIZED, "not signed in");
+    };
     if !RANKED_QUEUES.contains(&body.queue_id.as_str()) {
         return err(StatusCode::BAD_REQUEST, "unknown ranked queue");
     }
@@ -639,7 +778,9 @@ pub async fn claim_reward(State(state): State<AppState>, headers: HeaderMap, Jso
             |r| Ok(ProfileRow { mmr: r.get::<_, i64>(0)? as u32, peak_mmr: r.get::<_, i64>(1)? as u32, wins: r.get::<_, i64>(2)? as u32, losses: r.get::<_, i64>(3)? as u32, draws: r.get::<_, i64>(4)? as u32, updated_at: r.get::<_, i64>(5)? }))
         .optional()
         .unwrap();
-    let Some(p) = profile else { return err(StatusCode::NOT_FOUND, "no ranked profile for that season") };
+    let Some(p) = profile else {
+        return err(StatusCode::NOT_FOUND, "no ranked profile for that season");
+    };
     if profile_games(&p) == 0 {
         return err(StatusCode::BAD_REQUEST, "no games played that season");
     }
@@ -666,7 +807,10 @@ pub async fn claim_reward(State(state): State<AppState>, headers: HeaderMap, Jso
         }
     }
     let sets = state.pool.set_codes();
-    let set_code = sets.get((body.season as usize) % sets.len().max(1)).cloned().unwrap_or_else(|| "FRA".into());
+    let set_code = sets
+        .get((body.season as usize) % sets.len().max(1))
+        .cloned()
+        .unwrap_or_else(|| "FRA".into());
     conn.execute(
         "INSERT INTO packs (user_id, set_code, count) VALUES (?1, ?2, ?3)
          ON CONFLICT(user_id, set_code) DO UPDATE SET count = count + excluded.count",
@@ -688,7 +832,10 @@ pub struct LeaderboardQuery {
     pub season: Option<u32>,
 }
 
-pub async fn leaderboard(State(state): State<AppState>, Query(q): Query<LeaderboardQuery>) -> Response {
+pub async fn leaderboard(
+    State(state): State<AppState>,
+    Query(q): Query<LeaderboardQuery>,
+) -> Response {
     let queue_id = q.queue_id.unwrap_or_else(|| "standard".into());
     if !RANKED_QUEUES.contains(&queue_id.as_str()) {
         return err(StatusCode::BAD_REQUEST, "unknown ranked queue");
@@ -752,7 +899,11 @@ mod tests {
         for (a, b) in [(1200, 1200), (900, 1600), (1700, 900), (1200, 1199)] {
             for score in [1.0, 0.0, 0.5] {
                 let (na, nb, delta) = elo_change(a, b, score, 32.0);
-                assert_eq!(nb as i64, b as i64 - delta as i64, "zero-sum broken for {a} vs {b} score {score}");
+                assert_eq!(
+                    nb as i64,
+                    b as i64 - delta as i64,
+                    "zero-sum broken for {a} vs {b} score {score}"
+                );
                 if score == 1.0 {
                     assert!(delta >= 1);
                 }
@@ -796,11 +947,35 @@ mod tests {
 
     #[test]
     fn bucket_for_premade_and_custom() {
-        let prem = DeckChoice { kind: "premade".into(), premade_id: Some("x".into()), main: None, sideboard: None };
-        let deck = PremadeDeck { id: "x".into(), name: "x".into(), format_ids: vec!["standard".into()], difficulty: "beginner".into(), archetype: "aggro".into(), plan: String::new(), main: vec![], sideboard: vec![] };
+        let prem = DeckChoice {
+            kind: "premade".into(),
+            premade_id: Some("x".into()),
+            main: None,
+            sideboard: None,
+        };
+        let deck = PremadeDeck {
+            id: "x".into(),
+            name: "x".into(),
+            format_ids: vec!["standard".into()],
+            difficulty: "beginner".into(),
+            archetype: "aggro".into(),
+            plan: String::new(),
+            main: vec![],
+            sideboard: vec![],
+        };
         assert_eq!(bucket_for(&prem, Some(&deck)), 0);
-        let main: Vec<crate::config::DeckEntry> = (0..24).map(|i| crate::config::DeckEntry { name: format!("card{i}"), count: 4 }).collect();
-        let custom = DeckChoice { kind: "custom".into(), premade_id: None, main: Some(main), sideboard: None };
+        let main: Vec<crate::config::DeckEntry> = (0..24)
+            .map(|i| crate::config::DeckEntry {
+                name: format!("card{i}"),
+                count: 4,
+            })
+            .collect();
+        let custom = DeckChoice {
+            kind: "custom".into(),
+            premade_id: None,
+            main: Some(main),
+            sideboard: None,
+        };
         assert_eq!(bucket_for(&custom, None), 3);
     }
 }

@@ -26,10 +26,13 @@ impl Default for Config {
 
 impl Config {
     pub fn from_env() -> Self {
-        let origin = std::env::var("SITE_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:8787".to_string());
+        let origin =
+            std::env::var("SITE_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:8787".to_string());
         Self {
             origin,
-            cookie_secure: std::env::var("SITE_COOKIE_SECURE").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false),
+            cookie_secure: std::env::var("SITE_COOKIE_SECURE")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false),
             onboarding_doc: std::env::var("SITE_ONBOARDING_DOC")
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| PathBuf::from("docs/ONBOARDING.md")),
@@ -79,7 +82,10 @@ impl EconomyPool {
     }
 
     /// Cards grouped by rarity for a set, sorted by name for determinism.
-    pub fn pool_for(&self, set_code: &str) -> Option<std::collections::BTreeMap<String, Vec<&PoolCard>>> {
+    pub fn pool_for(
+        &self,
+        set_code: &str,
+    ) -> Option<std::collections::BTreeMap<String, Vec<&PoolCard>>> {
         let set = self.sets.get(set_code)?;
         let mut out: std::collections::BTreeMap<String, Vec<&PoolCard>> = Default::default();
         for c in &set.cards {
@@ -137,7 +143,10 @@ impl PremadeDecks {
     }
 
     pub fn for_format(&self, format_id: &str) -> Vec<&PremadeDeck> {
-        self.decks.iter().filter(|d| d.format_ids.iter().any(|f| f == format_id)).collect()
+        self.decks
+            .iter()
+            .filter(|d| d.format_ids.iter().any(|f| f == format_id))
+            .collect()
     }
 
     pub fn by_id(&self, id: &str) -> Option<&PremadeDeck> {
@@ -153,7 +162,9 @@ pub struct Clock {
 
 impl Clock {
     pub fn fixed(ms: u64) -> Arc<Self> {
-        Arc::new(Self { fixed_ms: Some(AtomicU64::new(ms)) })
+        Arc::new(Self {
+            fixed_ms: Some(AtomicU64::new(ms)),
+        })
     }
 
     pub fn now_ms(&self) -> i64 {

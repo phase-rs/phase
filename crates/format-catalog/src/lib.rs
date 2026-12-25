@@ -85,7 +85,9 @@ pub fn week_index_from_unix(secs: u64) -> u64 {
 }
 
 pub fn week_start_unix(week_index: u64) -> u64 {
-    week_index.saturating_mul(604_800).saturating_sub(3 * 86_400)
+    week_index
+        .saturating_mul(604_800)
+        .saturating_sub(3 * 86_400)
 }
 
 pub fn season_index_for_week(catalog: &FormatCatalog, week_index: u64) -> u64 {
@@ -229,14 +231,26 @@ fn parse_decimal_cents(raw: &str) -> Result<u32, String> {
         Some((w, f)) => (w, f),
         None => (raw, ""),
     };
-    if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) || frac.len() > 2 || !frac.bytes().all(|b| b.is_ascii_digit()) {
+    if whole.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || frac.len() > 2
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+    {
         return Err(format!("invalid price amount: {raw}"));
     }
-    let whole: u64 = whole.parse().map_err(|_| format!("invalid price amount: {raw}"))?;
+    let whole: u64 = whole
+        .parse()
+        .map_err(|_| format!("invalid price amount: {raw}"))?;
     let frac_val: u64 = match frac.len() {
         0 => 0,
-        1 => frac.parse::<u64>().map_err(|_| format!("invalid price amount: {raw}"))? * 10,
-        _ => frac.parse::<u64>().map_err(|_| format!("invalid price amount: {raw}"))?,
+        1 => {
+            frac.parse::<u64>()
+                .map_err(|_| format!("invalid price amount: {raw}"))?
+                * 10
+        }
+        _ => frac
+            .parse::<u64>()
+            .map_err(|_| format!("invalid price amount: {raw}"))?,
     };
     let cents = whole.saturating_mul(100).saturating_add(frac_val);
     if cents > 10_000_000 {
@@ -246,15 +260,24 @@ fn parse_decimal_cents(raw: &str) -> Result<u32, String> {
 }
 
 fn valid_qualifier(q: &str) -> bool {
-    matches!(q, "common" | "uncommon" | "rare" | "mythic" | "deck" | "default")
+    matches!(
+        q,
+        "common" | "uncommon" | "rare" | "mythic" | "deck" | "default"
+    )
 }
 
 pub fn parse_price_shorthand(input: &str) -> Result<PriceCapDraft, String> {
     let mut out = PriceCapDraft::default();
     let mut tokens = input.split_whitespace();
-    let first = tokens.next().ok_or_else(|| "empty price shorthand".to_string())?;
+    let first = tokens
+        .next()
+        .ok_or_else(|| "empty price shorthand".to_string())?;
     if let Some(slug) = first.strip_prefix("f:") {
-        if slug.is_empty() || !slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        if slug.is_empty()
+            || !slug
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
             return Err(format!("invalid format slug: {slug}"));
         }
         out.slug = Some(slug.to_string());
@@ -315,11 +338,25 @@ mod tests {
             assert!(!f.description.is_empty());
         }
         // Endstep originals are present and marked as such somewhere in sources.
-        for id in ["heirloom", "penny-dreadful", "tribal-apocalypse", "momir-basic", "winston-draft", "forgetful-fish", "artisan"] {
+        for id in [
+            "heirloom",
+            "penny-dreadful",
+            "tribal-apocalypse",
+            "momir-basic",
+            "winston-draft",
+            "forgetful-fish",
+            "artisan",
+        ] {
             let f = cat.format(id).unwrap_or_else(|| panic!("missing {id}"));
-            assert!(f.sources.iter().any(|s| s == "gatherling" || s == "usual" || s == "endstep"));
+            assert!(f
+                .sources
+                .iter()
+                .any(|s| s == "gatherling" || s == "usual" || s == "endstep"));
         }
-        assert!(cat.formats.iter().any(|f| f.sources.iter().any(|s| s == "endstep")));
+        assert!(cat
+            .formats
+            .iter()
+            .any(|f| f.sources.iter().any(|s| s == "endstep")));
     }
 
     #[test]
@@ -354,7 +391,10 @@ mod tests {
         let mut interest = BTreeMap::new();
         interest.insert(chosen.id.clone(), cat.floor_opt_ins);
         let with_floor = schedule_week(&cat, 500, &interest);
-        assert!(with_floor.slots.iter().any(|s| s.format_id == chosen.id && s.floor));
+        assert!(with_floor
+            .slots
+            .iter()
+            .any(|s| s.format_id == chosen.id && s.floor));
         assert_eq!(with_floor.slots.len(), cat.slots_per_week);
     }
 
@@ -385,7 +425,10 @@ mod tests {
         assert_eq!(flat.slug.as_deref(), Some("heirloom"));
         assert_eq!(flat.usd.get("default"), Some(&100));
         assert_eq!(flat.tix.get("default"), Some(&10));
-        let rich = parse_price_shorthand("f:heirloom usd<=1 tix<=0.10 usd.mythic<=2 tix.mythic<=0.20 usd.deck<=20").unwrap();
+        let rich = parse_price_shorthand(
+            "f:heirloom usd<=1 tix<=0.10 usd.mythic<=2 tix.mythic<=0.20 usd.deck<=20",
+        )
+        .unwrap();
         assert_eq!(rich.usd.get("mythic"), Some(&200));
         assert_eq!(rich.tix.get("mythic"), Some(&20));
         assert_eq!(rich.usd.get("deck"), Some(&2000));

@@ -5,7 +5,8 @@ use phase_site::{config::Config, db, router, AppState};
 #[tokio::main]
 async fn main() {
     let bind = std::env::var("SITE_BIND").unwrap_or_else(|_| "127.0.0.1:8787".to_string());
-    let db_path = std::env::var("SITE_DB").unwrap_or_else(|_| "data/site/phase-site.sqlite3".to_string());
+    let db_path =
+        std::env::var("SITE_DB").unwrap_or_else(|_| "data/site/phase-site.sqlite3".to_string());
     if let Some(parent) = std::path::Path::new(&db_path).parent() {
         let _ = std::fs::create_dir_all(parent);
     }

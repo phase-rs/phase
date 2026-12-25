@@ -72,7 +72,10 @@ impl ShareResult {
         if self.kind != "result" {
             return Err("unsupported share kind".into());
         }
-        if self.format.trim().is_empty() || self.format.chars().count() > 80 || self.format.chars().any(|c| c.is_control()) {
+        if self.format.trim().is_empty()
+            || self.format.chars().count() > 80
+            || self.format.chars().any(|c| c.is_control())
+        {
             return Err("format is required and must be at most 80 visible characters".into());
         }
         if !matches!(self.result.as_str(), "win" | "loss" | "draw" | "complete") {
@@ -89,14 +92,21 @@ impl ShareResult {
 
 pub fn encode_share(payload: &ShareResult) -> Result<String, String> {
     payload.validate()?;
-    let json = serde_json::to_vec(payload).map_err(|_| "share payload could not be encoded".to_string())?;
+    let json = serde_json::to_vec(payload)
+        .map_err(|_| "share payload could not be encoded".to_string())?;
     if json.len() > MAX_JSON_LEN {
         return Err("share payload is too large".into());
     }
     let mut enc = ZlibEncoder::new(Vec::new(), Compression::best());
-    enc.write_all(&json).map_err(|_| "share payload could not be compressed".to_string())?;
-    let compressed = enc.finish().map_err(|_| "share payload could not be compressed".to_string())?;
-    let token = format!("{SHARE_PREFIX}{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(compressed));
+    enc.write_all(&json)
+        .map_err(|_| "share payload could not be compressed".to_string())?;
+    let compressed = enc
+        .finish()
+        .map_err(|_| "share payload could not be compressed".to_string())?;
+    let token = format!(
+        "{SHARE_PREFIX}{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(compressed)
+    );
     if token.len() > MAX_TOKEN_LEN {
         return Err("share token would be too large".into());
     }
@@ -107,7 +117,9 @@ pub fn decode_share(token: &str) -> Result<ShareResult, String> {
     if token.len() > MAX_TOKEN_LEN || token.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("share token is malformed".into());
     }
-    let body = token.strip_prefix(SHARE_PREFIX).ok_or_else(|| "unsupported share token prefix".to_string())?;
+    let body = token
+        .strip_prefix(SHARE_PREFIX)
+        .ok_or_else(|| "unsupported share token prefix".to_string())?;
     let compressed = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(body)
         .map_err(|_| "share token is not valid base64url".to_string())?;
@@ -116,11 +128,14 @@ pub fn decode_share(token: &str) -> Result<ShareResult, String> {
     }
     let mut decoder = ZlibDecoder::new(&compressed[..]).take(MAX_JSON_LEN as u64 + 1);
     let mut json = Vec::new();
-    decoder.read_to_end(&mut json).map_err(|_| "share token could not be decompressed".to_string())?;
+    decoder
+        .read_to_end(&mut json)
+        .map_err(|_| "share token could not be decompressed".to_string())?;
     if json.len() > MAX_JSON_LEN {
         return Err("share payload is too large".into());
     }
-    let payload: ShareResult = serde_json::from_slice(&json).map_err(|_| "share payload is invalid".to_string())?;
+    let payload: ShareResult =
+        serde_json::from_slice(&json).map_err(|_| "share payload is invalid".to_string())?;
     payload.validate()?;
     Ok(payload)
 }
@@ -154,7 +169,11 @@ fn share_summary(p: &ShareResult) -> String {
     parts.join(" · ")
 }
 
-pub async fn create_share(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<ShareInput>) -> Response {
+pub async fn create_share(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<ShareInput>,
+) -> Response {
     if let Err(e) = require_origin(&state, &headers) {
         return e.into_response();
     }
@@ -182,7 +201,11 @@ pub async fn create_share(State(state): State<AppState>, headers: HeaderMap, Jso
             Ok(v) => v,
             Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
         },
-        date: if input.date.trim().is_empty() { day_string(now) } else { input.date.trim().to_string() },
+        date: if input.date.trim().is_empty() {
+            day_string(now)
+        } else {
+            input.date.trim().to_string()
+        },
         site: origin.clone(),
     };
     match encode_share(&payload) {
@@ -240,7 +263,11 @@ fn crc32(data: &[u8]) -> u32 {
     for &b in data {
         crc ^= b as u32;
         for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
         }
     }
     !crc
@@ -284,7 +311,15 @@ impl Canvas {
         }
     }
 
-    fn text(&mut self, x: usize, y: usize, scale: usize, text: &str, color: [u8; 3], max_chars: usize) -> usize {
+    fn text(
+        &mut self,
+        x: usize,
+        y: usize,
+        scale: usize,
+        text: &str,
+        color: [u8; 3],
+        max_chars: usize,
+    ) -> usize {
         let mut cx = x;
         for ch in text.chars().take(max_chars) {
             let up = ch.to_ascii_uppercase();
@@ -361,12 +396,15 @@ fn render_og_png(payload: &ShareResult) -> Vec<u8> {
         c.text(60, y, 3, &meta, text, 38);
         y += 44;
     }
-    let sub = [payload.opponent.as_ref().map(|o| format!("VS {o}")), Some(payload.date.clone())]
-        .into_iter()
-        .flatten()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
+    let sub = [
+        payload.opponent.as_ref().map(|o| format!("VS {o}")),
+        Some(payload.date.clone()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(" · ");
     if !sub.is_empty() {
         c.text(60, y, 3, &sub, muted, 38);
     }
@@ -383,7 +421,11 @@ fn render_og_png(payload: &ShareResult) -> Vec<u8> {
     c.rect(932, 168, 44, 44, [43, 50, 60]);
 
     // Footer origin.
-    let origin = payload.site.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
+    let origin = payload
+        .site
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/');
     c.text(60, h - 54, 2, origin, muted, 60);
 
     // Encode scanlines + zlib.
@@ -411,7 +453,13 @@ fn render_og_png(payload: &ShareResult) -> Vec<u8> {
 pub async fn share_png(State(_state): State<AppState>, Path(token): Path<String>) -> Response {
     let payload = match decode_share(&token) {
         Ok(p) => p,
-        Err(_) => return (StatusCode::NOT_FOUND, Json(json!({"error": "invalid result link"}))).into_response(),
+        Err(_) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "invalid result link"})),
+            )
+                .into_response()
+        }
     };
     let png = render_og_png(&payload);
     (
