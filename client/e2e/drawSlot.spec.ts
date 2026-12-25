@@ -585,11 +585,11 @@ test.describe("an enlarged rail on a phone held upright", () => {
 // The other widgets that can be moved and hold buttons. (The stack panel has limits of its own.)
 const hudAt = (table: "oneVsOne" | "multiplayer", offset: object) => ({ opponentHudByTableSize: { [table]: offset } });
 for (const widget of [
-  { name: "the player's piles", zone: "playerPiles", width: 1920, seats: 2, at: (offset: object) => ({ widgets: { playerPiles: offset } }), off: { dx: -900, dy: 900 }, within: { dx: 60, dy: -60 } },
+  { name: "the player's piles", zone: "playerPiles", width: 1920, seats: 2, at: (offset: object) => ({ widgets: { playerPiles: offset } }), off: { dx: -900, dy: 900 }, within: { dx: 60, dy: -60 }, dockMoves: "[data-flex-zone='playerPiles']" },
   { name: "the opponent's piles", zone: "opponentPiles", width: 1920, seats: 2, at: (offset: object) => ({ widgets: { opponentPiles: offset } }), off: { dx: 900, dy: 2000 }, within: { dx: -60, dy: 60 } },
   { name: "the opponent's HUD", zone: "opponentHud", width: 1920, seats: 2, at: (offset: object) => hudAt("oneVsOne", offset), off: { dx: 2500, dy: 0 }, within: { dx: 60, dy: 40 }, plate: true },
   { name: "the opponents' tabs", zone: "opponentHud", width: 1920, seats: 3, at: (offset: object) => hudAt("multiplayer", offset), off: { dx: 2500, dy: 1500 }, within: { dx: 0, dy: 40 } },
-  { name: "the stacked player HUD", zone: "playerHud", width: 900, seats: 2, at: (offset: object) => ({ widgets: { playerHud: offset } }), off: { dx: 2500, dy: 900 }, within: { dx: 0, dy: -40 }, dockMoves: "[data-player-hud-anchor]" },
+  { name: "the stacked player HUD", zone: "playerHud", width: 900, seats: 2, at: (offset: object) => ({ widgets: { playerHud: offset } }), off: { dx: 2500, dy: 900 }, within: { dx: 0, dy: -40 }, plate: true },
 ]) {
   test.describe(widget.name, () => {
     const open = async (page: Page, preferences: Record<string, unknown>) => {
@@ -598,7 +598,7 @@ for (const widget of [
       await expect(page.locator("[data-hand-card]")).toHaveCount(7);
     };
 
-    // An idle opponent's plate is no button yet (it is one when they can be targeted): it is checked itself.
+    // An idle plate is no button yet (it is one when its player can be targeted): it is checked itself.
     if (widget.plate) test("saved off the screen, has its plate on the board", async ({ page }) => {
       await open(page, { flexLayout: widget.at(widget.off) });
       const plate = page.locator(`[data-flex-zone='${widget.zone}'] [data-hud-plate]`);
@@ -625,7 +625,7 @@ for (const widget of [
       expect(reached).toBe(true);
       expect(await scrolledBoxes(page)).toEqual([]);
       if (!widget.dockMoves) return;
-      // The HUD's row can move during play with nothing resizing: focus entering it fits it again.
+      // A widget's dock can move during play with nothing resizing (a HUD's row): focus entering it fits it again.
       await page.evaluate(() => (document.activeElement as HTMLElement).blur());
       await page.addStyleTag({ content: `${widget.dockMoves} { translate: 0 200px; }` });
       reached = null;
