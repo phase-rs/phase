@@ -1274,11 +1274,13 @@ it("bursts on the life total itself when no card flies to it", () => {
   document.body.appendChild(plate);
   const style = usePreferencesStore.getState().cardAnimationStyle;
   onTestFinished(() => { usePreferencesStore.setState({ cardAnimationStyle: style }); });
-  const burstAt = (style: "webgl" | "classic") => {
+  const burstAt = (style: "webgl" | "classic", from: "stack" | "battlefield") => {
     usePreferencesStore.setState({ cardAnimationStyle: style });
     seed(gameState(damageSource), gameState(damageSource));
     const card = document.createElement("div");
-    card.setAttribute("data-stack-entry", String(X));
+    if (from === "stack") card.setAttribute("data-stack-entry", String(X));
+    // Away from the life total, so a burst left at the card shows.
+    card.getBoundingClientRect = () => new DOMRect(10, 600, 60, 84);
     const at: number[][] = [];
     const recorder = recordingClassic([], () => card);
     const classic: ClassicPresenter = {
@@ -1296,9 +1298,12 @@ it("bursts on the life total itself when no card flies to it", () => {
     return at;
   };
 
-  expect(burstAt("webgl")).toEqual([[200, 220]]);
+  expect(burstAt("webgl", "stack")).toEqual([[200, 220]]);
+  expect(burstAt("classic", "stack")).toEqual([[200, 220]]);
   // A card that does swing stops short of the total, and bursts where it stops.
-  expect(burstAt("classic")).not.toEqual([[200, 220]]);
+  const swung = burstAt("classic", "battlefield");
+  expect(swung).toHaveLength(1);
+  expect(swung).not.toEqual([[200, 220]]);
 });
 
 describe("commit-owned spell landing", () => {
