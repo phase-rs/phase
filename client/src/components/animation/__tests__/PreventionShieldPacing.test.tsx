@@ -437,6 +437,31 @@ describe("prevention shield pacing", () => {
     expect(samples.at(-1)!.cues).toEqual([]);
   });
 
+  it.each([100, 130, 180, 240])("gives each of three hits with streaks its time, %i ms apart", (apart) => {
+    const { container } = render(<PreventionShieldLayer />);
+    const samples: Sample[] = [];
+    for (let at = 0; at <= 3000; at += 10) {
+      if (at <= 2 * apart && at % apart === 0) act(() => usePreventionCues.getState().show({
+        target: { Player: 1 }, hit: at / apart, holdMs: HOLD_MS, at: { x: 200, y: 200 }, underBar: true,
+        amount: at / apart + 1, froms: [{ x: 0, y: 0 }], size: 76, sideBySide: true, speed: 1,
+      }));
+      act(() => { vi.advanceTimersByTime(0); });
+      samples.push(sampleStore(container, at));
+      act(() => { vi.advanceTimersByTime(10); });
+    }
+    for (const wanted of [1, 2, 3]) {
+      let run = 0;
+      let longest = 0;
+      for (const { readable } of samples) {
+        run = readable.some(({ amount }) => amount === wanted) ? run + 10 : 0;
+        longest = Math.max(longest, run);
+      }
+      expect(longest).toBeGreaterThanOrEqual(PREVENTION_READ_MS);
+    }
+    expect(samples.every(({ readable }) => readable.length <= 2)).toBe(true);
+    expect(samples.at(-1)!.cues).toEqual([]);
+  });
+
   it("shows fog_two_targets' shields on their own landings, the player's second after the first has gone", () => {
     const steps = stepsFor("fog_two_targets");
     expect(steps).toHaveLength(3);

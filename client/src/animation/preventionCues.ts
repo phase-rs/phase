@@ -10,7 +10,7 @@ export const PREVENTION_SHIELD_MS = 800;
 export const PREVENTION_STREAK_MS = 180;
 /** A shield starts to fade at this share of its time. */
 export const PREVENTION_SHIELD_FADE = 0.8;
-/** Every amount stands at least this long before another takes its place, at normal speed. */
+/** Every amount is up at least this long at a stretch, at normal speed: at once, or in a turn it is given later. */
 export const PREVENTION_READ_MS = 250;
 /** How much longer the newest shield stands than the last one beside it, at normal speed. */
 const OUTLASTS_MS = 100;
@@ -83,7 +83,8 @@ export const usePreventionCues = create<PreventionCueStore>((set) => ({
       return { cues: [...cues, placed(stampsAt, here.filter(({ side }) => side === "left"), own[0]!.side)] };
     }
     // Earlier hits' amounts nobody had time to read: they keep their turns, beside this shield or, where two don't fit, before it.
-    const unread = here.filter((other) => other.stampsAt + readMs > lands).sort((a, b) => a.stampsAt - b.stampsAt);
+    // One on the left has to make room now, so it is read only if it already was, not by the time a streak arrives.
+    const unread = here.filter((other) => other.stampsAt + readMs > (other.side === "left" ? now : lands)).sort((a, b) => a.stampsAt - b.stampsAt);
     if (!unread.length) return { cues: [...cues, placed(lands, [])] };
     const side = cue.sideBySide ? "left" : undefined;
     let turn = lands;
