@@ -1,4 +1,4 @@
-import { endsDamage, withPreventedHits } from "./preventedHits.ts";
+import { endsDamage, shareShieldTime, withPreventedHits } from "./preventedHits.ts";
 import type { GameEvent, GameState, ReportedLife } from "../adapter/types";
 import type { AnimationEvent, AnimationStep, CardAnimationStyle, PacingCategory, StepEffect } from "./types";
 import {
@@ -1462,6 +1462,7 @@ export function normalizeEvents(
     steps.push({ effects: [effect], duration: effect.duration });
   }
 
+  shareShieldTime(steps);
   const drawPace = options?.skipDrawMotion ? 0 : pacingMultipliers.effects;
   for (const step of steps) {
     for (const effect of step.effects) {

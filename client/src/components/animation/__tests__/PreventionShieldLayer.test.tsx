@@ -2,7 +2,8 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 
-import { PREVENTION_SHIELD_MS, usePreventionCues } from "../../../animation/preventionCues.ts";
+import type { TargetRef } from "../../../adapter/types.ts";
+import { PREVENTION_SHIELD_FADE, PREVENTION_SHIELD_MS, usePreventionCues } from "../../../animation/preventionCues.ts";
 import * as slams from "../CardSlamAnimation.tsx";
 import { PreventionShieldLayer } from "../PreventionShieldLayer.tsx";
 
@@ -19,7 +20,10 @@ afterEach(() => {
 describe("PreventionShieldLayer", () => {
   it("shows the amount prevented and then takes the shield away", () => {
     const { container } = render(<PreventionShieldLayer />);
-    act(() => usePreventionCues.getState().show({ at: { x: 10, y: 10 }, underBar: false, amount: 3, froms: [], size: 60, speed: 1, waitMs: 0 }));
+    act(() => usePreventionCues.getState().show({
+      target: { Player: 1 }, holdMs: PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE,
+      at: { x: 10, y: 10 }, underBar: false, amount: 3, froms: [], size: 60, speed: 1,
+    }));
     expect(screen.getByText("3")).toBeInTheDocument();
     expect(container.querySelector("[data-prevention-shield] [data-prevention-strike]")).not.toBeNull();
 
@@ -27,26 +31,69 @@ describe("PreventionShieldLayer", () => {
     expect(screen.queryByText("3")).not.toBeInTheDocument();
   });
 
-  it("keeps a waiting shield invisible until its turn and removes it after its own time", () => {
+  it("keeps a waiting shield invisible until its turn, replaces the first when it stamps, and removes it after its own time", () => {
     const { container } = render(<PreventionShieldLayer />);
-    const waitMs = PREVENTION_SHIELD_MS * 0.8;
-    act(() => usePreventionCues.getState().show({ at: { x: 10, y: 10 }, underBar: false, amount: 2, froms: [], size: 60, speed: 1, waitMs }));
-    const shield = () => container.querySelector<HTMLElement>("[data-prevention-shield]");
-    expect(shield()!.style.opacity).toBe("0");
+    const target: TargetRef = { Player: 1 };
+    const holdMs = PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE;
+    const show = (amount: number) => usePreventionCues.getState().show({
+      target, holdMs, at: { x: 10, y: 10 }, underBar: false, amount, froms: [], size: 60, speed: 1,
+    });
+    const cues = () => usePreventionCues.getState().cues;
+    const shields = () => [...container.querySelectorAll<HTMLElement>("[data-prevention-shield]")];
 
-    act(() => vi.advanceTimersByTime(waitMs));
-    expect(shield()).not.toBeNull();
-    act(() => vi.advanceTimersByTime(PREVENTION_SHIELD_MS - 1));
-    expect(shield()).not.toBeNull();
+    act(() => { show(2); show(3); });
+    expect(cues().map(({ amount, waitMs }) => [amount, waitMs])).toEqual([[2, 0], [3, holdMs]]);
+    const [first, second] = cues();
+    expect(second!.stampsAt).toBe(first!.stampsAt + holdMs);
+    expect(second!.stampsAt).toBeGreaterThan(performance.now());
+    expect(screen.getByText("2")).toBeInTheDocument();
+    expect(screen.getByText("3")).toBeInTheDocument();
+    expect(shields()[1]!.style.opacity).toBe("0");
+
+    act(() => vi.advanceTimersByTime(holdMs - 1));
+    expect(screen.getByText("2")).toBeInTheDocument();
+    expect(screen.getByText("3")).toBeInTheDocument();
+    expect(second!.stampsAt).toBeGreaterThan(performance.now());
+
     act(() => vi.advanceTimersByTime(1));
-    expect(shield()).toBeNull();
+    expect(screen.queryByText("2")).not.toBeInTheDocument();
+    expect(screen.getByText("3")).toBeInTheDocument();
+    expect(cues().map(({ id }) => id)).toEqual([second!.id]);
+    expect(second!.stampsAt).toBeLessThanOrEqual(performance.now());
+
+    act(() => vi.advanceTimersByTime(PREVENTION_SHIELD_MS - 1));
+    expect(screen.getByText("3")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.queryByText("3")).not.toBeInTheDocument();
+  });
+
+  it("does not make two targets wait for each other or take each other's shield away", () => {
+    const { container } = render(<PreventionShieldLayer />);
+    const holdMs = PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE;
+    const show = (target: TargetRef, amount: number) => usePreventionCues.getState().show({
+      target, holdMs, at: { x: 10, y: 10 }, underBar: "Player" in target, amount, froms: [], size: 60, speed: 1,
+    });
+    act(() => { show({ Player: 1 }, 2); show({ Player: 0 }, 3); });
+    const shown = usePreventionCues.getState().cues;
+    expect(shown.map(({ amount, waitMs }) => [amount, waitMs])).toEqual([[2, 0], [3, 0]]);
+    expect(shown[1]!.stampsAt).toBe(shown[0]!.stampsAt);
+    expect(container.querySelectorAll("[data-prevention-shield]")).toHaveLength(2);
+
+    // Both shields stamp, and neither takes the other away.
+    act(() => vi.advanceTimersByTime(1));
+    expect(usePreventionCues.getState().cues.map(({ amount }) => amount)).toEqual([2, 3]);
+    expect(container.querySelectorAll("[data-prevention-shield]")).toHaveLength(2);
   });
 
   it("stands lower with its drop than without one", () => {
     const { container } = render(<PreventionShieldLayer />);
     const topFor = (drop?: number) => {
       act(() => usePreventionCues.setState({
-        cues: [{ id: 1, at: { x: 200, y: 200 }, underBar: false, amount: 3, froms: [], size: 60, speed: 1, waitMs: 0, ...(drop === undefined ? {} : { drop }) }],
+        cues: [{
+          id: 1, target: { Player: 1 }, holdMs: PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE,
+          at: { x: 200, y: 200 }, underBar: false, amount: 3, froms: [], size: 60, speed: 1,
+          waitMs: 0, stampsAt: performance.now(), ...(drop === undefined ? {} : { drop }),
+        }],
       }));
       return parseFloat(container.querySelector<HTMLElement>("[data-prevention-shield]")!.style.top);
     };
@@ -60,7 +107,13 @@ describe("PreventionShieldLayer", () => {
   it("hangs a player's shield under their plate, or above it at the bottom of the screen", () => {
     const { container } = render(<PreventionShieldLayer />);
     const boxAt = (y: number) => {
-      act(() => usePreventionCues.setState({ cues: [{ id: y, at: { x: 200, y }, underBar: true, amount: 3, froms: [], size: 76, speed: 1, waitMs: 0 }] }));
+      act(() => usePreventionCues.setState({
+        cues: [{
+          id: y, target: { Player: 1 }, holdMs: PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE,
+          at: { x: 200, y }, underBar: true, amount: 3, froms: [], size: 76, speed: 1,
+          waitMs: 0, stampsAt: performance.now(),
+        }],
+      }));
       const { top, height } = container.querySelector<HTMLElement>("[data-prevention-shield]")!.style;
       return [parseFloat(top), parseFloat(top) + parseFloat(height)];
     };
@@ -82,7 +135,10 @@ describe("PreventionShieldLayer", () => {
     const painted = vi.spyOn(slams, "paintedSwing").mockReturnValue(copy);
     try {
       const { container } = render(<PreventionShieldLayer />);
-      act(() => usePreventionCues.getState().show({ at: { x: 140, y: 230 }, on: 8, underBar: false, amount: 3, froms: [], size: 60, speed: 1, waitMs: 0 }));
+      act(() => usePreventionCues.getState().show({
+        target: { Object: 8 }, holdMs: PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE,
+        at: { x: 140, y: 230 }, on: 8, underBar: false, amount: 3, froms: [], size: 60, speed: 1,
+      }));
       expect(container.querySelector("[data-prevention-shield]")!.parentElement!.style.transform).toBe("translate(200px, 0px)");
       expect(painted).toHaveBeenCalledWith(card);
     } finally {
@@ -100,7 +156,10 @@ describe("PreventionShieldLayer", () => {
     document.body.append(card);
     try {
       const { container } = render(<PreventionShieldLayer />);
-      act(() => usePreventionCues.getState().show({ at: { x: 140, y: 230 }, on: 7, underBar: false, amount: 3, froms: [], size: 60, speed: 1, waitMs: 0 }));
+      act(() => usePreventionCues.getState().show({
+        target: { Object: 7 }, holdMs: PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE,
+        at: { x: 140, y: 230 }, on: 7, underBar: false, amount: 3, froms: [], size: 60, speed: 1,
+      }));
       const rider = () => container.querySelector("[data-prevention-shield]")!.parentElement!.style.transform;
       expect(rider()).toBe("translate(0px, 0px)");
       left = 60;

@@ -33,7 +33,7 @@ const presentCombatDamage: Choreography = (effect, context) => {
   const band = effect.strikeBand ?? FIXED_SLAM;
   // A fully prevented hit swings like any other, but at contact only its shield shows.
   const hurts = amount > 0;
-  const shield = () => showPreventionShield(context, target, effect.prevented ?? []);
+  const shield = () => showPreventionShield(context, target, effect);
   const pos = classic.damageTargetPosition(target, true);
   // The returning half of an exchange follows its lead's landing and does not swing (the lead's blow is the exchange).
   const lead = landings.pairLead(effect, () => false);
@@ -165,10 +165,10 @@ export const presentDamageDealt: Choreography = (effect, context) => {
   const still = reduceMotion === true;
   // A fully prevented hit still travels; at contact its shield shows and nothing is hurt.
   const hurts = amount > 0;
-  const shield = () => showPreventionShield(context, target, effect.prevented ?? []);
+  const shield = () => showPreventionShield(context, target, effect);
   /** The hit lands with nothing seen on its way, so a streak names the source. */
   const landUnseen = () => {
-    showPreventionShield(context, target, effect.prevented ?? [], [source_id]);
+    showPreventionShield(context, target, effect, [source_id]);
     if (!hurts) return;
     audioManager.playSfx("DamageDealt");
     if (pos && ("Object" in target || showNumber())) classic.spawnFloat(pos, -amount, "#ef4444");

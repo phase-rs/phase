@@ -5,7 +5,8 @@ import { buildGameObject, buildObjectMap } from "../../test/factories/gameObject
 import { buildGameState } from "../../test/factories/gameStateFactory.ts";
 import { COMBAT_STRIKE_BANDS } from "../combatStrike.ts";
 import { normalizeEvents } from "../eventNormalizer.ts";
-import { withPreventedHits } from "../preventedHits.ts";
+import { shareShieldTime, withPreventedHits } from "../preventedHits.ts";
+import { CARD_SLAM_FLIGHT_MS, GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS, type AnimationStep, type StepEffect } from "../types.ts";
 
 const ME: TargetRef = { Player: 0 };
 const OTHER: TargetRef = { Player: 1 };
@@ -488,5 +489,46 @@ describe("prevented hits", () => {
       prevented: [2],
     });
     expect(spell).toMatchObject({ event: { data: { source_id: 7, amount: 1 } }, prevented: [3] });
+  });
+});
+
+describe("shareShieldTime", () => {
+  const damageEffect = (target: TargetRef, prevented: readonly number[]): StepEffect => ({
+    event: { type: "DamageDealt", data: { source_id: 5, target, amount: 0, is_combat: false } },
+    duration: 500,
+    prevented,
+  });
+  const stepOf = (duration: number, ...effects: StepEffect[]): AnimationStep => ({ duration, effects });
+
+  it("leaves shieldMs out when no later shield lands on the target", () => {
+    const only = damageEffect(ME, [3]);
+
+    shareShieldTime([stepOf(500, only)]);
+
+    expect(only).not.toHaveProperty("shieldMs");
+  });
+
+  it("leaves shieldMs out when the later shield is on another target", () => {
+    const here = damageEffect(ME, [3]);
+    const there = damageEffect(OTHER, [4]);
+
+    shareShieldTime([stepOf(500, here), stepOf(500, there)]);
+
+    expect(here).not.toHaveProperty("shieldMs");
+    expect(there).not.toHaveProperty("shieldMs");
+  });
+
+  it("counts a flurry's shields for its player", () => {
+    const flurry: StepEffect = {
+      event: { type: "GroupedDamageFlurry", data: { player_id: 1, source_ids: [3], total_damage: 0, hit_count: 3 } },
+      duration: 500,
+      prevented: [1, 2],
+    };
+    const later = damageEffect(OTHER, [4]);
+
+    shareShieldTime([stepOf(500, flurry), stepOf(500, later)]);
+
+    expect(flurry.shieldMs).toBe((500 + CARD_SLAM_FLIGHT_MS - GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS) / 2);
+    expect(later).not.toHaveProperty("shieldMs");
   });
 });

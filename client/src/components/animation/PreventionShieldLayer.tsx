@@ -6,7 +6,7 @@ import type { ObjectId } from "../../adapter/types.ts";
 import type { Point } from "../../animation/presenters/types.ts";
 import { paintedSwing, travellingCard } from "./CardSlamAnimation.tsx";
 import { permanentSurface } from "./cardVfx/cardAnchors.ts";
-import { PREVENTION_SHIELD_MS, PREVENTION_STREAK_MS, usePreventionCues, type PreventionCue } from "../../animation/preventionCues.ts";
+import { PREVENTION_SHIELD_FADE, PREVENTION_SHIELD_MS, streakMsOf, usePreventionCues, type PreventionCue } from "../../animation/preventionCues.ts";
 
 /** Where the protected card is drawn this frame: its swing's copy, or itself. */
 function cardCentre(id: ObjectId): Point | null {
@@ -28,14 +28,19 @@ const SHIELD = "M50 4 92 18v32c0 28-19 45-42 54C27 95 8 78 8 50V18z";
 function Shield({ cue }: { cue: PreventionCue }) {
   const reduced = useReducedMotion();
   const remove = usePreventionCues((s) => s.remove);
+  const stamp = usePreventionCues((s) => s.stamp);
   // `speed` is the pace multiplier: a slower game holds the shield longer.
-  const streakMs = cue.froms.length ? PREVENTION_STREAK_MS * cue.speed : 0;
+  const streakMs = streakMsOf(cue);
   const shieldMs = PREVENTION_SHIELD_MS * cue.speed;
   const delayMs = cue.waitMs + streakMs;
   useEffect(() => {
-    const timer = setTimeout(() => remove(cue.id), delayMs + shieldMs);
-    return () => clearTimeout(timer);
-  }, [cue.id, remove, delayMs, shieldMs]);
+    const stamps = setTimeout(() => stamp(cue.id), delayMs);
+    const leaves = setTimeout(() => remove(cue.id), delayMs + shieldMs);
+    return () => {
+      clearTimeout(stamps);
+      clearTimeout(leaves);
+    };
+  }, [cue.id, stamp, remove, delayMs, shieldMs]);
 
   const rider = useRef<HTMLDivElement>(null);
   const { at, on } = cue;
@@ -84,7 +89,7 @@ function Shield({ cue }: { cue: PreventionCue }) {
         // It is there on the frame of the hit; only its stamp takes a moment to settle.
         initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 1.5 }}
         animate={reduced ? { opacity: [0, 1, 1, 0] } : { opacity: [0.7, 1, 1, 0], scale: [1.5, 0.94, 1, 1] }}
-        transition={{ delay: delayMs / 1000, duration: shieldMs / 1000, times: reduced ? [0, 0.15, 0.8, 1] : [0, 0.12, 0.8, 1] }}
+        transition={{ delay: delayMs / 1000, duration: shieldMs / 1000, times: [0, reduced ? 0.15 : 0.12, PREVENTION_SHIELD_FADE, 1] }}
       >
         <svg viewBox="0 0 100 108" className="absolute inset-0 h-full w-full drop-shadow-lg">
           <path d={SHIELD} fill="rgba(226,232,240,0.95)" stroke="#fbbf24" strokeWidth={6} />

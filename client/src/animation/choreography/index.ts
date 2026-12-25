@@ -279,7 +279,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
     : undefined;
   const onImpact = event.type === "DamageDealt"
     ? landings.registerHit(effect, () => {
-        showPreventionShield(context, event.data.target, effect.prevented ?? []);
+        showPreventionShield(context, event.data.target, effect);
         if (event.data.amount === 0) return;
         const position = context.classic.damageTargetPosition(event.data.target, event.data.is_combat);
         if (!position) {

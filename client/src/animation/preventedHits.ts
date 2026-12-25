@@ -1,4 +1,5 @@
 import type { CombatState, GameEvent, TargetRef } from "../adapter/types.ts";
+import { damageLandingMs, type AnimationStep, type StepEffect } from "./types.ts";
 
 type DamageDealt = Extract<GameEvent, { type: "DamageDealt" }>;
 type DamagePrevented = Extract<GameEvent, { type: "DamagePrevented" }>;
@@ -178,4 +179,31 @@ export function withPreventedHits(reported: GameEvent[], combat?: CombatState | 
     events.splice(reportIndex, 1, ...alone);
   }
   return { events, prevented };
+}
+
+/** Who the shields of `effect` stand on, or null when it shows none. */
+function shieldTarget({ event, prevented }: StepEffect): TargetRef | null {
+  if (event.type === "DamagePrevented") return event.data.target;
+  if (!prevented?.length) return null;
+  if (event.type === "GroupedDamageFlurry") return { Player: event.data.player_id };
+  return event.type === "DamageDealt" ? event.data.target : null;
+}
+
+/** The shields that land together on a target share the time until the next one lands there, so none is late for its hit. */
+export function shareShieldTime(steps: readonly AnimationStep[]): void {
+  let start = 0;
+  const shields = steps.flatMap(({ effects, duration }) => {
+    const from = start;
+    start += duration;
+    return effects.flatMap((effect) => {
+      const target = shieldTarget(effect);
+      return target ? [{ effect, target, landsAt: from + damageLandingMs(effect, null), count: effect.prevented?.length ?? 1 }] : [];
+    });
+  });
+  for (const { effect, target, landsAt } of shields) {
+    const here = shields.filter((other) => sameTarget(other.target, target));
+    const next = Math.min(...here.filter((other) => other.landsAt > landsAt).map((other) => other.landsAt));
+    const sharing = here.filter((other) => other.landsAt === landsAt).reduce((sum, other) => sum + other.count, 0);
+    if (next < Infinity) effect.shieldMs = (next - landsAt) / sharing;
+  }
 }

@@ -1,16 +1,23 @@
 import { create } from "zustand";
 
-import type { ObjectId } from "../adapter/types.ts";
+import type { ObjectId, TargetRef } from "../adapter/types.ts";
 import type { Point } from "./presenters/types.ts";
+import { sameTarget } from "./preventedHits.ts";
 
 /** How long a shield is on screen, at normal speed. */
 export const PREVENTION_SHIELD_MS = 800;
 /** The streaks reach the target first. */
 export const PREVENTION_STREAK_MS = 180;
+/** A shield starts to fade at this share of its time. */
+export const PREVENTION_SHIELD_FADE = 0.8;
 
 /** One shield over one protected creature or player. */
 export interface PreventionCue {
   id: number;
+  /** Who was protected: a target shows one shield at a time. */
+  target: TargetRef;
+  /** How long it stands before the next shield on its target may take its place. */
+  holdMs: number;
   at: Point;
   /** The protected card: its shield stays on it while it swings or returns. */
   on?: ObjectId;
@@ -24,22 +31,41 @@ export interface PreventionCue {
   froms: Point[];
   size: number;
   speed: number;
-  /** How long the shield waits before it stamps, so shields of one hit land one after another. */
+  /** How long the shield waits for the one before it on its target. */
   waitMs: number;
+  /** When it stamps, on the `performance.now` clock. */
+  stampsAt: number;
 }
 
 interface PreventionCueStore {
   cues: PreventionCue[];
-  show: (cue: Omit<PreventionCue, "id">) => void;
+  show: (cue: Omit<PreventionCue, "id" | "waitMs" | "stampsAt">) => void;
+  /** The shield stamps: it takes the place of the one before it on its target. */
+  stamp: (id: number) => void;
   remove: (id: number) => void;
   clear: () => void;
 }
 
 let nextId = 0;
 
+/** How long the cue's streaks fly before its shield stamps. */
+export const streakMsOf = ({ froms, speed }: Pick<PreventionCue, "froms" | "speed">): number =>
+  froms.length ? PREVENTION_STREAK_MS * speed : 0;
+
 export const usePreventionCues = create<PreventionCueStore>((set) => ({
   cues: [],
-  show: (cue) => set(({ cues }) => ({ cues: [...cues, { ...cue, id: (nextId += 1) }] })),
+  show: (cue) => set(({ cues }) => {
+    const now = performance.now();
+    const streakMs = streakMsOf(cue);
+    const free = cues.filter(({ target }) => sameTarget(target, cue.target)).map(({ stampsAt, holdMs }) => stampsAt + holdMs);
+    const stampsAt = Math.max(now + streakMs, ...free);
+    return { cues: [...cues, { ...cue, id: (nextId += 1), waitMs: stampsAt - streakMs - now, stampsAt }] };
+  }),
+  stamp: (id) => set(({ cues }) => {
+    const stamped = cues.find((cue) => cue.id === id);
+    const left = cues.filter((cue) => !stamped || cue.id >= id || !sameTarget(cue.target, stamped.target));
+    return left.length < cues.length ? { cues: left } : {};
+  }),
   remove: (id) => set(({ cues }) => ({ cues: cues.filter((cue) => cue.id !== id) })),
   clear: () => set(({ cues }) => (cues.length ? { cues: [] } : {})),
 }));

@@ -100,6 +100,8 @@ export interface StepEffect {
   /** The amount of each shield this hit shows, in order. The hit's own amount is what was dealt: 0 when
    *  all of it was prevented, and then it swings but hurts nothing (`withPreventedHits`). */
   prevented?: readonly number[];
+  /** How long each of its shields has before the next one on the same target, before pace; absent when none follows (`shareShieldTime`). */
+  shieldMs?: number;
 }
 
 export interface AnimationStep {
@@ -278,7 +280,7 @@ function latestOf(effects: readonly StepEffect[], ms: (effect: StepEffect) => nu
 
 /** When `effect`'s damage visibly lands, or 0 for an effect that is not damage.
  *  A struck permanent takes as long to reach as a struck player. */
-function damageLandingMs(effect: StepEffect, causeState: GameState | null): number {
+export function damageLandingMs(effect: StepEffect, causeState: GameState | null): number {
   const { event, strikeBand } = effect;
   if (event.type === "DamageDealt" && !("Player" in event.data.target)) {
     return damageFlightMs(event, causeState, strikeBand);
