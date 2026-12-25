@@ -103,9 +103,12 @@ describe("keyword quality drawings", () => {
     }
   });
 
-  it("lets the wide outline reach past the art box, which would cut it off", () => {
-    for (const [keyword, overflow] of [[artifactProtection, "visible"], [redProtection, null], ["Flying", null]] as const) {
-      const { container, unmount } = render(<KeywordMarker keyword={keyword} diamond />);
+  it("lets a wide outline or a lowered shield reach past the art box, which would cut it off", () => {
+    for (const [keyword, diamond, overflow] of [
+      [artifactProtection, false, "visible"], [artifactProtection, true, "visible"],
+      [redProtection, false, null], [{ Protection: { Color: "Black" } }, true, "visible"], ["Flying", true, null],
+    ] as const) {
+      const { container, unmount } = render(<KeywordMarker keyword={keyword} diamond={diamond} />);
       expect(container.querySelector("[data-keyword-icon] svg")!.getAttribute("overflow"), JSON.stringify(keyword)).toBe(overflow);
       unmount();
     }

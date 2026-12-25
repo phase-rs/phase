@@ -23,7 +23,7 @@ export function KeywordMarker({ keyword, diamond }: { keyword: Keyword; diamond:
           ? <path data-marker-frame d="M16 1 31 16 16 31 1 16Z" fill="#080f20" stroke="#f6c453" strokeWidth="2" />
           : <MarkerCircle />}
         <g data-keyword-icon={variant} aria-hidden="true">
-          <svg x={ICON_X} y={ICON_Y} width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 24 24" fill="currentColor" overflow={keywordDrawingOverflows(keyword) ? "visible" : undefined}>
+          <svg x={ICON_X} y={ICON_Y} width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 24 24" fill="currentColor" overflow={keywordDrawingOverflows(keyword) || (diamond && qualityShape) ? "visible" : undefined}>
             <KeywordDrawing keyword={keyword} diamond={diamond} />
           </svg>
         </g>
