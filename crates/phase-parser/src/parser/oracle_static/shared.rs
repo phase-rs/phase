@@ -12,7 +12,7 @@ use crate::parser::oracle_target::{
 use crate::types::ability::AttachmentReferent;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{cost_modifier_caster_scope, CostModifierCasterScope};
-use crate::types::ability::{BlockPairDirection, PlayerScope};
+use crate::types::ability::{BlockPairDirection, PlayerScope, ThisWayCause};
 use crate::types::source_zone::{
     collect_named_zones, prop_zone_truth, source_zone_truth, SourceZoneTruth,
 };
@@ -2762,6 +2762,112 @@ fn parse_compound_spell_and_ability_cost_tax(text: &str) -> Option<Vec<StaticDef
     Some(vec![cast_def, activate_def])
 }
 
+/// The amount and verb that open one clause of a spell's cost modifier:
+/// "{2} less to cast".
+fn parse_spell_cost_change(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            nom_primitives::parse_mana_cost,
+            tag(" "),
+            parse_cast_cost_modifier_verb,
+        ),
+    )
+    .parse(input)
+}
+
+/// CR 601.2f: split "this spell costs {N} less to cast <tail> and {M} less to
+/// cast <tail>" (Dargo, the Shipwrecker; Assassin's Ink) into its two clauses,
+/// each starting at its amount.
+pub(crate) fn parse_conjoined_self_spell_cost_clauses(
+    input: &str,
+) -> OracleResult<'_, (&str, &str)> {
+    let (input, _) = (self_spell_cost_subject, tag("costs ")).parse(input)?;
+    let (input, first) = recognize((parse_spell_cost_change, take_until(" and {"))).parse(input)?;
+    let (input, _) = tag(" and ").parse(input)?;
+    let (input, second) = recognize((parse_spell_cost_change, rest)).parse(input)?;
+    Ok((input, (first, second)))
+}
+
+/// Split "{M} less to cast for each other <tail>" before and after "other ".
+fn parse_cost_change_for_each_other(input: &str) -> OracleResult<'_, &str> {
+    terminated(
+        recognize((parse_spell_cost_change, tag(" for each "))),
+        tag("other "),
+    )
+    .parse(input)
+}
+
+/// CR 601.2f + CR 604.1: a self-spell cost line with two conjoined modifiers is
+/// two statics. `None` when the line doesn't have that shape; no statics when it
+/// does but a half isn't understood, so the line stays unsupported.
+fn parse_conjoined_self_spell_cost_statics(text: &str) -> Option<Vec<StaticDefinition>> {
+    let lower = text.to_lowercase();
+    let (_, (first, second)) = parse_conjoined_self_spell_cost_clauses(&lower).ok()?;
+    let tp = TextPair::new(text, &lower);
+    let second_start = lower.len() - second.len();
+    let first_end = second_start - " and ".len();
+    let first = tp.slice(first_end - first.len(), first_end);
+    let second = tp.slice(second_start, lower.len());
+    Some(type_conjoined_self_spell_cost_halves(text, first, second).unwrap_or_default())
+}
+
+fn type_conjoined_self_spell_cost_halves(
+    text: &str,
+    first: TextPair<'_>,
+    second: TextPair<'_>,
+) -> Option<Vec<StaticDefinition>> {
+    let self_cost_static = |clause: &str| {
+        parse_static_line(&format!("This spell costs {clause}")).filter(|def| {
+            matches!(def.mode, StaticMode::ModifyCost { .. })
+                && def.affected == Some(TargetFilter::SelfRef)
+        })
+    };
+    let mut first_def = self_cost_static(first.original)?;
+    let mut second_def = match parse_cost_change_for_each_other(second.lower) {
+        Ok((tail, head)) => {
+            let tail = second.slice(second.lower.len() - tail.len(), second.lower.len());
+            let def = self_cost_static(&format!("{head}{}", tail.original))?;
+            // "Other" means other than those sacrificed this way. Costs are paid
+            // after the total is locked in (CR 601.2f-h), so this turn's record
+            // never holds them yet and the count needs no exclusion. It isn't
+            // `FilterProp::Another`: that compares object ids, and this card
+            // sacrificed earlier and recast is a new object (CR 400.7).
+            if !counts_sacrificed_this_way(&first_def) || !counts_sacrificed_this_turn(&def) {
+                return None;
+            }
+            def
+        }
+        Err(_) => self_cost_static(second.original)?,
+    };
+    first_def.description = Some(text.to_string());
+    second_def.description = Some(text.to_string());
+    Some(vec![first_def, second_def])
+}
+
+fn counts_sacrificed_this_way(def: &StaticDefinition) -> bool {
+    matches!(
+        &def.mode,
+        StaticMode::ModifyCost {
+            dynamic_count: Some(QuantityRef::FilteredTrackedSetSize {
+                caused_by: Some(ThisWayCause::Sacrificed),
+                ..
+            }),
+            ..
+        }
+    )
+}
+
+fn counts_sacrificed_this_turn(def: &StaticDefinition) -> bool {
+    matches!(
+        &def.mode,
+        StaticMode::ModifyCost {
+            dynamic_count: Some(QuantityRef::SacrificedThisTurn { .. }),
+            ..
+        }
+    )
+}
+
 /// The head of an activated-ability cost clause conjoined to a preceding grant:
 /// "and <kind> abilities <scope> activate cost …". Returns the clause after the
 /// conjunction ("<kind> abilities <scope> activate cost …").
@@ -3074,6 +3180,12 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
     // timing condition. Must precede the single-return fallback, which keeps the
     // cast half and silently drops the "and abilities …" activate half.
     if let Some(defs) = parse_compound_spell_and_ability_cost_tax(&stripped) {
+        return defs;
+    }
+
+    // CR 601.2f: "This spell costs {N} less to cast <tail> and {M} less to cast
+    // <tail>": one static per modifier (Dargo, the Shipwrecker).
+    if let Some(defs) = parse_conjoined_self_spell_cost_statics(&stripped) {
         return defs;
     }
 
