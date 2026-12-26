@@ -731,7 +731,7 @@ fn control_shiko_casts_a_copy_of_bears() {
     );
 }
 
-// --- Cast a copy of a card through the legacy CopySpell -> CastFromZone chain ---
+// --- Cast a copy of a card through the CopySpell -> CastFromZone chain ---
 //
 // CR 707.12: Isochron Scepter copies its imprinted card in exile and casts the
 // copy. Haakon (a creature card) can't be a source on this route, so these rows
@@ -812,7 +812,7 @@ fn isochron_copy(card: Imprint) -> IsochronCopy {
             WaitingFor::OptionalEffectChoice { .. } => {
                 r.act(GameAction::DecideOptionalEffect { accept: true })
             }
-            WaitingFor::CopyRetarget { .. } => {
+            WaitingFor::TargetSelection { .. } => {
                 announced = true;
                 r.act(GameAction::ChooseTarget {
                     target: Some(engine::types::ability::TargetRef::Player(
@@ -840,14 +840,18 @@ struct IsochronCopy {
     r: GameRunner,
     imprint: ObjectId,
     events: Vec<engine::types::events::GameEvent>,
-    /// The copy's announcement walk (`CopyRetarget`) opened.
+    /// The copy's target prompt opened.
     announced: bool,
 }
 
-fn copied(events: &[engine::types::events::GameEvent], original: ObjectId) -> bool {
+/// CR 707.12: the Scepter made a copy of the card named `name`, in exile.
+fn copied(events: &[engine::types::events::GameEvent], name: &str) -> bool {
     events.iter().any(|e| {
-        matches!(e, engine::types::events::GameEvent::SpellCopied { original_id, .. }
-            if *original_id == original)
+        matches!(e, engine::types::events::GameEvent::EffectResolved {
+            kind: engine::types::ability::EffectKind::CopySpell,
+            subject: Some(copy),
+            ..
+        } if copy.name == name && copy.zone == Zone::Exile)
     })
 }
 
@@ -868,9 +872,8 @@ fn copies_left(r: &GameRunner, name: &str, original: ObjectId) -> usize {
         .count()
 }
 
-/// Targeted copy: an admitted copy completes through its announcement walk
-/// (`CopyRetarget`, CopyWalk::Announce). The graveyard-only copy, created in
-/// exile, is refused before that walk opens.
+/// Targeted copy: an admitted copy asks for its target. The graveyard-only copy,
+/// created in exile, is refused before that.
 #[test]
 fn isochron_cannot_cast_a_copy_restricted_to_the_graveyard() {
     let c = isochron_copy(Imprint::Synthetic("Graveyard Shock", GRAVEYARD_ONLY_SHOCK));
@@ -883,7 +886,7 @@ fn isochron_cannot_cast_a_copy_restricted_to_the_graveyard() {
         "reach: the imprint carries the restriction"
     );
     assert!(
-        copied(&c.events, c.imprint),
+        copied(&c.events, &c.r.state().objects[&c.imprint].name),
         "reach: Isochron copied the card"
     );
     assert!(!c.announced, "the refused copy must not be announced");
@@ -896,8 +899,7 @@ fn isochron_cannot_cast_a_copy_restricted_to_the_graveyard() {
     );
 }
 
-/// Untargeted copy (immediate completion, no announcement walk): refused the
-/// same way.
+/// Untargeted copy (no target prompt): refused the same way.
 #[test]
 fn isochron_cannot_cast_an_untargeted_copy_restricted_to_the_graveyard() {
     let c = isochron_copy(Imprint::Synthetic(
@@ -905,7 +907,7 @@ fn isochron_cannot_cast_an_untargeted_copy_restricted_to_the_graveyard() {
         GRAVEYARD_ONLY_INSIGHT,
     ));
     assert!(
-        copied(&c.events, c.imprint),
+        copied(&c.events, &c.r.state().objects[&c.imprint].name),
         "reach: Isochron copied the card"
     );
     assert!(!copy_cast(&c.r), "the copy must not be cast");
@@ -917,19 +919,15 @@ fn isochron_cannot_cast_an_untargeted_copy_restricted_to_the_graveyard() {
     );
 }
 
-/// Provenance: a copy restricted to exile, created in exile, is cast through
-/// its announcement walk.
+/// Provenance: a copy restricted to exile, created in exile, is cast.
 #[test]
 fn isochron_casts_a_copy_restricted_to_exile() {
     let c = isochron_copy(Imprint::Synthetic("Exile Shock", EXILE_ONLY_SHOCK));
     assert!(
-        copied(&c.events, c.imprint),
+        copied(&c.events, &c.r.state().objects[&c.imprint].name),
         "reach: Isochron copied the card"
     );
-    assert!(
-        c.announced,
-        "the copy completed through its announcement walk"
-    );
+    assert!(c.announced, "the copy asked for its target");
     assert!(copy_cast(&c.r), "the exile-origin copy is cast");
     assert_eq!(c.r.state().players[1].life, 18, "the copy dealt 2 damage");
 }
@@ -937,11 +935,11 @@ fn isochron_casts_a_copy_restricted_to_exile() {
 #[test]
 fn control_isochron_casts_a_copy_of_shock() {
     let c = isochron_copy(Imprint::Real("Shock"));
-    assert!(copied(&c.events, c.imprint), "reach: Isochron copied Shock");
     assert!(
-        c.announced,
-        "Shock's copy completed through its announcement walk"
+        copied(&c.events, &c.r.state().objects[&c.imprint].name),
+        "reach: Isochron copied Shock"
     );
+    assert!(c.announced, "Shock's copy asked for its target");
     assert!(copy_cast(&c.r));
     assert_eq!(c.r.state().players[1].life, 18);
 }
@@ -950,7 +948,7 @@ fn control_isochron_casts_a_copy_of_shock() {
 fn control_isochron_casts_an_untargeted_unrestricted_copy() {
     let c = isochron_copy(Imprint::Synthetic("Plain Insight", PLAIN_INSIGHT));
     assert!(
-        copied(&c.events, c.imprint),
+        copied(&c.events, &c.r.state().objects[&c.imprint].name),
         "reach: Isochron copied the card"
     );
     assert!(

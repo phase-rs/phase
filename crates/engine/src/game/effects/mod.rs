@@ -5208,6 +5208,10 @@ fn parent_referent_context(
         return Some(snapshot);
     }
 
+    if let Some(snapshot) = exiled_card_copy_context_from_events(state, events) {
+        return Some(snapshot);
+    }
+
     if let Some(snapshot) = reveal_until_object_context_from_events(events) {
         return Some(snapshot);
     }
@@ -5959,9 +5963,22 @@ fn library_move_metadata_context_from_events(
     moved.next().is_none().then_some(first)
 }
 
+/// CR 707.12 + CR 608.2c: a `CopySpell` that created a copy of an exiled card
+/// introduces that copy as "the copy" of the later instructions.
+fn exiled_card_copy_context_from_events(
+    state: &GameState,
+    events: &[GameEvent],
+) -> Option<CostPaidObjectSnapshot> {
+    let mut copies = copy_spell::exiled_card_copies(events);
+    let copy = state.objects.get(&copies.next()?)?;
+    copies
+        .next()
+        .is_none()
+        .then(|| CostPaidObjectSnapshot::capture(copy, copy.snapshot_for_mana_spent()))
+}
+
 /// CR 707.10 + CR 608.2c: A `CopySpell` that puts a copy onto the stack
-/// introduces a singular object a chained `ParentTarget` consumer (Isochron
-/// Scepter's free cast) binds to.
+/// introduces a singular object that a chained `ParentTarget` consumer binds to.
 fn stack_pushed_object_context_from_events(
     state: &GameState,
     events: &[GameEvent],
@@ -21318,9 +21335,14 @@ pub(crate) fn mandatory_parent_effect_performed(effect: &Effect, events: &[GameE
         // was made" signal. Without this arm CopySpell fell into the `_ => true`
         // default, which claimed a copy always happened and wrongly suppressed
         // the draw on the no-copy branch.
-        Effect::CopySpell { .. } => events
-            .iter()
-            .any(|event| matches!(event, GameEvent::StackPushed { .. })),
+        // CR 707.12: a copy of an exiled card is created in exile, and its completion
+        // event names it.
+        Effect::CopySpell { .. } => {
+            events
+                .iter()
+                .any(|event| matches!(event, GameEvent::StackPushed { .. }))
+                || copy_spell::exiled_card_copies(events).next().is_some()
+        }
         // CR 701.26a: a tap "did anything" iff some permanent became tapped.
         Effect::SetTapState {
             state: TapStateChange::Tap,
@@ -24469,7 +24491,9 @@ fn optional_instruction_is_infeasible(
                     let mut candidate = ability.clone();
                     candidate.set_unpinned_targets(vec![TargetRef::Object(id)]);
                     let mut simulated = state.clone();
+                    // CR 707.12 + CR 704.5e: a copy that can't be cast ceases to exist.
                     cast_from_zone::resolve(&mut simulated, &candidate, &mut Vec::new()).is_ok()
+                        && simulated.objects.contains_key(&id)
                 });
             }
             false

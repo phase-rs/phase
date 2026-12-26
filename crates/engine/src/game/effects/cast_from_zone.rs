@@ -2726,19 +2726,22 @@ fn effective_cast_from_zone_constraint(
     })
 }
 
-/// CR 707.10 + CR 608.2g: A `CopySpell` that put a spell copy onto the stack
-/// (Isochron Scepter / Spellbinder) is not yet cast. A chained `CastFromZone {
-/// ParentTarget, DuringResolution }` completes that cast without moving zones.
+/// CR 707.12 + CR 608.2g: whether the card to cast is an uncast copy that already
+/// is on the stack. The copy of an exiled card (Isochron Scepter, Spellbinder) is
+/// created in exile and cast from there. Earlier versions put it onto the stack
+/// first, and a game saved between that copy and its cast finishes the cast here.
+/// So does a copy whose source the parser doesn't bind to an exiled card (Reversal
+/// of Fortune, Arcane Savant, Niv-Mizzet's Diary).
 fn is_stack_spell_copy(state: &GameState, object_id: ObjectId) -> bool {
     state.objects.get(&object_id).is_some_and(|obj| {
         obj.zone == Zone::Stack && state.stack.iter().any(|entry| entry.id == object_id)
     })
 }
 
-/// CR 707.10 + CR 118.9: Finish casting a spell copy that `CopySpell` already
-/// placed on the stack — emit `SpellCast`, open CR 707.10c retarget selection
-/// when needed, and do not route through `initiate_cast_during_resolution`
-/// (Stack is not a castable origin zone).
+/// CR 707.12 + CR 118.9: Finish casting a copy that an earlier version already
+/// placed on the stack (see `is_stack_spell_copy`) — emit `SpellCast`, open the
+/// target selection when needed, and do not route through
+/// `initiate_cast_during_resolution` (Stack is not a castable origin zone).
 fn cast_stack_spell_copy_during_resolution(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -2795,15 +2798,20 @@ fn cast_stack_spell_copy_during_resolution(
     // synthesis (notably multiple Ripple grants) after the event is recorded.
     crate::game::casting::snapshot_cast_spell_keywords(state, ability.controller, copy_id);
 
-    if crate::game::effects::prepare::open_copy_target_selection(
+    match crate::game::effects::prepare::open_copy_target_selection(
         state,
         copy_id,
         ability.controller,
         None,
-    )
-    .map_err(EffectError::InvalidParam)?
-    {
-        return Ok(());
+    ) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        // CR 601.2c + CR 704.5e: a copy whose targets can't be announced isn't cast, and
+        // ceases to exist.
+        Err(_) => {
+            crate::game::effects::prepare::cleanup_failed_prepared_copy_cast(state, copy_id);
+            return Ok(());
+        }
     }
     // CR 707.12 + CR 601.2i: with no target to announce, the copy is cast now;
     // otherwise it becomes cast when its announcement walk completes.
@@ -5039,45 +5047,31 @@ mod tests {
         );
     }
 
-    /// CR 707.10 + CR 608.2g (issue #4792): Isochron Scepter copies an imprinted
-    /// instant onto the stack, then a chained `CastFromZone { ParentTarget,
-    /// DuringResolution }` completes the free cast. The copy must not be routed
-    /// through `initiate_cast_during_resolution` — Stack is not a castable zone.
-    #[test]
-    fn stack_spell_copy_parent_target_casts_without_zone_move() {
+    /// The state of `state` in such a save: a card with "deals 2 damage to `target`" in exile, its
+    /// uncast copy on the stack, and the instruction that casts the copy.
+    fn exiled_card_with_a_copy_on_the_stack(
+        state: &mut GameState,
+        target: TargetFilter,
+    ) -> (ObjectId, ObjectId, ResolvedAbility) {
         use std::sync::Arc;
 
         use crate::game::effects::copy_spell;
         use crate::types::ability::{
             AbilityDefinition, AbilityKind, CopyRetargetPermission, QuantityExpr,
         };
-        use crate::types::game_state::{StackEntry, StackEntryKind};
 
-        let mut state = make_test_state();
         let scepter_id = ObjectId(5);
-        let target_creature = create_object(
-            &mut state,
-            CardId(99),
-            PlayerId(1),
-            "Grizzly Bears".to_string(),
-            Zone::Battlefield,
-        );
-        {
-            let obj = state.objects.get_mut(&target_creature).unwrap();
-            obj.card_types.core_types.push(CoreType::Creature);
-        }
-
         let imprint_spell = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::DealDamage {
                 amount: QuantityExpr::Fixed { value: 2 },
-                target: TargetFilter::Any,
+                target,
                 damage_source: None,
                 excess: None,
             },
         );
         let imprint_id = create_object(
-            &mut state,
+            state,
             CardId(1),
             PlayerId(0),
             "Shock".to_string(),
@@ -5102,8 +5096,7 @@ mod tests {
             scepter_id,
             PlayerId(0),
         );
-        let mut events = Vec::new();
-        copy_spell::resolve(&mut state, &copy_ability, &mut events).unwrap();
+        copy_spell::resolve(state, &copy_ability, &mut Vec::new()).unwrap();
         let copy_id = state.stack.back().expect("copy on stack").id;
         assert_eq!(state.objects[&copy_id].cast_occurrence, None);
         assert!(state.spells_cast_this_turn_by_player.is_empty());
@@ -5126,6 +5119,33 @@ mod tests {
             scepter_id,
             PlayerId(0),
         );
+        (imprint_id, copy_id, cast_ability)
+    }
+
+    /// CR 608.2g + CR 707.12 (issue #4792): a saved game from before Isochron Scepter made its
+    /// copy in exile can hold the copy on the stack, with its `CastFromZone { ParentTarget,
+    /// DuringResolution }` still to come. The cast completes there. The copy must not be routed
+    /// through `initiate_cast_during_resolution` — Stack is not a castable zone.
+    #[test]
+    fn stack_spell_copy_parent_target_casts_without_zone_move() {
+        use crate::types::game_state::{StackEntry, StackEntryKind};
+
+        let mut state = make_test_state();
+        let target_creature = create_object(
+            &mut state,
+            CardId(99),
+            PlayerId(1),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&target_creature).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+        }
+
+        let (imprint_id, copy_id, cast_ability) =
+            exiled_card_with_a_copy_on_the_stack(&mut state, TargetFilter::Any);
+        let mut events = Vec::new();
         resolve(&mut state, &cast_ability, &mut events).unwrap();
 
         assert_eq!(
@@ -5200,6 +5220,35 @@ mod tests {
                 )
             }),
             "copy spell must remain on the stack after targeting"
+        );
+    }
+
+    /// CR 601.2c + CR 608.2d + CR 704.5e: such a copy without a legal target can't be cast, so an
+    /// optional cast is not offered. A cast that was already offered in the saved game takes the
+    /// copy off the stack instead of leaving it to resolve uncast.
+    #[test]
+    fn stack_spell_copy_without_a_legal_target_ceases_to_exist() {
+        let mut state = make_test_state();
+        let (imprint_id, copy_id, cast_ability) = exiled_card_with_a_copy_on_the_stack(
+            &mut state,
+            TargetFilter::Typed(TypedFilter::creature()),
+        );
+        assert!(crate::game::effects::optional_instruction_is_infeasible(
+            &state,
+            &cast_ability,
+            None
+        ));
+        let mut events = Vec::new();
+        resolve(&mut state, &cast_ability, &mut events).unwrap();
+
+        assert!(state.stack.is_empty(), "{:?}", state.stack);
+        assert!(!state.objects.contains_key(&copy_id));
+        assert_eq!(state.objects[&imprint_id].zone, Zone::Exile);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, GameEvent::SpellCast { .. })),
+            "{events:?}"
         );
     }
 

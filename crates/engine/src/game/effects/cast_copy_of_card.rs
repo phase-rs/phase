@@ -410,8 +410,9 @@ fn tracked_set_binding_from_filter(
 /// `source_id` physically in `Zone::Exile` for `casting::initiate_resolution_election`,
 /// preserving printed characteristics (including `back_face` and characteristic
 /// `replacement_definitions`) and recording its logical cast origin in
-/// `copied_from_zone`.
-fn synthesize_card_copy_for_cast(
+/// `copied_from_zone`. Also makes the copy that a separate instruction casts
+/// (`copy_spell::copy_exiled_card`).
+pub(super) fn synthesize_card_copy_for_cast(
     state: &mut GameState,
     source_id: ObjectId,
     controller: crate::types::player::PlayerId,

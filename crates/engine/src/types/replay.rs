@@ -103,14 +103,22 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// life" names, and checks that life total as the spell resolves (CR 601.2c, CR 608.2c;
 /// Hidetsugu's Second Rite). Earlier formats cast such a spell without a target, and it dealt
 /// its damage to its caster at any life total. `ReplayPlayer` rejects such a recording at the
-/// step that casts the spell, puts a copy of it on the stack, or stops at a prompt while it is
-/// being cast. While no player is a legal target the spell can no longer be cast. A step in
+/// step that casts the spell, puts an uncast copy of it on the stack, or stops at a prompt while
+/// it is being cast. While no player is a legal target the spell can no longer be cast. A step in
 /// which an older recording cast it (Sunforger), was offered it, or stopped for a player who
-/// could cast it is rejected too.
+/// could cast it is rejected too. Version 19 also creates the copy of an exiled card that the
+/// next instruction casts ("you may copy the exiled card. If you do, you may cast the copy",
+/// Spellbinder, Isochron Scepter) in exile (CR 707.12). Earlier formats put that copy onto the
+/// stack first, and left it there if it wasn't cast. `ReplayPlayer` rejects such a recording at
+/// the step that makes the copy; one that declines the copy, or never gets there, replays.
 pub const REPLAY_FORMAT_VERSION: u32 = TARGET_LIFE_CHECK_FORMAT_VERSION;
 
 /// First format version in which "if target player has exactly N life" targets that player.
 pub const TARGET_LIFE_CHECK_FORMAT_VERSION: u32 = 19;
+
+/// First format version in which the copy of an exiled card is made in exile, not on the stack.
+/// Both changes of version 19 share the number.
+pub const EXILE_CARD_COPY_FORMAT_VERSION: u32 = TARGET_LIFE_CHECK_FORMAT_VERSION;
 
 /// First format version in which "that many" after a lone number choice is that number.
 pub const CHOSEN_NUMBER_COUNT_FORMAT_VERSION: u32 = 18;

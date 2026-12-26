@@ -58,7 +58,7 @@ fn drive_isochron_activation(runner: &mut GameRunner, target: engine::types::abi
                     .act(GameAction::DecideOptionalEffect { accept: true })
                     .expect("accept optional copy/cast");
             }
-            WaitingFor::CopyRetarget { .. } => {
+            WaitingFor::TargetSelection { .. } => {
                 runner
                     .act(GameAction::ChooseTarget {
                         target: Some(target.clone()),
@@ -125,7 +125,7 @@ fn isochron_scepter_copies_and_casts_imprinted_instant() {
 /// CR 608.2g + CR 113.2c + CR 702.60b: Isochron's copied spell is cast through
 /// the production `CopySpell` → `CastFromZone { ParentTarget }` reducer path.
 /// Its cast-time snapshot must include Thrumming Stone's Ripple grant so the
-/// synthesized trigger reaches the stack after the copy's retarget choice.
+/// synthesized trigger reaches the stack after the copy's target choice.
 #[test]
 fn isochron_cast_copy_snapshots_thrumming_stone_ripple() {
     let Some(db) = load_db() else {
@@ -167,7 +167,7 @@ fn isochron_cast_copy_snapshots_thrumming_stone_ripple() {
                 runner.act(GameAction::PassPriority).expect("pass priority");
                 None
             }
-            WaitingFor::CopyRetarget { copy_id, .. } => Some(copy_id),
+            WaitingFor::TargetSelection { pending_cast, .. } => Some(pending_cast.object_id),
             other => panic!("unexpected Isochron cast state: {other:?}"),
         })
         .expect("copied Shock must request a target");
@@ -386,10 +386,7 @@ fn isochron_copy_cast_fires_bonus_round_once() {
                     .act(GameAction::DecideOptionalEffect { accept: true })
                     .expect("accept");
             }
-            WaitingFor::CopyRetarget {
-                mode: Some(engine::types::game_state::CopyChoiceMode::Announce),
-                ..
-            } => {
+            WaitingFor::TargetSelection { .. } => {
                 runner
                     .act(GameAction::ChooseTarget {
                         target: Some(engine::types::ability::TargetRef::Player(P1)),
@@ -421,4 +418,94 @@ fn isochron_copy_cast_fires_bonus_round_once() {
         6,
         "the Bolt copy and exactly one Bonus Round copy"
     );
+}
+
+/// CR 707.12: Isochron Scepter copies a card and not a spell, so "whenever you cast or copy an
+/// instant or sorcery spell" (Storm-Kiln Artist's magecraft) triggers for the cast alone, and
+/// "if you would copy a spell one or more times" (Twinning Staff) adds no copy.
+#[test]
+fn copying_the_exiled_card_is_not_copying_a_spell() {
+    let db = load_db().expect("the integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    scenario.add_real_card(P0, "Storm-Kiln Artist", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Twinning Staff", Zone::Battlefield, db);
+    let scepter = scenario.add_real_card(P0, "Isochron Scepter", Zone::Hand, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(scepter).commit();
+    runner.advance_until_stack_empty();
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("imprint Shock");
+    assert_eq!(runner.state().objects[&shock].zone, Zone::Exile);
+
+    let life = runner.life(P1);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: scepter,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Isochron Scepter");
+    drive_isochron_activation(&mut runner, engine::types::ability::TargetRef::Player(P1));
+
+    let treasures = runner
+        .state()
+        .battlefield
+        .iter()
+        .filter(|id| runner.state().objects[id].name == "Treasure")
+        .count();
+    assert_eq!(treasures, 1, "magecraft triggers for the cast only");
+    assert_eq!(life - runner.life(P1), 2, "one copy of Shock");
+    assert_eq!(runner.state().objects[&shock].zone, Zone::Exile);
+}
+
+/// CR 608.2g: casting the copy is the last instruction, and a game saved while that cast asks for
+/// a target, or for the half of a split card, loads again. The exile link is set by hand: the
+/// Scepter itself can't imprint Fire // Ice.
+#[test]
+fn a_game_saved_while_the_copy_is_being_cast_loads() {
+    let db = load_db().expect("the integration card database");
+    for (card, prompt) in [("Shock", "TargetSelection"), ("Fire", "ModalFaceChoice")] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..2 {
+            scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+        }
+        let scepter = scenario.add_real_card(P0, "Isochron Scepter", Zone::Battlefield, db);
+        let exiled = scenario.add_real_card(P0, card, Zone::Exile, db);
+        let mut runner = scenario.build();
+        runner
+            .state_mut()
+            .exile_links
+            .push(engine::types::game_state::ExileLink {
+                source_id: scepter,
+                exiled_id: exiled,
+                kind: engine::types::game_state::ExileLinkKind::TrackedBySource,
+                supplier: None,
+            });
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: scepter,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("activate Isochron Scepter");
+        runner.advance_until_stack_empty();
+        for step in ["copy the card", "cast the copy"] {
+            runner
+                .act(GameAction::DecideOptionalEffect { accept: true })
+                .expect(step);
+        }
+        assert_eq!(runner.state().waiting_for.variant_name(), prompt);
+
+        let saved = serde_json::to_string(runner.state()).expect("save");
+        let loaded: engine::types::game_state::GameState =
+            serde_json::from_str(&saved).expect("load");
+        assert_eq!(loaded.waiting_for, runner.state().waiting_for);
+    }
 }

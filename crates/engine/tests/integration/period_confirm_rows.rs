@@ -14836,8 +14836,8 @@ fn a_payment_source_before_the_positions_differs_refuses() {
     assert!(!predicts(window, &start));
 }
 
-/// CR 601.2i + CR 707.12: a cast copy's stack entry takes its cast occurrence through a recorded
-/// edit, so each performed Isochron repetition's slice re-applies onto its own start.
+/// CR 601.2i + CR 707.12: a cast copy is created in exile and moves to the stack through recorded
+/// commands, so each performed Isochron repetition's slice re-applies onto its own start.
 #[test]
 fn an_isochron_copy_cast_slice_reapplies() {
     use engine::analysis::repetition_delta::{repetition_state_diff, slice_between};
@@ -14863,16 +14863,21 @@ fn an_isochron_copy_cast_slice_reapplies() {
         );
         assert!(
             slice.entries.iter().any(|entry| matches!(&entry.command,
-                Some(ResolvedRulesCommand::StackEntryEdit(edit))
-                    if edit.resulting.ability().is_some_and(|a| a.cast_occurrence.is_some()))),
-            "reach: the copy's entry takes its occurrence by a recorded edit"
+                Some(ResolvedRulesCommand::CopyCreation(copy)) if copy.body.zone == Zone::Exile)),
+            "reach: the copy is created in exile"
         );
         let differing: BTreeSet<String> = repetition_state_diff(&applied, &capture.end)
             .iter()
             .map(ToString::to_string)
             .collect();
         // Allocator marks are set by the caller that measured their strides.
-        assert_eq!(differing, BTreeSet::from(["next_object_id".to_string()]));
+        assert_eq!(
+            differing,
+            BTreeSet::from([
+                "next_logical_zone_change_group_id".to_string(),
+                "next_object_id".to_string()
+            ])
+        );
     }
 }
 

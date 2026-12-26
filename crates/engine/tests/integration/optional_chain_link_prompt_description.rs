@@ -99,7 +99,7 @@ fn optional_prompt_descriptions(runner: &mut GameRunner) -> Vec<Option<String>> 
                     })
                     .expect("answering an optional prompt is legal");
             }
-            WaitingFor::CopyRetarget { .. } => return descriptions,
+            WaitingFor::TargetSelection { .. } => return descriptions,
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return descriptions,
             WaitingFor::Priority { .. } => {
                 runner.act(GameAction::PassPriority).expect("pass priority");
@@ -160,7 +160,7 @@ fn declining_the_cast_the_copy_prompt_still_spends_the_activation_cost() {
                     .act(GameAction::DecideOptionalEffect { accept })
                     .expect("answering an optional prompt is legal");
             }
-            WaitingFor::CopyRetarget { .. } => {
+            WaitingFor::TargetSelection { .. } => {
                 asked_for_a_target = true;
                 runner
                     .act(GameAction::ChooseTarget {

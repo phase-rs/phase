@@ -4,14 +4,19 @@
 //! That engine cast "If target player has exactly 10 life, Hidetsugu's Second Rite deals 10
 //! damage to that player." without a target, and the spell dealt 10 damage to its caster at
 //! any life total. Now it targets a player (CR 601.2c). `TARGET_LIFE_CHECK_FORMAT_VERSION`
-//! refuses an older recording at the step where that matters. How the files were
-//! produced is recorded in `tests/fixtures/second_rite_v0_149_v13.provenance`; never
-//! regenerate them.
+//! refuses an older recording at the step where that matters.
+//!
+//! It also put the copy of an exiled card (Spellbinder, Isochron Scepter) onto the stack before
+//! the copy was cast. Now the copy is made in exile (CR 707.12), and
+//! `EXILE_CARD_COPY_FORMAT_VERSION`, the same number, refuses an older recording at the step
+//! that makes it.
+//!
+//! How the files were produced is recorded in `tests/fixtures/second_rite_v0_149_v13.provenance`;
+//! never regenerate them.
 
 use std::sync::Arc;
 
 use engine::database::{CardDatabase, ComboTable};
-use engine::game::combat::AttackTarget;
 use engine::game::derived_views::derive_views;
 use engine::game::engine::apply;
 use engine::game::replay::{ReplayError, ReplayPlayer};
@@ -19,6 +24,7 @@ use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::{CastChoice, GameAction};
+use engine::types::format::GameFormat;
 use engine::types::game_state::{
     AutoPassRequest, CastOfferKind, CastPaymentMode, GameState, PriorityPassingMode, WaitingFor,
 };
@@ -34,6 +40,10 @@ const CAST: &str = include_str!("../fixtures/second_rite_v0_149_v13_cast.json");
 const HEXPROOF_OPPONENT: &str =
     include_str!("../fixtures/second_rite_v0_149_v13_hexproof_opponent.json");
 const MANUAL_PAYMENT: &str = include_str!("../fixtures/second_rite_v0_149_v13_manual_payment.json");
+const RESOLVE_ALL: &str = include_str!("../fixtures/second_rite_v0_149_v13_resolve_all.json");
+const SPELLBINDER: &str = include_str!("../fixtures/card_copy_v0_149_v13_spellbinder.json");
+const ISOCHRON_SCEPTER: &str =
+    include_str!("../fixtures/card_copy_v0_149_v13_isochron_scepter.json");
 
 const SECOND_RITE: &str = "Hidetsugu's Second Rite";
 
@@ -50,6 +60,23 @@ fn released(recording: &str) -> (ReplayLog, u32) {
     (log, cast as u32)
 }
 
+/// Aegis of the Gods, Spellbinder and Isochron Scepter are not legal in Standard. The released
+/// initializer admitted every deck here in Modern (see the provenance).
+#[test]
+fn every_released_recording_is_a_modern_game() {
+    for recording in [
+        CAST,
+        HEXPROOF_OPPONENT,
+        MANUAL_PAYMENT,
+        RESOLVE_ALL,
+        SPELLBINDER,
+        ISOCHRON_SCEPTER,
+    ] {
+        let log: ReplayLog = serde_json::from_str(recording).expect("decode the recording");
+        assert_eq!(log.header.format_config.format, GameFormat::Modern);
+    }
+}
+
 fn play(log: ReplayLog) -> ReplayPlayer {
     let db = Arc::new(
         CardDatabase::from_integration_fixture().expect("load the integration card database"),
@@ -59,6 +86,11 @@ fn play(log: ReplayLog) -> ReplayPlayer {
 }
 
 fn assert_refused(player: &mut ReplayPlayer, step: u32) {
+    assert_refused_for(player, step, "needed no target");
+}
+
+/// The two changes of version 19 are told apart by `reason`.
+fn assert_refused_for(player: &mut ReplayPlayer, step: u32, reason: &str) {
     let error = player
         .seek(step + 1)
         .expect_err("the recording is refused at this step");
@@ -68,6 +100,7 @@ fn assert_refused(player: &mut ReplayPlayer, step: u32) {
             ReplayError::Desync { index, message }
                 if *index == step
                     && message.contains(&format!("version {TARGET_LIFE_CHECK_FORMAT_VERSION}"))
+                    && message.contains(reason)
         ),
         "{error:?}"
     );
@@ -482,103 +515,153 @@ fn a_cast_that_also_resolves_by_auto_pass_is_refused_at_the_cast() {
     assert_refused(&mut older, cast);
 }
 
-/// Spellbinder ("Imprint — When this Equipment enters, you may exile an instant card from your
-/// hand. Whenever equipped creature deals combat damage to a player, you may copy the exiled
-/// card. If you do, you may cast the copy without paying its mana cost.") played from hand:
-/// Second Rite is imprinted, and Grizzly Bears deals combat damage to P1.
+/// Memory Plunder resolves by Resolve All, which the released writer records as two ordinary
+/// actions: the proposal and P1's consent. The consent stops at the offer to cast Second Rite,
+/// which is no longer made.
 #[test]
-fn a_spellbinder_copy_is_refused_once_it_is_on_the_stack() {
-    let db = shared_card_db().expect("the integration card database");
-    // The copy goes to the chosen player, and only a total of exactly 10 counts: P1 is at 10
-    // after the combat damage, P0 at 20.
-    for (chosen, life) in [(P1, [20, 0]), (P0, [20, 10])] {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain).with_life(P1, 12);
-        for _ in 0..7 {
-            scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
-        }
-        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
-        let spellbinder = scenario.add_real_card(P0, "Spellbinder", Zone::Hand, db);
-        let rite = scenario.add_real_card(P0, SECOND_RITE, Zone::Hand, db);
-        let board = scenario.build().state().clone();
+fn an_offer_reached_by_resolve_all_is_refused_at_the_consent() {
+    let log: ReplayLog = serde_json::from_str(RESOLVE_ALL).expect("decode the released recording");
+    assert_eq!(log.format_version, Some(13), "the released writer's format");
+    assert!(log.resolve_all_boundaries.is_empty());
+    let consent = position(&log, |action| {
+        matches!(action, GameAction::RespondResolveAllConsent { .. })
+    })[0];
+    let mut player = play(log.clone());
+    player.seek(consent).expect("the prefix replays");
+    assert_refused(&mut player, consent);
 
-        let mut state = board.clone();
-        let mut actions = Vec::new();
-        let mut copied_at = None;
-        let mut asked = false;
-        while !matches!(state.waiting_for, WaitingFor::GameOver { .. })
-            && state.phase != Phase::PostCombatMain
-        {
-            assert!(actions.len() < 80, "{:?}", state.waiting_for);
-            let actor = state.waiting_for.acting_player().expect("a decision");
-            let equipped = state.objects[&spellbinder].attached_to.is_some();
-            let action = match &state.waiting_for {
-                WaitingFor::Priority { player: P0 } if state.stack.is_empty() => {
-                    match state.objects[&spellbinder].zone {
-                        Zone::Hand => GameAction::CastSpell {
-                            object_id: spellbinder,
-                            card_id: state.objects[&spellbinder].card_id,
-                            targets: vec![],
-                            payment_mode: Default::default(),
-                        },
-                        _ if !equipped => GameAction::ActivateAbility {
-                            source_id: spellbinder,
-                            ability_index: 0,
-                            payment_mode: Default::default(),
-                        },
-                        _ => PASS,
-                    }
-                }
-                WaitingFor::OptionalEffectChoice { .. } => {
-                    GameAction::DecideOptionalEffect { accept: true }
-                }
-                WaitingFor::EffectZoneChoice { .. } => {
-                    GameAction::SelectCards { cards: vec![rite] }
-                }
-                WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
-                    attacks: vec![(bears, AttackTarget::Player(P1))],
-                    bands: vec![],
-                },
-                WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
-                    assignments: vec![],
-                },
-                WaitingFor::CopyRetarget { .. } => {
-                    asked = true;
-                    GameAction::ChooseTarget {
-                        target: Some(TargetRef::Player(chosen)),
-                    }
-                }
-                WaitingFor::Priority { .. } => PASS,
-                other => panic!("unexpected prompt {other:?}"),
-            };
-            apply(&mut state, actor, action.clone()).expect("a legal action");
-            actions.push((actor, action));
-            let copy_waits = state.stack.iter().any(|entry| {
-                entry.id != rite
-                    && state
-                        .objects
-                        .get(&entry.id)
-                        .is_some_and(|o| o.name == SECOND_RITE)
-            });
-            if copy_waits && copied_at.is_none() {
-                assert!(!asked, "the copy is on the stack before it is cast");
-                copied_at = Some(actions.len() as u32 - 1);
-            }
-        }
-        assert!(asked, "the copy's caster chose a target");
-        assert_eq!(state.objects[&rite].zone, Zone::Exile);
+    let mut current = log;
+    current.format_version = Some(REPLAY_FORMAT_VERSION);
+    let mut player = play(current);
+    let after = player
+        .seek(consent + 1)
+        .expect("the current format replays");
+    assert!(after.stack.is_empty(), "Memory Plunder has resolved");
+    assert!(
+        matches!(after.waiting_for, WaitingFor::Priority { player: P0 }),
+        "{:?}",
+        after.waiting_for
+    );
+}
 
-        let [mut older, mut current] = recorded_from(&board, &actions);
-        let end = current
-            .seek(actions.len() as u32)
-            .expect("the current format");
-        assert_eq!([end.players[0].life, end.players[1].life], life);
-        let copied_at = copied_at.expect("a copy was made");
-        older
-            .seek(copied_at)
-            .expect("the imprint and the combat replay");
-        assert_refused(&mut older, copied_at);
+/// The steps of `log` whose action is `wanted`.
+fn position(log: &ReplayLog, wanted: impl Fn(&GameAction) -> bool) -> Vec<u32> {
+    let steps = (0u32..).zip(&log.actions);
+    steps
+        .filter(|(_, recorded)| wanted(&recorded.action))
+        .map(|(step, _)| step)
+        .collect()
+}
+
+/// The released recording of a copied exiled card, with its answers to "you may": the first one
+/// imprints the card.
+fn released_copy(recording: &str) -> (ReplayLog, Vec<u32>) {
+    let log: ReplayLog = serde_json::from_str(recording).expect("decode the released recording");
+    assert_eq!(log.format_version, Some(13), "the released writer's format");
+    let answers = position(&log, |action| {
+        matches!(action, GameAction::DecideOptionalEffect { .. })
+    });
+    (log, answers)
+}
+
+/// The step at which the older engine put the copy onto the stack, with the frame the current
+/// engine reaches there. Refused also when the recording ends there.
+fn refused_copy(log: &ReplayLog, copied: u32) -> GameState {
+    let mut ends_at_copy = log.clone();
+    ends_at_copy.actions.truncate(copied as usize + 1);
+    for log in [log.clone(), ends_at_copy] {
+        let mut player = play(log);
+        let offer = player.seek(copied).expect("the prefix replays");
+        assert!(
+            matches!(
+                offer.waiting_for,
+                WaitingFor::OptionalEffectChoice { player: P0, .. }
+            ),
+            "{:?}",
+            offer.waiting_for
+        );
+        assert_refused_for(&mut player, copied, "the copy of an exiled card");
     }
+    let mut current = log.clone();
+    current.format_version = Some(REPLAY_FORMAT_VERSION);
+    let after = play(current)
+        .seek(copied + 1)
+        .expect("the current format replays")
+        .clone();
+    assert!(after.stack.is_empty(), "the copy is not on the stack");
+    after
+}
+
+/// Spellbinder imprints Second Rite, and Memnite connects with it. True Believer on both sides
+/// leaves the copy no legal target, so now nothing is offered.
+#[test]
+fn a_spellbinder_copy_is_refused_where_it_is_made() {
+    let (log, answers) = released_copy(SPELLBINDER);
+    let after = refused_copy(&log, answers[1]);
+    assert!(
+        matches!(after.waiting_for, WaitingFor::Priority { player: P0 }),
+        "{:?}",
+        after.waiting_for
+    );
+    let rites = after.objects.values().filter(|o| o.name == SECOND_RITE);
+    assert_eq!(
+        rites.filter(|rite| rite.zone == Zone::Exile).count(),
+        1,
+        "the exiled card, and no copy of it"
+    );
+}
+
+/// Isochron Scepter imprints Lightning Bolt, a spell this version does not change. A declined
+/// copy is the same game as before; an accepted one is refused.
+#[test]
+fn only_an_accepted_isochron_scepter_copy_is_refused() {
+    let (log, answers) = released_copy(ISOCHRON_SCEPTER);
+    let [_, declined, copied, _] = answers[..] else {
+        panic!("imprint, decline, copy, cast: {answers:?}");
+    };
+    let mut player = play(log.clone());
+    let after = player
+        .seek(declined + 1)
+        .expect("a recording that declines the copy replays");
+    assert!(after.stack.is_empty());
+
+    let after = refused_copy(&log, copied);
+    assert!(
+        matches!(
+            after.waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ),
+        "{:?}",
+        after.waiting_for
+    );
+}
+
+/// Arcane Bombardment ("… exile an instant or sorcery card at random from your graveyard. Then
+/// copy each card exiled with this enchantment. You may cast any number of the copies without
+/// paying their mana costs.") still puts the copy onto the stack, in every format. That copy of
+/// Second Rite already has the ability that needs a target, so it is refused there.
+#[test]
+fn an_uncast_copy_on_the_stack_is_refused() {
+    let db = shared_card_db().expect("the integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Arcane Bombardment", Zone::Battlefield, db);
+    let rite = scenario.add_real_card(P0, SECOND_RITE, Zone::Graveyard, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(bolt).target_player(P1).commit();
+
+    let [mut older, mut current] = recorded_from(runner.state(), &[(P0, PASS), (P1, PASS)]);
+    let after = current.seek(2).expect("the current format replays");
+    assert_eq!(after.objects[&rite].zone, Zone::Exile);
+    let copies = after.stack.iter().filter(|entry| {
+        let object = after.objects.get(&entry.id);
+        object.is_some_and(|object| object.name == SECOND_RITE)
+    });
+    assert_eq!(copies.count(), 1, "reach: the copy is on the stack");
+    older.seek(1).expect("the first pass replays");
+    assert_refused(&mut older, 1);
 }
 
 /// A recording made now holds the target and replays to the end.
