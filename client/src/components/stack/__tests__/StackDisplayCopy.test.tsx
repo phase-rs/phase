@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent, GameObject, GameState, StackDisplayGroup, StackEntry as StackEntryType, TargetRef } from "../../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../../adapter/types.ts";
+import { stackSlideWaitMs } from "../../../animation/boardMotion.ts";
 import { StackDisplay } from "../StackDisplay.tsx";
 import { abandonPendingDispatches, processRemoteUpdate } from "../../../game/dispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
@@ -759,6 +760,63 @@ describe("a copy arriving with the animations off", () => {
 });
 
 describe("Twinning Staff copies joining Train of Thought's existing copies", () => {
+  it("reserves one row for Opt while the middle Train of Thought copy is flying", async () => {
+    await replicatedTrainOfThought(2);
+    await waitFor(() => expect(peelFlights).toHaveLength(1));
+    await landPeel(peelFlights[0]);
+    const [first, , flying, top] = await receiveTrainCopies(4, 2);
+    await waitFor(() => expect(peelFlights).toHaveLength(2));
+    expect(cardAt(flying)).toHaveAttribute("data-copy-peel", "flying");
+    const liveRows = () => [...document.querySelectorAll("[data-stack-entry]:not([data-stack-departing])")];
+    const trainRows = [TRAIN, first, flying, top].map(cardAt);
+    expect(liveRows()).toEqual(trainRows);
+
+    const pile = cardAt(TRAIN).parentElement!;
+    const pileHeight = Number.parseFloat(pile.style.height);
+    const rowHeight = Number.parseFloat(cardAt(top).style.top) - Number.parseFloat(cardAt(flying).style.top);
+    expect(rowHeight).toBeGreaterThan(0);
+    const opt = 90;
+    const optCard = 5;
+    const cast: GameEvent = { type: "SpellCast", data: { object_id: opt, card_id: optCard, controller: 0 } };
+    const pre = useGameStore.getState().gameState!;
+    const next = snapshot(gameState(
+      [...pre.stack, buildStackEntry({
+        id: opt, source_id: opt, controller: 0,
+        kind: { type: "Spell", data: { card_id: optCard, actual_mana_spent: 1 } },
+      })],
+      [...Object.values(pre.objects), gameObjectFactory.withId(opt).named("Opt").instant()
+        .params({ card_id: optCard, zone: "Stack" }).build()],
+      {},
+      [...pre.derived!.stack_display_groups!, group(opt, opt)],
+    ));
+
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute("data-testid") === "stack-panel"
+        ? new DOMRect(200, 100, 240, 400)
+        : originalRect.call(this);
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // Stage the next snapshot without committing it, so only the reservation can add room.
+      act(() => {
+        const animation = useAnimationStore.getState();
+        animation.setAnimationNewState(next.state);
+        animation.enqueueSteps([{ effects: [{ event: cast, duration: 0, boardFlightPacing: 1 }], duration: 0 }], next.seq);
+      });
+      const step = useAnimationStore.getState().activeStep!;
+      expect(stackSlideWaitMs(step)).toBe(340);
+      expect(Number.parseFloat(pile.style.height)).toBe(pileHeight);
+      act(() => { vi.advanceTimersByTime(160); });
+      expect(Number.parseFloat(pile.style.height)).toBe(pileHeight + rowHeight);
+      expect(liveRows()).toEqual(trainRows);
+      expect(cardAt(flying)).toHaveAttribute("data-copy-peel", "flying");
+    } finally {
+      rect.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     { below: 1, above: 1 },
     { below: 1, above: 2 },

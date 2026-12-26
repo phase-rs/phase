@@ -76,6 +76,25 @@ function shouldSplitStackGroup(
   });
 }
 
+/** Cut the engine's bottom-first members at each entry that needs its own row. */
+function stackGroupRows(memberIds: readonly ObjectId[], solo: (id: ObjectId) => boolean): ObjectId[][] {
+  const rows: ObjectId[][] = [];
+  let run: ObjectId[] | undefined;
+  for (const id of memberIds) {
+    if (solo(id)) {
+      rows.push([id]);
+      run = undefined;
+    } else {
+      if (!run) {
+        run = [];
+        rows.push(run);
+      }
+      run.push(id);
+    }
+  }
+  return rows;
+}
+
 const STAGGER_X = STACK_STAGGER_X_PX;
 const PANEL_PADDING_X = 16;
 /** How long a card stays hovered after the pointer leaves it, to reach its callout. */
@@ -553,21 +572,7 @@ export function StackDisplay({
       const legalMemberIds = group.member_ids.filter((id) => choiceObjectIds.has(id));
       const split = shouldSplitStackGroup(group, legalMemberIds, stackEntryDetails, showOwnerPrintings);
       if (!entryById.has(group.representative)) continue;
-      // The engine lists consecutive members bottom first. Break the run at each solo row.
-      const rows: ObjectId[][] = [];
-      let run: ObjectId[] | undefined;
-      for (const id of group.member_ids) {
-        if (split || (copyFlights && arrivingCopies.has(id))) {
-          rows.push([id]);
-          run = undefined;
-        } else {
-          if (!run) {
-            run = [];
-            rows.push(run);
-          }
-          run.push(id);
-        }
-      }
+      const rows = stackGroupRows(group.member_ids, (id) => split || (copyFlights && arrivingCopies.has(id)));
       for (const ids of rows) {
         const entry = entryById.get(ids[0]);
         if (!entry) continue;
@@ -662,10 +667,11 @@ export function StackDisplay({
         return count + group.member_ids.length;
       }
       if (!copyFlights) return count + 1;
-      const others = group.member_ids.filter((id) => id !== group.representative);
-      // A copy that joins a group already on the board gets its own row first, too.
-      const joins = cue.delta < 0 && onBoard.has(group.representative) && others.some((id) => !onBoard.has(id) && details[String(id)]?.is_copy);
-      return count + 1 + others.filter((id) => arrivingCopies.has(id)).length + (joins ? 1 : 0);
+      // A resolving copy effect can add a copy before its announcement reaches the board.
+      const nextCopy = cue.delta < 0
+        ? group.member_ids.find((id) => !onBoard.has(id) && details[String(id)]?.is_copy)
+        : undefined;
+      return count + stackGroupRows(group.member_ids, (id) => id === nextCopy || arrivingCopies.has(id)).length;
     }, 0) : next.stack.length;
     if (nextDepth < 1 || Math.sign(nextDepth - boardDepth) !== cue.delta) {
       noSlide();
