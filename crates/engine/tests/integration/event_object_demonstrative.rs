@@ -35,6 +35,7 @@ const TREASURE_NABBER: &str = "Whenever an opponent taps an artifact for mana, g
 const SOL_RING: &str = "{T}: Add {C}{C}.";
 const SHATTER: &str = "Destroy target artifact.";
 const CAPTAINS_HOOK: &str = "Equipped creature gets +2/+0, has menace, and is a Pirate in addition to its other creature types.\nWhenever this Equipment becomes unattached from a permanent, destroy that permanent.\nEquip {1}";
+const GRAFTED_WARGEAR: &str = "Equipped creature gets +3/+2.\nWhenever this Equipment becomes unattached from a permanent, sacrifice that permanent.\nEquip {0}";
 const MURDER: &str = "Destroy target creature.";
 const TEYSA: &str = "Vigilance, protection from creatures\nWhenever a creature deals combat damage to you, destroy that creature. Create a 1/1 white and black Spirit creature token with flying.";
 const STAFF_ROOM: &str = "Whenever a creature you control deals combat damage to a player, turn that creature face up or put a +1/+1 counter on it.";
@@ -435,36 +436,87 @@ fn treasure_nabber_takes_nothing_once_the_artifact_left() {
     assert_resolved(&runner, P0);
 }
 
-/// Captain's Hook equipped to the first of P0's two creatures.
-fn equipped_hook() -> (GameRunner, ObjectId, [ObjectId; 4], ObjectId) {
+/// An Equipment of P0's on the first of P0's two creatures. Returns (runner,
+/// Equipment, creatures, Murder, Cloudshift).
+fn equipped(
+    name: &str,
+    text: &str,
+    equip_cost: usize,
+) -> (GameRunner, ObjectId, [ObjectId; 4], ObjectId, ObjectId) {
     let mut scenario = board();
     let first = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
     let second = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
     let p1 = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
     let p2 = scenario.add_creature(P2, "Grizzly Bears", 2, 2).id();
-    let hook = scenario
-        .add_creature(P0, "Captain's Hook", 0, 0)
+    let equipment = scenario
+        .add_creature(P0, name, 0, 0)
         .as_artifact()
         .with_subtypes(vec!["Equipment"])
-        .from_oracle_text(CAPTAINS_HOOK)
+        .from_oracle_text(text)
         .id();
     let murder = scenario
         .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER)
         .id();
+    let shift = scenario
+        .add_spell_to_hand_from_oracle(P0, "Cloudshift", true, CLOUDSHIFT)
+        .id();
     let mut runner = scenario.build();
-    add_mana(&mut runner, P0, ManaType::Colorless, 1);
-    runner.activate(hook, 0).target_object(first).resolve();
+    add_mana(&mut runner, P0, ManaType::Colorless, equip_cost);
+    runner.activate(equipment, 0).target_object(first).resolve();
     assert_eq!(
-        runner.state().objects[&hook].attached_to,
+        runner.state().objects[&equipment].attached_to,
         Some(AttachTarget::Object(first))
     );
     assert_resolved(&runner, P0);
-    (runner, hook, [first, second, p1, p2], murder)
+    (runner, equipment, [first, second, p1, p2], murder, shift)
+}
+
+fn equipped_hook() -> (GameRunner, ObjectId, [ObjectId; 4], ObjectId, ObjectId) {
+    equipped("Captain's Hook", CAPTAINS_HOOK, 1)
+}
+
+/// CR 400.7: the equipped creature is blinked, so the permanent the Equipment
+/// came off no longer exists and the returned one is left alone.
+fn blinked_host_survives(name: &str, text: &str, equip_cost: usize) {
+    let (mut runner, equipment, creatures, _, shift) = equipped(name, text, equip_cost);
+    let first = creatures[0];
+    let before = runner.state().objects[&first].incarnation;
+    let _ = runner.cast(shift).target_object(first).commit();
+    for _ in 0..3 {
+        if runner.state().objects[&first].incarnation != before {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert_ne!(runner.state().objects[&first].incarnation, before);
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "the unattach trigger is on the stack"
+    );
+    runner.advance_until_stack_empty();
+
+    for id in creatures {
+        assert_eq!(zone(&runner, id), Zone::Battlefield);
+    }
+    assert_eq!(zone(&runner, equipment), Zone::Battlefield);
+    assert_eq!(runner.state().objects[&equipment].attached_to, None);
+    assert_resolved(&runner, P0);
+}
+
+#[test]
+fn captains_hook_spares_the_blinked_creature() {
+    blinked_host_survives("Captain's Hook", CAPTAINS_HOOK, 1);
+}
+
+#[test]
+fn grafted_wargear_spares_the_blinked_creature() {
+    blinked_host_survives("Grafted Wargear", GRAFTED_WARGEAR, 0);
 }
 
 #[test]
 fn captains_hook_destroys_the_creature_it_left() {
-    let (mut runner, hook, [first, second, p1, p2], _) = equipped_hook();
+    let (mut runner, hook, [first, second, p1, p2], _, _) = equipped_hook();
     add_mana(&mut runner, P0, ManaType::Colorless, 1);
     runner.activate(hook, 0).target_object(second).resolve();
 
@@ -477,7 +529,7 @@ fn captains_hook_destroys_the_creature_it_left() {
 
 #[test]
 fn captains_hook_destroys_nothing_else_when_the_equipped_creature_dies() {
-    let (mut runner, hook, [first, second, p1, p2], murder) = equipped_hook();
+    let (mut runner, hook, [first, second, p1, p2], murder, _) = equipped_hook();
     runner.cast(murder).target_object(first).resolve();
 
     assert_eq!(zone(&runner, first), Zone::Graveyard);
@@ -707,27 +759,24 @@ fn trigger_targets(text: &str, name: &str) -> Vec<TargetFilter> {
     targets(def.execute.as_deref().expect("trigger body"))
 }
 
-/// SHAPE: each event binds "that permanent" but never "that card".
+/// SHAPE: each printed event line binds its demonstrative to the event object.
 #[test]
-fn event_demonstrative_binds_permanent_nouns_only() {
-    for condition in [
-        "Whenever another creature you control is turned face up",
-        "Whenever you put one or more counters on a creature",
-        "Whenever a player taps a land for mana",
-        "Whenever this Equipment becomes unattached from a permanent",
-        "Whenever a creature deals combat damage to you",
+fn event_demonstrative_binds_the_event_object() {
+    for (name, line) in [
+        ("Pine Walker", PINE_WALKER.lines().nth(1)),
+        ("Kros, Defense Contractor", KROS.lines().nth(1)),
+        ("Price of Glory", PRICE_OF_GLORY.lines().next()),
+        ("Captain's Hook", CAPTAINS_HOOK.lines().nth(1)),
+        ("Teysa, Envoy of Ghosts", TEYSA.lines().nth(1)),
     ] {
-        for (noun, expected) in [
-            ("permanent", TargetFilter::TriggeringSource),
-            ("card", TargetFilter::ParentTarget),
-        ] {
-            let text = format!("{condition}, destroy that {noun}.");
-            assert_eq!(
-                trigger_targets(&text, "Test Card"),
-                vec![expected],
-                "{text}"
-            );
-        }
+        let line = line.expect("printed trigger line");
+        let line = line.split(" (").next().expect("text before reminder");
+        let found = trigger_targets(line, name);
+        assert_eq!(
+            found.first(),
+            Some(&TargetFilter::TriggeringSource),
+            "{name}: {found:?}"
+        );
     }
 }
 

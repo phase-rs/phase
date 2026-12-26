@@ -7230,7 +7230,13 @@ impl AdvanceOperands for GameEvent {
             Self::Unattached {
                 attachment_id,
                 old_target,
+                old_target_incarnation,
             } => {
+                if let (TargetRef::Object(id), Some(incarnation)) =
+                    (&*old_target, old_target_incarnation)
+                {
+                    f(Operand::Incarnation(*id, incarnation));
+                }
                 attachment_id.operands(f);
                 old_target.operands(f);
             }

@@ -15959,7 +15959,7 @@ impl TriggerConditionAnaphors {
             return Some(DemonstrativeObjectPin::object(filter.clone()));
         }
 
-        // CR 608.2k: these events happen to one permanent other than the
+        // CR 608.2k: these events happen to one permanent, not always the
         // source, which "that <permanent>" names.
         let another_object =
             |filter: &Option<TargetFilter>| !matches!(filter, None | Some(TargetFilter::SelfRef));
