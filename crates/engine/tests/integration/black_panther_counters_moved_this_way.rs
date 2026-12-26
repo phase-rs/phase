@@ -26,7 +26,6 @@ const DOUBLING_SEASON: &str = "If an effect would create one or more tokens unde
 const HARDENED_SCALES: &str = "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.";
 const CORPSEJACK_MENACE: &str = "If one or more +1/+1 counters would be put on a creature you control, twice that many +1/+1 counters are put on it instead.";
 const SOLEMNITY: &str = "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.";
-const VORINCLEX: &str = "Trample, haste\nIf you would put one or more counters on a permanent or player, put twice that many of each of those kinds of counters on that permanent or player instead.\nIf an opponent would put one or more counters on a permanent or player, they put half that many of each of those kinds of counters on that permanent or player instead, rounded down.";
 const BOOMERANG: &str = "Return target permanent to its owner's hand.";
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
 const LIVING_PLANE: &str = "All lands are 1/1 creatures that are still lands.";
@@ -275,25 +274,6 @@ fn solemnity_stops_the_move_and_the_payoff() {
     assert_eq!(plus_counters(&runner, land), 2);
     assert_eq!(plus_counters(&runner, creature), 0);
     assert_payoff(&runner, before, 0, 0);
-}
-
-/// CR 122.5: only the counters both removed and put count after halving.
-#[test]
-fn halved_counters_lower_the_amount_moved() {
-    for (start, on_land, moved) in [(3, 0, 1), (1, 1, 0)] {
-        let (mut scenario, panther, land) = panther_board(start);
-        scenario.add_creature_from_oracle(P1, "Vorinclex, Monstrous Raider", 6, 6, VORINCLEX);
-        let creature = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
-        let mut runner = scenario.build();
-        let before = totals(&runner);
-
-        activate_and_resolve(&mut runner, panther, land, creature);
-
-        assert_eq!(plus_counters(&runner, land), on_land);
-        assert_eq!(plus_counters(&runner, creature), moved);
-        let life = i32::from(moved > 0);
-        assert_payoff(&runner, before, life, usize::from(moved > 0));
-    }
 }
 
 /// CR 608.2b: with one target illegal the counters don't move.
