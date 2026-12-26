@@ -10842,6 +10842,7 @@ fn parse_prevent_effect_with_context(
                 filters: vec![TargetFilter::ParentTargetSlot { index: 0 }, source_filter],
             }),
             prevention_duration,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         };
     }
 
@@ -10860,6 +10861,7 @@ fn parse_prevent_effect_with_context(
                 scope,
                 damage_source_filter: Some(source_filter),
                 prevention_duration,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             Err(fragment) => Effect::unimplemented(PREVENT_DEALT_BY_TARGET_GAP, fragment),
         };
@@ -11011,6 +11013,7 @@ fn parse_prevent_effect_with_context(
         scope,
         damage_source_filter,
         prevention_duration,
+        lifetime: crate::types::ability::RedirectionLifetime::Continuous,
     }
 }
 
@@ -35177,6 +35180,7 @@ mod tests {
             recipient_scope,
             damage_source_filter,
             prevention_duration,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         } = spell.effect.as_ref()
         else {
             panic!("expected prevention of all damage, got {:?}", spell.effect);

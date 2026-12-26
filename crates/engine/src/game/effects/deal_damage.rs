@@ -5173,9 +5173,13 @@ fn damage_instruction_schedule(
     };
     // CR 614.9 + CR 616.2: whole redirects can bring multiple hits
     // together before an amount-dependent replacement becomes applicable.
+    // CR 615.8 + CR 608.2f + CR 616.1: a "the next time" shield covers every
+    // recipient of one instruction, even across a replacement-order choice.
     (pause_observers == DamagePauseObservers::All
         || replacement::damage_may_split(state)
-        || (!legacy_damage_portion(ability) && replacement::damage_may_require_allocation(state)))
+        || (!legacy_damage_portion(ability)
+            && (replacement::damage_may_require_allocation(state)
+                || replacement::damage_may_have_one_shot_shield(state))))
     .then_some(DamageBatchSchedule {
         origin: DamageBatchOrigin::IndividualDamageInstruction,
         pause_observers,

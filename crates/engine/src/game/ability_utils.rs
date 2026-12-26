@@ -17583,6 +17583,7 @@ mod tests {
                     filters: vec![TargetFilter::ParentTargetSlot { index }, artifact.clone()],
                 }),
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             };
             assert_declaration_witnesses(&node(prevention), broad, &expected);
         }
@@ -18330,6 +18331,7 @@ mod tests {
                     filters: vec![context.clone(), creature.clone()],
                 }),
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             1,
             1,
@@ -32427,6 +32429,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: Some(source_filter),
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             dromoka,

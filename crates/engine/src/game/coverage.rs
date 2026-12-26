@@ -20991,6 +20991,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: dsf,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             })
             .into_iter()
             .map(|(k, _)| k)
@@ -21080,6 +21081,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             })
             .into_iter()
             .map(|(k, _)| k)
@@ -21281,6 +21283,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: Some(TargetFilter::ChosenDamageSource { filter: None }),
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
         ));
         let def = AbilityDefinition::new(
@@ -28446,6 +28449,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                     scope: PreventionScope::AllDamage,
                     damage_source_filter: None,
                     prevention_duration: None,
+                    lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                 },
             )
             .duration(Duration::UntilEndOfTurn)

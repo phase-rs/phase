@@ -4230,29 +4230,12 @@ fn redirect_damage_event(
             // redirected damage, as in the candidate legality check.
             if consume_after_redirect && redirected {
                 consume_prevention_shield(state, rid, None);
-                // CR 608.2f + CR 700.1 + CR 614.9: an ordinary instruction
-                // can span several affected players, just like a joined run.
-                // Pin its first successful whole redirect to the batch so each
-                // seat can order its own replacements, including after a pause.
-                if let (false, Some(incarnation), Some(ledger)) = (
-                    is_combat,
-                    source_incarnation.filter(|&id| {
-                        id != crate::types::identifiers::LEGACY_INCARNATION
-                            && source_id != ObjectId(0)
-                    }),
-                    state.damage_batch_ledger.as_mut(),
-                ) {
-                    ledger.joined_damage_run.get_or_insert_with(|| {
-                        Box::new(JoinedDamageRunIdentity {
-                            source: ObjectIncarnationRef::of(source_id, incarnation),
-                            applications: Vec::new(),
-                        })
-                    });
-                }
                 record_damage_batch_application(
                     state,
                     AppliedReplacementKey::for_event(&event, rid),
                     source_id,
+                    source_incarnation,
+                    is_combat,
                 );
             }
 
@@ -4464,7 +4447,13 @@ fn damage_done_applier(
             ) {
                 consume_prevention_shield(state, rid, None);
                 if amount > 0 && new_amount != amount {
-                    record_damage_batch_application(state, applied_key, source_id);
+                    record_damage_batch_application(
+                        state,
+                        applied_key,
+                        source_id,
+                        source_incarnation,
+                        is_combat,
+                    );
                 }
             }
             // CR 615.1a + CR 702.64b + CR 510.2: `PreventionMinus` is the typed
@@ -5323,6 +5312,8 @@ fn record_damage_batch_application(
     state: &mut GameState,
     key: AppliedReplacementKey,
     damage_source: ObjectId,
+    source_incarnation: Option<u64>,
+    is_combat: bool,
 ) {
     if matches!(
         shield_kind_for_rid(state, key.as_replacement_id()),
@@ -5333,6 +5324,23 @@ fn record_damage_batch_application(
         return;
     }
     if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+        // CR 608.2f + CR 700.1: an ordinary instruction can damage several
+        // players and objects at once, just like a joined run. Pin its first
+        // successful one-shot to the batch so it covers the other recipients,
+        // including those replaced after a pause.
+        if let (false, Some(incarnation)) = (
+            is_combat,
+            source_incarnation.filter(|&id| {
+                id != crate::types::identifiers::LEGACY_INCARNATION && damage_source != ObjectId(0)
+            }),
+        ) {
+            ledger.joined_damage_run.get_or_insert_with(|| {
+                Box::new(JoinedDamageRunIdentity {
+                    source: ObjectIncarnationRef::of(damage_source, incarnation),
+                    applications: Vec::new(),
+                })
+            });
+        }
         let application = (key, damage_source);
         if !ledger.applications.contains(&application) {
             ledger.applications.push(application);
@@ -8222,6 +8230,26 @@ fn chosen_source_matches(
     current == chosen || is_permanent_spell_successor(state, chosen, current)
 }
 
+/// CR 609.7a + CR 400.7: a shield whose source was chosen applies only to damage
+/// from that object. One without a recorded choice is left to its source filter.
+fn chosen_damage_source_admits(
+    state: &GameState,
+    def: &ReplacementDefinition,
+    event: &ProposedEvent,
+) -> bool {
+    match (def.chosen_damage_source, event) {
+        (
+            Some(chosen),
+            ProposedEvent::Damage {
+                source_id,
+                source_incarnation,
+                ..
+            },
+        ) => chosen_source_matches(state, chosen, *source_id, *source_incarnation),
+        _ => true,
+    }
+}
+
 fn is_permanent_spell_successor(
     state: &GameState,
     chosen: ObjectIncarnationRef,
@@ -10041,6 +10069,25 @@ fn has_damage_definition(state: &GameState, matches: fn(&ReplacementDefinition) 
     state.pending_damage_replacements.iter().any(matches)
         || super::functioning_abilities::active_replacements(state)
             .any(|(_, _, definition)| matches(definition))
+}
+
+/// CR 615.8 + CR 614.5: an unspent "the next time ..." shield that prevents or
+/// modifies noncombat damage covers its source's whole instance, so that instance
+/// must run as one batch even when a recipient's CR 616.1 choice interrupts it.
+/// `Next(n)` shields are spent by amount (CR 615.7), not by instance.
+pub(crate) fn damage_may_have_one_shot_shield(state: &GameState) -> bool {
+    has_damage_definition(state, |def| {
+        def.event == ReplacementEvent::DamageDone
+            && !def.is_consumed
+            && matches!(
+                def.shield_kind,
+                ShieldKind::PreventionOneShot | ShieldKind::DamageReplacementOneShot
+            )
+            && def
+                .combat_scope
+                .as_ref()
+                .is_none_or(|scope| scope.matches(false))
+    })
 }
 
 pub(crate) fn damage_may_split(state: &GameState) -> bool {
@@ -14094,6 +14141,9 @@ fn object_replacement_candidate_applies_on_entry_board(
             }
         }
     }
+    if !chosen_damage_source_admits(state, repl_def, event) {
+        return false;
+    }
     if let Some(ref scope) = repl_def.combat_scope {
         // CR 614.1a: damage replacements can be restricted to combat or noncombat damage.
         if let ProposedEvent::Damage { is_combat, .. } = event {
@@ -15921,6 +15971,9 @@ fn find_applicable_replacements_for_batch(
                                 continue;
                             }
                         }
+                    }
+                    if !chosen_damage_source_admits(state, repl_def, event) {
+                        continue;
                     }
                     if let Some(ref scope) = repl_def.combat_scope {
                         if let ProposedEvent::Damage { is_combat, .. } = event {
@@ -18703,11 +18756,17 @@ fn apply_replacement_with(
             .as_ref()
             .and_then(|_| match &proposed {
                 ProposedEvent::Damage {
-                    source_id, amount, ..
+                    source_id,
+                    amount,
+                    source_incarnation,
+                    is_combat,
+                    ..
                 } if *amount > 0 => Some((
                     AppliedReplacementKey::for_event(&proposed, rid),
                     *source_id,
                     *amount,
+                    *source_incarnation,
+                    *is_combat,
                 )),
                 _ => None,
             });
@@ -18720,7 +18779,7 @@ fn apply_replacement_with(
                 ledger.combat_may_coalesce_prevention_riders || ledger.held_riders.is_some()
             })
         })
-        .and_then(|(key, _, _)| {
+        .and_then(|(key, ..)| {
             let def = stored_replacement_definition(state, rid)?;
             (matches!(def.mode, ReplacementMode::Mandatory)
                 && is_coalescible_prevention_rider(state, def)
@@ -19027,7 +19086,9 @@ fn apply_replacement_with(
                     || (pre_applier_event.is_none() && consume_on_apply)
                 {
                     mark_replacement_consumed(state, rid);
-                    if let Some((key, damage_source, damage_amount)) = damage_batch_application {
+                    if let Some((key, damage_source, damage_amount, incarnation, is_combat)) =
+                        damage_batch_application
+                    {
                         let changed = match &new_event {
                             ProposedEvent::Damage {
                                 source_id,
@@ -19042,7 +19103,13 @@ fn apply_replacement_with(
                             _ => true,
                         };
                         if changed {
-                            record_damage_batch_application(state, key, damage_source);
+                            record_damage_batch_application(
+                                state,
+                                key,
+                                damage_source,
+                                incarnation,
+                                is_combat,
+                            );
                         }
                     }
                 }
@@ -19147,8 +19214,16 @@ fn apply_replacement_with(
             ApplyResult::Prevented => {
                 if consume_on_apply {
                     mark_replacement_consumed(state, rid);
-                    if let Some((key, damage_source, _)) = damage_batch_application {
-                        record_damage_batch_application(state, key, damage_source);
+                    if let Some((key, damage_source, _, incarnation, is_combat)) =
+                        damage_batch_application
+                    {
+                        record_damage_batch_application(
+                            state,
+                            key,
+                            damage_source,
+                            incarnation,
+                            is_combat,
+                        );
                     }
                 }
                 // CR 615.5: A prevention effect's additional effect (e.g.
@@ -45657,6 +45732,7 @@ mod auto_choice_identity_tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![TargetRef::Object(bear)],
             src,

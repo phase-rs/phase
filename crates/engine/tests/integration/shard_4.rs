@@ -525,6 +525,7 @@ mod negated_turn_spell_cost_reduction;
 mod nettling_imp_continuity_target;
 mod new_master_of_arms_tapped_blocker_prevention;
 mod next_spell_dynamic_cost_reduction;
+mod next_time_prevention_shield;
 mod nicanzil_explore_revealed_card;
 mod niko_light_of_hope;
 mod ninjutsu_cluster;

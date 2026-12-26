@@ -29138,6 +29138,7 @@ pub mod tests {
                 scope: PreventionScope::CombatDamage,
                 damage_source_filter,
                 prevention_duration: Some(Duration::UntilEndOfCombat),
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             };
         let source_scoped = prevent(
             EffectScope::All,
@@ -51105,6 +51106,7 @@ pub mod tests {
             scope: crate::types::ability::PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_some(),
@@ -51125,6 +51127,7 @@ pub mod tests {
             scope: crate::types::ability::PreventionScope::CombatDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_none(),
@@ -51144,6 +51147,7 @@ pub mod tests {
             scope: crate::types::ability::PreventionScope::CombatDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_none(),

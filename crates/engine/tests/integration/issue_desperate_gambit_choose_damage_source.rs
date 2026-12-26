@@ -6,8 +6,8 @@ use engine::game::effects::deal_damage;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
-    AbilityKind, ControllerRef, DamageModification, Effect, PreventionAmount, QuantityExpr,
-    ReplacementDefinition, ResolvedAbility, ShieldKind, TargetFilter, TargetRef, TypedFilter,
+    AbilityKind, ControllerRef, DamageModification, Effect, QuantityExpr, ReplacementDefinition,
+    ResolvedAbility, ShieldKind, TargetFilter, TargetRef, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -244,14 +244,9 @@ fn assert_one_shot_shield_on_source(
         matches!(s.shield_kind, ShieldKind::DamageReplacementOneShot)
             && s.damage_modification == Some(DamageModification::Double)
     });
-    let prevent_shield = shields.iter().find(|s| {
-        matches!(
-            s.shield_kind,
-            ShieldKind::Prevention {
-                amount: PreventionAmount::All
-            }
-        )
-    });
+    let prevent_shield = shields
+        .iter()
+        .find(|s| s.shield_kind == ShieldKind::PreventionOneShot);
     if expect_double {
         assert!(
             double_shield.is_some(),

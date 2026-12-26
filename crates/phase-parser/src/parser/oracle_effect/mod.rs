@@ -6248,6 +6248,7 @@ fn try_parse_conditional_damage_prevention_with_followup(text: &str) -> Option<P
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         },
         duration: Some(Duration::UntilEndOfTurn),
         sub_ability: counter_followup.map(Box::new),
