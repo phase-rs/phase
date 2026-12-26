@@ -1797,6 +1797,36 @@ fn bind_lone_chosen_number(def: &mut AbilityDefinition, prior: &[AbilityDefiniti
     }
 }
 
+/// CR 608.2c: Bind the "that many" of a discard that opens its ability to the
+/// trigger event: "deals combat damage to a player, that player discards that
+/// many cards" (Dreamstealer), "you lose life, discard that many cards" (Marina
+/// Vendrell's Grimoire).
+///
+/// `parse_counted_discard` reads "that many" as the earlier instruction's result
+/// ("draw that many cards, then discard that many cards", Varina, Lich Queen).
+/// With no earlier instruction there is no such result, and the discard would
+/// read 0.
+fn bind_opening_discard_to_event(def: &mut AbilityDefinition, prior: &[AbilityDefinition]) {
+    if !prior.is_empty() {
+        return;
+    }
+    if let Effect::Discard {
+        count: QuantityExpr::Ref { qty },
+        ..
+    } = def.effect.as_mut()
+    {
+        if matches!(
+            qty,
+            QuantityRef::PreviousEffectAmount {
+                channel: DamageChannel::Total,
+                aggregate: AggregateFunction::Sum,
+            }
+        ) {
+            *qty = QuantityRef::EventContextAmount;
+        }
+    }
+}
+
 /// CR 608.2d + CR 603.7b/d/e: WHEN a stamped announcer anaphor will be resolved.
 ///
 /// CR 608.2c binds the clause's anaphor by the rules of English; CR 608.2d then
@@ -3871,6 +3901,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         bind_chosen_number_anaphor(&mut def, &defs);
         // CR 608.2c: "choose a number …. Flip that many coins" (Yusri).
         bind_lone_chosen_number(&mut def, &defs);
+        // CR 608.2c: "that player discards that many cards" (Dreamstealer).
+        bind_opening_discard_to_event(&mut def, &defs);
         if let Some(prev) = defs.last() {
             if def.sub_link == SubAbilityLink::ContinuationStep
                 && prev.sub_ability.is_none()
