@@ -2,7 +2,7 @@
 //!
 //! Resolves `Effect::ChooseCounterKind` ("choose a counter on it" — The Caves
 //! of Androzani II/III). The distinct counter kinds present on the resolved
-//! target object are enumerated at resolution time, then:
+//! target object or player are enumerated at resolution time, then:
 //!   * 0 kinds → no-op (CR 608.2d: a player can't choose an impossible option),
 //!   * 1 kind  → auto-select (bind directly, no prompt),
 //!   * 2+ kinds → an interactive `WaitingFor::NamedChoice` reusing the shared
@@ -13,14 +13,48 @@
 //! `bind_named_choice` authority) so a following `Effect::PutChosenCounter` can
 //! read it without leaking a persistent attribute onto the source.
 
+use super::player_counter::PlayerCounterSource;
 use crate::types::ability::{
     ChoiceType, CounterKindChooser, CounterKindDomain, Effect, EffectError, EffectKind,
-    ResolvedAbility, TargetFilter,
+    ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::RandomDraw;
 use crate::types::game_state::{GameState, WaitingFor};
+use crate::types::player::{Player, PlayerId};
+
+/// CR 608.2c: Whether a chosen-counter effect's `target` can name a player: only
+/// the reference to the ability's own declared target can.
+pub(crate) fn referent_can_be_player(target: &TargetFilter) -> bool {
+    matches!(target, TargetFilter::ParentTarget)
+}
+
+/// CR 608.2c + CR 122.1: The player that "that permanent or player" names when
+/// the ability's declared target is a player still in the game. An ability that
+/// also carries an object keeps the object as its referent: the player there is
+/// some other role (a chooser), not the thing with the counters.
+pub(super) fn player_referent<'a>(
+    state: &'a GameState,
+    ability: &ResolvedAbility,
+    target: &TargetFilter,
+) -> Option<&'a Player> {
+    if !referent_can_be_player(target)
+        || crate::game::targeting::object_targets(&ability.targets)
+            .next()
+            .is_some()
+    {
+        return None;
+    }
+    let player_id: PlayerId = ability.targets.iter().find_map(|target| match target {
+        TargetRef::Player(id) => Some(*id),
+        TargetRef::Object(_) => None,
+    })?;
+    state
+        .players
+        .iter()
+        .find(|player| player.id == player_id && !player.is_eliminated)
+}
 
 /// CR 608.2d + CR 122.1: Resolve `Effect::ChooseCounterKind`.
 pub fn resolve(
@@ -82,9 +116,22 @@ pub fn resolve(
     // never after, or a random draw could pick an already-present kind and then
     // place nothing.
     let kinds: Vec<CounterType> = match kind_source {
-        CounterKindDomain::OnTarget => {
-            crate::game::quantity::distinct_counter_kinds_among(state, kind_domain, &filter_ctx)
-        }
+        CounterKindDomain::OnTarget => match player_referent(state, ability, kind_domain) {
+            // CR 122.1 + CR 810.10d: a player's counters are not an object census, and
+            // a team shares its poison counters.
+            Some(player) => {
+                let mut kinds: Vec<CounterType> =
+                    PlayerCounterSource::present_on_player_or_team(state, player)
+                        .into_iter()
+                        .map(PlayerCounterSource::counter_type)
+                        .collect();
+                kinds.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                kinds
+            }
+            None => {
+                crate::game::quantity::distinct_counter_kinds_among(state, kind_domain, &filter_ctx)
+            }
+        },
         CounterKindDomain::Printed {
             kinds,
             excluding_kinds_on_target,
