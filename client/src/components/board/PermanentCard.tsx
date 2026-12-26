@@ -12,6 +12,7 @@ import { dispatchAction } from "../../game/dispatch.ts";
 import { canPickBlocker, useBlockDraft } from "../../game/choiceDraft.ts";
 import {
   ATTACHMENT_CONTROL_ATTRIBUTE,
+  MARKER_LIST_ATTRIBUTE,
   retainTouchTracking,
   UN_TOUCH_ATTRIBUTE,
   UN_TOUCH_INCARNATION_ATTRIBUTE,
@@ -41,7 +42,7 @@ import {
   type CardLunge,
 } from "../../animation/attackLungeLedger.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { elementInCardPreview } from "../../utils/cardHoverProbe.ts";
+import { elementInCardHover, elementInCardPreview } from "../../utils/cardHoverProbe.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
@@ -597,6 +598,7 @@ export const PermanentCard = memo(function PermanentCard({
   const handlePointerEnter = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (isMobile || event.pointerType === "touch") return;
     hoverObject(objectId);
+    if (!(event.target instanceof Element && elementInCardHover(event.target))) return;
     if (retainTouchPreview(hoverOwner(objectId))) return;
     inspectObject(objectId);
   }, [hoverObject, inspectObject, isMobile, objectId, retainTouchPreview]);
@@ -616,8 +618,25 @@ export const PermanentCard = memo(function PermanentCard({
     // Moving straight onto a neighbour still ends this card's own request: during a
     // refusal the neighbour's hover is dropped, so nothing else would close it.
     leaveInspect(objectId);
-    if (nextObjectId != null) inspectObject(nextObjectId);
+    if (nextObjectId != null && event.relatedTarget instanceof Element && elementInCardHover(event.relatedTarget)) {
+      inspectObject(nextObjectId);
+    }
   }, [cancelLongPress, hoverObject, inspectObject, isMobile, leaveInspect, objectId, retainTouchPreview]);
+
+  // React enter/leave skips crossings within a card, including its portalled marker list.
+  // Only the face's own card handles the transition (attachments nest inside their host).
+  const handlePointerOut = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    if (isMobile || event.pointerType === "touch") return;
+    const { target: from, relatedTarget: to, currentTarget: card } = event;
+    if (!(from instanceof Element && to instanceof Element)) return;
+    if (!card.contains(to) && !to.closest(`[${MARKER_LIST_ATTRIBUTE}]`)) return;
+    const enteringFace = elementInCardHover(to);
+    if (enteringFace === elementInCardHover(from)) return;
+    if ((enteringFace ? to : from).closest("[data-card-hover]") !== card) return;
+    if (retainTouchPreview(hoverOwner(objectId), enteringFace)) return;
+    if (enteringFace) inspectObject(objectId);
+    else leaveInspect(objectId);
+  }, [inspectObject, isMobile, leaveInspect, objectId, retainTouchPreview]);
 
   const controllerIdentity = useGameStore(
     (s) => obj && s.gameState?.players?.find((p) => p.id === obj.controller)?.commander_color_identity,
@@ -1357,6 +1376,7 @@ export const PermanentCard = memo(function PermanentCard({
       onClick={handleClick}
       {...longPressHandlers}
       onPointerEnter={handlePointerEnter}
+      onPointerOut={handlePointerOut}
       onPointerLeave={handlePointerLeave}
     >
       {isAttacking && <AttackArrow upward={attackDirection < 0} reachPx={attackRoom - attackStep} />}

@@ -2564,6 +2564,102 @@ describe("PermanentCard", () => {
     }
   });
 
+  describe("marker hover", () => {
+    function renderMarkers() {
+      const gameState = makeState();
+      gameState.derived = {
+        ...buildKeywordViews({ 1: [{ keyword: "Flying", origin: { kind: "printed" } }] }),
+        battlefield_statuses: { 1: [{ kind: "cant_be_blocked" }] },
+      };
+      setGameStoreForTest({ gameState });
+      usePreferencesStore.setState({ showKeywordStrip: true });
+      const { container } = renderPermanent();
+      const trigger = screen.getByRole("button", { name: "Keywords of Test Creature" });
+      return {
+        face: container.querySelector<HTMLElement>('[data-permanent-card="1"]')!,
+        trigger,
+        symbol: within(trigger).getByRole("img", { name: "Flying" }),
+      };
+    }
+
+    function expectNoPreview() {
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      expect(useUiStore.getState().isPreviewShownOrPending()).toBe(false);
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      useUiStore.getState().dismissPreview();
+    });
+
+    afterEach(() => {
+      act(() => useUiStore.getState().dismissPreview());
+      usePreferencesStore.setState({ cardPreviewHoverDelayMs: 0 });
+      vi.useRealTimers();
+    });
+
+    it("opens only the keyword list on direct entry and keeps the card highlighted", () => {
+      usePreferencesStore.setState({ cardPreviewHoverDelayMs: 300 });
+      const { symbol } = renderMarkers();
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Flying");
+      expect(useUiStore.getState().hoveredObjectId).toBe(1);
+      expectNoPreview();
+    });
+
+    it.each([0, 300])("ends the face preview on a keyword with a %i ms hover delay", (delay) => {
+      usePreferencesStore.setState({ cardPreviewHoverDelayMs: delay });
+      const { face, symbol } = renderMarkers();
+      fireEvent.pointerOver(face, { pointerType: "mouse" });
+      expect(useUiStore.getState().isPreviewShownOrPending()).toBe(true);
+      expect(useUiStore.getState().inspectedObjectId).toBe(delay ? null : 1);
+      fireEvent.pointerOut(face, { pointerType: "mouse", relatedTarget: symbol });
+      fireEvent.pointerOver(symbol, { pointerType: "mouse", relatedTarget: face });
+      act(() => vi.advanceTimersByTime(100));
+      expectNoPreview();
+      expect(useUiStore.getState().hoveredObjectId).toBe(1);
+      act(() => vi.advanceTimersByTime(300));
+      expectNoPreview();
+    });
+
+    it("starts a fresh preview when the pen moves from a keyword onto the face", () => {
+      const { face, symbol } = renderMarkers();
+      fireEvent.pointerOver(symbol, { pointerType: "pen" });
+      expectNoPreview();
+      fireEvent.pointerOut(symbol, { pointerType: "pen", relatedTarget: face });
+      fireEvent.pointerOver(face, { pointerType: "pen", relatedTarget: symbol });
+      expect(useUiStore.getState().inspectedObjectId).toBe(1);
+    });
+
+    it("leaves the attachment preview when crossing directly to the host's status pill", () => {
+      const { face } = renderMarkers();
+      const attachment = face.querySelector<HTMLElement>('[data-permanent-card="2"]')!;
+      const pill = screen.getByRole("button", { name: "Statuses of Test Creature" });
+      fireEvent.pointerOver(attachment, { pointerType: "mouse" });
+      expect(useUiStore.getState().inspectedObjectId).toBe(2);
+      fireEvent.pointerOut(attachment, { pointerType: "mouse", relatedTarget: pill });
+      fireEvent.pointerOver(pill, { pointerType: "mouse", relatedTarget: attachment });
+      act(() => vi.advanceTimersByTime(100));
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Can't be blocked");
+      expectNoPreview();
+    });
+
+    it("keeps a touch-pinned list open without a preview when a mouse enters the trigger", () => {
+      const { trigger } = renderMarkers();
+      const touch = { pointerId: 1, pointerType: "touch", isPrimary: true, button: 0 };
+      fireEvent.pointerOver(trigger, touch);
+      fireEvent.pointerDown(trigger, touch);
+      fireEvent.pointerUp(trigger, touch);
+      fireEvent.pointerOut(trigger, touch);
+      fireEvent.click(trigger);
+      expect(screen.getByRole("dialog")).toHaveTextContent("Flying");
+      expectNoPreview();
+      fireEvent.pointerOver(trigger, { pointerType: "mouse" });
+      expect(screen.getByRole("dialog")).toHaveTextContent("Flying");
+      expectNoPreview();
+    });
+  });
+
   it("restores host preview when moving from an attachment back to its host", () => {
     const { container } = renderPermanent();
     const host = container.querySelector('[data-object-id="1"]') as HTMLElement;

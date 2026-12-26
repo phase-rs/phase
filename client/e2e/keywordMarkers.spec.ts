@@ -622,6 +622,24 @@ test.describe("a granted ordinary keyword", () => {
   });
 });
 
+test("hovering Serra Angel's keywords shows only their list and the face still previews", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, 2);
+  const trigger = keywordTrigger(page, SERRA);
+  const tooltip = markerPanel(page, "Keywords", "Serra Angel", "tooltip");
+  const preview = page.locator("[data-card-preview]");
+  await trigger.hover();
+  await expect(tooltip).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  await card(page, SERRA).hover();
+  await expect(preview).toBeVisible();
+  await trigger.hover();
+  await expect(tooltip).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  await tooltip.hover();
+  await expect(preview).toHaveCount(0);
+});
+
 const SIZES = [
   { name: "desktop 1920x1080", width: 1920, height: 1080, seats: 2 },
   { name: "four seats 1440x900", width: 1440, height: 900, seats: 4 },

@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { KEYWORD_BADGE_ATTRIBUTE, MARKER_LIST_ATTRIBUTE, STATUS_BADGE_ATTRIBUTE } from "../../game/unTouch";
 import { useLongPress } from "../../hooks/useLongPress";
 import { useLiveElementRects } from "../../hooks/useLiveElementRects";
+import { CARD_HOVER_EXEMPT_ATTRIBUTE } from "../../utils/cardHoverProbe";
 import { BoardInputGatedContext } from "./BoardInteractionContext";
 
 // Slop undoes the full painted zoom, including the row probe fit that
@@ -55,7 +56,7 @@ interface MarkerDetailsProps {
 /** A named, scrollable list, portalled out of tapped cards, stacks and seat panes.
  * Tap/hold pin it; hover/focus expose the same list.
  * Marker presses (tap, click, hold, drag) never select, activate, drag, or open the card.
- * Mouse hover still shows the card preview, as elsewhere on the card.
+ * Hovering the trigger shows only the marker list. The card face owns the preview.
  */
 export function MarkerDetails({ kind, cardName, triggerLabel, children, details, className, style }: MarkerDetailsProps) {
   const { t } = useTranslation("game");
@@ -239,7 +240,10 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
         disabled={inputGated}
         data-owns-tap=""
         data-state-marker-id={id}
-        {...{ [kind === "keywords" ? KEYWORD_BADGE_ATTRIBUTE : STATUS_BADGE_ATTRIBUTE]: "" }}
+        {...{
+          [CARD_HOVER_EXEMPT_ATTRIBUTE]: "",
+          [kind === "keywords" ? KEYWORD_BADGE_ATTRIBUTE : STATUS_BADGE_ATTRIBUTE]: "",
+        }}
         aria-label={triggerLabel ?? label}
         aria-expanded={open}
         aria-haspopup="dialog"
