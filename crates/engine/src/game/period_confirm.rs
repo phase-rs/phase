@@ -4892,6 +4892,7 @@ fn replay_period(
     let library_cost = library_cost_play(&body, frame);
     #[cfg(feature = "test-support")]
     crate::game::perf_counters::record_play_trace(|counters| counters.confirm_drives += 1);
+    crate::game::perf_counters::record_period_confirm_replay();
     let probe = SimulationProbeGuard::enter();
     let mut s_n = replay_base(frame, holder);
     let end = match confirming {
@@ -6601,6 +6602,7 @@ pub(crate) fn mandatory_reading(
     let out = PriorityOut::at(&replay);
     #[cfg(feature = "test-support")]
     crate::game::perf_counters::record_play_trace(|counters| counters.confirm_drives += 1);
+    crate::game::perf_counters::record_period_confirm_replay();
     let _probe = SimulationProbeGuard::enter();
     let outcomes = OutcomesAdmitted::enter();
     outcomes.follow_writes();
@@ -7048,6 +7050,7 @@ pub(crate) fn decision_points(
     let replay_from = |from: &GameState, answering: Answering| {
         #[cfg(feature = "test-support")]
         crate::game::perf_counters::record_play_trace(|counters| counters.confirm_drives += 1);
+        crate::game::perf_counters::record_period_confirm_replay();
         let own = OutcomesAdmitted::nested();
         let mut replay = from.clone();
         let mut stop = PointStop {
