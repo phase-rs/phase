@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CardType, GameEvent, GameObject, GameState, ManaCost, ObjectId, ViewerInteraction, Zone } from "../../../adapter/types.ts";
 import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../../animation/boardMotion.ts";
+import { attachReadings } from "../../../animation/cardAttach.ts";
 import { clearCardLandings, rememberCardLanding, takeCardLanding } from "../../../animation/cardLanding.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { tilesCoveredBefore } from "../../../animation/tileOwner.ts";
@@ -206,13 +207,14 @@ const attached = (host: ObjectId, id: ObjectId = CARD): GameEvent =>
 const unattached = (host: ObjectId): GameEvent =>
   ({ type: "Unattached", data: { attachment_id: CARD, old_target: { Object: host } } });
 /** A settled boundary reading, without attribution. */
-const reading = (id: ObjectId, power: number, toughness: number): GameEvent => {
+const reading = (id: ObjectId, power: number, toughness: number, before?: GameObject): GameEvent => {
   const base = id === GIANT ? 3 : 2;
   return {
     type: "PowerToughnessChanged",
     data: {
       object_id: id, incarnation: 1, kind: "BoundaryPresentation",
-      power: base + power, toughness: base + toughness, power_delta: power, toughness_delta: toughness,
+      power: (before?.power ?? base) + power, toughness: (before?.toughness ?? base) + toughness,
+      power_delta: power, toughness_delta: toughness,
     },
   };
 };
@@ -276,7 +278,9 @@ const numbers = () => [...document.querySelectorAll("[data-pt-float]")].map(({ t
 const glows = () => document.querySelectorAll<HTMLElement>(".card-attach-glow");
 /** Whether a part of the attached tile shows; its card's face, unless another is named. */
 const seen = (id: ObjectId = CARD, part = ":scope > .z-10") => {
-  for (let element = tile(id).querySelector<HTMLElement>(part); element; element = element.parentElement) {
+  let element = tile(id).querySelector<HTMLElement>(part);
+  expect(element).not.toBeNull();
+  for (; element; element = element.parentElement) {
     if (getComputedStyle(element).opacity === "0") return false;
   }
   return true;
@@ -552,13 +556,13 @@ describe("AttachLayer", () => {
     expect(drawn()).toHaveLength(1);
     expect(seen()).toBe(false);
 
-    const uncover = covered ? coverSeat(2) : undefined;
+    const uncover = covered ? coverSeat(1) : undefined;
     const after = equipped();
-    after.objects[BEARS] = { ...after.objects[BEARS], controller: 2 };
+    after.objects[BEARS] = { ...after.objects[BEARS], controller: 1 };
     commit(after); // Act of Aggression moves Bears, not the Equipment's controller.
     await pass(16);
 
-    expect(tile().closest("[data-play-surface]")).toHaveAttribute("data-play-surface", "2");
+    expect(tile().closest("[data-play-surface]")).toHaveAttribute("data-play-surface", "1");
     expectAtRest();
     uncover?.();
     expect(seen()).toBe(true);
@@ -724,6 +728,44 @@ describe("AttachLayer", () => {
     expectCentre(middle([x + 22, ...rest]));
     await pass(1000);
     expect(tile(BEARS).contains(glows()[0])).toBe(true);
+  });
+
+  it("takes off at the Equipment's painted angle under a tapped host", async () => {
+    const giant = card(GIANT, "Hill Giant", { tapped: true, attachments: [CARD], power: 5 });
+    await board(table(giant, card(CARD, SPLITTER, on(GIANT))));
+    expect(tile().parentElement?.style.transform).toBe("rotate(-90deg)");
+
+    commit(equipped(), [unattached(GIANT), attached(BEARS)]);
+    await loadImages();
+    await pass(16);
+
+    const [x, ...rest] = HOST_BOXES[GIANT];
+    expectCentre(middle([x + 22, ...rest]));
+    expect(copy().style.transform).toContain("rotate(0deg)");
+  });
+
+  it("leaves re-equipping a card with an Aura and both host readings to the board", async () => {
+    const production = card(SECOND, PRODUCTION, on(CARD));
+    const reequipped = (host: ObjectId) =>
+      table(card(CARD, SPLITTER, { ...on(host), attachments: [SECOND] }), production);
+    const before = reequipped(GIANT);
+    await board(before);
+    const after = reequipped(BEARS);
+    const changes = [reading(GIANT, -2, 0, before.objects[GIANT]), reading(BEARS, 2, 0)];
+    const events = [unattached(GIANT), attached(BEARS), ...changes];
+    expect(attachReadings(events, after)).toBeNull();
+    const steps = attachSteps(after, events);
+    expect(stepReadings(steps)).toEqual(changes);
+    expect(steps).toEqual(attachSteps(after, events, false));
+
+    commit(after, events);
+    await loadImages();
+    await pass(32);
+
+    expectAtRest();
+    expect(tile(BEARS)).toContainElement(tile(CARD));
+    expect(tile(CARD)).toContainElement(tile(SECOND));
+    expect([box(GIANT), box(BEARS)]).toEqual(["3/3", "4/2"]);
   });
 
   it("flies above the outer tile and shows an Aura in front of its immediate host", async () => {
@@ -929,9 +971,20 @@ describe("AttachLayer", () => {
       [attached(BEARS), attached(BEARS, SECOND)],
     );
     await loadImages();
-    await pass(900);
+    await pass(32);
 
-    expect(seen(CARD) && seen(SECOND)).toBe(true);
+    const faces = drawn().map((layer) => layer.querySelector(".card-attach-face"));
+    expect(faces).toHaveLength(2);
+    expect(faces.map((face) => face?.textContent)).toEqual(expect.arrayContaining([
+      expect.stringContaining(SPLITTER),
+      expect.stringContaining("Vulshok Morningstar"),
+    ]));
+    expect(seen(CARD)).toBe(false);
+    expect(seen(SECOND)).toBe(false);
+
+    await pass(868);
+    expect(seen(CARD)).toBe(true);
+    expect(seen(SECOND)).toBe(true);
     expect(glows()).toHaveLength(1);
   });
 
@@ -1381,10 +1434,17 @@ describe("AttachLayer", () => {
     commit(equipped());
     expect(box(BEARS)).toBe("2/2");
     const after = equipped();
+    const change = reading(BEARS, 3, 3, after.objects[BEARS]);
     after.objects[BEARS] = { ...after.objects[BEARS], power: 7, toughness: 5 };
-    commit(after);
+    expect(stepReadings(attachSteps(after, [change]))).toEqual([change]);
+    commit(after, [change]);
     expect(box(BEARS)).toBe("7/5");
     expect(drawn()).toHaveLength(1);
+    expect(numbers()).toEqual([]);
+
+    await pass(900);
+    expect(seen()).toBe(true);
+    expect(numbers()).toEqual([]);
   });
 
   it("holds up no update with a step of its own", () => {

@@ -656,6 +656,10 @@ describe("resting creature decoration measurements", () => {
     const held = row.faceHeight();
 
     row.tile.removeAttribute("data-tile-held");
+    row.append();
+    await row.measured();
+    expect(row.faceHeight()).toBe(held);
+
     badge.remove();
     await row.measured();
     expect(row.faceHeight()).toBeGreaterThan(held);

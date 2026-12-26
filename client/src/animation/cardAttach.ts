@@ -56,6 +56,11 @@ export function isAttachedTo(state: GameState, viewing: ViewerInteraction | null
     : object.attached_to?.type === "Object" && object.attached_to.data === hostId;
 }
 
+/** A tile with attachments must move as a group on the board, not as a lone flight. */
+export function hasAttachedCards(state: GameState, id: ObjectId): boolean {
+  return state.objects[id].attachments.length > 0;
+}
+
 type PowerToughnessEvent = Extract<GameEvent, { type: "PowerToughnessChanged" }>;
 
 /** Only a plain attach may move the host's P/T presentation out of its ordinary step. */
@@ -70,7 +75,7 @@ export function attachReadings(
   }
   if (!attach || !("Object" in attach.data.target)) return null;
   const { attachment_id: id, target: { Object: host } } = attach.data;
-  if (!isAttachedTo(after, viewing, id, host)) return null;
+  if (!isAttachedTo(after, viewing, id, host) || hasAttachedCards(after, id)) return null;
   let left: ObjectId | undefined;
   let entering = false;
   for (const event of events) {

@@ -16,6 +16,7 @@ import {
   attachFrame,
   attachReadings,
   cutAround,
+  hasAttachedCards,
   isAttachedTo,
   type AttachFrame,
   type AttachPose,
@@ -637,6 +638,8 @@ export function AttachLayer() {
         ? visibleAnimationImageSnapshot(old) : null;
       const snapshot = full ? paintedPermanentSnapshot(object) : entering;
       const from = tile ? tileBox(tile) : snapshot && departedStack ? stackCardPose(id) : null;
+      // As at landing, the peek wrappers cancel ancestor rotation.
+      if (from && tile) from.angleDeg = Number(tile.dataset.tapAngle ?? 0);
       const fromStack = from !== null && old.zone === "Stack";
       const move: Move = {
         id, incarnation: object.incarnation ?? 0,
@@ -688,10 +691,10 @@ export function AttachLayer() {
             || (object.incarnation ?? 0) !== move.incarnation || faceKey(object) !== move.face
             || (after.objects[move.host.id].incarnation ?? 0) !== move.host.incarnation) release(move, false);
         }
-        // Another change to the creature shows at once, so this one no longer waits.
+        // Another change to the creature supersedes both the hold and its cue.
         for (const payoff of payoffs.values()) {
           const now = after?.objects[payoff.id];
-          if (payoff.hold && !(now && samePT(now, payoff.hold.committed))) pay(payoff);
+          if (payoff.hold && !(now && samePT(now, payoff.hold.committed))) pay(payoff, false);
         }
       }
       const pace = tileEffectPace();
@@ -699,7 +702,7 @@ export function AttachLayer() {
       const readings = attachReadings(next.events, after, viewing);
       if (readings) {
         for (const [id, events] of readings.byHost) {
-          pay(payoffs.get(id));
+          pay(payoffs.get(id), false);
           payoffs.set(id, { id, effects: events.map((event) => ({ event, duration: PT_GLOW_STEP_MS })), pace });
         }
       }
@@ -708,8 +711,8 @@ export function AttachLayer() {
         if (event.type === "Melded") changing.add(event.data.object_id);
       }
       for (const [id, hostId] of hosts) {
-        // Its new face or its meld is what the tile shows.
-        if (changing.has(id)) continue;
+        // Leave face changes, melds and whole attachment groups to the board.
+        if (changing.has(id) || hasAttachedCards(after, id)) continue;
         const tile = findTurnTile({ id, incarnation: before.objects[id]?.incarnation ?? 0 });
         // A second effect on a held tile ends the first and just shows the card.
         if (interrupted.has(id) || (tile && covered.has(tile))) {
