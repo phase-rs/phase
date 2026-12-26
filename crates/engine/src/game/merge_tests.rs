@@ -613,7 +613,8 @@ fn unrelated_target_context_is_not_a_departure_of_the_selected_survivor() {
 /// CR 730.3c + CR 400.7e + CR 603.10a: a `TriggeringSource` reference finds the
 /// object a merged permanent became only when the trigger event is that
 /// referent's own departure from the battlefield. The same referent under an
-/// unrelated object's zone-change event is not a departure of it.
+/// unrelated object's zone-change event is not a departure of it. The departure
+/// is a record, so it still finds the components after the survivor moves again.
 #[test]
 fn triggering_source_expands_only_for_the_referents_own_departure() {
     let (mut state, host, rider, p0) = two_creatures();
@@ -667,6 +668,13 @@ fn triggering_source_expands_only_for_the_referents_own_departure() {
         ),
         vec![host, rider],
         "the referent's own battlefield departure finds every card it became"
+    );
+
+    crate::game::zones::move_to_zone(&mut state, host, Zone::Graveyard, &mut Vec::new());
+    assert_eq!(
+        expand_returned_merge_components(&state, &ability, vec![], &TargetFilter::TriggeringSource),
+        vec![rider],
+        "the recorded departure still finds the card the survivor left behind"
     );
 }
 

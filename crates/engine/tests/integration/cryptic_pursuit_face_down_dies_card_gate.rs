@@ -227,8 +227,43 @@ fn mutate_under(runner: &mut GameRunner, parrot: ObjectId, host: ObjectId) {
     assert!(merged.face_down);
 }
 
-#[test]
-fn merged_manifest_exiles_only_its_instant_card() {
+/// Index of the stack entry whose ability is a `ChangeZone` to `destination`.
+fn move_entry(runner: &GameRunner, destination: Zone) -> Option<usize> {
+    runner.state().stack.iter().position(|entry| {
+        entry.ability().is_some_and(|ability| {
+            matches!(&ability.effect, Effect::ChangeZone { destination: d, .. } if *d == destination)
+        })
+    })
+}
+
+/// Passes priority until the dies trigger moving to `destination` is on the stack.
+fn pass_until_move_on_stack(runner: &mut GameRunner, destination: Zone) -> usize {
+    for _ in 0..8 {
+        if let Some(index) = move_entry(runner, destination) {
+            return index;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    move_entry(runner, destination).expect("the dies trigger is on the stack")
+}
+
+/// P0 passes with the dies trigger on the stack, and P1's Cremate on `card` resolves.
+fn cremate_in_response(runner: &mut GameRunner, cremate: ObjectId, card: ObjectId) {
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes with the trigger on the stack");
+    assert_eq!(runner.state().priority_player, P1);
+    runner.cast(cremate).target_object(card).commit();
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes and Cremate resolves");
+    assert_eq!(runner.state().objects[&card].zone, Zone::Exile);
+}
+
+/// Cryptic Pursuit; Shock manifests Lightning Bolt, Porcuparrot mutates under it, and a second
+/// Shock on it is committed. P1 holds Cremate and {B}. Returns `(runner, bolt, parrot, cremate)`.
+fn cryptic_merged_manifest_shocked() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_real_card(P0, "Cryptic Pursuit", Zone::Battlefield, db());
@@ -237,6 +272,7 @@ fn merged_manifest_exiles_only_its_instant_card() {
     let first_shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db());
     let parrot = scenario.add_real_card(P0, "Porcuparrot", Zone::Hand, db());
     let second_shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db());
+    let cremate = scenario.add_real_card(P1, "Cremate", Zone::Hand, db());
     scenario.with_mana_pool(
         P0,
         mana(&[
@@ -248,6 +284,7 @@ fn merged_manifest_exiles_only_its_instant_card() {
             ManaType::Colorless,
         ]),
     );
+    scenario.with_mana_pool(P1, mana(&[ManaType::Black]));
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db());
     runner.cast(first_shock).target_player(P1).resolve();
@@ -255,27 +292,13 @@ fn merged_manifest_exiles_only_its_instant_card() {
     assert_manifested(&runner, bolt);
     mutate_under(&mut runner, parrot, bolt);
     runner.cast(second_shock).target_object(bolt).commit();
+    (runner, bolt, parrot, cremate)
+}
 
-    let exile_entry = |runner: &GameRunner| {
-        runner.state().stack.iter().position(|entry| {
-            entry.ability().is_some_and(|ability| {
-                matches!(
-                    ability.effect,
-                    Effect::ChangeZone {
-                        destination: Zone::Exile,
-                        ..
-                    }
-                )
-            })
-        })
-    };
-    for _ in 0..8 {
-        if exile_entry(&runner).is_some() {
-            break;
-        }
-        runner.act(GameAction::PassPriority).expect("pass priority");
-    }
-    let index = exile_entry(&runner).expect("Cryptic Pursuit's dies trigger is on the stack");
+#[test]
+fn merged_manifest_exiles_only_its_instant_card() {
+    let (mut runner, bolt, parrot, _) = cryptic_merged_manifest_shocked();
+    let index = pass_until_move_on_stack(&mut runner, Zone::Exile);
     let entry = &runner.state().stack[index];
     assert_eq!(
         stack_entry_node_reach(runner.state(), entry)[0].acted_on,
@@ -293,7 +316,22 @@ fn merged_manifest_exiles_only_its_instant_card() {
 }
 
 #[test]
-fn yarus_returns_the_permanent_card_under_a_merged_instant_manifest() {
+fn cryptic_pursuit_exiles_nothing_when_cremate_exiles_the_top_card() {
+    let (mut runner, bolt, parrot, cremate) = cryptic_merged_manifest_shocked();
+    pass_until_move_on_stack(&mut runner, Zone::Exile);
+    cremate_in_response(&mut runner, cremate, bolt);
+    runner.advance_until_stack_empty();
+    assert_drained(&runner);
+
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+    assert!(grants(&runner, bolt).is_empty());
+    assert_eq!(runner.state().objects[&parrot].zone, Zone::Graveyard);
+    assert!(grants(&runner, parrot).is_empty());
+}
+
+/// Yarus; Soul Summons manifests Lightning Bolt, Porcuparrot mutates under it, and Shock on it is
+/// committed. P1 holds Cremate and {B}. Returns `(runner, bolt, parrot, cremate)`.
+fn yarus_merged_manifest_shocked() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_real_card(P0, "Yarus, Roar of the Old Gods", Zone::Battlefield, db());
@@ -302,6 +340,7 @@ fn yarus_returns_the_permanent_card_under_a_merged_instant_manifest() {
     let summons = scenario.add_real_card(P0, "Soul Summons", Zone::Hand, db());
     let parrot = scenario.add_real_card(P0, "Porcuparrot", Zone::Hand, db());
     let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db());
+    let cremate = scenario.add_real_card(P1, "Cremate", Zone::Hand, db());
     scenario.with_mana_pool(
         P0,
         mana(&[
@@ -313,20 +352,49 @@ fn yarus_returns_the_permanent_card_under_a_merged_instant_manifest() {
             ManaType::Colorless,
         ]),
     );
+    scenario.with_mana_pool(P1, mana(&[ManaType::Black]));
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db());
     runner.cast(summons).resolve();
     assert_manifested(&runner, bolt);
     mutate_under(&mut runner, parrot, bolt);
-    runner.cast(shock).target_object(bolt).resolve();
-    runner.advance_until_stack_empty();
-    assert_drained(&runner);
+    runner.cast(shock).target_object(bolt).commit();
+    (runner, bolt, parrot, cremate)
+}
 
-    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
+fn assert_porcuparrot_face_up(runner: &GameRunner, parrot: ObjectId) {
     let card = &runner.state().objects[&parrot];
     assert_eq!(card.zone, Zone::Battlefield);
     assert!(!card.face_down);
     assert_eq!(card.name, "Porcuparrot");
+}
+
+#[test]
+fn yarus_returns_the_permanent_card_under_a_merged_instant_manifest() {
+    let (mut runner, bolt, parrot, _) = yarus_merged_manifest_shocked();
+    runner.advance_until_stack_empty();
+    assert_drained(&runner);
+
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
+    assert_porcuparrot_face_up(&runner, parrot);
+}
+
+#[test]
+fn yarus_returns_porcuparrot_when_cremate_exiles_the_top_card() {
+    let (mut runner, bolt, parrot, cremate) = yarus_merged_manifest_shocked();
+    pass_until_move_on_stack(&mut runner, Zone::Battlefield);
+    cremate_in_response(&mut runner, cremate, bolt);
+    let index =
+        move_entry(&runner, Zone::Battlefield).expect("Yarus's trigger is still on the stack");
+    assert_eq!(
+        stack_entry_node_reach(runner.state(), &runner.state().stack[index])[0].acted_on,
+        vec![TargetRef::Object(parrot)]
+    );
+    runner.advance_until_stack_empty();
+    assert_drained(&runner);
+
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+    assert_porcuparrot_face_up(&runner, parrot);
 }
 
 fn castable(runner: &GameRunner, id: ObjectId) -> bool {

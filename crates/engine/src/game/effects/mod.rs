@@ -41050,9 +41050,15 @@ pub(super) fn move_subject_gate<'a>(
         return None;
     };
     let referent = resolve_condition_referent(state, ability, *subject_slot, subject, false)?;
-    resolved_effect_object_ids(state, ability, target)
-        .contains(&referent.id)
-        .then_some(filter)
+    // CR 400.7e: the gate is about the object the move names, even one that has since moved.
+    resolved_effect_object_ids_with(
+        state,
+        ability,
+        target,
+        crate::game::targeting::ReferentRead::Inform,
+    )
+    .contains(&referent.id)
+    .then_some(filter)
 }
 
 /// CR 608.2c + CR 608.2h + CR 400.7: evaluate `filter` against the condition's referent.

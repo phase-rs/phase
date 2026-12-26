@@ -2780,6 +2780,10 @@ pub(super) fn resolve_with_arrivals(
     let staged_members: Vec<ChangeZoneMemberEntry> = members
         .iter()
         .filter(|member| {
+            // CR 704.5d: a token that has ceased to exist has no object to stage.
+            if !state.objects.contains_key(&member.object_id) {
+                return false;
+            }
             if dest_zone != Zone::Exile {
                 return true;
             }
