@@ -2116,9 +2116,13 @@ pub(crate) fn apply_counter_move_commit(
     );
 }
 
+/// CR 122.5: `add_count` may be 0. A move whose placement was modified down to
+/// no counters (halving one) still removes from the source. Read from the
+/// Devoted Druid ruling, which separates "can't put" (Solemnity, which cancels
+/// the move as `Prevented`) from a modified placement (Vizier of Remedies),
+/// which can still be done even if it puts no counters.
 fn counter_move_commit_is_valid(state: &GameState, counter_move: &PendingCounterMove) -> bool {
     counter_move.remove_count > 0
-        && counter_move.add_count > 0
         && counter_move.source_id != counter_move.destination_id
         && state.objects.contains_key(&counter_move.source_id)
         && state.objects.contains_key(&counter_move.destination_id)

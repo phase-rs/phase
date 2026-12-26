@@ -7119,6 +7119,28 @@ fn lose_life_applier(
 
 // --- 7. AddCounter ---
 
+/// Who puts the counters of a placement, and the object or player receiving them.
+/// CR 122.5: moving a counter puts it onto a second object, so the add stage of
+/// a move is a placement on that object by the mover.
+fn counter_placement_parties(
+    event: &ProposedEvent,
+) -> Option<(PlayerId, Option<ObjectId>, Option<PlayerId>)> {
+    match event {
+        ProposedEvent::AddCounter { placement, .. } => Some((
+            placement.actor(),
+            placement.object_id(),
+            placement.player_id(),
+        )),
+        ProposedEvent::MoveCounter {
+            actor,
+            destination_id,
+            stage: CounterMoveStage::Add,
+            ..
+        } => Some((*actor, Some(*destination_id), None)),
+        _ => None,
+    }
+}
+
 fn add_counter_matcher(event: &ProposedEvent, _source: ObjectId, _state: &GameState) -> bool {
     matches!(
         event,
@@ -12534,6 +12556,15 @@ fn replacement_valid_card_matches(
             )
         };
     }
+    // CR 614.1a: a counter replacement can name a player among its recipients
+    // ("on a creature or planeswalker you control or on yourself", Lae'zel).
+    if let ProposedEvent::AddCounter { placement, .. } = event {
+        if let Some(player) = placement.player_id() {
+            return super::filter::player_matches_target_filter_in_context(
+                state, filter, player, ctx,
+            );
+        }
+    }
     // CR 109.2 + CR 110.1: a counter replacement whose `valid_card` describes
     // the object by a card type or subtype without naming a zone — "a creature
     // you control" (Hardened Scales, CR 109.2) — or as "a permanent" (Doubling
@@ -14253,12 +14284,11 @@ fn object_replacement_candidate_applies_on_entry_board(
     if !draw_scope_matches_event_stage(repl_def, event) {
         return false;
     }
-    if let ProposedEvent::AddCounter { placement, .. } = event {
+    if let Some((actor, object_id, player_id)) = counter_placement_parties(event) {
         // CR 109.2 + CR 110.1 (issue #8795): a counter replacement that carries
         // no `valid_card` describes its object as a permanent — "on a permanent
-        // or player" (Vorinclex, Halving Season, Innkeeper's Talent), "a
-        // permanent you control" (Doc Samson), "a permanent your team controls"
-        // (Pir), "on ~" (Mowu); MEASURED over `card-data.json`, every corpus
+        // or player" (Vorinclex, Halving Season, Innkeeper's Talent);
+        // MEASURED over `card-data.json`, every corpus
         // `AddCounter` replacement without a `valid_card` that names an object
         // reads so (Solemnity's "Players can't get counters" names none). Like the
         // typed-`valid_card` gate in `replacement_valid_card_matches`, it does
@@ -14267,8 +14297,7 @@ fn object_replacement_candidate_applies_on_entry_board(
         // six (or one under the counter's controller's). A placement on a
         // player has no object and is untouched.
         if repl_def.valid_card.is_none()
-            && placement
-                .object_id()
+            && object_id
                 .and_then(|id| state.objects.get(&id))
                 .is_some_and(|affected| affected.zone != Zone::Battlefield)
         {
@@ -14277,24 +14306,23 @@ fn object_replacement_candidate_applies_on_entry_board(
         // CR 614.1a: `valid_player` is a *relative* scope; the subject axis selects
         // whom it is relative to. Actor-scoped replacements (Vorinclex/Halving
         // Season — "If you/an opponent would put …") compare against
-        // `CounterPlacement::actor` (who puts the counters), per the official
+        // the actor (who puts the counters), per the official
         // Vorinclex ruling. Recipient-scoped replacements (the default) compare
         // against the affected player / affected permanent's controller.
         use crate::types::ability::CounterReplacementSubject;
-        if placement.player_id().is_some() {
+        if let Some(player_id) = player_id {
             // CR 614.1a: player-counter replacements require an explicit player scope.
             let Some(valid_player) = &repl_def.valid_player else {
                 return false;
             };
             let scope_player = match repl_def.counter_replacement_subject {
-                CounterReplacementSubject::Actor => placement.actor(),
-                CounterReplacementSubject::Recipient => placement
-                    .player_id()
-                    .expect("CounterPlacement::player_id is Some for player counter events"),
+                CounterReplacementSubject::Actor => actor,
+                CounterReplacementSubject::Recipient => player_id,
             };
             let player_ok = match valid_player {
+                // CR 102.3: a teammate is not an opponent.
                 crate::types::ability::ReplacementPlayerScope::Opponent => {
-                    scope_player != obj.controller
+                    crate::game::players::is_opponent(state, obj.controller, scope_player)
                 }
                 crate::types::ability::ReplacementPlayerScope::You => {
                     scope_player == obj.controller
@@ -14322,11 +14350,11 @@ fn object_replacement_candidate_applies_on_entry_board(
             ) {
                 return false;
             }
-            let Some(object_id) = placement.object_id() else {
+            let Some(object_id) = object_id else {
                 return false;
             };
             let scope_player = match repl_def.counter_replacement_subject {
-                CounterReplacementSubject::Actor => placement.actor(),
+                CounterReplacementSubject::Actor => actor,
                 CounterReplacementSubject::Recipient => {
                     match state.objects.get(&object_id).map(|o| o.controller) {
                         Some(c) => c,
@@ -14335,8 +14363,9 @@ fn object_replacement_candidate_applies_on_entry_board(
                 }
             };
             let player_ok = match valid_player {
+                // CR 102.3: a teammate is not an opponent.
                 crate::types::ability::ReplacementPlayerScope::Opponent => {
-                    scope_player != obj.controller
+                    crate::game::players::is_opponent(state, obj.controller, scope_player)
                 }
                 crate::types::ability::ReplacementPlayerScope::You => {
                     scope_player == obj.controller
