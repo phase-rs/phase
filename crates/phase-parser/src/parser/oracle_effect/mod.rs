@@ -14894,6 +14894,10 @@ fn parse_effect_clause_inner_with_damage_context(
         return clause;
     }
 
+    if let Some(clause) = imperative::hand_or_top_reveal(tp, ctx) {
+        return clause;
+    }
+
     // CR 608.2d: Inline binary-choice imperative — "discard a card
     // or sacrifice a land" (Highway Robbery) and analogous "A or B" patterns
     // that are not bulleted `Choose one —` modals. The split happens BEFORE
@@ -25730,22 +25734,9 @@ fn try_parse_proliferate_target(text: &str) -> Option<Effect> {
         .to_lowercase()
         .trim_end_matches(['.', ' '])
         .to_string();
-    let (rem, _) = tag::<_, _, E>("give ").parse(rem_lower.as_str()).ok()?;
-    let (rem, _) = alt((
-        tag::<_, _, E>("that permanent or player"),
-        tag("that permanent"),
-        tag("that player"),
-        tag("them"),
-        tag("it"),
-    ))
-    .parse(rem)
-    .ok()?;
-    let (rem, _) = tag::<_, _, E>(" another counter of that kind")
-        .parse(rem)
+    all_consuming(counter::parse_give_another_counter_of_that_kind)
+        .parse(rem_lower.as_str())
         .ok()?;
-    if !rem.is_empty() {
-        return None;
-    }
 
     Some(Effect::ProliferateTarget { target })
 }
@@ -27031,6 +27022,7 @@ fn try_parse_verb_and_target<'a>(
                 let enters_under = bind_control_clause(
                     d.control,
                     name_entry_control_antecedent(Some(&target), ctx),
+                    ctx.entry_controller_for(Zone::Battlefield),
                 );
                 // CR 400.7: Mass returns to the battlefield route to
                 // `ChangeZoneAll` regardless of `enter_with_counters`, threading
@@ -55460,7 +55452,9 @@ fn leading_reveal_guard(
     clauses: &[ClauseIr],
     hand_or_search: bool,
 ) -> Result<Option<LeadingRevealGuard>, UnboundRevealGuard> {
-    let adjacent = clauses.last().is_some_and(single_top_reveal);
+    let adjacent = clauses
+        .last()
+        .is_some_and(|clause| single_top_reveal(clause) || single_reveal_choice(clause));
     let guard = conditions::single_reveal_guard(text, |description| {
         if let Some(gate) = conditions::named_reveal_condition(description) {
             Some(gate)
@@ -55653,6 +55647,14 @@ fn single_top_reveal(clause: &ClauseIr) -> bool {
         && clause.delayed_condition.is_none()
         && clause.prefix_delayed_condition.is_none()
         && single_top_reveal_player(&clause.parsed.effect) == Some(&TargetFilter::Controller)
+}
+
+/// CR 608.2d + CR 701.20a: a choice between a card in hand and the top card
+/// also reveals exactly one card, which the next instruction reads.
+fn single_reveal_choice(clause: &ClauseIr) -> bool {
+    crate::types::ability::is_hand_or_top_reveal(&clause.parsed.effect)
+        && clause.disposition.is_plain_emit()
+        && is_plain_effect_clause(clause)
 }
 
 /// CR 701.20e + CR 608.2d: "revealed it" names the optional disclosure of
@@ -58412,11 +58414,15 @@ fn parse_effect_chain_ir_body(
             Some(Effect::RevealHand { .. } | Effect::SearchLibrary { .. })
         );
         let mut named_hand_guard = false;
+        let mut instructed_entry_controller = None;
         let (condition, text) = if condition.is_none() {
             match leading_reveal_guard(&text, builder.clauses(), hand_or_search) {
                 Ok(None) => (None, text),
                 Ok(Some(guard)) => {
                     named_hand_guard = guard.named_hand;
+                    if builder.clauses().last().is_some_and(single_reveal_choice) {
+                        instructed_entry_controller = Some(ControllerRef::You);
+                    }
                     (Some(guard.gate), guard.body)
                 }
                 Err(UnboundRevealGuard) => {
@@ -60093,6 +60099,7 @@ fn parse_effect_chain_ir_body(
             .then(|| unless_payer_controller_antecedent(builder.clauses()))
             .flatten();
         let mut chunk_ctx = ParseContext {
+            instructed_entry_controller,
             subject: chunk_subject,
             // CR 608.2k: precedence for a bare object anaphor, nearest antecedent
             // first. A referent established by an EARLIER CLAUSE OF THIS CHAIN wins
@@ -64854,6 +64861,7 @@ fn try_parse_put_zone_change_parts(
             let enters_under_spec = bind_control_clause(
                 fold_control_clauses(after_put_tp.lower),
                 name_entry_control_antecedent(Some(&target), ctx),
+                ctx.entry_controller_for(destination),
             );
             let enters_under = enters_under_spec.as_controller_ref();
             // CR 122.1 + CR 614.1c: Detect a trailing "with [N] [type] counter(s)
