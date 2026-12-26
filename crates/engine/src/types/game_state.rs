@@ -3758,9 +3758,9 @@ impl LinkedExileSnapshot {
 }
 
 /// CR 400.7 + CR 607.2a + CR 607.2b + CR 113.7a: The linked exiles a source had
-/// when it left the battlefield, bounded to the object that left (`departed`) and
-/// the object it became in its new zone (`successor`). A later incarnation under
-/// the same id is a new object with no cards exiled with it.
+/// when it left the battlefield (or, for a spell, the stack), bounded to the object
+/// that left (`departed`) and the object it became in its new zone (`successor`). A
+/// later incarnation under the same id is a new object with no cards exiled with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkedExileLki {
     pub departed: u64,
@@ -41983,14 +41983,16 @@ declare_game_state! {
 
     /// CR 607.2a + CR 607.2b + CR 113.7a: Last-known "cards exiled with [source]" linkage,
     /// captured when a source with `TrackedBySource` exile links leaves the
-    /// battlefield. The live `exile_links` are pruned on battlefield exit
-    /// (CR 400.7), but an ability that sacrifices its own source as a cost and
-    /// then refers to "cards exiled with this permanent" (Rod of Absorption)
+    /// battlefield, or leaves the stack as a spell that does not become a
+    /// permanent. The live `exile_links` are pruned on battlefield exit, and when a
+    /// spell's card is cast again (CR 400.7), but an ability that sacrifices its own
+    /// source as a cost and then refers to "cards exiled with this permanent" (Rod
+    /// of Absorption), or a spell's pending reflexive trigger (Espers to Magicite),
     /// must still see those cards at resolution. `linked_exile_cards_for_source`
     /// consults this as its final fallback, filtered to cards still in exile as
     /// the object the entry captured (CR 400.7), so a card that left exile
     /// contributes nothing, even if it was exiled again.
-    /// One entry per battlefield departure (a source can leave more than once in
+    /// One entry per departure (a source can leave more than once in
     /// a step), each bounded to that departure's incarnations, so a later
     /// incarnation of the same id never reads it (CR 400.7).
     /// Cleared on phase/step transitions via `advance_phase()`.

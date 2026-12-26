@@ -18,6 +18,9 @@ use engine::types::zones::Zone;
 /// Verbatim Oracle text (MTGJSON).
 const ESPERS: &str = "Exile each opponent's graveyard. When you do, choose up to one target creature card exiled this way. Create a token that's a copy of that card, except it's an artifact and it loses all other card types.";
 
+/// Verbatim Oracle text (MTGJSON), without its reminder text.
+const SNAPCASTER: &str = "Flash\nWhen this creature enters, target instant or sorcery card in your graveyard gains flashback until end of turn. The flashback cost is equal to its mana cost.";
+
 /// A game at P0's main phase with Espers to Magicite free to cast in hand.
 fn espers_scenario() -> (GameScenario, ObjectId) {
     let mut scenario = GameScenario::new();
@@ -29,8 +32,8 @@ fn espers_scenario() -> (GameScenario, ObjectId) {
     (scenario, spell)
 }
 
-/// Cast Espers and let the spell itself resolve, stopping where its reflexive
-/// trigger is put on the stack.
+/// Cast a spell and let the spell itself resolve, stopping where the trigger it
+/// causes (Espers' reflexive) is put on the stack.
 fn cast_and_resolve_spell(runner: &mut GameRunner, spell: ObjectId) {
     let card_id = runner.state().objects[&spell].card_id;
     runner
@@ -40,7 +43,7 @@ fn cast_and_resolve_spell(runner: &mut GameRunner, spell: ObjectId) {
             targets: vec![],
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("cast Espers to Magicite");
+        .expect("cast the spell");
     runner.pass_both_players();
 }
 
@@ -197,4 +200,60 @@ fn recast_espers_offers_only_the_cards_it_exiled_itself() {
     cast_and_resolve_spell(&mut runner, spell);
 
     assert_eq!(offered_cards(&runner), vec![TargetRef::Object(second)]);
+}
+
+/// CR 113.7a + CR 608.2b: Espers is cast again with Snapcaster Mage's flashback
+/// while its first reflexive trigger is still on the stack. That trigger's target
+/// never left exile and was exiled by the spell that created it, so it is copied;
+/// the second cast's trigger offers only what the second cast exiled (CR 400.7).
+#[test]
+fn recast_espers_keeps_the_pending_first_trigger_target() {
+    let (mut scenario, spell) = espers_scenario();
+    let first = scenario.add_creature_to_graveyard(P1, "Kirol", 2, 2).id();
+    let second = scenario.add_creature(P1, "Warsinger", 3, 3).id();
+    let snapcaster = scenario
+        .add_creature_to_hand_from_oracle(P0, "Snapcaster Mage", 2, 1, SNAPCASTER)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+
+    cast_and_resolve_spell(&mut runner, spell);
+    choose(&mut runner, Some(first));
+    let first_trigger = runner.state().stack.back().expect("first trigger").id;
+
+    // Espers is the only instant or sorcery card in P0's graveyard, so the enters
+    // trigger targets it without a prompt.
+    cast_and_resolve_spell(&mut runner, snapcaster);
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    move_to_zone(runner.state_mut(), second, Zone::Graveyard, &mut Vec::new());
+
+    cast_and_resolve_spell(&mut runner, spell);
+    assert_eq!(
+        runner.state().objects[&spell].zone,
+        Zone::Exile,
+        "the second cast was a flashback cast"
+    );
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.id == first_trigger),
+        "the first trigger is still on the stack"
+    );
+    assert_eq!(offered_cards(&runner), vec![TargetRef::Object(second)]);
+    choose(&mut runner, Some(second));
+
+    let token_names = |runner: &GameRunner| -> Vec<String> {
+        tokens(runner)
+            .iter()
+            .map(|id| runner.state().objects[id].name.clone())
+            .collect()
+    };
+    runner.resolve_top();
+    assert_eq!(token_names(&runner), ["Warsinger"]);
+    runner.resolve_top();
+    assert_eq!(token_names(&runner), ["Warsinger", "Kirol"]);
+    assert!(runner.state().stack.is_empty());
 }

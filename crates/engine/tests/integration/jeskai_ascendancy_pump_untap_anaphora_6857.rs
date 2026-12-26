@@ -1381,6 +1381,65 @@ fn surge_to_victory_pumps_from_the_exile_and_offers_a_cast_on_combat_damage() {
     assert_eq!(runner.state().objects[&graveyard_card].zone, Zone::Exile);
 }
 
+/// CR 113.7a + CR 400.7: Surge to Victory cast twice in one turn (the second time
+/// with flashback). Each damage watcher offers the card its own cast exiled.
+#[test]
+fn recast_surge_to_victory_offers_each_casts_own_card() {
+    use engine::types::keywords::{FlashbackCost, Keyword};
+    use engine::types::zones::Zone;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let alpha = scenario.add_creature(P0, "Alpha", 2, 2).id();
+    let [first, second] = ["Revitalize", "Fortifying Draught"].map(|name| {
+        scenario
+            .add_spell_to_graveyard(P0, name, true)
+            .from_oracle_text("You gain 3 life.")
+            .id()
+    });
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Surge to Victory",
+            false,
+            "Exile target instant or sorcery card from your graveyard. Creatures you control get +X/+0 until end of turn, where X is that card's mana value. Whenever a creature you control deals combat damage to a player this turn, copy the exiled card. You may cast the copy without paying its mana cost.",
+        )
+        .with_mana_cost(ManaCost::zero())
+        .with_keyword(Keyword::Flashback(FlashbackCost::Mana(
+            ManaCost::zero(),
+        )))
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(spell).target_objects(&[first]).resolve();
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    runner.cast(spell).target_objects(&[second]).resolve();
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Exile);
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(alpha, AttackTarget::Player(P1))])
+        .unwrap();
+    runner.combat_damage();
+    // Both watchers trigger on the one hit; the later one resolves first.
+    for expected in [second, first] {
+        let WaitingFor::OptionalEffectChoice {
+            player: P0,
+            decision_subject_id: Some(subject),
+            ..
+        } = runner.state().waiting_for
+        else {
+            panic!(
+                "expected Surge's optional cast, got {:?}",
+                runner.state().waiting_for
+            )
+        };
+        assert_eq!(subject, expected);
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: false })
+            .expect("decline the cast offer");
+        runner.advance_until_stack_empty();
+    }
+}
+
 /// LEG-2 WITNESS. Outlaws' Fury pumps FIRST and exiles afterwards, so the later
 /// exile is the antecedent of "you may play that card" and the mass pump must
 /// decline even though nothing published before it.
