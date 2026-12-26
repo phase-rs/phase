@@ -130548,6 +130548,65 @@ fn counter_pronoun_after_targeted_exile_keeps_the_target() {
     assert_eq!(put_counter_target(counter), &TargetFilter::ParentTarget);
 }
 
+/// The card is named after the keyword action "exile" (CR 701.13a), so the
+/// self-reference normalizer must not consume its leading verb into `~`
+/// (see `mask_card_name_keyword_action`). Without that guard the spell parsed
+/// to an `Unimplemented` gap and did not exile anything.
+#[test]
+fn exile_card_exiles_nonwhite_attacking_creature_and_gains_life() {
+    let parsed = parse_oracle_text(
+        "Exile target nonwhite attacking creature. You gain life equal to its toughness.",
+        "Exile",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let spell = parsed.abilities.first().expect("the spell");
+    match &*spell.effect {
+        Effect::ChangeZone {
+            destination: Zone::Exile,
+            target: TargetFilter::Typed(tf),
+            ..
+        } => {
+            assert!(
+                tf.type_filters
+                    .iter()
+                    .any(|f| matches!(f, TypeFilter::Creature)),
+                "expected a creature target filter, got {tf:?}"
+            );
+            assert!(
+                tf.properties.iter().any(|p| matches!(
+                    p,
+                    FilterProp::NotColor {
+                        color: ManaColor::White
+                    }
+                )),
+                "expected the nonwhite restriction, got {tf:?}"
+            );
+            assert!(
+                tf.properties
+                    .iter()
+                    .any(|p| matches!(p, FilterProp::Attacking { .. })),
+                "expected the attacking restriction, got {tf:?}"
+            );
+        }
+        other => panic!("expected an Exile change-zone, got {other:?}"),
+    }
+    match spell.sub_ability.as_deref().map(|sub| &*sub.effect) {
+        Some(Effect::GainLife {
+            amount:
+                QuantityExpr::Ref {
+                    qty:
+                        QuantityRef::Toughness {
+                            scope: ObjectScope::Anaphoric,
+                        },
+                },
+            ..
+        }) => {}
+        other => panic!("expected a gain-life tail, got {other:?}"),
+    }
+}
+
 /// CR 608.2c + CR 115.10a (#8119): in "damage to each <player> equal to …", a
 /// possessive "that player's" binds to each damaged player, while an explicit
 /// "target player's" count (CR 115.1) keeps its own announcement.

@@ -34,13 +34,18 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
-use engine::types::game_state::{DelayedTrigger, StackEntryKind};
+use engine::types::events::{
+    GameEvent, LifeChangePosition,
+    LifeChangePosition::{First, Later, Unreported},
+};
+use engine::types::game_state::{DelayedTrigger, PersistedGameState, StackEntryKind};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
 use engine::types::player::PlayerId;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::triggers::TriggerMode;
+use serde_json::Value;
 
 const P2: PlayerId = PlayerId(2);
 
@@ -1952,4 +1957,194 @@ fn a_parked_combat_lifelink_gain_names_its_source_after_the_answer() {
     assert_eq!(runner.life(P0), 25, "gained once");
     assert_eq!(runner.life(P1), 18);
     assert!(runner.state().pending_combat_lifelink.is_none());
+}
+
+const GONTI: &str = "Whenever you lose life for the first time each turn, you get {E}. (You get an energy counter. Damage causes loss of life.)\nPay {E}{E}, Sacrifice this enchantment: Each opponent loses 3 life. You gain life equal to the life lost this way.";
+
+fn legacy_lifelink_loss_save(observed_loss: Option<LifeChangePosition>) -> Value {
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let child = s
+        .add_creature(P0, "Child of Night", 2, 1)
+        .from_oracle_text_with_keywords(&["Lifelink"], "Lifelink")
+        .id();
+    s.add_real_card(P0, "Boon Reflection", Zone::Battlefield, db);
+    s.add_real_card(P0, "Heron of Hope", Zone::Battlefield, db);
+    let mut r = if observed_loss == Some(Later) {
+        s.add_basic_land(P0, ManaColor::Red);
+        s.add_basic_land(P1, ManaColor::Black);
+        s.add_real_card(P1, "Vedalken Orrery", Zone::Battlefield, db);
+        let shock = s.add_real_card(P0, "Shock", Zone::Hand, db);
+        let gonti = s
+            .add_enchantment_to_hand_from_oracle(P1, "Gonti's Machinations", GONTI)
+            .with_mana_cost(parse_mtgjson_mana_cost("{B}"))
+            .id();
+        let mut r = s.build();
+        r.cast(shock).target_player(P1).resolve();
+        assert_eq!(r.life(P1), 18);
+        r.act(GameAction::PassPriority).unwrap();
+        r.cast(gonti).resolve();
+        assert_eq!(r.state().objects[&gonti].zone, Zone::Battlefield);
+        r
+    } else {
+        if observed_loss.is_some() {
+            s.add_enchantment_from_oracle(P1, "Gonti's Machinations", GONTI);
+        }
+        s.build()
+    };
+    attack_into_damage(&mut r, &[child], P1, &[]);
+    advance_through_combat_damage(&mut r);
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::ReplacementChoice { player: P0, candidates, .. }
+        if candidates.len() == 2 && candidates.iter().any(|c| c.source_name == "Heron of Hope"))
+    );
+    assert_eq!(r.state().players[1].energy, 0);
+    let mut save = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+    let batch = save["state"]["pending_combat_lifelink"]["batch_events"]
+        .as_array_mut()
+        .unwrap();
+    let loss = batch
+        .iter_mut()
+        .find(|event| event["type"] == "LifeChanged")
+        .unwrap();
+    assert_eq!(loss["data"]["amount"], -2);
+    assert!(loss["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("position")
+        .is_some());
+    save
+}
+
+fn restore_legacy_lifelink_loss(expected: LifeChangePosition) -> (u32, LifeChangePosition) {
+    let save = legacy_lifelink_loss_save(Some(expected));
+    let restored = serde_json::from_value::<PersistedGameState>(save)
+        .unwrap()
+        .into_game_state()
+        .unwrap();
+    let position = restored
+        .pending_combat_lifelink
+        .as_ref()
+        .unwrap()
+        .batch_events
+        .iter()
+        .find_map(|event| match event {
+            GameEvent::LifeChanged {
+                player_id: P1,
+                amount: -2,
+                position,
+                ..
+            } => Some(*position),
+            _ => None,
+        });
+    let mut r = GameRunner::from_state(restored);
+    assert!(answer_ordering_prompts(&mut r, "Boon Reflection").0 > 0);
+    r.advance_until_stack_empty();
+    assert!(r.state().pending_combat_lifelink.is_none());
+    assert!(
+        r.state().stack.is_empty() && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+    );
+    assert_eq!(r.life(P0), 25);
+    (r.state().players[1].energy, position.unwrap())
+}
+
+/// CR 603.2: The first loss still triggers after a replacement choice.
+#[test]
+fn legacy_lifelink_first_loss_earns_energy() {
+    assert_eq!(restore_legacy_lifelink_loss(First), (1, First));
+}
+
+/// CR 603.2: A loss before entry counts toward the turn.
+#[test]
+fn legacy_lifelink_later_loss_earns_no_energy() {
+    assert_eq!(restore_legacy_lifelink_loss(Later), (0, Later));
+}
+
+/// CR 603.2: An unknown position matters only to a first-loss trigger.
+#[test]
+fn legacy_lifelink_ambiguous_loss_requires_a_first_loss_observer_to_refuse() {
+    let decode = |observed_loss| {
+        let mut save = legacy_lifelink_loss_save(observed_loss);
+        let total = &mut save["state"]["players"][1]["life_lost_this_turn"];
+        assert_eq!(*total, 2);
+        *total = Value::from(0);
+        serde_json::from_value::<PersistedGameState>(save)
+    };
+    let error = decode(Some(First)).unwrap_err();
+    assert!(
+        error.to_string().contains("incompatible life change"),
+        "{error}"
+    );
+    let mut r = GameRunner::from_state(decode(None).unwrap().into_game_state().unwrap());
+    assert!(answer_ordering_prompts(&mut r, "Boon Reflection").0 > 0);
+    assert_eq!((r.life(P0), r.life(P1)), (25, 18));
+    assert!(
+        r.state().stack.is_empty() && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+    );
+}
+
+/// CR 603.2: Two lifelink sources give two gains, but only one is first.
+#[test]
+fn first_life_changes_in_combat_and_saved_trigger() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let db = shared_card_db().unwrap();
+    let hawks = [(); 2].map(|_| s.add_real_card(P0, "Healer's Hawk", Zone::Battlefield, db));
+    let mate = s.add_real_card(P0, "Ajani's Pridemate", Zone::Battlefield, db);
+    let collector = s.add_real_card(P0, "Cat Collector", Zone::Battlefield, db);
+    let gonti = s
+        .add_enchantment_from_oracle(P1, "Gonti's Machinations", GONTI)
+        .id();
+    let mut r = s.build();
+    attack_into_damage(&mut r, &hawks, P1, &[]);
+    assert_eq!((r.life(P0), r.life(P1)), (22, 18));
+    let save = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+    let restored = serde_json::from_value::<PersistedGameState>(save)
+        .unwrap()
+        .into_game_state()
+        .unwrap();
+    let mut r = GameRunner::from_state(restored);
+    let positions = |source| {
+        r.state()
+            .stack
+            .iter()
+            .filter_map(|entry| match &entry.kind {
+                StackEntryKind::TriggeredAbility {
+                    source_id,
+                    trigger_event: Some(GameEvent::LifeChanged { position, .. }),
+                    ..
+                } if *source_id == source => Some(*position),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(positions(collector), [First]);
+    assert_eq!(positions(gonti), [First]);
+    let gains = positions(mate);
+    assert_eq!(gains.len(), 2);
+    assert!(gains.contains(&First) && gains.contains(&Later));
+    let wire = serde_json::json!({"type":"LifeChanged","data":{"player_id":0,"amount":1}});
+    let legacy: GameEvent = serde_json::from_value(wire.clone()).unwrap();
+    assert!(matches!(
+        legacy,
+        GameEvent::LifeChanged {
+            position: Unreported,
+            ..
+        }
+    ));
+    assert_eq!(serde_json::to_value(legacy).unwrap(), wire);
+    r.advance_until_stack_empty();
+    assert!(
+        r.state().stack.is_empty() && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+    );
+    assert_eq!(
+        r.state().objects[&mate].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+        2
+    );
+    assert_eq!(
+        r.battlefield_names().iter().filter(|n| *n == "Cat").count(),
+        1
+    );
+    assert_eq!(r.state().players[1].energy, 1);
 }
