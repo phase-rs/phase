@@ -604,8 +604,13 @@ function proposeOrder(order: number[]) {
 }
 
 describe("new card placement strips", () => {
-  it.each(orderedPicks)("$label submits the same order by drag, button, and arrow key", ({ prompt, confirmName, endText }) => {
+  it.each(orderedPicks)("$label submits the same order by drag, button, and arrow key", async ({ prompt, confirmName, endText }) => {
     mount(prompt);
+    // A search card carries its name only once its art lookup has answered.
+    if (prompt.type === "SearchChoice") {
+      await screen.findByLabelText("Lightning Bolt");
+      await screen.findByLabelText("Counterspell");
+    }
     const candidates = prompt.type === "SearchChoice"
       ? ["Lightning Bolt", "Counterspell"].map((name) => screen.getByLabelText(name).closest("button")!)
       : screen.getAllByRole("button").filter((button) => !/pay|confirm|put on/i.test(button.textContent ?? ""));

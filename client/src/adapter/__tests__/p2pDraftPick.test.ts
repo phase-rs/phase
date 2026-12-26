@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { P2PDraftHost, type DraftHostEvent } from "../p2p-draft-host";
+import { draftLobbyMetadataFixture } from "./draftProcedureFixture";
 // draft-core's workspace operations cannot load under vitest; contract-faithful
 // fakes stand in for them (and for the preparation that loads them).
 vi.mock("../draft-adapter", async (importOriginal) => ({
@@ -96,6 +97,53 @@ function censusView(status = "Deckbuilding"): Record<string, unknown> {
     pick_number: 0,
     current_pack: null,
     required_pick_count: 0,
+  };
+}
+
+/**
+ * A complete pre-start lobby view, so a producer census that feeds
+ * `admitHostView`/`admittedLobbyView` exercises the same guest wire contract
+ * the host applies to its own published lobby instead of a stub that fails
+ * normalization before the named continuation is reached.
+ */
+function completeLobbyView(): Record<string, unknown> {
+  return {
+    status: "Lobby",
+    kind: "Premier",
+    launch_capability: "None",
+    distribution: "PickAndPass",
+    commanders_required: 0,
+    current_pack_number: 0,
+    pick_number: 0,
+    pass_direction: "Left",
+    current_pack: null,
+    required_pick_count: 0,
+    pick_selection_mode: "Direct",
+    pool: [],
+    draft_effects: [],
+    pool_groups: { sections: [] },
+    seats: [
+      { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "NotDrafting", active_pack_count: 0, drafted_card_count: 0, face_up_draft_cards: [] },
+      { seat_index: 1, display_name: "Guest", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "NotDrafting", active_pack_count: 0, drafted_card_count: 0, face_up_draft_cards: [] },
+    ],
+    cards_per_pack: 14,
+    pack_sizes: [14, 14, 14],
+    pack_set_codes: ["TST", "TST", "TST"],
+    pack_pick_steps: [0, 0, 0],
+    pick_steps_per_pack: 0,
+    pack_count: 3,
+    min_deck_size: 40,
+    addable_cards: ["Plains", "Island", "Swamp", "Mountain", "Forest"],
+    timer_remaining_ms: null,
+    standings: [],
+    current_round: 0,
+    next_pairing_round: 1,
+    tournament_format: "Swiss",
+    pod_policy: "Competitive",
+    pick_clock: "Timed",
+    post_draft_play: "TournamentPairings",
+    pairings: [],
+    match_config: { match_type: "Bo1" },
   };
 }
 
@@ -589,6 +637,8 @@ const P2P_DRAFT_HOST_PRODUCER_CENSUS: readonly ProducerCensusRow[] = [
       privateHost.draftStarted = true;
       Reflect.set(privateHost, "paused", true);
       Reflect.set(privateHost, "podPolicy", "Competitive");
+      // The scheduler reads the published projection, not the saved pod policy.
+      Reflect.set(privateHost, "lobbyMetadata", draftLobbyMetadataFixture());
       Reflect.set(privateHost, "startPickTimer", vi.fn());
     },
     invoke: ({ privateHost }) => invokeHostOperation(privateHost, "reconcileEffectivePause"),
@@ -1263,7 +1313,14 @@ const P2P_DRAFT_HOST_PRODUCER_CENSUS: readonly ProducerCensusRow[] = [
 describe("P2P plural pick channel", () => {
   describe("P2PDraftHost immediate-return producer census", () => {
     it.each(P2P_DRAFT_HOST_PRODUCER_CENSUS)("keeps the compatible legacy continuation reachable for $site", async (row) => {
-      const fixture = censusFixture(row.producer, row.legacyResult ?? censusView(), row.leadingResults);
+      // The buildLobbyView producers publish the host's lobby, which the host
+      // now validates against the guest wire contract before admission. Feed
+      // them a complete lobby view so the census reaches its named continuation
+      // rather than failing normalization on a stub.
+      const producerResult = row.producer === "buildLobbyView" && row.legacyResult === undefined
+        ? completeLobbyView()
+        : (row.legacyResult ?? censusView());
+      const fixture = censusFixture(row.producer, producerResult, row.leadingResults);
       row.setup(fixture);
 
       if (row.legacyError) {
@@ -1727,6 +1784,8 @@ describe("P2P plural pick channel", () => {
         privateHost.autoPickAllPending = vi.fn(async () => {});
         privateHost.autoSubmitSideboards = vi.fn(async () => {});
         privateHost.autoChoosePlayDraw = vi.fn(async () => {});
+        // The pick-clock arm reads the published projection, not the pod policy.
+        Reflect.set(privateHost, "lobbyMetadata", draftLobbyMetadataFixture());
 
         const start = (label: string) => {
           if (starter === "startPickTimer") privateHost.startPickTimer(0, 0);
