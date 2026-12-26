@@ -75,6 +75,184 @@ pub(crate) fn redact_waiting_for_iteration_members(waiting_for: &mut WaitingFor)
     }
 }
 
+/// Who may know what a prompt says. Every prompt has a class: a new `WaitingFor`
+/// variant does not compile until it is given one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptAudience {
+    /// No field, list length or presence of the prompt depends on something an
+    /// opponent may not know. An object id alone is not an identity (CR 400.2).
+    Everyone,
+    /// The prompt itself is private: a viewer without private access to the
+    /// acting player receives `Priority` for that player.
+    ActorOnly,
+    /// Part of the payload is private. `filter_state_for_scope` redacts it in a
+    /// block that names this variant.
+    ByHand,
+}
+
+pub fn prompt_audience(waiting_for: &WaitingFor) -> PromptAudience {
+    match waiting_for {
+        // CR 702.47a: splice cards are revealed only as the spell is cast.
+        WaitingFor::SpliceOffer { .. }
+        // CR 402.3 + CR 712.11b: a resolution can offer this for an unrevealed hand card and then be cancelled.
+        | WaitingFor::ModalFaceChoice { .. }
+        // CR 702.37c + CR 708.4: the card may be about to be cast face down.
+        | WaitingFor::AlternativeCastChoice { .. }
+        // CR 702.37c + CR 708.4: the card may be about to be cast face down.
+        | WaitingFor::CastingVariantChoice { .. }
+        // CR 702.94a: a card with miracle is unknown until it is revealed.
+        | WaitingFor::MiracleReveal { .. } => PromptAudience::ActorOnly,
+        WaitingFor::ChooseXValue { .. }
+        | WaitingFor::TargetSelection { .. }
+        | WaitingFor::ReplacementChoice { .. }
+        | WaitingFor::ReplacementDecisionOrder { .. }
+        | WaitingFor::ExploreChoice { .. }
+        | WaitingFor::ReturnAsAuraTarget { .. }
+        | WaitingFor::ChooseTokenHost { .. }
+        | WaitingFor::LibraryTopArrangement { .. }
+        | WaitingFor::ScryChoice { .. }
+        | WaitingFor::RevealUntilBottomOrder { .. }
+        | WaitingFor::DigBottomOrder { .. }
+        | WaitingFor::ArrangePlanarDeckTopChoice { .. }
+        | WaitingFor::DigChoice { .. }
+        | WaitingFor::DigRestSplitChoice { .. }
+        | WaitingFor::SurveilChoice { .. }
+        | WaitingFor::RevealChoice { .. }
+        | WaitingFor::SearchChoice { .. }
+        | WaitingFor::SearchPartitionChoice { .. }
+        | WaitingFor::OutsideGameChoice { .. }
+        | WaitingFor::ChooseFromZoneChoice { .. }
+        | WaitingFor::BeholdChoice { .. }
+        | WaitingFor::ChooseOneOfBranch { .. }
+        | WaitingFor::DiscardChoice { .. }
+        | WaitingFor::EffectZoneChoice { .. }
+        | WaitingFor::DrawnThisTurnTopdeckChoice { .. }
+        | WaitingFor::LearnChoice { .. }
+        | WaitingFor::ManifestDreadChoice { .. }
+        | WaitingFor::TriggerTargetSelection { .. }
+        | WaitingFor::BetweenGamesSideboard { .. }
+        | WaitingFor::NamedChoice { .. }
+        | WaitingFor::OpponentGuess { .. }
+        | WaitingFor::SpellbookDraft { .. }
+        | WaitingFor::ModeChoice { .. }
+        | WaitingFor::OptionalCostChoice { .. }
+        | WaitingFor::ChooseGiftRecipient { .. }
+        | WaitingFor::DefilerPayment { .. }
+        | WaitingFor::OrderCostReductions { .. }
+        | WaitingFor::CastOffer { .. }
+        | WaitingFor::MultiTargetSelection { .. }
+        | WaitingFor::OptionalEffectChoice { .. }
+        | WaitingFor::ResolutionOptionalPaymentChoice { .. }
+        | WaitingFor::OpponentMayChoice { .. }
+        | WaitingFor::LoopShortcut { .. }
+        | WaitingFor::RespondToShortcut { .. }
+        | WaitingFor::UnlessPayment { .. }
+        | WaitingFor::UnlessPaymentChooseCost { .. }
+        | WaitingFor::WardDiscardChoice { .. }
+        | WaitingFor::UnlessBlightChoice { .. }
+        | WaitingFor::WardSacrificeChoice { .. }
+        | WaitingFor::UnlessBounceChoice { .. }
+        | WaitingFor::PayCost { .. }
+        | WaitingFor::ActivationCostOneOfChoice { .. }
+        | WaitingFor::CostTypeChoice { .. }
+        | WaitingFor::BlightChoice { .. }
+        | WaitingFor::PayManaAbilityMana { .. }
+        | WaitingFor::ManaAbilityManaPayment { .. }
+        | WaitingFor::ChooseManaColor { .. }
+        | WaitingFor::CollectEvidenceChoice { .. }
+        | WaitingFor::HarmonizeTapChoice { .. }
+        | WaitingFor::RepeatDecision { .. }
+        | WaitingFor::ClashChooseOpponent { .. }
+        | WaitingFor::ChooseFromZoneOpponentChooser { .. }
+        | WaitingFor::ChooseAnnouncingOpponent { .. }
+        | WaitingFor::VoteChoice { .. }
+        | WaitingFor::SeparatePilesPartition { .. }
+        | WaitingFor::SeparatePilesChoice { .. }
+        | WaitingFor::SecretAgendaChoice { .. }
+        | WaitingFor::CompanionReveal { .. }
+        | WaitingFor::ChooseObjectsSelection { .. }
+        | WaitingFor::EachPlayerCopyChosenSelection { .. }
+        | WaitingFor::DistributeAmong { .. }
+        | WaitingFor::MoveCountersDistribution { .. }
+        | WaitingFor::RemoveCountersChoice { .. }
+        | WaitingFor::PayAmountChoice { .. } => PromptAudience::ByHand,
+        WaitingFor::Priority { .. }
+        | WaitingFor::ResolveAllConsent { .. }
+        | WaitingFor::ResolveAllReady { .. }
+        | WaitingFor::MeldPairChoice { .. }
+        | WaitingFor::MeldAttackTargetChoice { .. }
+        | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
+        | WaitingFor::MulliganDecision { .. }
+        | WaitingFor::OpeningHandBottomCards { .. }
+        | WaitingFor::ManaPayment { .. }
+        | WaitingFor::ManaSourceSelection { .. }
+        | WaitingFor::AssistChoosePlayer { .. }
+        | WaitingFor::AssistPayment { .. }
+        | WaitingFor::DeclareAttackers { .. }
+        | WaitingFor::DeclareBlockers { .. }
+        | WaitingFor::UntapChoice { .. }
+        | WaitingFor::ChooseUntapSubset { .. }
+        | WaitingFor::ExertChoice { .. }
+        | WaitingFor::EnlistChoice { .. }
+        | WaitingFor::GameOver { .. }
+        | WaitingFor::EntryControllerChoice { .. }
+        | WaitingFor::OrderTriggers { .. }
+        | WaitingFor::CopyTargetChoice { .. }
+        | WaitingFor::EquipTarget { .. }
+        | WaitingFor::CrewVehicle { .. }
+        | WaitingFor::StationTarget { .. }
+        | WaitingFor::SaddleMount { .. }
+        | WaitingFor::RippleRevealChoice { .. }
+        | WaitingFor::RippleBottomOrder { .. }
+        | WaitingFor::RedistributeLifeTotals { .. }
+        | WaitingFor::CoinFlipKeepChoice { .. }
+        | WaitingFor::DieKeepChoice { .. }
+        | WaitingFor::EmpowerJaceChoice { .. }
+        | WaitingFor::MemberOrderChoice { .. }
+        | WaitingFor::ConniveDiscard { .. }
+        | WaitingFor::HeroEventChoice { .. }
+        | WaitingFor::BetweenGamesChoosePlayDraw { .. }
+        | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
+        | WaitingFor::DamageSourceChoice { .. }
+        | WaitingFor::DiscardToHandSize { .. }
+        | WaitingFor::MutateMergeChoice { .. }
+        | WaitingFor::CipherEncodeChoice { .. }
+        | WaitingFor::ChoosePermanentTypeSlot { .. }
+        | WaitingFor::AbilityModeChoice { .. }
+        | WaitingFor::PairChoice { .. }
+        | WaitingFor::TributeChoice { .. }
+        | WaitingFor::PrecastCopyShortcutOffer { .. }
+        | WaitingFor::RespondToPrecastCopyShortcut { .. }
+        | WaitingFor::ChooseRingBearer { .. }
+        | WaitingFor::ChooseRoomDoor { .. }
+        | WaitingFor::ChooseDungeon { .. }
+        | WaitingFor::ChooseDungeonRoom { .. }
+        | WaitingFor::SpecializeColor { .. }
+        | WaitingFor::RevealUntilKeptChoice { .. }
+        | WaitingFor::TopOrBottomChoice { .. }
+        | WaitingFor::PopulateChoice { .. }
+        | WaitingFor::ClashCardPlacement { .. }
+        | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::SeparatePilesChooseOpponent { .. }
+        | WaitingFor::ChooseLegend { .. }
+        | WaitingFor::CommanderZoneChoice { .. }
+        | WaitingFor::BattleProtectorChoice { .. }
+        | WaitingFor::ProliferateChoice { .. }
+        | WaitingFor::TimeTravelChoice { .. }
+        | WaitingFor::CategoryChoice { .. }
+        | WaitingFor::KeepWithinTotalPowerChoice { .. }
+        | WaitingFor::KeepExactPermanentsChoice { .. }
+        | WaitingFor::CopyRetarget { .. }
+        | WaitingFor::AssignCombatDamage { .. }
+        | WaitingFor::AssignBlockerDamage { .. }
+        | WaitingFor::RetargetChoice { .. }
+        | WaitingFor::CombatTaxPayment { .. }
+        | WaitingFor::PhyrexianPayment { .. } => PromptAudience::Everyone,
+    }
+}
+
 /// What `viewer` receives in place of a prompt whose existence is private, or
 /// `None` when the viewer may know of the prompt. `viewer` is `None` for the
 /// unseated audience.
@@ -94,16 +272,17 @@ pub(crate) fn concealed_prompt_for_viewer(
         {
             Some(WaitingFor::Priority { player: *player })
         }
-        // CR 702.94a + CR 402.3: until its owner reveals it, a card with miracle is an
-        // unknown card in hand. CR 723.4: a player controlling its owner sees the offer.
-        WaitingFor::MiracleReveal { player, .. }
-            if !viewer.is_some_and(|viewer| {
-                viewer_has_private_access_to_player(state, viewer, *player)
-            }) =>
-        {
-            Some(WaitingFor::Priority { player: *player })
-        }
-        _ => None,
+        wait => match prompt_audience(wait) {
+            PromptAudience::ActorOnly => {
+                let player = wait.acting_player()?;
+                // CR 723.4: whoever may see that player's hand sees the prompt.
+                let may_know = viewer.is_some_and(|viewer| {
+                    viewer_has_private_access_to_player(state, viewer, player)
+                });
+                (!may_know).then_some(WaitingFor::Priority { player })
+            }
+            PromptAudience::Everyone | PromptAudience::ByHand => None,
+        },
     }
 }
 
@@ -4014,6 +4193,23 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         }
     }
 
+    // CR 701.31b + CR 311.2: planar deck cards are face down. The deck's order is put in
+    // canonical form below, and the ids listed here would undo that.
+    if let WaitingFor::ArrangePlanarDeckTopChoice {
+        player,
+        ref cards,
+        keep_on_top,
+    } = state.waiting_for
+    {
+        if !can_view_private_for_player(player) {
+            filtered.waiting_for = WaitingFor::ArrangePlanarDeckTopChoice {
+                player,
+                cards: cards.iter().map(|_| ObjectId(0)).collect(),
+                keep_on_top,
+            };
+        }
+    }
+
     // CR 701.20a + CR 400.2: a `RevealChoice` lists the matching cards of the
     // chooser's HIDDEN hand, so its membership and count are private to the
     // chooser. For any viewer without private access to that hand the payload
@@ -4033,6 +4229,31 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             cards.clear();
             *pending_mana_ability = None;
         }
+    }
+
+    // CR 402.3 + CR 400.2: "discard a nonland card" lists the matching cards of a hidden
+    // hand, so the list's length says how many match. Never conditioned on whether the
+    // discard has a filter: that difference would itself be visible.
+    if let WaitingFor::DiscardChoice { player, cards, .. } = &mut filtered.waiting_for {
+        if !can_view_private_for_player(*player) {
+            cards.clear();
+        }
+    }
+
+    // CR 402.3 + CR 400.2: only payable branches are offered, so a listed discard
+    // describes the hidden hand. Never conditioned on which branches are listed.
+    match &mut filtered.waiting_for {
+        WaitingFor::ResolutionOptionalPaymentChoice { player, costs, .. }
+            if !can_view_private_for_player(*player) =>
+        {
+            costs.clear();
+        }
+        WaitingFor::ActivationCostOneOfChoice { player, costs, .. }
+            if !can_view_private_for_player(*player) =>
+        {
+            costs.clear();
+        }
+        _ => {}
     }
 
     // CR 402.3 + CR 400.2: other players may count the cards in a hand but not look
@@ -8110,6 +8331,7 @@ mod tests {
     use crate::types::counter::CounterType;
     use crate::types::events::PlayerActionKind;
     use crate::types::format::FormatConfig;
+    use crate::types::game_state::AlternativeCastKeyword;
     use crate::types::game_state::{
         ActiveLibrarySearch, AutoMayChoice, BattlefieldEntryRecord, CastPaymentMode,
         CastingVariant, CostResume, CounterAddedRecord, DamageRecord, DelayedTrigger,
@@ -21965,5 +22187,65 @@ mod tests {
             reveal_candidates(&filter_state_for_viewer(&state, PlayerId(0)).waiting_for),
             vec![a, b]
         );
+    }
+
+    #[test]
+    fn actor_only_prompts_are_concealed() {
+        let player = PlayerId(0);
+        let object_id = ObjectId(1);
+        let card_id = CardId(1);
+        let pending_cast = PendingCast::new(
+            object_id,
+            card_id,
+            ResolvedAbility::new(Effect::Planeswalk, vec![], object_id, player),
+            ManaCost::NoCost,
+        );
+        let prompts = [
+            WaitingFor::SpliceOffer {
+                player,
+                pending_cast: Box::new(pending_cast),
+                eligible: vec![object_id],
+            },
+            WaitingFor::ModalFaceChoice {
+                player,
+                object_id,
+                card_id,
+                payment_mode: CastPaymentMode::Auto,
+                resolution_additional_cost: None,
+            },
+            WaitingFor::AlternativeCastChoice {
+                player,
+                object_id,
+                card_id,
+                payment_mode: CastPaymentMode::Auto,
+                keyword: AlternativeCastKeyword::Warp,
+                normal_cost: ManaCost::NoCost,
+                alternative_cost: None,
+                alternative_additional_cost: None,
+                alternative_additional_cost_description: None,
+            },
+            WaitingFor::CastingVariantChoice {
+                player,
+                object_id,
+                card_id,
+                payment_mode: CastPaymentMode::Auto,
+                options: vec![],
+            },
+            WaitingFor::MiracleReveal {
+                player,
+                object_id,
+                cost: ManaCost::NoCost,
+            },
+        ];
+        let mut state = GameState::new_two_player(42);
+        for prompt in prompts {
+            assert_eq!(prompt_audience(&prompt), PromptAudience::ActorOnly);
+            assert_eq!(prompt.acting_player(), Some(player), "{prompt:?}");
+            state.waiting_for = prompt;
+            assert_eq!(
+                concealed_prompt_for_viewer(&state, None),
+                Some(WaitingFor::Priority { player })
+            );
+        }
     }
 }

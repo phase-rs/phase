@@ -134,8 +134,10 @@ For executable examples, use the named production-entry recipes in [card-test](.
 
 ### Phase 7 — Multiplayer State Filtering (if hidden info)
 
+- [ ] **Give the variant a class in `prompt_audience` (`crates/engine/src/game/visibility.rs`).** It does not compile without one. `Everyone`: no field, list length or presence depends on something an opponent may not know. `ActorOnly`: the prompt's existence is private. `ByHand`: add a block to `filter_state_for_scope` that names the variant, and a test where the hidden hand differs and the opponent's view does not.
+
 - [ ] **`crates/engine/src/game/visibility.rs` — `filter_state_for_viewer()`**
-  Trace the analogous choice's visibility and cleanup through this engine authority. Distinguish private "look at" information from public reveals; do not put every choice's cards in `state.revealed_cards`. `server-core/src/filter.rs::filter_state_for_player` is a thin delegate. Verify the intended viewer and an unauthorized opponent during and after the choice. A prompt whose existence is private goes in `concealed_prompt_for_viewer`: everyone who may not know of it receives `Priority` instead. If the prompt is installed in place of a `Priority`, also add it to `advance_priority_window`, or the unchanged window number gives it away.
+  Trace the analogous choice's visibility and cleanup through this engine authority. Distinguish private "look at" information from public reveals; do not put every choice's cards in `state.revealed_cards`. `server-core/src/filter.rs::filter_state_for_player` is a thin delegate. Verify the intended viewer and an unauthorized opponent during and after the choice. A prompt whose existence is private is `ActorOnly`: everyone who may not know of it receives `Priority` instead. If the prompt is installed in place of a `Priority`, also add it to `advance_priority_window`, or the unchanged window number gives it away.
 
 ### Phase 8 — Tests
 
@@ -173,7 +175,7 @@ The `NamedChoice` system is a well-contained interactive pattern with low blast 
 - **`last_named_choice: Option<ChoiceValue>`** stores the typed result for continuations.
 - **Frontend `options: Vec<String>`** — for `NumberRange`, `compute_options()` generates `["0", "1", "2", ..., "7"]`. The current `ButtonGrid` renderer already works; a dedicated number input is optional UX polish, not required.
 - **`Labeled { options }` carries its options in the enum variant** — unlike `Color` or `CreatureType` where options are hardcoded in `compute_options()`, `Labeled` options come from the parser (card-specific text like "fame" / "fortune").
-- **Multiplayer filtering**: the options are public. `visibility.rs::filter_state_for_viewer` removes the prompt's source context, and hides a secretly chosen number until a card reveals it. A choice made in secret needs the same treatment there.
+- **Multiplayer filtering**: `NamedChoice` is `ByHand`: `filter_state_for_scope` redacts it. Extend that block if a new choice type carries hidden information.
 - **`source_id` / `persist`**: Existing mechanism for storing choice on the source object via `ChosenAttribute`. New choice types may not need persistence — use `persist: false` unless the choice must be remembered across turns.
 
 ---
@@ -199,7 +201,7 @@ Many effects reuse `GameAction::SelectCards` — only create a new `GameAction` 
 | **Missing pause or handler classification** | The chain bypasses the choice, or its response never reaches the handler | Update `waits_for_resolution_choice` for parking and `engine_resolution_choices::handles` for action dispatch |
 | Missing engine actor-query coverage | Multiplayer cannot authorize the choice correctly | Update `WaitingFor::acting_player()` / `acting_players()`; keep server routing delegated |
 | Missing AI legal actions | AI hangs forever waiting for a response it can't generate | Add match arm in `engine/src/ai_support/candidates.rs` |
-| Wrong visibility or missing reveal cleanup | Private choices leak, or revealed cards remain visible too long | Follow the analogous reveal lifetime and engine visibility authority |
+| Wrong visibility or missing reveal cleanup | Private choices leak, or revealed cards remain visible too long | Give the prompt its class in `prompt_audience`, and follow the analogous reveal lifetime |
 | Testing only a manually constructed `WaitingFor` | Bypasses bugs in the real effect/cast/ability path that creates the choice | Add at least one production setup test that reaches the waiting state naturally |
 | Overwriting the resumed waiting state | A continuation's next prompt disappears | Return the state produced by the shared completion/resume path |
 | Clearing pending state without testing downstream continuation | The prompt disappears but the rest of the ability never resolves | Assert the continuation's effect and final waiting state |

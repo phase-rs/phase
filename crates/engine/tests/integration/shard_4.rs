@@ -715,6 +715,7 @@ mod proft_eidetic_memory;
 mod proliferate_time_counters;
 mod proliferate_zero_counter;
 mod promise_of_loyalty;
+mod prompt_audience_hidden_prompts;
 mod prospective_fetchland_mana;
 mod protection_ring_bearers_object_colors;
 mod protection_start_snapshot_cast_undo;
