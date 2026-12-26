@@ -19,6 +19,7 @@ use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+use serde_json::{json, Map, Value};
 
 const BLOOM: &str = "Lotus Bloom";
 const VISION: &str = "Ancestral Vision";
@@ -718,18 +719,21 @@ fn the_grim_captains_locker_escape_stays_payable_beside_underworld_breachs() {
     }
 }
 
-/// CR 118.6 + CR 601.2h + CR 733.1: a game saved at a prompt of a graveyard cast for a
-/// missing mana cost, which an older version announced for nothing, takes the cast back.
-/// The same cast for a printed {0} goes on. Older saves don't name the keyword instance.
+/// CR 118.6 + CR 601.2h + CR 733.1: an older version announced a graveyard cast for
+/// a missing mana cost for nothing. A game it saved at the target prompt, or where escape's
+/// cards are chosen, takes the cast back. The same cast for a printed {0} goes on. Older
+/// saves don't name the keyword instance.
 #[test]
 fn a_saved_cast_for_a_missing_mana_cost_is_taken_back() {
-    for (granter, mana, name) in [
-        ("Underworld Breach", "", VISION),
-        ("Underworld Breach", "", BLOOM),
-        ("Snapcaster Mage", "UC", VISION),
-        ("Songcrafter Mage", "GUR", VISION),
-        ("Green Goblin", "", VISION),
-        ("Yawgmoth's Will", "BCC", VISION),
+    for (granter, mana, name, other) in [
+        ("Underworld Breach", "", VISION, "Forest"),
+        ("Underworld Breach", "", BLOOM, "Forest"),
+        ("Snapcaster Mage", "UC", VISION, "Forest"),
+        ("Songcrafter Mage", "GUR", VISION, "Forest"),
+        // CR 118.6a: a missing mana cost increased by {1} is still unpayable.
+        ("Songcrafter Mage", "GUR", VISION, "Thorn of Amethyst"),
+        ("Green Goblin", "", VISION, "Forest"),
+        ("Yawgmoth's Will", "BCC", VISION, "Forest"),
     ] {
         for (missing, instance_named) in
             [(true, true), (true, false), (false, true), (false, false)]
@@ -747,6 +751,7 @@ fn a_saved_cast_for_a_missing_mana_cost_is_taken_back() {
                 (P0, "Careful Study", start),
                 (P0, "Ornithopter", start),
                 (P0, "Ornithopter", Zone::Graveyard),
+                (P0, other, Zone::Battlefield),
             ]);
             let card = ids[1];
             if mayhem {
@@ -759,28 +764,34 @@ fn a_saved_cast_for_a_missing_mana_cost_is_taken_back() {
             assert_refused(&mut r, card);
             let graveyard = r.state().players[0].graveyard.clone();
 
-            // Announced as the older version did: for no mana.
+            // Announced as the older version did: for no mana before a tax.
+            if other != "Forest" {
+                fund(&mut r, "C");
+            }
             set_mana_cost(&mut r, card, ManaCost::zero());
             assert_castable(&mut r, card);
             if missing {
                 set_mana_cost(&mut r, card, ManaCost::NoCost);
             }
             let mut saved = save(&r);
-            if name == VISION {
-                let pending = &mut saved["state"]["waiting_for"]["data"]["pending_cast"];
-                for cost in ["cost", "base_cost"] {
-                    assert_eq!(pending[cost]["type"], "Cost", "{granter}");
-                    if missing {
-                        pending[cost] = serde_json::json!({ "type": "NoCost" });
+            let elected = ["Underworld Breach", "Snapcaster Mage"].contains(&granter);
+            let waiting = &mut saved["state"]["waiting_for"]["data"];
+            let edited = edit_pending_cast(waiting, &mut |pending| {
+                if missing {
+                    let zero = pending["base_cost"].clone();
+                    assert_eq!(zero["type"], "Cost", "{granter}");
+                    for cost in ["cost", "base_cost"] {
+                        if pending[cost] == zero {
+                            pending.insert(cost.into(), json!({ "type": "NoCost" }));
+                        }
                     }
                 }
                 if !instance_named {
-                    let fields = pending.as_object_mut().expect("the pending cast");
-                    let named = fields.remove("alternative_cost_keyword").is_some();
-                    let elected = ["Underworld Breach", "Snapcaster Mage"].contains(&granter);
+                    let named = pending.remove("alternative_cost_keyword").is_some();
                     assert_eq!(named, elected, "{granter}");
                 }
-            }
+            });
+            assert_eq!(edited, 1, "{granter}");
             let mut r = GameRunner::from_state(restore(&saved).expect("the save loads"));
 
             let action = match r.state().waiting_for.clone() {
@@ -803,6 +814,23 @@ fn a_saved_cast_for_a_missing_mana_cost_is_taken_back() {
                 assert!(stack.any(|entry| entry.id == card), "{granter}");
             }
         }
+    }
+}
+
+/// Applies `edit` to each pending cast in a saved prompt and returns how many there are.
+fn edit_pending_cast(value: &mut Value, edit: &mut impl FnMut(&mut Map<String, Value>)) -> usize {
+    match value {
+        Value::Object(fields) if fields.contains_key("casting_variant") => {
+            edit(fields);
+            1
+        }
+        Value::Object(fields) => (fields.values_mut())
+            .map(|field| edit_pending_cast(field, edit))
+            .sum(),
+        Value::Array(items) => (items.iter_mut())
+            .map(|item| edit_pending_cast(item, edit))
+            .sum(),
+        _ => 0,
     }
 }
 

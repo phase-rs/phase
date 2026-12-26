@@ -6173,8 +6173,11 @@ fn reverse_unpayable_announced_cost(
     };
     let card = pending.object_id;
     let unpayable = match pending.casting_variant {
-        // Their cost is only mana, so the cost read at announcement answers.
-        CastingVariant::Harmonize | CastingVariant::Mayhem => pending.cost == ManaCost::NoCost,
+        // Their cost is only mana, so the cost read at announcement answers. A tax added
+        // to it since leaves it unpayable (CR 118.6a).
+        CastingVariant::Harmonize | CastingVariant::Mayhem => {
+            *pending.base_cost.as_ref().unwrap_or(&pending.cost) == ManaCost::NoCost
+        }
         // A save from before casts recorded the announced instance names none.
         variant => (pending.alternative_cost_keyword.clone())
             .or_else(|| default_keyword_instance(state, card, instance_elected_kind(variant)?))
