@@ -10570,6 +10570,11 @@ fn choice_set_from_candidates(
 ) -> CastingVariantChoiceSet {
     candidates.dedup();
     let had_multiple_candidates = candidates.len() > 1;
+    let unpayable_residual = if had_multiple_candidates {
+        UnpayableResidual::Refused
+    } else {
+        UnpayableResidual::MayUsePrintedCost
+    };
     let mut options = Vec::new();
 
     for candidate in candidates {
@@ -10602,11 +10607,12 @@ fn choice_set_from_candidates(
             ) else {
                 continue;
             };
-            if !can_cast_prepared_now_with_probe(
+            if !can_cast_prepared_now(
                 &prepared.transformed_state,
                 player,
                 &prepared.prepared,
                 probe,
+                unpayable_residual,
             ) {
                 continue;
             }
@@ -27758,18 +27764,18 @@ fn alternative_cast_mana_is_payable(
         || optional_kicker_declaration_is_payable(state, player, prepared, None)
 }
 
-/// CR 601.2g + CR 605.3a: whether the printed cost of `object_id`, which the payment
-/// planner can't pay, might still be paid by activating mana abilities by hand. The
+/// CR 601.2g + CR 605.3a: whether the printed cost of `object_id` might be paid by
+/// activating mana abilities by hand, also where the payment planner says no. The
 /// planner sizes Krark-Clan Ironworks by one sacrifice and leaves out the mana of
 /// Skirge Familiar's discards, so its "no" is final only where the mana sources can be
-/// counted in full ([`mana_sources::reserved_offer_coverage`]) and don't suffice.
+/// counted in full ([`mana_sources::reserved_offer_coverage`]) and don't suffice, with
+/// or without a Defiler's reduction (CR 601.2f).
 ///
 /// [`mana_sources::reserved_offer_coverage`]: super::mana_sources::reserved_offer_coverage
 fn printed_cost_may_be_payable_by_hand(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
-    probe: Option<&PriorityCastProbe>,
 ) -> bool {
     let Ok(printed) = prepare_casting_variant(
         state,
@@ -27782,17 +27788,35 @@ fn printed_cost_may_be_payable_by_hand(
     ) else {
         return false;
     };
-    let cost = &printed.prepared.mana_cost;
-    !prepared_mana_is_payable(state, player, &printed.prepared, probe)
-        && (super::mana_sources::reserved_offer_coverage(state, player, object_id, cost, &[])
-            == super::mana_sources::ManaCoverage::MayFallShort
-            || reserved_assignment_payable(
-                state,
-                player,
-                object_id,
-                cost,
-                &PaymentReservation::NONE,
-            ))
+    let printed = &printed.prepared;
+    super::mana_sources::reserved_offer_coverage(state, player, object_id, &printed.mana_cost, &[])
+        == super::mana_sources::ManaCoverage::MayFallShort
+        || cast_mana_totals(
+            state,
+            player,
+            object_id,
+            CastBase::Announced(&printed.base_mana_cost),
+            &CastPricing {
+                variant: Some(printed.casting_variant),
+                permission: printed.casting_permission_index,
+                ..CastPricing::OFFER
+            },
+        )
+        .with_reservations(PaymentReservation::NONE)
+        .any(|(cost, reserved)| {
+            reserved_assignment_payable(state, player, object_id, cost, &reserved)
+        })
+}
+
+/// What an offer does about an Evoke, Blitz or Bestow cost whose non-mana part can't
+/// be paid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnpayableResidual {
+    /// The cast would pay that cost: refuse it.
+    Refused,
+    /// The cast handler goes on with the printed cost, because the card has no other
+    /// option to choose from. The offer stands while that cost might be paid by hand.
+    MayUsePrintedCost,
 }
 
 /// Whether `prepared` can be cast now for the cost it was prepared with. Only the
@@ -27805,6 +27829,18 @@ fn can_cast_prepared_now_with_probe(
     player: PlayerId,
     prepared: &PreparedSpellCast,
     probe: Option<&PriorityCastProbe>,
+) -> bool {
+    can_cast_prepared_now(state, player, prepared, probe, UnpayableResidual::Refused)
+}
+
+/// [`can_cast_prepared_now_with_probe`] with the answer to an unpayable non-mana part
+/// explicit.
+fn can_cast_prepared_now(
+    state: &GameState,
+    player: PlayerId,
+    prepared: &PreparedSpellCast,
+    probe: Option<&PriorityCastProbe>,
+    unpayable_residual: UnpayableResidual,
 ) -> bool {
     // CR 601.2a + CR 609.4b + CR 611.2f: an option announced under a graveyard
     // grant is priced under that grant's payment terms (Whispersteel Dagger's
@@ -27973,16 +28009,13 @@ fn can_cast_prepared_now_with_probe(
         prepared.alternative_cost_keyword.as_ref(),
     ) {
         Ok(Some(residual)) if !residual.is_payable_for_spell(state, player, prepared.object_id) => {
-            // The cast handler falls back from an unpayable Evoke, Blitz or Bestow
-            // cost to the printed cost, so the offer also stands for that one while
-            // it might be paid by hand.
-            let falls_back_to_printed_cost = matches!(
-                prepared.casting_variant,
-                CastingVariant::Evoke | CastingVariant::Blitz | CastingVariant::Bestow
-            );
-            if !falls_back_to_printed_cost
-                || !printed_cost_may_be_payable_by_hand(state, player, prepared.object_id, probe)
-            {
+            let printed_cost_is_open = unpayable_residual == UnpayableResidual::MayUsePrintedCost
+                && matches!(
+                    prepared.casting_variant,
+                    CastingVariant::Evoke | CastingVariant::Blitz | CastingVariant::Bestow
+                )
+                && printed_cost_may_be_payable_by_hand(state, player, prepared.object_id);
+            if !printed_cost_is_open {
                 return false;
             }
         }

@@ -1022,7 +1022,7 @@ fn fury_without_a_red_card_is_cast_for_its_mana_cost() {
 /// alternative cost is not payable.
 #[test]
 fn a_printed_cost_payable_only_by_hand_keeps_the_card_offered() {
-    let cases: [(&str, &[&str], &[&str]); 3] = [
+    let cases: [(&str, &[&str], &[&str]); 5] = [
         (
             "Fury",
             &[],
@@ -1038,6 +1038,28 @@ fn a_printed_cost_payable_only_by_hand_keeps_the_card_offered() {
             &[],
             &["Krark-Clan Ironworks", "Memnite", "Lotus Petal", "Mountain"],
         ),
+        // "You may pay 2 life. Those spells cost {R} less": then two sacrificed Goblins
+        // pay {2}.
+        (
+            "Detective's Phoenix",
+            &[],
+            &[
+                "Defiler of Instinct",
+                "Skirk Prospector",
+                "Mons's Goblin Raiders",
+            ],
+        ),
+        (
+            "Sabin, Master Monk",
+            &[],
+            &[
+                "Defiler of Instinct",
+                "Skirk Prospector",
+                "Mons's Goblin Raiders",
+                "Mountain",
+                "Mountain",
+            ],
+        ),
     ];
     for (card, hand, board) in cases {
         let (runner, id) = non_mana_cost_board(card, hand, board, &[]);
@@ -1052,16 +1074,22 @@ fn a_printed_cost_payable_only_by_hand_keeps_the_card_offered() {
     }
 }
 
-/// CR 601.2b + CR 601.2h: the menu Omniscience opens lists evoke only when a card can
-/// be exiled for it.
+/// CR 601.2b + CR 601.2h: the menu that Omniscience or Tannuk's warp opens for Fury
+/// lists evoke only when a card can be exiled for it.
 #[test]
-fn omniscience_menu_lists_evoke_only_with_a_card_to_exile() {
+fn cost_menu_lists_evoke_only_with_a_card_to_exile() {
     let petal: &[&str] = &["Omniscience", "Lotus Petal"];
     // {3}{R}{R} is payable here, which doesn't make evoke payable.
     let lotus: &[&str] = &["Omniscience", "Black Lotus", "Mountain", "Mountain"];
+    let tomb: &[&str] = &["Omniscience", "Ancient Tomb"];
+    let tannuk: &[&str] = &["Tannuk, Steadfast Second", "Ancient Tomb", "Mountain"];
     for (board, hand, evoke) in [
         (petal, "Memnite", false),
         (lotus, "Memnite", false),
+        // Ancient Tomb's damage keeps the payment check from counting it in full. That
+        // matters for the printed cost, not for an evoke chosen from the menu.
+        (tomb, "Memnite", false),
+        (tannuk, "Memnite", false),
         (petal, "Pyroblast", true),
     ] {
         let (runner, fury) = non_mana_cost_board("Fury", &[hand], board, &[]);
@@ -1071,9 +1099,10 @@ fn omniscience_menu_lists_evoke_only_with_a_card_to_exile() {
                 .map(|option| option.variant)
                 .collect();
         assert!(
-            variants
-                .iter()
-                .any(|variant| matches!(variant, CastingVariant::HandPermission { .. })),
+            variants.iter().any(|variant| matches!(
+                variant,
+                CastingVariant::HandPermission { .. } | CastingVariant::Warp
+            )),
             "{hand}: {variants:?}"
         );
         let elected = variants
