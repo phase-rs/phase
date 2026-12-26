@@ -712,8 +712,11 @@ fn gideon_with_pending_ultimate_revealed_in_exile() -> (GameRunner, ObjectId, Ob
             ManaType::Blue,
             ManaType::White,
             ManaType::White,
+            ManaType::Black,
         ],
     );
+    scenario.add_real_card(P0, "Cremate", Zone::Hand, db);
+    scenario.add_real_card(P0, "Island", Zone::Library, db);
     let mut runner = scenario.build();
     // Select the original BFZ printing as part of the starting board.
     stamp_printing(
@@ -849,6 +852,32 @@ fn gideon_moved_again_after_reveal_lends_no_display_identity() {
     let emblem = &runner.state().objects[&id];
     assert!(emblem.is_emblem);
     assert!(emblem.emblem_source.is_none());
+}
+
+#[test]
+fn gideon_returned_to_exile_after_reveal_lends_no_display_identity() {
+    let (mut runner, gideon, pull) = gideon_with_pending_ultimate_revealed_in_exile();
+    let exile_incarnation = runner.state().objects[&gideon].incarnation;
+    let cremate = runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.name == "Cremate")
+        .expect("Cremate in hand")
+        .id;
+    runner.cast(pull).target_object(gideon).commit();
+    pass_window(&mut runner, 2);
+    runner.cast(cremate).target_object(gideon).commit();
+    pass_window(&mut runner, 2);
+    assert_eq!(runner.state().stack.len(), 1);
+    let returned = &runner.state().objects[&gideon];
+    // CR 400.7: the same zone and face, but a different object.
+    assert_eq!(returned.zone, Zone::Exile);
+    assert_ne!(returned.incarnation, exile_incarnation);
+    assert!(!returned.face_down);
+
+    let id = finish_pending_gideon_ultimate(&mut runner);
+    assert!(runner.state().objects[&id].emblem_source.is_none());
 }
 
 #[test]
