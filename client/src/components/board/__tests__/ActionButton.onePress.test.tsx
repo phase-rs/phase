@@ -149,12 +149,16 @@ describe("one press passes one window", () => {
   });
 
   /** As a browser does it: Enter clicks when it goes down and Space when it is let go, unless the page refuses that event. */
-  const keyDown = (button: HTMLElement, key: string) => {
-    if (fireEvent.keyDown(button, { key, code: key === " " ? "Space" : key }) && key === "Enter") fireEvent.click(button, { detail: 0 });
+  const keyDown = (button: HTMLElement, key: string, repeat = false) => {
+    const taken = fireEvent.keyDown(button, { key, code: key === " " ? "Space" : key, repeat });
+    if (taken && key === "Enter") fireEvent.click(button, { detail: 0 });
+    return taken;
   };
   const keyUp = (button: HTMLElement, key: string) => {
-    if (fireEvent.keyUp(button, { key, code: key === " " ? "Space" : key }) && key === " ") fireEvent.click(button, { detail: 0 });
+    const taken = fireEvent.keyUp(button, { key, code: key === " " ? "Space" : key });
+    if (taken && key === " ") fireEvent.click(button, { detail: 0 });
     later(0);
+    return taken;
   };
   const endTurn = () => document.querySelector<HTMLButtonElement>('button[data-corner-press="endTurn"]')!;
 
@@ -168,14 +172,16 @@ describe("one press passes one window", () => {
     endTurn().focus();
     expect(endTurn()).toHaveAttribute("aria-disabled", "true");
     // The key goes down while End turn is held, and is let go once the viewer's next window is there.
-    keyDown(endTurn(), " ");
+    // Refused in each event: browsers differ in which one makes the click.
+    expect(keyDown(endTurn(), " ")).toBe(false);
     if (other) { keyDown(endTurn(), other); keyUp(endTurn(), other); }
     later(20);
     commit(board(0, 1));
     await settle();
     later(400);
     expect(off(endTurn())).toBe(false);
-    keyUp(endTurn(), " ");
+    expect(keyDown(endTurn(), " ", true)).toBe(false);
+    expect(keyUp(endTurn(), " ")).toBe(false);
     expect(sent()).not.toContain("SetAutoPass");
     // A fresh press counts, once, and the page's Space does not pass behind it.
     keyDown(endTurn(), " ");
@@ -198,15 +204,15 @@ describe("one press passes one window", () => {
     expect(sent()).toEqual(["SetAutoPass"]);
   });
 
-  it("a key the page took leaves nothing behind: a click made without a key acts on any button", () => {
-    commit(board(0, 1));
-    later(1000);
+  it("a key the page took leaves no time behind: a click made without a key passes the next window", () => {
     main().focus();
     fireEvent.keyDown(main(), { key: "Enter", code: "Enter" });
     fireEvent.keyUp(main(), { key: "Enter", code: "Enter" });
     later(0);
-    fireEvent.click(screen.getByRole("button", { name: "Resolve all" }), { detail: 0 });
-    expect(dispatchResolveAll).toHaveBeenCalledTimes(1);
+    commit(board(0, 1));
+    later(400);
+    fireEvent.click(main(), { detail: 0 });
+    expect(passes()).toBe(1);
   });
 
   it("a click that a blocked page hands over seconds late counts from when it was made", () => {
