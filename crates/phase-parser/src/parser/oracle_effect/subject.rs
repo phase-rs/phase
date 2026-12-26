@@ -55,6 +55,7 @@ use super::super::oracle_static::{
     parse_continuous_modifications, parse_continuous_subject_filter,
     parse_replacement_type_with_quoted_ability, parse_static_line, parse_static_line_multi,
     parse_targeting_bypass_tail, peel_compound_all_quantified_conjuncts,
+    source_cant_be_blocked_by_population,
 };
 use super::super::oracle_target::{
     bare_pronoun_names_ability_source, exclude_parent_target_from_others,
@@ -8772,8 +8773,14 @@ fn build_restriction_clause(
     let static_abilities = modes
         .into_iter()
         .map(|mode| {
+            // CR 509.1b + CR 611.2c: a population that can't block the source is
+            // carried by the source, so later creatures are covered.
+            let (mode, affected) = match source_cant_be_blocked_by_population(&mode, &affected) {
+                Some(dual) => (dual, TargetFilter::SelfRef),
+                None => (mode, affected.clone()),
+            };
             let mut def = StaticDefinition::new(mode.clone())
-                .affected(affected.clone())
+                .affected(affected)
                 .description(predicate.to_string());
             // CR 613.2 layer 6 + CR 509.1b (issue #327): Combat/untap restriction
             // modes granted to a target need AddStaticMode so the layer system
@@ -9036,12 +9043,12 @@ fn parse_restriction_list_atom(input: &str) -> OracleResult<'_, Vec<StaticMode>>
     alt((
         // CR 508.1d: attack restriction.
         value(vec![StaticMode::CantAttack], tag("attack")),
-        // CR 509.1a: "block this creature" / "block ~" / "block it" —
-        // source-referential variant used by activated abilities; the mode
-        // applies to the subject (the would-be blocker), so the object is
-        // not encoded. Must precede the bare "block" atom.
+        // CR 509.1b: "block this creature" / "block ~" / "block it" restricts
+        // the subject against one attacker, the source. `SelfRef` is the source
+        // of the ability; `snapshot_transient_modifications` pins it at
+        // resolution. Must precede the bare "block" atom.
         value(
-            vec![StaticMode::CantBlock],
+            vec![cant_block_object_mode(TargetFilter::SelfRef)],
             (
                 tag("block "),
                 alt((tag("this creature"), tag("~"), tag("it"))),
@@ -9106,10 +9113,10 @@ fn parse_restriction_list_atom(input: &str) -> OracleResult<'_, Vec<StaticMode>>
 /// CR 509.1b: the "can't block <object>" predicate — negation, then the object
 /// read by the single block-object authority. Self-object forms ("block
 /// ~/this creature/it") are owned by [`parse_restriction_list_atom`], which
-/// runs first; the object authority leaves self-object rejection to its
-/// callers and currently returns `Err` for each of these forms, which
-/// `parse_restriction_modes_cant_block_object_declines` pins. A trailing
-/// rider is left for the caller's all_consuming.
+/// runs first and lowers them to `Not(SelfRef)`; the object authority leaves
+/// self-object rejection to its callers and currently returns `Err` for each of
+/// these forms, which `parse_restriction_modes_cant_block_object_declines` pins.
+/// A trailing rider is left for the caller's all_consuming.
 fn parse_cant_block_object_predicate(input: &str) -> OracleResult<'_, TargetFilter> {
     preceded(
         alt((tag("can't block "), tag("cannot block "))),
@@ -14741,23 +14748,15 @@ mod tests {
     /// decline comes from the asserted cause, not a dead arm.
     #[test]
     fn parse_restriction_modes_cant_block_object_declines() {
-        let has_block_restriction = |modes: &Option<Vec<StaticMode>>| {
-            modes.as_ref().is_some_and(|modes| {
-                modes
-                    .iter()
-                    .any(|mode| matches!(mode, StaticMode::BlockRestriction { .. }))
-            })
-        };
-
         // (a) Self-object. "can't block this creature" is printed (Screeching
         // Griffin, Kozilek's Pathfinder: "Target creature can't block this
         // creature this turn."). "can't block it" is printed too (Battering
         // Wurm: "Creatures with power less than this creature's power can't
         // block it."). "can't block ~" is not printed anywhere (nearest printed
         // card: Screeching Griffin); kept because `parse_restriction_list_atom`
-        // already owns these forms, and this pins that the new arm does not
-        // take them. Their existing `CantBlock`
-        // lowering is NOT asserted correct here.
+        // already owns these forms, and this pins that the object arm does not
+        // take them. CR 509.1b: the atom restricts the subject against the
+        // source alone, never against every attacker.
         assert!(
             parse_cant_block_object_predicate("can't block detectives").is_ok(),
             "reach guard: the combinator is live"
@@ -14771,11 +14770,17 @@ mod tests {
                 parse_cant_block_object_predicate(self_object).is_err(),
                 "{self_object:?}: a self-object is not a block object"
             );
-            assert!(
-                !has_block_restriction(&parse_restriction_modes(self_object)),
-                "{self_object:?}: the new arm must not reach a self-object"
+            assert_eq!(
+                parse_restriction_modes(self_object),
+                cant_block(TargetFilter::SelfRef),
+                "{self_object:?}: only the source is excluded"
             );
         }
+        // Control: with no object the prohibition is still unqualified.
+        assert_eq!(
+            parse_restriction_modes("can't block"),
+            Some(vec![StaticMode::CantBlock])
+        );
 
         // (b) Rider, Heat Wave's verbatim rider lowercased ("Nonblue creatures
         // can't block creatures you control unless their controller pays 1 life
@@ -14807,6 +14812,107 @@ mod tests {
             cant_block(TargetFilter::Typed(TypedFilter::creature().with_type(
                 TypeFilter::Non(Box::new(TypeFilter::Subtype("Spirit".to_string())))
             )))
+        );
+    }
+
+    /// The one `GenericEffect` of a creature's only activated ability.
+    fn activated_restriction(
+        oracle: &str,
+        name: &str,
+    ) -> (StaticDefinition, Option<TargetFilter>, Option<Duration>) {
+        let parsed =
+            crate::parser::oracle::parse_oracle_text(oracle, name, &[], &["Creature".into()], &[]);
+        let [ability] = parsed.abilities.as_slice() else {
+            panic!("{name}: expected one ability, got {:?}", parsed.abilities);
+        };
+        let Effect::GenericEffect {
+            static_abilities,
+            duration,
+            target,
+            ..
+        } = ability.effect.as_ref()
+        else {
+            panic!(
+                "{name}: expected a granted static, got {:?}",
+                ability.effect
+            );
+        };
+        let [definition] = static_abilities.as_slice() else {
+            panic!("{name}: expected one static, got {static_abilities:?}");
+        };
+        (definition.clone(), target.clone(), duration.clone())
+    }
+
+    /// CR 509.1b (SHAPE): Spin Engine's target carries a restriction against the
+    /// source alone.
+    #[test]
+    fn targeted_cant_block_this_creature_restricts_the_target_against_the_source() {
+        let (definition, target, duration) = activated_restriction(
+            "{R}: Target creature can't block this creature this turn.",
+            "Spin Engine",
+        );
+        let mode = cant_block_object_mode(TargetFilter::SelfRef);
+        assert_eq!(definition.mode, mode);
+        assert_eq!(definition.affected, Some(TargetFilter::ParentTarget));
+        assert_eq!(
+            definition.modifications,
+            vec![ContinuousModification::AddStaticMode { mode }]
+        );
+        assert_eq!(target, Some(TargetFilter::Typed(TypedFilter::creature())));
+        assert_eq!(duration, Some(Duration::UntilEndOfTurn));
+    }
+
+    /// CR 509.1b + CR 611.2c (SHAPE): Sabertooth Alley Cat's population is read
+    /// from the source, so nothing is chosen or enumerated at resolution.
+    #[test]
+    fn population_cant_block_this_creature_is_carried_by_the_source() {
+        let (definition, target, duration) = activated_restriction(
+            "This creature attacks each combat if able.\n{1}{R}: Creatures without defender can't block this creature this turn.",
+            "Sabertooth Alley Cat",
+        );
+        let mode = StaticMode::CantBeBlockedBy {
+            filter: TargetFilter::Typed(TypedFilter::creature().properties(vec![
+                FilterProp::WithoutKeyword {
+                    value: Keyword::Defender,
+                },
+            ])),
+        };
+        assert_eq!(definition.mode, mode);
+        assert_eq!(definition.affected, Some(TargetFilter::SelfRef));
+        assert_eq!(
+            definition.modifications,
+            vec![ContinuousModification::AddStaticMode { mode }]
+        );
+        assert_eq!(target, None);
+        assert_eq!(duration, Some(Duration::UntilEndOfTurn));
+    }
+
+    /// CR 509.1b: only a population restricted against the source has the
+    /// attacker-side reading.
+    #[test]
+    fn source_cant_be_blocked_by_population_needs_a_population_and_the_source() {
+        let population = TargetFilter::Typed(TypedFilter::creature());
+        let against_source = cant_block_object_mode(TargetFilter::SelfRef);
+        assert_eq!(
+            source_cant_be_blocked_by_population(&against_source, &population),
+            Some(StaticMode::CantBeBlockedBy {
+                filter: population.clone()
+            })
+        );
+        assert_eq!(
+            source_cant_be_blocked_by_population(&against_source, &TargetFilter::ParentTarget),
+            None
+        );
+        assert_eq!(
+            source_cant_be_blocked_by_population(
+                &cant_block_object_mode(detective_filter()),
+                &population
+            ),
+            None
+        );
+        assert_eq!(
+            source_cant_be_blocked_by_population(&StaticMode::CantBlock, &population),
+            None
         );
     }
 

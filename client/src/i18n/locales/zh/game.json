@@ -6,7 +6,8 @@
     "mulliganBottom": "第1张牌将位于这叠牌的顶部，最后一张牌将位于你的牌库底。"
   },
   "animation": {
-    "hiddenCard": "未公开的牌"
+    "hiddenCard": "未公开的牌",
+    "regenerated": "重生"
   },
   "priorZoneChoices": {
     "heading": "先前的选择",
@@ -2434,6 +2435,12 @@
     "keep": "不弃地牌"
   },
   "choicePrompt": {
+    "payQuestion": "支付{{cost}}？",
+    "payPlayerQuestion": "让{{player}}支付{{cost}}？",
+    "pay": "支付{{cost}}",
+    "dontPay": "不支付",
+    "payPlayer": "让{{player}}支付{{cost}}",
+    "declinePlayer": "让{{player}}拒绝",
     "step": {
       "lookAtTop_one": "检视牌库顶的{{count}}张牌",
       "lookAtTop_few": "检视牌库顶的{{count}}张牌",
