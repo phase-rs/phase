@@ -2907,13 +2907,17 @@ pub(crate) fn continue_copy_token_entry_after_aura_host(
     tail: CopyTokenEntryTail,
     events: &mut Vec<GameEvent>,
 ) -> bool {
-    if !finish_non_liminal_copy_token_entry(
-        state,
-        token_id,
-        &tail,
-        &mut CopyBatchIdSink::ResumedBatch,
-        events,
-    ) {
+    // CR 800.4a: the token left the game if its owner did so while asked for the
+    // host. There is no entry to finish then; the batch still continues below.
+    if state.objects.contains_key(&token_id)
+        && !finish_non_liminal_copy_token_entry(
+            state,
+            token_id,
+            &tail,
+            &mut CopyBatchIdSink::ResumedBatch,
+            events,
+        )
+    {
         return false;
     }
     // CR 707.2: the paused token is done; drive the rest of the batch. Publication
