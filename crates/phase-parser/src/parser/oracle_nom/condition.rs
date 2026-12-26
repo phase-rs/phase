@@ -3310,6 +3310,24 @@ pub(crate) fn parse_recipient_has_counters(input: &str) -> OracleResult<'_, Stat
     Ok((rest, condition))
 }
 
+/// CR 700.7 + CR 611.3a: the object an attached static's condition names as the
+/// counter holder. "This Equipment" / "this Aura" (normalized to `~`) is the
+/// source (Gavel of the Righteous, Merseine); every other subject names the
+/// attached host ("it", Venarian Gold). `condition` is lowercase.
+pub(crate) fn attached_counter_holder(condition: &str) -> ObjectScope {
+    let names_source = scan_at_word_boundaries(condition, |input| {
+        preceded(
+            peek(parse_explicit_self_source_subject),
+            parse_has_counters_axes,
+        )
+        .parse(input)
+    });
+    match names_source {
+        Some(_) => ObjectScope::Source,
+        None => ObjectScope::Recipient,
+    }
+}
+
 /// CR 122.1: Counter-noun axis shared by the counter-has condition family — a
 /// typed `<type> counter[s]` (→ `CounterMatch::OfType`) or a bare `counter[s]`
 /// (→ `CounterMatch::Any`). Single authority for both the possessive
