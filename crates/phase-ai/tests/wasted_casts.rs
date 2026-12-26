@@ -33,6 +33,9 @@ const TYPHOID_RATS: &str =
     "Deathtouch (Any amount of damage this deals to a creature is enough to destroy it.)";
 const EVERLASTING_TORMENT: &str = "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)";
 const REANIMATE: &str = "Put target creature card from a graveyard onto the battlefield under your control. You lose life equal to that card's mana value.";
+const ARCANE_HEIST: &str = "You may cast target instant or sorcery card from an opponent's graveyard without paying its mana cost. If that spell would be put into their graveyard, exile it instead.\nCipher (Then you may exile this spell card encoded on a creature you control. Whenever that creature deals combat damage to a player, its controller may cast a copy of the encoded card without paying its mana cost.)";
+const CHIMERIC_STAFF: &str =
+    "{X}: This artifact becomes an X/X Construct artifact creature until end of turn.";
 const COFFIN_PURGE: &str = "Exile target card from a graveyard.\nFlashback {B} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
 const BIOMASS_MUTATION: &str =
     "Creatures you control have base power and toughness X/X until end of turn.";
@@ -667,16 +670,20 @@ fn pass_to_p1s_main_phase(runner: &mut GameRunner) {
     assert_eq!(runner.state().phase, Phase::PreCombatMain, "reach guard");
 }
 
-/// P0's turn passes, then P1 casts the card at the one creature card in P0's graveyard, and
+/// P0's turn passes, then P1 casts the card at the one card in P0's graveyard, and
 /// P0 has priority.
 fn after_p1_targets_our_graveyard(
     (mut scenario, crypt): (GameScenario, ObjectId),
     (name, instant, text): (&str, bool, &str),
+    spell_cost: ManaCost,
+    lands: &[ManaColor],
 ) -> (GameRunner, ObjectId, ObjectId) {
-    scenario.add_basic_land(P1, ManaColor::Black);
+    for &color in lands {
+        scenario.add_basic_land(P1, color);
+    }
     let spell = scenario
         .add_spell_to_hand_from_oracle(P1, name, instant, text)
-        .with_mana_cost(black())
+        .with_mana_cost(spell_cost)
         .id();
     let mut runner = scenario.build();
     pass_to_p1s_main_phase(&mut runner);
@@ -697,9 +704,13 @@ fn after_p1_targets_our_graveyard(
 #[test]
 fn graveyard_exile_answers_a_reanimate_aimed_at_our_graveyard() {
     for theirs in [0, 1] {
+        let (mut scenario, crypt) = graveyard_exile("Tormod's Crypt", TORMODS_CRYPT, [1, theirs]);
+        scenario.add_creature(P1, "Gurmag Angler", 5, 5);
         let (runner, crypt, target) = after_p1_targets_our_graveyard(
-            graveyard_exile("Tormod's Crypt", TORMODS_CRYPT, [1, theirs]),
+            (scenario, crypt),
             ("Reanimate", false, REANIMATE),
+            black(),
+            &[ManaColor::Black],
         );
         assert!(verdict(runner.state(), crypt).is_some());
         let answered = tally(&format!("Crypt, {theirs} opposing"), |level, seed| {
@@ -717,10 +728,24 @@ fn graveyard_exile_answers_a_reanimate_aimed_at_our_graveyard() {
             runner.resolve_top();
             runner.state().objects[&target].zone == Zone::Exile
         });
-        if theirs == 0 {
-            assert_eq!(answered, ALWAYS);
-        }
+        assert_eq!(answered, ALWAYS);
     }
+}
+
+/// Arcane Heist exiles only the spell it cast, so the card is still worth keeping from it.
+#[test]
+fn graveyard_exile_answers_a_theft_that_ends_in_exile() {
+    let (mut scenario, crypt) = graveyard_exile("Tormod's Crypt", TORMODS_CRYPT, [0, 0]);
+    scenario
+        .add_spell_to_graveyard(P0, "Shock", true)
+        .from_oracle_text(SHOCK);
+    let (runner, crypt, _) = after_p1_targets_our_graveyard(
+        (scenario, crypt),
+        ("Arcane Heist", false, ARCANE_HEIST),
+        cost(2, &[ManaCostShard::Blue, ManaCostShard::Blue]),
+        &[ManaColor::Blue; 4],
+    );
+    assert!(verdict(runner.state(), crypt).is_some());
 }
 
 /// A spell that leaves the AI's graveyard alone, or only exiles from it, is no reason to
@@ -734,6 +759,8 @@ fn graveyard_exile_does_not_answer_other_spells() {
         let (runner, crypt, _) = after_p1_targets_our_graveyard(
             graveyard_exile("Tormod's Crypt", TORMODS_CRYPT, [1, 0]),
             spell,
+            black(),
+            &[ManaColor::Black],
         );
         assert_eq!(verdict(runner.state(), crypt), None, "{}", spell.0);
     }
@@ -912,6 +939,16 @@ fn a_grant_that_works_at_zero_may_be_cast_for_zero() {
         let (runner, spell, _) = x_spell(card, lands);
         assert_eq!(verdict(runner.state(), spell).is_some(), allowed, "{name}");
     }
+}
+
+/// CR 704.5f: Chimeric Staff for 0 becomes a 0/0 and dies.
+#[test]
+fn an_artifact_is_not_animated_as_a_0_0() {
+    let mut scenario = board(&[]);
+    let staff = scenario
+        .add_artifact_from_oracle(P0, "Chimeric Staff", CHIMERIC_STAFF)
+        .id();
+    assert_eq!(verdict(scenario.build().state(), staff), None);
 }
 
 /// With one Forest, Tyvar's Stand for 0 still saves the creature that Murder targets.

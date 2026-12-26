@@ -455,7 +455,7 @@ fn prove_spell_root_at_x_zero(
 }
 
 /// What a continuous grant sized by X is worth at X=0. Setting the AI's own creatures to
-/// X/X is worth nothing (Biomass Mutation), and neither is +X/+X with a combat keyword. Base
+/// X/X is worth nothing (Biomass Mutation, Chimeric Staff), and neither is +X/+X with a combat keyword. Base
 /// power and toughness of X plus 1 (Fractalize) or hexproof (Tyvar's Stand) still count.
 fn grant_at_x_zero(effect: &Effect) -> ZeroProof {
     let Effect::GenericEffect {
@@ -478,10 +478,11 @@ fn grant_at_x_zero(effect: &Effect) -> ZeroProof {
         {
             return ZeroProof::Unknown;
         }
-        let on_own_creatures = matches!(
-            recipients,
-            Some(TargetFilter::Typed(filter)) if filter.controller == Some(ControllerRef::You)
-        );
+        let on_own_creatures = match recipients {
+            Some(TargetFilter::SelfRef) => true,
+            Some(TargetFilter::Typed(filter)) => filter.controller == Some(ControllerRef::You),
+            _ => false,
+        };
         for modification in &granted.modifications {
             match modification {
                 ContinuousModification::AddKeyword { .. } => {}

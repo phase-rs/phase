@@ -1595,6 +1595,13 @@ fn score_target_ref(ctx: &PolicyContext<'_>, position: usize, target: &TargetRef
     let beneficial = is_spell_beneficial(ctx);
     match target {
         TargetRef::Player(_) if reading == SlotReading::NoOp => 0.0,
+        // Above every opponent, whose threat level is at most 1.
+        TargetRef::Player(player_id)
+            if ctx.effects().into_iter().any(is_player_graveyard_exile)
+                && opponent_wants_card_in_graveyard(ctx, *player_id) =>
+        {
+            16.0
+        }
         TargetRef::Player(player_id) => {
             let is_friendly = !players::is_opponent(ctx.state, ctx.ai_player, *player_id);
 

@@ -9,7 +9,6 @@
 //! Everything else is [`SlotReading::Unread`], and the caller keeps its general
 //! heuristic.
 
-use engine::game::ability_utils::flatten_targets_in_chain;
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::players;
 use engine::types::ability::{
@@ -21,6 +20,7 @@ use engine::types::actions::GameAction;
 use engine::types::game_state::{
     CastingVariant, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
 };
+use engine::types::identifiers::ObjectId;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
@@ -455,25 +455,36 @@ pub(super) fn opponent_wants_card_in_graveyard(ctx: &PolicyContext<'_>, player: 
             .filter(|entry| players::is_opponent(ctx.state, ctx.ai_player, entry.controller))
             .filter_map(|entry| entry.ability())
             .any(|ability| {
-                !exiles_from_graveyard(ability)
-                    && flatten_targets_in_chain(ability).iter().any(|target| {
-                        matches!(target, TargetRef::Object(card)
-                            if ctx.state.graveyard_of(player).contains(card))
-                    })
+                ctx.state
+                    .graveyard_of(player)
+                    .iter()
+                    .any(|&card| does_more_than_exile(ability, card))
             })
 }
 
-fn exiles_from_graveyard(ability: &ResolvedAbility) -> bool {
-    matches!(
-        ability.effect,
-        Effect::ChangeZone {
-            origin: None | Some(Zone::Graveyard),
-            destination: Zone::Exile,
-            ..
-        }
-    ) || ability
-        .child_links()
-        .any(|(_, child)| exiles_from_graveyard(child))
+/// Whether the instruction that targets `card` does anything but exile it. "Choose target
+/// card. Exile it" targets with one instruction and exiles with the next. A later exile
+/// ("if that spell would be put into a graveyard, exile it instead") changes nothing.
+fn does_more_than_exile(ability: &ResolvedAbility, card: ObjectId) -> bool {
+    if !ability.targets.contains(&TargetRef::Object(card)) {
+        return ability
+            .child_links()
+            .any(|(_, child)| does_more_than_exile(child, card));
+    }
+    let acting = if matches!(ability.effect, Effect::TargetOnly { .. }) {
+        ability.sub_ability.as_deref()
+    } else {
+        Some(ability)
+    };
+    acting.is_some_and(|node| {
+        !matches!(
+            node.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            }
+        )
+    })
 }
 
 /// What an instruction does to the player it acts on. Showing a hand and losing a
