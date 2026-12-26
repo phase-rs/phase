@@ -309,9 +309,13 @@ describe("one press passes one window", () => {
     later(20);
     commit(board(0, 1));
     later(400);
+    // A Space's click comes from letting the key go.
+    fireEvent.keyUp(main(), { key: " ", code: "Space" });
     fireEvent.click(main(), { detail: 0 });
     expect(passes()).toBe(0);
+    later(0);
     fireEvent.keyDown(main(), { key: " ", code: "Space" });
+    fireEvent.keyUp(main(), { key: " ", code: "Space" });
     fireEvent.click(main(), { detail: 0 });
     expect(passes()).toBe(1);
   });
