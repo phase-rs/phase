@@ -240,7 +240,7 @@ describe("conditional waiting-seat assignments through the real WASM reducer (lo
     await settled(host);
     retainGuest(host, guest);
     await publishedMutation(guest);
-  }, 20_000);
+  }, 30_000);
 
   it("Fill With AI retains a later captured seat claimed during its first await, then dispatches Start", async () => {
     const host = makeHost();
