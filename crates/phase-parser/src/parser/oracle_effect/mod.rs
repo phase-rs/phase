@@ -40912,6 +40912,13 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
     }
 
     match effect {
+        // CR 707.10: "that player copies it": the player who puts the copy on the
+        // stack controls it.
+        Effect::CopySpell { copier, .. }
+            if copier.is_none() && subject_filter == TargetFilter::TriggeringPlayer =>
+        {
+            *copier = Some(ControllerRef::TriggeringPlayer);
+        }
         // CR 601.2c + CR 121.1: "Target player draws ..." — each Draw mode of a
         // modal spell is its own targeting instance. The imperative path emits
         // `target: TargetFilter::Controller` (the no-subject default); when a
@@ -59673,16 +59680,23 @@ fn parse_effect_chain_ir_body(
             .or_else(|| pending_repeat_for.take().map(RepeatCount::sequential));
         let owner_relative_player_scope = chain_parent_target_owner_scope_for_chunk
             .zip(strip_owner_relative_each_other_player_subject(&text));
-        let each_player_fanout =
-            if early_player_scope.is_none() && owner_relative_player_scope.is_none() {
-                lower::probe_each_player_target_fanout(&text, ctx)
-            } else {
-                None
-            };
+        let player_target_fanout = if early_player_scope.is_none()
+            && owner_relative_player_scope.is_none()
+        {
+            match lower::probe_player_target_fanout(&text, ctx) {
+                Ok(admission) => admission,
+                Err(gap) => {
+                    unimplemented_clause(&mut builder, gap, normalized_text, chunk.boundary_after);
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
         let (player_scope, text, subject_worded_exile) = match (
             early_player_scope,
             owner_relative_player_scope,
-            each_player_fanout.as_ref(),
+            player_target_fanout.as_ref(),
         ) {
             (Some(scope), _, _) => (Some(scope), text, false),
             (None, Some((scope, stripped)), _) => (Some(scope), stripped.to_string(), true),
@@ -61375,7 +61389,7 @@ fn parse_effect_chain_ir_body(
         // parser reports the window it actually lowers at the clause's head (see
         // `ParseContext::head_window`). Lifted onto the clause's `ClauseIr` below.
         ctx.head_window = HeadWindowProbe::Armed;
-        let (clause, repeat_for) = if let Some(fanout) = each_player_fanout {
+        let (clause, repeat_for) = if let Some(fanout) = player_target_fanout {
             if let Some((clause, spec)) = fanout.lower(&text_no_qty, ctx, damage_context) {
                 multi_target = Some(spec);
                 (clause, None)

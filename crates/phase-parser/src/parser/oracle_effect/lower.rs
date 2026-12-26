@@ -7306,13 +7306,13 @@ pub(super) fn parse_for_each_multiplier_prefix(text: &str) -> Option<QuantityExp
     parse_for_each_clause_expr(clause_lower.trim_end_matches('.').trim())
 }
 
-pub(super) struct EachPlayerTargetFanoutAdmission {
+pub(super) struct PlayerTargetFanoutAdmission {
     body_offset: usize,
     population: PlayerFilter,
     spec: MultiTargetSpec,
 }
 
-impl EachPlayerTargetFanoutAdmission {
+impl PlayerTargetFanoutAdmission {
     pub(super) fn body<'a>(&self, text: &'a str) -> &'a str {
         &text[self.body_offset..]
     }
@@ -7333,30 +7333,92 @@ impl EachPlayerTargetFanoutAdmission {
     }
 }
 
-/// CR 601.2c + CR 603.3d: recognize a seat-bound stack choice before the
-/// player-subject peel. The executable clause is lowered after chunk preparation.
-pub(super) fn probe_each_player_target_fanout(
+/// The printed head naming the players of a per-player target fan-out.
+#[derive(Clone, Copy)]
+enum FanoutHead {
+    /// "For each player, "
+    EachPlayer,
+    /// "For any number of opponents, "
+    AnyNumberOfOpponents,
+}
+
+/// CR 601.2c + CR 603.3d: recognize a seat-bound stack choice, headed by "for
+/// each player" or "for any number of opponents", before the player-subject
+/// peel. The executable clause is lowered after chunk preparation.
+///
+/// `Ok(None)` leaves the text to the readings that follow. No later reading
+/// carries the "any number of opponents" choice, so an unsupported body behind
+/// that head is `Err` with the gap name.
+pub(super) fn probe_player_target_fanout(
     text: &str,
     ctx: &ParseContext,
-) -> Option<EachPlayerTargetFanoutAdmission> {
-    let ((), body) = nom_on_lower(text, &text.to_lowercase(), |input| {
-        value((), tag("for each player, ")).parse(input)
-    })?;
-    // The verb-level strip also accepts counts on untargeted objects.
-    // Require the target article in the original body before peeling it.
-    let (optional_target, target_phrase) =
-        scan_fanout_target_spec(body, is_optional_single_target)?;
-    let (stripped, spec) = strip_any_number_quantifier(body);
-    let spec = spec.unwrap_or(optional_target);
-    if !is_optional_single_target(&spec) {
-        return None;
+) -> Result<Option<PlayerTargetFanoutAdmission>, &'static str> {
+    let Some((head, body)) = nom_on_lower(text, &text.to_lowercase(), |input| {
+        preceded(
+            tag("for "),
+            alt((
+                value(FanoutHead::EachPlayer, tag("each player, ")),
+                value(
+                    FanoutHead::AnyNumberOfOpponents,
+                    tag("any number of opponents, "),
+                ),
+            )),
+        )
+        .parse(input)
+    }) else {
+        return Ok(None);
+    };
+    match (
+        head,
+        admit_player_target_fanout(head, body, text.len() - body.len(), ctx),
+    ) {
+        (_, Some(admission)) => Ok(Some(admission)),
+        (FanoutHead::EachPlayer, None) => Ok(None),
+        (FanoutHead::AnyNumberOfOpponents, None) => Err("each_player_target_fanout"),
     }
+}
+
+fn admit_player_target_fanout(
+    head: FanoutHead,
+    body: &str,
+    body_offset: usize,
+    ctx: &ParseContext,
+) -> Option<PlayerTargetFanoutAdmission> {
+    let (population, stripped, spec, target_phrase) = match head {
+        FanoutHead::EachPlayer => {
+            // The verb-level strip also accepts counts on untargeted objects.
+            // Require the target article in the original body before peeling it.
+            let (optional_target, target_phrase) =
+                scan_fanout_target_spec(body, is_optional_single_target)?;
+            let (stripped, spec) = strip_any_number_quantifier(body);
+            let spec = spec.unwrap_or(optional_target);
+            if !is_optional_single_target(&spec) {
+                return None;
+            }
+            (PlayerFilter::All, stripped, spec, target_phrase)
+        }
+        FanoutHead::AnyNumberOfOpponents => {
+            let ((), target_phrase) = nom_on_lower(body, &body.to_lowercase(), |input| {
+                parse_listed_verb(MULTI_TARGET_VERBS, input)
+            })?;
+            if !followed_by_target_article(&target_phrase.to_lowercase()) {
+                return None;
+            }
+            // CR 107.1c: "any number" includes zero, so each opponent is
+            // either skipped or supplies one target.
+            (
+                PlayerFilter::Opponent,
+                body.to_string(),
+                MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }),
+                target_phrase,
+            )
+        }
+    };
     let mut scratch = ctx.clone();
     scratch.relative_player_scope = Some(ControllerRef::TargetPlayer);
     scratch.head_window = HeadWindowProbe::Armed;
     let (_, target_remainder) =
         parse_target_with_ctx(target_phrase, &mut scratch.clone_throwaway());
-    let population = PlayerFilter::All;
     let clause = parse_per_player_target_fanout_body(
         &stripped,
         &population,
@@ -7365,8 +7427,8 @@ pub(super) fn probe_each_player_target_fanout(
     );
     (is_per_player_target_fanout_clause(&clause, &population)
         && fully_parsed_fanout_target(target_remainder, &clause))
-    .then_some(EachPlayerTargetFanoutAdmission {
-        body_offset: text.len() - body.len(),
+    .then_some(PlayerTargetFanoutAdmission {
+        body_offset,
         population,
         spec,
     })

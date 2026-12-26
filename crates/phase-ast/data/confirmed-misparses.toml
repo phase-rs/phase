@@ -202,7 +202,6 @@ face = [
   { key = "boltbender", class = "wrong_object", clauses = ["When this creature is turned face up, you may choose new targets for any number of other spells and/or abilities."] },
   { key = "bombardment", class = "missing_effect", clauses = ["Until end of turn, cards you own that aren't on the battlefield lose all card types, costs, names, and abilities and become red sorceries named Missile that cost {R} with \"Missile deals 2 damage to any target.\""] },
   { key = "bone harvest", class = "trigger_wrong", clauses = ["Draw a card at the beginning of the next turn's upkeep."] },
-  { key = "bonus round", class = "wrong_player", clauses = ["Until end of turn, whenever a player casts an instant or sorcery spell, that player copies it and may choose new targets for the copy."] },
   { key = "book devourer", class = "wrong_count", clauses = ["If you do, draw that many cards."] },
   { key = "bookwurm", class = "wrong_zone", clauses = ["{2}{G}: Put this card from your graveyard into your library third from the top."] },
   { key = "boom", class = "wrong_player", clauses = ["and target land you don't control."] },
