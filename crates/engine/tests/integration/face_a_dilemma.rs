@@ -49,7 +49,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 /// `player`'s faced dilemmas in the per-turn history.
 fn dilemmas(runner: &GameRunner, player: PlayerId) -> usize {
@@ -1296,9 +1296,8 @@ fn a_conceding_owner_of_a_dilemma_observer_cannot_miss_a_targeted_modal_trigger(
     assert!(runner.state().players[2].is_eliminated);
     assert!(!runner.state().players[0].is_eliminated);
     assert!(!runner.state().players[1].is_eliminated);
-    assert_ne!(
-        runner.state().objects[&seven].zone,
-        Zone::Battlefield,
+    assert!(
+        left_the_game(runner.state(), seven),
         "CR 800.4a: Seven left the game with its owner"
     );
     assert!(
@@ -1436,9 +1435,8 @@ fn a_conceding_target_owner_drops_the_trigger_and_keeps_the_dilemma_and_draw() {
     assert!(!runner.state().players[P0.0 as usize].is_eliminated);
     assert!(!runner.state().players[P2.0 as usize].is_eliminated);
     for foe in [foe_bear, foe_wolf] {
-        assert_ne!(
-            runner.state().objects[&foe].zone,
-            Zone::Battlefield,
+        assert!(
+            left_the_game(runner.state(), foe),
             "CR 800.4a: the departed player's creatures left the game"
         );
     }
@@ -1612,9 +1610,8 @@ fn a_conceding_owner_rebuilds_the_trigger_target_prompt_around_the_returned_bear
         .expect("P2 concedes while the target prompt is open");
     assert!(runner.state().players[P2.0 as usize].is_eliminated);
     for foe in [foe_bear, foe_bear_two] {
-        assert_ne!(
-            runner.state().objects[&foe].zone,
-            Zone::Battlefield,
+        assert!(
+            left_the_game(runner.state(), foe),
             "CR 800.4a: P2's Bears left the game with their owner"
         );
     }
@@ -3994,9 +3991,8 @@ fn a_dropped_non_active_casters_trigger_returns_priority_to_the_active_player() 
         .expect("P2 concedes while the target prompt is open");
     assert!(runner.state().players[P2.0 as usize].is_eliminated);
     for foe in [foe_bear, foe_wolf] {
-        assert_ne!(
-            runner.state().objects[&foe].zone,
-            Zone::Battlefield,
+        assert!(
+            left_the_game(runner.state(), foe),
             "CR 800.4a: P2's creatures left the game with its owner"
         );
     }
@@ -4142,9 +4138,8 @@ fn a_dropped_non_active_casters_cast_trigger_returns_priority_to_the_caster() {
 
     concede(&mut runner, P2);
     for victim in victims {
-        assert_ne!(
-            runner.state().objects[&victim].zone,
-            Zone::Battlefield,
+        assert!(
+            left_the_game(runner.state(), victim),
             "CR 800.4a: P2's creature left the game with its owner"
         );
     }
@@ -4460,9 +4455,8 @@ fn a_dropped_triggers_deferred_sibling_target_prompt_keeps_the_batch_recipient()
 
     concede(&mut runner, P2);
     for victim in victims {
-        assert_ne!(
-            runner.state().objects[&victim].zone,
-            Zone::Battlefield,
+        assert!(
+            left_the_game(runner.state(), victim),
             "CR 800.4a: P2's creature left the game with its owner"
         );
     }

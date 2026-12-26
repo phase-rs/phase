@@ -112,6 +112,12 @@ pub struct Player {
     /// top at front.
     #[serde(default)]
     pub contraption_deck: im::Vector<ObjectId>,
+    /// CR 800.4a: the objects this player owned when they left the game. None of them is an
+    /// object of the game any longer, but CR 108.3: who owned it never changes, so an effect
+    /// that names "its owner" later still names this player (CR 608.2h, CR 800.4i) and does
+    /// nothing for them. Engine authority; no viewer is sent it.
+    #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
+    pub(crate) departed_objects: im::Vector<ObjectId>,
     /// Unstable Contraptions: the sprocket currently holding the CRANK!
     /// counter for this player. Starts on sprocket 3.
     #[serde(default = "default_contraption_crank_sprocket")]
@@ -299,6 +305,7 @@ impl Default for Player {
             graveyard: im::Vector::new(),
             attraction_deck: im::Vector::new(),
             contraption_deck: im::Vector::new(),
+            departed_objects: im::Vector::new(),
             contraption_crank_sprocket: default_contraption_crank_sprocket(),
             sticker_sheets: Vec::new(),
             has_drawn_this_turn: false,

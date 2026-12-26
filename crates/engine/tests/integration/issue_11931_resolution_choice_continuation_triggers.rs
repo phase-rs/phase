@@ -42,7 +42,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 const P2: PlayerId = PlayerId(2);
 
@@ -505,9 +505,8 @@ fn innocent_blood_departure_settle_collects_loss_observer_once() {
     assert_eq!(state.objects[&c1a].zone, Zone::Graveyard);
     assert_eq!(state.objects[&c1b].zone, Zone::Battlefield);
     for id in [c2a, c2b] {
-        assert_eq!(
-            state.objects[&id].zone,
-            Zone::Exile,
+        assert!(
+            left_the_game(state, id),
             "CR 800.4a: P2's cards left the game with P2"
         );
     }

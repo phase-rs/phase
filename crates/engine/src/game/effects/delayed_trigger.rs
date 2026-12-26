@@ -967,8 +967,7 @@ pub fn resolve(
                         tracked_set_id
                             .and_then(|id| state.tracked_object_sets.get(&id))
                             .and_then(|objects| objects.first())
-                            .and_then(|id| state.objects.get(id))
-                            .map(|obj| obj.owner)
+                            .and_then(|id| state.last_known_owner(*id))
                     })
                     // CR 603.7e + CR 108.3: "their" after "under its owner's control"
                     // (Phytotitan) names the owner of the object this payload returns,
@@ -1355,7 +1354,7 @@ fn first_object_owner(
     targets: &[TargetRef],
 ) -> Option<crate::types::player::PlayerId> {
     targets.iter().find_map(|target| match target {
-        TargetRef::Object(id) => state.objects.get(id).map(|obj| obj.owner),
+        TargetRef::Object(id) => state.last_known_owner(*id),
         TargetRef::Player(_) => None,
     })
 }

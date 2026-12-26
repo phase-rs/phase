@@ -16,6 +16,8 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
+use crate::support::left_the_game;
+
 const INVENTOR: &str = "Vigilance\nWhen this creature enters, you may search your library for an artifact card, reveal it, then shuffle. Put that card into your hand if you control an Assassin. Otherwise, put that card on top of your library.";
 const VERDANT: &str = "Search your library for a basic land card and put it onto the battlefield tapped. Search your library and graveyard for a card named Nissa, Nature's Artisan, reveal it, put it into your hand, then shuffle.";
 const BRIBERY: &str = "Search target opponent's library for a creature card and put that card onto the battlefield under your control. Then that player shuffles.";
@@ -990,8 +992,7 @@ fn bribery_search_owner_concession_settles_the_spell() {
     ));
     let result = runner.act(GameAction::Concede { player_id: P1 }).unwrap();
     assert_complete(&runner);
-    assert_eq!(runner.state().objects[&creature].zone, Zone::Exile);
-    assert_eq!(runner.state().objects[&creature].owner, P1);
+    assert!(left_the_game(runner.state(), creature));
     assert!(result.events.iter().any(|e| matches!(e,
         GameEvent::ZoneChanged { object_id, from: Some(Zone::Library), to: Zone::Exile, record }
             if *object_id == creature && record.owner == P1

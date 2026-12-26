@@ -1927,11 +1927,8 @@ mod tests {
             &mut Vec::new(),
         );
         assert!(!players::is_alive(&state, PlayerId(2)));
-        // Reach: its commander leaves the game with it (CR 800.4a), which the
-        // engine models as a move to exile. It stays a commander in a public
-        // zone there, so only the seat's departure keeps it off the list.
-        let departed = &state.objects[&giada];
-        assert!(departed.is_commander && departed.zone == Zone::Exile);
+        // CR 800.4a: its commander left the game with it.
+        assert!(!state.objects.contains_key(&giada));
         let left = section(&rendered(&state, PlayerId(1)));
         assert!(left.contains("Kiki-Jiki, Mirror Breaker"), "{left}");
         assert!(!left.contains("Giada"), "{left}");

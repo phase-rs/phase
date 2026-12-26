@@ -21,6 +21,8 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
+use crate::support::left_the_game;
+
 const HALLOWED_BURIAL_ORACLE: &str = "Put all creatures on the bottom of their owners' libraries.";
 
 const EXTRACTOR_DEMON_ORACLE: &str = "Flying\n\
@@ -1409,7 +1411,8 @@ fn hallowed_burial_owner_concedes_during_approved_arrangement() {
     );
     let departure = runner.act(GameAction::Concede { player_id: P1 }).unwrap();
     for card in [host, rider, commander] {
-        assert_eq!(zone(&runner, card), Zone::Exile);
+        // `merge_pair` never took the rider off the hand list, so only the object is asked about.
+        assert!(!runner.state().objects.contains_key(&card));
         assert!(
             !departure.events.iter().any(|event| matches!(
                 event,
@@ -1473,7 +1476,7 @@ fn hallowed_burial_survivor_commander_choice_skips_a_departed_later_member() {
         .unwrap();
     assert_eq!(library(&runner, P0), vec![l0, commander]);
     assert_eq!(library(&runner, P2), vec![l2, survivor]);
-    assert_eq!(zone(&runner, departed), Zone::Exile);
+    assert!(left_the_game(runner.state(), departed));
     assert_eq!(zone(&runner, burial), Zone::Graveyard);
     assert_arrangement_finished(&runner);
 }

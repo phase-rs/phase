@@ -47,7 +47,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 const P2: PlayerId = PlayerId(2);
 
@@ -1997,9 +1997,8 @@ fn viper_pick_voided_by_a_departure_costs_no_life() {
 
     concede(&mut runner, P2);
 
-    assert_ne!(
-        zone_of(&runner, stolen),
-        Zone::Graveyard,
+    assert!(
+        left_the_game(runner.state(), stolen),
         "the pick left the game with its owner and was not sacrificed"
     );
     assert_eq!(
@@ -2039,11 +2038,7 @@ fn viper_answered_seat_conceding_is_pruned() {
 
     assert_eq!(runner.life(P2), 12);
     assert_eq!(runner.life(P0), 20);
-    assert_ne!(
-        zone_of(&runner, card),
-        Zone::Graveyard,
-        "the card left with P1"
-    );
+    assert!(left_the_game(runner.state(), card), "the card left with P1");
     assert_poll_released(&runner, P0, "after P2's last decline");
 }
 
@@ -2335,11 +2330,7 @@ fn viper_departure_emptying_an_open_pick_releases_the_poll() {
 
     concede(&mut runner, P2);
 
-    assert_ne!(
-        zone_of(&runner, borrowed),
-        Zone::Battlefield,
-        "it left with P2"
-    );
+    assert!(left_the_game(runner.state(), borrowed), "it left with P2");
     assert_eq!(runner.life(P1), 16, "the instance went unpaid");
     assert_poll_released(&runner, P0, "within the concession");
 }
@@ -3288,15 +3279,14 @@ fn viper_borrowed_permanent_leaving_with_its_owner_during_a_paused_delivery_is_s
         "reach guard: the borrowed Bears are still on the battlefield"
     );
     concede(&mut runner, P3);
-    assert_ne!(
-        zone_of(&runner, stolen),
-        Zone::Battlefield,
+    assert!(
+        left_the_game(runner.state(), stolen),
         "the Bears left with their owner (CR 800.4a)"
     );
 
     answer_replacement_choice(&mut runner);
     assert!(poll(&runner).is_none(), "the delivery finished");
-    assert_ne!(zone_of(&runner, stolen), Zone::Battlefield);
+    assert!(left_the_game(runner.state(), stolen));
     // CR 704.5m: Mind Control is attached to nothing and is put into the
     // graveyard; Leyline of the Void and Rest in Peace both apply (CR 616.1).
     expect_replacement_choice(&runner, P1, "Mind Control");
@@ -3403,9 +3393,8 @@ fn viper_sacrificing_chooser_conceding_during_its_paused_sacrifice_completes_the
         .expect("a concession is accepted");
 
     assert!(is_eliminated(&runner, P1));
-    assert_ne!(
-        zone_of(&runner, rip),
-        Zone::Battlefield,
+    assert!(
+        left_the_game(runner.state(), rip),
         "Rest in Peace left the game with its owner"
     );
     assert!(

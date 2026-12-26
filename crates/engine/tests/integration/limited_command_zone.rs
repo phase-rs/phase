@@ -55,8 +55,9 @@ use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::statics::{CostModifyMode, CostReductionReach, StaticMode};
-use engine::types::zones::Zone;
 use std::sync::Arc;
+
+use crate::support::left_the_game;
 
 fn plain_card_face(name: &str) -> CardFace {
     CardFace {
@@ -1684,11 +1685,10 @@ fn game_end_reveal_hides_an_unanswered_double_agenda_count() {
 }
 
 /// CR 702.106e + CR 800.4a: a named agenda is revealed when its controller
-/// leaves, and leaves the game with its owner. The engine retains the departed
-/// object in exile. The reveal is not the turn-face-up action (CR 702.106c),
-/// so its secret names stay private even on that retained-object projection,
-/// which does not pass through the command-zone face-down leaf. The game began
-/// with three players (CR 905.3), so the departure runs CR 800.4a (CR 800.1).
+/// leaves, and leaves the game with its owner. The reveal is not the
+/// turn-face-up action (CR 702.106c), so its secret names stay private in the
+/// records the departure leaves behind. The game began with three players
+/// (CR 905.3), so the departure runs CR 800.4a (CR 800.1).
 #[test]
 fn conceding_named_agenda_keeps_secret_names_off_every_other_wire() {
     let mut state = multiplayer_priority_state();
@@ -1709,30 +1709,10 @@ fn conceding_named_agenda_keeps_secret_names_off_every_other_wire() {
         "P0 and P2 play on"
     );
     assert!(
-        !state.command_zone.contains(&bond_id),
-        "CR 800.4a: the departing player's agenda leaves the command zone"
-    );
-    let departed = &state.objects[&bond_id];
-    assert_eq!(
-        departed.zone,
-        Zone::Exile,
-        "the engine retains the departed object in exile"
-    );
-    assert!(
-        departed.face_down,
-        "CR 702.106e: the departure reveal does not turn the agenda face up"
-    );
-    assert_eq!(
-        departed.secret_chosen_names,
-        vec!["Grizzly Bears".to_string(), "Runeclaw Bear".to_string()],
-        "reach guard: the authoritative state keeps the controller's choices"
+        left_the_game(&state, bond_id),
+        "CR 800.4a: the departing player's agenda leaves the game"
     );
 
-    let opponent_view = filter_state_for_viewer(&state, P0);
-    assert!(opponent_view.objects[&bond_id]
-        .secret_chosen_names
-        .is_empty());
-    assert_eq!(opponent_view.objects[&bond_id].agenda_name_count, 0);
     let opponent_wire = serde_json::to_string(&ClientGameStateRef::wrap(&state, Some(P0)))
         .expect("wire state serializes");
     assert!(!opponent_wire.contains("Runeclaw Bear"));
@@ -1740,11 +1720,6 @@ fn conceding_named_agenda_keeps_secret_names_off_every_other_wire() {
     assert!(!opponent_wire.contains("secret_chosen_names"));
     assert!(!opponent_wire.contains("agenda_name_count"));
 
-    let spectator_view = filter_state_for_unseated_viewer(&state);
-    assert!(spectator_view.objects[&bond_id]
-        .secret_chosen_names
-        .is_empty());
-    assert_eq!(spectator_view.objects[&bond_id].agenda_name_count, 0);
     let spectator_wire = serde_json::to_string(&ClientGameStateRef::wrap(&state, None))
         .expect("spectator wire state serializes");
     assert!(

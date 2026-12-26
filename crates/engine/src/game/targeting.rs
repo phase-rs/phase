@@ -3704,12 +3704,7 @@ pub(crate) fn resolve_event_context_target_for_event_or_state(
             }
             if let Some(event) = event {
                 if let Some(source_obj_id) = extract_source_from_event(event) {
-                    if let Some(owner) = state
-                        .objects
-                        .get(&source_obj_id)
-                        .map(|o| o.owner)
-                        .or_else(|| state.lki_cache.get(&source_obj_id).map(|lki| lki.owner))
-                    {
+                    if let Some(owner) = state.last_known_owner(source_obj_id) {
                         return Some(TargetRef::Player(owner));
                     }
                 }
@@ -4035,7 +4030,7 @@ pub fn resolve_effect_player_ref(
                     .map(|lki| lki.owner)
                 })
             })
-            .or_else(|| state.lki_cache.get(&ability.source_id).map(|lki| lki.owner)),
+            .or_else(|| state.last_known_owner(ability.source_id)),
         // CR 608.2h + CR 113.7a: "~'s controller" follows the source's exact
         // incarnation. A triggered ability owns the richer TriggerSourceContext
         // authority; an activated ability carries its source incarnation from
@@ -4129,7 +4124,8 @@ pub fn resolve_effect_player_ref(
                         .objects
                         .get(&id)
                         .map(|obj| obj.controller)
-                        .or_else(|| state.lki_cache.get(&id).map(|lki| lki.controller)),
+                        .or_else(|| state.lki_cache.get(&id).map(|lki| lki.controller))
+                        .or_else(|| state.departed_object_owner(id)),
                 }
             })
         }
@@ -4142,7 +4138,7 @@ pub fn resolve_effect_player_ref(
                 resolve_event_context_target(state, filter, ability.source_id).and_then(|target| {
                     match target {
                         TargetRef::Player(player) => Some(player),
-                        TargetRef::Object(id) => state.objects.get(&id).map(|obj| obj.owner),
+                        TargetRef::Object(id) => state.last_known_owner(id),
                     }
                 })
             })

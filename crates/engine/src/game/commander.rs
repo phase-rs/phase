@@ -738,11 +738,9 @@ mod tests {
             crate::types::events::LossReason::Conceded,
             &mut events,
         );
-        assert_eq!(
-            departed.objects[&cmd_id].zone,
-            Zone::Exile,
-            "reach-guard: CR 800.4a leaves the owned commander in exile, so every conjunct \
-             except liveness still admits it"
+        assert!(
+            !departed.objects.contains_key(&cmd_id),
+            "CR 800.4a: the commander left the game with its owner"
         );
         assert!(
             departed.players.iter().filter(|p| !p.is_eliminated).count() >= 2,

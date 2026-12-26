@@ -48,7 +48,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
@@ -249,9 +249,8 @@ fn t1_a_conceding_sole_target_completion_settles_the_priority_boundary() {
         runner.state().game_end.is_none(),
         "three seats leave two players in the game"
     );
-    assert_ne!(
-        runner.state().objects[&victim].zone,
-        Zone::Battlefield,
+    assert!(
+        left_the_game(runner.state(), victim),
         "CR 800.4a: the target left the game with its owner"
     );
     assert_eq!(
@@ -540,14 +539,12 @@ fn t4_a_required_targets_departure_cancels_the_announcement() {
 
     assert!(runner.state().players[P1.0 as usize].is_eliminated);
     assert!(runner.state().game_end.is_none());
-    assert_ne!(
-        runner.state().objects[&victim_a].zone,
-        Zone::Battlefield,
+    assert!(
+        left_the_game(runner.state(), victim_a),
         "CR 800.4a: the targets left the game with their owner"
     );
-    assert_ne!(
-        runner.state().objects[&victim_b].zone,
-        Zone::Battlefield,
+    assert!(
+        left_the_game(runner.state(), victim_b),
         "CR 800.4a: the targets left the game with their owner"
     );
     assert_priority(&runner, P0);
@@ -2069,9 +2066,8 @@ fn f4_an_announced_target_survives_a_departure_that_contracts_the_slot_list() {
 
     assert!(runner.state().players[P1.0 as usize].is_eliminated);
     assert!(runner.state().game_end.is_none());
-    assert_ne!(
-        runner.state().objects[&leaver_bear].zone,
-        Zone::Battlefield,
+    assert!(
+        left_the_game(runner.state(), leaver_bear),
         "CR 800.4a: the other candidate left the game with its owner"
     );
     assert!(
@@ -2423,9 +2419,8 @@ fn f5_x2_an_announced_target_survives_a_departure_that_contracts_the_slot_list()
 
     assert!(runner.state().players[P2.0 as usize].is_eliminated);
     assert!(runner.state().game_end.is_none());
-    assert_ne!(
-        runner.state().objects[&p2_creature].zone,
-        Zone::Battlefield,
+    assert!(
+        left_the_game(runner.state(), p2_creature),
         "CR 800.4a: the other candidate left the game with its owner"
     );
     assert!(

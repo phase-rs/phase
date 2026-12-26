@@ -46,6 +46,8 @@ use engine::types::zones::Zone;
 
 use crate::support::shared_card_db as load_db;
 
+use crate::support::left_the_game;
+
 const P2: PlayerId = PlayerId(2);
 
 fn db() -> &'static engine::database::card_db::CardDatabase {
@@ -400,8 +402,8 @@ fn a_departed_current_chooser_passes_the_choice_to_the_next_player() {
     assert_eq!(sacrificed_count(&events, board.c2a), 1);
     assert_eq!(state.objects[&board.c0b].zone, Zone::Battlefield);
     assert_eq!(state.objects[&board.c2b].zone, Zone::Battlefield);
-    assert_eq!(state.objects[&board.c1a].zone, Zone::Exile);
-    assert_eq!(state.objects[&board.c1b].zone, Zone::Exile);
+    assert!(left_the_game(state, board.c1a));
+    assert!(left_the_game(state, board.c1b));
     assert_eq!(state.objects[&board.blood].zone, Zone::Graveyard);
     assert_eq!(stack_resolved_count(&events, board.blood), 1);
     assert_settled(state);
@@ -433,7 +435,7 @@ fn a_collected_member_that_left_with_its_owner_is_not_sacrificed() {
         0,
         "CR 400.7: the member left with its owner"
     );
-    assert_eq!(state.objects[&borrowed].zone, Zone::Exile);
+    assert!(left_the_game(state, borrowed));
     assert_eq!(
         state.objects[&board.c0a].zone,
         Zone::Battlefield,
@@ -494,7 +496,7 @@ fn the_spells_controller_leaving_at_their_own_prompt_continues_for_the_others() 
         (P1, set(&[board.c1a, board.c1b])),
         "CR 608.2m: P1 still chooses for the departed controller's spell"
     );
-    assert_eq!(zone(&board.runner, board.blood), Zone::Exile);
+    assert!(left_the_game(board.runner.state(), board.blood));
 
     events.extend(choose(&mut board.runner, &[board.c1a]));
     assert_eq!(
@@ -508,7 +510,7 @@ fn the_spells_controller_leaving_at_their_own_prompt_continues_for_the_others() 
     assert_eq!(state.objects[&board.c2a].zone, Zone::Graveyard);
     assert_eq!(sacrificed_count(&events, board.c1a), 1);
     assert_eq!(sacrificed_count(&events, board.c2a), 1);
-    assert_eq!(state.objects[&board.blood].zone, Zone::Exile);
+    assert!(left_the_game(state, board.blood));
     assert_eq!(stack_resolved_count(&events, board.blood), 1);
     assert_settled(state);
 }
@@ -539,7 +541,7 @@ fn a_player_who_already_chose_leaving_prunes_their_choice() {
     let state = board.runner.state();
     assert_eq!(state.objects[&board.c1a].zone, Zone::Graveyard);
     assert_eq!(state.objects[&board.c2a].zone, Zone::Graveyard);
-    assert_eq!(state.objects[&board.c0a].zone, Zone::Exile);
+    assert!(left_the_game(state, board.c0a));
     assert_eq!(sacrificed_count(&events, board.c0a), 0);
     assert_eq!(stack_resolved_count(&events, board.blood), 1);
     assert_settled(state);
@@ -595,7 +597,7 @@ fn a_living_chooser_left_with_one_creature_sacrifices_it_on_departure() {
         runner.state().waiting_for
     );
     for id in &stolen {
-        assert_eq!(zone(&runner, *id), Zone::Exile);
+        assert!(left_the_game(runner.state(), *id));
     }
 
     events.extend(run_until_settled(&mut runner, |_| None));
@@ -632,7 +634,7 @@ fn a_living_choosers_prompt_shrinks_to_what_they_still_control() {
         before,
         "P2 still sacrifices exactly one, asked the same way"
     );
-    assert_eq!(zone(&runner, s1), Zone::Exile);
+    assert!(left_the_game(runner.state(), s1));
 
     events.extend(choose(&mut runner, &[x]));
     events.extend(run_until_settled(&mut runner, |_| None));
@@ -685,7 +687,7 @@ fn a_creature_returned_by_an_ended_control_effect_joins_the_choosers_prompt() {
     assert_eq!(sacrificed_count(&events, s), 1);
     assert_eq!(state.objects[&x].zone, Zone::Battlefield);
     assert_eq!(state.objects[&y].zone, Zone::Battlefield);
-    assert_eq!(state.objects[&c1a].zone, Zone::Exile);
+    assert!(left_the_game(state, c1a));
     assert_eq!(sacrificed_count(&events, c1a), 0);
     assert_eq!(stack_resolved_count(&events, blood), 1);
     assert_settled(state);
@@ -762,7 +764,7 @@ fn a_batch_paused_on_a_departed_choosers_replacement_ordering_resumes() {
     assert_eq!(sacrificed_count(&events, a2), 1);
     assert_eq!(zone(&runner, a2), Zone::Exile, "Rest in Peace exiles it");
     assert_eq!(sacrificed_count(&events, a1), 0);
-    assert_eq!(zone(&runner, a1), Zone::Exile);
+    assert!(left_the_game(runner.state(), a1));
     assert!(runner
         .state()
         .pending_player_scope_sacrifice_choice
@@ -966,7 +968,7 @@ fn a_departure_resumed_batch_triggers_its_dies_observer_once() {
         "a2 died: neither Leyline names its controller's own graveyard"
     );
     assert_eq!(sacrificed_count(&events, board.a1), 0);
-    assert_eq!(zone(&board.runner, board.a1), Zone::Exile);
+    assert!(left_the_game(board.runner.state(), board.a1));
     assert!(board
         .runner
         .state()
@@ -1369,7 +1371,7 @@ fn a_spells_batch_settled_by_its_last_choosers_departure_never_gives_them_priori
     assert_eq!(state.objects[&board.c1b].zone, Zone::Battlefield);
     for id in [board.c2a, board.c2b] {
         assert_eq!(sacrificed_count(&events, id), 0);
-        assert_eq!(state.objects[&id].zone, Zone::Exile);
+        assert!(left_the_game(state, id));
     }
     assert_eq!(state.objects[&board.blood].zone, Zone::Graveyard);
     assert_eq!(stack_resolved_count(&events, board.blood), 1);
@@ -1679,7 +1681,7 @@ fn an_ability_batch_resumed_by_departure_gives_priority_to_the_active_player() {
     assert!(state.resolving_stack_entry.is_none());
     assert!(state.pending_player_scope_sacrifice_choice.is_none());
     assert_only_the_feeders_ability_on_the_stack(&run);
-    assert_eq!(zone(&run.runner, run.a1), Zone::Exile);
+    assert!(left_the_game(run.runner.state(), run.a1));
     assert_eq!(sacrificed_count(&events, run.a1), 0);
 
     run_until_settled(&mut run.runner, answer_replacements);
@@ -1712,8 +1714,8 @@ fn an_ability_batch_settled_by_departure_gives_priority_to_the_active_player() {
     let state = run.runner.state();
     assert_eq!(sacrificed_count(&events, run.a1), 1);
     assert!(graveyard_of(state, P1).contains(&run.a1));
-    assert_eq!(state.objects[&run.a2.unwrap()].zone, Zone::Exile);
-    assert_eq!(state.objects[&run.b2.unwrap()].zone, Zone::Exile);
+    assert!(left_the_game(state, run.a2.unwrap()));
+    assert!(left_the_game(state, run.b2.unwrap()));
     assert!(state.pending_player_scope_sacrifice_choice.is_none());
     assert!(state.resolving_stack_entry.is_none());
     assert_only_the_feeders_ability_on_the_stack(&run);
@@ -1739,8 +1741,8 @@ fn a_departure_settled_batch_asks_for_its_observers_target() {
     let state = run.runner.state();
     assert_eq!(sacrificed_count(&events, run.a1), 1);
     assert!(graveyard_of(state, P1).contains(&run.a1));
-    assert_eq!(state.objects[&run.a2.unwrap()].zone, Zone::Exile);
-    assert_eq!(state.objects[&run.b2.unwrap()].zone, Zone::Exile);
+    assert!(left_the_game(state, run.a2.unwrap()));
+    assert!(left_the_game(state, run.b2.unwrap()));
     assert!(state.pending_player_scope_sacrifice_choice.is_none());
     assert!(state.resolving_stack_entry.is_none());
     match &state.waiting_for {
@@ -1865,15 +1867,14 @@ fn a_departure_that_settles_a_staged_population_still_reports_the_spell_resolved
         "the settled resolution is reported resolved exactly once"
     );
     assert_settled(state);
-    assert_eq!(state.objects[&pausing].zone, Zone::Exile);
-    assert_eq!(state.objects[&plain].zone, Zone::Exile);
+    assert!(left_the_game(state, pausing));
+    assert!(left_the_game(state, plain));
     // CR 800.4a: the card itself left the game with its owner (the departure
-    // sweep exiles the resolving spell's card), so the final part reports the
+    // sweep takes the resolving spell's card), so the final part reports the
     // resolution without putting it into a graveyard. That is exactly why the
     // retirement decision cannot key on the card's zone.
-    assert_eq!(
-        state.objects[&wrath].zone,
-        Zone::Exile,
+    assert!(
+        left_the_game(state, wrath),
         "the spell's card left with its departed owner"
     );
 }

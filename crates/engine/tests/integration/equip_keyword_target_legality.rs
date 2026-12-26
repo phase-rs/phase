@@ -31,6 +31,8 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
+use crate::support::left_the_game;
+
 const GHOSTLY_FLICKER: &str = "Exile two target artifacts, creatures, and/or lands you control, then return those cards to the battlefield under your control.";
 const BONESPLITTER: &str = "Equipped creature gets +2/+0.\nEquip {1}";
 const EPHEMERATE: &str = "Exile target creature you control, then return it to the battlefield under its owner's control.\nRebound (If you cast this spell from your hand, exile it as it resolves. At the beginning of your next upkeep, you may cast this card from exile without paying its mana cost.)";
@@ -1056,7 +1058,7 @@ fn equip_pending_target_can_cancel_after_the_equipment_leaves_with_its_owner() {
     let departure = runner
         .act(GameAction::Concede { player_id: p2 })
         .expect("P2 takes Bonesplitter out of the game");
-    assert_ne!(runner.state().objects[&blade].zone, Zone::Battlefield);
+    assert!(left_the_game(runner.state(), blade));
     assert!(
         runner.act(equip_pick(blade, bears)).is_err(),
         "the departed Equipment cannot announce an equip"

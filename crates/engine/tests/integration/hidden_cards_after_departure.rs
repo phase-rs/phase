@@ -23,9 +23,6 @@ use engine::game::deck_loading::{
     load_and_hydrate_decks, DeckEntry, DeckPayload, PlayerDeckPayload,
 };
 use engine::game::engine::start_game_winner_plays_first;
-use engine::game::interaction::{
-    bind_interaction_authority, derive_viewer_interaction, preview_interaction, submit_interaction,
-};
 use engine::game::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -39,16 +36,12 @@ use engine::types::events::GameEvent;
 use engine::types::format::{ChallengeDeck, FormatConfig};
 use engine::types::game_state::{CastPaymentMode, GameState, PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::interaction::{
-    InteractionOpportunityResponse, InteractionPreviewRequest, InteractionPreviewStatus,
-    InteractionResponse, InteractionSessionId, InteractionSubmission, PreviewRequestId,
-};
 use engine::types::match_config::{DeckCardCount, MatchPhase, MatchType};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
@@ -172,6 +165,17 @@ fn reports_departure(events: &[GameEvent], id: ObjectId, name: &str) -> bool {
     })
 }
 
+/// The names a copy of the game carries for the move by which object `id` left the game with its
+/// owner: the journal of this turn's zone changes, which starts afresh with each turn.
+fn journaled_departure_names(state: &GameState, id: ObjectId) -> Vec<String> {
+    state
+        .zone_changes_this_turn
+        .iter()
+        .filter(|record| record.object_id == id && record.departure.left_game())
+        .map(|record| record.name.clone())
+        .collect()
+}
+
 /// The action in which a player left the game: the authoritative state after it and its events.
 struct Departure {
     state: GameState,
@@ -180,7 +184,8 @@ struct Departure {
 
 impl Departure {
     /// Reach: `leaver` is out, the game goes on, and the card `id`, really called `name`, left
-    /// the game from `from`. The engine keeps such a card in exile.
+    /// the game from `from`. CR 800.4a + CR 400.11: only the records of its departure still name
+    /// the card.
     fn assert_left(&self, leaver: PlayerId, id: ObjectId, name: &str, from: Zone) {
         assert!(
             self.state.eliminated_players.contains(&leaver),
@@ -190,47 +195,56 @@ impl Departure {
             !matches!(self.state.waiting_for, WaitingFor::GameOver { .. }),
             "reach: the game goes on"
         );
-        let object = &self.state.objects[&id];
-        assert_eq!(object.name, name, "reach: the engine keeps the real card");
-        assert_eq!(object.owner, leaver);
-        assert_eq!(object.zone, Zone::Exile, "reach: {name} left the game");
+        assert!(
+            left_the_game(&self.state, id),
+            "{name} left the game with its owner"
+        );
         assert!(
             self.events.iter().any(|event| matches!(
                 event,
                 GameEvent::ZoneChanged { object_id, from: Some(origin), record, .. }
-                    if *object_id == id && *origin == from && record.departure.left_game()
+                    if *object_id == id
+                        && *origin == from
+                        && record.name == name
+                        && record.owner == leaver
+                        && record.departure.left_game()
             )),
             "reach: {name} left the game from {from:?}"
         );
     }
 
-    /// `viewers` read the card in the state and are told by name that it left.
-    fn assert_still_named(&self, id: ObjectId, viewers: &[PlayerId]) {
-        let name = &self.state.objects[&id].name;
-        assert!(
-            reports_departure(&self.events, id, name),
-            "reach: the engine reports that {name} left"
-        );
-        self.assert_named_as_reported(id, viewers);
+    /// What the engine really calls the card `id`, which left unless it is still in the game.
+    fn name(&self, id: ObjectId) -> &str {
+        if let Some(object) = self.state.objects.get(&id) {
+            return &object.name;
+        }
+        self.events
+            .iter()
+            .find_map(|event| match event {
+                GameEvent::ZoneChanged {
+                    object_id, record, ..
+                } if *object_id == id && record.departure.left_game() => Some(&*record.name),
+                _ => None,
+            })
+            .expect("reach: the engine reports that the card left")
     }
 
-    /// `viewers` read the card in the state, and are told by name that it left if the engine
-    /// reports that at all.
-    fn assert_named_as_reported(&self, id: ObjectId, viewers: &[PlayerId]) {
-        let name = &self.state.objects[&id].name;
+    /// `viewers` are told by name that the card left, by the event and by their copy of the
+    /// turn's journal.
+    fn assert_still_named(&self, id: ObjectId, viewers: &[PlayerId]) {
+        let name = self.name(id);
         for &viewer in viewers {
             assert_eq!(
-                &viewed_name(&self.state, viewer, id),
-                name,
+                journaled_departure_names(&filter_state_for_viewer(&self.state, viewer), id),
+                journaled_departure_names(&self.state, id),
                 "{viewer:?} still reads {name} in the state"
             );
-            assert_eq!(
+            assert!(
                 reports_departure(
                     &filter_events_for_viewer(&self.events, &self.state, viewer),
                     id,
                     name
                 ),
-                reports_departure(&self.events, id, name),
                 "{viewer:?} is still told that {name} left"
             );
         }
@@ -238,16 +252,16 @@ impl Departure {
 
     /// Every place where one of `viewers` can read the name of card `id`.
     fn leaks(&self, id: ObjectId, viewers: &[PlayerId]) -> Vec<String> {
-        let name = &self.state.objects[&id].name;
+        let name = self.name(id);
         let mut leaks = Vec::new();
         for &viewer in viewers {
-            if state_json(&self.state, viewer).contains(name.as_str()) {
+            if state_json(&self.state, viewer).contains(name) {
                 leaks.push(format!("{viewer:?} reads {name} in the state"));
             }
             let events =
                 serde_json::to_string(&filter_events_for_viewer(&self.events, &self.state, viewer))
                     .expect("the events serialize");
-            if events.contains(name.as_str()) {
+            if events.contains(name) {
                 leaks.push(format!("{viewer:?} reads {name} in the events"));
             }
         }
@@ -256,31 +270,23 @@ impl Departure {
 
     /// The same for the projection made for a connection that has no seat at all.
     fn unseated_leaks(&self, id: ObjectId) -> Vec<String> {
-        let name = &self.state.objects[&id].name;
+        let name = self.name(id);
         unseated_json(&self.state)
-            .contains(name.as_str())
+            .contains(name)
             .then(|| format!("a connection without a seat reads {name}"))
             .into_iter()
             .collect()
     }
 
-    /// CR 402.3 lets everybody count a hand, so hiding the cards must not change the number of
-    /// cards anybody sees in `leaver`'s pile.
-    fn assert_pile_counts(&self, leaver: PlayerId, viewers: &[PlayerId]) {
-        let pile = |state: &GameState| {
-            state
-                .exile
-                .iter()
-                .filter(|id| state.objects[id].owner == leaver)
-                .count()
-        };
-        let expected = pile(&self.state);
-        assert!(expected > 0, "reach: {leaver:?} left cards behind");
+    /// CR 800.4a: nobody is shown a pile of the cards `leaver` took out of the game.
+    fn assert_no_pile(&self, leaver: PlayerId, viewers: &[PlayerId]) {
         for &viewer in viewers {
-            assert_eq!(
-                pile(&filter_state_for_viewer(&self.state, viewer)),
-                expected,
-                "{viewer:?} counts the same pile"
+            assert!(
+                filter_state_for_viewer(&self.state, viewer)
+                    .objects
+                    .values()
+                    .all(|object| object.owner != leaver),
+                "{viewer:?} still sees cards {leaver:?} owns"
             );
         }
     }
@@ -524,8 +530,9 @@ fn the_end_of_a_three_player_game_shows_no_leavers_hand() {
     let angel = scenario.add_real_card(P2, "Serra Angel", Zone::Hand, db());
     let mut runner = scenario.build();
 
-    concede(&mut runner, P1);
-    let last = concede(&mut runner, P2);
+    let first = concede(&mut runner, P1);
+    let mut last = concede(&mut runner, P2);
+    last.events.splice(0..0, first.events);
 
     assert_eq!(
         last.state.waiting_for,
@@ -533,8 +540,8 @@ fn the_end_of_a_three_player_game_shows_no_leavers_hand() {
         "reach: P0 won the game"
     );
     assert_eq!(last.state.match_phase, MatchPhase::Completed);
-    assert_eq!(viewed_name(&last.state, P1, dragon), "Shivan Dragon");
-    assert_eq!(viewed_name(&last.state, P2, angel), "Serra Angel");
+    last.assert_still_named(dragon, &[P1]);
+    last.assert_still_named(angel, &[P2]);
     assert_no_leaks(vec![
         last.leaks(dragon, &[P0, P2, WATCHER]),
         last.leaks(angel, &[P0, P1, WATCHER]),
@@ -732,22 +739,17 @@ fn assert_only_public_cards_are_named(
     let everybody = [P0, P1, P2, WATCHER];
     departure.assert_left(P1, dragon, "Shivan Dragon", Zone::Hand);
     departure.assert_left(P1, angel, "Serra Angel", Zone::Library);
-    departure.assert_pile_counts(P1, &everybody);
+    departure.assert_no_pile(P1, &everybody);
     departure.assert_still_named(dragon, &[P1]);
     departure.assert_still_named(angel, &[P1]);
     let unseated = filter_state_for_unseated_viewer(&departure.state);
     for &(id, name, zone) in public {
-        if zone == Zone::Exile {
-            assert_eq!(departure.state.objects[&id].name, name);
-            assert_eq!(departure.state.objects[&id].zone, Zone::Exile);
-            // This card was in exile already. Whether the engine reports a move for it is not
-            // settled here, only that everybody is told the same as the engine reports.
-            departure.assert_named_as_reported(id, &everybody);
-        } else {
-            departure.assert_left(P1, id, name, zone);
-            departure.assert_still_named(id, &everybody);
-        }
-        assert_eq!(unseated.objects[&id].name, name);
+        departure.assert_left(P1, id, name, zone);
+        departure.assert_still_named(id, &everybody);
+        assert_eq!(
+            journaled_departure_names(&unseated, id),
+            journaled_departure_names(&departure.state, id)
+        );
     }
 
     let others = [P0, P2, WATCHER];
@@ -846,7 +848,7 @@ fn a_hand_the_table_saw_stays_known_after_its_owner_leaves() {
     let departure = concede(&mut runner, P1);
     departure.assert_left(P1, dragon, "Shivan Dragon", Zone::Hand);
     departure.assert_left(P1, angel, "Serra Angel", Zone::Library);
-    departure.assert_pile_counts(P1, &others);
+    departure.assert_no_pile(P1, &others);
     departure.assert_still_named(dragon, &[P0, P1, P2, WATCHER]);
     assert_no_leaks(vec![departure.leaks(angel, &others)]);
 }
@@ -878,7 +880,7 @@ fn only_the_revealed_top_card_of_a_leavers_library_stays_known() {
     let departure = concede(&mut runner, P1);
     departure.assert_left(P1, top, "Craw Wurm", Zone::Library);
     departure.assert_left(P1, second, "Serra Angel", Zone::Library);
-    departure.assert_pile_counts(P1, &others);
+    departure.assert_no_pile(P1, &others);
     departure.assert_still_named(top, &[P0, P1, P2, WATCHER]);
     assert_no_leaks(vec![departure.leaks(second, &others)]);
 }
@@ -901,7 +903,7 @@ fn a_teammate_keeps_the_leavers_hand_but_not_the_library() {
     let departure = concede(&mut runner, P1);
     departure.assert_left(P1, dragon, "Shivan Dragon", Zone::Hand);
     departure.assert_left(P1, angel, "Serra Angel", Zone::Library);
-    departure.assert_pile_counts(P1, &[P0, P1, P2, WATCHER]);
+    departure.assert_no_pile(P1, &[P0, P1, P2, WATCHER]);
     departure.assert_still_named(dragon, &[P1, P2]);
     departure.assert_still_named(angel, &[P1]);
     assert_eq!(
@@ -941,7 +943,7 @@ fn peeked_at_and_conceded() -> (Departure, ObjectId) {
 }
 
 fn assert_only_the_peeker_knows(departure: &Departure, dragon: ObjectId) {
-    departure.assert_pile_counts(P1, &[P0, P1, P2, WATCHER]);
+    departure.assert_no_pile(P1, &[P0, P1, P2, WATCHER]);
     departure.assert_still_named(dragon, &[P0, P1]);
     assert_no_leaks(vec![departure.leaks(dragon, &[P2, WATCHER])]);
 }
@@ -961,7 +963,7 @@ fn a_restored_save_keeps_who_knew_a_leavers_card() {
         .expect("the save parses")
         .into_game_state()
         .expect("the save restores");
-    assert_eq!(restored.objects[&dragon].name, "Shivan Dragon");
+    assert!(left_the_game(&restored, dragon));
     assert_only_the_peeker_knows(
         &Departure {
             state: restored,
@@ -972,7 +974,7 @@ fn a_restored_save_keeps_who_knew_a_leavers_card() {
 }
 
 /// A save from before the engine kept this list still loads. Nothing in it marks the leaver's
-/// card, which then reads as any other face-up card in exile.
+/// card as hidden, so the record of its departure then reads as that of any public card.
 #[test]
 fn a_save_without_the_departed_card_list_still_loads() {
     let (Departure { state, .. }, dragon) = peeked_at_and_conceded();
@@ -990,7 +992,10 @@ fn a_save_without_the_departed_card_list_still_loads() {
         .expect("the older save parses")
         .into_game_state()
         .expect("the older save restores");
-    assert_eq!(viewed_name(&restored, P2, dragon), "Shivan Dragon");
+    assert_eq!(
+        journaled_departure_names(&filter_state_for_viewer(&restored, P2), dragon),
+        ["Shivan Dragon"]
+    );
 }
 
 /// The list of departed cards tells the projection what to hide. No viewer receives it.
@@ -1057,7 +1062,7 @@ fn a_card_revealed_on_its_way_to_the_hand_stays_known() {
     let departure = concede(&mut runner, P1);
     departure.assert_left(P1, bears, "Grizzly Bears", Zone::Hand);
     departure.assert_left(P1, dragon, "Shivan Dragon", Zone::Hand);
-    departure.assert_pile_counts(P1, &others);
+    departure.assert_no_pile(P1, &others);
     departure.assert_still_named(bears, &[P0, P1, P2, WATCHER]);
     assert_no_leaks(vec![departure.leaks(dragon, &others)]);
 }
@@ -1099,8 +1104,8 @@ fn players_who_leave_together_keep_what_was_known_before_either_left() {
     };
     departure.assert_left(P1, dragon, "Shivan Dragon", Zone::Hand);
     departure.assert_left(P2, giant, "Hill Giant", Zone::Hand);
-    departure.assert_pile_counts(P1, &everybody);
-    departure.assert_pile_counts(P2, &everybody);
+    departure.assert_no_pile(P1, &everybody);
+    departure.assert_no_pile(P2, &everybody);
     departure.assert_still_named(giant, &everybody);
     departure.assert_still_named(dragon, &[P1]);
     assert_no_leaks(vec![departure.leaks(dragon, &others)]);
@@ -1134,7 +1139,7 @@ fn whoever_controlled_the_leavers_turn_keeps_the_hand_they_saw() {
 
     let departure = concede(&mut runner, P1);
     departure.assert_left(P1, dragon, "Shivan Dragon", Zone::Hand);
-    departure.assert_pile_counts(P1, &[P0, P1, P2, WATCHER]);
+    departure.assert_no_pile(P1, &[P0, P1, P2, WATCHER]);
     departure.assert_still_named(dragon, &[P0, P1]);
     assert_no_leaks(vec![departure.leaks(dragon, &[P2, WATCHER])]);
 }
@@ -1178,7 +1183,7 @@ fn a_reveal_that_kills_its_owner_stays_known() {
     };
     departure.assert_left(P1, dragon, "Shivan Dragon", Zone::Hand);
     departure.assert_left(P1, angel, "Serra Angel", Zone::Hand);
-    departure.assert_pile_counts(P1, &others);
+    departure.assert_no_pile(P1, &others);
     departure.assert_still_named(dragon, &[P0, P1, P2, WATCHER]);
     assert_no_leaks(vec![departure.leaks(angel, &others)]);
 }
@@ -1210,7 +1215,7 @@ fn a_card_necropotence_exiled_stays_hidden_after_its_owner_leaves() {
 
     let departure = concede(&mut runner, P1);
     departure.assert_left(P1, dragon, "Shivan Dragon", Zone::Exile);
-    departure.assert_pile_counts(P1, &everybody);
+    departure.assert_no_pile(P1, &everybody);
     departure.assert_still_named(dragon, &[P1]);
     assert_no_leaks(vec![
         departure.leaks(dragon, &[P0, P2, WATCHER]),
@@ -1236,11 +1241,14 @@ fn assert_departure_reveals_foretold_doomskar(runner: &mut GameRunner, doomskar:
     let everybody = [P0, P1, P2, WATCHER];
     let departure = concede(runner, P1);
     departure.assert_left(P1, doomskar, "Doomskar", Zone::Exile);
-    departure.assert_pile_counts(P1, &everybody);
+    departure.assert_no_pile(P1, &everybody);
     departure.assert_still_named(doomskar, &everybody);
     assert_eq!(
-        filter_state_for_unseated_viewer(&departure.state).objects[&doomskar].name,
-        "Doomskar"
+        journaled_departure_names(
+            &filter_state_for_unseated_viewer(&departure.state),
+            doomskar
+        ),
+        journaled_departure_names(&departure.state, doomskar)
     );
 }
 
@@ -1355,7 +1363,7 @@ fn whoever_could_look_at_a_leavers_exiled_card_keeps_it() {
 
     let departure = concede(&mut runner, P1);
     departure.assert_left(P1, dragon, "Shivan Dragon", Zone::Exile);
-    departure.assert_pile_counts(P1, &[P0, P1, P2, WATCHER]);
+    departure.assert_no_pile(P1, &[P0, P1, P2, WATCHER]);
     departure.assert_still_named(dragon, &[P0, P1]);
     assert_no_leaks(vec![
         departure.leaks(dragon, &[P2, WATCHER]),
@@ -1494,7 +1502,7 @@ fn conceding_during_manifest_dread_reveals_neither_card() {
     let departure = concede(&mut runner, P0);
     departure.assert_left(P0, dragon, "Shivan Dragon", Zone::Library);
     departure.assert_left(P0, angel, "Serra Angel", Zone::Library);
-    departure.assert_pile_counts(P0, &[P0, P1, P2, WATCHER]);
+    departure.assert_no_pile(P0, &[P0, P1, P2, WATCHER]);
     departure.assert_still_named(dragon, &[P0]);
     departure.assert_still_named(angel, &[P0]);
     let others = [P1, P2, WATCHER];
@@ -1531,11 +1539,22 @@ fn a_manifested_card_is_revealed_when_its_owner_leaves() {
     }
 
     let departure = concede(&mut runner, P0);
-    departure.assert_left(P0, dragon, "Shivan Dragon", Zone::Battlefield);
-    departure.assert_left(P0, angel, "Serra Angel", Zone::Graveyard);
     let everybody = [P0, P1, P2, WATCHER];
-    departure.assert_named_as_reported(dragon, &everybody);
-    departure.assert_named_as_reported(angel, &everybody);
+    departure.assert_left(P0, angel, "Serra Angel", Zone::Graveyard);
+    departure.assert_still_named(angel, &everybody);
+    assert!(left_the_game(&departure.state, dragon));
+    for viewer in everybody {
+        assert!(
+            filter_events_for_viewer(&departure.events, &departure.state, viewer)
+                .iter()
+                .any(|event| matches!(
+                    event,
+                    GameEvent::CardsRevealed { player: P0, card_ids, card_names, .. }
+                        if *card_ids == [dragon] && *card_names == ["Shivan Dragon"]
+                )),
+            "CR 708.9: the manifested card is revealed to {viewer:?}"
+        );
+    }
 }
 
 /// CR 723.4 speaks of objects in the game, and a card that left with its owner is no longer one
@@ -1564,7 +1583,7 @@ fn controlling_a_turn_does_not_show_what_that_player_knew_of_a_leavers_card() {
     );
     let departure = concede(&mut runner, P1);
     departure.assert_left(P1, dragon, "Shivan Dragon", Zone::Hand);
-    departure.assert_pile_counts(P1, &[P0, P1, P2, P3, WATCHER]);
+    departure.assert_no_pile(P1, &[P0, P1, P2, P3, WATCHER]);
     departure.assert_still_named(dragon, &[P0, P1]);
 
     pass_to_main_phase_of(&mut runner, P3);
@@ -1582,185 +1601,14 @@ fn controlling_a_turn_does_not_show_what_that_player_knew_of_a_leavers_card() {
         "Hill Giant",
         "reach: P3 sees P0's own hand"
     );
-    assert_eq!(viewed_name(state, P0, dragon), "Shivan Dragon");
 
     let during_the_controlled_turn = Departure {
         state: state.clone(),
-        events: vec![],
+        events: departure.events.clone(),
     };
+    during_the_controlled_turn.assert_still_named(dragon, &[P0, P1]);
     assert_no_leaks(vec![
         departure.leaks(dragon, &[P2, P3, WATCHER]),
         during_the_controlled_turn.leaks(dragon, &[P2, P3, WATCHER]),
     ]);
-}
-
-// ---------------------------------------------------------------------------
-// Choosing a leaver's card
-// ---------------------------------------------------------------------------
-
-// By CR 800.4a a card that left the game with its owner is no target for Pull from Eternity:
-// "Put target face-up exiled card into its owner's graveyard." The engine keeps such cards in
-// exile and offers them. These tests do not approve of that. They pin that the prompt can still
-// be answered when its candidates are hidden, and that a card which reaches a graveyard this way
-// is public there. When the engine stops offering these cards, the tests go with it.
-
-/// P1 concedes with two cards; P0 casts Pull from Eternity and is asked for a target.
-fn leavers_cards_as_targets() -> (GameState, [ObjectId; 2]) {
-    let mut scenario = GameScenario::new_n_player(3, 42);
-    scenario.at_phase(Phase::PreCombatMain);
-    let pull = scenario.add_real_card(P0, "Pull from Eternity", Zone::Hand, db());
-    add_cards(&mut scenario, P0, "Plains", Zone::Battlefield, 1);
-    let dragon = scenario.add_real_card(P1, "Shivan Dragon", Zone::Hand, db());
-    let angel = scenario.add_real_card(P1, "Serra Angel", Zone::Library, db());
-    let mut runner = scenario.build();
-    let departure = concede(&mut runner, P1);
-    departure.assert_left(P1, dragon, "Shivan Dragon", Zone::Hand);
-    departure.assert_left(P1, angel, "Serra Angel", Zone::Library);
-
-    let card_id = runner.state().objects[&pull].card_id;
-    runner
-        .act(GameAction::CastSpell {
-            object_id: pull,
-            card_id,
-            targets: vec![],
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("Pull from Eternity can be cast");
-    let state = runner.state().clone();
-    for card in [dragon, angel] {
-        assert!(
-            legal_targets(&state).contains(&TargetRef::Object(card)),
-            "reach: the prompt offers both cards"
-        );
-    }
-    (state, [dragon, angel])
-}
-
-fn legal_targets(state: &GameState) -> &[TargetRef] {
-    let WaitingFor::TargetSelection {
-        player: P0,
-        selection,
-        ..
-    } = &state.waiting_for
-    else {
-        panic!("expected P0's target prompt, got {:?}", state.waiting_for);
-    };
-    &selection.current_legal_targets
-}
-
-fn assert_put_into_its_graveyard_for_all_to_see(state: GameState, card: ObjectId) {
-    let mut runner = GameRunner::from_state(state);
-    resolve_stack(&mut runner);
-    let state = runner.state();
-    assert_eq!(state.objects[&card].zone, Zone::Graveyard);
-    assert!(state.players[usize::from(P1.0)].graveyard.contains(&card));
-    for viewer in [P0, P1, P2, WATCHER] {
-        assert_eq!(
-            viewed_name(state, viewer, card),
-            "Shivan Dragon",
-            "CR 400.2: a graveyard is public"
-        );
-    }
-}
-
-#[test]
-fn a_leavers_card_is_a_card_back_while_it_is_offered_as_a_target() {
-    let (mut state, [dragon, angel]) = leavers_cards_as_targets();
-    bind_interaction_authority(
-        &mut state,
-        InteractionSessionId("leavers-card-as-target".to_string()),
-    )
-    .expect("the session binds");
-    let mut leaks = Vec::new();
-    for viewer in [P0, P2, WATCHER] {
-        let copy = filter_state_for_viewer(&state, viewer);
-        // The choices are sent beside the state, not in it.
-        let interaction = derive_viewer_interaction(&state, &copy, viewer);
-        assert_eq!(
-            !interaction.opportunities.is_empty(),
-            viewer == P0,
-            "reach: P0 alone is offered the target choice"
-        );
-        let copy_json = serde_json::to_string(&copy).expect("the state serializes");
-        let interaction_json =
-            serde_json::to_string(&interaction).expect("the interaction serializes");
-        for card in [dragon, angel] {
-            let name = &state.objects[&card].name;
-            if copy.objects[&card].name != HIDDEN {
-                leaks.push(format!("{viewer:?} reads {name} on the card"));
-            }
-            if copy_json.contains(name.as_str()) {
-                leaks.push(format!("{viewer:?} reads {name} in the state"));
-            }
-            if interaction_json.contains(name.as_str()) {
-                leaks.push(format!("{viewer:?} reads {name} in the interaction"));
-            }
-        }
-    }
-    assert_no_leaks(vec![leaks]);
-}
-
-/// The choices are positional: the one at the card's position in the prompt answers for it.
-#[test]
-fn a_leavers_card_can_be_chosen_through_the_interaction() {
-    let (mut state, [dragon, _]) = leavers_cards_as_targets();
-    bind_interaction_authority(
-        &mut state,
-        InteractionSessionId("leavers-card-as-target".to_string()),
-    )
-    .expect("the session binds");
-    let position = legal_targets(&state)
-        .iter()
-        .position(|target| *target == TargetRef::Object(dragon))
-        .expect("the prompt offers Shivan Dragon");
-    let view = derive_viewer_interaction(&state, &filter_state_for_viewer(&state, P0), P0);
-    let (interaction_id, choice_id) = view
-        .opportunities
-        .iter()
-        .find_map(|opportunity| match &opportunity.response {
-            InteractionOpportunityResponse::Schema { candidates, .. } => Some((
-                opportunity.interaction_id.clone(),
-                candidates[position].id.clone(),
-            )),
-            InteractionOpportunityResponse::ExactChoices { .. } => None,
-        })
-        .expect("P0 is offered the target choice");
-    let response = InteractionResponse::Sequence {
-        choice_ids: vec![choice_id],
-    };
-    assert_eq!(
-        preview_interaction(
-            &state,
-            P0,
-            &InteractionPreviewRequest {
-                request_id: PreviewRequestId("target".to_string()),
-                interaction_id: interaction_id.clone(),
-                response: response.clone(),
-            },
-        )
-        .status,
-        InteractionPreviewStatus::Confirmable
-    );
-    submit_interaction(
-        &mut state,
-        P0,
-        InteractionSubmission {
-            interaction_id,
-            response,
-        },
-    )
-    .expect("the choice is accepted");
-    assert_put_into_its_graveyard_for_all_to_see(state, dragon);
-}
-
-#[test]
-fn a_leavers_card_can_be_chosen_by_its_id() {
-    let (state, [dragon, _]) = leavers_cards_as_targets();
-    let mut runner = GameRunner::from_state(state);
-    runner
-        .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Object(dragon)),
-        })
-        .expect("the choice is accepted");
-    assert_put_into_its_graveyard_for_all_to_see(runner.state().clone(), dragon);
 }

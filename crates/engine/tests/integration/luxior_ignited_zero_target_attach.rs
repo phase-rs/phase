@@ -40,7 +40,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 const LUXIOR_ORACLE: &str = "Equipped creature gets +1/+1 for each counter on Luxior, Ignited.\n[+1]: Attach this Equipment to up to one target creature you control.\n[\u{2212}2]: Equipped creature gets +2/+2 and gains double strike until end of turn.";
 
@@ -310,9 +310,8 @@ fn aetherspark_plus_one_completes_when_the_only_hosts_owner_concedes() {
         .act(GameAction::Concede { player_id: P1 })
         .expect("P1 concedes while the host prompt is open");
 
-    assert_ne!(
-        runner.state().objects[&host].zone,
-        Zone::Battlefield,
+    assert!(
+        left_the_game(runner.state(), host),
         "CR 800.4a: P1's owned creature left the game"
     );
     assert!(

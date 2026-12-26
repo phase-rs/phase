@@ -26,6 +26,8 @@ use engine::types::proposed_event::ProposedEvent;
 use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 
+use crate::support::left_the_game;
+
 const P2: PlayerId = PlayerId(2);
 
 const DEATH_BY_DRAGONS: &str =
@@ -2621,10 +2623,9 @@ fn death_by_dragons_non_chooser_owner_leaves_survivor_still_chooses() {
         runner.state().pending_simultaneous_token_clause.is_none(),
         "the paused token clause must be finished and its record taken"
     );
-    assert_eq!(
-        runner.state().objects[&dragons].zone,
-        Zone::Exile,
-        "Death by Dragons must be exiled: its caster left (CR 800.4a)"
+    assert!(
+        left_the_game(runner.state(), dragons),
+        "CR 800.4a: Death by Dragons left the game with its caster"
     );
     let state = runner.state();
     let p1_tokens = controlled_tokens(state, P1);
@@ -3098,10 +3099,9 @@ fn candidate_source_leaves_with_non_chooser_prompt_stands(halving_first: bool) {
         runner.state().pending_simultaneous_token_clause.is_none(),
         "the paused token clause must be finished and its record taken"
     );
-    assert_eq!(
-        runner.state().objects[&dragons].zone,
-        Zone::Exile,
-        "Death by Dragons must be exiled: its caster left (CR 800.4a)"
+    assert!(
+        left_the_game(runner.state(), dragons),
+        "CR 800.4a: Death by Dragons left the game with its caster"
     );
     let state = runner.state();
     let p1_tokens = controlled_tokens(state, P1);
@@ -3284,10 +3284,9 @@ fn death_by_dragons_no_survivor_abandons_and_takes_clause() {
         runner.state().last_created_token_ids.is_empty(),
         "the empty created referent is published"
     );
-    assert_eq!(
-        runner.state().objects[&dragons].zone,
-        Zone::Exile,
-        "Death by Dragons must be exiled: its caster left (CR 800.4a)"
+    assert!(
+        left_the_game(runner.state(), dragons),
+        "CR 800.4a: Death by Dragons left the game with its caster"
     );
     match &runner.state().waiting_for {
         WaitingFor::Priority { .. } | WaitingFor::GameOver { .. } => {}

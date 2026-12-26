@@ -878,34 +878,33 @@ pub(crate) fn departing_card_audiences(
         .collect()
 }
 
-/// Whether `viewer` knows a card that left the game hidden with its owner: their own card, or
-/// one they could identify when it left. Asked about the viewer alone: CR 723.4 lets the
-/// controller of a player see what that player sees of the game, and this card has left it.
-fn knows_departed_card(
-    state: &GameState,
-    viewer: Option<PlayerId>,
-    owner: PlayerId,
-    id: ObjectId,
-) -> bool {
-    viewer.is_some_and(|viewer| viewer == owner || state.viewer_knows_card_identity(viewer, id))
-}
-
 /// CR 400.2 + CR 406.3 + CR 800.4a: hides the cards that left the game with their owner from a
-/// hand, a library or face down in exile. The engine keeps them face up in exile; to whoever did
-/// not know one, leaving did not show it. A card that has moved on from there is a new object
-/// (CR 400.7), and its mark is void.
+/// hand, a library or face down in exile, from whoever did not know one: leaving did not show it.
+/// The card itself is gone from the game's objects, but the records of its departure still name
+/// it, and they are redacted by the ids this projection hides.
+///
+/// Who knows one is asked about the viewer alone: CR 723.4 lets the controller of a player see
+/// what that player sees of the game, and this card has left it.
+///
+/// A game saved before departed cards were removed from the game holds them in exile. There a
+/// card that has moved on is a new object (CR 400.7), and its mark is void.
 fn hide_departed_cards(
     state: &GameState,
     viewer: Option<PlayerId>,
     projections: &mut BTreeMap<ObjectId, IdentityProjection>,
 ) {
     for mark in &state.product_knowledge_state.departed_hidden_cards {
-        let hidden = state.objects.get(&mark.object_id).is_some_and(|object| {
-            object.zone == Zone::Exile
-                && ObjectIncarnationRef::from_object(object) == *mark
-                && !knows_departed_card(state, viewer, object.owner, mark.object_id)
+        let kept_in_exile = state.objects.get(&mark.object_id);
+        if kept_in_exile.is_some_and(|object| {
+            object.zone != Zone::Exile || ObjectIncarnationRef::from_object(object) != *mark
+        }) {
+            continue;
+        }
+        let known = viewer.is_some_and(|viewer| {
+            kept_in_exile.is_some_and(|object| object.owner == viewer)
+                || state.viewer_knows_departed_card(viewer, *mark)
         });
-        if hidden {
+        if !known {
             projections.insert(mark.object_id, IdentityProjection::Hidden);
         }
     }
@@ -2673,11 +2672,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // CR 702.106c + CR 702.106f: an agenda's secretly chosen names — and how
     // many names it takes — belong to its controller until the turn-face-up
     // special action publishes them (CR 702.106c). That secrecy is a property of
-    // the face-down status, not of any one zone or projection leaf: this loop is
-    // also the only authority for a face-down conspiracy that left the game
-    // with its owner (CR 800.4a) but remains stored in exile, outside the
-    // command-zone leaf above. Enforcing it once over the final object set keeps
-    // every projection path — in-game, game-end, seated and unseated — on one answer.
+    // the face-down status, not of any one zone or projection leaf. Enforcing it
+    // once over the final object set keeps every projection path — in-game,
+    // game-end, seated and unseated — on one answer.
     let redact_objects: Vec<_> = filtered
         .objects
         .iter()
@@ -5037,6 +5034,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .collect();
     let is_hidden_ordered = |object_id: ObjectId| hidden_ordered_ids.contains(&object_id);
     for player in filtered.players.iter_mut() {
+        // CR 800.4a: rules authority over objects no longer in the game, not viewer state.
+        player.departed_objects.clear();
         // allow-raw-zone: a viewer-projection clone reorders its own hidden-zone display slots; no gameplay zone change occurs (CR 401.2 + CR 401.4).
         canonicalize_hidden_ordered_zone(&mut player.library, is_hidden_ordered);
         // CR 103.3a + CR 701.24a: supplementary decks are shuffled into
@@ -5488,20 +5487,20 @@ fn event_visible_to_viewer(
     match event {
         // CR 400.2 + CR 406.3 + CR 800.4a: a card that left the game with its owner from a hand,
         // a library or exile, where it may have been face down. An owner leaves once, so an id
-        // has at most one mark, and it is read by id alone: a later move in the same action does
-        // not make the card public. No mark means it is public.
+        // has at most one mark, and it is read by id alone. No mark means it is public.
         GameEvent::ZoneChanged {
             object_id,
             from: Some(Zone::Hand | Zone::Library | Zone::Exile),
             record,
             ..
         } if record.departure.left_game() => {
-            knows_departed_card(state, Some(viewer), record.owner, *object_id)
-                || !state
+            record.owner == viewer
+                || state
                     .product_knowledge_state
                     .departed_hidden_cards
                     .iter()
-                    .any(|mark| mark.object_id == *object_id)
+                    .find(|mark| mark.object_id == *object_id)
+                    .is_none_or(|mark| state.viewer_knows_departed_card(viewer, *mark))
         }
         GameEvent::ZoneChanged { record, .. } if record.pile_hand_controller.is_some() => record
             .pile_hand_controller
@@ -9825,9 +9824,10 @@ mod tests {
     }
 
     /// Hiding a departed player's hand is presentation, so it belongs to the filter alone. The
-    /// rules side answers from `hidden_from`, and recorded games replay with that answer.
+    /// card is no longer an object of the game, so `hidden_from`, which the rules side reads,
+    /// doesn't list it; the filter still hides the record of its departure.
     #[test]
-    fn a_leavers_exiled_hand_card_is_hidden_by_the_filter_not_by_hidden_from() {
+    fn a_leavers_hand_card_is_hidden_by_the_filter_not_by_hidden_from() {
         use crate::game::scenario_db::GameScenarioDbExt;
 
         let db = crate::test_support::shared_card_db();
@@ -9842,14 +9842,61 @@ mod tests {
 
         let state = runner.state();
         assert!(state.eliminated_players.contains(&P1), "reach: P1 left");
-        assert_eq!(state.objects[&dragon].zone, Zone::Exile);
-        assert_eq!(state.objects[&dragon].name, "Shivan Dragon");
+        assert!(!state.objects.contains_key(&dragon));
         assert!(!hidden_from(state, P0).contains(&dragon));
+        let recorded_name = |state: &GameState| {
+            state
+                .zone_changes_this_turn
+                .iter()
+                .find(|record| record.object_id == dragon)
+                .map(|record| record.name.clone())
+                .expect("reach: the departure is recorded")
+        };
+        assert_eq!(recorded_name(state), "Shivan Dragon");
         // CR 402.3: P0 never saw this hand.
-        assert_eq!(
-            filter_state_for_viewer(state, P0).objects[&dragon].name,
-            HIDDEN_CARD_NAME
+        assert_ne!(
+            recorded_name(&filter_state_for_viewer(state, P0)),
+            "Shivan Dragon"
         );
+        assert_eq!(
+            recorded_name(&filter_state_for_viewer(state, P1)),
+            "Shivan Dragon",
+            "its owner still knows it"
+        );
+    }
+
+    /// A game saved before departed cards were removed from the game holds them in exile, marked.
+    /// Such a card still reads as a card back to whoever did not know it, and its mark is void
+    /// once it moved on (CR 400.7).
+    #[test]
+    fn a_marked_card_an_older_save_kept_in_exile_stays_hidden() {
+        let mut state = GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 42);
+        state.players[1].is_eliminated = true;
+        state.eliminated_players.push(P1);
+        let dragon = create_object(
+            &mut state,
+            CardId(1),
+            P1,
+            "Shivan Dragon".to_string(),
+            Zone::Exile,
+        );
+        let mark = ObjectIncarnationRef::from_object(&state.objects[&dragon]);
+        state
+            .product_knowledge_state
+            .departed_hidden_cards
+            .push(mark);
+        state.remember_card_identities([PlayerId(2)], &[dragon]);
+        let read_by = |state: &GameState, viewer| {
+            filter_state_for_viewer(state, viewer).objects[&dragon]
+                .name
+                .clone()
+        };
+        assert_eq!(read_by(&state, P0), HIDDEN_CARD_NAME);
+        assert_eq!(read_by(&state, P1), "Shivan Dragon", "its owner");
+        assert_eq!(read_by(&state, PlayerId(2)), "Shivan Dragon", "had seen it");
+
+        crate::game::zones::move_to_zone(&mut state, dragon, Zone::Graveyard, &mut Vec::new());
+        assert_eq!(read_by(&state, P0), "Shivan Dragon");
     }
 
     /// The same split for the loser's hand between the games of a match.

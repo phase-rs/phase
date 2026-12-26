@@ -537,9 +537,9 @@ pub(crate) struct ProductKnowledgeState {
     /// not durable ProductKnowledge authority and is redacted from viewers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) zone_change_library_knowledge_stamps: Vec<ZoneChangeLibraryKnowledgeStamp>,
-    /// CR 400.2 + CR 406.3 + CR 800.4a: the exile occurrences of cards that left the game with
+    /// CR 400.2 + CR 406.3 + CR 800.4a: the last occurrences of cards that left the game with
     /// their owner from a hand, a library or face down in exile. Who may identify one is in
-    /// `facts`. Projection authority only.
+    /// `facts`; the cards themselves are no longer in `objects`. Projection authority only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) departed_hidden_cards: Vec<ObjectIncarnationRef>,
 }
@@ -2992,8 +2992,8 @@ pub struct ZoneChangeRecord {
 
 /// CR 800.4a + CR 603.6c: how an object left the zone a [`ZoneChangeRecord`]
 /// names. When a player leaves the game, every object they own leaves the game;
-/// the engine keeps such an object in exile, but it was not exiled, so only a
-/// leaves-the-battlefield ability sees it go.
+/// its record names exile as `to_zone`, but it was not exiled and is in no zone (CR 400.11), so
+/// only a leaves-the-battlefield ability sees it go.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ZoneDeparture {
     /// The object moved from `from_zone` to `to_zone`.
@@ -16974,6 +16974,46 @@ impl GameState {
         })
     }
 
+    /// CR 108.3 + CR 608.2h: the owner of `id`, which never changes: read from the object
+    /// itself, else from its last known information, else, once it left the game with its owner
+    /// (CR 800.4a), from that player. `None` for an object nothing is known about.
+    pub(crate) fn last_known_owner(&self, id: ObjectId) -> Option<PlayerId> {
+        self.objects
+            .get(&id)
+            .map(|object| object.owner)
+            .or_else(|| self.lki_cache.get(&id).map(|lki| lki.owner))
+            .or_else(|| self.departed_object_owner(id))
+    }
+
+    /// CR 800.4a: the player who took the object `id` they owned out of the game, if any did.
+    pub(crate) fn departed_object_owner(&self, id: ObjectId) -> Option<PlayerId> {
+        self.players
+            .iter()
+            .find(|player| player.departed_objects.contains(&id))
+            .map(|player| player.id)
+    }
+
+    /// CR 800.4a: Whether the object `id` left the game with its owner this turn.
+    pub(crate) fn left_the_game_this_turn(&self, id: ObjectId) -> bool {
+        self.zone_changes_this_turn
+            .iter()
+            .any(|record| record.object_id == id && record.departure.left_game())
+    }
+
+    /// CR 800.4a: Whether `viewer` could identify the card `card` when it left the game hidden
+    /// with its owner. `card` is a mark in `departed_hidden_cards`: the occurrence the departure
+    /// ended with. The card is no longer an object of the game, so the fact alone answers.
+    pub(crate) fn viewer_knows_departed_card(
+        &self,
+        viewer: PlayerId,
+        card: ObjectIncarnationRef,
+    ) -> bool {
+        self.product_knowledge_state
+            .facts
+            .iter()
+            .any(|fact| fact.viewer == viewer && fact.identity == card)
+    }
+
     pub(crate) fn advance_library_knowledge_epoch(&mut self, owner: PlayerId) {
         // CR 400.1: knowledge is keyed by the library's storage seat, so a
         // shared pile has one epoch whichever seat reorders it.
@@ -24764,7 +24804,9 @@ fn validate_final_part_at_boundary(
     if !names_installed_spell {
         return Err("an owed spell final part must name the installed spell carrier".to_string());
     }
-    if !state.objects.contains_key(&owed.spell) {
+    // CR 608.2m + CR 800.4a: a spell goes on resolving after its card left the game with its
+    // owner. It is then no object of the game, and the record of its departure accounts for it.
+    if !state.objects.contains_key(&owed.spell) && !state.left_the_game_this_turn(owed.spell) {
         return Err("an owed spell final part must name an existing spell object".to_string());
     }
     if crate::game::stack::is_permanent_spell(state, owed.spell) {
@@ -50918,8 +50960,8 @@ impl GameState {
     /// other destination is a public zone whose identity is already visible.
     /// A card that leaves the game hidden with its owner (CR 800.4a), from a hand,
     /// a library or face down in exile, is the exception:
-    /// `exile_owned_objects_on_player_left_game` writes the facts again for its
-    /// exile occurrence and marks it in `departed_hidden_cards`.
+    /// `elimination::remove_owned_objects_on_player_left_game` writes the facts again for
+    /// the occurrence the departure ends with and marks it in `departed_hidden_cards`.
     pub(crate) fn clear_revealed_information_on_zone_exit(
         &mut self,
         occurrence: ObjectIncarnationRef,
