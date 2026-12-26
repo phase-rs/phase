@@ -5856,13 +5856,9 @@ fn archenemy_heroes_share_the_final_blow() {
 }
 
 /// A four-player Two-Headed Giant Commander game in P0's precombat main phase, with
-/// teams P0+P1 and P2+P3. P0's commander is Ghalta, Primal Hunger ({10}{G}{G}, color
-/// identity green: "This spell costs {X} less to cast, where X is the total power of
-/// creatures you control. / Trample"); P1's is Alena, Kessig Trapper ({4}{R}, red);
-/// P2's is Kenrith, the Returned King ({4}{W}, white-blue-black-red-green); P3's is
-/// Kess, Dissident Mage ({1}{U}{B}{R}, blue-black-red). Every library holds four basic
-/// lands inside its commander's color identity.
-fn two_headed_giant_ghalta_game() -> (GameScenario, ObjectId) {
+/// teams P0+P1 and P2+P3. P0 has a green commander, P1 has Alena, P2 has Kenrith,
+/// and P3 has Akroma. Each library holds four basics in its commander's color identity.
+fn two_headed_giant_commander_game(p0_commander: &str) -> (GameScenario, ObjectId) {
     let mut scenario =
         GameScenario::new_with_format(FormatConfig::two_headed_giant_commander(), 4, 42);
     scenario.at_phase(Phase::PreCombatMain);
@@ -5870,17 +5866,17 @@ fn two_headed_giant_ghalta_game() -> (GameScenario, ObjectId) {
         (P0, "Forest"),
         (P1, "Mountain"),
         (P2, "Plains"),
-        (P3, "Mountain"),
+        (P3, "Plains"),
     ] {
         for _ in 0..4 {
             scenario.add_real_card(seat, land, Zone::Library, db());
         }
     }
-    let ghalta = commander_in_command_zone(&mut scenario, P0, "Ghalta, Primal Hunger");
+    let commander = commander_in_command_zone(&mut scenario, P0, p0_commander);
     commander_in_command_zone(&mut scenario, P1, "Alena, Kessig Trapper");
     commander_in_command_zone(&mut scenario, P2, "Kenrith, the Returned King");
-    commander_in_command_zone(&mut scenario, P3, "Kess, Dissident Mage");
-    (scenario, ghalta)
+    commander_in_command_zone(&mut scenario, P3, "Akroma, Angel of Wrath");
+    (scenario, commander)
 }
 
 /// Gives `representative`'s team priority and `mana` to `representative`. Two-Headed
@@ -5925,7 +5921,7 @@ fn ready_team(runner: &mut GameRunner, representative: PlayerId, mana: &[ManaTyp
 /// the 10 that reached P2's commander total, taken by P2; the 2 on P3 is not in it.
 #[test]
 fn one_commander_behind_a_shared_life_and_a_commander_loss_names_itself() {
-    let (mut scenario, ghalta) = two_headed_giant_ghalta_game();
+    let (mut scenario, ghalta) = two_headed_giant_commander_game("Ghalta, Primal Hunger");
     let harms_way = in_hand(&mut scenario, P2, "Harm's Way");
     let mut runner = scenario.build();
     set_life(&mut runner, &[P2, P3], 10);
@@ -6052,6 +6048,369 @@ fn one_commander_behind_a_shared_life_and_a_commander_loss_names_itself() {
         commander_named("Ghalta, Primal Hunger", P0)
     );
     assert_eq!(departed_player(state, P3).commander, None);
+}
+
+/// CR 810.8a + CR 810.9 + CR 903.10a: two heads reach the commander limit in
+/// the same combat without running out of shared life. Both hits count in the final blow.
+#[test]
+fn both_heads_at_the_commander_limit_share_the_final_blow() {
+    let (mut scenario, ghalta) = two_headed_giant_commander_game("Ghalta, Primal Hunger");
+    let harms_way = in_hand(&mut scenario, P2, "Harm's Way");
+    let wall = in_hand(&mut scenario, P3, "Wall of Omens");
+    // P3 draws on four team turns and once from Wall of Omens.
+    scenario.add_real_card(P3, "Plains", Zone::Library, db());
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P2, P3], 30);
+    assert_eq!(players::team_life_total(runner.state(), P2), 60);
+    cast_commander(&mut runner, ghalta, &[GREEN; 12]);
+
+    for (turn, defender, life, damage_p2, damage_p3) in [(4, P2, 48, 12, 0), (6, P3, 36, 12, 12)] {
+        next_turn_of(&mut runner, P2);
+        next_turn_of(&mut runner, P0);
+        assert_eq!(runner.state().turn_number, turn);
+        assert!(!runner.state().objects[&ghalta].tapped);
+        attack_player(&mut runner, &[ghalta], defender);
+        let state = runner.state();
+        assert_eq!(hit_amounts(state, ghalta, defender), [12]);
+        assert_eq!(players::team_life_total(state, P2), life);
+        assert_eq!(commander_damage_on(state, P2, ghalta), damage_p2);
+        assert_eq!(commander_damage_on(state, P3, ghalta), damage_p3);
+    }
+
+    next_turn_of(&mut runner, P2);
+    assert_eq!(runner.state().turn_number, 7);
+    let hand_before = runner.state().players[3].hand.len();
+    let wall_card = runner.state().objects[&wall].card_id;
+    for _ in 0..2 {
+        runner
+            .state_mut()
+            .add_mana_to_pool(P3, ManaUnit::new(WHITE, ObjectId(0), false, vec![]));
+    }
+    engine::game::engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::CastSpell {
+            object_id: wall,
+            card_id: wall_card,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("reach guard: P3 casts Wall of Omens on the team's turn");
+    assert_eq!(runner.state().objects[&wall].zone, Zone::Stack);
+    play_until(
+        &mut runner,
+        "Wall of Omens and its draw to resolve",
+        |runner| {
+            let state = runner.state();
+            state.objects[&wall].zone == Zone::Battlefield
+                && state.stack.is_empty()
+                && state.players[3].hand.len() == hand_before
+        },
+    );
+    assert_eq!(runner.state().objects[&wall].controller, P3);
+    assert_eq!(runner.state().turn_number, 7);
+
+    next_turn_of(&mut runner, P0);
+    assert_eq!(runner.state().turn_number, 8);
+    assert!(!runner.state().objects[&ghalta].tapped);
+    declare_attack_on(&mut runner, &[ghalta], P3);
+    play_until(&mut runner, "P3 to block", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { player: P3, .. }
+        )
+    });
+    runner
+        .declare_blockers(&[(wall, ghalta)])
+        .expect("reach guard: P3 blocks Ghalta with Wall of Omens");
+    // CR 702.19b: assign lethal to the Wall before trampling over to P3.
+    play_until(&mut runner, "Ghalta's trample assignment", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::AssignCombatDamage { .. }
+        )
+    });
+    let WaitingFor::AssignCombatDamage {
+        player,
+        attacker_id,
+        total_damage,
+        blockers,
+        defending_player,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        unreachable!("the trample assignment prompt was reached");
+    };
+    assert_eq!((*player, *attacker_id, *total_damage), (P0, ghalta, 12));
+    assert_eq!(*defending_player, P3);
+    assert_eq!(blockers.len(), 1);
+    assert_eq!(
+        (blockers[0].blocker_id, blockers[0].lethal_minimum),
+        (wall, 4)
+    );
+    runner
+        .act(GameAction::AssignCombatDamage {
+            mode: Default::default(),
+            assignments: vec![(wall, 4)],
+            trample_damage: 8,
+            controller_damage: 0,
+        })
+        .expect("reach guard: assign 4 to the Wall and 8 to P3");
+    play_out_combat(&mut runner);
+    let state = runner.state();
+    assert_eq!(state.objects[&wall].zone, Zone::Graveyard);
+    assert_eq!(hit_amounts(state, ghalta, P3), [8]);
+    assert_eq!(players::team_life_total(state, P2), 28);
+    assert_eq!(commander_damage_on(state, P2, ghalta), 12);
+    assert_eq!(commander_damage_on(state, P3, ghalta), 20);
+
+    next_turn_of(&mut runner, P2);
+    next_turn_of(&mut runner, P0);
+    assert_eq!(runner.state().turn_number, 10);
+    assert!(!runner.state().objects[&ghalta].tapped);
+    ready_team(&mut runner, P2, &[WHITE]);
+    let cast = runner.cast(harms_way).target_player(P3).commit().resolve();
+    let WaitingFor::DamageSourceChoice {
+        player, options, ..
+    } = cast.final_waiting_for()
+    else {
+        panic!(
+            "reach guard: Harm's Way asks for its source, got {:?}",
+            cast.final_waiting_for()
+        );
+    };
+    assert_eq!(*player, P2);
+    assert!(options.contains(&ghalta));
+    // CR 614.9: the redirected 2 damage still comes from Ghalta.
+    runner
+        .act(GameAction::ChooseDamageSource { source: ghalta })
+        .expect("reach guard: P2 redirects 2 of Ghalta's damage to P3");
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&harms_way].zone, Zone::Graveyard);
+
+    attack_player(&mut runner, &[ghalta], P2);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let both = blow(
+        "Ghalta, Primal Hunger",
+        P0,
+        BlowCause::CommanderDamage,
+        12,
+        None,
+    );
+    for (player, amount) in [(P2, 10), (P3, 2)] {
+        assert_eq!(hit_amounts(state, ghalta, player), [amount]);
+        assert_eq!(commander_damage_on(state, player, ghalta), 22);
+        let left = departed_player(state, player);
+        assert!(!left.with_teammate, "{player:?} lost independently");
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::CommanderDamage]));
+        assert_eq!(left.life, Some(16), "shared life at {player:?}'s departure");
+        assert_eq!(final_blow(state, player), both, "player {player:?}");
+    }
+    assert_eq!(
+        record(state).departures.len(),
+        1,
+        "both heads leave together"
+    );
+}
+
+/// CR 510.2 + CR 615.5: Kenrith deals combat damage as Hill Giant. A prevention
+/// follow-up makes P0 sacrifice Assimilation Aegis, ending that copy (CR 611.2b).
+/// The same permanent then deals the last life-loss damage as Vengeful Archon.
+#[test]
+fn a_name_change_between_combat_and_a_prevention_rider_hides_the_final_blow() {
+    let (mut scenario, kenrith) = two_headed_giant_commander_game("Kenrith, the Returned King");
+    let warhammer = in_hand(&mut scenario, P0, "Loxodon Warhammer");
+    let aegis = in_hand(&mut scenario, P0, "Assimilation Aegis");
+    let giant = on_board(&mut scenario, P0, "Hill Giant");
+    let archon = on_board(&mut scenario, P0, "Vengeful Archon");
+    let dralnu = in_hand(&mut scenario, P0, "Dralnu, Lich Lord");
+    let mirrorweave = in_hand(&mut scenario, P0, "Mirrorweave");
+    let channel_harm = in_hand(&mut scenario, P0, "Channel Harm");
+    let viper = in_hand(&mut scenario, P2, "Ambush Viper");
+    let harms_way = in_hand(&mut scenario, P2, "Harm's Way");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P2, P3], 11);
+    assert_eq!(players::team_life_total(runner.state(), P2), 22);
+    cast_commander(&mut runner, kenrith, &[WHITE; 5]);
+    ready_team(&mut runner, P0, &[GREEN; 3]);
+    runner.cast(warhammer).resolve();
+    equip(&mut runner, warhammer, kenrith, &[GREEN; 3]);
+
+    for (turn, life, damage) in [(4, 14, 8), (6, 6, 16)] {
+        next_turn_of(&mut runner, P2);
+        next_turn_of(&mut runner, P0);
+        assert_eq!(runner.state().turn_number, turn);
+        attack_player(&mut runner, &[kenrith], P2);
+        assert_eq!(hit_amounts(runner.state(), kenrith, P2), [8]);
+        assert_eq!(players::team_life_total(runner.state(), P2), life);
+        assert_eq!(commander_damage_on(runner.state(), P2, kenrith), damage);
+    }
+
+    next_turn_of(&mut runner, P2);
+    next_turn_of(&mut runner, P0);
+    assert_eq!(runner.state().turn_number, 8);
+    let counter_ability = runner.state().objects[&kenrith]
+        .abilities
+        .iter()
+        .position(|ability| matches!(&*ability.effect, Effect::PutCounter { .. }))
+        .expect("reach guard: Kenrith's +1/+1 counter ability");
+    for _ in 0..2 {
+        ready_team(&mut runner, P0, &[GREEN; 2]);
+        runner
+            .activate(kenrith, counter_ability)
+            .target_object(kenrith)
+            .resolve();
+    }
+    cast_at(
+        &mut runner,
+        P0,
+        aegis,
+        &[WHITE, BLUE, WHITE],
+        TargetRef::Object(giant),
+    );
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Exile);
+    cast_at(
+        &mut runner,
+        P0,
+        mirrorweave,
+        &[WHITE; 4],
+        TargetRef::Object(archon),
+    );
+    assert_eq!(runner.state().objects[&kenrith].name, "Vengeful Archon");
+    ready_team(&mut runner, P0, &[BLUE, BLACK, BLUE, BLUE, BLUE]);
+    runner.cast(dralnu).resolve();
+    assert_eq!(runner.state().objects[&dralnu].zone, Zone::Battlefield);
+    cast_at(
+        &mut runner,
+        P0,
+        channel_harm,
+        &[WHITE; 6],
+        TargetRef::Object(dralnu),
+    );
+    assert_eq!(runner.state().objects[&channel_harm].zone, Zone::Graveyard);
+    let archon_ability = runner.state().objects[&kenrith]
+        .abilities
+        .iter()
+        .position(|ability| matches!(&*ability.effect, Effect::PreventDamage { .. }))
+        .expect("reach guard: Kenrith has the Archon's activated ability");
+    ready_team(&mut runner, P0, &[WHITE; 2]);
+    runner
+        .activate(kenrith, archon_ability)
+        .x(2)
+        .target_player(P3)
+        .resolve();
+    assert!(runner.state().stack.is_empty());
+    equip(&mut runner, aegis, kenrith, &[WHITE; 2]);
+    let source = &runner.state().objects[&kenrith];
+    assert_eq!(source.name, "Hill Giant");
+    assert_eq!(source.power(Reader::Outside), Some(8));
+    let incarnation = source.incarnation;
+
+    ready_team(&mut runner, P2, &[GREEN; 2]);
+    runner.cast(viper).resolve();
+    assert_eq!(runner.state().objects[&viper].zone, Zone::Battlefield);
+    ready_team(&mut runner, P2, &[WHITE]);
+    let cast = runner.cast(harms_way).target_player(P0).commit().resolve();
+    assert!(matches!(
+        cast.final_waiting_for(),
+        WaitingFor::DamageSourceChoice { player: P2, options, .. } if options.contains(&kenrith)
+    ));
+    runner
+        .act(GameAction::ChooseDamageSource { source: kenrith })
+        .expect("reach guard: send 2 of Kenrith's combat damage to P0's shield");
+    assert_eq!(runner.state().objects[&harms_way].zone, Zone::Graveyard);
+
+    declare_attack_on(&mut runner, &[kenrith], P2);
+    play_until(&mut runner, "P2 to block", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { player: P2, .. }
+        )
+    });
+    runner
+        .declare_blockers(&[(viper, kenrith)])
+        .expect("block with Ambush Viper");
+    play_until(&mut runner, "Kenrith's trample assignment", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::AssignCombatDamage { .. }
+        )
+    });
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::AssignCombatDamage { attacker_id, total_damage: 8, .. } if attacker_id == kenrith
+    ));
+    runner
+        .act(GameAction::AssignCombatDamage {
+            mode: Default::default(),
+            assignments: vec![(viper, 1)],
+            trample_damage: 7,
+            controller_damage: 0,
+        })
+        .expect("assign lethal to the Viper and 7 to P2");
+    play_until(&mut runner, "Channel Harm's follow-up", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        )
+    });
+    let state = runner.state();
+    assert_eq!(combat_hits_on(state, P2, kenrith), [("Hill Giant", P0, 5)]);
+    assert_eq!(commander_damage_on(state, P2, kenrith), 21);
+    assert_eq!(players::team_life_total(state, P2), 1);
+    let notes = state.loss_notes.get().as_ref().expect("running loss notes");
+    assert!(notes.notes.iter().any(|note| {
+        note.total == (LossTotal::Commander { player: P2, commander: kenrith })
+            && matches!(&note.by, NotedSource::Alone { card: Some(card), .. } if card.name == "Hill Giant")
+    }));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("Channel Harm deals the Viper's prevented damage to Dralnu");
+    let WaitingFor::EffectZoneChoice {
+        player,
+        count,
+        cards,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "reach guard: Dralnu asks for two permanents, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!((*player, *count), (P0, 2));
+    assert!(cards.contains(&aegis) && cards.contains(&warhammer));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![aegis, warhammer],
+        })
+        .expect("the sacrifice ends the Aegis copy before the Archon's follow-up");
+
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert_eq!(state.objects[&aegis].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&kenrith].incarnation, incarnation);
+    let late_hit = state
+        .damage_dealt_this_turn
+        .iter()
+        .find(|hit| hit.source_id == kenrith && hit.target == TargetRef::Player(P3))
+        .expect("reach guard: Kenrith's Archon shield deals the last 2 to P3");
+    assert_eq!(late_hit.source_name, "Vengeful Archon");
+    assert_eq!(late_hit.source_incarnation, Some(incarnation));
+    assert_eq!(late_hit.source_controller, P0);
+    assert_eq!(late_hit.amount, 2);
+    assert!(!late_hit.is_combat);
+    for player in [P2, P3] {
+        let left = departed_player(state, player);
+        assert_eq!(left.life, Some(-1));
+        assert_eq!(
+            left.reasons,
+            BTreeSet::from([LossReason::LifeTotal, LossReason::CommanderDamage])
+        );
+        assert_eq!(final_blow(state, player), None, "player {player:?}");
+    }
 }
 
 /// Puts a real card into `player`'s hand in a game that is already running. Such a game was

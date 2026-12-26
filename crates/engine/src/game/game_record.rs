@@ -133,8 +133,16 @@ fn final_blow(
     }
     let one_source = |note: &LossNote| match &note.by {
         NotedSource::Alone {
-            source, controller, ..
-        } => Some((*source, *controller)),
+            source,
+            controller,
+            card,
+            ..
+        } => {
+            // Every contributing total must be displayable, including a life total
+            // whose amount will be omitted when commander damage also caused the loss.
+            card.as_ref()?;
+            Some((*source, *controller))
+        }
         NotedSource::SeveralOrUnknown => None,
     };
     let blow = one_source(behind.first()?)?;
@@ -298,7 +306,12 @@ fn joined(earlier: &NotedSource, later: NotedSource) -> NotedSource {
                 taken_by: later_taken_by.filter(|_| *taken_by == later_taken_by),
             }
         }
-        _ => NotedSource::SeveralOrUnknown,
+        (NotedSource::Alone { .. }, NotedSource::Alone { .. })
+        | (NotedSource::SeveralOrUnknown, NotedSource::Alone { .. })
+        | (
+            NotedSource::Alone { .. } | NotedSource::SeveralOrUnknown,
+            NotedSource::SeveralOrUnknown,
+        ) => NotedSource::SeveralOrUnknown,
     }
 }
 

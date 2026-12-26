@@ -3299,15 +3299,15 @@ fn run_damage_batch(
     // uses those same names, including for redirected shares and excess from its original hits.
     if !matches!(ability.effect, Effect::ResumeDamageBatch { .. }) {
         for portion in &portions {
-            match portion {
-                BatchPortion::Gated {
+            let (ctx, deals_damage) = match portion {
+                BatchPortion::Gated { ctx, event } => (
                     ctx,
-                    event: ProposedEvent::Damage { amount: 1.., .. },
-                }
-                | BatchPortion::Ungated {
-                    ctx, amount: 1.., ..
-                } => ctx.record_source_name(state),
-                _ => {}
+                    matches!(event, ProposedEvent::Damage { amount: 1.., .. }),
+                ),
+                BatchPortion::Ungated { ctx, amount, .. } => (ctx, *amount > 0),
+            };
+            if deals_damage {
+                ctx.record_source_name(state);
             }
         }
     }
