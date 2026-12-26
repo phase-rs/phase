@@ -53,23 +53,39 @@ function stackFace(post: GameState, entry: StackEntry): AnimationImageSnapshot {
   return { objectId: entry.source_id, isToken, ...picture };
 }
 
-/** An activated permanent stays where it is and sends a copy of its picture to
- *  the ability's new place on the stack. */
-export function presentActivationCopy(effect: StepEffect, context: ChoreographyContext): void {
+function activationCopyDeparture(
+  effect: StepEffect, context: ChoreographyContext, pre: GameState | null, post: GameState | null,
+) {
   const { event } = effect;
   const pace = context.pace * (effect.activationCopyPacing ?? 0);
   if (event.type !== "AbilityActivated" || !(pace > 0) || context.snapshotSeq <= 0
     || context.reduceMotion || context.vfxQuality === "minimal" || skipsDrawMotion()) return;
-  const pre = useGameStore.getState().gameState;
-  const post = useAnimationStore.getState().animationNewState;
   const activated = activatedPermanent(event, pre, post);
-  if (!activated || !post) return;
-  const { source, entry } = activated;
-  const entryId = entry.id;
+  if (!activated) return;
+  const { source } = activated;
   // An open battlefield drawer covers the stack as well: a copy from it would land out of sight.
   if (drawerPermanentSurface(source.id)) return;
   const from = shownCardPose(permanentSurface(source.id) ?? battlefieldSummary(source.id));
   if (!from) return;
+  return { ...activated, from, pace, event };
+}
+
+export function hasActivationCopy(
+  effect: StepEffect, context: ChoreographyContext, pre: GameState | null, post: GameState | null,
+): boolean {
+  return activationCopyDeparture(effect, context, pre, post) !== undefined;
+}
+
+/** An activated permanent stays where it is and sends a copy of its picture to
+ *  the ability's new place on the stack. */
+export function presentActivationCopy(effect: StepEffect, context: ChoreographyContext): void {
+  const pre = useGameStore.getState().gameState;
+  const post = useAnimationStore.getState().animationNewState;
+  if (!post) return;
+  const departure = activationCopyDeparture(effect, context, pre, post);
+  if (!departure) return;
+  const { source, entry, from, pace, event } = departure;
+  const entryId = entry.id;
   const face = boardFace(source);
   const back = objectBack(pre, source.id);
   const stillThere: BoardArcRequest["stillThere"] = (game) => game?.stack.some(({ id }) => id === entryId) ?? false;

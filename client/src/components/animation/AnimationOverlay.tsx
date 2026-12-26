@@ -26,6 +26,7 @@ import { createClassicPresenter, nextDeathCloneId } from "../../animation/presen
 import { createCardVfxPresenter } from "../../animation/presenters/cardVfx.ts";
 import { cancelLaterReturnedQuietRemoval, cancelReturnedQuietRemoval, releaseQuietRemovalVeil, veilQuietRemoval } from "../../animation/presenters/quietRemovalVeil.ts";
 import { skipsDrawMotion, subscribeDrawMotion } from "../../animation/cardFlightTiming.ts";
+import { canPrepareGrow, useGrowWarmEnabled, warmGrowPrintings } from "../../animation/growEligibility.ts";
 import type {
   ActiveCastArc,
   CastArc,
@@ -46,6 +47,7 @@ import type {
 import { stepLandings } from "../../animation/stepLandings.ts";
 import type { StepEffect } from "../../animation/types.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
+import { useWarmGrowPrintings } from "../../hooks/useWarmGrowPrintings.ts";
 import { getPerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -54,6 +56,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { cancelCardSlams } from "./CardSlamAnimation.tsx";
 import { CardRevealBurst } from "./CardRevealBurst.tsx";
 import { BoardFlightStill, CastArcAnimation } from "./CastArcAnimation.tsx";
+import { GrowArtWarmers } from "./GrowArtWarmers.tsx";
 import { PendingCastHoldCard } from "./PendingCastHoldCard.tsx";
 import { CommanderCastBurstLayer } from "./CommanderCastAffordance.tsx";
 import { DamageVignette } from "./DamageVignette.tsx";
@@ -154,6 +157,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   const reduceMotion = useReducedMotion();
   const instant = usePreferencesStore((s) => s.animationSpeedMultiplier <= 0);
   const motionEnabled = !reduceMotion && !liveReducedMotion && !instant;
+  const growWarmEnabled = useGrowWarmEnabled();
   const cardAnimationStyle = usePreferencesStore((s) => s.cardAnimationStyle);
   // Style Classic, tier minimal, reduced motion and no WebGL 2 mount no layer,
   // so every effect takes the Classic path and no three.js is loaded.
@@ -328,6 +332,10 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
             ? { kind: "cancelled-cast-return", complete }
             : "all");
           const launch = () => {
+            if (!settled && growWarmEnabled && canPrepareGrow(board.objectId, arc.mode, launchedTiming)
+              && game.gameState?.objects[board.objectId]?.display_visible_to_viewer === true) {
+              void warmGrowPrintings(board.objectId);
+            }
             const currentBoard = boardAtLaunch();
             const layer = cardVfxRef.current;
             if (!layer || !board.flight || (currentBoard.layer ?? "board") !== "board" || currentBoard.opponentRow) {
@@ -371,7 +379,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     board.signal?.addEventListener("abort", complete, { once: true });
     subscriptions.push(useGameStore.subscribe(onCommit));
     onCommit(initial);
-  }, [motionEnabled]);
+  }, [growWarmEnabled, motionEnabled]);
 
   const spawnQuietRemoval = useCallback((request: QuietRemovalRequest) => {
     if (request.signal?.aborted || skipsDrawMotion() || !(request.timeScale > 0)
@@ -549,6 +557,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   }, []);
 
   useEffect(() => director.attachPresenter(), []);
+  useWarmGrowPrintings();
 
   // A batch made only of all-targets-illegal reports has no timed step, so it
   // is presented synchronously before its snapshot commits instead of waiting
@@ -760,6 +769,8 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
           ))}
         </AnimatePresence>
       </div>
+
+      <GrowArtWarmers />
 
       {/* Hidden, bounded image readiness for creature shatter effects. */}
       {pendingDeaths.map((pending) => (

@@ -1,4 +1,4 @@
-import { Color, Scene } from "three";
+import { Color, type Points, Scene } from "three";
 import { describe, expect, it } from "vitest";
 
 import type { EffectHost } from "../cardVfxScene.ts";
@@ -50,5 +50,44 @@ describe("landing dust", () => {
     const [warm] = landingDustKind.warmUp(host());
     expect(warm.name).toBe("landing-dust-warmup");
     expect(warm.type).toBe("Points");
+  });
+
+  it("V4-7: raises the requested 70, 110 or 150 specks, 110 by default", () => {
+    for (const specks of [70, 110, 150]) {
+      const effectHost = host();
+      createLandingDust(effectHost, POSE, null, 1, 1, specks);
+      const points = effectHost.scene.getObjectByName("landing-dust") as Points;
+      expect(points.geometry.getAttribute("position").count).toBe(specks);
+    }
+
+    const defaultHost = host();
+    createLandingDust(defaultHost, POSE, null, 1, 1);
+    const defaultPoints = defaultHost.scene.getObjectByName("landing-dust") as Points;
+    expect(defaultPoints.geometry.getAttribute("position").count).toBe(110);
+  });
+
+  it("samples the dust around the landing footprint with outward velocities", () => {
+    const effectHost = host();
+    const pose = { x: 300, y: 400, w: 120, h: 90, angleDeg: 0 };
+    createLandingDust(effectHost, pose, null, 1, 1, 150);
+    const points = effectHost.scene.getObjectByName("landing-dust") as Points;
+    const positions = points.geometry.getAttribute("position");
+    const velocities = points.geometry.getAttribute("aVel");
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (let i = 0; i < positions.count; i += 1) {
+      const x = positions.getX(i);
+      const y = -positions.getY(i);
+      xs.push(x);
+      ys.push(y);
+      expect(Math.abs(x - pose.x)).toBeLessThanOrEqual(pose.w / 2 + 1e-6);
+      expect(Math.abs(y - pose.y)).toBeLessThanOrEqual(pose.h / 2 + 1e-6);
+      expect(Math.hypot(velocities.getX(i), velocities.getY(i))).toBeGreaterThan(0);
+      const dx = x - pose.x;
+      const dy = positions.getY(i) + pose.y;
+      expect(velocities.getX(i) * dx > 0 || velocities.getY(i) * dy > 0).toBe(true);
+    }
+    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(pose.w * 0.9);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(pose.h * 0.9);
   });
 });

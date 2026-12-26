@@ -21,8 +21,9 @@ import {
 
 import type { ObjectId } from "../../../adapter/types.ts";
 import type { VfxQuality } from "../../../animation/types.ts";
-import { boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS, type BoardFlightWash } from "../../../animation/boardMotion.ts";
+import { boardFlightFrame, boardFlightMs, boardFlightWashAmount, boardPressMs, type BoardFlightWash } from "../../../animation/boardMotion.ts";
 import { DRAW_FLIGHT_MS, FAN_SETTLE_MAX_MS } from "../../../animation/cardFlightTiming.ts";
+import { growWaitEndMs, TEXT_GONE_AT } from "../../../animation/growMotion.ts";
 import {
   DRAW_RETARGET_MS,
   type DrawApproachState,
@@ -32,9 +33,12 @@ import {
   stepDrawApproach,
 } from "../../../animation/drawApproach.ts";
 import { CARD_ASPECT } from "../../../constants/ui.ts";
+import { landingAtTakeoff, type LandingSpec } from "../../../animation/landingSpec.ts";
+import { canPrepareGrow } from "../../../animation/growEligibility.ts";
 import type { Aim, CardPose } from "./cardAnchors.ts";
 import type { CardFlightRoute, CommittedBoardFlight, FlightDestination, QuietFlightDrain, RippleLook } from "./cardFlightSpecs.ts";
 import type { EffectHost, SceneEffect, SceneEffectKind } from "./cardVfxScene.ts";
+import { createGrowTile, type GrowTile } from "./growTile.ts";
 import { ROUNDED_BOX_GLSL } from "./glslChunks.ts";
 
 /** The tiers that mount the overlay; `minimal` never does. */
@@ -412,7 +416,9 @@ export interface CardFlightParams {
   aim: (origin: DOMRectReadOnly) => Aim;
   /** Whether the engine has committed the state this flight moves to. */
   committed: () => boolean;
-  onRelease: (reason: FlightRelease) => void;
+  onRelease: (reason: FlightRelease, growLanding?: LandingSpec | null) => void;
+  /** A growing permanent reached the end of its travel; called once. */
+  onTouchdown?: (landing: LandingSpec) => void;
   /** Draws wait at the projected fan for commit; disposal settles their tail. */
   draw?: { cancelled: () => boolean; faceWithdrawn?: () => boolean; dispose: (cancelled: boolean) => void };
 }
@@ -463,6 +469,8 @@ class CardFlightEffect implements CardFlight {
   private phase: FlightPhase = { kind: "flying" };
   private flightStartMs: number | null = null;
   private boardStartMs: number | undefined;
+  private landing: LandingSpec | null = null;
+  private touchedDown = false;
   private drainStartMs: number | null = null;
   private leg: Leg | null = null;
   private reachedMidpoint = false;
@@ -478,6 +486,14 @@ class CardFlightEffect implements CardFlight {
   private handedOff = false;
   private boardReleased = false;
   private firstFrameDrawn = false;
+  /** `undefined` until the card is due to leave; `null` when it does not grow. */
+  private grow: GrowTile | null | undefined;
+  private growWaitUntilMs: number | undefined;
+  /** The flight time of the last frame the grow picture drew; negative while it is hidden. */
+  private growPaintedT = -1;
+  private growPaint: "unpainted" | "painted" | "stale-before-paint" = "unpainted";
+  /** The last board frame, for finishing the landing from a lost context. */
+  private lastBoardFrame: FlightFrame | null = null;
 
   constructor(
     private readonly host: EffectHost,
@@ -576,6 +592,14 @@ class CardFlightEffect implements CardFlight {
     const board = this.params.board;
     if (!board || this.handedOff || board.signal.aborted || this.phase.kind !== "flying") return;
     this.handedOff = true;
+    // Once the grow picture has faded the printed text, Classic would flash
+    // the full card back: finish the landing on the picture instead.
+    const frame = this.lastBoardFrame;
+    if (this.grow && this.growPaintedT >= TEXT_GONE_AT && frame) {
+      this.grow.finish();
+      this.release("land", { kind: "fading", startMs: 0, durationMs: 0, frame });
+      return;
+    }
     this.params.onContextLost?.();
   }
 
@@ -615,7 +639,8 @@ class CardFlightEffect implements CardFlight {
         const loadingSleeves = this.startBack?.image.loading || this.endBack?.image.loading;
         if (
           nowMs >= this.flightStartMs &&
-          (!loadingSleeves || nowMs >= this.flightStartMs + SLEEVE_READY_MAX_MS)
+          (!loadingSleeves || nowMs >= this.flightStartMs + SLEEVE_READY_MAX_MS) &&
+          this.growReadyToLeave(nowMs, this.flightStartMs)
         ) {
           this.leaveRest();
           return this.params.board ? this.flyBoard(nowMs, this.params.board.mode) : this.fly(nowMs, this.flightStartMs);
@@ -637,18 +662,63 @@ class CardFlightEffect implements CardFlight {
     }
   }
 
+  // A permanent's card turns into its battlefield tile on the way, when the
+  // picture it shows lines up with the tile.
+  private startGrow(): GrowTile | null {
+    if (this.grow === undefined) {
+      const face = this.params.front?.image;
+      const { board } = this.params;
+      this.grow = canPrepareGrow(this.objectId, board?.mode, board?.timing) && face instanceof HTMLImageElement
+        ? createGrowTile(this.objectId, face)
+        : null;
+    }
+    return this.grow;
+  }
+
+  private growReadyToLeave(nowMs: number, dueMs: number): boolean {
+    if (this.params.board?.mode !== "resolve-permanent" || this.boardStartMs !== undefined) return true;
+    if (this.startGrow()?.poll() !== "wait") return true;
+    const timing = this.params.board?.timing;
+    const deadline = timing
+      ? (timing.growWaitUntilMs ??= growWaitEndMs(dueMs, nowMs))
+      : (this.growWaitUntilMs ??= growWaitEndMs(dueMs, nowMs));
+    return nowMs >= deadline;
+  }
+
+  private dropGrow() {
+    this.grow?.dispose();
+    this.grow = null;
+    this.growPaintedT = -1;
+  }
+
   /** Board flights already have an authorized, committed destination. Use
    * the same low arc and set-down as Classic, not the uncommitted hold path. */
   private flyBoard(nowMs: number, mode: CommittedBoardFlight["mode"]): boolean {
     const { from, pace } = this.params;
     const aim = this.params.aim(this.host.canvasOrigin());
     if (aim.kind === "hold") return false;
-    this.boardStartMs ??= nowMs;
-    if (this.params.board?.timing) this.params.board.timing.startedAtMs ??= this.boardStartMs;
+    if (this.boardStartMs === undefined) {
+      const timing = this.params.board?.timing;
+      this.boardStartMs = nowMs;
+      if (mode === "resolve-permanent") {
+        this.boardStartMs = timing?.startedAtMs ?? nowMs;
+        // Decided at take-off: a tile not ready by now flies as a card.
+        this.landing = timing?.startedAtMs === undefined
+          ? landingAtTakeoff(this.objectId, this.grow ?? null)
+          : timing.landing ?? null;
+        if (!this.landing) this.dropGrow();
+        if (timing) timing.landing = this.landing;
+      }
+      if (timing) timing.startedAtMs ??= this.boardStartMs;
+    }
     const elapsed = nowMs - this.boardStartMs;
     const duration = boardFlightMs(mode) * pace;
-    const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * pace : 0;
-    const { t, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = boardFlightFrame(mode, from, aim.pose, elapsed, duration, pressMs);
+    const pressMs = boardPressMs(mode, pace);
+    // Keep the takeoff curve through travel, even if the picture is gone.
+    const inPress = elapsed > duration;
+    const pose = boardFlightFrame(mode, from, aim.pose, elapsed, duration, pressMs,
+      inPress && this.growPaint === "stale-before-paint" ? null : this.landing);
+    const { t, progress, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = pose;
     if (!this.reachedMidpoint && t >= 0.5) {
       this.reachedMidpoint = true;
       this.updateBack();
@@ -660,12 +730,38 @@ class CardFlightEffect implements CardFlight {
       quaternion: planar.clone().multiply(new Quaternion().setFromAxisAngle(Y_AXIS, flip)),
     };
     this.state = frame;
+    if (this.grow) this.lastBoardFrame = frame;
+    let press = pose;
+    if (this.grow) {
+      const origin = this.host.canvasOrigin();
+      const painted = this.grow.paint({
+        x: x + origin.left, y: y + origin.top, angleDeg, scaleX, scaleY, flip, t, progress, from, toWidth: aim.pose.w,
+      });
+      if (painted === "drawn") this.growPaint = "painted";
+      if (painted === "stale") {
+        this.dropGrow();
+        if (this.growPaint === "unpainted") {
+          this.growPaint = "stale-before-paint";
+          const timing = this.params.board?.timing;
+          if (timing) timing.ordinaryPress = true;
+          if (inPress) press = boardFlightFrame(mode, from, aim.pose, elapsed, duration, pressMs, null);
+        }
+      }
+      this.card.visible = painted !== "drawn";
+      this.growPaintedT = painted === "drawn" ? t : -1;
+    }
+    // Check the grow picture first, even on a frame that skips the whole press.
+    if (this.landing && this.growPaint !== "stale-before-paint" && !this.touchedDown && elapsed >= duration) {
+      this.touchedDown = true;
+      this.params.onTouchdown?.(this.landing);
+    }
     if (elapsed >= duration + pressMs) {
       // Release the commit owner's veil at landing, before dispose or any later reveal.
+      this.grow?.finish();
       this.release("land", { kind: "fading", startMs: nowMs, durationMs: 0, frame });
       return false;
     }
-    this.draw(frame, scaleX, alpha, scaleY);
+    this.draw(frame, press.scaleX, alpha, press.scaleY);
     return true;
   }
 
@@ -888,7 +984,8 @@ class CardFlightEffect implements CardFlight {
   private release(reason: FlightRelease, next: FlightPhase) {
     this.phase = next;
     if (reason === "land" && this.params.board) this.boardReleased = true;
-    this.params.onRelease(reason);
+    if (this.landing && this.growPaint !== "stale-before-paint") this.params.onRelease(reason, this.landing);
+    else this.params.onRelease(reason);
   }
 
   private draw(pose: FlightFrame, squash: number, alpha: number, squashY = squash) {
@@ -920,6 +1017,7 @@ class CardFlightEffect implements CardFlight {
   }
 
   dispose(cancelled = false) {
+    this.grow?.dispose();
     this.leaveRest();
     this.host.scene.remove(this.card);
     this.card.material.dispose();

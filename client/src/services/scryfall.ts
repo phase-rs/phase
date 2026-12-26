@@ -576,7 +576,7 @@ function selectablePrintings(printings: readonly PrintingEntry[]): PrintingEntry
  * resident (`[]` when the catalog lacks the oracle), otherwise the list the
  * per-oracle loader retains, otherwise `undefined`.
  */
-function residentOraclePrintings(oracleId: string): PrintingEntry[] | undefined {
+export function residentOraclePrintings(oracleId: string): PrintingEntry[] | undefined {
   if (printingsDataResolved) {
     return Object.hasOwn(printingsDataResolved, oracleId) ? printingsDataResolved[oracleId] : [];
   }
@@ -1029,6 +1029,13 @@ export function isCardImageFlipLayoutSync(oracleId: string, cardName: string): b
   const entry = scryfallDataResolved[oracleId.toLowerCase()]
     ?? lookupEntryByName(cardName);
   return isFlipLayout(entry?.layout);
+}
+
+/** The Scryfall `layout` of `oracleId`'s resident card data, or `null` when the
+ *  data has not loaded or the entry carries none. */
+export function residentCardLayoutSync(oracleId: string): string | null {
+  const layout = scryfallDataResolved?.[oracleId.toLowerCase()]?.layout;
+  return typeof layout === "string" ? layout : null;
 }
 
 const SCRYFALL_DELAY_MS = 100;

@@ -1,16 +1,22 @@
 import { type Ref, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
-  boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS,
-  type BoardFlightMode,
+  boardFlightFrame, boardFlightMs, boardFlightWashAmount, boardPressMs,
+  type BoardFlightFrame, type BoardFlightMode,
 } from "../../animation/boardMotion.ts";
+import { canPrepareGrow, sameCardPicture } from "../../animation/growEligibility.ts";
+import { growWaitEndMs } from "../../animation/growMotion.ts";
 import type { BoardArcRequest } from "../../animation/presenters/types.ts";
+import { landingAtTakeoff, type LandingSpec } from "../../animation/landingSpec.ts";
 import type { BackPresentation } from "../../services/sleeves.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import type { BoardFlightLayer } from "../../animation/boardMotion.ts";
 import { CardBackFallback } from "../card/CardBackFallback.tsx";
 import { cardImageDecoded } from "../card/DecodedCardImage.tsx";
 import type { CardPose } from "./cardVfx/cardAnchors.ts";
+import { createGrowTile, type GrowTile } from "./cardVfx/growTile.ts";
+import { scheduleFlightFrame } from "./flightFrame.ts";
+import { setFlightStyle } from "./flightStyle.ts";
 import { opponentRowStripProgress, useOpponentRowFlight } from "./opponentRowFlight.ts";
 
 import {
@@ -57,8 +63,9 @@ function boardFlightZIndex(layer: BoardFlightLayer | undefined): number {
   return 46;
 }
 
-export function CastCardImage({ snapshot, sleeve, size = "normal" }: {
+export function CastCardImage({ snapshot, sleeve, size = "normal", onExhausted }: {
   snapshot: AnimationImageSnapshot | null; sleeve?: BackPresentation; size?: "normal" | "art_crop";
+  onExhausted?: () => void;
 }) {
   if (!snapshot) return <CardBackFallback sleeve={sleeve} style={fill} />;
   return (
@@ -66,6 +73,7 @@ export function CastCardImage({ snapshot, sleeve, size = "normal" }: {
       snapshot={snapshot}
       size={size}
       alt={snapshot.cardName}
+      onExhausted={onExhausted}
       fallback={snapshot.faceDownMarker
         ? <CardBackFallback sleeve={sleeve} style={fill} />
         : <CardTileFallback cardName={snapshot.cardName} />}
@@ -92,99 +100,160 @@ export function CastArcAnimation({
    *  Each frame writes it directly, so that the name is on screen with the frame that reads it. */
   const rowTileRef = useRef<HTMLDivElement>(null);
   const departureRef = useRef<HTMLDivElement>(null);
+  const growRef = useRef<GrowTile | null | undefined>(undefined);
+  const growPaint = useRef<"unpainted" | "painted" | "stale-before-paint">("unpainted");
+  const exhaustedFace = useRef<AnimationImageSnapshot | null>(null);
+  const takeoff = useRef<{ at: number; landing: LandingSpec | null; differ: boolean } | null>(null);
+  const isPermanentArrival = mode === "resolve-permanent";
   const rowOwnerId = board.opponentRow === true ? board.ownerId ?? board.flight?.route.ownerId : undefined;
-  const { stripRef, clipRef, paint: paintOpponentRow, turn } = useOpponentRowFlight(board.opponentRow === true, rowOwnerId);
+  const { stripRef, clipRef, preparePaint: prepareOpponentRow, turn } = useOpponentRowFlight(board.opponentRow === true, rowOwnerId);
+  // The grow tile outlives an effect re-run; StrictMode's remount starts fresh.
+  useLayoutEffect(() => () => {
+    growRef.current?.dispose();
+    growRef.current = undefined;
+    growPaint.current = "unpainted";
+    takeoff.current = null;
+  }, []);
   useLayoutEffect(() => {
     const node = nodeRef.current;
     if (!node) return;
     const origin = board.from;
     const duration = boardFlightMs(mode) * timeScale;
-    const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * timeScale : 0;
-    const departureSize = board.imageSize ?? "normal";
-    // A flight that names its arriving picture's size may arrive as another picture: it keeps the face it
-    // left with until that one has decoded, and fades across to it.
+    const pressMs = boardPressMs(mode, timeScale);
+    const previousTakeoff = isPermanentArrival ? takeoff.current : null;
+    let landing = previousTakeoff ? previousTakeoff.landing : isPermanentArrival ? board.timing?.landing ?? null : null;
+    let began = previousTakeoff?.at ?? board.timing?.startedAtMs;
+    const face = board.endFace ?? snapshot;
+    const selfTimed = mode === "activation-copy" && board.timing === undefined;
+    // Start a copy's clock on the tick after its first aimed paint. A long first
+    // frame can reach the screen much later than its frame timestamp.
+    let painted = !selfTimed;
+    let landedShown = false;
     const waitsForArrival = board.arrivalImageSize !== undefined
-      && (board.arrivalImageSize !== departureSize || board.endFace !== snapshot);
-    // Set once the flight arrives with a copy of the picture it lands on, its own not having decoded.
-    let usesLandingCopy = false;
-    // Set once it arrives as the tile that carries the landing's name.
-    let usesRowLabel = false;
-    // Whether the last painted frame changed that name.
-    let renamed = false;
+      && (board.arrivalImageSize !== (board.imageSize ?? "normal") || board.endFace !== snapshot);
     const fadeMs = duration * ARRIVAL_FADE_SHARE;
     let fadeFrom: number | undefined;
-    let fading = false;
-    // How far across the last painted frame was.
     let shownFade = 0;
-    let began = board.timing?.startedAtMs;
-    // A flight with no given timing starts its clock on the tick after its first paint. A frame's
-    // timestamp is when it began, which after a long task is well before anything was shown.
-    let painted = board.timing !== undefined;
+    let usesLandingCopy = false;
+    let usesRowLabel = false;
+    let dueAt: number | null = null;
+    let growWaitUntilMs = board.timing?.growWaitUntilMs;
+    let heldForGrow = false;
     let lastDestination: CardPose | null = null;
-    let landedShown = false;
-    let frame: number;
-    const paint = (destination: CardPose, elapsed: number, now: number) => {
-      const { t, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs);
-      node.style.width = `${w}px`;
-      node.style.height = `${h}px`;
-      node.style.transform = `translate(${x - w / 2}px, ${y - h / 2}px) rotate(${angleDeg}deg) scale(${scaleX}, ${scaleY})`;
-      node.style.visibility = "visible";
-      node.style.opacity = String(alpha);
-      paintOpponentRow(opponentRowStripProgress(t));
-      const wash = board.timing?.wash;
-      if (wash) {
-        const amount = boardFlightWashAmount(now, wash);
-        const hue = wash.look === "water" ? amount * 160 : 0;
-        node.style.filter = `grayscale(${amount * 0.8}) brightness(${1 + amount * 0.25}) sepia(${amount * 0.2}) hue-rotate(${hue}deg)`;
+    let differ = previousTakeoff?.differ ?? false;
+    let cancelFrame: () => void;
+    const schedule = () => {
+      if (mode === "activation-copy") {
+        const frame = requestAnimationFrame((now) => tick(now)());
+        cancelFrame = () => cancelAnimationFrame(frame);
+      } else {
+        cancelFrame = scheduleFlightFrame(tick);
       }
-      const ownImage = waitsForArrival ? ownArrivalRef.current?.querySelector("img") : null;
-      const landing = waitsForArrival ? board.arrivalPicture?.() : null;
+    };
+    /** The grow tile, built once its face has loaded. `null` stays
+     *  "no grow" for this flight. */
+    const growTileFor = (img: HTMLImageElement | null): GrowTile | null => {
+      const current = growRef.current;
+      if (current !== undefined) return current;
+      if (!img || !img.complete || img.naturalWidth === 0) return null;
+      const created = createGrowTile(board.objectId, img, boardFlightZIndex(board.layer) - 1);
+      growRef.current = created;
+      return created;
+    };
+    const dropGrow = () => {
+      growRef.current?.dispose();
+      growRef.current = null;
+    };
+    /** Whether the departing face is a different picture from the one the grow
+     *  tile shows: the departure stays until the middle, then the picture takes over.
+     *  Read only once, at take-off. */
+    const facesDiffer = () => {
+      const departure = departureRef.current?.querySelector<HTMLImageElement>("img") ?? null;
+      // Without a separate end face, the departure picture is the one growing.
+      const arrival = board.endFace
+        ? arrivalRef.current?.querySelector<HTMLImageElement>("img") ?? null
+        : departure;
+      // A missing image is a card back; both missing means they match.
+      if (!departure || !arrival) return departure !== arrival;
+      return departure.src !== arrival.src && !sameCardPicture(departure.src, arrival.src);
+    };
+    const resting = () => boardFlightFrame(mode, origin, origin, 0, duration, pressMs, null);
+    const paintArrival = (t: number, now: number, picture: HTMLImageElement | { label: string } | null) => {
+      const ownArrival = ownArrivalRef.current;
+      const ownImage = ownArrival?.querySelector("img");
       const copy = landingCopyRef.current;
-      // The choice between the two pictures of the same card holds once the fade to it has begun.
+      const rowTile = rowTileRef.current;
+      const blank = picture !== null && !(picture instanceof HTMLImageElement);
+      // Hold the choice of picture or tile once the fade begins.
       if (fadeFrom === undefined) {
         usesLandingCopy = false;
         if (copy && !(ownImage && cardImageDecoded(ownImage))
-          && landing instanceof HTMLImageElement && cardImageDecoded(landing)) {
-          // The very URL the landing paints: the browser holds it already.
-          const url = landing.currentSrc || landing.src;
+          && picture instanceof HTMLImageElement && cardImageDecoded(picture)) {
+          const url = picture.currentSrc || picture.src;
           if (copy.getAttribute("src") !== url) copy.setAttribute("src", url);
           usesLandingCopy = cardImageDecoded(copy);
         }
-      }
-      if (copy) copy.style.visibility = usesLandingCopy ? "inherit" : "hidden";
-      // A landing drawn without a picture is matched by a tile with the name it writes.
-      const blank = !!landing && !(landing instanceof HTMLImageElement);
-      // Like the choice of picture, the choice of tile holds once the fade has begun, whatever the landing does then.
-      if (fadeFrom === undefined) {
         usesRowLabel = blank && !ownImage;
-        if (ownArrivalRef.current) ownArrivalRef.current.style.visibility = usesRowLabel ? "hidden" : "inherit";
+        if (ownArrival) setFlightStyle(ownArrival, "visibility", usesRowLabel ? "hidden" : "inherit");
       }
-      // The name follows the landing's for as long as it writes one: a translation can load during the fade.
-      const rowTile = rowTileRef.current;
-      if (rowTile) rowTile.style.visibility = usesRowLabel ? "inherit" : "hidden";
-      renamed = false;
-      if (rowTile && usesRowLabel && blank && rowTile.textContent !== landing.label) {
-        rowTile.textContent = landing.label;
+      if (copy) setFlightStyle(copy, "visibility", usesLandingCopy ? "inherit" : "hidden");
+      if (rowTile) setFlightStyle(rowTile, "visibility", usesRowLabel ? "inherit" : "hidden");
+      // The row's name may change when a translation loads during the fade.
+      let renamed = false;
+      if (rowTile && usesRowLabel && blank && rowTile.textContent !== picture.label) {
+        rowTile.textContent = picture.label;
         renamed = true;
       }
-      const arrivalDecoded = fadeFrom !== undefined || usesLandingCopy
+      const decoded = fadeFrom !== undefined || usesLandingCopy
         || (ownImage ? cardImageDecoded(ownImage) : blank);
-      const showArrival = t >= 0.5 && (!waitsForArrival || arrivalDecoded);
-      // The arriving face lies under the leaving one, so fading the upper one never shows the table through.
-      const faded = !showArrival ? 0 : !waitsForArrival ? 1 : Math.min(1, (now - (fadeFrom ??= now)) / fadeMs);
-      fading = showArrival && faded < 1;
-      shownFade = faded;
-      if (arrivalRef.current) arrivalRef.current.style.visibility = showArrival ? "inherit" : "hidden";
+      const showArrival = t >= 0.5 && decoded;
+      shownFade = showArrival ? Math.min(1, (now - (fadeFrom ??= now)) / fadeMs) : 0;
+      if (arrivalRef.current) setFlightStyle(arrivalRef.current, "visibility", showArrival ? "inherit" : "hidden");
       if (departureRef.current) {
-        departureRef.current.style.visibility = faded >= 1 ? "hidden" : "inherit";
-        departureRef.current.style.opacity = String(1 - faded);
+        setFlightStyle(departureRef.current, "visibility", shownFade >= 1 ? "hidden" : "inherit");
+        setFlightStyle(departureRef.current, "opacity", String(1 - shownFade));
       }
+      return (showArrival && shownFade < 1) || renamed;
     };
-    const tick = (now: number) => {
-      if (board.signal?.aborted || !(duration > 0)) {
-        onComplete();
-        return;
-      }
+    const prepareCard = (pose: BoardFlightFrame, now: number) => {
+      const { t, x, y, w, h, angleDeg, alpha } = pose;
+      const paintOpponentRow = prepareOpponentRow(opponentRowStripProgress(t));
+      return (grown: boolean, { scaleX, scaleY } = pose) => {
+        setFlightStyle(node, "width", `${w}px`);
+        setFlightStyle(node, "height", `${h}px`);
+        setFlightStyle(node, "transform", `translate(${x - w / 2}px, ${y - h / 2}px) rotate(${angleDeg}deg) scale(${scaleX}, ${scaleY})`);
+        setFlightStyle(node, "visibility", grown ? "hidden" : "visible");
+        setFlightStyle(node, "opacity", String(alpha));
+        paintOpponentRow();
+        const wash = board.timing?.wash;
+        if (wash) {
+          const amount = boardFlightWashAmount(now, wash);
+          const hue = wash.look === "water" ? amount * 160 : 0;
+          setFlightStyle(node, "filter", `grayscale(${amount * 0.8}) brightness(${1 + amount * 0.25}) sepia(${amount * 0.2}) hue-rotate(${hue}deg)`);
+        }
+        if (waitsForArrival) return paintArrival(t, now, board.arrivalPicture?.() ?? null);
+        shownFade = t >= 0.5 ? 1 : 0;
+        if (arrivalRef.current) setFlightStyle(arrivalRef.current, "visibility", t >= 0.5 ? "inherit" : "hidden");
+        if (departureRef.current) {
+          setFlightStyle(departureRef.current, "visibility", t < 0.5 ? "inherit" : "hidden");
+          setFlightStyle(departureRef.current, "opacity", String(1 - shownFade));
+        }
+        return false;
+      };
+    };
+    const whileActive = (write: () => void) => () => {
+      if (board.signal?.aborted) onComplete();
+      else write();
+    };
+    const prepareRest = (now: number) => {
+      const paint = prepareCard(resting(), now);
+      return whileActive(() => {
+        paint(false);
+        schedule();
+      });
+    };
+    function tick(now: number): () => void {
+      if (board.signal?.aborted || !(duration > 0)) return onComplete;
       const aimed = board.aim();
       const waiting = !aimed && board.waitForAim?.() === true;
       const destination = aimed ?? (waiting ? lastDestination : null);
@@ -192,45 +261,97 @@ export function CastArcAnimation({
         if (waiting) {
           // Hold at the origin only before the first destination is painted.
           began = undefined;
-          paint(origin, 0, now);
-          frame = requestAnimationFrame(tick);
-          return;
+          dueAt = null;
+          heldForGrow = false;
+          return prepareRest(now);
         }
-        onComplete();
-        return;
+        return onComplete;
       }
       if (!painted) {
-        painted = true;
-        paint(destination, 0, now);
-        lastDestination = destination;
-        frame = requestAnimationFrame(tick);
-        return;
+        const paint = prepareCard(resting(), now);
+        return whileActive(() => {
+          paint(false);
+          painted = true;
+          lastDestination = destination;
+          schedule();
+        });
       }
-      began ??= Math.max(now, board.timing?.leaveAtMs ?? now);
+      let discardGrow = false;
+      if (began === undefined) {
+        const img = (board.endFace ? arrivalRef.current : departureRef.current)
+          ?.querySelector<HTMLImageElement>("img") ?? null;
+        const imageUrl = face && exhaustedFace.current !== face ? img?.src || undefined : null;
+        if (!canPrepareGrow(board.objectId, mode, board.timing, imageUrl)) {
+          began = Math.max(now, board.timing?.leaveAtMs ?? now);
+          discardGrow = growRef.current != null;
+          if (heldForGrow) takeoff.current = { at: began, landing, differ };
+        } else {
+          dueAt ??= Math.max(now, board.timing?.leaveAtMs ?? now);
+          const due = dueAt;
+          if (now < due) return prepareRest(now);
+          const tile = growTileFor(img);
+          if (growRef.current !== null && (tile === null || tile.poll() === "wait")) {
+            growWaitUntilMs ??= growWaitEndMs(due, now);
+            heldForGrow = true;
+            if (now < growWaitUntilMs) return prepareRest(now);
+          }
+          // Make the choice while resting, even when the arriving face is still turned away.
+          landing = landingAtTakeoff(board.objectId, tile);
+          discardGrow = landing === null;
+          if (landing) differ = facesDiffer();
+          began = heldForGrow ? now : due;
+          takeoff.current = { at: began, landing, differ };
+        }
+      }
       const elapsed = Math.max(0, now - began);
-      const fadeBefore = shownFade;
-      paint(destination, elapsed, now);
-      lastDestination = destination;
-      const landed = elapsed >= duration + pressMs;
-      // Any limit on the hold runs from the first paint of the landing, not from the frame after it.
-      if (landed && !landedShown) board.holdLanding?.();
-      // A self-timed flight stays one more frame after painting its landing, so that the landing is shown.
-      let done = false;
-      if (landed && (board.timing || landedShown)) {
-        const held = board.holdLanding?.() === true;
-        // A picture still crossing over must have been on screen alone before the flight goes, and a new name shown.
-        const crossing = fading || renamed || (!!board.arrivalPicture?.() && fadeBefore < 1);
-        done = board.landingOver?.() === true || (!held && !crossing);
-      }
-      if (done) onComplete();
-      else {
-        landedShown = landed;
-        frame = requestAnimationFrame(tick);
-      }
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [board, mode, onComplete, paintOpponentRow, snapshot, timeScale]);
+      const ordinaryPress = board.timing?.ordinaryPress || growPaint.current === "stale-before-paint";
+      // The curve has reached its endpoint before switching the press.
+      const inPress = elapsed > duration;
+      const pose = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs,
+        inPress && ordinaryPress ? null : landing);
+      const grow = landing ? growRef.current : null;
+      // A different departing picture still shows until the flip at the middle.
+      const paintGrow = !(pose.t < 0.5 && differ)
+        ? grow?.preparePaint({
+          x: pose.x, y: pose.y, angleDeg: pose.angleDeg, scaleX: pose.scaleX, scaleY: pose.scaleY,
+          flip: 0, t: pose.t, progress: pose.progress, from: origin, toWidth: destination.w,
+        })
+        : undefined;
+      const paint = prepareCard(pose, now);
+      return whileActive(() => {
+        if (discardGrow) dropGrow();
+        const grown = paintGrow?.();
+        let press = pose;
+        if (grown === "drawn") growPaint.current = "painted";
+        if (grown === "stale") {
+          dropGrow();
+          if (growPaint.current === "unpainted") {
+            growPaint.current = "stale-before-paint";
+            if (inPress) press = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs, null);
+          }
+        }
+        const fadeBefore = shownFade;
+        const fadingOrRenamed = paint(grown === "drawn", press);
+        lastDestination = destination;
+        const landed = elapsed >= duration + pressMs;
+        // Start the hold's deadline on the first landing paint.
+        if (landed && !landedShown) board.holdLanding?.();
+        const canFinish = landed && (!selfTimed || landedShown);
+        const held = canFinish && board.holdLanding?.() === true;
+        // The new face must paint alone before the stack row takes over.
+        const crossing = canFinish && (fadingOrRenamed || (!!board.arrivalPicture?.() && fadeBefore < 1));
+        if (canFinish && (board.landingOver?.() === true || (!held && !crossing))) {
+          if (landing) growRef.current?.finish();
+          onComplete();
+        } else {
+          landedShown = landed;
+          schedule();
+        }
+      });
+    }
+    schedule();
+    return () => cancelFrame();
+  }, [board, isPermanentArrival, mode, onComplete, prepareOpponentRow, snapshot, timeScale]);
 
   const zIndex = boardFlightZIndex(board.layer);
   return createPortal(
@@ -244,7 +365,8 @@ export function CastArcAnimation({
       {/* The stack face leaves upright; only the face that arrives turns as the resting cards do. */}
       <div ref={arrivalRef} style={{ position: "absolute", inset: 0, visibility: "hidden", transform: turn }}>
         <div ref={ownArrivalRef} style={fill}>
-          <CastCardImage snapshot={board.endFace} sleeve={board.endBack} size={board.arrivalImageSize ?? board.imageSize} />
+          <CastCardImage snapshot={board.endFace} sleeve={board.endBack} size={board.arrivalImageSize ?? board.imageSize}
+            onExhausted={isPermanentArrival ? () => { exhaustedFace.current = board.endFace; } : undefined} />
         </div>
         {board.arrivalPicture && (<>
           <div style={{ position: "absolute", inset: 0 }}><CardTileFallback ref={rowTileRef} cardName={null} /></div>
@@ -253,7 +375,8 @@ export function CastArcAnimation({
         </>)}
       </div>
       <div ref={departureRef} style={{ position: "absolute", inset: 0 }}>
-        <CastCardImage snapshot={snapshot} sleeve={board.startBack} size={board.imageSize} />
+        <CastCardImage snapshot={snapshot} sleeve={board.startBack} size={board.imageSize}
+          onExhausted={isPermanentArrival && !board.endFace ? () => { exhaustedFace.current = snapshot; } : undefined} />
       </div>
       </div>
     </div>

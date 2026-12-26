@@ -1,6 +1,11 @@
 import type { GameState } from "../adapter/types.ts";
 import type { AnimationEvent, AnimationStep, StepEffect } from "./types.ts";
 import type { CardPose } from "../components/animation/cardVfx/cardAnchors.ts";
+import { BOARD_LAND_PRESS_MS, landingMotion, type LandingSpec } from "./landingSpec.ts";
+
+export {
+  BOARD_LAND_PRESS_MS, BOARD_LAND_PRESS_PEAK_MS, BOARD_LAND_PRESS_SCALE_X, BOARD_LAND_PRESS_SCALE_Y,
+} from "./landingSpec.ts";
 
 export type BoardFlightMode = "cast" | "resolve-permanent" | "resolve-spell" | "stack-transfer" | "activation-copy";
 
@@ -16,8 +21,16 @@ export interface BoardFlightTiming {
   wash?: BoardFlightWash;
   /** The earliest counter-wash start on this flight's clock; a late launch shifts the whole clock. */
   clockStartMs?: number;
+  /** Steps with multiple board flights use main's travel and landing. */
+  skipGrow?: boolean;
+  /** The first renderer to wait for a grow picture sets this absolute deadline. */
+  growWaitUntilMs?: number;
   /** When a board flight actually started travelling, for a renderer taking over mid-flight. */
   startedAtMs?: number;
+  /** The landing chosen at takeoff. Null explicitly records an ordinary flight. */
+  landing?: LandingSpec | null;
+  /** A discarded grow picture keeps its travel curve but uses the ordinary press. */
+  ordinaryPress?: boolean;
 }
 
 /** Shift a counter clock to its launch so the wash is not already spent.
@@ -47,11 +60,8 @@ export const BOARD_STACK_SLIDE_MS = 180;
 export const BOARD_LAND_MS = 280;
 /** An activated permanent's copy travels straight, on the same curve as a cast. */
 export const ACTIVATION_COPY_MS = 264;
-export const BOARD_LAND_PRESS_MS = 110;
 /** The still highlight an arrival gets where motion is reduced or quality is minimal. */
 export const BOARD_ARRIVAL_FLASH_MS = 400;
-export const BOARD_LAND_PRESS_SCALE_X = 1.012;
-export const BOARD_LAND_PRESS_SCALE_Y = 0.98;
 const BOARD_SPELL_FADE_MS = 260;
 export const BOARD_SPELL_FADE_SCALE = 0.7;
 
@@ -63,6 +73,10 @@ export function boardFlightMs(mode: BoardFlightMode): number {
     case "resolve-spell":
     case "stack-transfer": return BOARD_SPELL_FADE_MS;
   }
+}
+
+export function boardPressMs(mode: BoardFlightMode, pace: number): number {
+  return mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * pace : 0;
 }
 
 export function isBoardFlightEvent(event: AnimationEvent, post?: GameState | null): boolean {
@@ -111,30 +125,46 @@ export function stackSlideCue(effects: readonly StepEffect[]) {
   return null;
 }
 
+/** One frame of a board flight, in viewport space. */
+export interface BoardFlightFrame {
+  t: number;
+  progress: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  angleDeg: number;
+  scaleX: number;
+  scaleY: number;
+  alpha: number;
+}
+
 /** Viewport-space pose and independent set-down scale for both renderers. */
 export function boardFlightFrame(
   mode: BoardFlightMode, from: CardPose, to: CardPose, elapsed: number, duration: number, pressMs: number,
-) {
+  /** The landing spec from Grow takeoff, when the picture travels. */
+  landing: LandingSpec | null,
+): BoardFlightFrame {
   const t = Math.min(1, elapsed / duration);
   const straight = mode === "activation-copy";
-  // A slow start: after a short delay past the first paint, the card is still near its source.
-  const progress = t * t * (3 - 2 * t);
+  const pressTime = pressMs > 0 ? (elapsed - duration) / pressMs : 0;
+  const { progress, scaleX, scaleY } = landingMotion(mode === "resolve-permanent" ? landing : null, t, pressTime);
   const swell = straight ? 0 : Math.sin(Math.PI * t);
   const lift = mode === "cast" ? 22 : mode === "resolve-permanent" ? 16 : 0;
   const tilt = mode === "cast" ? 2 : mode === "resolve-permanent" ? -2 : 0;
   const turn = ((to.angleDeg - from.angleDeg + 540) % 360) - 180;
   const fade = mode === "resolve-spell";
   const scale = fade ? 1 - (1 - BOARD_SPELL_FADE_SCALE) * progress : 1 + 0.04 * swell;
-  const press = pressMs > 0 ? Math.max(0, 1 - Math.abs(2 * (elapsed - duration) / pressMs - 1)) : 0;
   return {
     t,
+    progress,
     x: from.x + (to.x - from.x) * progress,
     y: from.y + (to.y - from.y) * progress - lift * swell,
     w: from.w + (to.w - from.w) * progress,
     h: from.h + (to.h - from.h) * progress,
     angleDeg: from.angleDeg + turn * progress + tilt * swell,
-    scaleX: scale + press * (BOARD_LAND_PRESS_SCALE_X - 1),
-    scaleY: scale + press * (BOARD_LAND_PRESS_SCALE_Y - 1),
+    scaleX: scale + scaleX,
+    scaleY: scale + scaleY,
     alpha: fade ? 1 - progress : 1,
   };
 }
