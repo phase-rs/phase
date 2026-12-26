@@ -317,7 +317,7 @@
     "stacks": { "rail": "Resumo do deck", "otherLands": "Outros terrenos" },
     "filters": {
       "label": "Filtros",
-      "search": "Buscar nomes de cartas",
+      "search": "Buscar nomes, tipos e texto de regras",
       "colors": "Cores",
       "types": "Tipos",
       "rarities": "Raridades",
@@ -416,6 +416,7 @@
     "basicLand": "Terreno básico",
     "total": "Total",
     "suggestDeck": "Sugerir Deck",
+    "keepSubmittedDeck": "Manter o deck enviado",
     "submitDeck": "Enviar Deck",
     "validationTitle": "O deck precisa de atenção",
     "submitFailed": "Não foi possível enviar o deck",
@@ -679,6 +680,36 @@
     "optional": "(opcional)",
     "roomNameHelp": "Mostrado aos jogadores que navegam pelo lobby.",
     "roomNamePlaceholder": "ex.: Cube de Sexta à Noite"
+  },
+  "sampleHand": {
+    "open": "Mão de teste",
+    "title": "Mão inicial de teste",
+    "hand": "Mão de teste",
+    "newHand": "Nova mão",
+    "mulligan": "Mulligan",
+    "draw": "Comprar um card",
+    "chooseBottom_one": "Escolha {{count}} card para colocar no fundo do seu grimório.",
+    "chooseBottom_few": "Escolha {{count}} cards para colocar no fundo do seu grimório.",
+    "chooseBottom_many": "Escolha {{count}} cards para colocar no fundo do seu grimório.",
+    "chooseBottom_other": "Escolha {{count}} cards para colocar no fundo do seu grimório.",
+    "bottomCard": "Colocar {{name}} no fundo",
+    "summary": "{{hand}} na mão, {{library}} no grimório",
+    "unavailable": "As mãos de teste não estão disponíveis agora."
+  },
+  "pickLog": {
+    "open": "Registro de escolhas",
+    "title": "Registro de escolhas do draft",
+    "pick": "Booster {{pack}}, escolha {{pick}}",
+    "choose": "Escolha para rever",
+    "previous": "Escolha anterior",
+    "next": "Próxima escolha",
+    "picked": "Escolhido",
+    "pending": "Lendo suas escolhas…",
+    "empty": "Nenhuma escolha foi registrada neste draft.",
+    "unavailable": "O registro de escolhas não está disponível agora.",
+    "copy": "Copiar registro",
+    "copied": "Copiado",
+    "save": "Salvar registro"
   },
   "podPhaseView": {
     "tournamentPairings": "Confrontos do Torneio",

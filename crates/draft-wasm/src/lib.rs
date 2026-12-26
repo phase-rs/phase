@@ -464,6 +464,153 @@ mod card_database_bridge_tests {
     }
 
     #[test]
+    fn project_pool_listing_hands_installed_card_db_to_draft_core() {
+        CARD_DB.with(|cell| *cell.borrow_mut() = None);
+        let listing = serde_json::to_string(&[
+            draft_core::types::DraftCardInstance {
+                instance_id: "serra-1".to_string(),
+                name: "Serra Angel".to_string(),
+                set_code: "TST".to_string(),
+                collector_number: "1".to_string(),
+                printing: None,
+                rarity: "uncommon".to_string(),
+                colors: vec!["W".to_string()],
+                cmc: 5,
+                type_line: "Creature — Angel".to_string(),
+                draft_effect: None,
+            },
+            draft_core::types::DraftCardInstance {
+                instance_id: "valki-1".to_string(),
+                name: "Valki, God of Lies".to_string(),
+                set_code: "KHM".to_string(),
+                collector_number: "114".to_string(),
+                printing: None,
+                rarity: "mythic".to_string(),
+                colors: vec!["B".to_string()],
+                cmc: 2,
+                type_line: "Legendary Creature — God".to_string(),
+                draft_effect: None,
+            },
+        ])
+        .unwrap();
+        let request = |query: &str| {
+            serde_json::to_string(&draft_core::view::PoolListingRequest {
+                distribution: None,
+                grouping: draft_core::view::PoolGroupingKey::Type,
+                order: None,
+                filter: draft_core::view::PoolFilter {
+                    query: query.to_string(),
+                    ..draft_core::view::PoolFilter::default()
+                },
+            })
+            .unwrap()
+        };
+
+        // Without a loaded database, Oracle-only and back-face type queries miss.
+        assert_eq!(
+            project_pool_listing_inner(&listing, &request("vigilance"))
+                .unwrap()
+                .matching,
+            0
+        );
+        assert_eq!(
+            project_pool_listing_inner(&listing, &request("planeswalker"))
+                .unwrap()
+                .matching,
+            0
+        );
+
+        use engine::types::card_type::{CardType, CoreType, Supertype};
+        use engine::types::mana::{ManaCost, ManaCostShard};
+        use engine::types::PtValue;
+
+        let mut valki = serde_json::to_value(CardFace {
+            name: "Valki, God of Lies".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Black],
+                generic: 1,
+            },
+            card_type: CardType {
+                supertypes: vec![Supertype::Legendary],
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["God".to_string()],
+            },
+            power: Some(PtValue::Fixed(2)),
+            toughness: Some(PtValue::Fixed(1)),
+            oracle_text: Some(
+                "When Valki enters, each opponent reveals their hand. For each opponent, exile a creature card they revealed this way until Valki leaves the battlefield.\n{X}: Choose a creature card exiled with Valki with mana value X. Valki becomes a copy of that card."
+                    .to_string(),
+            ),
+            scryfall_oracle_id: Some("907ae517-22d5-4ac7-bc3a-3f4d5eaeeb57".to_string()),
+            ..CardFace::default()
+        })
+        .unwrap();
+        valki["layout"] = json!("modal_dfc");
+        valki["face_index"] = json!(0);
+
+        let mut tibalt = serde_json::to_value(CardFace {
+            name: "Tibalt, Cosmic Impostor".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Red],
+                generic: 5,
+            },
+            card_type: CardType {
+                supertypes: vec![Supertype::Legendary],
+                core_types: vec![CoreType::Planeswalker],
+                subtypes: vec!["Tibalt".to_string()],
+            },
+            loyalty: Some("5".to_string()),
+            oracle_text: Some(
+                "As Tibalt enters, you get an emblem with \"You may play cards exiled with Tibalt, Cosmic Impostor, and you may spend mana as though it were mana of any color to cast those spells.\"\n[+2]: Exile the top card of each player's library.\n[\u{2212}3]: Exile target artifact or creature.\n[\u{2212}8]: Exile all graveyards. Add {R}{R}{R}."
+                    .to_string(),
+            ),
+            scryfall_oracle_id: Some("907ae517-22d5-4ac7-bc3a-3f4d5eaeeb57".to_string()),
+            ..CardFace::default()
+        })
+        .unwrap();
+        tibalt["layout"] = json!("modal_dfc");
+        tibalt["face_index"] = json!(1);
+
+        let serra = serde_json::to_value(CardFace {
+            name: "Serra Angel".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::White, ManaCostShard::White],
+                generic: 3,
+            },
+            card_type: CardType {
+                supertypes: vec![],
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["Angel".to_string()],
+            },
+            power: Some(PtValue::Fixed(4)),
+            toughness: Some(PtValue::Fixed(4)),
+            oracle_text: Some(
+                "Flying\nVigilance (Attacking doesn't cause this creature to tap.)".to_string(),
+            ),
+            scryfall_oracle_id: Some("4b7ac066-e5c7-43e6-9e7e-2739b24a905d".to_string()),
+            ..CardFace::default()
+        })
+        .unwrap();
+
+        let db_bytes = export(&[
+            ("serra angel", serra),
+            ("valki, god of lies", valki),
+            ("tibalt, cosmic impostor", tibalt),
+        ]);
+        install_card_database(db_bytes).expect("card database installs");
+
+        let vigilance = project_pool_listing_inner(&listing, &request("vigilance")).unwrap();
+        assert_eq!(vigilance.matching, 1);
+        assert_eq!(vigilance.groups[0].instance_ids, ["serra-1"]);
+
+        let planeswalker = project_pool_listing_inner(&listing, &request("planeswalker")).unwrap();
+        assert_eq!(planeswalker.matching, 1);
+        assert_eq!(planeswalker.groups[0].instance_ids, ["valki-1"]);
+
+        CARD_DB.with(|cell| *cell.borrow_mut() = None);
+    }
+
+    #[test]
     fn the_bridge_installs_the_loaded_database() {
         let count = load_card_database(export(&[("alpha", face("Alpha")), ("beta", face("Beta"))]))
             .expect("a well-formed export loads");
@@ -1236,16 +1383,37 @@ pub fn get_view() -> Result<JsValue, JsValue> {
 /// typed filter); it renders exactly the returned groups, order and counts.
 /// Each instance is classified inside draft-core, so wire-delivered groups (of
 /// any protocol vintage) are not an input. Stateless — usable by P2P guests
-/// without a draft session.
+/// without a draft session. The filter's query searches rules text too once a
+/// card database is loaded.
 #[wasm_bindgen]
 pub fn project_pool_listing(listing_json: &str, request_json: &str) -> Result<JsValue, JsValue> {
+    project_pool_listing_inner(listing_json, request_json)
+        .map(|projection| to_js(&projection))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Native-testable core for [`project_pool_listing`], passing the installed
+/// `CARD_DB` into `draft_core::view::project_pool_listing`.
+fn project_pool_listing_inner(
+    listing_json: &str,
+    request_json: &str,
+) -> Result<draft_core::view::PoolListingProjection, String> {
     let listing: Vec<draft_core::types::DraftCardInstance> = serde_json::from_str(listing_json)
-        .map_err(|e| JsValue::from_str(&format!("Failed to parse pool listing: {}", e)))?;
+        .map_err(|e| format!("Failed to parse pool listing: {e}"))?;
     let request: draft_core::view::PoolListingRequest = serde_json::from_str(request_json)
-        .map_err(|e| JsValue::from_str(&format!("Failed to parse pool listing request: {}", e)))?;
-    Ok(to_js(&draft_core::view::project_pool_listing(
-        &listing, &request,
-    )))
+        .map_err(|e| format!("Failed to parse pool listing request: {e}"))?;
+    Ok(CARD_DB.with(|cell| {
+        draft_core::view::project_pool_listing(&listing, &request, cell.borrow().as_ref())
+    }))
+}
+
+/// A sample opening hand for a deck under construction
+/// (`draft_core::sample_hand::sample_hand`). Stateless and database-free.
+#[wasm_bindgen]
+pub fn sample_hand(request_json: &str) -> Result<JsValue, JsValue> {
+    let request: draft_core::sample_hand::SampleHandRequest = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Failed to parse sample hand request: {e}")))?;
+    Ok(to_js(&draft_core::sample_hand::sample_hand(&request)))
 }
 
 /// CR 702.139a + CR 100.4b: whether `companion` is backed by a drafted pool
@@ -1481,6 +1649,22 @@ fn submit_deck_inner(
 
         Ok(filter_for_player(session, 0))
     })
+}
+
+/// The local human's pick log (`draft_core::pick_log::pick_log`), refused until
+/// the draft is over (CR 905.1c).
+#[wasm_bindgen]
+pub fn pick_log() -> Result<JsValue, JsValue> {
+    with_draft_inner(session_pick_log)
+        .map(|log| to_js(&log))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// The pick log both local runtimes publish.
+fn session_pick_log(
+    session: &DraftSession,
+) -> Result<Vec<draft_core::pick_log::DraftPickLogEntry>, String> {
+    draft_core::pick_log::pick_log(session).map_err(|e| format!("Pick log unavailable: {e}"))
 }
 
 fn parse_copy_selection(json: Option<&str>) -> Result<Option<Vec<Option<String>>>, String> {
@@ -3714,6 +3898,15 @@ fn local_fifo_submit_deck_inner(
         .map_err(deck_submission_message)?;
         Ok(filter_for_player(session, LOCAL_HUMAN_SEAT))
     })
+}
+
+/// The local human's pick log, as [`pick_log`] publishes it for the legacy
+/// runtime.
+#[wasm_bindgen]
+pub fn local_fifo_pick_log(owner: u32) -> Result<JsValue, JsValue> {
+    with_local_fifo_inner(LocalOwner::from_raw(owner), session_pick_log)
+        .map(|log| to_js(&log))
+        .map_err(|error| JsValue::from_str(&error))
 }
 
 /// Auto-suggest a playable Limited deck from the local human's pool, as
@@ -11304,6 +11497,40 @@ mod local_fifo_runtime_tests {
         session
             .validate_persisted_snapshot()
             .expect("the completed session is a valid snapshot");
+
+        // Between the run's matches the deck may be revised, by the restored
+        // session as well, and the draft it was built from may be reviewed.
+        let saved = export_local_fifo_session_inner(owner).unwrap();
+        let restored = import_local_fifo_session_inner(&saved, 2).unwrap();
+        assert!(restored.view.deck_submission_open);
+        let revised = local_fifo_submit_deck_inner(
+            restored.owner,
+            &with_plains(32),
+            "[]",
+            9_000_001,
+            None,
+            None,
+        )
+        .expect("a solo run's deck may be revised");
+        assert_eq!(revised.status, DraftStatus::Complete);
+        assert_eq!(revised.submitted_main_deck.unwrap().len(), 41);
+        let log = with_local_fifo_inner(restored.owner, session_pick_log).unwrap();
+        let picked: Vec<_> = log
+            .iter()
+            .flat_map(|entry| {
+                entry.offered.iter().filter_map(|item| {
+                    (item.selection == draft_core::pick_log::PickLogCardSelection::Picked)
+                        .then_some(&item.card.instance_id)
+                })
+            })
+            .collect();
+        assert_eq!(
+            picked,
+            end.pool
+                .iter()
+                .map(|card| &card.instance_id)
+                .collect::<Vec<_>>()
+        );
         reset();
     }
 

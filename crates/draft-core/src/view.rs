@@ -1,3 +1,4 @@
+use engine::database::CardDatabase;
 use engine::types::player::PlayerId;
 use serde::{Deserialize, Serialize};
 
@@ -489,7 +490,8 @@ impl DraftPoolGroups {
 /// Typed filter contract for a limited-pool display (#7546 review): the
 /// display sends WHAT it asks for; the engine decides WHICH instances match.
 /// An empty axis does not constrain; within an axis selections OR, across
-/// axes they AND; `query` is a case-insensitive name substring.
+/// axes they AND; `query` searches names, type lines and rules text, ignoring
+/// case (`PoolFilterMatcher::matches_query`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PoolFilter {
     #[serde(default)]
@@ -538,8 +540,15 @@ fn axis_matches(selected: &[DraftPoolGroupKind], kind: DraftPoolGroupKind) -> bo
 /// filters every copy correctly, because the groups are not consulted at all
 /// (review round 3). Classification is total (every axis has a residual
 /// bucket), so an unclassifiable listing entry cannot exist.
-pub fn filter_pool_listing(listing: &[DraftCardInstance], filter: &PoolFilter) -> Vec<String> {
-    let matcher = PoolFilterMatcher::new(filter);
+///
+/// `cards` supplies the rules text a query searches. A pool copy does not carry
+/// it, so without a database the query searches names and type lines alone.
+pub fn filter_pool_listing(
+    listing: &[DraftCardInstance],
+    filter: &PoolFilter,
+    cards: Option<&CardDatabase>,
+) -> Vec<String> {
+    let matcher = PoolFilterMatcher::new(filter, cards);
     listing
         .iter()
         .filter(|card| matcher.matches(card))
@@ -552,21 +561,67 @@ pub fn filter_pool_listing(listing: &[DraftCardInstance], filter: &PoolFilter) -
 struct PoolFilterMatcher<'a> {
     filter: &'a PoolFilter,
     query: String,
+    cards: Option<&'a CardDatabase>,
+}
+
+/// Whether `query` occurs in `text` at the start of a word. A query that opens
+/// with punctuation, such as a mana symbol, is its own word start.
+fn contains_at_word_start(text: &str, query: &str) -> bool {
+    let mut in_word = false;
+    text.char_indices().any(|(index, letter)| {
+        let continues_word = in_word && letter.is_alphanumeric();
+        in_word = letter.is_alphanumeric();
+        !continues_word && text[index..].starts_with(query)
+    })
 }
 
 impl<'a> PoolFilterMatcher<'a> {
-    fn new(filter: &'a PoolFilter) -> Self {
+    fn new(filter: &'a PoolFilter, cards: Option<&'a CardDatabase>) -> Self {
         Self {
             filter,
             query: filter.query.trim().to_lowercase(),
+            cards,
         }
+    }
+
+    /// The query matches anywhere in a name, and at the start of a word in the
+    /// type line and rules text: there "elf" must find "Elf you control" but not
+    /// every "itself", and "fly" still finds "flying".
+    fn matches_query(&self, card: &DraftCardInstance) -> bool {
+        self.query.is_empty()
+            || card.name.to_lowercase().contains(&self.query)
+            || contains_at_word_start(&card.type_line.to_lowercase(), &self.query)
+            || self.card_faces_match(card)
+    }
+
+    /// CR 207.1 + CR 712.8: whether the query matches the name, type line, or
+    /// rules text of any face of the card `card` names.
+    fn card_faces_match(&self, card: &DraftCardInstance) -> bool {
+        let Some((cards, face)) = self
+            .cards
+            .and_then(|cards| Some((cards, cards.get_face_by_name(&card.name)?)))
+        else {
+            return false;
+        };
+        std::iter::once(face)
+            .chain(cards.other_faces_of_card(face))
+            .any(|face| {
+                face.name.to_lowercase().contains(&self.query)
+                    || contains_at_word_start(
+                        &crate::cube::type_line(&face.card_type).to_lowercase(),
+                        &self.query,
+                    )
+                    || face.oracle_text.as_deref().is_some_and(|text| {
+                        contains_at_word_start(&text.to_lowercase(), &self.query)
+                    })
+            })
     }
 
     /// CR 205.2b + CR 105.2: a card matches a type or color selection through
     /// any of its memberships, not only its exclusive presentation bucket.
     fn matches(&self, card: &DraftCardInstance) -> bool {
         let filter = self.filter;
-        (self.query.is_empty() || card.name.to_lowercase().contains(&self.query))
+        self.matches_query(card)
             && (filter.types.is_empty()
                 || type_memberships(card)
                     .iter()
@@ -688,13 +743,14 @@ pub struct PoolListingProjection {
 /// value, listing order under rarity, as [`DraftPoolGroups`] orders them).
 /// Name and instance id break ties under a secondary key. The display renders
 /// exactly this order and these counts; virtual additions are not physical
-/// copies and stay outside it.
+/// copies and stay outside it. `cards` is as for [`filter_pool_listing`].
 pub fn project_pool_listing(
     listing: &[DraftCardInstance],
     request: &PoolListingRequest,
+    cards: Option<&CardDatabase>,
 ) -> PoolListingProjection {
     let (group_order, classify) = request.grouping.axis();
-    let matcher = PoolFilterMatcher::new(&request.filter);
+    let matcher = PoolFilterMatcher::new(&request.filter, cards);
     let group_rank = |order: &[DraftPoolGroupKind], group| {
         order
             .iter()
@@ -2867,6 +2923,7 @@ mod tests {
                 order: Some(PoolOrderKey::Rarity),
                 filter: PoolFilter::default(),
             },
+            None,
         );
         let white = by_rarity
             .groups
@@ -2890,6 +2947,7 @@ mod tests {
                     order: Some(order),
                     filter: PoolFilter::default(),
                 },
+                None,
             );
             assert_eq!(projection.groups.len(), 1, "{order:?}");
             assert_eq!((projection.matching, projection.total), (7, 7));
@@ -2976,6 +3034,7 @@ mod tests {
                 order: Some(PoolOrderKey::Name),
                 filter: PoolFilter::default(),
             },
+            None,
         );
         let groups: Vec<(DraftPoolGroupKind, Vec<&str>)> = projection
             .groups
@@ -3081,6 +3140,7 @@ mod tests {
                     order: None,
                     filter: PoolFilter::default(),
                 },
+                None,
             );
             let expected: Vec<PoolListingGroup> = published
                 .iter()
@@ -3112,7 +3172,7 @@ mod tests {
             &serde_json::from_str(
                 r#"{"grouping":"color","order":"name","filter":{"colors":["green"],"mana_value":{"min":7,"max":null}}}"#,
             )
-            .unwrap(),
+            .unwrap(), None,
         );
         assert_eq!(
             projection,
@@ -3135,6 +3195,7 @@ mod tests {
         let empty = project_pool_listing(
             &[],
             &serde_json::from_str(r#"{"grouping":"mana_value"}"#).unwrap(),
+            None,
         );
         assert_eq!(empty, PoolListingProjection::default());
     }
@@ -3157,7 +3218,7 @@ mod tests {
             serde_json::from_str(r#"{"mana_value":{"min":6,"max":7}}"#).unwrap();
         assert!(filter.is_active());
         assert_eq!(
-            filter_pool_listing(&pool, &filter),
+            filter_pool_listing(&pool, &filter, None),
             ["Oak Six", "Oak Seven"]
         );
 
@@ -3167,12 +3228,134 @@ mod tests {
         filter.colors = vec![DraftPoolGroupKind::Green];
         filter.rarities = vec![DraftPoolGroupKind::Common];
         assert_eq!(
-            filter_pool_listing(&pool, &filter),
+            filter_pool_listing(&pool, &filter, None),
             ["Oak Seven", "Oak Eight"]
         );
 
         let legacy_filter: PoolFilter = serde_json::from_str("{}").unwrap();
         assert!(!legacy_filter.is_active());
+    }
+
+    /// CR 207.1: a query searches the type line, and the rules text of every
+    /// face, of the card a copy names.
+    #[test]
+    fn a_pool_query_searches_type_lines_and_rules_text() {
+        let cards = CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("integration fixture loads");
+        let pool = [
+            draft_card("Llanowar Elves", &["G"], 1, "Creature — Elf Druid"),
+            draft_card("Priest of Titania", &["G"], 2, "Creature — Elf Druid"),
+            draft_card("Presence of Gond", &["G"], 3, "Enchantment — Aura"),
+            draft_card("Justice Strike", &["R", "W"], 2, "Instant"),
+            draft_card("Serra Angel", &["W"], 5, "Creature — Angel"),
+            draft_card("Bonesplitter", &[], 1, "Artifact — Equipment"),
+            draft_card("Wrath of God", &["W"], 4, "Sorcery"),
+            draft_card("Fire", &["U", "R"], 4, "Instant"),
+            draft_card("Unknown Custom Card", &[], 1, "Artifact"),
+        ];
+        let search = |query: &str, cards| {
+            let filter = PoolFilter {
+                query: query.to_string(),
+                ..PoolFilter::default()
+            };
+            filter_pool_listing(&pool, &filter, cards)
+        };
+
+        // Justice Strike's "itself" is not an Elf.
+        assert_eq!(
+            search("Elf", Some(&cards)),
+            ["Llanowar Elves", "Priest of Titania", "Presence of Gond"]
+        );
+        assert_eq!(search("equipment", Some(&cards)), ["Bonesplitter"]);
+        assert_eq!(search("fly", Some(&cards)), ["Serra Angel"]);
+        assert_eq!(search("destroy", Some(&cards)), ["Wrath of God"]);
+        assert_eq!(
+            search("{t}: add", Some(&cards)),
+            ["Llanowar Elves", "Priest of Titania"]
+        );
+        // Only the Ice half of Fire // Ice draws.
+        assert_eq!(search("draw a card", Some(&cards)), ["Fire"]);
+        // A name still matches anywhere, and an unknown name still searches.
+        assert_eq!(search("splitter", Some(&cards)), ["Bonesplitter"]);
+        assert_eq!(search("custom", Some(&cards)), ["Unknown Custom Card"]);
+
+        // Without a database, names and type lines are searched.
+        assert_eq!(search("elf", None), ["Llanowar Elves", "Priest of Titania"]);
+        assert!(search("fly", None).is_empty());
+
+        let projection = project_pool_listing(
+            &pool,
+            &PoolListingRequest {
+                distribution: None,
+                grouping: PoolGroupingKey::Type,
+                order: None,
+                filter: PoolFilter {
+                    query: "elf".to_string(),
+                    types: vec![DraftPoolGroupKind::Creature],
+                    ..PoolFilter::default()
+                },
+            },
+            Some(&cards),
+        );
+        assert_eq!((projection.matching, projection.total), (2, pool.len()));
+
+        // CR 712.8: Valki, God of Lies // Tibalt, Cosmic Impostor carries only
+        // the front face's type line (`Legendary Creature — God`) in the pool,
+        // and neither face's Oracle text contains "planeswalker". The committed
+        // integration export stores Valki and Tibalt as separate records linked
+        // by their shared Scryfall Oracle ID; searching "planeswalker" or
+        // "tibalt" must still find the Valki pool copy through its back face.
+        let mdfc_pool = [draft_card(
+            "Valki, God of Lies",
+            &["B"],
+            2,
+            "Legendary Creature — God",
+        )];
+        let search_mdfc = |query: &str, db: Option<&CardDatabase>| {
+            filter_pool_listing(
+                &mdfc_pool,
+                &PoolFilter {
+                    query: query.to_string(),
+                    ..PoolFilter::default()
+                },
+                db,
+            )
+        };
+        assert!(search_mdfc("planeswalker", None).is_empty());
+        assert_eq!(
+            search_mdfc("planeswalker", Some(&cards)),
+            ["Valki, God of Lies"]
+        );
+        assert_eq!(search_mdfc("tibalt", Some(&cards)), ["Valki, God of Lies"]);
+        assert!(search_mdfc("sorcery", Some(&cards)).is_empty());
+    }
+
+    // CR 205.1: a supertype-only query must find a card through an alternate
+    // face's type line. Aang, Master of Elements is legendary; "legendary"
+    // appears only in its supertype (not its name, core/subtype type line, or
+    // Oracle text), so it is found only once supertypes are included in each
+    // database face's type line.
+    #[test]
+    fn a_pool_query_supertypes_are_searched_through_face_type_lines() {
+        let cards = CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("integration fixture loads");
+        let pool = [draft_card(
+            "Aang, Master of Elements",
+            &["B", "G", "R", "U", "W"],
+            6,
+            "Creature — Avatar Ally",
+        )];
+        let search = |query: &str| {
+            filter_pool_listing(
+                &pool,
+                &PoolFilter {
+                    query: query.to_string(),
+                    ..PoolFilter::default()
+                },
+                Some(&cards),
+            )
+        };
+        assert_eq!(search("legendary"), ["Aang, Master of Elements"]);
     }
 
     #[test]
@@ -3191,7 +3374,7 @@ mod tests {
 
         // Inactive filter: the whole listing, in order.
         assert_eq!(
-            filter_pool_listing(&pool, &PoolFilter::default()),
+            filter_pool_listing(&pool, &PoolFilter::default(), None),
             vec!["adept-1", "adept-2", "Bolt", "Charm"]
         );
 
@@ -3201,7 +3384,7 @@ mod tests {
             ..PoolFilter::default()
         };
         assert_eq!(
-            filter_pool_listing(&pool, &creatures),
+            filter_pool_listing(&pool, &creatures, None),
             vec!["adept-1", "adept-2"]
         );
 
@@ -3211,7 +3394,7 @@ mod tests {
             rarities: vec![DraftPoolGroupKind::Rare],
             ..PoolFilter::default()
         };
-        assert_eq!(filter_pool_listing(&pool, &across), vec!["Charm"]);
+        assert_eq!(filter_pool_listing(&pool, &across, None), vec!["Charm"]);
 
         // Case-insensitive name query on top of an axis.
         let query = PoolFilter {
@@ -3220,7 +3403,7 @@ mod tests {
             ..PoolFilter::default()
         };
         assert_eq!(
-            filter_pool_listing(&pool, &query),
+            filter_pool_listing(&pool, &query, None),
             vec!["adept-1", "adept-2"]
         );
 
@@ -3234,7 +3417,7 @@ mod tests {
             ..PoolFilter::default()
         };
         assert_eq!(
-            filter_pool_listing(&with_stray, &commons),
+            filter_pool_listing(&with_stray, &commons, None),
             vec!["adept-1", "adept-2", "Bolt", "Stray"]
         );
     }
@@ -3255,13 +3438,16 @@ mod tests {
             rarities: vec![DraftPoolGroupKind::Rare],
             ..PoolFilter::default()
         };
-        assert_eq!(filter_pool_listing(&pool, &rare_only), vec!["adept-rare"]);
+        assert_eq!(
+            filter_pool_listing(&pool, &rare_only, None),
+            vec!["adept-rare"]
+        );
         let common_only = PoolFilter {
             rarities: vec![DraftPoolGroupKind::Common],
             ..PoolFilter::default()
         };
         assert_eq!(
-            filter_pool_listing(&pool, &common_only),
+            filter_pool_listing(&pool, &common_only, None),
             vec!["adept-common"]
         );
         // The shared axis still covers both copies.
@@ -3270,7 +3456,7 @@ mod tests {
             ..PoolFilter::default()
         };
         assert_eq!(
-            filter_pool_listing(&pool, &creatures),
+            filter_pool_listing(&pool, &creatures, None),
             vec!["adept-common", "adept-rare"]
         );
     }
@@ -3299,6 +3485,7 @@ mod tests {
                     types: vec![kind],
                     ..PoolFilter::default()
                 },
+                None,
             )
         };
         assert_eq!(
@@ -3361,6 +3548,7 @@ mod tests {
                     colors: vec![kind],
                     ..PoolFilter::default()
                 },
+                None,
             )
         };
         assert_eq!(
@@ -3449,7 +3637,7 @@ mod tests {
             ..PoolFilter::default()
         };
         assert_eq!(
-            filter_pool_listing(&listing, &creatures),
+            filter_pool_listing(&listing, &creatures, None),
             vec!["adept-1", "adept-2"]
         );
         let commons = PoolFilter {
@@ -3457,7 +3645,7 @@ mod tests {
             ..PoolFilter::default()
         };
         assert_eq!(
-            filter_pool_listing(&listing, &commons),
+            filter_pool_listing(&listing, &commons, None),
             vec!["adept-1", "adept-2"]
         );
     }

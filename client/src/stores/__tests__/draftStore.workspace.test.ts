@@ -84,6 +84,7 @@ const wasm = vi.hoisted(() => ({
   local_fifo_build_llm_requests: vi.fn(),
   local_fifo_resolve_llm_pick: vi.fn(),
   local_fifo_view: vi.fn(),
+  local_fifo_pick_log: vi.fn(),
   // draft-core's workspace operations, served by contract-faithful fakes
   // (installed in beforeEach) through the real adapter's JSON boundary.
   resolve_workspace_policy: vi.fn((_json: string): unknown => null),
@@ -106,10 +107,34 @@ const persistence = vi.hoisted(() => ({
       meta: { runFormat?: string; phase?: string },
     ) => Promise<void>
   >(async () => undefined),
+  persistDraftDeckRevision: vi.fn<(input: {
+    draftId: string;
+    sessionJson: string;
+    snapshot: { phase: string; mainDeck: string[]; landCounts: Record<string, number>; workspace?: unknown };
+    expectedRun: DraftRunState | null;
+    deck: { playerDeck: string[]; playerMainPrintings?: unknown[]; companion: string | null };
+    makeMeta: (run: DraftRunState | null) => ActiveQuickDraftMeta;
+  }) => Promise<
+    | { status: "saved"; run: DraftRunState | null }
+    | { status: "conflict"; reason: string; currentRun: DraftRunState | null }
+  >>(async (input) => {
+    const savedRun = input.expectedRun === null
+      ? null
+      : {
+          ...input.expectedRun,
+          playerDeck: input.deck.playerDeck,
+          ...(input.deck.playerMainPrintings === undefined
+            ? {}
+            : { playerMainPrintings: input.deck.playerMainPrintings as DraftRunState["playerMainPrintings"] }),
+          companion: input.deck.companion,
+        };
+    input.makeMeta(savedRun);
+    return { status: "saved", run: savedRun };
+  }),
   publishInitialDraftMatch: vi.fn<(input: { run: unknown }) => Promise<void>>(
     async () => undefined,
   ),
-  publishStagedDraftMatch: vi.fn(async () => undefined),
+  publishStagedDraftMatch: vi.fn<(input: { run?: DraftRunState; [key: string]: unknown }) => Promise<void>>(async () => undefined),
   recordDraftMatchResult: vi.fn<
     (input: {
       draftId: string;
@@ -2968,7 +2993,9 @@ describe("draft store workspace authority", () => {
 
     expect(randomUuid).toHaveBeenCalledOnce();
     expect(wasm.get_bot_deck).toHaveBeenCalledOnce();
-    expect(wasm.export_draft_session).toHaveBeenCalledOnce();
+    // The session is now exported and saved alongside the run when the
+    // retried match is published, so export_draft_session runs twice here.
+    expect(wasm.export_draft_session).toHaveBeenCalledTimes(2);
     expect(persistence.publishStagedDraftMatch).toHaveBeenCalledOnce();
     expect(navigate).toHaveBeenCalledWith(expect.stringContaining("00000000-0000-4000-8000-000000000123"));
     expect(persistence.publishStagedDraftMatch).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -4633,6 +4660,586 @@ describe("draft store workspace authority", () => {
       expect(wasm.local_fifo_submit_deck).toHaveBeenCalledExactlyOnceWith(7, JSON.stringify(main), "[]", 1_700_000_000_000n, null, '["human"]');
       expect(wasm.submit_deck).not.toHaveBeenCalled();
       expect(useDraftStore.getState()).toMatchObject({ view: submitted, phase: "launching" });
+    });
+
+    describe("editing a submitted deck between matches", () => {
+      const SUBMITTED = ["Forest", "Swamp"];
+
+      function submittedView(overrides: Partial<DraftPlayerView> = {}): DraftPlayerView {
+        return {
+          ...fifoView({ pool: [card("human", "Forest"), card("spare", "Elf")], promptGeneration: null, currentPack: [] }),
+          status: "Complete",
+          deck_submission_open: true,
+          submitted_main_deck: SUBMITTED,
+          ...overrides,
+        } as DraftPlayerView;
+      }
+
+      const finishedMatch = { gameId: "finished", result: "win" } as const;
+
+      function runBetweenMatches(): DraftRunState {
+        return {
+          format: "run", results: [finishedMatch], playerDeck: SUBMITTED, opponentDeck: ["Opponent"],
+          usedBotSeats: [1], lastOpponentSeat: 1, booster_pack_pool: null, draft_set_codes: [], companion: null,
+        };
+      }
+
+      /** Resumes at `phase`, with the submitted deck's Forest and an added Swamp in the Deck. */
+      async function resumeSubmitted(run: DraftRunState | null, submitted = submittedView()): Promise<void> {
+        await resumeFifo({
+          view: submitted, run, meta: { phase: run === null ? "launching" : "playing", runFormat: "run" },
+        });
+        const store = useDraftStore.getState();
+        store.setWorkspacePlacement("human", { zone: "deck", row: 0, column: 0, order: 0 });
+        store.setWorkspacePlacement("spare", { zone: "sideboard", row: 0, column: 0, order: 0 });
+        store.addBasicLand("Swamp");
+        await settleTimers();
+        vi.clearAllMocks();
+      }
+
+      /** Moves Elf into the Deck and submits; the engine accepts it. */
+      async function submitRevision(): Promise<string[]> {
+        useDraftStore.getState().setWorkspacePlacement("spare", { zone: "deck", row: 0, column: 0, order: 1 });
+        const revised = ["Forest", "Elf", "Swamp"];
+        wasm.local_fifo_submit_deck.mockReturnValue(submittedView({ submitted_main_deck: revised }));
+        await useDraftStore.getState().submitDeck();
+        return revised;
+      }
+
+      it("revises the deck before the first match and returns to the format picker", async () => {
+        await resumeSubmitted(null);
+        expect(useDraftStore.getState().phase).toBe("launching");
+        useDraftStore.getState().editSubmittedDeck();
+        expect(useDraftStore.getState().phase).toBe("deckbuilding");
+
+        const revised = await submitRevision();
+
+        expect(useDraftStore.getState()).toMatchObject({
+          phase: "launching", submittedDeckEdit: null, runState: null,
+          view: { submitted_main_deck: revised },
+        });
+        // `expectedRun: null` drops an abandoned launch with no history and writes the revised session.
+        expect(persistence.persistDraftDeckRevision).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          draftId: "fifo-draft", sessionJson: "fifo-export", expectedRun: null,
+          deck: expect.objectContaining({ playerDeck: revised, companion: null }),
+          snapshot: expect.objectContaining({ phase: "launching", mainDeck: ["Forest", "Elf"], landCounts: { Swamp: 1 } }),
+        }));
+        const [preMatchCall] = persistence.persistDraftDeckRevision.mock.calls[0]!;
+        expect(preMatchCall.makeMeta(null)).toMatchObject({ phase: "launching", localFifoSessionId: LOCAL_FIFO_SESSION_ID });
+
+        persistence.loadDraftRun.mockResolvedValue(null);
+        wasm.local_fifo_bot_deck.mockReturnValue({ main_deck: ["Opponent"], lands: {} });
+        await useDraftStore.getState().launchMatch(vi.fn());
+        expect(persistence.publishInitialDraftMatch).toHaveBeenCalledWith(expect.objectContaining({
+          run: expect.objectContaining({ playerDeck: revised }),
+        }));
+      });
+
+      it("revises the deck mid-run, keeping the record, and plays it in the next match", async () => {
+        await resumeSubmitted(runBetweenMatches());
+        expect(useDraftStore.getState().phase).toBe("playing");
+        useDraftStore.getState().editSubmittedDeck();
+
+        const revised = await submitRevision();
+
+        const state = useDraftStore.getState();
+        expect(state).toMatchObject({ phase: "playing", submittedDeckEdit: null });
+        expect(state.runState).toMatchObject({ playerDeck: revised, results: [finishedMatch], usedBotSeats: [1] });
+        const [midRunCall] = persistence.persistDraftDeckRevision.mock.calls[0]!;
+        expect(midRunCall.expectedRun).toEqual(runBetweenMatches());
+        expect(midRunCall.deck).toMatchObject({ playerDeck: revised, companion: null });
+        expect(midRunCall.makeMeta(state.runState)).toMatchObject({ phase: "playing", runWins: 1 });
+
+        persistence.loadDraftRun.mockResolvedValue(state.runState);
+        wasm.local_fifo_bot_deck.mockReturnValue({ main_deck: ["Opponent"], lands: {} });
+        const navigate = vi.fn();
+        await useDraftStore.getState().launchNextMatch(navigate);
+        expect(navigate).toHaveBeenCalledOnce();
+        expect(persistence.publishStagedDraftMatch).toHaveBeenCalledWith(expect.objectContaining({
+          payload: expect.objectContaining({ player: expect.objectContaining({ main_deck: revised }) }),
+        }));
+      });
+
+      it("rejects a stale cross-tab edit without erasing another tab's pending match or results", async () => {
+        const stored = runBetweenMatches();
+        await resumeSubmitted(stored);
+        const submittedWorkspace = useDraftStore.getState().workspaceState!;
+        useDraftStore.getState().editSubmittedDeck();
+
+        const otherTabRun: DraftRunState = {
+          ...stored,
+          usedBotSeats: [1, 2],
+          lastOpponentSeat: 2,
+          activeMatch: {
+            draftId: "fifo-draft", gameId: "other-tab-match", format: "run",
+            resultCountAtLaunch: 1, botSeat: 2, opponentDeck: ["Opponent 2"],
+          },
+        };
+        wasm.export_local_fifo_session.mockReturnValueOnce("pre-edit-session").mockReturnValueOnce("post-edit-session");
+        wasm.import_local_fifo_session.mockReturnValueOnce({ owner: 9, view: submittedView() });
+        persistence.loadQuickDraftSession.mockResolvedValueOnce({
+          sessionJson: "other-tab-durable-session",
+          mainDeck: SUBMITTED,
+          landCounts: { Swamp: 1 },
+          poolSortMode: "color",
+          poolPanelOpen: true,
+          workspace: submittedWorkspace,
+          deckRevision: 1,
+        });
+        persistence.persistDraftDeckRevision.mockResolvedValueOnce({
+          status: "conflict",
+          reason: "pending-match",
+          currentRun: otherTabRun,
+        });
+
+        await expect(submitRevision()).rejects.toThrow();
+        // Reconciled with the durable saved session in IndexedDB and synced the other tab's run.
+        expect(wasm.import_local_fifo_session).toHaveBeenCalledWith("other-tab-durable-session", 3);
+        expect(useDraftStore.getState()).toMatchObject({
+          phase: "playing",
+          submittedDeckEdit: null,
+          pendingDeckRevision: null,
+          runState: otherTabRun,
+          workspaceState: { placements: submittedWorkspace.placements },
+        });
+      });
+
+      it("reconciles a rejected pending revision on Next Match conflict so a retry stages the accepted deck", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        const initialRun = runBetweenMatches();
+        await resumeSubmitted(initialRun);
+        const workspaceA = useDraftStore.getState().workspaceState!;
+
+        // Shared durable storage: starts with accepted deck A and 1 match result.
+        const durableSessionJson = "session-deck-A";
+        const durableWorkspace = workspaceA;
+        let durableRun: DraftRunState = initialRun;
+
+        // Tab A edits to deck B, but the first revision save fails transiently.
+        useDraftStore.getState().editSubmittedDeck();
+        wasm.export_local_fifo_session
+          .mockReturnValueOnce("session-deck-A")
+          .mockReturnValueOnce("session-deck-B")
+          .mockReturnValueOnce("session-deck-B");
+        persistence.persistDraftDeckRevision.mockRejectedValueOnce(new Error("quota"));
+        const deckB = await submitRevision();
+        warn.mockRestore();
+
+        expect(useDraftStore.getState()).toMatchObject({
+          phase: "playing",
+          view: { submitted_main_deck: deckB },
+          pendingDeckRevision: expect.objectContaining({ returnPhase: "playing", expectedRun: initialRun }),
+        });
+
+        // Meanwhile Tab B plays and finishes Match 2 using the accepted deck A (no activeMatch remains).
+        durableRun = {
+          ...initialRun,
+          results: [...initialRun.results, { gameId: "tab-b-game-2", result: "loss" }],
+          usedBotSeats: [1, 2],
+          lastOpponentSeat: 2,
+          playerDeck: SUBMITTED,
+        };
+        persistence.loadQuickDraftSession.mockImplementation(async () => ({
+          sessionJson: durableSessionJson,
+          mainDeck: SUBMITTED,
+          landCounts: {},
+          poolSortMode: "color",
+          poolPanelOpen: true,
+          workspace: durableWorkspace,
+          deckRevision: 0,
+        }));
+        persistence.loadDraftRun.mockImplementation(async () => durableRun);
+
+        // Tab A clicks Next Match (attempt 1): revision flush detects Tab B's newer result and rejects.
+        persistence.persistDraftDeckRevision.mockResolvedValueOnce({
+          status: "conflict",
+          reason: "stale-run",
+          currentRun: durableRun,
+        });
+        wasm.import_local_fifo_session.mockImplementationOnce((json: string) => ({
+          owner: 12,
+          view: submittedView({ submitted_main_deck: json === "session-deck-A" ? SUBMITTED : deckB }),
+        }));
+        await expect(useDraftStore.getState().launchNextMatch(vi.fn())).rejects.toThrow();
+
+        // Conflict reconciliation restored deck A into local engine, view, and workspace.
+        expect(wasm.import_local_fifo_session).toHaveBeenCalledWith("session-deck-A", 3);
+        expect(useDraftStore.getState()).toMatchObject({
+          phase: "playing",
+          pendingDeckRevision: null,
+          runState: durableRun,
+          view: { submitted_main_deck: SUBMITTED },
+          workspaceState: { placements: workspaceA.placements },
+        });
+        expect(persistence.publishStagedDraftMatch).not.toHaveBeenCalled();
+
+        // Tab A clicks Next Match (attempt 2): with no activeMatch left, MUST stage accepted deck A, never rejected deck B.
+        let stagedPayload: unknown = null;
+        persistence.publishStagedDraftMatch.mockImplementationOnce(async (input: { run?: DraftRunState; payload?: unknown }) => {
+          if (input.run) durableRun = input.run;
+          stagedPayload = input.payload;
+        });
+        wasm.local_fifo_bot_deck.mockReturnValue({ main_deck: ["Opponent 3"], lands: {} });
+        const navigate = vi.fn();
+        await useDraftStore.getState().launchNextMatch(navigate);
+
+        expect(navigate).toHaveBeenCalledOnce();
+        expect(stagedPayload).toMatchObject({
+          player: expect.objectContaining({ main_deck: SUBMITTED }),
+        });
+        expect(durableRun.playerDeck).toEqual(SUBMITTED);
+        expect(durableRun.results).toHaveLength(2);
+        expect(durableSessionJson).toBe("session-deck-A");
+      });
+
+      it("reconciles a rejected pending revision on pre-match Start Match conflict", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        await resumeSubmitted(null);
+        const workspaceA = useDraftStore.getState().workspaceState!;
+
+        useDraftStore.getState().editSubmittedDeck();
+        wasm.export_local_fifo_session
+          .mockReturnValueOnce("session-deck-A")
+          .mockReturnValueOnce("session-deck-B")
+          .mockReturnValueOnce("session-deck-B");
+        persistence.persistDraftDeckRevision.mockRejectedValueOnce(new Error("quota"));
+        const deckB = await submitRevision();
+        warn.mockRestore();
+
+        expect(useDraftStore.getState().view?.submitted_main_deck).toEqual(deckB);
+
+        const tabBRun: DraftRunState = {
+          format: "run",
+          results: [],
+          playerDeck: SUBMITTED,
+          opponentDeck: ["Opponent"],
+          usedBotSeats: [1],
+          lastOpponentSeat: 1,
+          activeMatch: {
+            draftId: "fifo-draft", gameId: "tab-b-first", format: "run",
+            resultCountAtLaunch: 0, botSeat: 1, opponentDeck: ["Opponent"],
+          },
+        };
+        persistence.persistDraftDeckRevision.mockResolvedValueOnce({
+          status: "conflict",
+          reason: "pending-match",
+          currentRun: tabBRun,
+        });
+        persistence.loadQuickDraftSession.mockResolvedValueOnce({
+          sessionJson: "session-deck-A",
+          mainDeck: SUBMITTED,
+          landCounts: {},
+          poolSortMode: "color",
+          poolPanelOpen: true,
+          workspace: workspaceA,
+          deckRevision: 1,
+        });
+        wasm.import_local_fifo_session.mockReturnValueOnce({
+          owner: 14,
+          view: submittedView({ submitted_main_deck: SUBMITTED }),
+        });
+
+        await expect(useDraftStore.getState().launchMatch(vi.fn())).rejects.toThrow();
+        expect(useDraftStore.getState()).toMatchObject({
+          phase: "playing",
+          pendingDeckRevision: null,
+          runState: tabBRun,
+          durableDeckRevision: 1,
+          view: { submitted_main_deck: SUBMITTED },
+          workspaceState: { placements: workspaceA.placements },
+        });
+        expect(persistence.publishInitialDraftMatch).not.toHaveBeenCalled();
+      });
+
+      it("restores the durable run's format during conflict recovery so a stale picker choice does not block relaunch", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        const initialRun = runBetweenMatches();  // format: "run"
+        await resumeSubmitted(initialRun);
+
+        // The player had previously picked Single Match on the format picker (stale).
+        useDraftStore.getState().setRunFormat("single");
+        expect(useDraftStore.getState().runFormat).toBe("single");
+
+        useDraftStore.getState().editSubmittedDeck();
+        wasm.export_local_fifo_session
+          .mockReturnValueOnce("session-to-flush")
+          .mockReturnValueOnce("session-deck-A")
+          .mockReturnValueOnce("session-deck-B")
+          .mockReturnValueOnce("session-deck-B");
+        persistence.persistDraftDeckRevision.mockRejectedValueOnce(new Error("quota"));
+        const deckB = await submitRevision();
+        warn.mockRestore();
+
+        expect(useDraftStore.getState()).toMatchObject({
+          phase: "playing",
+          view: { submitted_main_deck: deckB },
+          pendingDeckRevision: expect.objectContaining({ returnPhase: "playing", expectedRun: initialRun }),
+          runFormat: "single",
+        });
+
+        // Tab B's durable run is Full Run; Tab A still holds Single Match.
+        const tabBRun: DraftRunState = {
+          ...initialRun,
+          format: "run",
+          results: [...initialRun.results, { gameId: "tab-b-game-2", result: "loss" }],
+          usedBotSeats: [1, 2],
+          lastOpponentSeat: 2,
+          playerDeck: SUBMITTED,
+        };
+        persistence.loadQuickDraftSession.mockResolvedValueOnce({
+          sessionJson: "session-deck-A",
+          mainDeck: SUBMITTED,
+          landCounts: {},
+          poolSortMode: "color",
+          poolPanelOpen: true,
+          workspace: useDraftStore.getState().workspaceState!,
+          deckRevision: 1,
+        });
+        persistence.persistDraftDeckRevision.mockResolvedValueOnce({
+          status: "conflict",
+          reason: "pending-match",
+          currentRun: tabBRun,
+        });
+        wasm.import_local_fifo_session.mockReturnValueOnce({
+          owner: 14,
+          view: submittedView({ submitted_main_deck: SUBMITTED }),
+        });
+
+        // Next Match conflict-rejects, but reconciliation restores runFormat from the durable run,
+        // so the next retry can relaunch using the saved format instead of the stale picker choice.
+        await expect(useDraftStore.getState().launchNextMatch(vi.fn())).rejects.toThrow();
+        expect(useDraftStore.getState().runFormat).toBe("run");
+        expect(useDraftStore.getState().runState).toEqual(tabBRun);
+        warn.mockRestore();
+      });
+
+      it("keeps an accepted revision pending when saving fails, flushes session+run before launch, and retains it after settle and reload", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        const stored = runBetweenMatches();
+        let persistedSessionJson = "session-deck-A";
+        let persistedWorkspace = undefined as unknown;
+        let persistedRun: DraftRunState = stored;
+
+        await resumeSubmitted(stored);
+        useDraftStore.getState().editSubmittedDeck();
+
+        // First revision write fails (transient quota error).
+        wasm.export_local_fifo_session
+          .mockReturnValueOnce("session-deck-A")
+          .mockReturnValueOnce("session-deck-B")
+          .mockReturnValueOnce("session-deck-B")
+          .mockReturnValueOnce("session-deck-B");
+        persistence.persistDraftDeckRevision.mockRejectedValueOnce(new Error("quota"));
+        const revised = await submitRevision();
+
+        expect(warn).toHaveBeenCalledWith("[persistDraftDeckRevision] failed:", expect.any(Error));
+        warn.mockRestore();
+        expect(useDraftStore.getState()).toMatchObject({
+          phase: "playing",
+          pendingDeckRevision: { returnPhase: "playing", expectedRun: stored },
+        });
+
+        // If retry during launchNextMatch ALSO fails, no match is published and pending revision survives.
+        persistence.persistDraftDeckRevision.mockRejectedValueOnce(new Error("still full"));
+        await expect(useDraftStore.getState().launchNextMatch(vi.fn())).rejects.toThrow("still full");
+        expect(persistence.publishStagedDraftMatch).not.toHaveBeenCalled();
+        expect(useDraftStore.getState().pendingDeckRevision).not.toBeNull();
+
+        // Storage recovers: launchNextMatch persists session B + workspace B + run B together BEFORE publishing.
+        persistence.persistDraftDeckRevision.mockImplementationOnce(async (input) => {
+          persistedSessionJson = input.sessionJson;
+          persistedWorkspace = input.snapshot.workspace;
+          persistedRun = { ...input.expectedRun!, playerDeck: input.deck.playerDeck, companion: input.deck.companion };
+          return { status: "saved", run: persistedRun, deckRevision: 1 };
+        });
+        persistence.loadDraftRun.mockImplementation(async () => persistedRun);
+        persistence.publishStagedDraftMatch.mockImplementationOnce(async (input: { run?: DraftRunState }) => {
+          if (input.run) persistedRun = input.run;
+        });
+        wasm.local_fifo_bot_deck.mockReturnValue({ main_deck: ["Opponent"], lands: {} });
+
+        await useDraftStore.getState().launchNextMatch(vi.fn());
+        expect(useDraftStore.getState().pendingDeckRevision).toBeNull();
+        expect(persistedSessionJson).toBe("session-deck-B");
+        expect(persistedRun.playerDeck).toEqual(revised);
+        expect(persistence.publishStagedDraftMatch).toHaveBeenCalledWith(expect.objectContaining({
+          run: expect.objectContaining({ playerDeck: revised, results: [finishedMatch] }),
+        }));
+
+        // Match settles (activeMatch cleared, second result appended).
+        const { activeMatch: _settledMatch, ...withoutActive } = persistedRun;
+        persistedRun = {
+          ...withoutActive,
+          results: [...persistedRun.results, { gameId: "g2", result: "win" }],
+        };
+
+        // Reload: resume restores the DURABLY SAVED session B alongside settled run B.
+        persistence.inspectActiveQuickDraftLifecycle.mockResolvedValue({
+          id: "fifo-draft", setCode: "TST", difficulty: 2, phase: "playing", pickCount: 2,
+          updatedAt: Date.now(), localFifoSessionId: LOCAL_FIFO_SESSION_ID, runFormat: "run",
+        });
+        persistence.loadQuickDraftSession.mockResolvedValue({
+          sessionJson: persistedSessionJson, mainDeck: revised, landCounts: { Swamp: 1 },
+          poolSortMode: "color", poolPanelOpen: true, workspace: persistedWorkspace as never,
+        });
+        let restoredView = submittedView();
+        wasm.import_local_fifo_session.mockImplementationOnce((json: string) => {
+          restoredView = submittedView({ submitted_main_deck: json === "session-deck-B" ? revised : SUBMITTED });
+          return { owner: 11, view: restoredView };
+        });
+        wasm.local_fifo_set_llm_drafting.mockImplementationOnce(() => restoredView);
+        expect(await useDraftStore.getState().resumeDraft()).toMatchObject({ status: "resumed" });
+
+        // Launch the FOLLOWING match after reload: MUST still use deck B, never revert to deck A!
+        persistence.publishStagedDraftMatch.mockClear();
+        await useDraftStore.getState().launchNextMatch(vi.fn());
+        expect(persistence.publishStagedDraftMatch).toHaveBeenCalledWith(expect.objectContaining({
+          run: expect.objectContaining({ playerDeck: revised }),
+          payload: expect.objectContaining({ player: expect.objectContaining({ main_deck: revised }) }),
+        }));
+      });
+
+      it("discards an edit back to the submitted deck, and never writes storage while editing or discarding", async () => {
+        await resumeSubmitted(null);
+        const submitted = useDraftStore.getState().workspaceState!;
+        persistence.persistQuickDraftSnapshot.mockClear();
+
+        useDraftStore.getState().editSubmittedDeck();
+        useDraftStore.getState().setWorkspacePlacement("human", { zone: "sideboard", row: 0, column: 0, order: 0 });
+        await settleTimers();
+        expect(persistence.persistQuickDraftSnapshot).not.toHaveBeenCalled();
+
+        useDraftStore.getState().discardDeckEdit();
+        await settleTimers();
+        expect(persistence.persistQuickDraftSnapshot).not.toHaveBeenCalled();
+        expect(useDraftStore.getState()).toMatchObject({
+          phase: "launching", submittedDeckEdit: null, workspaceState: { placements: submitted.placements },
+        });
+        expect(wasm.local_fifo_submit_deck).not.toHaveBeenCalled();
+      });
+
+      it("editing or discarding in a stale pre-match tab preserves another tab's newer session and relaunches its staged match after reload", async () => {
+        // Tab A resumes submitted deck A at FormatPicker and opens Edit Deck.
+        await resumeSubmitted(null);
+        useDraftStore.getState().editSubmittedDeck();
+        persistence.persistQuickDraftSnapshot.mockClear();
+
+        // Tab B submits deck B (revision 1) and starts Match 1 (staged run with activeMatch).
+        const deckB = ["Forest", "Elf", "Swamp"];
+        const tabBWorkspace = useDraftStore.getState().workspaceState!;
+        const durableSession = {
+          sessionJson: "session-deck-B",
+          mainDeck: deckB,
+          landCounts: { Swamp: 1 },
+          poolSortMode: "color" as const,
+          poolPanelOpen: true,
+          workspace: tabBWorkspace,
+          deckRevision: 1,
+        };
+        const tabBRun: DraftRunState = {
+          format: "run",
+          results: [],
+          playerDeck: deckB,
+          opponentDeck: ["Opponent"],
+          usedBotSeats: [1],
+          lastOpponentSeat: 1,
+          activeMatch: {
+            draftId: "fifo-draft", gameId: "tab-b-match-1", format: "run",
+            resultCountAtLaunch: 0, botSeat: 1, opponentDeck: ["Opponent"],
+          },
+        };
+        const tabBMeta: ActiveQuickDraftMeta = {
+          id: "fifo-draft", setCode: "TST", difficulty: 2, phase: "playing", pickCount: 2,
+          updatedAt: Date.now(), localFifoSessionId: LOCAL_FIFO_SESSION_ID, runFormat: "run",
+          currentGameId: "tab-b-match-1",
+        };
+
+        // Tab A moves a card while editing, lets autosave finish, then discards and lets autosave finish.
+        useDraftStore.getState().setWorkspacePlacement("human", { zone: "sideboard", row: 0, column: 0, order: 0 });
+        await settleTimers();
+        useDraftStore.getState().discardDeckEdit();
+        await settleTimers();
+        expect(persistence.persistQuickDraftSnapshot).not.toHaveBeenCalled();
+
+        // Even if stale Tab A later triggers a launching snapshot (e.g., changing run format),
+        // it passes the durable revision guard so quickDraftPersistence refuses to clobber Tab B.
+        useDraftStore.getState().setRunFormat("bo3");
+        await settleTimers();
+        expect(persistence.persistQuickDraftSnapshot).toHaveBeenCalledWith(
+          "fifo-draft",
+          expect.any(String),
+          expect.objectContaining({
+            phase: "launching",
+            deckRevision: 0,
+            expectedDeckRevision: 0,
+            rejectIfRunStarted: true,
+          }),
+          expect.any(Object),
+        );
+
+        // Reload Draft: Tab B's session B, staged run B, and playing meta are intact.
+        persistence.inspectActiveQuickDraftLifecycle.mockResolvedValue(tabBMeta);
+        persistence.loadQuickDraftSession.mockResolvedValue(durableSession);
+        persistence.loadDraftRun.mockResolvedValue(tabBRun);
+        let resumedView = submittedView({ submitted_main_deck: deckB });
+        wasm.import_local_fifo_session.mockImplementationOnce((json: string) => {
+          resumedView = submittedView({ submitted_main_deck: json === "session-deck-B" ? deckB : SUBMITTED });
+          return { owner: 15, view: resumedView };
+        });
+        wasm.local_fifo_set_llm_drafting.mockImplementationOnce(() => resumedView);
+        expect(await useDraftStore.getState().resumeDraft()).toMatchObject({ status: "resumed" });
+        expect(useDraftStore.getState()).toMatchObject({
+          phase: "playing",
+          durableDeckRevision: 1,
+          view: { submitted_main_deck: deckB },
+        });
+
+        // Relaunching the staged match from Draft succeeds with Tab B's deck B.
+        const navigate = vi.fn();
+        await useDraftStore.getState().launchNextMatch(navigate);
+        expect(navigate).toHaveBeenCalledOnce();
+        expect(persistence.publishStagedDraftMatch).toHaveBeenCalledWith(expect.objectContaining({
+          gameId: "tab-b-match-1",
+          payload: expect.objectContaining({ player: expect.objectContaining({ main_deck: deckB }) }),
+        }));
+      });
+
+      it("keeps the edit open when the engine refuses the revision", async () => {
+        await resumeSubmitted(runBetweenMatches());
+        useDraftStore.getState().editSubmittedDeck();
+        wasm.local_fifo_submit_deck.mockImplementation(() => { throw new Error("minimum is 40"); });
+        await expect(useDraftStore.getState().submitDeck()).rejects.toThrow("minimum is 40");
+        expect(useDraftStore.getState()).toMatchObject({
+          phase: "deckbuilding", submittedDeckEdit: { returnPhase: "playing" }, runState: { playerDeck: SUBMITTED },
+        });
+        expect(persistence.persistDraftDeckRevision).not.toHaveBeenCalled();
+        wasm.local_fifo_submit_deck.mockReset();
+      });
+
+      it("reopens nothing while a launched match awaits its result, or once the engine is closed", async () => {
+        const staged: DraftRunState = {
+          ...runBetweenMatches(),
+          activeMatch: {
+            draftId: "fifo-draft", gameId: "staged", format: "run", resultCountAtLaunch: 1,
+            botSeat: 1, opponentDeck: ["Opponent"],
+          },
+        };
+        await resumeSubmitted(staged);
+        useDraftStore.getState().editSubmittedDeck();
+        expect(useDraftStore.getState().phase).toBe("playing");
+
+        await resumeSubmitted(null, submittedView({ deck_submission_open: false }));
+        useDraftStore.getState().editSubmittedDeck();
+        expect(useDraftStore.getState().phase).toBe("launching");
+      });
+    });
+
+    it("reads_the_pick_log_through_its_owner", async () => {
+      await resumeFifo();
+      const log = [{ pack_number: 0, pick_number: 0, offered: [card("a")], picked_card_instance_ids: ["a"] }];
+      wasm.local_fifo_pick_log.mockReturnValue(log);
+      await expect(useDraftStore.getState().loadPickLog()).resolves.toEqual(log);
+      expect(wasm.local_fifo_pick_log).toHaveBeenCalledExactlyOnceWith(7);
     });
 
     it.each([false, true])("freezes the accepted deck through a stale workspace and checks retry rows (next=%s)", async (next) => {

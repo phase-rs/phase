@@ -239,6 +239,48 @@ test("Quick Draft keeps both card lists usable and Submit reachable in a short d
   await expect(submit).toBeInViewport({ ratio: 1 });
 });
 
+test("a solo Quick Draft samples hands, reviews its picks and revises its deck after submission", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startBuilder(page, "Quick Draft", "mouse");
+  await addForests(page, 40);
+
+  // CR 103.5: seven cards; a mulligan draws seven and puts one on the bottom.
+  await page.getByRole("button", { name: "Sample Hand", exact: true }).click();
+  const sample = page.getByRole("dialog", { name: "Sample opening hand" });
+  const hand = sample.getByRole("list", { name: "Sample hand" }).getByRole("listitem");
+  await expect(hand).toHaveCount(7);
+  await sample.getByRole("button", { name: "Mulligan", exact: true }).click();
+  await sample.getByRole("button", { name: "Put Forest on the bottom", exact: true }).first().click();
+  await expect(sample.getByRole("status")).toHaveText("6 in hand, 34 in library");
+  await sample.getByRole("button", { name: "Draw a card", exact: true }).click();
+  await expect(hand).toHaveCount(7);
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Pick Log", exact: true }).click();
+  const log = page.getByRole("dialog", { name: "Draft pick log" });
+  await expect(log.getByRole("option")).toHaveCount(CARDS_PER_BOOSTER * 3);
+  const firstPack = log.getByRole("list", { name: "Pack 1, pick 1" });
+  await expect(firstPack.getByRole("listitem")).toHaveCount(CARDS_PER_BOOSTER);
+  await expect(firstPack.locator("[data-picked]")).toContainText("Picked");
+  await expect(firstPack.locator("[data-picked]").getByText(NONBASIC, { exact: true })
+    .or(firstPack.locator("[data-picked]").getByRole("img", { name: NONBASIC }))).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Submit Deck", exact: true }).click();
+  await page.getByRole("button", { name: "Edit Deck", exact: true }).click();
+  await addForests(page, 1);
+  await page.getByRole("button", { name: "Submit Deck", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Start Match", exact: true })).toBeVisible();
+
+  // Leaving an edit keeps the 41 cards submitted last.
+  await page.getByRole("button", { name: "Edit Deck", exact: true }).click();
+  await addForests(page, 1);
+  await expect(page.locator("[data-deck-status]").first()).toContainText("42 / 40 cards");
+  await page.getByRole("button", { name: "Keep submitted deck", exact: true }).click();
+  await page.getByRole("button", { name: "Edit Deck", exact: true }).click();
+  await expect(page.locator("[data-deck-status]").first()).toContainText("41 / 40 cards");
+});
+
 test("Sealed desktop drag holds the card under the mouse and lands that exact copy in the Deck", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await startBuilder(page, "Sealed", "mouse");
@@ -635,11 +677,21 @@ test("Sealed Inspector layout inspects the hovered card, filters from its rail a
   await row.click();
   await expect(row).toHaveCount(0);
 
-  // The filter rail narrows the Pool board through the engine, and Reset restores it.
+  // The filter rail narrows the Pool board through the engine, by name or by
+  // type line, and Reset restores it.
   const before = await pool.locator("[data-instance-id]").count();
-  await filters.getByRole("searchbox", { name: "Search card names" }).fill(NONBASIC);
+  const search = filters.getByRole("searchbox", { name: "Search names, types and rules text" });
+  const lands = pool.locator("[data-instance-id]").filter({ has: page.getByRole("img", { name: NONBASIC, exact: true }) });
+  for (const query of [NONBASIC, "land"]) {
+    await search.fill(query);
+    await expect.poll(() => pool.locator("[data-instance-id]").count()).toBeLessThan(before);
+    await expect(lands.first()).toBeVisible();
+    expect(await lands.count()).toBe(await pool.locator("[data-instance-id]").count());
+    await search.fill("");
+    await expect.poll(() => pool.locator("[data-instance-id]").count()).toBe(before);
+  }
+  await search.fill(NONBASIC);
   await expect.poll(() => pool.locator("[data-instance-id]").count()).toBeLessThan(before);
-  await expect(pool.locator("[data-instance-id]").first().getByRole("img", { name: NONBASIC, exact: true })).toBeVisible();
   await filters.getByRole("button", { name: "Reset", exact: true }).click();
   await expect.poll(() => pool.locator("[data-instance-id]").count()).toBe(before);
   const draftPage = page.locator(".shell-content > .menu-scene").filter({ has: inspector });

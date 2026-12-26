@@ -141,6 +141,7 @@ const NESTED_DRAFT_SECRET_KEYS: &[&str] = &[
     "current_pack",
     "booster_pack_pool",
     "submitted_decks",
+    "pick_log",
 ];
 
 /// Private deck and authority fields on both launch descriptor shapes.
@@ -478,6 +479,7 @@ mod tests {
             "draft_code": "ABC123",
             "config": { "rng_seed": 42, "pod_size": 8 },
             "packs_by_seat": [[{"card_id": "secret-pack"}]],
+            "pick_log": [{"pack_number": 0, "pick_number": 0, "offered_card_instance_ids": ["c1"], "picked_card_instance_ids": ["c1"]}],
             "status": "Drafting"
         });
         let raw = serde_json::json!({
@@ -494,6 +496,7 @@ mod tests {
             serde_json::from_str(parsed["draftSessionJson"].as_str().unwrap()).unwrap();
         assert_eq!(nested_out["config"]["rng_seed"], 0);
         assert!(nested_out.get("packs_by_seat").is_none());
+        assert!(nested_out.get("pick_log").is_none());
         assert_eq!(nested_out["status"], "Drafting");
     }
 
@@ -629,6 +632,7 @@ mod tests {
                 "draft_code": "ABC123",
                 "config": { "rng_seed": 42, "pod_size": 8 },
                 "packs_by_seat": [[{"card_id": "secret-pack"}]],
+                "pick_log": [{"pack_number": 0, "pick_number": 0, "offered_card_instance_ids": ["c1"], "picked_card_instance_ids": ["c1"]}],
                 "status": "Drafting"
             },
             "seatTokens": { "0": "host-secret" }
@@ -642,6 +646,7 @@ mod tests {
         let nested_out = &parsed["draftSessionJson"];
         assert_eq!(nested_out["config"]["rng_seed"], 0);
         assert!(nested_out.get("packs_by_seat").is_none());
+        assert!(nested_out.get("pick_log").is_none());
         // Untouched fields survive, and the field keeps the shape it arrived in.
         assert_eq!(nested_out["status"], "Drafting");
         assert_eq!(nested_out["config"]["pod_size"], 8);

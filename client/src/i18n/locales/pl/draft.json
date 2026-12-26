@@ -317,7 +317,7 @@
     "stacks": { "rail": "Podsumowanie talii", "otherLands": "Inne krainy" },
     "filters": {
       "label": "Filtry",
-      "search": "Szukaj nazw kart",
+      "search": "Szukaj nazw, typów i tekstu zasad",
       "colors": "Kolory",
       "types": "Typy",
       "rarities": "Rzadkości",
@@ -416,6 +416,7 @@
     "basicLand": "Ziemia podstawowa",
     "total": "Razem",
     "suggestDeck": "Zaproponuj talię",
+    "keepSubmittedDeck": "Zachowaj zatwierdzoną talię",
     "submitDeck": "Zatwierdź talię",
     "validationTitle": "Talia wymaga uwagi",
     "submitFailed": "Nie można zatwierdzić talii",
@@ -679,6 +680,36 @@
     "optional": "(opcjonalnie)",
     "roomNameHelp": "Wyświetlana graczom przeglądającym poczekalnię.",
     "roomNamePlaceholder": "np. Piątkowy wieczór Cube"
+  },
+  "sampleHand": {
+    "open": "Próbna ręka",
+    "title": "Próbna ręka początkowa",
+    "hand": "Próbna ręka",
+    "newHand": "Nowa ręka",
+    "mulligan": "Mulligan",
+    "draw": "Dobierz kartę",
+    "chooseBottom_one": "Wybierz {{count}} kartę, którą położysz na spodzie biblioteki.",
+    "chooseBottom_few": "Wybierz {{count}} karty, które położysz na spodzie biblioteki.",
+    "chooseBottom_many": "Wybierz {{count}} kart, które położysz na spodzie biblioteki.",
+    "chooseBottom_other": "Wybierz {{count}} karty, które położysz na spodzie biblioteki.",
+    "bottomCard": "Połóż {{name}} na spodzie",
+    "summary": "{{hand}} w ręce, {{library}} w bibliotece",
+    "unavailable": "Próbne ręce są teraz niedostępne."
+  },
+  "pickLog": {
+    "open": "Dziennik wyborów",
+    "title": "Dziennik wyborów z draftu",
+    "pick": "Booster {{pack}}, wybór {{pick}}",
+    "choose": "Wybór do przejrzenia",
+    "previous": "Poprzedni wybór",
+    "next": "Następny wybór",
+    "picked": "Wybrana",
+    "pending": "Wczytywanie twoich wyborów…",
+    "empty": "Nie zapisano wyborów z tego draftu.",
+    "unavailable": "Dziennik wyborów jest teraz niedostępny.",
+    "copy": "Kopiuj dziennik",
+    "copied": "Skopiowano",
+    "save": "Zapisz dziennik"
   },
   "podPhaseView": {
     "tournamentPairings": "Pary turniejowe",

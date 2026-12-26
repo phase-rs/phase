@@ -317,7 +317,7 @@
     "stacks": { "rail": "Deck-Übersicht", "otherLands": "Weitere Länder" },
     "filters": {
       "label": "Filter",
-      "search": "Kartennamen suchen",
+      "search": "Namen, Typen und Regeltext durchsuchen",
       "colors": "Farben",
       "types": "Typen",
       "rarities": "Seltenheiten",
@@ -416,6 +416,7 @@
     "basicLand": "Standardland",
     "total": "Gesamt",
     "suggestDeck": "Deck vorschlagen",
+    "keepSubmittedDeck": "Eingereichtes Deck behalten",
     "submitDeck": "Deck einreichen",
     "validationTitle": "Das Deck benötigt Aufmerksamkeit",
     "submitFailed": "Deck konnte nicht eingereicht werden",
@@ -679,6 +680,36 @@
     "optional": "(optional)",
     "roomNameHelp": "Wird Spielern angezeigt, die die Lobby durchsuchen.",
     "roomNamePlaceholder": "z. B. Freitagabend-Cube"
+  },
+  "sampleHand": {
+    "open": "Probehand",
+    "title": "Starthand testen",
+    "hand": "Probehand",
+    "newHand": "Neue Hand",
+    "mulligan": "Mulligan",
+    "draw": "Karte ziehen",
+    "chooseBottom_one": "Wähle {{count}} Karte, die du unter deine Bibliothek legst.",
+    "chooseBottom_few": "Wähle {{count}} Karten, die du unter deine Bibliothek legst.",
+    "chooseBottom_many": "Wähle {{count}} Karten, die du unter deine Bibliothek legst.",
+    "chooseBottom_other": "Wähle {{count}} Karten, die du unter deine Bibliothek legst.",
+    "bottomCard": "{{name}} unter die Bibliothek legen",
+    "summary": "{{hand}} auf der Hand, {{library}} in der Bibliothek",
+    "unavailable": "Probehände sind derzeit nicht verfügbar."
+  },
+  "pickLog": {
+    "open": "Pick-Protokoll",
+    "title": "Pick-Protokoll des Drafts",
+    "pick": "Booster {{pack}}, Pick {{pick}}",
+    "choose": "Pick auswählen",
+    "previous": "Vorheriger Pick",
+    "next": "Nächster Pick",
+    "picked": "Gewählt",
+    "pending": "Deine Picks werden gelesen…",
+    "empty": "Für diesen Draft wurden keine Picks aufgezeichnet.",
+    "unavailable": "Das Pick-Protokoll ist derzeit nicht verfügbar.",
+    "copy": "Protokoll kopieren",
+    "copied": "Kopiert",
+    "save": "Protokoll speichern"
   },
   "podPhaseView": {
     "tournamentPairings": "Turnierpaarungen",

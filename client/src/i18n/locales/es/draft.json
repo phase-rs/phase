@@ -317,7 +317,7 @@
     "stacks": { "rail": "Resumen del mazo", "otherLands": "Otras tierras" },
     "filters": {
       "label": "Filtros",
-      "search": "Buscar nombres de cartas",
+      "search": "Buscar nombres, tipos y texto de reglas",
       "colors": "Colores",
       "types": "Tipos",
       "rarities": "Rarezas",
@@ -416,6 +416,7 @@
     "basicLand": "Tierra básica",
     "total": "Total",
     "suggestDeck": "Sugerir mazo",
+    "keepSubmittedDeck": "Conservar el mazo enviado",
     "submitDeck": "Enviar mazo",
     "validationTitle": "El mazo necesita atención",
     "submitFailed": "No se pudo enviar el mazo",
@@ -679,6 +680,36 @@
     "optional": "(opcional)",
     "roomNameHelp": "Se muestra a los jugadores que exploran la sala de espera.",
     "roomNamePlaceholder": "p. ej. Cube del viernes por la noche"
+  },
+  "sampleHand": {
+    "open": "Mano de prueba",
+    "title": "Mano inicial de prueba",
+    "hand": "Mano de prueba",
+    "newHand": "Nueva mano",
+    "mulligan": "Mulligan",
+    "draw": "Robar una carta",
+    "chooseBottom_one": "Elige {{count}} carta para ponerla en el fondo de tu biblioteca.",
+    "chooseBottom_few": "Elige {{count}} cartas para ponerlas en el fondo de tu biblioteca.",
+    "chooseBottom_many": "Elige {{count}} cartas para ponerlas en el fondo de tu biblioteca.",
+    "chooseBottom_other": "Elige {{count}} cartas para ponerlas en el fondo de tu biblioteca.",
+    "bottomCard": "Poner {{name}} en el fondo",
+    "summary": "{{hand}} en la mano, {{library}} en la biblioteca",
+    "unavailable": "Las manos de prueba no están disponibles ahora."
+  },
+  "pickLog": {
+    "open": "Registro de elecciones",
+    "title": "Registro de elecciones del draft",
+    "pick": "Sobre {{pack}}, elección {{pick}}",
+    "choose": "Elección a revisar",
+    "previous": "Elección anterior",
+    "next": "Elección siguiente",
+    "picked": "Elegida",
+    "pending": "Leyendo tus elecciones…",
+    "empty": "No se registraron elecciones en este draft.",
+    "unavailable": "El registro de elecciones no está disponible ahora.",
+    "copy": "Copiar registro",
+    "copied": "Copiado",
+    "save": "Guardar registro"
   },
   "podPhaseView": {
     "tournamentPairings": "Emparejamientos del torneo",

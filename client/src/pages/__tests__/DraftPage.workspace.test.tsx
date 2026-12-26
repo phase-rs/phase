@@ -195,7 +195,8 @@ vi.mock("../../components/draft/workspace/workspacePreferences", async (importOr
   return { ...actual, setArrivingCardBoardPreferences: arrivingPreferences };
 });
 
-import { useDraftStore } from "../../stores/draftStore";
+import { useDraftStore, type DraftPhase } from "../../stores/draftStore";
+import type { DraftRunState } from "../../services/quickDraftPersistence";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { DraftPage } from "../DraftPage";
 
@@ -448,6 +449,47 @@ describe("DraftPage local deckbuilding wiring", () => {
     expect(placements.g).toMatchObject({ zone: "deck", column: 1 });
     expect(placements.b.order).toBeLessThan(placements.a.order);
     expect(JSON.parse(localStorage.getItem(DRAFT_WORKSPACE_PREFERENCES_KEY)!).sideboard.order).toBe("name");
+  });
+
+  it.each([
+    ["launching", "Start Match", null],
+    ["playing", "Next Match", {
+      format: "run", results: [], playerDeck: ["Forest"], opponentDeck: ["Opponent"], usedBotSeats: [1],
+    }],
+  ] satisfies [DraftPhase, string, DraftRunState | null][])("reopens the submitted deck from %s and goes back without changes", async (phase, launch, run) => {
+    const pool = [card("forest", "Forest")];
+    wasm.start_quick_draft.mockReturnValue(started({
+      pool, distribution: "PickAndPass", status: "Complete", deck_submission_open: true, submitted_companion: "Lurrus",
+    }));
+    await act(async () => useDraftStore.getState().startDraft("pool", "TST", "Test", 2));
+    act(() => useDraftStore.setState({ phase, runState: run }));
+    render(<MemoryRouter><DraftPage /></MemoryRouter>);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit Deck" }));
+    expect(screen.getByTestId("limited-deck-builder")).toBeInTheDocument();
+    expect(captured.local!.initialCompanion).toBe("Lurrus");
+    expect(captured.local!.loadPickLog).toBeDefined();
+
+    act(() => captured.local!.onKeepSubmittedDeck!());
+    expect(screen.getByRole("button", { name: launch })).toBeEnabled();
+  });
+
+  it("offers no deck edit where the engine takes no submission", async () => {
+    wasm.start_quick_draft.mockReturnValue(started({ status: "Complete", deck_submission_open: false }));
+    await act(async () => useDraftStore.getState().startDraft("pool", "TST", "Test", 2));
+    act(() => useDraftStore.setState({ phase: "launching" }));
+    render(<MemoryRouter><DraftPage /></MemoryRouter>);
+    expect(screen.getByRole("button", { name: "Start Match" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit Deck" })).toBeNull();
+  });
+
+  it("offers a Sealed event no pick log, and a first build nothing to go back to", async () => {
+    wasm.start_sealed_draft.mockReturnValue(view({ kind: "Sealed", distribution: "AllAtOnce", status: "Deckbuilding" }));
+    await act(async () => useDraftStore.getState().startSealedDraft("pool", "TST", "Test", 2));
+    act(() => useDraftStore.getState().completeSealedOpening());
+    render(<MemoryRouter><DraftPage /></MemoryRouter>);
+    expect(captured.local!.loadPickLog).toBeUndefined();
+    expect(captured.local!.onKeepSubmittedDeck).toBeUndefined();
   });
 
   it("shows a strict Bo3 launch reason, keeps the choice, and allows a later legal retry", async () => {

@@ -672,6 +672,9 @@ pub struct DraftWorkspaceDeckAnalysis {
     pub stack_counts: Vec<(usize, usize)>,
     /// Arrangement input only. Never part of the physical pool.
     pub virtual_spells: Vec<DraftCardInstance>,
+    /// Projected main-deck copies (physical and virtual) ready for sample-hand
+    /// goldfishing so the frontend never reconstructs a deck from partitions.
+    pub sample_deck: Vec<crate::sample_hand::SampleDeckCard>,
 }
 
 /// The builder's type rows, in display order.
@@ -856,12 +859,37 @@ pub fn analyze_workspace_deck(
         })
         .collect();
 
+    let sample_deck = request
+        .physical_deck
+        .iter()
+        .map(|card| crate::sample_hand::SampleDeckCard {
+            instance_id: card.instance_id.clone(),
+            name: card.name.clone(),
+            set_code: Some(card.set_code.clone()),
+            collector_number: Some(card.collector_number.clone()),
+            printing: card.printing.clone(),
+        })
+        .chain(
+            request
+                .virtual_deck
+                .iter()
+                .map(|copy| crate::sample_hand::SampleDeckCard {
+                    instance_id: copy.instance_id.clone(),
+                    name: copy.name.clone(),
+                    set_code: None,
+                    collector_number: None,
+                    printing: None,
+                }),
+        )
+        .collect();
+
     DraftWorkspaceDeckAnalysis {
         additions,
         total: deck.len(),
         basic_land_count: basic_land_ids.len(),
         stack_counts: stack_counts.into_iter().collect(),
         virtual_spells,
+        sample_deck,
         basic_land_ids,
         nonbasic_physical_deck_ids,
         removable_virtual_ids,
