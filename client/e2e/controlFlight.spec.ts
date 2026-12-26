@@ -53,7 +53,7 @@ async function pauseClock(page: Page) {
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
 }
 
-test("a press at the landing tile ends the control flight and the click shows selection", async ({ page }) => {
+test("a press just after take-off keeps the landing tile under the pointer until the click", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.clock.install();
@@ -61,7 +61,6 @@ test("a press at the landing tile ends the control flight and the click shows se
     database,
     playerCount: 2,
     yourPlayer: 0,
-    // Long enough that the copy is still in the air when the click lands.
     preferences: {
       animationSpeedMultiplier: 2,
       pacingMultipliers: { effects: 2, combat: 1, banners: 1 },
@@ -79,10 +78,8 @@ test("a press at the landing tile ends the control flight and the click shows se
   const copy = page.locator("[data-control-cross]");
   await expect.poll(async () => {
     await page.clock.runFor(16);
-    return copy.count();
-  }, { intervals: [20], timeout: 15_000, message: "the control-cross copy never took off" }).toBe(1);
-  await page.clock.runFor(200);
-  await expect(copy, "the copy is still in the air").toHaveCount(1);
+    return await copy.count() === 1 && await tile.evaluate((node) => node.style.transform.includes("translate3d"));
+  }, { intervals: [20], timeout: 15_000, message: "the flight and the board glide never overlapped" }).toBe(true);
   await expect(tile).toHaveAttribute("data-control-crossing", /^.*$/);
 
   const box = await tile.boundingBox();
@@ -91,6 +88,8 @@ test("a press at the landing tile ends the control flight and the click shows se
   await page.mouse.down();
   await expect(copy).toHaveCount(0);
   await expect(tile).not.toHaveAttribute("data-control-crossing");
+  await expect(tile).toHaveAttribute("data-control-still", "");
+  await page.clock.runFor(16);
   await page.mouse.up();
 
   // The pick is the board's own selection ring on the landing tile.

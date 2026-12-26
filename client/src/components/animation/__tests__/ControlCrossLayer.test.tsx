@@ -89,6 +89,7 @@ function Tile({ id, top = (seat) => 500 - seat * 200, grouped, held, tapAngle, a
 }
 
 const tile = (id: ObjectId = 1) => document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!;
+const glide = "translate3d(0px, 150px, 0px)";
 const flights = () => document.querySelectorAll<HTMLElement>("[data-control-cross]");
 const glows = () => document.querySelectorAll<HTMLElement>("[data-control-glow]");
 const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -351,7 +352,7 @@ describe("ControlCrossLayer", () => {
     expect(glows()).toHaveLength(1);
   });
 
-  it("reveals the landing tile before its pointer press handler runs", () => {
+  it("reveals the landing tile before its pointer press handler runs", async () => {
     show(board(card(1, 0)));
     commit(board(card(1, 1)), [changed(1)]);
 
@@ -364,6 +365,7 @@ describe("ControlCrossLayer", () => {
     fireEvent.pointerDown(tile().querySelector("img")!);
     expect(pressed).toHaveReturnedWith(false);
     expect(flights()).toHaveLength(0);
+    await pass(16);
     expect(tile()).not.toHaveAttribute("data-control-still");
     const clicked = vi.fn();
     tile().addEventListener("click", clicked);
@@ -371,9 +373,7 @@ describe("ControlCrossLayer", () => {
     expect(clicked).toHaveBeenCalledOnce();
   });
 
-  it("unveils a card in a held seat when its flight ends", async () => {
-    show(board(card(1, 0)), [{ id: 1, held: true }]);
-    commit(board(card(1, 1)), [changed(1)]);
+  function holdSeatCopy() {
     const cover = document.createElement("div");
     cover.dataset.seatHold = "";
     // Seat fitting keeps the veil on its picture but removes the live lookup.
@@ -381,6 +381,36 @@ describe("ControlCrossLayer", () => {
     copy.removeAttribute("data-permanent-card");
     cover.append(copy);
     tile().parentElement!.after(cover);
+    return { copy, cover };
+  }
+
+  it.each(["the live tile", "a held seat copy"])("keeps the landing tile still after pressing %s during the glide", async (target) => {
+    const onCopy = target === "a held seat copy";
+    show(board(card(1, 0)), [{ id: 1, held: onCopy }]);
+    commit(board(card(1, 1)), [changed(1)]);
+    const landing = tile();
+    landing.style.transform = glide;
+    const pressed = onCopy ? holdSeatCopy().copy : landing;
+
+    fireEvent.pointerDown(pressed.querySelector("img")!);
+
+    expect(flights()).toHaveLength(0);
+    expect(pressed).not.toHaveAttribute("data-control-crossing");
+    expect(landing).not.toHaveAttribute("data-control-crossing");
+    expect(landing).toHaveAttribute("data-control-still");
+    await pass(100);
+    expect(landing).toHaveAttribute("data-control-still");
+    expect(glows()).toHaveLength(0);
+
+    landing.style.transform = "none";
+    await pass(16);
+    expect(landing).not.toHaveAttribute("data-control-still");
+  });
+
+  it("unveils a card in a held seat when its flight ends", async () => {
+    show(board(card(1, 0)), [{ id: 1, held: true }]);
+    commit(board(card(1, 1)), [changed(1)]);
+    const { cover, copy } = holdSeatCopy();
 
     await pass(100);
     expect(flights()).toHaveLength(1);
@@ -470,6 +500,31 @@ describe("ControlCrossLayer", () => {
 
       expectAtRest();
     });
+
+    it("releases a pressed tile even while the glide is still running", () => {
+      show(board(card(1, 0)));
+      commit(board(card(1, 1)), [changed(1)]);
+      const landing = tile();
+      landing.style.transform = glide;
+      fireEvent.pointerDown(landing);
+
+      act(() => stop());
+
+      expect(landing).not.toHaveAttribute("data-control-still");
+    });
+  });
+
+  it.each(["unmounting", "changing sides again"])("releases the pressed tile when %s", (ending) => {
+    const view = show(board(card(1, 0)));
+    commit(board(card(1, 1)), [changed(1)]);
+    const landing = tile();
+    landing.style.transform = glide;
+    fireEvent.pointerDown(landing);
+
+    if (ending === "unmounting") view.unmount();
+    else commit(board(card(1, 2)), [changed(1, 1, 2)]);
+
+    expect(landing).not.toHaveAttribute("data-control-still");
   });
 
   it("starts over when the card changes sides again", async () => {

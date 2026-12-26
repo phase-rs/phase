@@ -141,6 +141,15 @@ export function ControlCrossLayer() {
       const unveil = (tile: HTMLElement | null) => {
         if (tile?.getAttribute(CROSSING_ATTRIBUTE) === veil) tile.removeAttribute(CROSSING_ATTRIBUTE);
       };
+      let pressed = false;
+      const removeFlight = () => {
+        // A held seat can still show a picture of the tile after it has moved or been rebuilt.
+        for (const copy of document.querySelectorAll(`[data-seat-hold] ${veiled}`)) {
+          copy.removeAttribute(CROSSING_ATTRIBUTE);
+        }
+        window.removeEventListener("pointerdown", onPress, true);
+        layer.remove();
+      };
       /** Gives the tile back to the board. */
       const release = () => {
         unveil(held);
@@ -152,35 +161,39 @@ export function ControlCrossLayer() {
         end: () => {
           if (frame !== undefined) cancelAnimationFrame(frame);
           release();
-          // A held seat can still show a picture of the tile after it has moved or been rebuilt.
-          for (const copy of document.querySelectorAll(`[data-seat-hold] ${veiled}`)) {
-            copy.removeAttribute(CROSSING_ATTRIBUTE);
-          }
-          window.removeEventListener("pointerdown", onPress, true);
-          layer.remove();
+          if (!pressed) removeFlight();
           if (running.get(change.id) === effect) running.delete(change.id);
         },
       };
       const onPress = (event: PointerEvent) => {
         const target = event.target;
-        if (target instanceof Element && (held?.contains(target) || target.closest(veiled))) effect.end();
+        if (!(target instanceof Element) || !(held?.contains(target) || target.closest(veiled))) return;
+        pressed = true;
+        unveil(held);
+        removeFlight();
       };
       window.addEventListener("pointerdown", onPress, true);
       running.set(change.id, effect);
 
       const draw = (now: number) => {
         const current = permanentSurface(change.id);
-        if (current !== held) release();
-        // Before it is measured: the glide would otherwise stand in the pose.
-        held = current;
-        current?.setAttribute(STILL_ATTRIBUTE, "");
-        const to = current && tilePose(current);
-        if (!current || !to) {
+        // An attachment that left or moved no longer matches the picture in flight.
+        if (!current || attachedIds(useGameStore.getState().gameState, change.id) !== attached) {
           effect.end();
           return;
         }
-        // An attachment that left or moved no longer matches the picture in flight.
-        if (attachedIds(useGameStore.getState().gameState, change.id) !== attached) {
+        if (pressed) {
+          // Keep the pressed tile in place while the board's glide runs underneath.
+          if (current !== held || glided(current)) effect.end();
+          else frame = requestAnimationFrame(draw);
+          return;
+        }
+        if (current !== held) release();
+        // Before it is measured: the glide would otherwise stand in the pose.
+        held = current;
+        current.setAttribute(STILL_ATTRIBUTE, "");
+        const to = tilePose(current);
+        if (!to) {
           effect.end();
           return;
         }
