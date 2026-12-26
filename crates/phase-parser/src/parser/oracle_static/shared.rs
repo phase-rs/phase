@@ -1206,6 +1206,47 @@ pub(crate) fn collect_source_in_zones(
     }
 }
 
+/// CR 113.6b + CR 113.6c: separate the zones a printed gate says its ability
+/// functions in from the game-state condition it also states, for an ability
+/// whose definition carries the two apart (`ReplacementDefinition::active_zones`
+/// and its `condition`). A conjunct states zones when the source's zone alone
+/// decides it in every zone. A conjunct that mixes a zone test with a game-state
+/// test ("in your graveyard or it's your turn") is not split: it stays in the
+/// residual condition for the caller to accept or decline.
+///
+/// `None` when the stated zones contradict each other, so the ability would
+/// function nowhere.
+pub(crate) fn split_functional_zones(
+    condition: StaticCondition,
+) -> Option<(Vec<Zone>, Option<StaticCondition>)> {
+    let conjuncts = match condition {
+        StaticCondition::And { conditions } => conditions,
+        single => vec![single],
+    };
+    let (zone_statements, mut state): (Vec<_>, Vec<_>) =
+        conjuncts.into_iter().partition(|conjunct| {
+            Zone::ALL.iter().all(|&zone| {
+                source_zone_truth(conjunct, Some(zone)) != SourceZoneTruth::Undetermined
+            })
+        });
+    let residual = match state.len() {
+        0 => None,
+        1 => state.pop(),
+        _ => Some(StaticCondition::And { conditions: state }),
+    };
+    if zone_statements.is_empty() {
+        return Some((Vec::new(), residual));
+    }
+    let mut zones = Vec::new();
+    collect_source_in_zones(
+        &StaticCondition::And {
+            conditions: zone_statements,
+        },
+        &mut zones,
+    );
+    (!zones.is_empty()).then_some((zones, residual))
+}
+
 // An unqualified object type denotes a battlefield permanent. Keep the
 // default only if the properties allow it and name no other zone.
 pub(crate) fn properties_allow_only_battlefield(properties: &[FilterProp]) -> bool {

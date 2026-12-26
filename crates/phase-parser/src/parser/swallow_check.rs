@@ -36,6 +36,7 @@ use super::oracle_ir::doc::OracleItemIr;
 use super::oracle_ir::feature::{
     audit_units, history_for_unit, scope_to_unit, AuditUnit, ItemIdTracks, OracleSemanticFeature,
 };
+use super::oracle_nom::condition::parse_inner_condition;
 use super::oracle_nom::error::OracleError;
 use super::oracle_nom::primitives::{
     parse_loyalty_symbol_delta, scan_at_word_boundaries, scan_contains, scan_preceded,
@@ -43,6 +44,7 @@ use super::oracle_nom::primitives::{
 };
 use super::oracle_nom::quantity::parse_using_mana_produced_by_head;
 use super::oracle_nom::target::parse_supertype_word;
+use super::oracle_static::split_functional_zones;
 use super::oracle_target::{
     parse_block_history_clause, parse_block_pairing_clause, restricting_block_pairings,
     BlockPairingForm, CombatRelationSubjectWord,
@@ -255,8 +257,9 @@ pub(crate) fn check_swallowed_clauses(
         // self-reference. A dynamic-amount word inside the name ("Exile Twice
         // Upon a Time") is not rules text, so `detect_dynamic_qty` scans its
         // markers here (as `detect_combat_history_relation` always read this
-        // text); every other detector, and the probes inside
-        // `detect_dynamic_qty`, keep reading `cleaned`.
+        // text), and `detect_condition_as_long_as` reads a gate that names the
+        // card by its self-reference here; every other detector, and the other
+        // probes inside those two, keep reading `cleaned`.
         let name_normalized = strip_parens(
             &super::oracle_util::normalize_card_name_refs(fragment, card_name).to_ascii_lowercase(),
         );
@@ -276,7 +279,14 @@ pub(crate) fn check_swallowed_clauses(
             &mut found,
         );
         detect_condition_unless(&cleaned, fragment, &evidence, &mut found);
-        detect_condition_as_long_as(&cleaned, fragment, &evidence, &scoped, &mut found);
+        detect_condition_as_long_as(
+            &cleaned,
+            NameNormalized(&name_normalized),
+            fragment,
+            &evidence,
+            &scoped,
+            &mut found,
+        );
         detect_duration_this_turn(&cleaned, fragment, &evidence, &scoped, &mut found);
         let history = history_for_unit(history, &unit, result, tracks);
         detect_combat_history_relation(&name_normalized, fragment, &history, &mut found);
@@ -3513,7 +3523,8 @@ fn for_each_card_type_constraints_cover_all_for_each_markers(
 
 /// A unit's text with the card's own name collapsed to its self-reference
 /// (CR 201.5), lowercased and parenthetical-free. A distinct type so it cannot be
-/// passed where [`detect_dynamic_qty`] expects the cleaned or the original text.
+/// passed where [`detect_dynamic_qty`] or [`detect_condition_as_long_as`] expects
+/// the cleaned or the original text.
 #[derive(Clone, Copy)]
 struct NameNormalized<'a>(&'a str);
 
@@ -6232,6 +6243,7 @@ fn detect_condition_unless(
 /// static ability with a `condition` field).
 fn detect_condition_as_long_as(
     cleaned: &str,
+    name_normalized: NameNormalized<'_>,
     original: &str,
     evidence: &UnitEvidence,
     parsed: &ParsedAbilities,
@@ -6289,11 +6301,45 @@ fn detect_condition_as_long_as(
     if any_static_has_attached_subject_qualifier_grant(parsed) {
         return;
     }
+    if functional_zone_gate_is_declared(name_normalized, parsed) {
+        return;
+    }
     diagnostics.push(OracleDiagnostic::swallowed_clause(
         OracleSemanticFeature::ConditionAsLongAs.detector_label(),
         truncate(original, 140),
         swallowed_clause_gap(SwallowedAxis::Guard(GuardWord::AsLongAs), cleaned),
     ));
+}
+
+/// CR 113.6b: an "as long as [this card] is in [zone], " gate that says only where
+/// the ability functions is represented by a replacement's `active_zones`, not by a
+/// `condition`. Holds only for a unit that prints exactly one "as long as ", whose
+/// gate states nothing but zones, and whose replacement declares exactly those
+/// zones; any other non-empty `active_zones` proves nothing about this gate.
+fn functional_zone_gate_is_declared(text: NameNormalized<'_>, parsed: &ParsedAbilities) -> bool {
+    // allow-noncombinator: swallow detector marker count on classified text
+    if text.0.matches("as long as ").count() != 1 {
+        return false;
+    }
+    let Some((_, condition, _)) = text.0.lines().find_map(|line| {
+        scan_preceded(line, |input| {
+            preceded(
+                tag("as long as "),
+                terminated(parse_inner_condition, tag(", ")),
+            )
+            .parse(input)
+        })
+    }) else {
+        return false;
+    };
+    let Some((zones, None)) = split_functional_zones(condition) else {
+        return false;
+    };
+    !zones.is_empty()
+        && parsed
+            .replacements
+            .iter()
+            .any(|replacement| replacement.active_zones == zones)
 }
 
 /// CR 611.3a + CR 613: an inverted attached-subject grant
@@ -21380,5 +21426,71 @@ mod name_flip_vote_exemption_tests {
         let other = parse(&MANA_REFLECTION);
         assert!(audit_ran(&other));
         assert!(warns(&other, "DynamicQty"));
+    }
+}
+
+#[cfg(test)]
+mod functional_zone_gate_tests {
+    use super::*;
+    use crate::parser::oracle::parse_oracle_text;
+
+    const DEARLY_DEPARTED: &str = "Flying\nAs long as this creature is in your graveyard, each Human creature you control enters with an additional +1/+1 counter on it.";
+
+    fn dearly_departed() -> ParsedAbilities {
+        parse_oracle_text(
+            DEARLY_DEPARTED,
+            "Dearly Departed",
+            &["Flying".to_string()],
+            &["Creature".to_string()],
+            &["Spirit".to_string()],
+        )
+    }
+
+    /// CR 113.6b: the graveyard gate is represented by the replacement's
+    /// `active_zones`, so it is not reported as swallowed.
+    #[test]
+    fn zone_gate_carried_by_a_replacement_is_not_swallowed() {
+        let parsed = dearly_departed();
+        assert_eq!(parsed.replacements.len(), 1, "{:?}", parsed.replacements);
+        assert!(!any_ability_has_unimplemented(&parsed));
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+    }
+
+    /// CR 113.6b: only a replacement declaring exactly the printed gate's zones
+    /// represents it, and only when that gate is the unit's single "as long as".
+    #[test]
+    fn only_the_declared_zones_represent_the_gate() {
+        let parsed = dearly_departed();
+        let text = crate::parser::oracle_util::normalize_card_name_refs(
+            DEARLY_DEPARTED,
+            "Dearly Departed",
+        )
+        .to_ascii_lowercase();
+        let declared = |text: &str, zones: &[Zone]| {
+            let mut parsed = parsed.clone();
+            parsed.replacements[0].active_zones = zones.to_vec();
+            functional_zone_gate_is_declared(NameNormalized(text), &parsed)
+        };
+        assert!(functional_zone_gate_is_declared(
+            NameNormalized(&text),
+            &parsed
+        ));
+        assert!(declared(&text, &[Zone::Graveyard]));
+        assert!(!declared(&text, &[]));
+        assert!(!declared(&text, &[Zone::Exile]));
+        // Synthetic second clause: no printed card gates an enters-with line by zone and
+        // prints another "as long as". The nearest is Anger's "As long as this card is in
+        // your graveyard and you control a Mountain, creatures you control have haste."
+        // The declared zones say nothing about the second clause.
+        assert!(!declared(
+            &format!(
+                "{text}\nas long as you control a mountain, creatures you control have haste."
+            ),
+            &[Zone::Graveyard]
+        ));
     }
 }

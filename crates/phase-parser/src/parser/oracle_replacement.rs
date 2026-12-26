@@ -4658,6 +4658,8 @@ struct PeeledEntersWithGates<'a> {
     kicker_condition: Option<ReplacementCondition>,
     unless_outcome: EntersWithGate,
     leading_if_outcome: EntersWithGate,
+    /// CR 113.6b: the zones the sentence-initial gate says the ability functions in.
+    active_zones: Vec<Zone>,
     leading_gate: &'a str,
     work_text: &'a str,
 }
@@ -4673,12 +4675,17 @@ fn peel_enters_with_gates(text: &str) -> PeeledEntersWithGates<'_> {
     // CR 614.1c + CR 207.2c: peel a SENTENCE-INITIAL "[<ability word> — ]if/as
     // long as <game-state condition>, " gate (Adamant / Spell mastery / bare
     // leading conditional). Kicker lines arrive here as "it enters with …".
-    let (work_text, leading_if_outcome) = extract_enters_with_leading_if_gate(after_unless);
+    let LeadingEntersWithGate {
+        body: work_text,
+        active_zones,
+        state: leading_if_outcome,
+    } = extract_enters_with_leading_if_gate(after_unless);
     let leading_len = (text.len() - after_kicker.len()) + (after_unless.len() - work_text.len());
     PeeledEntersWithGates {
         kicker_condition,
         unless_outcome,
         leading_if_outcome,
+        active_zones,
         leading_gate: &text[..leading_len],
         work_text,
     }
@@ -4940,7 +4947,7 @@ fn as_enters_roll_enters_with_outcome(
             let self_only = matches!(inner.event, ReplacementEvent::Moved)
                 && inner.valid_card == Some(TargetFilter::SelfRef);
             // A gate on the counter sentence would also gate the roll.
-            let ungated = inner.condition.is_none();
+            let ungated = inner.condition.is_none() && inner.active_zones.is_empty();
             let execute = inner.execute.take()?;
             (self_only && ungated && chain_is_self_entry_modifiers(&execute)).then(|| {
                 inner.execute = Some(Box::new(roll.sub_ability(*execute)));
@@ -5137,6 +5144,7 @@ fn enters_with_counters_outcome(
         kicker_condition,
         unless_outcome,
         leading_if_outcome,
+        active_zones,
         work_text,
         ..
     } = peel_enters_with_gates(norm_lower);
@@ -5352,7 +5360,7 @@ fn enters_with_counters_outcome(
             Some(None) => {}
         }
 
-        return Ok(def);
+        return Ok(def.active_zones(active_zones));
     }
 
     // The conjoined-list reader gets `after_with`, NOT
@@ -5651,7 +5659,7 @@ fn enters_with_counters_outcome(
         Some(None) => {}
     }
 
-    Ok(def)
+    Ok(def.active_zones(active_zones))
 }
 
 /// CR 614.1c: a leading "if …, " gate the head reader skipped
@@ -6478,7 +6486,7 @@ fn extract_enters_with_only_if_suffix(payload_sentence: &str) -> EntersWithGate 
 /// this guards.
 #[derive(Debug, Clone)]
 enum EntersWithGate {
-    /// No gate at this position.
+    /// No game-state condition at this position.
     Absent,
     /// A recognized game-state condition, already mapped to the position's
     /// polarity (only-if for "if"/"as long as", unless for "unless").
@@ -6548,6 +6556,17 @@ fn extract_enters_with_unless_suffix(text: &str) -> (&str, EntersWithGate) {
     (head, EntersWithGate::Unparsed)
 }
 
+/// The sentence-initial gate of an enters-with clause, split into what it says.
+struct LeadingEntersWithGate<'a> {
+    /// The clause after the gate, or the whole text when no gate was read.
+    body: &'a str,
+    /// CR 113.6b: the zones the gate says the ability functions in; empty when it
+    /// names none (the CR 113.6 default).
+    active_zones: Vec<Zone>,
+    /// The game-state condition the gate states, if any.
+    state: EntersWithGate,
+}
+
 /// CR 614.1c: Split a SENTENCE-INITIAL "if <game-state condition>, " gate off an
 /// "enters with [counter payload]" clause and classify the condition. Returns
 /// the gate-free body plus the outcome.
@@ -6576,7 +6595,12 @@ fn extract_enters_with_unless_suffix(text: &str) -> (&str, EntersWithGate) {
 /// in the corpus writes `"<one of those three> — If …, … enters with …"`, and a
 /// future one would fail closed to `Effect::unimplemented` (honest gap), never
 /// silently drop its gate. Pinned by `flavor_word_label_is_not_peelable_as_an_ability_word`.
-fn extract_enters_with_leading_if_gate(text: &str) -> (&str, EntersWithGate) {
+fn extract_enters_with_leading_if_gate(text: &str) -> LeadingEntersWithGate<'_> {
+    let unpeeled = |state| LeadingEntersWithGate {
+        body: text,
+        active_zones: Vec::new(),
+        state,
+    };
     let after_label = opt(terminated(
         super::oracle_modal::parse_known_ability_word_name,
         alt((tag(" — "), tag(" – "), tag(" - "))),
@@ -6585,25 +6609,41 @@ fn extract_enters_with_leading_if_gate(text: &str) -> (&str, EntersWithGate) {
     .map_or(text, |(rest, _)| rest);
 
     // CR 614.1c + CR 604.2: a leading "as long as <cond>, " on an enters-with
-    // replacement is the same gate with the static keyword (Dearly Departed,
-    // Vampire Socialite).
+    // replacement is the same gate with the static keyword (Vampire Socialite); a
+    // gate that names the source's zone (Dearly Departed) states where the
+    // ability functions, CR 113.6b.
     let Ok((condition_text, _)) =
         alt((tag::<_, _, OracleError<'_>>("if "), tag("as long as "))).parse(after_label)
     else {
-        return (text, EntersWithGate::Absent);
+        return unpeeled(EntersWithGate::Absent);
     };
 
     // `parse_inner_condition` is self-delimiting (not `all_consuming`), so it
     // stops at the comma that separates the gate from the payload.
     let Ok((rest, condition)) = parse_inner_condition(condition_text) else {
-        return (text, EntersWithGate::Unparsed);
+        return unpeeled(EntersWithGate::Unparsed);
     };
     let Ok((body, _)) = tag::<_, _, OracleError<'_>>(", ").parse(rest) else {
-        return (text, EntersWithGate::Unparsed);
+        return unpeeled(EntersWithGate::Unparsed);
     };
-    match replacement_condition_from_static(condition, GatePolarity::OnlyIf) {
-        Some(cond) => (body, EntersWithGate::Parsed(cond)),
-        None => (text, EntersWithGate::Unparsed),
+    // CR 113.6b: a zone statement says where the ability functions; only the rest
+    // of the gate is a condition on the replacement.
+    let Some((active_zones, state)) =
+        crate::parser::oracle_static::split_functional_zones(condition)
+    else {
+        return unpeeled(EntersWithGate::Unparsed);
+    };
+    let state = match state {
+        None => EntersWithGate::Absent,
+        Some(state) => match replacement_condition_from_static(state, GatePolarity::OnlyIf) {
+            Some(condition) => EntersWithGate::Parsed(condition),
+            None => return unpeeled(EntersWithGate::Unparsed),
+        },
+    };
+    LeadingEntersWithGate {
+        body,
+        active_zones,
+        state,
     }
 }
 
@@ -36449,13 +36489,8 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             })
         );
 
-        // CR 113.6b: Dearly Departed's graveyard gate is a functional-zone
-        // statement the replacement gate cannot carry — honest decline.
-        assert!(parse_replacement_line(
-            "As long as ~ is in your graveyard, each Human creature you control enters with an additional +1/+1 counter on it.",
-            "Dearly Departed",
-        )
-        .is_none());
+        // CR 113.6b: Dearly Departed's gate names the zone the ability functions in,
+        // so it is carried by `active_zones` and leaves no condition.
         let card = parse_oracle_text(
             "Flying\nAs long as this creature is in your graveyard, each Human creature you control enters with an additional +1/+1 counter on it.",
             "Dearly Departed",
@@ -36463,14 +36498,41 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             &["Creature".to_string()],
             &["Spirit".to_string()],
         );
-        assert!(card.replacements.is_empty(), "{:?}", card.replacements);
+        assert!(card.abilities.is_empty(), "{:?}", card.abilities);
+        assert!(card.statics.is_empty(), "{:?}", card.statics);
+        assert!(card.triggers.is_empty(), "{:?}", card.triggers);
+        assert!(card.parse_warnings.is_empty(), "{:?}", card.parse_warnings);
+        let [def] = card.replacements.as_slice() else {
+            panic!("expected one replacement, got {:?}", card.replacements);
+        };
+        assert_eq!(def.event, ReplacementEvent::ChangeZone);
+        assert_eq!(def.destination_zone, Some(Zone::Battlefield));
+        assert_eq!(def.active_zones, vec![Zone::Graveyard]);
+        assert_eq!(def.condition, None);
+        let Some(TargetFilter::Typed(tf)) = &def.valid_card else {
+            panic!("expected a typed Human subject, got {:?}", def.valid_card);
+        };
+        assert!(tf.type_filters.contains(&TypeFilter::Creature));
+        assert!(tf
+            .type_filters
+            .contains(&TypeFilter::Subtype("Human".to_string())));
+        assert_eq!(tf.controller, Some(ControllerRef::You));
+        assert!(!tf.properties.contains(&FilterProp::Another));
+        let execute = def.execute.as_deref().expect("the counter placement");
+        assert!(execute.sub_ability.is_none());
         assert!(
-            card.abilities
-                .iter()
-                .any(|a| a.effect.unimplemented_description().is_some()),
+            matches!(
+                execute.effect.as_ref(),
+                Effect::PutCounter {
+                    counter_type: CounterType::Plus1Plus1,
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::SelfRef,
+                }
+            ),
             "{:?}",
-            card.abilities
+            execute.effect
         );
+
         // Reach-guard: the gate-free distributive line parses.
         let free = parse_replacement_line(
             "Each Human creature you control enters with an additional +1/+1 counter on it.",
@@ -36478,6 +36540,130 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         )
         .expect("gate-free distributive line must parse");
         assert!(matches!(free.valid_card, Some(TargetFilter::Typed(_))));
+        assert!(free.active_zones.is_empty());
+    }
+
+    /// CR 113.6b + CR 113.6c: a printed gate splits into the zones its ability
+    /// functions in and the game-state condition it also states.
+    #[test]
+    fn split_functional_zones_separates_zones_from_state() {
+        use crate::parser::oracle_static::split_functional_zones;
+
+        let gate = |text: &str| {
+            let (rest, condition) = parse_inner_condition(text).expect(text);
+            assert_eq!(rest, "", "{text}");
+            condition
+        };
+        let in_zone = |zone| StaticCondition::SourceInZone { zone };
+
+        // Dearly Departed.
+        assert_eq!(
+            split_functional_zones(gate("~ is in your graveyard")),
+            Some((vec![Zone::Graveyard], None))
+        );
+        // Anger: "As long as this card is in your graveyard and you control a Mountain, …".
+        let mountain = gate("you control a mountain");
+        assert_eq!(
+            split_functional_zones(gate("~ is in your graveyard and you control a mountain")),
+            Some((vec![Zone::Graveyard], Some(mountain.clone())))
+        );
+        // The Ur-Dragon: "As long as ~ is in the command zone or on the battlefield, …".
+        assert_eq!(
+            split_functional_zones(gate("~ is in the command zone or on the battlefield")),
+            Some((vec![Zone::Command, Zone::Battlefield], None))
+        );
+        // CR 113.6c: a negated zone states every other zone.
+        let (zones, state) = split_functional_zones(StaticCondition::Not {
+            condition: Box::new(in_zone(Zone::Battlefield)),
+        })
+        .expect("a negated zone states zones");
+        assert_eq!(
+            zones,
+            Zone::ALL
+                .into_iter()
+                .filter(|zone| *zone != Zone::Battlefield)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(state, None);
+        // No zone statement: the whole gate is state.
+        assert_eq!(
+            split_functional_zones(mountain.clone()),
+            Some((Vec::new(), Some(mountain.clone())))
+        );
+        let two_states = StaticCondition::And {
+            conditions: vec![mountain, StaticCondition::DuringYourTurn],
+        };
+        assert_eq!(
+            split_functional_zones(two_states.clone()),
+            Some((Vec::new(), Some(two_states)))
+        );
+        // A disjunction with a state test is not a statement of zones.
+        let mixed = StaticCondition::Or {
+            conditions: vec![in_zone(Zone::Graveyard), StaticCondition::DuringYourTurn],
+        };
+        assert_eq!(
+            split_functional_zones(mixed.clone()),
+            Some((Vec::new(), Some(mixed)))
+        );
+        // Contradictory zones leave nowhere to function.
+        assert_eq!(
+            split_functional_zones(StaticCondition::And {
+                conditions: vec![in_zone(Zone::Graveyard), in_zone(Zone::Hand)],
+            }),
+            None
+        );
+    }
+
+    /// CR 113.6b + CR 614.1c: a gate that states a zone and a game-state condition
+    /// keeps both; one that mixes them in a disjunction declines. Both lines are
+    /// synthetic: no printed enters-with line has either gate. The nearest printed
+    /// gate is Anger's "As long as this card is in your graveyard and you control a
+    /// Mountain, creatures you control have haste."
+    #[test]
+    fn enters_with_gate_keeps_its_zone_and_its_condition() {
+        let def = parse_replacement_line(
+            "As long as ~ is in your graveyard and you control a Mountain, each Human creature you control enters with an additional +1/+1 counter on it.",
+            "Test Creature",
+        )
+        .expect("both halves of the gate have a carrier");
+        assert_eq!(def.active_zones, vec![Zone::Graveyard]);
+        // The condition is the one the state half alone lowers to.
+        let state_only = parse_replacement_line(
+            "As long as you control a Mountain, each Human creature you control enters with an additional +1/+1 counter on it.",
+            "Test Creature",
+        )
+        .expect("the state half alone parses");
+        assert!(state_only.condition.is_some());
+        assert!(state_only.active_zones.is_empty());
+        assert_eq!(def.condition, state_only.condition);
+
+        const MIXED: &str = "As long as ~ is in your graveyard or you control a Mountain, each Human creature you control enters with an additional +1/+1 counter on it.";
+        assert!(matches!(
+            extract_enters_with_leading_if_gate(&MIXED.to_lowercase()).state,
+            EntersWithGate::Unparsed
+        ));
+        assert!(parse_replacement_line(MIXED, "Test Creature").is_none());
+    }
+
+    /// CR 113.6b: Retriever Phoenix's zone-gated learn replacement has no carrier
+    /// for its body, so the line stays one explicit gap.
+    #[test]
+    fn zone_gated_learn_replacement_stays_an_explicit_gap() {
+        let card = parse_oracle_text(
+            "Flying, haste\nWhen this creature enters, if you cast it, learn. (You may reveal a Lesson card you own from outside the game and put it into your hand, or discard a card to draw a card.)\nAs long as this card is in your graveyard, if you would learn, you may instead return this card to the battlefield.",
+            "Retriever Phoenix",
+            &["Flying".to_string(), "Haste".to_string(), "Learn".to_string()],
+            &["Creature".to_string()],
+            &["Phoenix".to_string()],
+        );
+        assert!(card.replacements.is_empty(), "{:?}", card.replacements);
+        assert!(card.statics.is_empty(), "{:?}", card.statics);
+        let gaps: Vec<_> = card
+            .abilities
+            .iter()
+            .filter_map(|ability| ability.effect.unimplemented_description())
+            .collect();
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
     }
 
     /// CR 614.1c: the trailing gate is read from the payload's own sentence
