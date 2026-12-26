@@ -10516,6 +10516,7 @@ mod tests {
                 &group,
                 ObjectId(0),
                 DamageBatchOrigin::BatchInstruction,
+                None,
                 &mut events,
             );
             assert!(matches!(
