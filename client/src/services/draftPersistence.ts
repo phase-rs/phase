@@ -1996,9 +1996,9 @@ function isPoolInput(value: unknown): value is PoolInput {
     isNonEmptyString(value.data.cube_list_text) &&
     isNonEmptyString(value.data.cube_name) &&
     isRecord(settings) &&
-    isPositiveInteger(settings.pod_size) &&
-    isPositiveInteger(settings.pack_count) &&
-    isPositiveInteger(settings.cards_per_pack) &&
+    isPositiveU8(settings.pod_size) &&
+    isPositiveU8(settings.pack_count) &&
+    isPositiveU8(settings.cards_per_pack) &&
     isPositiveInteger(settings.min_deck_size) &&
     isRecord(settings.addable_cards) &&
     (settings.addable_cards.policy === "StandardBasics" ||
@@ -2050,6 +2050,10 @@ function isNonEmptyString(value: unknown): value is string {
 
 function isPositiveInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value > 0;
+}
+
+function isPositiveU8(value: unknown): value is number {
+  return isPositiveInteger(value) && value <= 255;
 }
 
 function isNonnegativeInteger(value: unknown): value is number {

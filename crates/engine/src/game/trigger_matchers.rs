@@ -6,12 +6,11 @@ use std::sync::LazyLock;
 use crate::game::game_object::LinkedAbilitySource;
 use crate::types::ability::{
     rewrite_filter_props, AbilityTag, BlockerCountThreshold, ControllerRef, DamageKindFilter,
-    DestinationConstraint, EffectKind, FilterProp, ManaAbilityProducedFilter, OriginConstraint,
-    PlayOriginQualifier, TargetFilter, TargetRef, TriggerDefinition, TypedFilter,
-    ZoneChangeOccurrence,
+    DestinationConstraint, EffectKind, EventOccurrence, FilterProp, ManaAbilityProducedFilter,
+    OriginConstraint, PlayOriginQualifier, TargetFilter, TargetRef, TriggerDefinition, TypedFilter,
 };
 use crate::types::events::{
-    flip_result, BoundActivationCost, ExertOrigin, GameEvent, PlayerActionKind,
+    flip_result, BoundActivationCost, ExertOrigin, GameEvent, LifeChangePosition, PlayerActionKind,
     TriggeredAbilityOrigin,
 };
 use crate::types::game_state::{DamageRecord, GameState, TriggerSourceContext};
@@ -2037,9 +2036,12 @@ pub(super) fn prior_graveyard_arrival(
     admitted: &[GameEvent],
     event_batch: &[GameEvent],
 ) -> bool {
-    match def.zone_change_occurrence.unwrap_or_default() {
-        ZoneChangeOccurrence::Any => return false,
-        ZoneChangeOccurrence::FirstEachTurn => {}
+    if matches!(def.mode, TriggerMode::LifeGained | TriggerMode::LifeLost) {
+        return false;
+    }
+    match def.event_occurrence.unwrap_or_default() {
+        EventOccurrence::Any => return false,
+        EventOccurrence::FirstEachTurn => {}
     }
     // Never admit a first event without a supported matcher and turn anchor.
     let Some(GroupedGraveyardTrigger {
@@ -3968,6 +3970,14 @@ pub(super) fn match_untaps(
     }
 }
 
+/// CR 603.2: only a settled first event proves a first-time qualifier.
+fn life_occurrence_matches(trigger: &TriggerDefinition, position: LifeChangePosition) -> bool {
+    match trigger.event_occurrence.unwrap_or_default() {
+        EventOccurrence::Any => true,
+        EventOccurrence::FirstEachTurn => position == LifeChangePosition::First,
+    }
+}
+
 pub(super) fn match_life_gained(
     event: &GameEvent,
     trigger: &TriggerDefinition,
@@ -3975,10 +3985,13 @@ pub(super) fn match_life_gained(
     state: &GameState,
 ) -> bool {
     if let GameEvent::LifeChanged {
-        player_id, amount, ..
+        player_id,
+        amount,
+        position,
+        ..
     } = event
     {
-        if *amount <= 0 {
+        if *amount <= 0 || !life_occurrence_matches(trigger, *position) {
             return false;
         }
         // CR 119.3: optional per-event magnitude constraint ("gains exactly N life").
@@ -4009,10 +4022,13 @@ pub(super) fn match_life_lost(
     state: &GameState,
 ) -> bool {
     if let GameEvent::LifeChanged {
-        player_id, amount, ..
+        player_id,
+        amount,
+        position,
+        ..
     } = event
     {
-        if *amount >= 0 {
+        if *amount >= 0 || !life_occurrence_matches(trigger, *position) {
             return false;
         }
         // CR 119.3: optional per-event magnitude constraint ("loses exactly N life").
@@ -13952,6 +13968,7 @@ mod tests {
         let state = setup();
         let trigger = make_trigger(TriggerMode::LifeGained);
         let event = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -13965,6 +13982,7 @@ mod tests {
         ));
 
         let loss_event = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: -3,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -13983,6 +14001,7 @@ mod tests {
         let state = setup();
         let trigger = make_trigger(TriggerMode::LifeLost);
         let event = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: -3,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -13996,6 +14015,7 @@ mod tests {
         ));
 
         let gain_event = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -14018,6 +14038,7 @@ mod tests {
         trigger.life_amount = Some((Comparator::EQ, 1));
 
         let loss_one = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -14031,6 +14052,7 @@ mod tests {
         ));
 
         let loss_two = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: -2,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -14052,6 +14074,7 @@ mod tests {
         trigger.life_amount = Some((Comparator::GE, 3));
 
         let loss_two = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: -2,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -14065,6 +14088,7 @@ mod tests {
         ));
 
         let loss_four = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: -4,
             new_total: crate::types::events::LifeTotalReading::default(),

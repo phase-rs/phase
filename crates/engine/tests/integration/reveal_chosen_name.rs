@@ -1,12 +1,13 @@
 //! Chosen names are tested against just the hand disclosed in this resolution.
 use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
+use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::ChoiceType;
+use engine::types::ability::{ChoiceType, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, PlayerActionKind};
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -519,4 +520,561 @@ fn isperia_failed_find_shuffles_and_next_trigger_uses_new_name() {
         .all(|id| game.runner.state().objects[id].name != "Shock"));
     game.attack();
     game.resolve("Shock", None);
+}
+
+// "If that card has the chosen name, ..." after a name choice and a one-card
+// reveal. Card text is inline where the shared fixture has no such card.
+const SCROLL: &str = "{3}, {T}: Choose a card name, then reveal a card at random from your hand. If that card has the chosen name, this artifact deals 2 damage to any target.";
+const MAGUS: &str = "{3}, {T}: Choose a card name, then reveal a card at random from your hand. If that card has the chosen name, this creature deals 2 damage to any target.";
+const MISE: &str = "Choose a nonland card name, then reveal the top card of your library. If that card has the chosen name, you draw three cards.";
+const LOCKBOX: &str = "{1}, {T}: Choose a card name, then reveal the top card of your library. If that card has the chosen name, sacrifice this artifact and draw three cards. Activate only as a sorcery.";
+const PETRA: &str = "{T}: Target player chooses a card name, then reveals the top card of their library. If that card has the chosen name, that player puts it into their hand. If it doesn't, the player puts it into their graveyard.";
+const DEMENTIA: &str = "All Slivers have \"{T}: Choose a card name. Target opponent reveals a card at random from their hand. If that card has the chosen name, that player discards it. Activate only during your turn.\"";
+const WAND: &str = "{3}, {T}: Target player reveals a card at random from their hand. If it's a land card, that player discards it unless they pay 1 life. If it isn't a land card, the player discards it unless they pay life equal to its mana value. Activate only during your turn.";
+
+fn main_phase() -> GameScenario {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+}
+
+fn colorless_mana(scenario: &mut GameScenario, amount: usize) {
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]); amount],
+    );
+}
+
+fn real_hand(scenario: &mut GameScenario, player: PlayerId, names: &[&str]) -> Vec<ObjectId> {
+    let db = shared_card_db().unwrap();
+    names
+        .iter()
+        .map(|name| scenario.add_real_card(player, name, Zone::Hand, db))
+        .collect()
+}
+
+// CR 601.2c + CR 602.2b: targets are declared on activation, before the ability
+// resolves. Returns whether a target was asked for.
+fn announce(runner: &mut GameRunner, source: ObjectId, target: PlayerId) -> bool {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    let prompted = matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    );
+    if prompted {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(target)),
+            })
+            .unwrap();
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    prompted
+}
+
+// CR 608.2d: the name is chosen as the instruction is applied.
+fn answer(runner: &mut GameRunner, chooser: PlayerId, name: &str) -> Vec<GameEvent> {
+    runner.resolve_top();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::NamedChoice {
+                player,
+                choice_type: ChoiceType::CardName { .. },
+                ..
+            } if player == chooser
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    let events = runner
+        .act(GameAction::ChooseOption {
+            choice: name.into(),
+        })
+        .unwrap()
+        .events;
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, GameEvent::CardNamed { name: answer, .. } if answer == name)));
+    events
+}
+
+fn scroll(hand: &[&str]) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let mut scenario = main_phase();
+    let source = scenario
+        .add_artifact_from_oracle(P0, "Cursed Scroll", SCROLL)
+        .id();
+    let hand = real_hand(&mut scenario, P0, hand);
+    colorless_mana(&mut scenario, 9);
+    (start(scenario), source, hand)
+}
+
+// Activate at P1, name `name`, and check the one revealed card and the damage.
+fn scroll_once(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    name: &str,
+    revealed: &[ObjectId],
+    damage: i32,
+) {
+    let life = runner.life(P1);
+    assert!(announce(runner, source, P1));
+    let events = answer(runner, P0, name);
+    assert_eq!(
+        disclosures(&events),
+        if revealed.is_empty() {
+            vec![]
+        } else {
+            vec![(P0, revealed)]
+        }
+    );
+    settled(runner);
+    assert_eq!(runner.life(P1), life - damage);
+}
+
+#[test]
+fn cursed_scroll_damages_only_on_the_chosen_name() {
+    for (name, damage) in [(BOLT, 2), ("Shock", 0)] {
+        let (mut runner, source, hand) = scroll(&[BOLT]);
+        scroll_once(&mut runner, source, name, &hand, damage);
+    }
+}
+
+#[test]
+fn magus_of_the_scroll_damages_only_on_the_chosen_name() {
+    for (name, damage) in [(BOLT, 2), ("Shock", 0)] {
+        let mut scenario = main_phase();
+        let source = scenario
+            .add_creature_from_oracle(P0, "Magus of the Scroll", 1, 1, MAGUS)
+            .id();
+        let hand = real_hand(&mut scenario, P0, &[BOLT]);
+        colorless_mana(&mut scenario, 3);
+        let mut runner = start(scenario);
+        scroll_once(&mut runner, source, name, &hand, damage);
+    }
+}
+
+#[test]
+fn cursed_scroll_with_an_empty_hand_deals_no_damage() {
+    let (mut runner, source, _) = scroll(&[]);
+    scroll_once(&mut runner, source, BOLT, &[], 0);
+}
+
+// CR 201.2a: only the name chosen in this resolution counts.
+#[test]
+fn cursed_scroll_forgets_the_previous_name() {
+    let (mut runner, source, hand) = scroll(&["Shock"]);
+    for (held, name, damage) in [("Shock", BOLT, 0), (BOLT, "Forest", 0), (BOLT, BOLT, 2)] {
+        let card = runner.state_mut().objects.get_mut(&hand[0]).unwrap();
+        card.name = held.to_string();
+        card.base_name = held.to_string();
+        runner.state_mut().objects.get_mut(&source).unwrap().tapped = false;
+        scroll_once(&mut runner, source, name, &hand, damage);
+    }
+}
+
+// CR 709.4a + CR 712.8a: a split card in hand has both names, a double-faced
+// card only its front one.
+#[test]
+fn cursed_scroll_reads_split_and_double_faced_names() {
+    for (held, name, damage) in [
+        ("Fire", "Ice", 2),
+        ("Delver of Secrets", "Insectile Aberration", 0),
+        ("Delver of Secrets", "Delver of Secrets", 2),
+    ] {
+        let (mut runner, source, hand) = scroll(&[held]);
+        scroll_once(&mut runner, source, name, &hand, damage);
+    }
+}
+
+// Destroy `source` with its ability still on the stack.
+fn destroy_in_response(runner: &mut GameRunner, removal: ObjectId, source: ObjectId) {
+    runner.cast(removal).target_object(source).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().stack.len(), 1);
+}
+
+// CR 113.7a: the ability resolves without its source.
+#[test]
+fn cursed_scroll_destroyed_in_response_still_checks_the_name() {
+    for (name, damage) in [(BOLT, 2), ("Shock", 0)] {
+        let mut scenario = main_phase();
+        let source = scenario
+            .add_artifact_from_oracle(P0, "Cursed Scroll", SCROLL)
+            .id();
+        let hand = real_hand(&mut scenario, P0, &[BOLT]);
+        let shatter = scenario
+            .add_spell_to_hand_from_oracle(P0, "Shatter", true, "Destroy target artifact.")
+            .id();
+        colorless_mana(&mut scenario, 3);
+        let mut runner = start(scenario);
+        assert!(announce(&mut runner, source, P1));
+        // The removal leaves the hand, so only the Bolt can be revealed.
+        destroy_in_response(&mut runner, shatter, source);
+        assert_eq!(runner.state().objects[&source].zone, Zone::Graveyard);
+        let events = answer(&mut runner, P0, name);
+        assert_eq!(disclosures(&events), [(P0, &hand[..])]);
+        settled(&runner);
+        assert_eq!(runner.life(P1), 20 - damage);
+    }
+}
+
+#[test]
+fn mise_draws_only_on_the_chosen_name() {
+    for (name, drawn) in [(BOLT, 3), ("Shock", 0)] {
+        let mut scenario = main_phase();
+        scenario.with_library_top(P0, &[BOLT, "Forest", "Island", "Swamp"]);
+        let mise = scenario
+            .add_spell_to_hand_from_oracle(P0, "Mise", true, MISE)
+            .id();
+        let mut runner = start(scenario);
+        let top = runner.state().players[0].library[0];
+        runner.cast(mise).commit();
+        let events = answer(&mut runner, P0, name);
+        assert_eq!(disclosures(&events), [(P0, &[top][..])]);
+        settled(&runner);
+        assert_eq!(runner.state().players[0].hand.len(), drawn);
+    }
+}
+
+#[test]
+fn diviners_lockbox_is_sacrificed_only_on_the_chosen_name() {
+    for (name, hit) in [(BOLT, true), ("Shock", false)] {
+        let mut scenario = main_phase();
+        scenario.with_library_top(P0, &[BOLT, "Forest", "Island", "Swamp"]);
+        let source = scenario
+            .add_artifact_from_oracle(P0, "Diviner's Lockbox", LOCKBOX)
+            .id();
+        colorless_mana(&mut scenario, 1);
+        let mut runner = start(scenario);
+        let top = runner.state().players[0].library[0];
+        announce(&mut runner, source, P1);
+        let events = answer(&mut runner, P0, name);
+        assert_eq!(disclosures(&events), [(P0, &[top][..])]);
+        settled(&runner);
+        let state = runner.state();
+        assert_eq!(
+            state.objects[&source].zone,
+            if hit {
+                Zone::Graveyard
+            } else {
+                Zone::Battlefield
+            }
+        );
+        assert_eq!(state.players[0].hand.len(), if hit { 3 } else { 0 });
+        if hit {
+            assert_eq!(state.objects[&top].zone, Zone::Hand);
+        } else {
+            assert_eq!(state.players[0].library[0], top);
+        }
+    }
+}
+
+fn petra(library: &[&str]) -> (GameRunner, ObjectId) {
+    let mut scenario = main_phase();
+    scenario.with_library_top(P1, library);
+    let source = scenario
+        .add_creature_from_oracle(P0, "Petra Sphinx", 3, 4, PETRA)
+        .id();
+    (start(scenario), source)
+}
+
+#[test]
+fn petra_sphinx_puts_the_card_in_one_zone() {
+    for (name, zone) in [(BOLT, Zone::Hand), ("Shock", Zone::Graveyard)] {
+        let (mut runner, source) = petra(&[BOLT, "Forest"]);
+        let top = runner.state().players[1].library[0];
+        assert!(announce(&mut runner, source, P1));
+        let events = answer(&mut runner, P1, name);
+        assert_eq!(disclosures(&events), [(P1, &[top][..])]);
+        settled(&runner);
+        assert_eq!(runner.state().objects[&top].zone, zone);
+        let moves = events
+            .iter()
+            .filter(|e| matches!(e, GameEvent::ZoneChanged { object_id, .. } if *object_id == top))
+            .count();
+        assert_eq!(moves, 1);
+    }
+}
+
+#[test]
+fn petra_sphinx_with_an_empty_library_moves_nothing() {
+    let (mut runner, source) = petra(&[]);
+    assert!(announce(&mut runner, source, P1));
+    let events = answer(&mut runner, P1, BOLT);
+    assert!(disclosures(&events).is_empty());
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::ZoneChanged { .. })));
+    settled(&runner);
+}
+
+struct Slivers {
+    runner: GameRunner,
+    sliver: ObjectId,
+    hand: Vec<ObjectId>,
+    removal: ObjectId,
+}
+
+// Metallic Sliver has no ability of its own, so index 0 is the granted one.
+fn slivers(hand: &[&str]) -> Slivers {
+    let db = shared_card_db().unwrap();
+    let mut scenario = main_phase();
+    scenario
+        .add_creature_from_oracle(P0, "Dementia Sliver", 3, 3, DEMENTIA)
+        .with_subtypes(vec!["Sliver"]);
+    let sliver = scenario.add_real_card(P0, "Metallic Sliver", Zone::Battlefield, db);
+    let hand = real_hand(&mut scenario, P1, hand);
+    let removal = scenario
+        .add_spell_to_hand_from_oracle(P0, "Murder", true, "Destroy target creature.")
+        .id();
+    let mut runner = start(scenario);
+    evaluate_layers(runner.state_mut());
+    Slivers {
+        runner,
+        sliver,
+        hand,
+        removal,
+    }
+}
+
+// Returns the one card revealed from P1's hand.
+fn reveal_from_opponent(runner: &mut GameRunner, name: &str) -> ObjectId {
+    let events = answer(runner, P0, name);
+    let shown = disclosures(&events);
+    let [(P1, cards)] = shown.as_slice() else {
+        panic!("{shown:?}")
+    };
+    let &[card] = *cards else { panic!("{cards:?}") };
+    settled(runner);
+    card
+}
+
+// CR 701.9a: "that player discards it" discards the revealed card.
+#[test]
+fn dementia_sliver_discards_the_revealed_card() {
+    for (name, hit) in [(BOLT, true), ("Shock", false)] {
+        let mut game = slivers(&[BOLT, BOLT]);
+        announce(&mut game.runner, game.sliver, P1);
+        let card = reveal_from_opponent(&mut game.runner, name);
+        for id in &game.hand {
+            assert_eq!(
+                game.runner.state().objects[id].zone,
+                if hit && *id == card {
+                    Zone::Graveyard
+                } else {
+                    Zone::Hand
+                }
+            );
+        }
+    }
+}
+
+// CR 111.7 + CR 113.7a: a token source ceases to exist, and its ability still
+// reads the name chosen as it resolves.
+#[test]
+fn a_dead_sliver_token_still_checks_the_name() {
+    let mut game = slivers(&[BOLT]);
+    game.runner
+        .state_mut()
+        .objects
+        .get_mut(&game.sliver)
+        .unwrap()
+        .is_token = true;
+    announce(&mut game.runner, game.sliver, P1);
+    destroy_in_response(&mut game.runner, game.removal, game.sliver);
+    assert!(!game.runner.state().objects.contains_key(&game.sliver));
+    let card = reveal_from_opponent(&mut game.runner, BOLT);
+    assert_eq!(game.runner.state().objects[&card].zone, Zone::Graveyard);
+}
+
+// The token's last known information holds the first activation's name.
+#[test]
+fn a_dead_sliver_token_does_not_read_its_older_name() {
+    let mut game = slivers(&["Shock", "Shock"]);
+    game.runner
+        .state_mut()
+        .objects
+        .get_mut(&game.sliver)
+        .unwrap()
+        .is_token = true;
+    announce(&mut game.runner, game.sliver, P1);
+    let first = reveal_from_opponent(&mut game.runner, "Shock");
+    assert_eq!(game.runner.state().objects[&first].zone, Zone::Graveyard);
+    game.runner
+        .state_mut()
+        .objects
+        .get_mut(&game.sliver)
+        .unwrap()
+        .tapped = false;
+    announce(&mut game.runner, game.sliver, P1);
+    destroy_in_response(&mut game.runner, game.removal, game.sliver);
+    assert!(!game.runner.state().objects.contains_key(&game.sliver));
+    let second = reveal_from_opponent(&mut game.runner, BOLT);
+    assert_ne!(first, second);
+    assert_eq!(game.runner.state().objects[&second].zone, Zone::Hand);
+}
+
+const NAUGHT: &str =
+    "As this enchantment enters, choose a card name.\n{U}: Counter target spell with the chosen name.";
+
+// CR 602.2b: activate the first ability and declare its one target.
+fn activate_at(runner: &mut GameRunner, source: ObjectId, target: TargetRef) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(target),
+            })
+            .unwrap();
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+}
+
+// CR 111.7 + CR 113.7a + CR 608.2b: the target recheck of a gone token's
+// ability reads the token's own name, not one a later resolution chose.
+#[test]
+fn a_dead_naught_token_keeps_its_own_name_at_the_target_recheck() {
+    let db = shared_card_db().unwrap();
+    let mut scenario = main_phase();
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(
+        P0,
+        [
+            vec![mana(ManaType::Blue), mana(ManaType::White)],
+            vec![mana(ManaType::Colorless); 4],
+        ]
+        .concat(),
+    );
+    scenario.with_mana_pool(P1, vec![mana(ManaType::Red)]);
+    let original = scenario
+        .add_enchantment_from_oracle(P0, "Declaration of Naught", NAUGHT)
+        .id();
+    let scroll = scenario
+        .add_artifact_from_oracle(P0, "Cursed Scroll", SCROLL)
+        .id();
+    // The second printed line of Flash Photography.
+    let photography = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Flash Photography",
+            false,
+            "Create a token that's a copy of target permanent.",
+        )
+        .id();
+    let disenchant = scenario.add_real_card(P0, "Disenchant", Zone::Hand, db);
+    let bolt = scenario.add_real_card(P1, BOLT, Zone::Hand, db);
+    let mut runner = start(scenario);
+
+    runner.cast(photography).target_object(original).commit();
+    runner.resolve_top();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::NamedChoice {
+                player: P0,
+                choice_type: ChoiceType::CardName { .. },
+                ..
+            }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseOption {
+            choice: BOLT.into(),
+        })
+        .unwrap();
+    settled(&runner);
+    let token = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| runner.state().objects[id].is_token)
+        .unwrap();
+
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(bolt).target_player(P0).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    activate_at(&mut runner, token, TargetRef::Object(bolt));
+    assert_eq!(runner.state().stack.len(), 2);
+
+    runner.cast(disenchant).target_object(token).commit();
+    runner.resolve_top();
+    assert!(!runner.state().objects.contains_key(&token));
+    assert_eq!(runner.state().stack.len(), 2);
+
+    activate_at(&mut runner, scroll, TargetRef::Player(P1));
+    answer(&mut runner, P0, "Shock");
+    assert_eq!(runner.state().stack.len(), 2);
+
+    runner.resolve_top();
+    settled(&runner);
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
+    assert_eq!(runner.life(P0), 20);
+}
+
+#[test]
+fn wand_of_ith_discards_the_revealed_land() {
+    let mut scenario = main_phase();
+    let source = scenario
+        .add_artifact_from_oracle(P0, "Wand of Ith", WAND)
+        .id();
+    let hand = real_hand(&mut scenario, P1, &["Forest", "Forest"]);
+    colorless_mana(&mut scenario, 3);
+    let mut runner = start(scenario);
+    assert!(announce(&mut runner, source, P1));
+    runner.resolve_top();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::UnlessPayment { player: P1, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    let card = *hand
+        .iter()
+        .find(|id| runner.state().public_revealed_cards.contains(*id))
+        .unwrap();
+    runner
+        .act(GameAction::PayUnlessCost { pay: false })
+        .unwrap();
+    settled(&runner);
+    assert_eq!(runner.life(P1), 20);
+    for id in &hand {
+        assert_eq!(
+            runner.state().objects[id].zone,
+            if *id == card {
+                Zone::Graveyard
+            } else {
+                Zone::Hand
+            }
+        );
+    }
 }

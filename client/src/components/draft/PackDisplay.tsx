@@ -22,6 +22,7 @@ import type {
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay";
 import type { CardHoverInfo } from "../card/CardPreview";
 import { menuButtonClass } from "../menu/buttonStyles";
+import { CardSupportBadge } from "./CardSupportBadge";
 import { draftCardHoverInfo, useDraftCardFace } from "./DraftCardFace.tsx";
 import { liftedInstanceIds, type DraftWorkspaceLiftedDrag } from "./workspace/useDraftWorkspaceDrag";
 import {
@@ -150,6 +151,12 @@ interface PackDisplayProps {
   controller: PackDisplayController;
   presentation: PackDisplayPresentation;
   onCardHover: (info: CardHoverInfo | null) => void;
+  /** Fires with the hovered/focused pack card so live pick summaries can preview its impact. */
+  onPackCardHover?: (card: DraftCardInstance | null) => void;
+  /** Fires when multi-card selections (e.g. pick-2 / draft effects) change so previews include all selected cards. */
+  onAdditionalSelectedChange?: (instanceIds: readonly string[]) => void;
+  /** Fires when the active draft-effect card changes so pick previews project any removal its ability instructs. */
+  onActiveEffectChange?: (effectCardInstanceId: string | null) => void;
   enableDraftEffects?: boolean;
   responsiveLayout?: ResponsiveDraftLayout;
   phoneToolbarPinned?: boolean;
@@ -233,7 +240,7 @@ function RetainedPackCard({ entry, fallbackWidth }: { entry: RetainedCard; fallb
 }
 
 function PackCard({
-  card, state, width, locked, local, doubleTapPickEnabled, doubleClickPickEnabled, allowTouchPackDrag, desktopLayout, onSelect, onDestination, onDoubleClickPick, onConsumeTouchPickCompatibility, onHover, onImageSource, makeDropSource,
+  card, state, width, locked, local, doubleTapPickEnabled, doubleClickPickEnabled, allowTouchPackDrag, desktopLayout, onSelect, onDestination, onDoubleClickPick, onConsumeTouchPickCompatibility, onHover, onPackCardPointerChange, onPackCardFocusChange, onImageSource, makeDropSource,
 }: {
   card: DraftCardInstance;
   state: CardVisualState;
@@ -249,6 +256,8 @@ function PackCard({
   onDoubleClickPick(inputKind: "touch" | "mouse"): void;
   onConsumeTouchPickCompatibility(kind: "touch-pointer" | "click" | "double-click", detail?: number): boolean;
   onHover(info: CardHoverInfo | null): void;
+  onPackCardPointerChange?(card: DraftCardInstance, active: boolean): void;
+  onPackCardFocusChange?(card: DraftCardInstance, active: boolean): void;
   onImageSource(instanceId: string, image: PackDragPreviewImage): void;
   makeDropSource(): PackDropSource | null;
 }) {
@@ -302,8 +311,14 @@ function PackCard({
       data-visual-state={state}
       className={`relative shrink-0 select-none overflow-visible rounded-md caret-transparent ring-1 ${state === "selected" ? "transition-transform" : "transition-all"} duration-150 ${locked ? "" : `cursor-pointer ${desktopLayout ? "hover:scale-[1.05]" : ""}`} ${state === "selected" ? "z-10 ring-2 ring-arcane shadow-[0_0_7px_3px_#38bdf8]" : state === "failure-restored" ? "ring-red-300" : "ring-white/15 hover:ring-white/20"} ${state === "submitting" || state === "waiting" ? "opacity-55 grayscale" : ""} ${liftedPresentation}`}
       style={{ width, flexBasis: width, aspectRatio: "488 / 680" }}
-      onMouseEnter={() => onHover(draftCardHoverInfo(card))}
-      onMouseLeave={() => onHover(null)}
+      onMouseEnter={() => {
+        onHover(draftCardHoverInfo(card));
+        onPackCardPointerChange?.(card, true);
+      }}
+      onMouseLeave={() => {
+        onHover(null);
+        onPackCardPointerChange?.(card, false);
+      }}
       onPointerDown={(event) => {
         if (event.pointerType === "touch") {
           if (onConsumeTouchPickCompatibility("touch-pointer")) return;
@@ -430,6 +445,8 @@ function PackCard({
         data-pack-card-activation
         aria-pressed={state === "selected"}
         disabled={locked}
+        onFocus={() => onPackCardFocusChange?.(card, true)}
+        onBlur={() => onPackCardFocusChange?.(card, false)}
         onClick={(event) => {
           if (onConsumeTouchPickCompatibility("click", event.detail)) return;
           if (consumePointerSelectionClick(event)) return;
@@ -455,6 +472,7 @@ function PackCard({
           />
         )}
       </button>
+      <CardSupportBadge cardName={card.name} />
       {hasAlternateFace && (
         <button
           type="button"
@@ -506,6 +524,9 @@ export function PackDisplay({
   controller,
   presentation,
   onCardHover,
+  onPackCardHover,
+  onAdditionalSelectedChange,
+  onActiveEffectChange,
   enableDraftEffects = false,
   responsiveLayout = "desktop",
   phoneToolbarPinned = false,
@@ -528,10 +549,58 @@ export function PackDisplay({
   const touchPickSuppressionRef = useRef<TouchPickSuppression | null>(null);
   const touchPickSuppressionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const setPackScaleRef = useRef(presentation.setPackScale);
+  const onPackCardHoverRef = useRef(onPackCardHover);
+  const onAdditionalSelectedChangeRef = useRef(onAdditionalSelectedChange);
+  const onActiveEffectChangeRef = useRef(onActiveEffectChange);
+  const hoveredPreviewCardRef = useRef<DraftCardInstance | null>(null);
+  const focusedPreviewCardRef = useRef<DraftCardInstance | null>(null);
+  const previewSourceRef = useRef<"pointer" | "focus" | null>(null);
+  const lastPublishedPreviewIdRef = useRef<string | null>(null);
   const localGeneration = controller.kind === "local-workspace" ? controller.interactionGeneration : 0;
   const generationRef = useRef(localGeneration);
   viewRef.current = controller.view;
   setPackScaleRef.current = presentation.setPackScale;
+  onPackCardHoverRef.current = onPackCardHover;
+  onAdditionalSelectedChangeRef.current = onAdditionalSelectedChange;
+  onActiveEffectChangeRef.current = onActiveEffectChange;
+
+  const publishPackCardPreview = () => {
+    const active = previewSourceRef.current === "pointer"
+      ? hoveredPreviewCardRef.current ?? focusedPreviewCardRef.current
+      : previewSourceRef.current === "focus"
+        ? focusedPreviewCardRef.current ?? hoveredPreviewCardRef.current
+        : hoveredPreviewCardRef.current ?? focusedPreviewCardRef.current;
+    const nextId = active?.instance_id ?? null;
+    if (nextId === lastPublishedPreviewIdRef.current) return;
+    lastPublishedPreviewIdRef.current = nextId;
+    onPackCardHoverRef.current?.(active);
+  };
+
+  const handlePackCardPointerChange = (card: DraftCardInstance, active: boolean) => {
+    if (active) {
+      hoveredPreviewCardRef.current = card;
+      previewSourceRef.current = "pointer";
+    } else if (hoveredPreviewCardRef.current?.instance_id === card.instance_id) {
+      hoveredPreviewCardRef.current = null;
+      if (previewSourceRef.current === "pointer") {
+        previewSourceRef.current = focusedPreviewCardRef.current !== null ? "focus" : null;
+      }
+    }
+    publishPackCardPreview();
+  };
+
+  const handlePackCardFocusChange = (card: DraftCardInstance, active: boolean) => {
+    if (active) {
+      focusedPreviewCardRef.current = card;
+      previewSourceRef.current = "focus";
+    } else if (focusedPreviewCardRef.current?.instance_id === card.instance_id) {
+      focusedPreviewCardRef.current = null;
+      if (previewSourceRef.current === "focus") {
+        previewSourceRef.current = hoveredPreviewCardRef.current !== null ? "pointer" : null;
+      }
+    }
+    publishPackCardPreview();
+  };
 
   const cancelTimersFor = (instanceIds: readonly string[]) => {
     const ids = new Set(instanceIds);
@@ -658,9 +727,39 @@ export function PackDisplay({
   // `current_pack`'s array identity: a guest receives a fresh array object on
   // every `draft_state_update` for the SAME step, and clearing on that would
   // wipe a half-made selection mid-pick.
+  const packEmpty = pack.length === 0;
   useEffect(() => {
     setAdditionalCards([]);
   }, [view?.current_pack_number, view?.pick_number]);
+
+  // Clear any hovered/focused pack-card preview whenever the draft step advances,
+  // the pack empties, a new FIFO interaction begins, or PackDisplay unmounts so a
+  // previously hovered instance id can never hijack preview if the pack wheels.
+  useEffect(() => {
+    const clear = () => {
+      hoveredPreviewCardRef.current = null;
+      focusedPreviewCardRef.current = null;
+      previewSourceRef.current = null;
+      lastPublishedPreviewIdRef.current = null;
+      onPackCardHoverRef.current?.(null);
+    };
+    clear();
+    return clear;
+  }, [view?.current_pack_number, view?.pick_number, packEmpty, localGeneration]);
+
+  useEffect(() => {
+    onAdditionalSelectedChangeRef.current?.(additionalCards);
+    return () => {
+      onAdditionalSelectedChangeRef.current?.([]);
+    };
+  }, [additionalCards]);
+
+  useEffect(() => {
+    onActiveEffectChangeRef.current?.(offeredEffect);
+    return () => {
+      onActiveEffectChangeRef.current?.(null);
+    };
+  }, [offeredEffect]);
 
   if (!view) return null;
   const currentPackIds = new Set(pack.map((card) => card.instance_id));
@@ -991,6 +1090,8 @@ export function PackDisplay({
               onDoubleClickPick={(inputKind) => void submitDoublePick(card, inputKind)}
               onConsumeTouchPickCompatibility={consumeTouchPickCompatibilityActivation}
               onHover={onCardHover}
+              onPackCardPointerChange={handlePackCardPointerChange}
+              onPackCardFocusChange={handlePackCardFocusChange}
               onImageSource={(instanceId, image) => imageSourcesRef.current.set(instanceId, image)}
               makeDropSource={() => {
                 if (local === null || locked) return null;

@@ -11,7 +11,7 @@ import { workspaceStatesEqual } from "../components/draft/workspace/types";
  */
 
 import { DraftAdapter, draftViewPresentation, EMPTY_DRAFT_POOL_GROUPS, isSharedStackDistribution, prepareWorkspacePolicy, resolveDeckRegistration, workspacePolicyPrepared } from "./draft-adapter";
-import type { AcceptedDraftCopyPartition, DraftCardInstance, DraftEngineOperationLease, DraftEngineSessionOwner, DraftPlayerView, MultiplayerSeatDescriptor, PairingView, PoolInput, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
+import type { AcceptedDraftCopyPartition, DraftCardInstance, DraftEngineOperationLease, DraftEngineSessionOwner, DraftLobbyMetadata, DraftPlayerView, MultiplayerSeatDescriptor, PairingView, PoolInput, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
 import type { DraftKind, DraftProcedure, MultiplayerDraftSettings, PackDistribution, PodPolicy, TournamentFormat } from "./draft-adapter";
 import { Draft27IncompatibilityError, requireDraft27HostValue } from "./draft-compatibility";
 import {
@@ -25,6 +25,7 @@ import {
   deckPayloadFingerprint,
   draftRoomCredentialVerifier,
   hasExactDraftDeckIntent,
+  normalizeDraftPlayerView,
   ownerArtRows,
   DRAFT_PROTOCOL_VERSION,
   DraftPauseReason,
@@ -965,6 +966,8 @@ export class P2PDraftHost {
    * read could not differ.
    */
   private procedure: DraftProcedure | null = null;
+  /** Engine-owned pre-start lobby metadata projected via `draft-wasm`. */
+  private lobbyMetadata: DraftLobbyMetadata | null = null;
   private listeners: DraftHostEventListener[] = [];
 
   private guestSessions = new Map<number, DraftPeerSession>();
@@ -1435,7 +1438,9 @@ export class P2PDraftHost {
   }
 
   private admittedLobbyView(): DraftPlayerView {
-    return this.admitHostView(this.buildLobbyView());
+    // Enforce the guest wire contract before any admission or publication so an
+    // invalid saved lobby can never be accepted and then dropped by peers.
+    return normalizeDraftPlayerView(this.admitHostView(this.buildLobbyView()));
   }
 
   /**
@@ -1526,7 +1531,11 @@ export class P2PDraftHost {
   // ── Initialization ─────────────────────────────────────────────────
 
   async prepareProcedure(): Promise<void> {
+    if (!workspacePolicyPrepared()) await prepareWorkspacePolicy();
     await this.ensureProcedure();
+    if (!this.draftStarted) {
+      await this.ensureLobbyMetadata();
+    }
   }
 
   get installedStorageOwner(): DraftHostSessionOwner | null {
@@ -1626,13 +1635,23 @@ export class P2PDraftHost {
     }
     this.adapter = DraftAdapter.forLease(lease, this.boundAdapter);
     try {
+      if (!workspacePolicyPrepared()) await prepareWorkspacePolicy();
+      if (this.persistenceClosed) throw new Error("Draft host is closed");
       const view = session ? await this.restoreFromPersisted(structuredClone(session)) : null;
       await this.ensureProcedure();
+      let initialView = view;
+      if (!this.draftStarted) {
+        await this.ensureLobbyMetadata();
+        if (this.persistenceClosed) throw new Error("Draft host is closed");
+        // Verify the lobby view satisfies the guest wire contract before
+        // persisting or committing installation, and publish it for the host.
+        initialView = this.admittedLobbyView();
+      }
       if (this.persistenceClosed) throw new Error("Draft host is closed");
       await this.persistSessionStrict();
       if (this.persistenceClosed) throw new Error("Draft host is closed");
       this.subscribeGuests();
-      return view;
+      return initialView;
     } catch (error) {
       this.persistenceClosed = true;
       throw error;
@@ -1824,6 +1843,13 @@ export class P2PDraftHost {
     // why that rule is load-bearing rather than defensive.
     await this.ensureProcedure();
     if (this.persistenceClosed) throw new Error("Draft host is closed");
+    if (!this.draftStarted) {
+      await this.ensureLobbyMetadata();
+      if (this.persistenceClosed) throw new Error("Draft host is closed");
+      // Verify the lobby view satisfies the guest wire contract before
+      // accepting guest connections.
+      this.admittedLobbyView();
+    }
 
     await this.persistSessionStrict();
     if (this.persistenceClosed) throw new Error("Draft host is closed");
@@ -1852,6 +1878,24 @@ export class P2PDraftHost {
   private async ensureProcedure(): Promise<DraftProcedure> {
     this.procedure ??= await this.adapter.draftProcedure(this.kind, this.tournamentFormat);
     return this.procedure;
+  }
+
+  private async ensureLobbyMetadata(): Promise<DraftLobbyMetadata> {
+    this.lobbyMetadata ??= await this.adapter.draftLobbyMetadata(
+      this.poolInput,
+      this.kind,
+      this.podPolicy,
+    );
+    return this.lobbyMetadata;
+  }
+
+  /**
+   * Whether the engine-projected pick-clock classification for this pod is timed.
+   * Shared by the lobby banner and the live pick-timer scheduler so both obey
+   * one authority (`PickClockClassification::for_p2p`).
+   */
+  private isPickClockTimed(): boolean {
+    return this.lobbyMetadata?.pick_clock === "Timed";
   }
 
   /**
@@ -2533,6 +2577,11 @@ export class P2PDraftHost {
     if (this.disconnectedSeats.size > 0) {
       throw new Error("Cannot start draft while a player is reconnecting");
     }
+    // Publish the lobby projection before the draft exists so the pick-clock
+    // eligibility below is the same engine value the banner will show, not a
+    // second client-side inference. Cached when the host was installed, which
+    // is the production path; this also covers a host started without one.
+    await this.ensureLobbyMetadata();
 
     const seed = hostDraftSeed();
     this.draftSeed = seed;
@@ -4274,7 +4323,12 @@ export class P2PDraftHost {
       this.requestHealContinuation();
     }
     if (this.resumeFrozenTimer()) return;
-    if (this.draftStarted && this.podPolicy === "Competitive") {
+    // Recovery must arm from the published classification, not from the pod
+    // policy: the banner and the live clock are one authority, and a restored
+    // pod may predate the current policy defaults while its procedure is the
+    // same. `restoreFromPersisted` awaits `ensureLobbyMetadata` before this
+    // runs; every other caller is an installed host with the projection cached.
+    if (this.draftStarted && this.isPickClockTimed()) {
       const epoch = this.engineEpoch;
       const continuation = (async () => {
         try {
@@ -4450,7 +4504,13 @@ export class P2PDraftHost {
 
   private startPickTimer(pickNumber?: number, durationOverride?: number): void {
     this.clearActiveTimer();
-    if (this.podPolicy !== "Competitive") return;
+    // The eligibility is the engine projection's classification, the same value
+    // published on the lobby banner. Asking `pod_policy` here would be a second
+    // authority: a pod policy or procedure change could leave the badge showing
+    // a clock the host does not arm, or arming one the badge hides. `null`
+    // means the projection has not been published (not an installed host), so
+    // refuse to arm rather than guess.
+    if (!this.isPickClockTimed()) return;
     this.timerContext = "pick";
     const duration = durationOverride ?? pickTimerDurationMs(pickNumber ?? 0);
     this.timerRemainingMs = duration;
@@ -6366,8 +6426,9 @@ export class P2PDraftHost {
       // for it (`refusal_for` refuses a decision from any other seat), and
       // `ReplaceSeatWithBot` on a seat that is already a bot changes nothing.
       // The pick clock recovers it — but `startPickTimer` returns immediately
-      // unless the pod is Competitive, so a CASUAL pod had no recovery at all
-      // and was simply stranded. Pause/Resume is a control the host always has.
+      // unless the published classification is Timed, so a CASUAL (or
+      // all-at-once) pod had no recovery at all and was simply stranded.
+      // Pause/Resume is a control the host always has.
       //
       // Contained, because a resume must not fail on the retry it is offering.
       const view = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
@@ -6918,6 +6979,10 @@ export class P2PDraftHost {
         await this.persistSessionStrict();
       }
 
+      // The restored pod may predate the current lobby projection; load it
+      // before the first pause reconciliation so the pick-clock decision below
+      // is the engine's, not a fallback to the saved pod policy.
+      await this.ensureLobbyMetadata();
       this.reconcileEffectivePause();
 
       const owes = committedStateOwes(view);
@@ -6962,7 +7027,7 @@ export class P2PDraftHost {
    * Nothing else recovers it. The reducer refuses a decision from a non-active
    * seat, so no human can move for the bot; `frozenTimer` is in-memory only and
    * is not persisted, so no clock is re-armed; and `startPickTimer` returns
-   * immediately for any pod that is not `Competitive`. The pod would sit there
+   * immediately unless the published classification is Timed. The pod would sit there
    * with no error, no timer and no legal move available to anybody.
    *
    * Gated on the ENGINE'S OWN discriminators, not on `kind`: `shared_stack` is
@@ -7253,12 +7318,19 @@ export class P2PDraftHost {
     // fallback would advertise the CR 100.2b limited floor for a CR 903.13f(1)
     // 60-card format — exactly the class of defect the procedure read exists to
     // prevent.
-    if (!this.procedure) {
+    if (!this.procedure || !this.lobbyMetadata) {
       throw new Error("P2PDraftHost.buildLobbyView called before initialize()");
     }
+    const {
+      source,
+      pack_count: packCount,
+      pack_set_codes: packSetCodes,
+      pick_clock: pickClock,
+    } = this.lobbyMetadata;
     return {
       status: "Lobby",
       kind: this.kind,
+      source,
       launch_capability: this.procedure.launch_capability,
       // From the SAME engine-published procedure as the capability above, so a
       // lobby view answers "is this a shared-stack pod" exactly as every
@@ -7289,24 +7361,18 @@ export class P2PDraftHost {
       // Mirrors what `filter_for_player` publishes for a session that has
       // opened nothing: `pack_size_sequence()` falls back to the uniform
       // `cards_per_pack` for every pack, and the lobby's own `cards_per_pack`
-      // above is that uniform value. The length is read from the procedure
-      // rather than hardcoded, so a kind whose pack count differs does not get
-      // a 3-element array. A multi-set draft's real per-pack sizes replace
-      // these the moment the draft starts.
-      pack_sizes: Array<number>(this.procedure.packs_per_player).fill(
+      // above is that uniform value. Sized to `packCount` so Cube overrides
+      // and non-3-pack kinds agree with `pack_count`.
+      pack_sizes: Array<number>(packCount).fill(
         LOBBY_PLACEHOLDER_CARDS_PER_PACK,
       ),
-      // Empty strings, not fabricated codes: the lobby host has no
-      // `DraftSource`, so there is no engine answer for which set fills each
-      // booster. `""` is the one value no reachable producer publishes — every
-      // path that fills `pack_set_code_sequence` names a real set or cube id —
-      // so it cannot be read as an engine answer.
-      pack_set_codes: Array<string>(this.procedure.packs_per_player).fill(""),
+      // Engine-projected via `draft_lobby_metadata` -> `visible_pack_set_codes_for_source`.
+      pack_set_codes: [...packSetCodes],
       // Zeroes, for the same reason the scalar below is 0: there is no
       // engine-derived step count to publish before a session exists, and 0 is
-      // a value no reachable producer emits. Sized from the procedure so the
-      // array agrees with `pack_count`.
-      pack_pick_steps: Array<number>(this.procedure.packs_per_player).fill(0),
+      // a value no reachable producer emits. Sized to `packCount` so the array
+      // agrees with `pack_count`.
+      pack_pick_steps: Array<number>(packCount).fill(0),
       // 0, not a step count: the lobby host has no session, and its own
       // `cards_per_pack` above is a POOL placeholder rather than a config
       // value — so there is no engine-derived answer to publish here. Deriving
@@ -7326,15 +7392,17 @@ export class P2PDraftHost {
       // yields 0 steps. The ground here is `cards_per_pack`'s: an acknowledged
       // placeholder, wrong uniformly rather than kind-selectively.
       pick_steps_per_pack: 0,
-      pack_count: this.procedure.packs_per_player,
+      pack_count: packCount,
       min_deck_size: this.procedure.min_deck_size,
       addable_cards: ["Plains", "Island", "Swamp", "Mountain", "Forest"],
       timer_remaining_ms: null,
       standings: [],
       current_round: 0,
       next_pairing_round: 1,
-      tournament_format: "Swiss",
-      pod_policy: "Competitive",
+      tournament_format: this.tournamentFormat,
+      pod_policy: this.podPolicy,
+      pick_clock: pickClock,
+      post_draft_play: this.procedure.post_draft_play,
       pairings: [],
       match_config: this.procedure.match_config,
     };

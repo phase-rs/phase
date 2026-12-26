@@ -1804,9 +1804,10 @@ fn activation_restriction_applies(
                 ))
                 && super::casting::hand_cast_may_begin(state, player, source_id)
         }
-        ActivationRestriction::DuringYourTurn => state.active_player == player,
+        // CR 602.5 + CR 805.4a: on a shared team turn "your turn" is every active team member's.
+        ActivationRestriction::DuringYourTurn => super::players::is_turn_player(state, player),
         ActivationRestriction::DuringYourUpkeep => {
-            state.active_player == player && state.phase == Phase::Upkeep
+            super::players::is_turn_player(state, player) && state.phase == Phase::Upkeep
         }
         // CR 500.1 + CR 506.1: combat-phase activation windows.
         ActivationRestriction::DuringCombat => state.phase.is_combat(),
@@ -1932,16 +1933,17 @@ fn casting_restriction_applies(
         // still belongs to the caster's own team, so `active_player != player`
         // over-permits. Same authority as `ParsedCondition::IsOpponentsTurn`.
         CastingRestriction::DuringOpponentsTurn => super::players::is_opponents_turn(state, player),
-        CastingRestriction::DuringYourTurn => state.active_player == player,
+        // CR 601.3 + CR 805.4a: on a shared team turn "your turn" is every active team member's.
+        CastingRestriction::DuringYourTurn => super::players::is_turn_player(state, player),
         CastingRestriction::DuringYourUpkeep => {
-            state.active_player == player && state.phase == Phase::Upkeep
+            super::players::is_turn_player(state, player) && state.phase == Phase::Upkeep
         }
         CastingRestriction::DuringOpponentsUpkeep => {
             super::players::is_opponents_turn(state, player) && state.phase == Phase::Upkeep
         }
         CastingRestriction::DuringAnyUpkeep => state.phase == Phase::Upkeep,
         CastingRestriction::DuringYourEndStep => {
-            state.active_player == player && state.phase == Phase::End
+            super::players::is_turn_player(state, player) && state.phase == Phase::End
         }
         CastingRestriction::DuringOpponentsEndStep => {
             super::players::is_opponent(state, player, state.active_player)
@@ -2638,8 +2640,8 @@ fn evaluate_condition_for_granter(
             CommanderOwnership::Own => super::commander::controls_own_commander(state, player),
             CommanderOwnership::Any => super::commander::controls_any_commander(state, player),
         },
-        // CR 102.1: "The active player is the player whose turn it is."
-        ParsedCondition::IsYourTurn => state.active_player == player,
+        // CR 102.1 + CR 805.4a: it is the turn of every member of the active team.
+        ParsedCondition::IsYourTurn => super::players::is_turn_player(state, player),
         // CR 102.3 / CR 805.4a: the active player is on a team other than
         // `player`'s. Delegates to the single team-aware authority, so a turn
         // where a TEAMMATE holds `active_player` (CR 805.4 shared team turns —
@@ -4856,10 +4858,7 @@ mod tests {
 
     /// CR 102.3 + CR 805.4 + CR 810.2: under shared team turns the turn belongs
     /// to a TEAM, so an upkeep in which a teammate holds `active_player` is the
-    /// activator's OWN team's upkeep and must not open the window. This is
-    /// exactly what the weaker `Not(IsYourTurn)` encoding got wrong — the
-    /// teammate is not the activator, so "not your turn" held and the ability
-    /// became activatable during the activator's own team's upkeep.
+    /// activator's OWN team's upkeep and must not open the window.
     #[test]
     fn opponents_upkeep_activation_gate_denies_own_team_upkeep_in_two_headed_giant() {
         use crate::types::format::FormatConfig;
@@ -4875,8 +4874,7 @@ mod tests {
         };
 
         // Teammate holds `active_player` -> still the activator's own team's
-        // upkeep (CR 805.4a), so activation is denied. This is the regression:
-        // `Not(IsYourTurn)` would have permitted it.
+        // upkeep (CR 805.4a), so activation is denied.
         state.active_player = PlayerId(1);
         assert!(
             !allowed(&state),

@@ -6633,7 +6633,7 @@ pub(super) fn mana_production_retriggers_itself_mandatorily(
         return false;
     };
     super::trigger_index::ensure_ready(state);
-    let candidates = super::trigger_index::candidates_for_event(state, event);
+    let candidates = mana_trigger_candidates(state, event);
     let state = &*state;
     inline_tap_mana_trigger_abilities(state, event, candidates)
         .into_iter()
@@ -6656,6 +6656,16 @@ pub(super) fn mana_production_retriggers_itself_mandatorily(
         })
 }
 
+/// CR 605.4a: the objects whose mana triggers `event` can set off. The trigger index holds
+/// permanents. A plane's mana trigger (Eloren Wilds) functions in the command zone (CR 901.7),
+/// where `active_trigger_definitions` decides per definition.
+pub(super) fn mana_trigger_candidates(state: &GameState, event: &GameEvent) -> Vec<ObjectId> {
+    super::trigger_index::candidates_for_event(state, event)
+        .into_iter()
+        .chain(state.command_zone.iter().copied())
+        .collect()
+}
+
 pub(super) fn inline_tap_mana_trigger_abilities(
     state: &GameState,
     tap_event: &GameEvent,
@@ -6666,7 +6676,7 @@ pub(super) fn inline_tap_mana_trigger_abilities(
         let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
-        if object.zone != Zone::Battlefield {
+        if !matches!(object.zone, Zone::Battlefield | Zone::Command) {
             continue;
         }
         let source_context = trigger_source_context_for_latch(state, object);
@@ -6905,7 +6915,7 @@ pub(super) fn tap_mana_frame_left_occurrence(
             )
         })
         .any(|event| {
-            let candidates = super::trigger_index::candidates_for_event(state, event);
+            let candidates = mana_trigger_candidates(state, event);
             inline_tap_mana_trigger_abilities(state, event, candidates)
                 .iter()
                 .any(|(_, ability)| !inline_mana_trigger_already_resolved(state, ability, event))
@@ -6970,7 +6980,7 @@ pub(super) fn resolve_tap_mana_triggers_inline(
         // `is_triggered_mana_ability` the single CR 605.1b classifier — the same
         // predicate the post-action scan's skip guard uses, so "resolved here"
         // and "skipped there" cannot diverge.
-        let candidates = super::trigger_index::candidates_for_event(state, &tap_event);
+        let candidates = mana_trigger_candidates(state, &tap_event);
         let coupled =
             inline_tap_mana_trigger_abilities(state, &tap_event, candidates.iter().copied());
 
@@ -6990,7 +7000,8 @@ pub(super) fn resolve_tap_mana_triggers_inline(
                     .objects
                     .iter()
                     .filter(|(_, object)| object.zone == Zone::Battlefield)
-                    .map(|(object_id, _)| *object_id),
+                    .map(|(object_id, _)| *object_id)
+                    .chain(state.command_zone.iter().copied()),
             );
             let shadow_matches: HashSet<_> = shadow
                 .iter()
@@ -7010,7 +7021,19 @@ pub(super) fn resolve_tap_mana_triggers_inline(
                 indexed_matches.len(),
             );
         }
-        for (_, ability) in coupled {
+        for (definition, ability) in coupled {
+            // CR 901.7 + CR 605.4a: an undo of the tap wouldn't return a plane's mana. A tap
+            // that asked for a color (Birds of Paradise) was recorded before it produced any.
+            if state.command_zone.contains(&definition.source.object_id) {
+                if let GameEvent::TappedForMana {
+                    player_id,
+                    source_id,
+                    ..
+                } = &tap_event
+                {
+                    super::mana_sources::revoke_undoable_mana_tap(state, *player_id, *source_id);
+                }
+            }
             // CR 605.1b + CR 605.4a: a triggered mana ability whose chain does
             // more than add mana (Overabundance's damage) can raise a
             // replacement question (CR 616.1) or another interaction. Leave
@@ -12735,7 +12758,17 @@ fn trigger_events_match_for_ordering(
     // off one event — a counter write feeds the sibling's live power read), which
     // the shipped engine silently auto-ordered, removing the controller's
     // mandatory CR 603.3b ordering choice.
-    if first.trigger_event == candidate.trigger_event {
+    // CR 603.2 + CR 603.3b: position only qualifies the event. After matching,
+    // equal changes for the same player supply identical resolution inputs.
+    let life_change = |event: &Option<GameEvent>| match event {
+        Some(GameEvent::LifeChanged {
+            player_id, amount, ..
+        }) => Some((*player_id, *amount)),
+        _ => None,
+    };
+    let same_life_change = life_change(&first.trigger_event)
+        .is_some_and(|change| Some(change) == life_change(&candidate.trigger_event));
+    if first.trigger_event == candidate.trigger_event || same_life_change {
         return !same_event_conflict;
     }
 
@@ -26876,7 +26909,13 @@ fn evaluate_trigger_condition_with_source(
         // (e.g. the discarded card). The object may already have left the hand,
         // so fall back to LKI when the live object no longer matches.
         TriggerCondition::EventObjectMatchesFilter { filter } => trigger_event
-            .and_then(crate::game::targeting::extract_source_from_event)
+            // CR 305.1 + CR 603.4: a land play names the land played. The shared
+            // extractor is not widened: it also resolves `TriggeringSource`,
+            // which would change what other land-play effects refer to.
+            .and_then(|event| match event {
+                GameEvent::LandPlayed { object_id, .. } => Some(*object_id),
+                other => crate::game::targeting::extract_source_from_event(other),
+            })
             .is_some_and(|object_id| {
                 let ctx = source_context.map_or_else(FilterContext::neutral, |source| {
                     FilterContext::from_trigger_source_with_controller(source, controller)
@@ -37599,6 +37638,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: Vec::new(),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(P1)],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -43215,6 +43257,7 @@ pub mod tests {
                 .expect("materialized trigger exists"),
         );
         let event = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: opponent,
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -49308,6 +49351,7 @@ pub mod tests {
             player: PlayerScope::ScopedPlayer,
         };
         let life_changed = |player_id: PlayerId| GameEvent::LifeChanged {
+            position: Default::default(),
             player_id,
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -50048,6 +50092,7 @@ pub mod tests {
             Some(&source_context),
             Some(&definition_ref),
             &GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(1),
                 amount: -1,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -52741,6 +52786,7 @@ pub mod tests {
         trig_def.constraint = Some(TriggerConstraint::OncePerOpponentPerTurn);
 
         let opponent_life_loss = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: opponent,
             amount: -3,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -52782,6 +52828,7 @@ pub mod tests {
         ));
 
         let controller_life_loss = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: controller,
             amount: -3,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -58000,6 +58047,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -61037,6 +61087,7 @@ pub mod tests {
     #[test]
     fn pr625_c1_same_event_groups_auto_order_pre_feature_preserved() {
         let event = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 1,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -61083,12 +61134,14 @@ pub mod tests {
     #[test]
     fn pr625_c2_distinct_event_auto_orders_even_when_loop_detection_off() {
         let ev_a = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
             damage_source: Default::default(),
         });
         let ev_b = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(1),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -61306,12 +61359,14 @@ pub mod tests {
     #[test]
     fn pr625_c0_sibling_mutable_distinct_event_prompts_even_on() {
         let ev_a = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
             damage_source: Default::default(),
         });
         let ev_b = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(1),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -61672,6 +61727,9 @@ pub mod tests {
             state.waiting_for = WaitingFor::DeclareAttackers {
                 player: PlayerId(0),
                 valid_attacker_ids: vec![],
+                declarer_valid_attacker_ids: vec![],
+                valid_attacker_ids_by_owner: Default::default(),
+                reopened_reason: None,
                 valid_attack_targets: vec![],
                 valid_attack_targets_by_attacker: None,
                 attacker_constraints: Default::default(),
@@ -61761,6 +61819,9 @@ pub mod tests {
             state.waiting_for = WaitingFor::DeclareAttackers {
                 player: PlayerId(0),
                 valid_attacker_ids: vec![],
+                declarer_valid_attacker_ids: vec![],
+                valid_attacker_ids_by_owner: Default::default(),
+                reopened_reason: None,
                 valid_attack_targets: vec![],
                 valid_attack_targets_by_attacker: None,
                 attacker_constraints: Default::default(),
@@ -62051,6 +62112,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -62298,6 +62362,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -63762,6 +63829,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

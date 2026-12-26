@@ -107,11 +107,41 @@ function flightSteps(trail: readonly TrailPoint[], toggleAt: number) {
   return { before, after };
 }
 
+const island = {
+  ...forest, name: "Island", card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Island"] }, oracle_text: "({T}: Add {U}.)",
+  abilities: [{ kind: "Activated", effect: { type: "Mana", produced: { type: "Fixed", colors: ["Blue"] } }, cost: { type: "Tap" }, is_mana_ability: true }],
+};
+const reachThroughMists = {
+  ...forest, name: "Reach Through Mists", mana_cost: { type: "Cost", generic: 0, shards: ["Blue"] },
+  card_type: { supertypes: [], core_types: ["Instant"], subtypes: ["Arcane"] }, oracle_text: "Draw a card.",
+  abilities: [{ kind: "Spell", effect: { type: "Draw", count: { type: "Fixed", value: 1 }, target: { type: "Controller" } }, description: "Draw a card." }],
+};
+
+/** The main phase of the first seat, with Reach Through Mists in hand and an Island to cast it with. */
+function spellState(handSize: number, seats: number) {
+  const state = drawState(handSize, 0, seats);
+  const become = (id: number, card: typeof island | typeof reachThroughMists, zone: string) => {
+    state.objects[id] = {
+      ...(state.objects[id] as object), zone, name: card.name, base_name: card.name, card_types: card.card_type, base_card_types: card.card_type,
+      mana_cost: card.mana_cost, base_mana_cost: card.mana_cost, abilities: card.abilities, base_abilities: card.abilities,
+    };
+  };
+  const [player] = state.players;
+  const land = player.library[player.library.length - 1];
+  player.library = player.library.slice(0, -1);
+  become(player.hand[0], reachThroughMists, "Hand");
+  become(land, island, "Battlefield");
+  return { ...state, phase: "PreCombatMain", battlefield: [land] };
+}
+
 async function load(
   page: Page, handSize: number, active: number, preferences: Record<string, unknown> = {}, seats = 2, inGraveyard = 0,
   phase = "Upkeep",
+  state: object = drawState(handSize, active, seats, inGraveyard, phase),
 ) {
-  await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
+  await page.route("**/card-data.json", (route) => route.fulfill({
+    json: { forest, island, "reach through mists": reachThroughMists },
+  }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.addInitScript((preferences) => {
@@ -130,7 +160,7 @@ async function load(
   }, preferences);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(drawState(handSize, active, seats, inGraveyard, phase)));
+  await page.getByRole("textbox").fill(JSON.stringify(state));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await page.mouse.move(10, 10);
 }
@@ -231,6 +261,99 @@ for (const [width, height, hand, preferences, tolerance] of [
   });
 }
 
+// A spell that draws goes to the graveyard in the same moment. The piles get wider, so the hand's room gets a new centre:
+// the cards must make room and move to it in one movement.
+for (const [width, height] of [[1920, 1080], [2560, 1440]] as const) {
+  test(`the hand makes room for a spell's draw without its cards turning round at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await load(page, 7, 0, {}, 4, 0, undefined, spellState(7, 4));
+    const cards = page.locator("[data-hand-card]");
+    await expect(cards).toHaveCount(7);
+    const shift = () => page.evaluate(() => document.documentElement.style.getPropertyValue("--band-centre-shift"));
+    await cards.first().dblclick({ position: { x: 20, y: 30 } });
+    await expect(page.locator("[data-stack-entry]")).toHaveCount(1);
+    await expect(cards).toHaveCount(6);
+    // The hand has closed up behind the played card once nothing in it moves any more.
+    let was = "";
+    await expect.poll(async () => {
+      const now = JSON.stringify(await cards.evaluateAll((all) => all.map((card) => card.getBoundingClientRect().left)));
+      const still = now === was;
+      was = now;
+      return still;
+    }, { intervals: [500] }).toBe(true);
+    const before = await shift();
+    await page.evaluate(() => {
+      const paths: Record<string, number[]> = {};
+      (window as unknown as { handPaths: Record<string, number[]> }).handPaths = paths;
+      const read = () => {
+        if (document.querySelector("[data-hand-draw-flight]")) Object.assign(window, { sawDrawFlight: true });
+        document.querySelectorAll("[data-hand-card]").forEach((card) => {
+          const { left, width } = card.querySelector("[data-hand-card-face]")!.getBoundingClientRect();
+          (paths[card.getAttribute("data-object-id")!] ??= []).push(left + width / 2);
+        });
+      };
+      // Behind the frame's own callbacks, so this reads what the frame painted.
+      const frame = () => { setTimeout(read); requestAnimationFrame(frame); };
+      requestAnimationFrame(frame);
+    });
+    await page.getByRole("button", { name: "Resolve", exact: true }).click();
+    await page.mouse.move(10, 10);
+    await expect(cards).toHaveCount(7);
+    await expect(page.locator("[data-hand-draw-flight]")).toHaveCount(0);
+    // Outlasts the bar's last look at its centre, 0.6 s after the cards moved.
+    await page.waitForTimeout(1200);
+    expect(await shift(), "the hand has a new centre").not.toBe(before);
+    expect(await page.evaluate(() => "sawDrawFlight" in window), "the drawn card flew").toBe(true);
+    const ways = await page.evaluate(() => Object.entries((window as unknown as { handPaths: Record<string, number[]> }).handPaths).map(([id, xs]) => ({
+      id, places: new Set(xs.map(Math.round)).size, moved: Math.abs(xs[xs.length - 1] - xs[0]), walked: xs.slice(1).reduce((sum, x, i) => sum + Math.abs(x - xs[i]), 0),
+    })));
+    expect(ways).toHaveLength(7);
+    for (const { id, places, moved, walked } of ways) {
+      expect(walked - moved, `card ${id} went the long way`).toBeLessThan(5);
+      if (moved > 30) expect(places, `card ${id} jumped`).toBeGreaterThan(2);
+    }
+  });
+}
+
+// The organizer button sits in the row. A spell's draw gives the hand a new centre, and the button glides to it.
+// (The row's change of width moves it at once, as it did before the cards took the row's glide over.)
+for (const [width, height] of [[1920, 1080], [2560, 1440]] as const) {
+  test(`the organizer button glides to the hand's new centre after a spell's draw at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await load(page, 7, 0, {}, 4, 0, undefined, spellState(7, 4));
+    const cards = page.locator("[data-hand-card]");
+    await expect(cards).toHaveCount(7);
+    // Outlasts the row's own glide after a game loads.
+    await page.waitForTimeout(1500);
+    await cards.first().dblclick({ position: { x: 20, y: 30 } });
+    await expect(cards).toHaveCount(6);
+    await page.waitForTimeout(1200);
+    const left = () => page.locator("[data-hand-organizer]").evaluate((button) => button.getBoundingClientRect().left);
+    const before = await left();
+    // What the browser is asked to animate, so that a slow machine's missed frames do not matter.
+    await page.evaluate(() => {
+      const glides: number[] = [];
+      Object.assign(window, { buttonGlides: glides });
+      const animate = Element.prototype.animate;
+      Element.prototype.animate = function (this: Element, keyframes, options) {
+        if (this.hasAttribute("data-hand-organizer")) glides.push(Number.parseFloat(String((keyframes as Keyframe[])[0].translate)));
+        return animate.call(this, keyframes, options);
+      };
+    });
+    await page.getByRole("button", { name: "Resolve", exact: true }).click();
+    await page.mouse.move(10, 10);
+    await expect(cards).toHaveCount(7);
+    await page.waitForTimeout(1200);
+    const after = await left();
+    const glides = await page.evaluate(() => (window as unknown as { buttonGlides: number[] }).buttonGlides);
+    expect(glides, "the button was given one glide").toHaveLength(1);
+    // It starts behind where the button ends, on the side it came from, and covers part of the way.
+    expect(glides[0] * (before - after)).toBeGreaterThan(0);
+    expect(Math.abs(glides[0])).toBeGreaterThan(10);
+    expect(Math.abs(glides[0])).toBeLessThan(Math.abs(after - before));
+  });
+}
+
 // The hand's row glides sideways to a new centre (`--band-centre-shift`), as it does right after a game loads. A draw
 // must aim at where the hand is going. The glide is made long here, so the draw always meets it.
 for (const [width, height] of [[3840, 2160], [1920, 1080]] as const) {
@@ -238,7 +361,17 @@ for (const [width, height] of [[3840, 2160], [1920, 1080]] as const) {
     await page.setViewportSize({ width, height });
     await load(page, 7, 0);
     await expect(page.locator("[data-hand-card]")).toHaveCount(7);
-    const { flight, slot } = await drawForTurn(page, "[data-hand-card]", 7, undefined, async () => {
+    const centre = () => page.evaluate(() => document.documentElement.style.getPropertyValue("--band-centre-shift"));
+    let target = "";
+    let afterCommit = { target: "", gliding: 0 };
+    const { flight, slot } = await drawForTurn(page, "[data-hand-card]", 7, async () => {
+      await expect(page.locator("[data-hand-card]")).toHaveCount(8);
+      afterCommit = {
+        target: await centre(),
+        gliding: await page.locator('[data-flex-zone="playerHandRow"]').evaluate((row) => row.getAnimations().length),
+      };
+    }, async () => {
+      target = await centre();
       const toGo = await page.locator('[data-flex-zone="playerHandRow"]').evaluate((row) => {
         row.style.transition = "none";
         row.style.left = "0px";
@@ -255,6 +388,8 @@ for (const [width, height] of [[3840, 2160], [1920, 1080]] as const) {
       expect(toGo, "the hand has a way to go").toBeGreaterThan(40);
     });
     expect(flight.gliding, "the hand was still gliding when the draw took aim").toBe(true);
+    expect(afterCommit.target, "the draw leaves the hand's centre where it was").toBe(target);
+    expect(afterCommit.gliding, "the draw leaves the running glide to finish").toBeGreaterThan(0);
     expectSameSlot(flight.aimed, slot);
   });
 }

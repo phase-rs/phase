@@ -5196,6 +5196,7 @@ pub(crate) fn certify_instructed_library_departure(
                             current_order,
                             source.id,
                             GameEvent::LifeChanged {
+                                position: crate::types::events::LifeChangePosition::Unreported,
                                 player_id,
                                 amount: i32::try_from(amount).unwrap_or(i32::MAX),
                                 new_total: Default::default(),
@@ -16079,15 +16080,24 @@ mod tests {
     /// assertion to `false`.
     #[test]
     fn modulo_equal_ignores_a_carried_life_total_reading() {
-        use crate::types::events::GameEvent;
+        use crate::types::events::{
+            GameEvent, LifeChangePosition,
+            LifeChangePosition::{First, Later},
+        };
         use crate::types::game_state::StackEntryKind;
 
-        fn cycle_point(amount: i32, reported_total: i32) -> GameState {
+        /// Capture a loss at a given point in the turn.
+        fn cycle_point(
+            amount: i32,
+            reported_total: i32,
+            position: LifeChangePosition,
+        ) -> GameState {
             let mut state = GameState::new_two_player(7);
             state.players[1].life = reported_total;
             let mut entry = trigger_entry(1, 500, 0);
             if let StackEntryKind::TriggeredAbility { trigger_event, .. } = &mut entry.kind {
                 *trigger_event = Some(GameEvent::LifeChanged {
+                    position,
                     player_id: PlayerId(1),
                     amount,
                     new_total: crate::types::events::LifeTotalReading(Some(
@@ -16107,15 +16117,25 @@ mod tests {
         }
 
         assert!(
-            loop_states_equal_modulo_resources(&cycle_point(-1, 199), &cycle_point(-1, 198)),
+            loop_states_equal_modulo_resources(
+                &cycle_point(-1, 199, Later),
+                &cycle_point(-1, 198, Later)
+            ),
             "two drain cycles differing only in the life total their firing event reports \
              must stay modulo-equal (CR 732.2a), or the loop is never certified"
         );
         assert!(
-            !loop_states_equal_modulo_resources(&cycle_point(-1, 199), &cycle_point(-2, 198)),
+            !loop_states_equal_modulo_resources(
+                &cycle_point(-1, 199, Later),
+                &cycle_point(-2, 198, Later)
+            ),
             "a different life-change amount is a real difference in the period and must \
              still compare UNEQUAL"
         );
+        assert!(!loop_states_equal_modulo_resources(
+            &cycle_point(-1, 199, First),
+            &cycle_point(-1, 199, Later)
+        ));
     }
 
     /// CR 104.4b + CR 113.7a: a becomes-target trigger names the ability that targeted by its
