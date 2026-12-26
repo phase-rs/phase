@@ -35822,15 +35822,28 @@ fn gideon_of_the_trials_emblem_full_parse() {
         );
     }
 
+    let create = r.abilities[2].effect.as_ref();
     let Effect::CreateEmblem {
-        statics, triggers, ..
-    } = &*r.abilities[2].effect
+        kind,
+        statics,
+        triggers,
+    } = create
     else {
-        panic!(
-            "third loyalty ability must create an emblem, got {:?}",
-            r.abilities[2].effect
-        );
+        panic!("third loyalty ability must create an emblem, got {create:?}");
     };
+    assert_eq!(*kind, EmblemCreationKind::RulesEmblem);
+    let wire = serde_json::to_value(create).unwrap();
+    assert!(
+        wire.get("kind").is_none(),
+        "real emblem wire format is unchanged"
+    );
+    assert!(matches!(
+        serde_json::from_value::<Effect>(wire).unwrap(),
+        Effect::CreateEmblem {
+            kind: EmblemCreationKind::RulesEmblem,
+            ..
+        }
+    ));
     assert!(triggers.is_empty(), "emblem grants statics, not triggers");
     assert_eq!(
         statics.len(),
@@ -35912,30 +35925,16 @@ fn standalone_spell_emblem_grant_parses_to_create_emblem() {
     let create = r
         .abilities
         .iter()
-        .map(|def| def.effect.as_ref())
-        .find(|effect| matches!(effect, Effect::CreateEmblem { .. }))
+        .find_map(|def| match &*def.effect {
+            Effect::CreateEmblem { statics, .. } => Some(statics),
+            _ => None,
+        })
         .expect("standalone spell emblem grant must parse to a CreateEmblem effect");
-    let Effect::CreateEmblem { kind, statics, .. } = create else {
-        unreachable!();
-    };
-    assert_eq!(*kind, EmblemCreationKind::RulesEmblem);
     assert_eq!(
-        statics.len(),
+        create.len(),
         2,
-        "emblem carries both outcome-lock statics, got {statics:#?}"
+        "emblem carries both outcome-lock statics, got {create:#?}"
     );
-    let wire = serde_json::to_value(create).unwrap();
-    assert!(
-        wire.get("kind").is_none(),
-        "real emblem wire format is unchanged"
-    );
-    assert!(matches!(
-        serde_json::from_value::<Effect>(wire).unwrap(),
-        Effect::CreateEmblem {
-            kind: EmblemCreationKind::RulesEmblem,
-            ..
-        }
-    ));
 }
 
 #[test]
