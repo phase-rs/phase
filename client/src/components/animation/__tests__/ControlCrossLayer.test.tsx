@@ -209,7 +209,9 @@ describe("ControlCrossLayer", () => {
       expect(element).toHaveAttribute("data-control-picture");
       expect(element).toHaveAttribute("data-tap-angle", "90");
       expect(element.style.getPropertyValue("--card-w")).toBe("120px");
-      expect(element).toHaveStyle({ width: "120px", height: "90px", fontFamily: "monospace", opacity: "0.8" });
+      // The copy is detached, so it has no computed style: read what was written on it.
+      expect([element.style.width, element.style.height, element.style.fontFamily, element.style.opacity])
+        .toEqual(["120px", "90px", "monospace", "0.8"]);
       expect(element.querySelector(".counted-keyword-strip > [data-keyword-min-cells='2']")).toHaveTextContent("Flying");
       expect(element.querySelector("[data-status-fit='numeral']")).toHaveTextContent("2");
       expect(element).not.toHaveAttribute("data-permanent-card");
