@@ -24080,6 +24080,29 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
                 entry_onset: ContinuousEffectOnset::WhenFollowed,
             });
         }
+        if matches!(
+            ast,
+            TargetedImperativeAst::Tap { .. } | TargetedImperativeAst::Untap { .. }
+        ) {
+            // The sentence without its "for each" tail names who chooses; the
+            // tail then scales how many. Any other reading keeps falling through.
+            let mut tap_ctx = ctx.clone();
+            let mut clause = parse_effect_clause(base_no_duration, &mut tap_ctx);
+            if tap_ctx.target_chooser == Some(TargetFilter::ScopedPlayer) {
+                if let Some(spec) = clause.multi_target.take() {
+                    // CR 608.2h: the count is read once, as the effect applies.
+                    clause.multi_target = Some(MultiTargetSpec {
+                        min: replace_fixed_quantity(spec.min, quantity.clone()),
+                        max: spec
+                            .max
+                            .map(|max| replace_fixed_quantity(max, quantity.clone())),
+                    });
+                    clause.duration = duration.or(clause.duration);
+                    *ctx = tap_ctx;
+                    return Some(clause);
+                }
+            }
+        }
     }
 
     // CR 120.1: "[subject] deals N damage to [target] for each X" → DealDamage.
@@ -37370,6 +37393,41 @@ fn target_announcer_from_subject(
     }
 }
 
+/// CR 608.2d + CR 115.10a: "that player taps an untapped creature they control"
+/// names no target, so the named player picks the permanents while the effect is
+/// applied. Returns how many. Only the phase trigger's scoped player is admitted:
+/// it is the only subject a printed card uses here (Tangle Wire, Hokori, Rising
+/// Waters).
+fn subject_tap_choice_count(
+    effect: &Effect,
+    predicate_lower: &str,
+    affected: &TargetFilter,
+) -> Option<MultiTargetSpec> {
+    let Effect::SetTapState {
+        target,
+        scope: EffectScope::Single,
+        ..
+    } = effect
+    else {
+        return None;
+    };
+    if target.is_context_ref()
+        || *affected != TargetFilter::ScopedPlayer
+        || nom_primitives::scan_contains(predicate_lower, "target ")
+    {
+        return None;
+    }
+    let (_, count) = preceded(
+        alt((tag::<_, _, OracleError<'_>>("tap "), tag("untap "))),
+        terminated(nom_primitives::parse_number, tag(" ")),
+    )
+    .parse(predicate_lower)
+    .ok()?;
+    Some(MultiTargetSpec::exact(QuantityExpr::Fixed {
+        value: i32::try_from(count).ok()?,
+    }))
+}
+
 /// CR 608.2c + CR 608.2k: Lower a subject-predicate clause with the subject
 /// seeded as the antecedent of the predicate's anaphors — its OBJECT antecedent
 /// here, its PLAYER antecedent in
@@ -38170,6 +38228,16 @@ fn lower_subject_predicate_ast_body(
                 target_announcer_from_subject(&clause.effect, &pred_lower, &affected)
             {
                 ctx.target_chooser = Some(chooser);
+            }
+            // CR 608.2d: an untargeted tap/untap a named player is told to
+            // make is that player's choice, made on resolution.
+            if clause.multi_target.is_none() {
+                if let Some(spec) = subject_tap_choice_count(&clause.effect, &pred_lower, &affected)
+                {
+                    clause.multi_target = Some(spec);
+                    ctx.target_chooser = Some(TargetFilter::ScopedPlayer);
+                    ctx.declared_target_choice_timing = Some(TargetChoiceTiming::Resolution);
+                }
             }
             // CR 608.2c + CR 109.4 + CR 115.1: "target <filter>'s controller/owner
             // <verb>s it" (Arcum Dagsson, Mercy Killing). `parse_subject_application`
