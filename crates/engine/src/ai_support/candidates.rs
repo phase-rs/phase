@@ -25,10 +25,11 @@ use crate::types::card::LayoutKind;
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterMatch;
 use crate::types::game_state::{
-    CastOfferKind, CastPaymentMode, CastingVariant, CompanionDeclaration, ConvokeMode, CostResume,
-    CounterCostChoice, CounterMoveChoice, CounterRemovalBudget, CounterRemovalResponse, DamageRow,
-    DistributionScope, GameState, MulliganDecisionPhase, PayCostKind, PendingMulliganAction,
-    RetargetScope, RetargetSlotAddress, TargetSelectionSlot, WaitingFor,
+    CastOfferKind, CastPaymentMode, CastingVariant, CollectEvidenceResume, CompanionDeclaration,
+    ConvokeMode, CostResume, CounterCostChoice, CounterMoveChoice, CounterRemovalBudget,
+    CounterRemovalResponse, DamageRow, DistributionScope, GameState, MulliganDecisionPhase,
+    PayCostKind, PendingMulliganAction, RetargetScope, RetargetSlotAddress, TargetSelectionSlot,
+    WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::MAX_INTERACTION_LIST_LEN;
@@ -2171,6 +2172,7 @@ pub fn candidate_actions_broad_with_probe(
             actor,
             player,
             candidate_objects,
+            withdrawn_candidates,
             ..
         } => {
             let actor = actor.resolve(*player);
@@ -2191,13 +2193,13 @@ pub fn candidate_actions_broad_with_probe(
             } else {
                 // CR 701.38b: object-pool vote — each candidate object is a
                 // legal ballot, submitted by index (disambiguates same-named
-                // candidates that the string path cannot).
-                (0..candidate_objects.len())
-                    .map(|i| {
+                // candidates that the string path cannot). CR 608.2d: a withdrawn
+                // candidate is no longer a legal ballot.
+                (0..candidate_objects.len() as u32)
+                    .filter(|index| !withdrawn_candidates.contains(index))
+                    .map(|candidate_index| {
                         candidate(
-                            GameAction::SubmitVoteCandidate {
-                                candidate_index: i as u32,
-                            },
+                            GameAction::SubmitVoteCandidate { candidate_index },
                             TacticalClass::Selection,
                             Some(actor),
                         )
@@ -2590,12 +2592,19 @@ pub fn candidate_actions_broad_with_probe(
         } => bounded_select_card_candidates(*player, choices, [*count]),
         WaitingFor::PayCost {
             player,
-            kind: PayCostKind::Sacrifice | PayCostKind::ExileFromZone { .. },
+            kind: kind @ (PayCostKind::Sacrifice | PayCostKind::ExileFromZone { .. }),
             choices,
             count,
             min_count,
-            ..
-        } => bounded_select_card_candidates(*player, choices, *min_count..=*count),
+            resume,
+        } => pay_cost_select_card_candidates(
+            state,
+            *player,
+            kind,
+            resume,
+            choices,
+            *min_count..=*count,
+        ),
         // CR 601.2f + CR 208.1: The aggregate Crew/Saddle/Teamwork tap cost is
         // paid by ANY creature subset whose summed current power satisfies the
         // advertised comparator — not a fixed cardinality. Enumerate minimal-cover
@@ -2807,10 +2816,12 @@ pub fn candidate_actions_broad_with_probe(
         }
         WaitingFor::PayCost {
             player,
+            kind,
             choices,
             count,
+            resume,
             ..
-        } => bounded_select_card_candidates(*player, choices, [*count]),
+        } => pay_cost_select_card_candidates(state, *player, kind, resume, choices, [*count]),
         // CR 601.2h: AI selects a branch of a disjunctive activation cost.
         WaitingFor::ActivationCostOneOfChoice {
             player,
@@ -2870,17 +2881,70 @@ pub fn candidate_actions_broad_with_probe(
             player,
             minimum_mana_value,
             cards,
-            ..
-        } => collect_evidence_candidate_combos(state, cards, *minimum_mana_value)
-            .into_iter()
-            .map(|combo| {
+            resume,
+        } => {
+            // CR 601.2h: a cast's evidence prompt offers only the selections its payment accepts.
+            let check = match resume.as_ref() {
+                CollectEvidenceResume::Casting { pending_cast, .. } => {
+                    match crate::game::casting_costs::SpellSelectionCheck::moving(
+                        state,
+                        *player,
+                        pending_cast,
+                    ) {
+                        Ok(check) => check,
+                        Err(_) => return Vec::new(),
+                    }
+                }
+                CollectEvidenceResume::Effect { .. }
+                | CollectEvidenceResume::Resolution { .. }
+                | CollectEvidenceResume::ManaAbility { .. } => None,
+            };
+            let select = |cards: Vec<ObjectId>| {
                 candidate(
-                    GameAction::SelectCards { cards: combo },
+                    GameAction::SelectCards { cards },
                     TacticalClass::Selection,
                     Some(*player),
                 )
-            })
-            .collect(),
+            };
+            match check {
+                Some(check) => {
+                    let is_legal = |selection: &[ObjectId]| {
+                        crate::game::effects::collect_evidence::total_mana_value(state, selection)
+                            >= *minimum_mana_value
+                            && check.keeps_companions_payable(selection)
+                    };
+                    // The capped enumerator reads only the first prompt cards, so the
+                    // authority's own selection leads whenever one exists.
+                    let witness = check
+                        .evidence_beside_companions(*minimum_mana_value)
+                        .map(|freed| {
+                            cards
+                                .iter()
+                                .copied()
+                                .filter(|id| freed.contains(id))
+                                .collect::<Vec<_>>()
+                        })
+                        .filter(|selection| is_legal(selection))
+                        .map(select);
+                    let enumerated =
+                        filtered_select_card_candidates(*player, cards, 1..=cards.len(), is_legal);
+                    witness
+                        .clone()
+                        .into_iter()
+                        .chain(enumerated.into_iter().filter(|candidate| {
+                            witness
+                                .as_ref()
+                                .is_none_or(|witness| witness.action != candidate.action)
+                        }))
+                        .take(SELECTION_CANDIDATE_CAP)
+                        .collect()
+                }
+                None => collect_evidence_candidate_combos(state, cards, *minimum_mana_value)
+                    .into_iter()
+                    .map(select)
+                    .collect(),
+            }
+        }
         WaitingFor::HarmonizeTapChoice {
             player,
             eligible_creatures,
@@ -6024,16 +6088,6 @@ fn bounded_select_card_candidates(
 /// CR 608.2d: bounded selections of a resolution-time chosen set, keeping only
 /// those that satisfy its whole-set constraint (the same authority the handler
 /// applies). An unconstrained choice offers the unfiltered bounded enumeration.
-///
-/// The candidate cap counts legal selections only. Each requested size is
-/// enumerated lazily over the capped pool and filtered through the constraint;
-/// a first pass takes an equal share of the cap (at least one) from every size,
-/// so each size with a legal selection is offered one whenever the sizes fit in
-/// the cap, and a second pass fills what is left of the cap, smallest size
-/// first. Every combination is built and checked at most once, so the
-/// constraint checks are bounded by the capped pool's subset count,
-/// 2^`SELECTION_POOL_CAP`, plus one per size above the pool cap (which offers
-/// only its leading cards, as the unconstrained enumeration does).
 fn constrained_select_card_candidates(
     state: &GameState,
     player: PlayerId,
@@ -6051,17 +6105,8 @@ fn constrained_select_card_candidates(
         .collect();
     let max_pool_len = sizes
         .iter()
-        .copied()
-        .map(|size| {
-            if size == 0 {
-                0
-            } else if size > SELECTION_POOL_CAP {
-                size
-            } else {
-                cards.len().min(SELECTION_POOL_CAP)
-            }
-        })
-        .reduce(Ord::max)
+        .map(|&size| selection_pool_len(cards.len(), size))
+        .max()
         .unwrap_or(0);
     let prepared = crate::game::effects::choose_from_zone::PreparedChooseFromZoneConstraint::new(
         state,
@@ -6069,16 +6114,88 @@ fn constrained_select_card_candidates(
         constraint,
         mv_reading,
     );
-    let is_legal = |selection: &Vec<ObjectId>| prepared.satisfies(state, selection);
+    filtered_select_card_candidates(player, cards, sizes, |selection| {
+        prepared.satisfies(state, selection)
+    })
+}
+
+/// CR 601.2h: a spell-cost selection prompt offers only the selections its payment dispatch accepts.
+fn pay_cost_select_card_candidates(
+    state: &GameState,
+    player: PlayerId,
+    kind: &PayCostKind,
+    resume: &CostResume,
+    cards: &[ObjectId],
+    sizes: impl IntoIterator<Item = usize>,
+) -> Vec<CandidateAction> {
+    let check = match resume {
+        CostResume::Spell { spell } | CostResume::SpellCost { spell, .. } => {
+            match crate::game::casting_costs::SpellSelectionCheck::new(state, player, kind, spell) {
+                Ok(check) => check,
+                // The dispatch refuses every selection when the check can't be prepared.
+                Err(_) => return Vec::new(),
+            }
+        }
+        CostResume::ManaAbility { .. }
+        | CostResume::Resolution
+        | CostResume::TeamTapPayment { .. }
+        | CostResume::TurnFaceUp { .. } => None,
+    };
+    match check {
+        Some(check) => {
+            let sizes: Vec<usize> = sizes.into_iter().collect();
+            let mut offered = filtered_select_card_candidates(
+                player,
+                cards,
+                sizes.iter().copied(),
+                |selection| check.keeps_companions_payable(selection),
+            );
+            // The enumeration reads only the leading cards, so an empty size takes
+            // the authority's selection from the whole prompt.
+            let largest = sizes.iter().copied().max().unwrap_or(0);
+            let witness = check.selection_beside_companions(cards, largest);
+            for size in sizes.into_iter().filter(|&size| size >= 1) {
+                let offers_size = offered.iter().any(|offer| {
+                    matches!(&offer.action, GameAction::SelectCards { cards } if cards.len() == size)
+                });
+                if !offers_size && size <= witness.len() && offered.len() < SELECTION_CANDIDATE_CAP
+                {
+                    offered.push(candidate(
+                        GameAction::SelectCards {
+                            cards: witness[..size].to_vec(),
+                        },
+                        TacticalClass::Selection,
+                        Some(player),
+                    ));
+                }
+            }
+            offered
+        }
+        None => bounded_select_card_candidates(player, cards, sizes),
+    }
+}
+
+/// The candidate cap counts legal selections only. Each requested size is
+/// enumerated lazily over the capped pool and filtered through `is_legal`;
+/// a first pass takes an equal share of the cap (at least one) from every size,
+/// so each size with a legal selection is offered one whenever the sizes fit in
+/// the cap, and a second pass fills what is left of the cap, smallest size
+/// first. Every combination is built and checked at most once, so the
+/// `is_legal` checks are bounded by the capped pool's subset count,
+/// 2^`SELECTION_POOL_CAP`, plus one per size above the pool cap (which offers
+/// only its leading cards, as the unconstrained enumeration does).
+fn filtered_select_card_candidates(
+    player: PlayerId,
+    cards: &[ObjectId],
+    sizes: impl IntoIterator<Item = usize>,
+    is_legal: impl Fn(&[ObjectId]) -> bool,
+) -> Vec<CandidateAction> {
     let mut legal_by_size: Vec<_> = sizes
         .into_iter()
+        .filter(|&size| size <= cards.len())
         .map(|size| {
-            let pool_len = if size > SELECTION_POOL_CAP {
-                size
-            } else {
-                cards.len().min(SELECTION_POOL_CAP)
-            };
-            LazyCombinations::new(&cards[..pool_len], size).filter(&is_legal)
+            LazyCombinations::new(&cards[..selection_pool_len(cards.len(), size)], size)
+                .filter(|selection| is_legal(selection))
         })
         .collect();
     let share = (SELECTION_CANDIDATE_CAP / legal_by_size.len().max(1)).max(1);
@@ -6105,6 +6222,18 @@ fn constrained_select_card_candidates(
             )
         })
         .collect()
+}
+
+/// The leading cards a `size`-card selection is drawn from: none for the empty
+/// selection, the capped pool, or the first `size` cards above the cap.
+fn selection_pool_len(cards: usize, size: usize) -> usize {
+    if size == 0 {
+        0
+    } else if size > SELECTION_POOL_CAP {
+        size
+    } else {
+        cards.min(SELECTION_POOL_CAP)
+    }
 }
 
 /// CR 201.2b + CR 608.2d: bounded selections of a chosen set with disjoint qualities.
