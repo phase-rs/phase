@@ -36277,16 +36277,21 @@ fn self_departure_body_keeps_its_nearer_possessive_antecedent() {
             ),
             "{text}: got condition {condition:?}"
         );
-        assert!(
-            matches!(
-                effect.effect.as_ref(),
-                Effect::Sacrifice {
-                    target: TargetFilter::ParentTarget,
-                    ..
-                }
-            ),
-            "{text}: the possessor stays the antecedent, got {:?}",
-            effect.effect
+        let Effect::Sacrifice { target, .. } = effect.effect.as_ref() else {
+            panic!("{text}: expected Sacrifice, got {:?}", effect.effect);
+        };
+        // CR 701.21a: the possessor is also named as the sacrificer.
+        assert_eq!(
+            *target,
+            TargetFilter::And {
+                filters: vec![
+                    TargetFilter::ParentTarget,
+                    TargetFilter::Typed(
+                        TypedFilter::permanent().controller(ControllerRef::ParentTargetController)
+                    ),
+                ],
+            },
+            "{text}: the possessor stays the antecedent"
         );
     }
 }
@@ -130816,4 +130821,144 @@ fn reveal_your_hand_names_the_controller() {
         )),
         "{ninja:#?}"
     );
+}
+
+/// "<object>'s controller sacrifices it" as lowered: object leg plus actor leg.
+fn possessor_sacrifice_filter() -> TargetFilter {
+    TargetFilter::And {
+        filters: vec![
+            TargetFilter::ParentTarget,
+            TargetFilter::Typed(
+                TypedFilter::permanent().controller(ControllerRef::ParentTargetController),
+            ),
+        ],
+    }
+}
+
+fn sacrifice_targets(def: &AbilityDefinition) -> Vec<&TargetFilter> {
+    chain_nodes(def)
+        .into_iter()
+        .filter_map(|node| match node.effect.as_ref() {
+            Effect::Sacrifice { target, .. } => Some(target),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 608.2c + CR 701.21a: an anaphoric possessor names both the object and the
+/// player who sacrifices it.
+#[test]
+fn anaphoric_possessor_sacrifice_names_its_controller() {
+    for (possessor, verb) in [
+        ("Its controller", "sacrifices it"),
+        ("Its controller", "may sacrifice it"),
+        ("That creature's controller", "sacrifices it"),
+    ] {
+        let text = format!("Choose target creature. {possessor} {verb}.");
+        let def = parse_effect_chain(&text, AbilityKind::Spell);
+        assert_eq!(
+            sacrifice_targets(&def),
+            vec![&possessor_sacrifice_filter()],
+            "{text}"
+        );
+    }
+}
+
+/// A targeted possessor keeps the bare parent object.
+#[test]
+fn targeted_possessor_sacrifice_keeps_the_bare_parent_object() {
+    let def = parse_effect_chain(
+        "Target creature's controller sacrifices it.",
+        AbilityKind::Spell,
+    );
+    assert!(matches!(def.effect.as_ref(), Effect::TargetOnly { .. }));
+    assert_eq!(sacrifice_targets(&def), vec![&TargetFilter::ParentTarget]);
+}
+
+/// CR 303.4b + CR 301.5f + CR 115.10a: a host possessor reads the attached
+/// permanent at resolution.
+#[test]
+fn attachment_host_possessor_sacrifice_reads_the_host_at_resolution() {
+    for host in [
+        "enchanted creature",
+        "enchanted permanent",
+        "equipped creature",
+    ] {
+        let text = format!("{host}'s controller sacrifices it.");
+        let def = parse_effect_chain(&text, AbilityKind::Spell);
+        assert!(
+            matches!(
+                def.effect.as_ref(),
+                Effect::TargetOnly { target } if target.contains_source_attachment_host()
+            ),
+            "{text}: {:?}",
+            def.effect
+        );
+        assert_eq!(def.target_choice_timing, TargetChoiceTiming::Resolution);
+        assert_eq!(
+            sacrifice_targets(&def),
+            vec![&possessor_sacrifice_filter()],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn possessor_sacrifice_declines_other_subjects_and_predicates() {
+    let slow_motion = parse_trigger_line(
+        "At the beginning of the upkeep of enchanted creature's controller, that player sacrifices that creature unless they pay {2}.",
+        "Slow Motion",
+    );
+    let execute = slow_motion.execute.as_deref().expect("an executed ability");
+    assert_eq!(
+        sacrifice_targets(execute),
+        vec![&TargetFilter::ParentTarget]
+    );
+
+    for text in [
+        "Enchanted permanent's controller sacrifices a nonland permanent of their choice.",
+        "Enchanted creature's controller loses 2 life.",
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(
+            !matches!(def.effect.as_ref(), Effect::TargetOnly { .. }),
+            "{text}: {:?}",
+            def.effect
+        );
+        assert!(!sacrifice_targets(&def).contains(&&possessor_sacrifice_filter()));
+    }
+}
+
+/// CR 608.2c: an elided next verb keeps a targeted object's controller. An
+/// owner subject is not carried by this route.
+#[test]
+fn targeted_controller_subject_carries_to_the_elided_verb() {
+    let actor = TargetFilter::ParentTargetController;
+    for tail in [
+        "creates a 1/1 green Elf Warrior creature token",
+        "draws a card",
+        "loses 2 life",
+    ] {
+        let text = format!("Target creature's controller sacrifices it, then {tail}.");
+        let def = parse_effect_chain(&text, AbilityKind::Spell);
+        let carried = chain_nodes(&def)
+            .into_iter()
+            .any(|node| match node.effect.as_ref() {
+                Effect::Token { owner, .. } => *owner == actor,
+                Effect::Draw { target, .. } => *target == actor,
+                Effect::LoseLife { target, .. } => target.as_ref() == Some(&actor),
+                _ => false,
+            });
+        assert!(carried, "{text}: {def:?}");
+    }
+
+    let ctx = ParseContext::default();
+    assert!(head_carries_player_subject(
+        "target creature's controller sacrifices it",
+        &ctx
+    ));
+    assert!(!head_carries_player_subject(
+        "target creature's owner shuffles it into their library",
+        &ctx
+    ));
 }

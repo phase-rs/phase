@@ -35774,6 +35774,28 @@ fn clause_names_another_player(clause: &ClauseIr, ctx: &ParseContext) -> bool {
     })
 }
 
+/// CR 608.2c + CR 609.3: "<host>'s controller sacrifices it and you ..." - the
+/// "you" instruction is the controller's own, so it happens even when there is
+/// no host left to sacrifice.
+fn separate_own_instruction_from_host_possessor(clauses: &mut [ClauseIr]) {
+    for index in 1..clauses.len() {
+        let host_possessor = matches!(
+            &clauses[index - 1].parsed.effect,
+            Effect::TargetOnly { target } if target.contains_source_attachment_host()
+        );
+        let own_instruction = clauses[index].source.fragment().is_some_and(|fragment| {
+            let text = strip_leading_sequence_connector(fragment.trim()).trim_start();
+            nom_on_lower(text, &text.to_lowercase(), |i| {
+                value((), tag("you ")).parse(i)
+            })
+            .is_some()
+        });
+        if host_possessor && own_instruction {
+            clauses[index].incoming_link = Some(SubAbilityLink::SequentialSibling);
+        }
+    }
+}
+
 /// A bare choice repeated by the for-each prefix ("For each opponent, choose a
 /// creature you control.") keeps the timing it had before the bare-choice
 /// producer existed: no printed card repeats one, and the resolution-time
@@ -38190,6 +38212,15 @@ fn lower_subject_predicate_ast_body(
             ) {
                 if let Some(object_target) = subject.target.clone() {
                     bind_player_recipient_to_possessive_actor(&mut clause.effect, &affected);
+                    // CR 303.4b + CR 115.10a: an attachment host is no target;
+                    // it is read as the effect resolves, and its controller is
+                    // named as the sacrificer.
+                    if object_target.contains_source_attachment_host() {
+                        ctx.declared_target_choice_timing = Some(TargetChoiceTiming::Resolution);
+                        if let Effect::Sacrifice { target, .. } = &mut clause.effect {
+                            bind_sacrifice_actor(target, ControllerRef::ParentTargetController);
+                        }
+                    }
                     let mut inner = AbilityDefinition::new(AbilityKind::Spell, clause.effect);
                     // CR 608.2c: declining an optional object leaves no owner
                     // to perform this action; never fall back to the controller.
@@ -39641,6 +39672,19 @@ fn force_controller(filter: &mut TargetFilter, ctrl: ControllerRef) {
     }
 }
 
+/// CR 608.2c + CR 701.21a: name the printed sacrificer beside a bare parent
+/// object, which carries no controller of its own for `force_controller` to set.
+fn bind_sacrifice_actor(target: &mut TargetFilter, actor: ControllerRef) {
+    if *target == TargetFilter::ParentTarget {
+        *target = TargetFilter::And {
+            filters: vec![
+                TargetFilter::ParentTarget,
+                TargetFilter::Typed(TypedFilter::permanent().controller(actor)),
+            ],
+        };
+    }
+}
+
 /// Rewrite all occurrences of `from` controller inside a `QuantityExpr`'s
 /// embedded filters to `to`. Walks DivideRounded/Multiply/Offset/Sum wrappers
 /// and rewrites ObjectCount filter controllers.
@@ -40135,6 +40179,14 @@ impl CarriedPlayerSubject {
     fn from_leading_subject(application: &SubjectApplication) -> Option<Self> {
         match &application.target {
             Some(target) if target_filter_can_target_player(target) => Some(Self::Declared),
+            // CR 608.2c: "<object>'s controller <verb>s ..., then <verb>s" keeps
+            // the possessor's player for the elided verb.
+            Some(_) if application.affected == TargetFilter::ParentTargetController => {
+                Some(Self::Reference {
+                    filter: TargetFilter::ParentTargetController,
+                    lifetime: CarryLifetime::Sentence,
+                })
+            }
             None if application.affected == TargetFilter::ScopedPlayer => Some(Self::Reference {
                 filter: TargetFilter::ScopedPlayer,
                 lifetime: CarryLifetime::Sentence,
@@ -41259,6 +41311,11 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
                 let effective_ctrl =
                     sacrifice_subject_controller(ctrl, subject.target.is_some());
                 force_controller(target, effective_ctrl.clone());
+                if subject.player_anaphor == Some(nom_target::PlayerAnaphor::ItsController)
+                    && effective_ctrl == ControllerRef::ParentTargetController
+                {
+                    bind_sacrifice_actor(target, ControllerRef::ParentTargetController);
+                }
                 // CR 608.2c + CR 701.21a: Once the subject binds the parent target's
                 // controller, "another" can exclude that target from their sacrifice pool.
                 crate::parser::oracle_target::exclude_parent_target_from_its_controllers_others(
@@ -64108,6 +64165,7 @@ fn parse_effect_chain_ir_body(
     // CR 601.2c: before the anaphor binder reads the clauses' timing, so a
     // withheld choice is bound exactly as it was before the bare-choice producer
     // existed.
+    separate_own_instruction_from_host_possessor(builder.clauses_mut());
     withhold_resolution_timing_from_repeated_choices(builder.clauses_mut());
     withhold_resolution_timing_beside_a_cast_time_choice(builder.clauses_mut(), ctx);
     withhold_resolution_timing_from_choices_feeding_printed_targets(builder.clauses_mut());

@@ -39490,9 +39490,17 @@ fn basalt_golem_delayed_sacrifice_names_the_blocker_and_its_controller() {
         } => {
             assert_eq!(
                 *target,
-                TargetFilter::ParentTarget,
-                "CR 608.2c: 'sacrifices it' names the blocker the subject's possessive \
-                 introduced, never the trigger source"
+                TargetFilter::And {
+                    filters: vec![
+                        TargetFilter::ParentTarget,
+                        TargetFilter::Typed(
+                            TypedFilter::permanent()
+                                .controller(ControllerRef::ParentTargetController)
+                        ),
+                    ]
+                },
+                "CR 608.2c + CR 701.21a: 'sacrifices it' names the blocker, sacrificed by \
+                 its controller, never the trigger source"
             );
             assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
         }
