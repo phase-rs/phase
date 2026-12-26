@@ -143,26 +143,6 @@ interface Picture {
   remove(): void;
 }
 
-const pendingSetup = new Map<HTMLElement, () => void>();
-let setupQueued = false;
-
-/** Share one insertion and one layout pass among the pictures prepared this turn. */
-function queueSetup(root: HTMLElement, measure: () => void) {
-  pendingSetup.set(root, measure);
-  if (setupQueued) return;
-  setupQueued = true;
-  queueMicrotask(() => {
-    setupQueued = false;
-    const batch = [...pendingSetup];
-    pendingSetup.clear();
-    if (batch.length === 0) return;
-    const fragment = document.createDocumentFragment();
-    for (const [node] of batch) fragment.appendChild(node);
-    document.body.appendChild(fragment);
-    for (const [, read] of batch) read();
-  });
-}
-
 /** Builds the layers over the landed tile `el`, hidden until the first draw. */
 function buildPicture(
   id: ObjectId, face: HTMLImageElement, el: HTMLElement, art: HTMLImageElement, zIndex: number,
@@ -270,27 +250,25 @@ function buildPicture(
   const layers = [card, frame.holder, artBox, over.holder, title, tileName, icon, pt];
   root.append(...layers, full.holder);
   const artRadius = parseFloat(getComputedStyle(art.parentElement!).borderTopLeftRadius) || 0;
-  let geometry: TileGeometry | undefined;
-  queueSetup(root, () => {
-    // Measured on the untransformed copy, in the tile's own layout px.
-    const origin = full.copy.getBoundingClientRect();
-    const within = (node: HTMLElement | null): Box | null => {
-      if (!node) return null;
-      const r = node.getBoundingClientRect();
-      return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height };
-    };
-    const measured = parts(full.copy);
-    const name = within(measured.name);
-    geometry = {
-      width: W,
-      height: H,
-      art: within(measured.art)!,
-      artRadius,
-      name: name && { ...name, fontPx: parseFloat(getComputedStyle(measured.name!).fontSize) || 0 },
-      pt: within(measured.pt),
-      icon: within(measured.icon),
-    };
-  });
+  document.body.appendChild(root);
+  // Measured on the untransformed copy, in the tile's own layout px.
+  const origin = full.copy.getBoundingClientRect();
+  const within = (node: HTMLElement | null): Box | null => {
+    if (!node) return null;
+    const r = node.getBoundingClientRect();
+    return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height };
+  };
+  const measured = parts(full.copy);
+  const name = within(measured.name);
+  const geometry: TileGeometry = {
+    width: W,
+    height: H,
+    art: within(measured.art)!,
+    artRadius,
+    name: name && { ...name, fontPx: parseFloat(getComputedStyle(measured.name!).fontSize) || 0 },
+    pt: within(measured.pt),
+    icon: within(measured.icon),
+  };
   const cost = useGameStore.getState().gameState?.objects[id]?.mana_cost;
   // A printed {0} is one symbol, not none: an empty Cost still has a cost box.
   const pips = cost?.type === "Cost"
@@ -407,7 +385,6 @@ function buildPicture(
   };
 
   const remove = () => {
-    pendingSetup.delete(root);
     copyAttempt += 1;
     observer.disconnect();
     root.remove();
@@ -419,8 +396,6 @@ function buildPicture(
       return changed || staleNow();
     },
     preparePaint(pose) {
-      const measured = geometry;
-      if (!measured) return () => "card";
       markDirty(observer.takeRecords());
       if (staleNow()) return () => "stale";
       const turned = Math.cos(pose.flip);
@@ -450,7 +425,7 @@ function buildPicture(
         if (done) {
           printedTextHidden = true;
         } else {
-          const frame = growFrame(measured, pose, pips);
+          const frame = growFrame(geometry, pose, pips);
           apply(frame);
           // The blank plate is opaque once it fully covers the printed text.
           printedTextHidden ||= frame.textFade === 1;
@@ -535,8 +510,12 @@ export function createGrowTile(
         // The list could not be read: nothing more will arrive.
         if (warmSettled) return refuse();
         // A card first seen as it is played: an opponent's land from hand.
-        if (!warming) void warmGrowPrintings(id).then(() => { warmSettled = true; });
-        warming = true;
+        if (!warming) {
+          const read = warmGrowPrintings(id);
+          if (!read) return refuse();
+          warming = true;
+          void read.then(() => { warmSettled = true; });
+        }
         return "wait";
       }
       const el = permanentSurface(id);

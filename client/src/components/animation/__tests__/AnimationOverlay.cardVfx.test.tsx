@@ -89,7 +89,9 @@ const warmers = vi.hoisted(() => ({
 vi.mock("../../../hooks/useWarmGrowPrintings.ts", () => ({ useWarmGrowPrintings: warmers.useWarmGrowPrintings }));
 vi.mock("../GrowArtWarmers.tsx", () => ({ GrowArtWarmers: warmers.GrowArtWarmers }));
 
-const growWarm = vi.hoisted(() => ({ warm: vi.fn<(id: number) => Promise<void>>(async () => {}) }));
+const growWarm = vi.hoisted(() => ({
+  warm: vi.fn<typeof import("../../../animation/growEligibility.ts").warmGrowPrintings>(async () => {}),
+}));
 vi.mock("../../../services/scryfall.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../services/scryfall.ts")>()),
   resolveOracleIdSync: (name: string) => name.toLowerCase(),

@@ -17,6 +17,12 @@ import type { BoardFlightMode, BoardFlightTiming } from "./boardMotion.ts";
 import { skipsDrawMotion, subscribeDrawMotion } from "./cardFlightTiming.ts";
 
 const ART_PRESERVING_FRAME_EFFECTS: Readonly<Record<string, true>> = { legendary: true };
+const GROW_PERMANENT_TYPES: Readonly<Record<string, true>> = {
+  Artifact: true,
+  Creature: true,
+  Enchantment: true,
+  Land: true,
+};
 const NON_GROW_CORE_TYPES: Readonly<Record<string, true>> = { Battle: true, Planeswalker: true };
 const NON_GROW_SUBTYPES: Readonly<Record<string, true>> = {
   Saga: true,
@@ -41,24 +47,28 @@ function hasNormalSingleFaceLayout(obj: GameObject): boolean {
   if (obj.case_state != null || obj.class_level != null) return false;
   if (obj.name.includes(" // ")) return false;
   const cardTypes = obj.card_types;
-  if (!cardTypes) return false;
+  if (!cardTypes?.core_types.some((type) => GROW_PERMANENT_TYPES[type] === true)) return false;
   if (cardTypes.core_types.some((type) => NON_GROW_CORE_TYPES[type] === true)) return false;
   if (cardTypes.subtypes.some((type) => NON_GROW_SUBTYPES[type] === true)) return false;
   return true;
 }
 
-function growCandidate(objectId: ObjectId): GameObject | null {
-  const obj = useGameStore.getState().gameState?.objects[objectId];
+function growCandidate(obj: GameObject | undefined): GameObject | null {
   if (!obj || obj.face_down) return null;
   if (obj.display_source === "Token"
     || (obj.is_token === true && obj.display_source !== "Card")) return null;
   return hasNormalSingleFaceLayout(obj) ? obj : null;
 }
 
-function oracleIdFor(obj: GameObject): string | null {
-  const lookup = cardImageLookup(obj);
-  const oracleId = lookup.oracleId ?? resolveOracleIdSync(lookup.name);
-  return oracleId ? oracleId.toLowerCase() : null;
+/** The oracle ID of a card that could grow into a battlefield tile. */
+export function growCandidateOracleId(obj: GameObject | undefined): string | null {
+  const candidate = growCandidate(obj);
+  if (!candidate) return null;
+  const lookup = cardImageLookup(candidate);
+  const oracleId = (lookup.oracleId ?? resolveOracleIdSync(lookup.name))?.toLowerCase();
+  // Levelers and prototypes print a second cost and P/T box below the first,
+  // so their lower half does not line up with a plain `normal` frame.
+  return oracleId && residentCardLayoutSync(oracleId) === "normal" ? oracleId : null;
 }
 
 function scryfallImageIdentity(url: string | null | undefined): string | null {
@@ -104,13 +114,8 @@ export function growVerdict(
 ): GrowVerdict {
   if (usePreferencesStore.getState().battlefieldCardDisplay !== "art_crop") return "today";
   if (skipsDrawMotion()) return "today";
-  const obj = growCandidate(objectId);
-  if (!obj) return "today";
-  const oracleId = oracleIdFor(obj);
+  const oracleId = growCandidateOracleId(useGameStore.getState().gameState?.objects[objectId]);
   if (!oracleId) return "today";
-  // Levelers and prototypes print a second cost and P/T box below the first,
-  // so their lower half does not line up with a plain `normal` frame.
-  if (residentCardLayoutSync(oracleId) !== "normal") return "today";
   const printings = residentOraclePrintings(oracleId);
   if (!printings && getEffectiveOffline()) return "today";
   // Undefined means an image is still possible; null means there is none.
@@ -125,19 +130,9 @@ export function growVerdict(
   return printing !== undefined && isPlainModernFramePrinting(printing) ? "grow" : "today";
 }
 
-export function growsIntoTile(
-  objectId: ObjectId,
-  shownImageUrl: string | null,
-): boolean {
-  return growVerdict(objectId, shownImageUrl) === "grow";
-}
-
-/** Loads the object's printing list. Settles, never rejects, once the read is
- *  over, whether or not the list arrived. */
-export async function warmGrowPrintings(objectId: ObjectId): Promise<void> {
-  const obj = useGameStore.getState().gameState?.objects[objectId];
-  if (!obj) return;
-  const oracleId = oracleIdFor(obj);
-  if (!oracleId) return;
-  await getCardPrintings(oracleId).catch(() => undefined);
+/** Returns null when skipped, otherwise a promise that settles after the read. */
+export function warmGrowPrintings(objectId: ObjectId): Promise<void> | null {
+  if (getEffectiveOffline()) return null;
+  const oracleId = growCandidateOracleId(useGameStore.getState().gameState?.objects[objectId]);
+  return oracleId ? getCardPrintings(oracleId).then(() => undefined, () => undefined) : null;
 }

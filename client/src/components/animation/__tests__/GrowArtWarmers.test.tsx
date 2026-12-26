@@ -12,6 +12,12 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: vi.fn((name: string) => ({ src: `test-art:${name}` })),
 }));
 
+vi.mock("../../../services/scryfall.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../services/scryfall.ts")>()),
+  residentCardLayoutSync: (id: string) => id === "prototype" ? "prototype" : "normal",
+  resolveOracleIdSync: (name: string) => name.toLowerCase(),
+}));
+
 const motion = vi.hoisted(() => ({ reduced: false }));
 vi.mock("framer-motion", async (importOriginal) => ({
   ...(await importOriginal<typeof import("framer-motion")>()),
@@ -74,6 +80,27 @@ function visibleObject(id: number, name: string, zone: "Hand" | "Stack" | "Battl
 }
 
 describe("GrowArtWarmers", () => {
+  it.each([
+    ["Instant", "Instant", [], false],
+    ["Sorcery", "Sorcery", [], false],
+    ["Planeswalker", "Planeswalker", [], false],
+    ["Saga", "Enchantment", ["Saga"], false],
+    ["Prototype", "Artifact", [], false],
+    ["Creature", "Creature", [], true],
+    ["Land", "Land", [], true],
+  ] as const)("loads art only for growable cards in hand (%s)", (name, type, subtypes, expected) => {
+    const hand = buildGameObject({
+      id: 1, name, zone: "Hand", display_visible_to_viewer: true,
+      card_types: { core_types: [type], supertypes: [], subtypes: [...subtypes] },
+    });
+    useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(hand) }) });
+
+    render(<GrowArtWarmers />);
+
+    expect(vi.mocked(useCardImage).mock.calls.map(([cardName]) => cardName)).toEqual(expected ? [name] : []);
+    expect(images.map((image) => image.src)).toEqual(expected ? [`test-art:${name}`] : []);
+  });
+
   it("loads art crops for visible non-token cards in the hand and on the stack", () => {
     const hand = visibleObject(10, "Hand Creature", "Hand");
     const stack = visibleObject(11, "Stack Spell", "Stack");

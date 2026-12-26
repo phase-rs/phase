@@ -333,44 +333,23 @@ describe("createGrowTile", () => {
     expect(overlay()?.textContent).toContain("Updated tile");
   });
 
-  it.each([2, 4])("inserts all %i hidden grow copies before measuring the first", async (count) => {
-    const objects = Array.from({ length: count }, (_, index) => card({ id: X + index }));
-    placeCard();
-    useGameStore.setState({
-      gameState: buildGameState({ objects: buildObjectMap(...objects), battlefield: objects.map(({ id }) => id) }),
-    });
-    const reads: string[][] = [];
-    vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
-      if (this.closest("[data-grow-tile]")) {
-        reads.push(Array.from(document.querySelectorAll<HTMLElement>("[data-grow-tile]"))
-          .filter((node) => node.style.opacity === "0").map((node) => node.dataset.growTile!));
-      }
-      const [left, top, width, height] = this.getAttribute("data-box")?.split(",").map(Number) ?? [];
-      return new DOMRect(left, top, width, height);
-    });
-    const grows = objects.map(({ id }) => {
-      makeTile({ id });
-      const grow = createGrowTile(id, makeFace());
-      if (!grow) throw new Error("expected a grow copy for each tile");
-      expect(grow.poll()).toBe("wait");
-      return grow;
-    });
-    await settle();
-    expect(reads.length).toBeGreaterThan(0);
-    for (const roots of reads) expect(roots).toEqual(objects.map(({ id }) => String(id)));
-    for (const grow of grows) expect(grow.poll()).toBe("grow");
-  });
-
-  it("does not insert a queued grow copy after disposal", async () => {
+  it("inserts and measures a hidden grow copy before the first paint and removes it on disposal", async () => {
     placeCard();
     makeTile();
     const grow = createGrowTile(X, makeFace())!;
-    const append = vi.spyOn(document.body, "appendChild");
+    const rect = vi.mocked(Element.prototype.getBoundingClientRect);
+    rect.mockClear();
+
     expect(grow.poll()).toBe("wait");
+    const copy = overlay();
+    const measured = rect.mock.contexts.some((node) => node instanceof Element && copy?.contains(node));
+
     grow.dispose();
-    await settle();
-    expect(append).not.toHaveBeenCalled();
     expect(overlay()).toBeNull();
+    await settle();
+    expect(overlay()).toBeNull();
+    expect(copy?.style.opacity).toBe("0");
+    expect(measured).toBe(true);
   });
 
   it("waits for unknown printings, warms them once, and grows when they arrive", async () => {

@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useShallow } from "zustand/react/shallow";
 
-import { useGrowWarmEnabled } from "../../animation/growEligibility.ts";
+import { growCandidateOracleId, useGrowWarmEnabled } from "../../animation/growEligibility.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { cardImageLookup } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -24,13 +24,12 @@ function ArtWarmer({ objectId }: { objectId: number }) {
 }
 
 /** A card can grow into its tile only if the tile's art is there by the time it
- *  flies, so the art of every card the viewer sees in a hand or on the stack is
- *  fetched ahead. */
+ *  flies, so warm the art for eligible visible cards in hand or on the stack. */
 export function GrowArtWarmers() {
   const enabled = useGrowWarmEnabled();
   const ids = useGameStore(useShallow((s) => Object.values(s.gameState?.objects ?? {})
     .filter((obj) => (obj.zone === "Hand" || obj.zone === "Stack")
-      && obj.display_visible_to_viewer === true && obj.display_source !== "Token")
+      && obj.display_visible_to_viewer === true && growCandidateOracleId(obj) !== null)
     .map((obj) => obj.id)));
   if (!enabled) return null;
   return ids.map((id) => <ArtWarmer key={id} objectId={id} />);

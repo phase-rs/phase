@@ -1,18 +1,32 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ObjectId } from "../../adapter/types.ts";
+import { growVerdict } from "../../animation/growEligibility.ts";
+import { getCardPrintings, printingsShardKey, printingsShardUrl, residentOraclePrintings } from "../../services/scryfall.ts";
+import type { PrintingEntry } from "../../services/scryfall.ts";
+import { useConnectivityStore } from "../../stores/connectivityStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
+import { buildGameObject, buildGameObjectWithCoreTypes, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../test/factories/gameStateFactory.ts";
 import { useWarmGrowPrintings } from "../useWarmGrowPrintings.ts";
 
-const warm = vi.hoisted(() => vi.fn<(objectId: ObjectId) => void>());
+const { warm, readPrintings } = vi.hoisted(() => ({
+  warm: vi.fn<typeof import("../../animation/growEligibility.ts").warmGrowPrintings>(),
+  readPrintings: vi.fn<typeof getCardPrintings>(),
+}));
 
-vi.mock("../../animation/growEligibility.ts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../animation/growEligibility.ts")>()),
-  warmGrowPrintings: warm,
+vi.mock("../../animation/growEligibility.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../animation/growEligibility.ts")>();
+  return { ...actual, warmGrowPrintings: warm.mockImplementation(actual.warmGrowPrintings) };
+});
+
+vi.mock("../../services/scryfall.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../services/scryfall.ts")>()),
+  getCardPrintings: readPrintings,
+  residentCardLayoutSync: (id: string) => id === "prototype" ? "prototype" : "normal",
+  resolveOracleIdSync: (name: string) => name.toLowerCase(),
 }));
 
 const motion = vi.hoisted(() => ({ reduced: false }));
@@ -39,22 +53,98 @@ function setReducedMotion(matches: boolean): void {
 }
 
 beforeEach(() => {
-  warm.mockReset();
+  warm.mockClear();
+  readPrintings.mockReset().mockResolvedValue([]);
   motion.reduced = false;
   setReducedMotion(false);
+  useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
   usePreferencesStore.setState({
     battlefieldCardDisplay: "art_crop",
     animationSpeedMultiplier: 1,
     cardAnimationStyle: "webgl",
+    vfxQuality: "full",
   });
 });
 
 afterEach(() => {
   cleanup();
   useGameStore.getState().reset();
+  useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
+  vi.unstubAllGlobals();
 });
 
 describe("useWarmGrowPrintings", () => {
+  it.each([
+    ["Instant", "Instant", [], false],
+    ["Sorcery", "Sorcery", [], false],
+    ["Planeswalker", "Planeswalker", [], false],
+    ["Saga", "Enchantment", ["Saga"], false],
+    ["Prototype", "Artifact", [], false],
+    ["Creature", "Creature", [], true],
+    ["Land", "Land", [], true],
+  ] as const)("warms only growable printings in hand (%s)", (name, type, subtypes, expected) => {
+    const hand = buildGameObject({
+      id: 1, name, zone: "Hand", display_visible_to_viewer: true,
+      card_types: { core_types: [type], supertypes: [], subtypes: [...subtypes] },
+    });
+    useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(hand) }) });
+
+    renderHook(() => useWarmGrowPrintings());
+
+    expect(readPrintings.mock.calls).toEqual(expected ? [[name.toLowerCase()]] : []);
+  });
+
+  it("skips a shard read in Work Offline and warms the same card after reconnecting", async () => {
+    const actual = await vi.importActual<typeof import("../../services/scryfall.ts")>("../../services/scryfall.ts");
+    readPrintings.mockImplementation(actual.getCardPrintings);
+    const coldOracle = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+    const residentOracle = "68954295-54e3-4303-a6bc-fc4547a4e3a3";
+    const coldUrl = printingsShardUrl(printingsShardKey(coldOracle)!);
+    const residentUrl = printingsShardUrl(printingsShardKey(residentOracle)!);
+    const face = "https://cards.scryfall.io/normal/front/1/2/12345678-1234-4321-8765-123456789abc.jpg";
+    const row: PrintingEntry = {
+      id: "12345678-1234-4321-8765-123456789abc", collector_number: "1",
+      set: "tst", set_name: "Test", released_at: "2024-01-01",
+      border_color: "black", frame: "2015", frame_effects: [], full_art: false,
+      faces: [{ normal: face }],
+    };
+    const fetchShard = vi.fn(async (url: RequestInfo | URL) => {
+      if (url === coldUrl) return new Response(JSON.stringify({ [coldOracle]: [row] }));
+      if (url === residentUrl) return new Response(JSON.stringify({ [residentOracle]: [row] }));
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchShard);
+    await actual.getCardPrintings(residentOracle);
+    expect(fetchShard).toHaveBeenCalledWith(residentUrl);
+    expect(residentOraclePrintings(coldOracle)).toBeUndefined();
+    fetchShard.mockClear();
+
+    const hand = buildGameObjectWithCoreTypes(["Creature"], {
+      id: 1, name: "Eternal Witness", zone: "Hand", display_visible_to_viewer: true,
+      printed_ref: { oracle_id: coldOracle, face_name: "Eternal Witness" },
+    });
+    const battlefield = buildGameObjectWithCoreTypes(["Creature"], {
+      id: 2, name: "Llanowar Elves", zone: "Battlefield",
+      printed_ref: { oracle_id: residentOracle, face_name: "Llanowar Elves" },
+    });
+    useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(hand, battlefield) }) });
+
+    renderHook(() => {
+      // Go offline after rendering captured the enabled gate, before its scan.
+      useEffect(() => useConnectivityStore.setState({ forcedOffline: true }), []);
+      useWarmGrowPrintings();
+    });
+    expect(warm).toHaveBeenCalledWith(hand.id);
+    await act(async () => {});
+    expect(fetchShard).not.toHaveBeenCalled();
+    expect(residentOraclePrintings(coldOracle)).toBeUndefined();
+    expect(growVerdict(battlefield.id, face)).toBe("grow");
+
+    act(() => useConnectivityStore.setState({ forcedOffline: false }));
+    await waitFor(() => expect(residentOraclePrintings(coldOracle)).toEqual([row]));
+    expect(fetchShard.mock.calls).toEqual([[coldUrl]]);
+  });
+
   it("warms the printings of cards in the hand and on the stack only", () => {
     const hand = buildGameObject({ id: 1, zone: "Hand", display_visible_to_viewer: true });
     const stack = buildGameObject({ id: 2, zone: "Stack", display_visible_to_viewer: true });

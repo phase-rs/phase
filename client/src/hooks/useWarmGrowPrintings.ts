@@ -18,8 +18,7 @@ export function useWarmGrowPrintings(): void {
       if ((obj.zone !== "Hand" && obj.zone !== "Stack")
         || obj.display_visible_to_viewer !== true
         || asked.current.has(key)) continue;
-      asked.current.add(key);
-      void warmGrowPrintings(obj.id);
+      if (warmGrowPrintings(obj.id)) asked.current.add(key);
     }
   }, [enabled, objects]);
 }

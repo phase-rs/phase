@@ -9,7 +9,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../test/factories/gameStateFactory.ts";
 import {
-  canPrepareGrow, growsIntoTile, growVerdict, sameCardPicture, useGrowWarmEnabled, warmGrowPrintings,
+  canPrepareGrow, type GrowVerdict, growVerdict, sameCardPicture, useGrowWarmEnabled, warmGrowPrintings,
 } from "../growEligibility.ts";
 
 const scryfallMock = vi.hoisted(() => ({
@@ -102,7 +102,7 @@ function place(
   object: GameObject,
   shown: string | null = faceUrl(MODERN_ELVES),
   printings: readonly PrintingEntry[] | null = [MODERN_ELVES],
-): boolean {
+): GrowVerdict {
   useGameStore.setState({
     gameState: buildGameState({
       objects: buildObjectMap(object),
@@ -112,7 +112,7 @@ function place(
   scryfallMock.resident.clear();
   const oracleId = object.printed_ref?.oracle_id.toLowerCase();
   if (oracleId && printings) scryfallMock.resident.set(oracleId, [...printings]);
-  return growsIntoTile(object.id, shown);
+  return growVerdict(object.id, shown);
 }
 
 function setReducedMotion(matches: boolean): void {
@@ -156,9 +156,9 @@ afterEach(() => {
   setReducedMotion(false);
 });
 
-describe("growsIntoTile", () => {
+describe("growVerdict with a shown image", () => {
   it("allows a plain modern-frame Llanowar Elves shown for any seat with the default art settings", () => {
-    expect(place(card({ owner: 1, controller: 1 }))).toBe(true);
+    expect(place(card({ owner: 1, controller: 1 }))).toBe("grow");
   });
 
   it("allows Atraxa, Praetors' Voice 4/4 with the legendary frame effect", () => {
@@ -175,24 +175,24 @@ describe("growsIntoTile", () => {
       },
       printed_ref: { oracle_id: ATRAXA_ORACLE, face_name: "Atraxa, Praetors' Voice" },
     });
-    expect(place(atraxa, faceUrl(LEGENDARY_ATRAXA), [LEGENDARY_ATRAXA])).toBe(true);
+    expect(place(atraxa, faceUrl(LEGENDARY_ATRAXA), [LEGENDARY_ATRAXA])).toBe("grow");
   });
 
   it("allows a token copy that shows a card picture", () => {
-    expect(place(card({ is_token: true, display_source: "Card" }))).toBe(true);
+    expect(place(card({ is_token: true, display_source: "Card" }))).toBe("grow");
   });
 
   it("ignores the query string when matching the picture", () => {
-    expect(place(card(), `${faceUrl(MODERN_ELVES)}?cache=bust`)).toBe(true);
+    expect(place(card(), `${faceUrl(MODERN_ELVES)}?cache=bust`)).toBe("grow");
   });
 
   it("rejects an absent object", () => {
     useGameStore.setState({ gameState: buildGameState({ objects: {} }) });
-    expect(growsIntoTile(X, faceUrl(MODERN_ELVES))).toBe(false);
+    expect(growVerdict(X, faceUrl(MODERN_ELVES))).toBe("today");
   });
 
   it("rejects a face-down Llanowar Elves", () => {
-    expect(place(card({ face_down: true }))).toBe(false);
+    expect(place(card({ face_down: true }))).toBe("today");
   });
 
   it("rejects a Soldier token shown with its token picture", () => {
@@ -203,22 +203,18 @@ describe("growsIntoTile", () => {
       display_source: "Token",
       printed_ref: null,
     });
-    expect(place(soldier, "https://cards.scryfall.io/normal/front/1/1/soldier.jpg", null)).toBe(false);
-  });
-
-  it("rejects when the printings list is not resident", () => {
-    expect(place(card(), faceUrl(MODERN_ELVES), null)).toBe(false);
+    expect(place(soldier, "https://cards.scryfall.io/normal/front/1/1/soldier.jpg", null)).toBe("today");
   });
 
   it("rejects when the printed identity is unknown", () => {
     const object = card({ name: "Unlisted Card", printed_ref: null });
-    expect(place(object, faceUrl(MODERN_ELVES), null)).toBe(false);
+    expect(place(object, faceUrl(MODERN_ELVES), null)).toBe("today");
   });
 
   it("rejects a foreign-language or custom URL", () => {
-    expect(place(card(), "https://cards.scryfall.io/normal/front/9/e/foreign-witness.jpg?1")).toBe(false);
-    expect(place(card(), "blob:https://cards.scryfall.io/normal/front/8/f/8f7a1b2c-3d4e-4f50-9a6b-7c8d9e0f1a2b.jpg")).toBe(false);
-    expect(place(card(), "https://packs.example/cards/8f7a1b2c-3d4e-4f50-9a6b-7c8d9e0f1a2b.jpg")).toBe(false);
+    expect(place(card(), "https://cards.scryfall.io/normal/front/9/e/foreign-witness.jpg?1")).toBe("today");
+    expect(place(card(), "blob:https://cards.scryfall.io/normal/front/8/f/8f7a1b2c-3d4e-4f50-9a6b-7c8d9e0f1a2b.jpg")).toBe("today");
+    expect(place(card(), "https://packs.example/cards/8f7a1b2c-3d4e-4f50-9a6b-7c8d9e0f1a2b.jpg")).toBe("today");
   });
 
   it("follows the shown printing for an art override", () => {
@@ -241,7 +237,7 @@ describe("growsIntoTile", () => {
         },
       },
     });
-    expect(place(witness, faceUrl(FULL_ART_WITNESS), rows)).toBe(false);
+    expect(place(witness, faceUrl(FULL_ART_WITNESS), rows)).toBe("today");
     usePreferencesStore.setState({
       artOverrides: {
         [WITNESS_ORACLE]: {
@@ -251,20 +247,20 @@ describe("growsIntoTile", () => {
         },
       },
     });
-    expect(place(witness, faceUrl(MODERN_WITNESS), rows)).toBe(true);
+    expect(place(witness, faceUrl(MODERN_WITNESS), rows)).toBe("grow");
   });
 
   it.each<PrintingEntry["frame"]>([null, "1993", "1997", "2003", "2015 future", "future"])(
     "rejects frame %s",
     (frame) => {
       const row = printing("old-frame", { frame });
-      expect(place(card(), faceUrl(row), [row])).toBe(false);
+      expect(place(card(), faceUrl(row), [row])).toBe("today");
     },
   );
 
   it("rejects a full-art printing", () => {
     const row = printing("full-art", { full_art: true });
-    expect(place(card(), faceUrl(row), [row])).toBe(false);
+    expect(place(card(), faceUrl(row), [row])).toBe("today");
   });
 
   it.each([
@@ -275,12 +271,12 @@ describe("growsIntoTile", () => {
     ["future-effect"],
   ].map((frame_effects) => ({ frame_effects })))("rejects art-moving frame effects %j", ({ frame_effects }) => {
     const row = printing("effect", { frame_effects });
-    expect(place(card(), faceUrl(row), [row])).toBe(false);
+    expect(place(card(), faceUrl(row), [row])).toBe("today");
   });
 
   it("rejects a borderless printing", () => {
     const row = printing("borderless", { border_color: "borderless" });
-    expect(place(card(), faceUrl(row), [row])).toBe(false);
+    expect(place(card(), faceUrl(row), [row])).toBe("today");
   });
 
   it.each<[string, Partial<GameObject>]>([
@@ -340,7 +336,7 @@ describe("growsIntoTile", () => {
       base_color: ["Red", "Blue"],
     }],
   ])("rejects %s by type", (name, overrides) => {
-    expect(place(card({ name, ...overrides }))).toBe(false);
+    expect(place(card({ name, ...overrides }))).toBe("today");
   });
 
   it("rejects Hexdrinker, a leveler with a plain 2015 frame", () => {
@@ -356,7 +352,7 @@ describe("growsIntoTile", () => {
       printed_ref: { oracle_id: HEXDRINKER_ORACLE, face_name: "Hexdrinker" },
     });
     const row = printing("hexdrinker", { set: "mh1", set_name: "Modern Horizons", collector_number: "168" });
-    expect(place(hexdrinker, faceUrl(row), [row])).toBe(false);
+    expect(place(hexdrinker, faceUrl(row), [row])).toBe("today");
   });
 
   it("rejects Boulderbranch Golem, a prototype card with a second cost and P/T", () => {
@@ -374,7 +370,7 @@ describe("growsIntoTile", () => {
       printed_ref: { oracle_id: GOLEM_ORACLE, face_name: "Boulderbranch Golem" },
     });
     const row = printing("golem", { set: "bro", set_name: "The Brothers' War", collector_number: "197" });
-    expect(place(golem, faceUrl(row), [row])).toBe(false);
+    expect(place(golem, faceUrl(row), [row])).toBe("today");
   });
 
   it("rejects Debris Field Crusher, a Spacecraft with a station box below the text", () => {
@@ -392,7 +388,7 @@ describe("growsIntoTile", () => {
       printed_ref: { oracle_id: SPACECRAFT_ORACLE, face_name: "Debris Field Crusher" },
     });
     const row = printing("spacecraft", { set: "eoe", set_name: "Edge of Eternities", collector_number: "131" });
-    expect(place(spacecraft, faceUrl(row), [row])).toBe(false);
+    expect(place(spacecraft, faceUrl(row), [row])).toBe("today");
   });
 
   it("rejects Adagia, Windswept Bastion, a Planet land with a station box", () => {
@@ -410,12 +406,12 @@ describe("growsIntoTile", () => {
       printed_ref: { oracle_id: PLANET_ORACLE, face_name: "Adagia, Windswept Bastion" },
     });
     const row = printing("planet", { set: "eoe", set_name: "Edge of Eternities", collector_number: "250" });
-    expect(place(planet, faceUrl(row), [row])).toBe(false);
+    expect(place(planet, faceUrl(row), [row])).toBe("today");
   });
 
   it("rejects a printing whose card layout is not resident", () => {
     scryfallMock.layouts.delete(LLANOWAR_ORACLE);
-    expect(place(card())).toBe(false);
+    expect(place(card())).toBe("today");
   });
 
   type BackFace = NonNullable<GameObject["back_face"]>;
@@ -465,21 +461,21 @@ describe("growsIntoTile", () => {
       name,
       back_face: { ...backFace, layout_kind },
     });
-    expect(place(object)).toBe(false);
+    expect(place(object)).toBe("today");
   });
 
   it("rejects a melded permanent", () => {
-    expect(place(card({ merge_kind: "Meld", merged_components: [1, 2] }))).toBe(false);
+    expect(place(card({ merge_kind: "Meld", merged_components: [1, 2] }))).toBe("today");
   });
 
   it("rejects the full-card battlefield display setting", () => {
     usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
-    expect(place(card())).toBe(false);
+    expect(place(card())).toBe("today");
   });
 
   it("rejects reduced motion", () => {
     setReducedMotion(true);
-    expect(place(card())).toBe(false);
+    expect(place(card())).toBe("today");
   });
 });
 
@@ -487,11 +483,10 @@ describe("warmGrowPrintings", () => {
   it("loads the object's printings shard and swallows a failed read", async () => {
     const object = card();
     useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(object) }) });
-    warmGrowPrintings(X);
+    await expect(warmGrowPrintings(X)).resolves.toBeUndefined();
     expect(scryfallMock.getCardPrintings).toHaveBeenCalledWith(LLANOWAR_ORACLE);
     scryfallMock.getCardPrintings.mockRejectedValueOnce(new Error("shard unavailable"));
-    expect(() => warmGrowPrintings(X)).not.toThrow();
-    await Promise.resolve();
+    await expect(warmGrowPrintings(X)).resolves.toBeUndefined();
   });
 });
 
@@ -518,7 +513,7 @@ describe("growVerdict", () => {
 
   it("allows Grow in Work Offline when the matching printing is resident", () => {
     useConnectivityStore.setState({ forcedOffline: true });
-    expect(place(card())).toBe(true);
+    expect(place(card())).toBe("grow");
   });
 
   it("returns today for a face-down card even when its printings are not resident", () => {
