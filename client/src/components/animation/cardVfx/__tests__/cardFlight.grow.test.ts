@@ -373,7 +373,7 @@ it("ends a full-card WebGL flight immediately when its original landing disappea
   expect(harness.frame(0)).toBe(true);
   destination = { kind: "hold" };
   expect(harness.frame(16)).toBe(false);
-  harness.flight.dispose();
+  harness.flight.dispose(false);
   expect(board.complete).toHaveBeenCalledTimes(1);
 });
 
