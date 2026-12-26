@@ -1,16 +1,19 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import type * as FramerMotion from "framer-motion";
 import { StrictMode, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent, GameObject, GameState, StackDisplayGroup, StackEntry as StackEntryType, TargetRef } from "../../../adapter/types.ts";
-import { nextSnapshotSeq } from "../../../adapter/types.ts";
-import { stackSlideWaitMs } from "../../../animation/boardMotion.ts";
+import { nextSnapshotSeq, unwrapClientGameState } from "../../../adapter/types.ts";
+import { stackSlideCue, stackSlideWaitMs } from "../../../animation/boardMotion.ts";
 import { StackDisplay } from "../StackDisplay.tsx";
-import { abandonPendingDispatches, processRemoteUpdate } from "../../../game/dispatch.ts";
+import { abandonPendingDispatches, dispatchActionWithOutcome, processRemoteUpdate } from "../../../game/dispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildLegalActionsResult, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
 import { resetStackThroughput } from "../../../utils/stackThroughput.ts";
@@ -193,6 +196,24 @@ const snapshot = (state: GameState) => ({
   legalResult: buildLegalActionsResult(),
   seq: nextSnapshotSeq(),
 });
+
+function readOptCopyUpdate() {
+  const path = fileURLToPath(new URL("../../../../../fixtures/adapter-contract/stack_copy_identity.json", import.meta.url));
+  const fixture: { reverberate_copies_opt_copy?: {
+    before: unknown;
+    after: unknown;
+    actor: number;
+    events: GameEvent[];
+  } } = JSON.parse(readFileSync(path, "utf8"));
+  const update = fixture.reverberate_copies_opt_copy;
+  if (!update) throw new Error("Regenerate stack_copy_identity.json with PHASE_UPDATE_STACK_COPY_FIXTURE=1");
+  return {
+    before: unwrapClientGameState(update.before),
+    after: unwrapClientGameState(update.after),
+    actor: update.actor,
+    events: update.events,
+  };
+}
 
 async function receive(state: GameState, events: GameEvent[] = []): Promise<void> {
   await act(async () => {
@@ -759,6 +780,78 @@ describe("a copy arriving with the animations off", () => {
   });
 });
 
+describe("a copy replacing its resolving spell", () => {
+  it.each(["local", "remote"])("keeps Reverberate's slot for the arriving Opt copy through %s dispatch", async (path) => {
+    const { before, after, actor, events } = readOptCopyUpdate();
+    const resolving = before.stack.at(-1)!.id;
+    const arriving = after.stack.at(-1)!.id;
+    const pass = { type: "PassPriority" } as const;
+    await receive(before);
+    const next = snapshot(after);
+    const adapter = path === "local" ? buildEngineAdapterMock(before, {
+      submitInteraction: vi.fn().mockResolvedValue({ events }),
+      getSnapshot: vi.fn().mockResolvedValue(next),
+    }) : null;
+    useGameStore.setState({ adapter, gameMode: "ai", aiSeatIds: [] });
+    usePreferencesStore.setState({
+      showOwnerPrintings: false,
+      pacingMultipliers: usePreferencesStore.getInitialState().pacingMultipliers,
+    });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    const panel = screen.getByTestId("stack-panel");
+    const rect = vi.spyOn(panel, "getBoundingClientRect").mockReturnValue(new DOMRect(200, 100, 240, 400));
+    const slotTop = cardAt(resolving).style.top;
+    const panelHeight = Number.parseFloat(panel.style.height);
+    expect(panelHeight).toBeGreaterThan(0);
+    expect(cardAt(arriving)).toBeNull();
+    const pre = useGameStore.getState().gameState;
+    const departure = events.find((event) => event.type === "ZoneChanged"
+      && event.data.object_id === resolving && event.data.from === "Stack");
+    expect(departure).toBeDefined();
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let run: Promise<unknown>;
+      await act(async () => {
+        run = path === "local" ? dispatchActionWithOutcome(pass, actor) : processRemoteUpdate(next, events);
+      });
+      const resolvingStep = () => {
+        const step = useAnimationStore.getState().activeStep;
+        return step?.effects.some(({ event }) => event === departure) ? step : null;
+      };
+      for (let elapsed = 0; !resolvingStep() && elapsed < 2000; elapsed += 16) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(16); });
+      }
+      const step = resolvingStep();
+      expect(step, "the director is presenting Reverberate's departure").not.toBeNull();
+      const cue = stackSlideCue(step!.effects)!;
+      expect(cue.delta).toBe(-1);
+
+      // Sample when a shrink would have taken effect, while the old board is still live.
+      const slideWait = stackSlideWaitMs(step!);
+      await act(async () => { await vi.advanceTimersByTimeAsync(cue.delay * cue.pacing); });
+      expect(useGameStore.getState().gameState).toBe(pre);
+      expect(Number.parseFloat(panel.style.height), "the arriving copy keeps the top slot reserved").toBe(panelHeight);
+      expect(slideWait).toBe(0);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(useGameStore.getState().lastCommittedSeq).toBe(next.seq);
+      const outcome = await run!;
+      if (adapter) {
+        expect(adapter.submitInteraction).toHaveBeenCalledExactlyOnceWith(before.derived?.pass_submission, actor);
+        expect(outcome).toMatchObject({ status: "applied" });
+      }
+      expect(cardAt(arriving).style.top).toBe(slotTop);
+      expect(Number.parseFloat(panel.style.height)).toBe(panelHeight);
+      expect(within(cardAt(arriving)).getByTestId("stack-next-badge")).toBeInTheDocument();
+    } finally {
+      act(abandonPendingDispatches);
+      vi.useRealTimers();
+      rect.mockRestore();
+    }
+  });
+});
+
 describe("Twinning Staff copies joining Train of Thought's existing copies", () => {
   it("reserves one row for Opt while the middle Train of Thought copy is flying", async () => {
     await replicatedTrainOfThought(2);
@@ -822,38 +915,6 @@ describe("Twinning Staff copies joining Train of Thought's existing copies", () 
     } finally {
       rect.mockRestore();
       vi.useRealTimers();
-    }
-  });
-
-  it("keeps the resolving spell's slot for an announced copy that needs its own row", async () => {
-    const bolt = spellEntry(BOLT, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
-    const first = spellEntry(COPY, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
-    const resolving = spellEntry(REVERBERATE, REVERBERATE_CARD, { Object: COPY }, 2);
-    const objects = [boltObject(BOLT), boltObject(COPY, { is_token: true })];
-    await receive(gameState([bolt, first, resolving], [...objects, reverberateObject(REVERBERATE)]));
-    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
-    const panel = screen.getByTestId("stack-panel");
-    const rect = vi.spyOn(panel, "getBoundingClientRect").mockReturnValue(new DOMRect(200, 100, 240, 400));
-    const arriving = spellEntry(SECOND_COPY, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
-    const next = snapshot(gameState(
-      [bolt, first, arriving], [...objects, boltObject(SECOND_COPY, { is_token: true })], {},
-      [group(BOLT, BOLT), group(COPY, COPY, SECOND_COPY)],
-    ));
-    const announcement = copied(SECOND_COPY, LIGHTNING_BOLT_CARD, COPY);
-    const resolve: GameEvent = { type: "ZoneChanged", data: { object_id: REVERBERATE, from: "Stack", to: "Graveyard" } };
-    try {
-      act(() => {
-        const animation = useAnimationStore.getState();
-        animation.setAnimationNewState(next.state, undefined, [resolve, announcement]);
-        animation.enqueueSteps([{ effects: [{ event: resolve, duration: 0, boardFlightPacing: 1 }], duration: 0 }], next.seq);
-      });
-      expect(stackSlideWaitMs(useAnimationStore.getState().activeStep!)).toBe(0);
-      act(() => useAnimationStore.getState().clearQueue());
-      await receive(next.state, [announcement]);
-      expect(cardAt(SECOND_COPY)).toHaveAttribute("data-copy-peel", "waiting");
-      expect(within(cardAt(SECOND_COPY)).getByTestId("stack-next-badge")).toBeInTheDocument();
-    } finally {
-      rect.mockRestore();
     }
   });
 

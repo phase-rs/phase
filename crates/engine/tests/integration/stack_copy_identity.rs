@@ -6,13 +6,17 @@
 use std::ffi::OsStr;
 
 use engine::database::card_db::CardDatabase;
-use engine::game::derived_views::{derive_filtered_views, DerivedViews, StackEntryDisplay};
+use engine::game::derived_views::{
+    derive_filtered_views, ClientGameStateRef, DerivedViews, StackEntryDisplay,
+};
 use engine::game::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::game::visibility::filter_state_for_viewer;
+use engine::game::stack::stack_display_groups;
+use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
 use engine::types::ability::TargetRef;
 use engine::types::actions::{CastChoice, GameAction};
+use engine::types::events::GameEvent;
 use engine::types::game_state::{
     CastPaymentMode, ExileLink, ExileLinkKind, GameState, StackEntry, StackEntryKind, WaitingFor,
 };
@@ -131,6 +135,71 @@ fn reverberate_rows(db: &CardDatabase) -> (Row, Row) {
         row_of(runner.state(), P1, bolt),
         row_of(runner.state(), P1, copy_id),
     )
+}
+
+/// CR 707.10 + CR 707.10c: copying a spell with no targets requires no
+/// retarget decision, so the copy and Reverberate's departure share an update.
+fn reverberate_copies_opt_copy(db: &CardDatabase) -> Value {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let opt = scenario.add_real_card(P0, "Opt", Zone::Hand, db);
+    let first = scenario.add_real_card(P0, "Reverberate", Zone::Hand, db);
+    let second = scenario.add_real_card(P0, "Reverberate", Zone::Hand, db);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+    fund(&mut runner);
+    let _ = runner.state_mut().add_mana_to_pool(
+        P0,
+        ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+    );
+
+    runner.cast(opt).commit();
+    runner.cast(first).target_object(opt).commit();
+    let source_copy = pass_until_spell_copy(&mut runner, &[opt, first, second]);
+    runner.cast(second).target_object(source_copy).commit();
+
+    for _ in 0..20 {
+        let before = runner.state().clone();
+        let WaitingFor::Priority { player: actor, .. } = before.waiting_for else {
+            panic!("expected priority before the second Reverberate resolved");
+        };
+        let result = runner
+            .act(GameAction::PassPriority)
+            .expect("priority passes toward the second Reverberate's resolution");
+        let after = runner.state();
+        let events = filter_events_for_viewer(&result.events, after, actor);
+        let Some(arriving_copy) = events.iter().find_map(|event| match event {
+            GameEvent::SpellCopied {
+                object_id,
+                original_id,
+                ..
+            } if *original_id == source_copy => Some(*object_id),
+            _ => None,
+        }) else {
+            continue;
+        };
+        assert_eq!(before.stack.back().map(|entry| entry.id), Some(second));
+        assert_eq!(
+            after.stack.back().map(|entry| entry.id),
+            Some(arriving_copy)
+        );
+        assert!(matches!(after.waiting_for, WaitingFor::Priority { .. }));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Graveyard, .. }
+                if *object_id == second
+        )));
+        let groups = stack_display_groups(after);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[1].member_ids, vec![source_copy, arriving_copy]);
+        return json!({
+            "before": ClientGameStateRef::wrap(&before, Some(actor)),
+            "after": ClientGameStateRef::wrap(after, Some(actor)),
+            "actor": actor,
+            "events": events,
+        });
+    }
+    panic!("the second Reverberate never copied the Opt copy");
 }
 
 fn link_imprinted_instant(runner: &mut GameRunner, scepter: ObjectId, imprint: ObjectId) {
@@ -446,6 +515,7 @@ fn stack_copy_identity_matches_adapter_fixture() {
         "copied_spell": wire_row(&copied_spell),
         "cast_card_copy": wire_row(&cast_card_copy),
         "cast_card_copy_no_token": wire_row(&mastery_row(db)),
+        "reverberate_copies_opt_copy": reverberate_copies_opt_copy(db),
     });
 
     const PATH: &str = concat!(
