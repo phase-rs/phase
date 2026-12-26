@@ -12,10 +12,11 @@ import { useUiStore } from "../stores/uiStore";
 export function useAltToggle(): void {
   useEffect(() => {
     function onAltToggle(e: KeyboardEvent) {
-      if (e.key !== "Alt" || e.repeat) return;
-      const store = useUiStore.getState();
-      e.preventDefault();
-      store.setAltHeld(!store.altHeld);
+      if (e.key === "Alt" && !e.repeat) {
+        e.preventDefault();
+        const store = useUiStore.getState();
+        store.setAltHeld(!store.altHeld);
+      }
     }
     window.addEventListener("keydown", onAltToggle, true);
     return () => window.removeEventListener("keydown", onAltToggle, true);

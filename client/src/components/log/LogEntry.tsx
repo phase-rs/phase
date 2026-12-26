@@ -45,12 +45,11 @@ const CATEGORY_GLYPHS: Record<LogCategory, string> = {
   Debug: "◌",
 };
 
-type InspectLogCard = (objectId: ObjectId, fallbackCardName: string, owner: string, pointerType?: string) => void;
+type InspectLogCard = (objectId: ObjectId, fallbackCardName: string, pointerType?: string) => void;
 
-function LogCardButton({ card: { object_id, name }, inspect, owner }: {
+function LogCardButton({ card: { object_id, name }, inspect }: {
   card: Extract<LogSegment, { type: "CardName" }>["value"];
   inspect: InspectLogCard;
-  owner: string;
 }) {
   const click = useClickPointerType();
   const { t } = useTranslation("game");
@@ -59,10 +58,9 @@ function LogCardButton({ card: { object_id, name }, inspect, owner }: {
       {...click.handlers}
       type="button"
       data-segment="CardName"
-      data-log-preview-owner={owner}
       // A face-down card prints no name, so the button needs one of its own.
       aria-label={name ? undefined : t("card.faceDownName")}
-      onClick={(event) => inspect(object_id, name, owner, click.takePointerType(event))}
+      onClick={(event) => inspect(object_id, name, click.takePointerType(event))}
       className="-my-3 inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm align-middle font-bold text-white underline-offset-2 transition hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300"
     >
       {/* Names on neighbouring lines have overlapping tap areas: a name itself lies over all of them. */}
@@ -74,8 +72,6 @@ function LogCardButton({ card: { object_id, name }, inspect, owner }: {
 interface LogEntryProps {
   entry: GameLogEntry;
   surface?: "log" | "resolution";
-  /** First displayed event in a joined row; appending duplicates doesn't replace its owner. */
-  rowSeq?: number;
   categoryLabel?: string;
   showCategoryLabel?: boolean;
   /** The log's latest row, lit so the eye finds what just happened. */
@@ -103,7 +99,6 @@ function renderSegment(
   seatOrder: PlayerId[] | undefined,
   boardNames: ReadonlyMap<number, string>,
   resolution: boolean,
-  ownerPrefix: string,
   onInspectObjectSticky?: InspectLogCard,
 ) {
   switch (segment.type) {
@@ -115,7 +110,6 @@ function renderSegment(
           key={index}
           card={segment.value}
           inspect={onInspectObjectSticky}
-          owner={`${ownerPrefix}${index}:${segment.value.object_id}:${segment.value.name}`}
         />
       ) : (
         <span key={index} data-segment="CardName" className={resolution ? "font-bold text-yellow-200" : "font-bold text-white"}>
@@ -181,7 +175,6 @@ function renderSegment(
 export const LogEntry = memo(function LogEntry({
   entry,
   surface = "log",
-  rowSeq = entry.seq,
   categoryLabel,
   showCategoryLabel = false,
   newest = false,
@@ -200,7 +193,6 @@ export const LogEntry = memo(function LogEntry({
     : entry.segments.find((segment) => segment.type === "CardName");
   // Paint containment clips the part of a card button's tap area outside the row.
   const hasCardButton = onInspectObjectSticky && (card !== undefined || entry.segments.some((segment) => segment.type === "CardName"));
-  const ownerPrefix = hasCardButton ? `log:${entry.game_number ?? 1}:${rowSeq}:` : "";
   const offscreen = hasCardButton ? "" : "[contain-intrinsic-size:auto_3rem] [content-visibility:auto] [@container_game-log_(height<260px)]:[contain-intrinsic-size:auto_2rem]";
   const rowClass = resolution
     ? `gap-2 border-b border-l-2 border-b-gray-800/70 px-2.5 py-2 ${toneClass(presentation.tone)}`
@@ -234,7 +226,7 @@ export const LogEntry = memo(function LogEntry({
           <span className="sr-only">{`${categoryLabel}: `}</span>
         ) : null}
         {entry.segments.map((segment, index) =>
-          renderSegment(segment, index, seatOrder, boardNames, resolution, ownerPrefix, onInspectObjectSticky),
+          renderSegment(segment, index, seatOrder, boardNames, resolution, onInspectObjectSticky),
         )}
         {count > 1 && (
           <>

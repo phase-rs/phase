@@ -22,7 +22,6 @@ import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { GameMenu } from "../../chrome/GameMenu.tsx";
 import { ConcedeDialog } from "../../multiplayer/ConcedeDialog.tsx";
-import { TakebackRequestDialog } from "../../multiplayer/TakebackRequestDialog.tsx";
 import { GameLogPanel } from "../GameLogPanel.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -831,80 +830,6 @@ describe("GameLogPanel", () => {
     expect(useUiStore.getState().logPanelOpen).toBe(false);
   });
 
-  it("pages overflowing preview details only from the focused card link that opened them", async () => {
-    const measures: Array<() => void> = [];
-    vi.stubGlobal("ResizeObserver", class {
-      constructor(measure: () => void) { measures.push(measure); }
-      observe() {}
-      disconnect() {}
-    });
-    try {
-      const user = userEvent.setup();
-      const { link } = renderDoubleFacedLogCard();
-      act(() => link.focus());
-      await user.keyboard("{Enter}");
-
-      const info = document.querySelector<HTMLElement>("[data-preview-info]")!;
-      Object.defineProperties(info, { clientHeight: { value: 100 }, scrollHeight: { value: 350 } });
-      Object.defineProperty(info.parentElement, "clientHeight", { value: 120 });
-      act(() => measures.forEach((measure) => measure()));
-      expect(screen.getByText("PgUp / PgDn")).toBeVisible();
-      await user.keyboard("{PageDown}");
-      expect(info.scrollTop).toBeGreaterThan(0);
-      await user.keyboard("{PageUp}");
-      expect(info.scrollTop).toBe(0);
-
-      const searchButton = screen.getByRole("button", { name: "Search game log" });
-      fireEvent.click(searchButton);
-      fireEvent.change(screen.getByRole("searchbox"), { target: { value: "no matching card" } });
-      expect(link).not.toBeInTheDocument();
-      fireEvent.click(searchButton);
-      const remounted = screen.getByRole("button", { name: "Bala Ged Sanctuary" });
-      act(() => remounted.focus());
-      await user.keyboard("{PageDown}");
-      expect(info.scrollTop).toBeGreaterThan(0);
-      await user.keyboard("{PageUp}");
-      expect(info.scrollTop).toBe(0);
-
-      // Appending an identical event updates the count, not the owning card link.
-      act(() => {
-        const history = useGameStore.getState().logHistory!;
-        useGameStore.setState({ logHistory: [...history, { ...history[0]!, seq: 1 }] });
-      });
-      expect(screen.getByText("2 times")).toBeInTheDocument();
-      expect(remounted).toHaveFocus();
-      await user.keyboard("{PageDown}");
-      expect(info.scrollTop).toBeGreaterThan(0);
-      await user.keyboard("{PageUp}");
-      expect(info.scrollTop).toBe(0);
-
-      const pageDoesNotReachPreview = async (target: HTMLElement) => {
-        act(() => target.focus());
-        await user.keyboard("{PageDown}");
-        expect(info.scrollTop).toBe(0);
-        expect(screen.queryByText("PgUp / PgDn")).not.toBeInTheDocument();
-      };
-      await pageDoesNotReachPreview(entriesRegion());
-      fireEvent.click(screen.getByRole("button", { name: "Search game log" }));
-      await pageDoesNotReachPreview(screen.getByRole("searchbox"));
-      fireEvent.click(screen.getByRole("button", { name: "Log options" }));
-      const details = screen.getByRole("button", { name: "Details" });
-      await pageDoesNotReachPreview(details);
-      fireEvent.click(details);
-      const otherLink = screen.getAllByRole("button", { name: "Bala Ged Sanctuary" })[1]!;
-      await pageDoesNotReachPreview(otherLink);
-
-      // Switching to another occurrence of the same card changes ownership
-      // without remounting the preview or producing another focus event.
-      fireEvent.click(otherLink);
-      expect(screen.getByText("PgUp / PgDn")).toBeVisible();
-      await user.keyboard("{PageDown}");
-      expect(info.scrollTop).toBeGreaterThan(0);
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
   it("renders, finds and copies the online name You verbatim with translated context", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -946,96 +871,11 @@ describe("GameLogPanel", () => {
     await user.keyboard("nothing");
     expect(screen.getByText("Filtered")).toBeInTheDocument();
 
-    // Closing search by its button clears it, as Escape does.
+    // Closing search by its button clears it.
     await user.click(screen.getByRole("button", { name: "Search game log" }));
     expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
     expect(screen.queryByText("Filtered")).not.toBeInTheDocument();
     expect(screen.getByText("Initial event")).toBeInTheDocument();
-  });
-
-  it("takes one Escape per step and keeps it from the game", async () => {
-    const user = userEvent.setup();
-    const heard = vi.fn();
-    render(<GameLogPanel />);
-    await user.click(screen.getByRole("button", { name: "Search game log" }));
-    await user.keyboard("Initial");
-    await user.click(screen.getByRole("button", { name: "Log options" }));
-    const listen = (event: KeyboardEvent) => { if (event.key === "Escape") heard(); };
-    window.addEventListener("keydown", listen);
-    try {
-      await user.keyboard("{Escape}");
-      expect(screen.queryByRole("dialog", { name: "Log options" })).not.toBeInTheDocument();
-      expect(screen.getByRole("searchbox")).toHaveValue("Initial");
-
-      // Escape from anywhere in the panel closes search, not only from the field.
-      act(() => entriesRegion().focus());
-      await user.keyboard("{Escape}");
-      expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Search game log" })).toHaveFocus();
-      expect(heard).not.toHaveBeenCalled();
-
-      await user.keyboard("{Escape}");
-      expect(heard).not.toHaveBeenCalled();
-      expect(useUiStore.getState().logPanelOpen).toBe(false);
-    } finally {
-      window.removeEventListener("keydown", listen);
-    }
-  });
-
-  it.each([
-    { isComposing: true },
-    { keyCode: 229 },
-  ])("leaves Escape to the IME ($isComposing/$keyCode)", (composition) => {
-    render(<GameLogPanel />);
-    fireEvent.click(screen.getByRole("button", { name: "Search game log" }));
-    const search = screen.getByRole("searchbox");
-    fireEvent.change(search, { target: { value: "Initial" } });
-
-    expect(fireEvent.keyDown(search, { key: "Escape", ...composition })).toBe(true);
-    expect(search).toHaveFocus();
-    expect(search).toHaveValue("Initial");
-    expect(screen.getByText("Initial event")).toBeInTheDocument();
-
-    fireEvent.keyDown(search, { key: "Escape" });
-    expect(search).not.toBeInTheDocument();
-  });
-
-  it("lets Tab leave the pointer-focused log and Enter press the board control", async () => {
-    const user = userEvent.setup();
-    const pressed = vi.fn();
-    render(<><GameShortcuts /><GameLogPanel /><button onClick={pressed}>Board control</button></>);
-
-    await user.click(entriesRegion());
-    expect(entriesRegion()).toHaveFocus();
-    await user.tab();
-    expect(screen.getByRole("button", { name: "Board control" })).toHaveFocus();
-    await user.keyboard("{Enter}");
-
-    expect(pressed).toHaveBeenCalledTimes(1);
-  });
-
-  it("leaves Escape with a Takeback dialog that takes focus while options are open", async () => {
-    const user = userEvent.setup();
-    const decline = vi.fn();
-    const optionsTrigger = () => screen.getByRole("button", { name: "Log options" });
-    const elements = (takeback: boolean) => (
-      <>
-        <GameShortcuts />
-        <GameLogPanel />
-        <TakebackRequestDialog isOpen={takeback} requesterName="Alice" isOwnRequest={false} onApprove={vi.fn()} onDecline={decline} onCancel={vi.fn()} />
-      </>
-    );
-    const view = render(elements(false));
-    await user.click(optionsTrigger());
-    const options = screen.getByRole("dialog", { name: "Log options" });
-    view.rerender(elements(true));
-    const declineButton = screen.getByRole("button", { name: "Decline" });
-    await waitFor(() => expect(declineButton).toHaveFocus());
-
-    await user.keyboard("{Escape}");
-    expect(decline).toHaveBeenCalledTimes(1);
-    expect(options).toBeInTheDocument();
-    expect(declineButton).toHaveFocus();
   });
 
   it.each(["{Enter}", "{Escape}"])("keeps %s on a game-menu confirmation with the log open", async (key) => {
@@ -1069,36 +909,6 @@ describe("GameLogPanel", () => {
     expect(concede).not.toHaveBeenCalled();
     expect(useUiStore.getState().selectedCardIds).toEqual([42]);
     expect(screen.getByRole("region", { name: "Game log panel" })).toBeInTheDocument();
-  });
-
-  it("reaches the menu by keyboard and returns to the dots on Tab off its end", async () => {
-    const user = userEvent.setup();
-    render(<GameLogPanel />);
-    const dots = screen.getByRole("button", { name: "Log options" });
-
-    act(() => screen.getByRole("button", { name: "Search game log" }).focus());
-    await user.tab();
-    expect(dots).toHaveFocus();
-    await user.keyboard("{Enter}");
-    const menu = screen.getByRole("dialog", { name: "Log options" });
-    expect(menu).toHaveFocus();
-    const controls = within(menu).getAllByRole("button");
-    act(() => controls[controls.length - 1]!.focus());
-    const at = Object.getOwnPropertyDescriptor(Array.prototype, "at");
-    Object.defineProperty(Array.prototype, "at", { configurable: true, value: undefined });
-    try {
-      fireEvent.keyDown(document.activeElement!, { key: "Tab" });
-    } finally {
-      if (at) Object.defineProperty(Array.prototype, "at", at);
-      else Reflect.deleteProperty(Array.prototype, "at");
-    }
-    expect(menu).not.toBeInTheDocument();
-    expect(dots).toHaveFocus();
-
-    await user.keyboard("{Enter}");
-    await user.tab({ shift: true });
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(dots).toHaveFocus();
   });
 
   it("does not take focus when a log closed with search open is reopened", async () => {
@@ -1239,24 +1049,6 @@ describe("GameLogPanel", () => {
     await user.click(screen.getByRole("button", { name: "Search game log" }));
     await user.type(screen.getByRole("searchbox"), "Draw");
     expect(rowTexts()).toHaveLength(2);
-  });
-
-  it("keeps a held Escape in the log after it has closed the search", async () => {
-    const user = userEvent.setup();
-    const reachedGame = vi.fn();
-    window.addEventListener("keydown", reachedGame);
-    render(<GameLogPanel />);
-
-    await user.click(screen.getByRole("button", { name: "Search game log" }));
-    fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Escape" });
-    fireEvent.keyDown(screen.getByRole("button", { name: "Search game log" }), { key: "Escape", repeat: true });
-    expect(reachedGame).not.toHaveBeenCalled();
-
-    // The next press closes the log, too.
-    fireEvent.keyDown(screen.getByRole("button", { name: "Search game log" }), { key: "Escape" });
-    expect(reachedGame).not.toHaveBeenCalled();
-    expect(useUiStore.getState().logPanelOpen).toBe(false);
-    window.removeEventListener("keydown", reachedGame);
   });
 
   it("keeps the search through sideboarding and drops it when the next game starts", async () => {

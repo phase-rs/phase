@@ -2,7 +2,6 @@ import type { ParseKeys } from "i18next";
 import { useTranslation } from "react-i18next";
 
 import { LOG_CATEGORIES, type LogCategory } from "../../adapter/types.ts";
-import { LOG_OPTIONS_ID } from "../../hooks/gameKeyboardBoundary.ts";
 import type { LogView } from "../../viewmodel/logFormatting.ts";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 
@@ -91,10 +90,7 @@ export function LogMenu({
 
   return (
     <PopoverMenu
-      panelId={LOG_OPTIONS_ID}
       variant="dialog"
-      closeOnTabOut
-      escapeScope="popover"
       menuWidthPx={288}
       ariaLabel={t("log.options")}
       renderTrigger={({ ref, open, toggle }) => (
@@ -102,7 +98,6 @@ export function LogMenu({
           ref={ref}
           type="button"
           aria-haspopup="dialog"
-          aria-controls={open ? LOG_OPTIONS_ID : undefined}
           aria-expanded={open}
           aria-label={t("log.options")}
           onClick={toggle}

@@ -65,7 +65,6 @@ export function GameLogPanel() {
   const [unreadCount, setUnreadCount] = useState(0);
   const [copyStatus, setCopyStatus] = useState<"success" | "failure" | null>(null);
   const panelRef = useRef<HTMLElement>(null);
-  const searchButtonRef = useRef<HTMLButtonElement>(null);
   // Set by the search button, so only opening search takes focus: the field
   // also mounts when a log closed with search open is opened again.
   const focusSearchRef = useRef(false);
@@ -277,11 +276,6 @@ export function GameLogPanel() {
     setSearchQuery("");
   };
 
-  const escapeSearch = () => {
-    closeSearch();
-    searchButtonRef.current?.focus();
-  };
-
   const focusSearchField = useCallback((input: HTMLInputElement | null) => {
     if (!input || !focusSearchRef.current) return;
     focusSearchRef.current = false;
@@ -317,12 +311,12 @@ export function GameLogPanel() {
   }, []);
 
   const inspectLogCardSticky = useCallback(
-    (objectId: ObjectId, cardName: string, owner: string, pointerType?: string) => {
+    (objectId: ObjectId, cardName: string, pointerType?: string) => {
       // The entry names a card at one moment. If its object is hidden or another card by now, the name opens the card it names.
       const object = useGameStore.getState().gameState?.objects[objectId];
       // An entry about a face-down card names nothing, so it opens the object itself.
       const target = !object || !cardName || isOpenlyNamed(object, cardName) ? objectId : cardName;
-      inspectObjectSticky(target, cardName || undefined, "cursor", cardName || undefined, undefined, owner, pointerType);
+      inspectObjectSticky(target, cardName || undefined, "cursor", cardName || undefined, undefined, undefined, pointerType);
     },
     [inspectObjectSticky],
   );
@@ -385,17 +379,6 @@ export function GameLogPanel() {
           aria-label={t("log.panelLabel")}
           onPointerDown={stopScrolling}
           onWheel={stopScrolling}
-          onKeyDown={(event) => {
-            stopScrolling();
-            event.stopPropagation();
-            if (event.key !== "Escape" || event.defaultPrevented
-              || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-            event.preventDefault();
-            if (!event.repeat) {
-              if (searchOpen) escapeSearch();
-              else setLogPanelOpenByUser(false);
-            }
-          }}
           // Above the board at all times: a carried card passes behind the log, and nothing that
           // overhangs the board can take its pointer.
           style={{ zIndex: GAME_Z.gameLog }}
@@ -417,7 +400,6 @@ export function GameLogPanel() {
             ) : (
               <div className="flex shrink-0 items-center gap-1">
                 <button
-                  ref={searchButtonRef}
                   type="button"
                   onClick={() => {
                     if (searchOpen) {
@@ -485,7 +467,7 @@ export function GameLogPanel() {
                     </label>
                   )}
                   <div className={`shrink-0 border-b border-gray-800 px-3 py-2 [@media(max-height:380px)]:py-0 ${searchOpen ? "max-h-[max(116px,60%)] overflow-y-auto" : ""}`}>
-                    <button ref={searchButtonRef} type="button" onClick={() => setSearchOpen((open) => !open)} aria-expanded={searchOpen} className="block min-h-11 w-full rounded px-1 text-left text-[10px] text-gray-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">
+                    <button type="button" onClick={() => setSearchOpen((open) => !open)} aria-expanded={searchOpen} className="block min-h-11 w-full rounded px-1 text-left text-[10px] text-gray-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">
                       {t("log.filters", { count: categoryFilter.size + Number(turnFilter != null) + Number(searchQuery !== "") })}
                     </button>
                     {searchOpen && (
@@ -532,7 +514,6 @@ export function GameLogPanel() {
                     {shownRows.map((row) => row.type === "entry" ? (
                       <LogEntry
                         key={row.key}
-                        rowSeq={row.key}
                         count={row.count}
                         entry={row.entry}
                         newest={row.entry.seq === newestSeq}

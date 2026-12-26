@@ -50,15 +50,8 @@ interface PopoverMenuTriggerArgs {
 
 interface PopoverMenuProps {
   ariaLabel: string;
-  panelId?: string;
-  /** Only the trigger and panel can dismiss this popover with Escape. */
-  escapeScope?: "window" | "popover";
   /** The default menu preserves existing action-menu semantics. */
   variant?: "menu" | "dialog";
-  /** For a `dialog` panel: Tab off either end closes it and returns to the
-   *  trigger. The panel sits at the end of the page, so Tab would otherwise
-   *  leave the page. */
-  closeOnTabOut?: boolean;
   /** Keep activation of the default trigger and of focused board-menu options
    *  out of global game shortcuts, and keep an open menu's Escape to closing
    *  it. A `renderTrigger` element handles its own activation keys. */
@@ -104,11 +97,8 @@ interface PopoverMenuProps {
  */
 export function PopoverMenu({
   ariaLabel,
-  panelId,
-  escapeScope = "window",
   variant = "menu",
   ownsActivationKeys = false,
-  closeOnTabOut = false,
   focusWhenTriggerHidden,
   menuWidthPx = 224,
   matchTriggerScale = false,
@@ -215,7 +205,10 @@ export function PopoverMenu({
     );
     const left = Math.max(
       MENU_VIEWPORT_PADDING_PX,
-      Math.min(rect.right - width, window.innerWidth - width - MENU_VIEWPORT_PADDING_PX),
+      Math.min(
+        rect.right - width,
+        window.innerWidth - width - MENU_VIEWPORT_PADDING_PX,
+      ),
     );
     const spaceBelow = window.innerHeight - rect.bottom - MENU_GAP_PX - MENU_VIEWPORT_PADDING_PX;
     const spaceAbove = rect.top - MENU_GAP_PX - MENU_VIEWPORT_PADDING_PX;
@@ -283,23 +276,16 @@ export function PopoverMenu({
       close();
       if (variant === "menu") focusTrigger();
     };
-    // Capture Escape before it reaches the table or the popover's host.
+    // Captured for a game menu, so Escape closes it before the table can read it
+    // as cancelling an auto-pass or a cast. Tab is left to bubble.
     const onEscapeFirst = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      if (escapeScope === "popover") {
-        const target = event.target;
-        if (!(target instanceof Node) || !(triggerRef.current?.contains(target) || menuRef.current?.contains(target))) return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (!event.repeat) closeOnEscape();
-        return;
-      }
       event.stopPropagation();
       closeOnEscape();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        if (escapeScope !== "popover") closeOnEscape();
+        closeOnEscape();
         return;
       }
       if (event.key !== "Tab" || event.defaultPrevented || variant !== "menu" || advancingRef.current) return;
@@ -333,7 +319,7 @@ export function PopoverMenu({
     };
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown);
-    if (ownsActivationKeys || escapeScope === "popover") window.addEventListener("keydown", onEscapeFirst, true);
+    if (ownsActivationKeys) window.addEventListener("keydown", onEscapeFirst, true);
     window.addEventListener("resize", position);
     window.addEventListener("scroll", position, true);
     return () => {
@@ -343,7 +329,7 @@ export function PopoverMenu({
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [open, close, escapeScope, focusTrigger, ownsActivationKeys, position, variant]);
+  }, [open, close, focusTrigger, ownsActivationKeys, position, variant]);
 
   // Observed sizes are delivered after layout settles, so an arrangement that
   // hides the trigger only in passing does not close the panel.
@@ -392,7 +378,6 @@ export function PopoverMenu({
           <div
             key={open ? "open" : "closing"}
             ref={menuRef}
-            id={panelId}
             data-popover-menu=""
             data-state={open ? "open" : "closing"}
             // The fade-out shows a fresh copy of the menu: it takes no focus, no pointer and no accessibility tree entry (a
@@ -418,15 +403,6 @@ export function PopoverMenu({
               // Keep dialog controls' native defaults without invoking game shortcuts.
               event.stopPropagation();
               if (event.key === "Escape") close();
-              if (event.key !== "Tab" || !closeOnTabOut) return;
-              const controls = tabbableElements(event.currentTarget);
-              const active = document.activeElement;
-              const leaving = event.shiftKey
-                ? active === event.currentTarget || active === controls[0]
-                : active === controls[controls.length - 1];
-              if (!leaving) return;
-              event.preventDefault();
-              close();
             } : ownsActivationKeys ? keepActivationKeys : undefined}
             style={{
               top: style.top,

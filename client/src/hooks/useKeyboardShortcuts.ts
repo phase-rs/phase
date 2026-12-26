@@ -17,7 +17,6 @@ import { isPassWithheld } from "../viewmodel/passAdmission";
 import { getCanActForWaitingState, getPlayerId } from "./usePlayerId";
 import { isSpectatorModeNow } from "./useSpectatorMode";
 import { useAltToggle } from "./useAltToggle";
-import { GAME_DIALOG_SELECTOR, gameKeyboardBoundary, readingSurfaceOwnsKeyboard } from "./gameKeyboardBoundary.ts";
 import { useShiftHeld } from "./useShiftHeld";
 import {
   copyGameStateDebugSnapshot,
@@ -47,7 +46,7 @@ function keyTypesInto(key: string, target: Element): boolean {
 // Controls a key can press, and surfaces that own their keys: a held key from somewhere else stays off them.
 function isPressable(target: Element): boolean {
   return target.closest("button, a[href], input, select, summary, [role=button]") !== null
-    || target.closest(KEY_OWNED_SELECTOR) !== null
+    || target.closest("dialog, " + KEY_OWNED_SELECTOR) !== null
     || isInFocusScope(target);
 }
 
@@ -65,7 +64,7 @@ interface HeldPress {
 // focus outside the FocusScope registry (role=dialog is retained for plain
 // dialog surfaces and tests that do not mount FocusScope).
 const KEY_OWNED_SELECTOR =
-  GAME_DIALOG_SELECTOR + ", [data-stack-entry], [data-stack-callout]";
+  "[role=dialog], [role=alertdialog], [data-stack-entry], [data-stack-callout]";
 
 /**
  * Keeps Enter/Space on a control that stands in for a dialog but renders
@@ -134,7 +133,6 @@ export function useKeyboardShortcuts({
     // closes, so the key's auto-repeats must not fall through to the game
     // shortcuts. Cleared only by that key's keyup or by window blur.
     const suppressedKeys = new Set<string>();
-    const readingKeys = new Set<string>();
     let mounted = true;
     let tapping = false;
     // Focus reached with Tab or an arrow key puts the player in keyboard mode:
@@ -143,7 +141,6 @@ export function useKeyboardShortcuts({
     // scripted focus (a drawer focusing its first control) keeps the mode;
     // only a pointer press ends it.
     let navKeyDown = false;
-    let tabFromLog = false;
     // A menu may focus its submenu control in a following frame, after the key
     // that opened it is released; a short grace keeps that focus keyboard-owned.
     let navKeyUpAt = -Infinity;
@@ -154,7 +151,6 @@ export function useKeyboardShortcuts({
     const heldPresses = new Map<string, HeldPress>();
 
     const handler = (e: KeyboardEvent) => {
-      if (gameKeyboardBoundary(e) || (e.repeat && readingKeys.has(e.code || e.key))) return;
       // Don't fire shortcuts when typing in input fields
       const target = e.target as HTMLElement;
       if (
@@ -183,10 +179,15 @@ export function useKeyboardShortcuts({
         return;
       }
 
-      // Dialogs and stack controls keep activation even without keyboard mode.
-      // FocusScope can also own portaled or backdrop controls outside the dialog.
-      if (isActivationKey(e.key) && target instanceof Element
-        && (isInFocusScope(target) || target.closest(KEY_OWNED_SELECTOR) !== null)) return;
+      // Nested dialog/stack controls must not also invoke global game shortcuts. A stack
+      // ability's callout is portaled to <body>, outside its entry, so it is named too.
+      if (
+        isActivationKey(e.key) &&
+        target instanceof Element &&
+        target.closest("[role=dialog], [data-stack-entry], [data-stack-callout]") !== null
+      ) {
+        return;
+      }
 
       // In keyboard mode a control owns Enter and Space: they press it and nothing else.
       // The next pointer press leaves the mode, so the same keys keep passing after a
@@ -469,11 +470,6 @@ export function useKeyboardShortcuts({
         suppressedKeys.add(e.code || e.key);
       }
       const heldCode = e.code || e.key;
-      const boundary = gameKeyboardBoundary(e);
-      if (!e.repeat) {
-        if (boundary) readingKeys.add(heldCode);
-        else readingKeys.delete(heldCode);
-      }
       if (!e.repeat && isActivationKey(e.key)) {
         heldPresses.set(heldCode, {
           origin: target,
@@ -488,13 +484,13 @@ export function useKeyboardShortcuts({
       // renders beside the dialog, not inside it) must stay keyboard-activatable.
       const inChooser = target !== null && target.closest("[data-trapped-dialog]") !== null;
       // Any other dialog (Concede, Takeback, ...) keeps its own Enter/Space.
-      const inDialog = target !== null && (target.closest(GAME_DIALOG_SELECTOR) !== null || isInFocusScope(target));
+      const inDialog = target !== null && target.closest("dialog, [role=dialog]") !== null;
       const ownsActivationKeys = target !== null && (
         target.closest("[data-peek-restore]") !== null
         || target.matches("input, textarea, select")
         || (target instanceof HTMLElement && target.isContentEditable)
       );
-      if (!boundary && !ownsActivationKeys && isActivationKey(e.key)) {
+      if (!ownsActivationKeys && (e.key === " " || e.key === "Enter" || e.key === "Spacebar")) {
         const key = e.code || e.key;
         if (suppressedKeys.has(key)) {
           // A press the chooser already took, still held. Beyond cancelling its
@@ -515,7 +511,7 @@ export function useKeyboardShortcuts({
         e.stopPropagation();
         return;
       }
-      if (boundary || !choosing || !inChooser) return;
+      if (!choosing || !inChooser) return;
       // FocusScope owns bubbling keys, but plain Z typed in the chooser must
       // still reach the existing undo authority (including its input and
       // remote-mode gates). Z anywhere else (Preferences, say) is not the
@@ -532,7 +528,6 @@ export function useKeyboardShortcuts({
     const keyupHandler = (e: KeyboardEvent) => {
       const code = e.code || e.key;
       const press = heldPresses.get(code);
-      readingKeys.delete(code);
       heldPresses.delete(code);
       // Released on a control it did not begin on: that release presses nothing.
       const target = e.target instanceof Element ? e.target : null;
@@ -547,9 +542,7 @@ export function useKeyboardShortcuts({
     };
     const blurHandler = () => {
       suppressedKeys.clear();
-      readingKeys.clear();
       navKeyDown = false;
-      tabFromLog = false;
       navKeyUpAt = -Infinity;
     };
 
@@ -560,14 +553,12 @@ export function useKeyboardShortcuts({
         e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight";
       if (e.key !== "Tab" && !isArrow) return;
       const target = e.target instanceof Node ? e.target : null;
-      // A Tab starting in the log counts only if it reaches an ordinary board
-      // control. A Tab restoring focus to Log options must not change modes.
-      if (gameKeyboardBoundary(e)) {
-        tabFromLog = e.key === "Tab";
-        return;
-      }
-      // Modal and stack focus restoration must not inherit keyboard mode.
-      if (isInFocusScope(target) || (target instanceof Element && target.closest(KEY_OWNED_SELECTOR) !== null)) {
+      // Navigation keys inside a dialog/scope/portaled list belong to it: if it
+      // closes, its focus restoration must not inherit keyboard mode.
+      if (
+        isInFocusScope(target)
+        || (target instanceof Element && target.closest(KEY_OWNED_SELECTOR) !== null)
+      ) {
         return;
       }
       if (e.key === "Tab") {
@@ -584,29 +575,25 @@ export function useKeyboardShortcuts({
       if (e.key === "Tab" || e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
         if (navKeyDown) navKeyUpAt = performance.now();
         navKeyDown = false;
-        tabFromLog = false;
       }
     };
     const focusInHandler = (e: FocusEvent) => {
-      const viaKeyboard = navKeyDown || tabFromLog || performance.now() - navKeyUpAt < 100;
+      const viaKeyboard = navKeyDown || performance.now() - navKeyUpAt < 100;
       // Tab inside a dialog (or a stack entry/callout) must not turn keyboard mode on:
       // closing the dialog can script-focus a mouse-focused control back on the board.
       if (
         viaKeyboard
         && e.target instanceof Element
         && !isInFocusScope(e.target)
-        && !readingSurfaceOwnsKeyboard(e.target)
         && e.target.closest(KEY_OWNED_SELECTOR) === null
       ) {
         keyboardMode = true;
       }
       navKeyDown = false;
-      tabFromLog = false;
     };
     const pointerClearHandler = () => {
       keyboardMode = false;
       navKeyDown = false;
-      tabFromLog = false;
       navKeyUpAt = -Infinity;
     };
 
