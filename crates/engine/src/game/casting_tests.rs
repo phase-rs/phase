@@ -34840,6 +34840,9 @@ fn escape_phyrexian_cost_deducts_life_once_before_exile_selection() {
 
     let waiting = handle_cast_spell(&mut state, PlayerId(0), obj_id, card_id, &mut events)
         .expect("escape cast should begin");
+    assert!(filler_ids
+        .iter()
+        .all(|id| state.objects[id].zone == Zone::Graveyard));
     // CR 107.4f + CR 601.2h: confirm the life-only shard before paying
     // either component. The exile prompt carries the prepaid mana receipt.
     match waiting {
@@ -34894,7 +34897,7 @@ fn escape_phyrexian_cost_deducts_life_once_before_exile_selection() {
         None,
         &mut events,
     )
-    .expect("exile cost payment should succeed");
+    .expect("exile cost selection should succeed");
 
     assert!(matches!(completed, WaitingFor::Priority { .. }));
     assert!(chosen
@@ -34915,6 +34918,12 @@ fn escape_phyrexian_cost_deducts_life_once_before_exile_selection() {
             } if *player_id == PlayerId(0)
         )),
         "must emit LifeChanged -2 for Phyrexian life payment"
+    );
+    assert!(
+        chosen
+            .iter()
+            .all(|id| state.objects[id].zone == Zone::Exile),
+        "CR 702.138a: the three escape cards are exiled when the cost is paid"
     );
 }
 

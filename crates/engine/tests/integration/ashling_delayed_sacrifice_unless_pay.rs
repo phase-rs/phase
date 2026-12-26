@@ -32,15 +32,19 @@
 //! decline; declining lets the otherwise-effect (the sacrifice) happen.
 
 use engine::game::effects::sacrifice::resolve as resolve_sacrifice;
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::process_triggers;
 use engine::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const ASHLING: &str = "Whenever you sacrifice a nontoken Elemental, create a token that's a copy of it. The token gains haste until end of turn. At the beginning of your next end step, sacrifice it unless you pay {W}{U}{B}{R}{G}.";
 
@@ -207,4 +211,139 @@ fn ashling_delayed_unless_pay_paid_keeps_token() {
         Some(Zone::Battlefield),
         "paying the {{W}}{{U}}{{B}}{{R}}{{G}} cost must keep the token on the battlefield"
     );
+}
+
+/// `player` is asked for {W}{U}{B}{R}{G} in their own end step.
+fn assert_asked_at_own_end_step(runner: &GameRunner, player: PlayerId) {
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::UnlessPayment { player: asked, .. } if asked == player),
+        "{player:?} must be asked, got {:?}",
+        state.waiting_for
+    );
+    assert_eq!((state.phase, state.active_player), (Phase::End, player));
+}
+
+/// CR 603.7e + CR 707.10: P0 copies P1's trigger with Return the Favor ("+ {1} —
+/// Copy target instant spell, sorcery spell, activated ability, or triggered
+/// ability. ..."). The copy is P0's ability, so P0 creates a token and P0 is asked
+/// at P0's next end step; P1's original asks P1 at P1's next end step.
+#[test]
+fn a_copied_ashling_trigger_asks_the_player_who_copied_it() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    for pay in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PostCombatMain);
+        let ashling = scenario.add_real_card(P1, "Ashling, the Limitless", Zone::Battlefield, db);
+        let elemental = scenario.add_real_card(P1, "Fire Elemental", Zone::Battlefield, db);
+        let favor = scenario.add_real_card(P0, "Return the Favor", Zone::Hand, db);
+        for _ in 0..3 {
+            scenario.add_basic_land(P0, ManaColor::Red);
+        }
+        for player in [P0, P1] {
+            for _ in 0..3 {
+                scenario.add_real_card(player, "Forest", Zone::Library, db);
+            }
+        }
+        let mut runner = scenario.build();
+
+        let sacrifice = ResolvedAbility::new(
+            Effect::Sacrifice {
+                target: TargetFilter::SpecificObject { id: elemental },
+                count: QuantityExpr::Fixed { value: 1 }.into(),
+                min_count: 0,
+            },
+            vec![TargetRef::Object(elemental)],
+            ashling,
+            P1,
+        );
+        let mut events = Vec::new();
+        resolve_sacrifice(runner.state_mut(), &sacrifice, &mut events)
+            .expect("P1 sacrifices the Elemental");
+        process_triggers(runner.state_mut(), &events);
+        assert_eq!(runner.state().stack.len(), 1);
+        let trigger = runner.state().stack[0].id;
+
+        runner
+            .cast(favor)
+            .modes(&[0])
+            .target_object(trigger)
+            .commit();
+        runner.pass_both_players();
+        let controllers: Vec<_> = runner
+            .state()
+            .stack
+            .iter()
+            .map(|entry| (entry.source_id, entry.controller))
+            .collect();
+        assert_eq!(controllers, [(ashling, P1), (ashling, P0)]);
+        runner.advance_until_stack_empty();
+
+        let [copied_token, original_token] = [P0, P1].map(|player| {
+            let tokens: Vec<_> = runner
+                .state()
+                .objects
+                .values()
+                .filter(|o| o.is_token && o.zone == Zone::Battlefield && o.controller == player)
+                .map(|o| o.id)
+                .collect();
+            assert_eq!(tokens.len(), 1, "{player:?} created one token");
+            tokens[0]
+        });
+        let on_battlefield = |runner: &GameRunner, token: ObjectId| {
+            runner
+                .state()
+                .objects
+                .get(&token)
+                .is_some_and(|o| o.zone == Zone::Battlefield)
+        };
+
+        runner.advance_to_end_step();
+        runner.advance_until_stack_empty();
+        assert_asked_at_own_end_step(&runner, P0);
+        if pay {
+            for color in [
+                ManaType::White,
+                ManaType::Blue,
+                ManaType::Black,
+                ManaType::Red,
+                ManaType::Green,
+            ] {
+                let _ = runner
+                    .state_mut()
+                    .add_mana_to_pool(P0, ManaUnit::new(color, ObjectId(0), false, vec![]));
+            }
+        }
+        runner
+            .act(GameAction::PayUnlessCost { pay })
+            .expect("P0 answers");
+        runner.advance_until_stack_empty();
+        assert_eq!(on_battlefield(&runner, copied_token), pay);
+        assert!(on_battlefield(&runner, original_token));
+
+        runner.advance_to_upkeep();
+        assert_eq!(runner.state().active_player, P1);
+        runner.advance_to_combat();
+        runner
+            .act(GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            })
+            .expect("P1 declares no attackers");
+        runner.advance_to_end_step();
+        runner.advance_until_stack_empty();
+        assert_asked_at_own_end_step(&runner, P1);
+        runner
+            .act(GameAction::PayUnlessCost { pay: false })
+            .expect("P1 declines");
+        runner.advance_until_stack_empty();
+        assert!(!on_battlefield(&runner, original_token));
+        assert_eq!(on_battlefield(&runner, copied_token), pay);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
 }

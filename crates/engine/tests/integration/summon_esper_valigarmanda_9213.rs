@@ -167,6 +167,12 @@ fn settle(runner: &mut GameRunner) -> Vec<GameEvent> {
     panic!("stack did not settle: {:?}", runner.state().waiting_for);
 }
 
+/// Trinisphere, verbatim.
+const TRINISPHERE: &str = "As long as this artifact is untapped, each spell that would cost less \
+than three mana to cast costs three mana to cast. (Additional mana in the cost may be paid with any \
+color of mana or colorless mana. For example, a spell that would cost {1}{B} to cast costs {2}{B} to \
+cast instead.)";
+
 /// Castable: "You gain 3 life." Uncastable while no spell is on the stack
 /// (CR 601.2c): "Counter target spell."
 const GAIN_THREE: &str = "You gain 3 life.";
@@ -1768,8 +1774,10 @@ fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapte
                 card,
                 WarpedSpace::Unspent,
                 |scenario| {
-                    scenario.add_planeswalker_from_oracle(P1, "Dovin, Hand of Control", "Dovin", 5,
-                    "Artifact, instant, and sorcery spells your opponents cast cost {1} more to cast.\n[−1]: Until your next turn, prevent all damage that would be dealt to and dealt by target permanent an opponent controls.");
+                    // CR 601.2f + CR 601.2g: Trinisphere raises Warped Space's
+                    // {0} to {3}, so the locked total includes a mana payment
+                    // and the mana-ability window this cancellation needs opens.
+                    scenario.add_artifact_from_oracle(P1, "Trinisphere", TRINISPHERE);
                     scenario.add_creature_from_oracle(P0, "Anhelo, the Painter", 1, 1, ANHELO);
                     scenario.add_land_to_hand(P0, "Plains");
                     scenario.add_land_to_hand(P0, "Island");
@@ -2515,9 +2523,11 @@ fn canceling_a_linked_cast_refunds_a_mana_sacrifice_and_later_life() {
                 cost: ManaCost::Cost { shards: vec![ManaCostShard::Black], generic: 1 },
                 text: "As an additional cost to cast this spell, discard a card or pay 3 life.\nDestroy target creature or planeswalker." },
             WarpedSpace::Unspent, |scenario| {
-scenario.add_planeswalker_from_oracle(P1, "Dovin, Hand of Control", "Dovin", 5,
-                    "Artifact, instant, and sorcery spells your opponents cast cost {1} more to cast.\n[−1]: Until your next turn, prevent all damage that would be dealt to and dealt by target permanent an opponent controls.");
-                                scenario.add_land_to_hand(P0, "Forest");
+                // CR 601.2f + CR 601.2g: Trinisphere raises Warped Space's {0}
+                // to {3}, so the locked total includes a mana payment and the
+                // mana-ability window the Blood Vassal activation needs opens.
+                scenario.add_artifact_from_oracle(P1, "Trinisphere", TRINISPHERE);
+                scenario.add_land_to_hand(P0, "Forest");
                 scenario.add_creature_from_oracle(P0, "Anhelo, the Painter", 1, 1, ANHELO);
                 let reserved = scenario.add_creature_from_oracle(P0, "Blood Vassal", 2, 2,
                     "Sacrifice this creature: Add {B}{B}.")

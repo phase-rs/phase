@@ -24,6 +24,9 @@ export interface LiveRect {
    *  visible edge of a tapped (quarter-turned) card instead of its portrait
    *  box. Dropped when a scrolling ancestor clips the box. */
   outline?: LiveOutline;
+  /** A turned card that a row's edge cuts: the whole card, with its
+   *  outline. The box above is then only the upright part that shows. */
+  painted?: LiveRect;
 }
 
 /**
@@ -93,7 +96,15 @@ function liveRectOf(element: Element, measure?: (element: Element) => LiveRect):
   const rect: LiveRect = measure ? measure(element) : visibleRect(element);
   const box: LiveRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height, outline: rect.outline };
   const clipped = rect.top !== raw.top || rect.height !== raw.height || rect.left !== raw.left || rect.width !== raw.width;
-  return measure || clipped ? box : outlined(element, box);
+  if (measure) return rect.painted ? { ...box, painted: rect.painted } : box;
+  return clipped ? keepPainted(element, box, raw) : outlined(element, box);
+}
+
+/** `shown`, the part of `element` left in view, with the whole card beside it
+ *  where the card is turned: its painted shape reaches less far than its bounds. */
+export function keepPainted(element: Element, shown: LiveRect, whole: LiveRect): LiveRect {
+  const painted = outlined(element, { left: whole.left, top: whole.top, width: whole.width, height: whole.height });
+  return painted.outline ? { ...shown, painted } : shown;
 }
 
 /** A tilted card's bounding box reaches well past the card, so an arrow ending
@@ -250,7 +261,9 @@ export function visiblePart(element: Element, rect: LiveRect): LiveRect | null {
     }
   }
   const shown: LiveRect = { left, top, width: right - left, height: bottom - top };
-  // A clipped box no longer shares the card's centre, so its outline is stale.
+  // A clipped box no longer shares the card's centre: its outline goes with the whole card.
+  const painted = rect.painted ?? (clipped && rect.outline ? rect : undefined);
+  if (painted) return { ...shown, painted };
   return !clipped && rect.outline ? { ...shown, outline: rect.outline } : shown;
 }
 

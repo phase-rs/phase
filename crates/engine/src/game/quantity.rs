@@ -7974,8 +7974,10 @@ fn resolve_ref_exact(
             u32_to_i32_saturating(
                 state
                     .counter_added_this_turn
+                    .entries()
                     .iter()
-                    .filter(|record| {
+                    .filter(|entry| {
+                        let record = &entry.record;
                         let recipient = match self_identity {
                             Some((id, incarnation)) => {
                                 record.object_id == id
@@ -8000,7 +8002,9 @@ fn resolve_ref_exact(
                             )
                             && counters.matches(&record.counter_type)
                     })
-                    .fold(0, |total: u32, record| total.saturating_add(record.count)),
+                    .fold(0, |total: u32, entry| {
+                        total.saturating_add(entry.counters_placed())
+                    }),
             )
         }
         // CR 701.9 + CR 603.4: Cards discarded this turn, scoped via PlayerScope.
@@ -31656,6 +31660,7 @@ mod tests {
 
         state.push_vote_ballot(crate::types::game_state::PendingVoteBallotIteration {
             ability_template: Box::new(ballot_template),
+            current_voter: Some(root.controller),
             remaining_voters: vec![root.controller],
             source_id: spell,
             controller: root.controller,

@@ -1,6 +1,7 @@
 // AI search scores answer no game rule's greatest or least.
 #![allow(clippy::disallowed_methods)]
 
+mod bestow;
 mod candidates;
 mod combat_withdrawal;
 mod context;
@@ -49,6 +50,7 @@ use crate::types::zones::Zone;
 /// instead of re-deriving a battlefield scan.
 pub use crate::game::engine_replacement::find_copy_targets;
 pub use crate::game::period_confirm::{DefuseBudget, Performability, PeriodVerdict};
+pub use bestow::{bestow_prompt_facts, BestowPromptFacts};
 pub(crate) use candidates::power_threshold_witness;
 pub(crate) use candidates::retarget_response_exists;
 pub use candidates::{

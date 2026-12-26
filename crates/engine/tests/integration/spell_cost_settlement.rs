@@ -938,6 +938,9 @@ fn declaration_failure(name: &str, mana: &[ManaType]) -> (GameRunner, ObjectId) 
     let db = crate::support::shared_card_db().unwrap();
     let mut s = board(mana);
     s.with_life(P0, 3);
+    // Leave a legal route beside the target's life tax at declaration.
+    // The player deliberately chooses Confluence instead during payment.
+    s.add_basic_land(P0, ManaColor::Red);
     let spell = s.add_real_card(P0, name, Zone::Hand, db);
     let terror = s.add_real_card(P1, "Terror of the Peaks", Zone::Battlefield, db);
     let confluence = s.add_real_card(P0, "Mana Confluence", Zone::Battlefield, db);
@@ -1171,12 +1174,14 @@ fn defiler_life_is_refunded_when_a_later_prompt_starves_escape() {
         r.waiting_for_kind()
     );
     assert!(islands.iter().any(|id| r.state().objects[id].tapped));
-    let events = r
+    let error = r
         .act(GameAction::SelectCards {
             cards: vec![big, lands[0]],
         })
-        .unwrap()
-        .events;
+        .unwrap_err();
+    assert!(format!("{error:?}").contains("leaves the spell's other costs unpayable"));
+    assert_eq!(r.waiting_for_kind(), "CollectEvidenceChoice");
+    let events = r.act(GameAction::CancelCast).unwrap().events;
     assert!(!events
         .iter()
         .any(|e| matches!(e, GameEvent::SpellCast { .. })));

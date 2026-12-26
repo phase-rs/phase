@@ -1421,6 +1421,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 match chosen_by {
                     ChosenColorBy::Source => "chosen color",
                     ChosenColorBy::ObjectController => "color chosen by object controller",
+                    ChosenColorBy::SourceLinked => "linked chosen color",
                 }
                 .into(),
             ),

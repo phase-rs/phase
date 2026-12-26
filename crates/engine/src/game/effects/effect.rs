@@ -1,3 +1,4 @@
+use super::force_attack::lower_target_scoped_duration;
 use crate::game::filter;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::layers::{evaluate_condition_with_context, ConditionContext};
@@ -442,7 +443,12 @@ fn bind_transient_effect(
             };
             &bound_duration
         }
-        _ => duration,
+        // CR 608.2h: "that player's next untap step" names the declared player,
+        // who is fixed as the effect is applied.
+        _ => {
+            bound_duration = lower_target_scoped_duration(state, ability, duration.clone());
+            &bound_duration
+        }
     };
     // CR 109.5: resolve the def's bound subject role once — every arm below
     // installs the same def, so the resolved actor is identical for all of
@@ -772,10 +778,29 @@ fn bind_transient_effect(
     // doesn't untap during its controller's next untap step", CR 608.2k +
     // CR 400.7) and `SelfRef` (Exert) with a `CantUntap` modification included,
     // so a blinked recipient is not matched by storage id.
-    if let Some(affected) = static_def.affected.clone() {
+    if let Some(mut affected) = static_def.affected.clone() {
         if affected_keeps_live_filter(&affected)
             && modifications.iter().any(is_live_object_rule_effect)
         {
+            // CR 608.2h + CR 611.2c: only the object set stays live. The player
+            // in "creatures and lands target opponent controls" (Exhaustion) is
+            // fixed as the effect is applied, and enforcement has no ability to
+            // read the target from. CR 608.2b: an illegal target names nobody,
+            // so there is no population to affect.
+            if filter::declared_player_refs(&affected)
+                .contains(&filter::DeclaredPlayerRef::TargetPlayer)
+            {
+                let Some(player) = filter::target_player_from_ability_or_root(state, Some(ability))
+                else {
+                    return;
+                };
+                if !filter::bind_declared_player_refs(
+                    &mut affected,
+                    &[(filter::DeclaredPlayerRef::TargetPlayer, player)],
+                ) {
+                    return;
+                }
+            }
             // CR 611.2c: determine rule-changing and characteristic-changing
             // populations independently, even when one definition contains both.
             let (rules, characteristics): (Vec<_>, Vec<_>) = modifications

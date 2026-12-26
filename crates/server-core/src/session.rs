@@ -53,8 +53,8 @@ use tracing::{info, warn};
 use crate::filter::filter_state_for_player;
 use crate::game_log::GameFileCache;
 use crate::persist::{PersistedLobbyMeta, PersistedSession};
-use crate::protocol::{PlayerSlotInfo, ServerErrorCode, ServerMessage};
-use crate::reconnect::ReconnectManager;
+use crate::protocol::{AwaitedSeat, PlayerSlotInfo, ServerErrorCode, ServerMessage};
+use crate::reconnect::{grace_seconds_left, ReconnectManager};
 use crate::takeback::{takeback_ledger_for, TakebackLedger, TakebackResolution};
 
 mod ai_run;
@@ -625,6 +625,9 @@ pub struct GameSession {
     /// to be told it is waiting for ([`Self::take_revived_seats`]). A seat's
     /// next connection or disconnection clears it.
     revived_absent_seats: BTreeSet<PlayerId>,
+    /// The awaited seats and their deadlines as last sent to the table.
+    /// Deadlines, not seconds left: those change without any news.
+    announced_awaited: Vec<(PlayerId, Instant)>,
     /// Private so every write is confined to this module. Production writes
     /// both arrays in lockstep: the initializer that creates them empty, the
     /// two per-seat writers, the seat renumbering that replaces both in one
@@ -1866,6 +1869,7 @@ impl GameSession {
 
         Ok(GameSession {
             revived_absent_seats: BTreeSet::new(),
+            announced_awaited: Vec::new(),
             game_code: ps.game_code,
             full_runtime: None,
             state_revision: ps.state_revision,
@@ -2598,6 +2602,56 @@ impl GameSession {
         std::mem::take(&mut self.revived_absent_seats)
     }
 
+    /// The seats the table waits for and until when, in seat order: every
+    /// absent human seat that was at the table and whose lapse would end the
+    /// game.
+    pub fn awaited_seats(&self, reconnect: &ReconnectManager) -> Vec<(PlayerId, Instant)> {
+        let mut awaited = Vec::new();
+        let over = matches!(self.state.waiting_for, WaitingFor::GameOver { .. });
+        if over {
+            return awaited;
+        }
+        for seat in self.human_seats() {
+            if self.connected[usize::from(seat.0)] {
+                continue;
+            }
+            let out = self.is_out_of_running_game(seat);
+            if out {
+                continue;
+            }
+            if let Some(lapses_at) = reconnect.awaited_until(&self.game_code, seat) {
+                awaited.push((seat, lapses_at));
+            }
+        }
+        awaited
+    }
+
+    /// The awaited seats the table was last told of.
+    pub fn announced_awaited(&self) -> &[(PlayerId, Instant)] {
+        &self.announced_awaited
+    }
+
+    /// Keeps `awaited` as what the table was last told, and returns the frame
+    /// that tells it.
+    pub fn announce_awaited(&mut self, awaited: Vec<(PlayerId, Instant)>) -> ServerMessage {
+        let now = Instant::now();
+        let seats = awaited
+            .iter()
+            .map(|&(player, lapses_at)| AwaitedSeat {
+                player,
+                grace_seconds: grace_seconds_left(lapses_at.saturating_duration_since(now)),
+            })
+            .collect();
+        self.announced_awaited = awaited;
+        ServerMessage::AwaitedSeats {
+            full_key: self
+                .full_runtime
+                .as_ref()
+                .map(|runtime| runtime.key.clone()),
+            seats,
+        }
+    }
+
     /// Mark a seat disconnected. The registry half — recording the grace-period
     /// entry — is `SessionManager::record_disconnect`, called by the same
     /// caller under the same held session guard.
@@ -3108,6 +3162,7 @@ impl SessionManager {
         let takeback = takeback_ledger_for(self.hosting, state.game_number);
         let mut session = GameSession {
             revived_absent_seats: BTreeSet::new(),
+            announced_awaited: Vec::new(),
             game_code: game_code.clone(),
             full_runtime: None,
             state_revision: 0,
@@ -3263,6 +3318,14 @@ impl SessionManager {
         self.reconnect
             .record_disconnect(game_code, player, default_grace, disconnected_at);
         info!(game = %game_code, player = ?player, "player disconnected");
+    }
+
+    /// Time a seat that has not attached to its game yet, against this
+    /// manager's default grace period.
+    pub fn record_unattached(&mut self, game_code: &str, player: PlayerId, at: Instant) {
+        let default_grace = self.reconnect.grace_period;
+        self.reconnect
+            .record_unattached(game_code, player, default_grace, at);
     }
 
     /// The grace-period half of a reconnect. `GameSession::mark_connected` and
@@ -3585,6 +3648,24 @@ mod tests {
         let (code, token) = mgr.create_game(make_deck(), None);
         assert_eq!(code.len(), 6);
         assert_eq!(token.len(), 32);
+    }
+
+    #[test]
+    fn awaited_seats_are_none_once_the_game_is_over() {
+        let mut manager = SessionManager::new();
+        let (game_code, _) = manager.create_game(make_deck(), None);
+        manager.record_disconnect(&game_code, PlayerId(0), Instant::now());
+        let mut session = manager.try_session(&game_code).unwrap();
+        session.mark_disconnected(PlayerId(0));
+        assert_eq!(
+            session.awaited_seats(&manager.reconnect).len(),
+            1,
+            "reach guard: an absent player is awaited"
+        );
+        session.state.waiting_for = WaitingFor::GameOver {
+            winner: Some(PlayerId(1)),
+        };
+        assert!(session.awaited_seats(&manager.reconnect).is_empty());
     }
 
     #[test]
@@ -9578,6 +9659,7 @@ mod tests {
 
         let mut session = GameSession {
             revived_absent_seats: BTreeSet::new(),
+            announced_awaited: Vec::new(),
             game_code: "TEST01".to_string(),
             game_log: Arc::default(),
             full_runtime: None,

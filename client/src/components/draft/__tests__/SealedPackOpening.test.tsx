@@ -2,7 +2,23 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { SealedPackOpening } from "../SealedPackOpening";
-import type { DraftPlayerView } from "../../../adapter/draft-adapter";
+import type { DraftCardInstance, DraftPlayerView } from "../../../adapter/draft-adapter";
+
+const preview = vi.hoisted(() => ({ card: null as { name: string } | null }));
+
+vi.mock("../../card/HoverCardPreview", () => ({
+  HoverCardPreview: ({ card }: { card: { name: string } | null }) => {
+    preview.card = card;
+    return null;
+  },
+}));
+
+vi.mock("../../../services/scryfall", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../services/scryfall")>(),
+  resolveAlternateCardFaceSync: (name: string) => name === "Delver of Secrets"
+    ? { name: "Insectile Aberration", faceIndex: 1 }
+    : null,
+}));
 
 vi.mock("../../../hooks/useCardImage", () => ({
   useCardImage: () => ({ src: null, isLoading: false }),
@@ -194,18 +210,13 @@ describe("SealedPackOpening", () => {
     expect(screen.getByText("Pack 2 of 3")).toBeInTheDocument();
     expect(screen.getByText("Pack 3 of 3")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "View your pool" }));
-    expect(await screen.findByRole("heading", { name: "Your sealed pool" })).toBeInTheDocument();
-    expect(screen.getByText("Creature (1)")).toBeInTheDocument();
-    expect(screen.getByText("Instant (2)")).toBeInTheDocument();
-    expect(screen.getAllByText("Shock")).toHaveLength(2);
-    expect(screen.getAllByText("Lightning Bolt")).toHaveLength(2);
-
+    expect(screen.queryByRole("button", { name: "View your pool" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open all packs" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Build deck" }));
     expect(onComplete).toHaveBeenCalledOnce();
   });
 
-  it("hides Open all packs while the current pack is individually opened, and only opens the remaining packs when used afterward", async () => {
+  it("keeps Open all packs while packs remain, and only opens the unpassed packs", async () => {
     render(
       <SealedPackOpening
         view={{
@@ -221,7 +232,7 @@ describe("SealedPackOpening", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open pack" }));
     expect(await screen.findAllByText("Silvercoat Lion")).toHaveLength(2);
-    expect(screen.queryByRole("button", { name: "Open all packs" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open all packs" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Next pack" }));
     expect(await screen.findByText("Pack 2 of 3")).toBeInTheDocument();
@@ -236,9 +247,55 @@ describe("SealedPackOpening", () => {
     expect(screen.getByText("Pack 3 of 3")).toBeInTheDocument();
     expect(screen.queryByText("Pack 1 of 3")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "View your pool" }));
-    expect(await screen.findByRole("heading", { name: "Your sealed pool" })).toBeInTheDocument();
-    expect(screen.getAllByText("Shock")).toHaveLength(2);
-    expect(screen.getAllByText("Lightning Bolt")).toHaveLength(2);
+  });
+
+  it("drops Open all packs once the last pack is open", async () => {
+    render(<SealedPackOpening view={{ ...VIEW, sealed_packs: [[VIEW.pool[0]]] }} onComplete={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open pack" }));
+    expect(await screen.findAllByText("Silvercoat Lion")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Open all packs" })).not.toBeInTheDocument();
+  });
+
+  it("skips to the deckbuilder before any pack is opened", () => {
+    const onComplete = vi.fn();
+    render(<SealedPackOpening view={{ ...VIEW, sealed_packs: [[VIEW.pool[0]]] }} onComplete={onComplete} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Skip to Deckbuilder" }));
+    expect(onComplete).toHaveBeenCalledOnce();
+  });
+
+  it("calls out rare and mythic pulls, and only those", async () => {
+    const pull = (name: string, rarity: string): DraftCardInstance => ({
+      ...VIEW.pool[0], instance_id: name, name, rarity,
+    });
+    render(
+      <SealedPackOpening
+        view={{ ...VIEW, sealed_packs: [[pull("A", "common"), pull("B", "uncommon"), pull("C", "rare"), pull("D", "mythic")]] }}
+        onComplete={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Open pack" }));
+    expect(await screen.findByText("Rare")).toBeInTheDocument();
+    expect(screen.getByText("Mythic")).toBeInTheDocument();
+    expect(screen.queryByText("Common")).not.toBeInTheDocument();
+    expect(screen.queryByText("Uncommon")).not.toBeInTheDocument();
+  });
+
+  it("previews the hovered pull and flips a double-faced one", async () => {
+    const delver = { ...VIEW.pool[0], name: "Delver of Secrets" };
+    render(<SealedPackOpening view={{ ...VIEW, sealed_packs: [[delver, VIEW.pool[1]]] }} onComplete={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open pack" }));
+    const [, caption] = await screen.findAllByText("Delver of Secrets");
+    fireEvent.pointerEnter(caption.closest("[data-deck-card-hover]")!, { pointerType: "mouse" });
+    expect(preview.card).toMatchObject({ name: "Delver of Secrets" });
+    fireEvent.pointerLeave(caption.closest("[data-deck-card-hover]")!, { pointerType: "mouse" });
+    expect(preview.card).toBeNull();
+
+    expect(screen.getAllByRole("button", { name: /Show other face/ })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Show other face of Delver of Secrets" }));
+    expect(screen.getAllByText("Insectile Aberration")).toHaveLength(2);
   });
 });

@@ -500,7 +500,9 @@ for (const seats of [2, 3, 4] as const) {
 /** The names and power boxes on the table that lines don't turn see-through over, wholly or in part. Each is found by
  *  what it says, and only the part of it that shows has to be kept clear. */
 const uncleared = (page: Page) => page.evaluate(() => {
-  const outline = new Path2D(document.querySelector("[data-arrow-overlay] mask path:last-of-type")!.getAttribute("d") ?? "");
+  const cuts = document.querySelectorAll('[data-arrow-overlay] mask path[fill="#2a2a2a"]');
+  if (cuts.length !== 1) throw new Error(`${cuts.length} paths cut the names out, not one`);
+  const outline = new Path2D(cuts[0].getAttribute("d") ?? "");
   const canvas = document.createElement("canvas").getContext("2d")!;
   const says = (node: Element | null) => node?.textContent?.trim() ?? "";
   const labels = Array.from(document.querySelectorAll("[data-permanent-card]")).flatMap((card) => {
@@ -621,7 +623,9 @@ test("full_card: lines are see-through over the whole name of an attacked battle
   }, [BEARS, BATTLE]);
   await settle(page);
   const names = await page.evaluate((cards) => {
-    const outline = new Path2D(document.querySelector("[data-arrow-overlay] mask path:last-of-type")!.getAttribute("d") ?? "");
+    const cuts = document.querySelectorAll('[data-arrow-overlay] mask path[fill="#2a2a2a"]');
+    if (cuts.length !== 1) throw new Error(`${cuts.length} paths cut the names out, not one`);
+    const outline = new Path2D(cuts[0].getAttribute("d") ?? "");
     const canvas = document.createElement("canvas").getContext("2d")!;
     const lines = Array.from(document.querySelectorAll<SVGPathElement>("[data-arrow-line]"));
     const drawn = lines.flatMap((path) => Array.from({ length: 401 }, (_, i) => path.getPointAtLength(path.getTotalLength() * i / 400)));
