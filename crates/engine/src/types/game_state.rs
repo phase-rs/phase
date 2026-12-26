@@ -4608,6 +4608,12 @@ pub struct PendingDamagePostLoss {
     /// The instruction whose damage is still being delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_delivery_owner: Option<DamageDeliveryOwnerId>,
+    /// Presentation identity of the damage batch parked here.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     pub source_id: ObjectId,
     /// CR 400.7: the source incarnation captured with the damage context —
     /// authoritative if the source changes zones across the pause.
@@ -4667,6 +4673,12 @@ pub struct PendingDamagePostCounter {
     /// The instruction whose damage is still being delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_delivery_owner: Option<DamageDeliveryOwnerId>,
+    /// Presentation identity of the damage batch parked here.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     /// CR 400.7: the damage context at pause time (source identity/incarnation,
     /// controller, keywords, `excess_recipient`, `lifelink_bonus`).
     pub ctx: DamageContextSnapshot,
@@ -17059,7 +17071,10 @@ impl GameState {
     }
 
     pub(crate) fn current_damage_batch_id(&self) -> Option<u32> {
-        self.damage_batch_ledger.as_ref()?.display_id
+        match self.damage_batch_ledger.as_ref() {
+            Some(ledger) => ledger.display_id,
+            None => *self.damage_result_batch_id.get(),
+        }
     }
 
     /// Mint the nonzero identity of one damage instruction.
@@ -42109,6 +42124,9 @@ declare_game_state! {
     /// populated only while a batch settles (`game_state_size.rs`).
     #[serde(skip)]
     pub(crate) damage_batch_ledger: Option<Box<DamageBatchLedger>>,
+    /// Presentation identity while a standalone damage result is being delivered.
+    #[serde(skip)]
+    pub(crate) damage_result_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     /// CR 104.4a + CR 614.6 + CR 120.4: how an effect-stated win or loss settles while a
     /// two-phase damage batch runs (`elimination::event_outcomes`): recorded with the batch's one
     /// simultaneous event (its damage and substitution actions), or at once. `None` outside a
@@ -46638,6 +46656,12 @@ pub struct PendingReplacement {
     /// The instruction whose damage is still being delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_delivery_owner: Option<DamageDeliveryOwnerId>,
+    /// Presentation identity of the damage batch parked here.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     pub proposed: ProposedEvent,
     /// CR 608.2f + CR 700.1: the guards of the simultaneous damage batch this portion
     /// belongs to, read again when the answer re-scans this portion.
@@ -53110,6 +53134,7 @@ impl GameState {
             initiative: None,
             combat_prevention_tally: None,
             damage_batch_ledger: None,
+            damage_result_batch_id: Default::default(),
             damage_event_losses: None,
             cancelled_casts: Vec::new(),
             pending_activations: Vec::new(),
@@ -57967,6 +57992,7 @@ impl GameState {
             initiative: _,
             combat_prevention_tally: _,
             damage_batch_ledger: _,
+            damage_result_batch_id: _,
             damage_event_losses: _,
             liminal_entries: _,
             pending_liminal_entry_resume: _,
@@ -59530,6 +59556,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         initiative: _,
         combat_prevention_tally: _,
         damage_batch_ledger: _,
+        damage_result_batch_id: _,
         damage_event_losses: _,
         // Post-rebase upstream additions (v0.21.x: #5515 discover + liminal mechanic).
         // Strict-compared by eq_except_growable's GameState PartialEq reuse (fail-safe:
@@ -88612,6 +88639,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
 
     fn pending_life_gain_replacement(policy: UnrepresentablePolicy) -> PendingReplacement {
         PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
             settled_damage_guards: Vec::new(),
             proposed: ProposedEvent::LifeGain {

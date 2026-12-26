@@ -91,6 +91,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 3,
@@ -105,6 +106,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 2,
@@ -140,6 +142,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 2,
@@ -172,6 +175,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 2,
@@ -441,6 +445,7 @@
           {
             "data": {
               "amount": 6,
+              "damage_batch_id": 1,
               "excess": 3,
               "is_combat": true,
               "source_id": 3,
@@ -455,6 +460,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 1,
@@ -469,6 +475,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 2,
@@ -723,6 +730,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -742,6 +750,7 @@
           {
             "data": {
               "amount": 4,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 4,
@@ -906,6 +915,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 1,
@@ -941,6 +951,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 2,
@@ -973,6 +984,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 3,
@@ -1273,6 +1285,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 2,
@@ -1398,6 +1411,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 2,
               "excess": 1,
               "is_combat": true,
               "source_id": 2,
@@ -1412,6 +1426,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 2,
               "excess": 0,
               "is_combat": true,
               "source_id": 1,
@@ -1709,6 +1724,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 2,
@@ -1723,6 +1739,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 3,
@@ -1869,6 +1886,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 2,
@@ -1994,6 +2012,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 2,
               "excess": 1,
               "is_combat": true,
               "source_id": 2,
@@ -2301,6 +2320,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 2,
@@ -2315,6 +2335,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "excess": 1,
               "is_combat": true,
               "source_id": 3,
@@ -2329,6 +2350,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -2348,6 +2370,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 2,
@@ -2578,6 +2601,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -2671,6 +2695,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 2,
               "excess": 0,
               "is_combat": false,
               "source_id": 1,
@@ -2792,6 +2817,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -2871,6 +2897,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 2,
               "excess": 0,
               "is_combat": true,
               "source_id": 2,
@@ -2885,6 +2912,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 2,
               "excess": 0,
               "is_combat": true,
               "source_id": 1,
@@ -3292,6 +3320,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -3365,6 +3394,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 2,
               "excess": 0,
               "is_combat": false,
               "source_id": 1,
@@ -3684,6 +3714,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -3715,6 +3746,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -3821,6 +3853,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 2,
               "excess": 0,
               "is_combat": false,
               "source_id": 2,
@@ -3842,6 +3875,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 3,
@@ -4123,6 +4157,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 2,
               "excess": 0,
               "is_combat": false,
               "source_id": 4,
@@ -4144,6 +4179,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 3,
@@ -4158,6 +4194,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "excess": 1,
               "is_combat": true,
               "source_id": 1,
@@ -4172,6 +4209,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 3,
@@ -4601,6 +4639,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 2,
@@ -4633,6 +4672,7 @@
           {
             "data": {
               "amount": 4,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 3,
@@ -4741,6 +4781,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -4760,6 +4801,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -4848,6 +4890,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 2,
               "hits": [
                 {
                   "amount": 1,
@@ -4867,6 +4910,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 2,
               "hits": [
                 {
                   "amount": 1,
@@ -5321,6 +5365,7 @@
           {
             "data": {
               "amount": 12,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -5406,6 +5451,7 @@
           {
             "data": {
               "amount": 12,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -5912,6 +5958,7 @@
           {
             "data": {
               "amount": 12,
+              "damage_batch_id": 2,
               "hits": [
                 {
                   "amount": 1,
@@ -5997,6 +6044,7 @@
           {
             "data": {
               "amount": 12,
+              "damage_batch_id": 2,
               "hits": [
                 {
                   "amount": 1,
@@ -6180,6 +6228,7 @@
           {
             "data": {
               "amount": 4,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 1,
@@ -6212,6 +6261,7 @@
           {
             "data": {
               "amount": 4,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 4,
@@ -6406,6 +6456,7 @@
           {
             "data": {
               "amount": 5,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -6730,6 +6781,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 5,
@@ -6764,6 +6816,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 6,
@@ -6798,6 +6851,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 7,
@@ -6832,6 +6886,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 8,
@@ -6866,6 +6921,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 9,
@@ -6900,6 +6956,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 10,
@@ -6934,6 +6991,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 11,
@@ -6968,6 +7026,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 12,
@@ -7056,6 +7115,7 @@
           {
             "data": {
               "amount": 4,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -7116,6 +7176,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": false,
               "source_id": 3,
@@ -7130,6 +7191,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 3,
@@ -7727,6 +7789,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 2,
@@ -7746,6 +7809,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 3,
@@ -7765,6 +7829,7 @@
           {
             "data": {
               "amount": 12,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -7927,6 +7992,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 2,
@@ -7946,6 +8012,7 @@
           {
             "data": {
               "amount": 4,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 4,
@@ -8482,6 +8549,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 2,
@@ -8501,6 +8569,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 2,
@@ -8520,6 +8589,7 @@
           {
             "data": {
               "amount": 13,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -8711,6 +8781,7 @@
           {
             "data": {
               "amount": 5,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 2,
@@ -8879,6 +8950,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 2,
@@ -8898,6 +8970,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 2,
@@ -8917,6 +8990,7 @@
           {
             "data": {
               "amount": 4,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 3,
@@ -9052,6 +9126,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 2,
@@ -9066,6 +9141,7 @@
           {
             "data": {
               "amount": 4,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 3,
@@ -9182,6 +9258,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -9201,6 +9278,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -9320,6 +9398,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 2,
               "excess": 0,
               "is_combat": true,
               "source_id": 2,
@@ -9352,6 +9431,7 @@
           {
             "data": {
               "amount": 4,
+              "damage_batch_id": 2,
               "hits": [
                 {
                   "amount": 4,
@@ -9393,6 +9473,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": false,
               "source_id": 2,
@@ -9407,6 +9488,7 @@
           {
             "data": {
               "amount": 7,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 7,
@@ -9463,6 +9545,254 @@
               "outcome": "Resolved"
             },
             "type": "StackResolved"
+          }
+        ]
+      }
+    ],
+    "viewer": 1
+  },
+  "kogla_gatta_and_awe_strike": {
+    "cards": {
+      "1": "Kogla, the Titan Ape",
+      "2": "Gatta and Luzzu",
+      "3": "Awe Strike"
+    },
+    "responses": [
+      {
+        "combat": null,
+        "events": [
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 2
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "amount": 7,
+              "damage_batch_id": 1,
+              "hits": [
+                {
+                  "amount": 7,
+                  "ended": 1,
+                  "kind": "Noncombat",
+                  "source_id": 1
+                }
+              ],
+              "is_combat": false,
+              "source_id": 2,
+              "target": {
+                "Object": 2
+              }
+            },
+            "type": "DamagePrevented"
+          },
+          {
+            "data": {
+              "actor": 1,
+              "battlefield_incarnation": 2,
+              "count": 1,
+              "counter_type": "P1P1",
+              "object_id": 2,
+              "zone": "Battlefield"
+            },
+            "type": "CounterAdded"
+          },
+          {
+            "data": {
+              "kind": "PutCounter",
+              "source_id": 2
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "actor": 1,
+              "battlefield_incarnation": 2,
+              "count": 1,
+              "counter_type": "P1P1",
+              "object_id": 2,
+              "zone": "Battlefield"
+            },
+            "type": "CounterAdded"
+          },
+          {
+            "data": {
+              "kind": "PutCounter",
+              "source_id": 2
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "actor": 1,
+              "battlefield_incarnation": 2,
+              "count": 1,
+              "counter_type": "P1P1",
+              "object_id": 2,
+              "zone": "Battlefield"
+            },
+            "type": "CounterAdded"
+          },
+          {
+            "data": {
+              "kind": "PutCounter",
+              "source_id": 2
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "actor": 1,
+              "battlefield_incarnation": 2,
+              "count": 1,
+              "counter_type": "P1P1",
+              "object_id": 2,
+              "zone": "Battlefield"
+            },
+            "type": "CounterAdded"
+          },
+          {
+            "data": {
+              "kind": "PutCounter",
+              "source_id": 2
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "actor": 1,
+              "battlefield_incarnation": 2,
+              "count": 1,
+              "counter_type": "P1P1",
+              "object_id": 2,
+              "zone": "Battlefield"
+            },
+            "type": "CounterAdded"
+          },
+          {
+            "data": {
+              "kind": "PutCounter",
+              "source_id": 2
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "actor": 1,
+              "battlefield_incarnation": 2,
+              "count": 1,
+              "counter_type": "P1P1",
+              "object_id": 2,
+              "zone": "Battlefield"
+            },
+            "type": "CounterAdded"
+          },
+          {
+            "data": {
+              "kind": "PutCounter",
+              "source_id": 2
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "actor": 1,
+              "battlefield_incarnation": 2,
+              "count": 1,
+              "counter_type": "P1P1",
+              "object_id": 2,
+              "zone": "Battlefield"
+            },
+            "type": "CounterAdded"
+          },
+          {
+            "data": {
+              "kind": "PutCounter",
+              "source_id": 2
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "amount": 1,
+              "damage_batch_id": 1,
+              "hits": [
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Noncombat",
+                  "source_id": 2
+                }
+              ],
+              "is_combat": false,
+              "source_id": 0,
+              "target": {
+                "Object": 1
+              }
+            },
+            "type": "DamagePrevented"
+          },
+          {
+            "data": {
+              "amount": 1,
+              "new_total": {
+                "projection": {
+                  "bar": {
+                    "filled": 20,
+                    "layer": 1,
+                    "layer_filled": 1,
+                    "starting": 20,
+                    "surplus": 1
+                  },
+                  "tier": "High"
+                },
+                "total": 21
+              },
+              "player_id": 1
+            },
+            "type": "LifeChanged"
+          },
+          {
+            "data": {
+              "kind": "GainLife",
+              "source_id": 3
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "kind": "Fight",
+              "source_id": 1
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "object_id": 5,
+              "outcome": "Resolved"
+            },
+            "type": "StackResolved"
+          },
+          {
+            "data": {
+              "incarnation": 2,
+              "kind": "BoundaryPresentation",
+              "object_id": 2,
+              "power": 8,
+              "power_delta": 7,
+              "toughness": 8,
+              "toughness_delta": 7
+            },
+            "type": "PowerToughnessChanged"
           }
         ]
       }
@@ -9565,6 +9895,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 1,
@@ -9687,6 +10018,7 @@
           {
             "data": {
               "amount": 4,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 4,
@@ -9869,6 +10201,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 1,
@@ -9883,6 +10216,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 2,
@@ -10063,6 +10397,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 2,
@@ -10087,6 +10422,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 3,
@@ -10106,6 +10442,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -10365,6 +10702,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 3,
@@ -10384,6 +10722,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 3,
@@ -10506,6 +10845,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 1,
@@ -10643,6 +10983,7 @@
           {
             "data": {
               "amount": 4,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -10807,6 +11148,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 1,
@@ -10953,6 +11295,7 @@
           {
             "data": {
               "amount": 4,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 4,
@@ -11069,6 +11412,7 @@
           {
             "data": {
               "amount": 4,
+              "damage_batch_id": 2,
               "excess": 0,
               "is_combat": true,
               "source_id": 5,
@@ -11083,6 +11427,7 @@
           {
             "data": {
               "amount": 4,
+              "damage_batch_id": 2,
               "excess": 3,
               "is_combat": true,
               "source_id": 6,
@@ -11369,6 +11714,7 @@
           {
             "data": {
               "amount": 4,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 4,
@@ -11388,6 +11734,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 2,
@@ -11421,6 +11768,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 1,
@@ -11468,6 +11816,7 @@
           {
             "data": {
               "amount": 1,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": false,
               "source_id": 1,
@@ -11639,6 +11988,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 2,
@@ -11925,6 +12275,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 2,
@@ -11957,6 +12308,7 @@
           {
             "data": {
               "amount": 3,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 3,
@@ -12092,6 +12444,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 3,
@@ -12106,6 +12459,7 @@
           {
             "data": {
               "amount": 2,
+              "damage_batch_id": 1,
               "excess": 0,
               "is_combat": true,
               "source_id": 1,
@@ -12120,6 +12474,7 @@
           {
             "data": {
               "amount": 4,
+              "damage_batch_id": 1,
               "hits": [
                 {
                   "amount": 4,

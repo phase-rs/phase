@@ -5962,7 +5962,13 @@ mod finite_allocation {
         paused(&mut r, spell, &ids, &[2, 2]);
         let index = redirect(r.state(), Player(P0));
         order(&mut r, index);
+        let saved_allocator = |runner: &GameRunner| {
+            serde_json::to_value(runner.state()).unwrap()["last_damage_batch_id"].clone()
+        };
+        let allocator_before_restore = saved_allocator(&r);
+        assert!(allocator_before_restore.is_number());
         let r = reload_redirect(&r);
+        assert_eq!(saved_allocator(&r), allocator_before_restore);
         let action = division(r.state(), Player(P0), |_| 1);
         let reply = issued(r.state(), P1, &action);
         let mut swapped = reload_redirect(&r);

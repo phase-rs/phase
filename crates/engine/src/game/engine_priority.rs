@@ -1658,6 +1658,7 @@ mod tests {
 
     fn minimal_pending_replacement(proposed: ProposedEvent) -> PendingReplacement {
         PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
             settled_damage_guards: Vec::new(),
             proposed,

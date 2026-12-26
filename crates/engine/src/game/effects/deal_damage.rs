@@ -1098,6 +1098,7 @@ pub(crate) fn apply_damage_after_replacement(
                     // resume consumes; the shared funnel drain skips combat
                     // stashes.
                     state.pending_damage_post_counter = Some(Box::new(PendingDamagePostCounter {
+                        damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
                         damage_delivery_owner: (!is_combat)
                             .then(current_damage_delivery_owner)
                             .flatten(),
@@ -2051,6 +2052,7 @@ fn park_player_damage_results(
     );
     state.pending_damage_post_loss =
         Some(Box::new(crate::types::game_state::PendingDamagePostLoss {
+            damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
             damage_delivery_owner: (!is_combat).then(current_damage_delivery_owner).flatten(),
             source_id: ctx.source_id,
             source_incarnation: ctx.source_incarnation,
@@ -5241,7 +5243,10 @@ pub(crate) fn resolve_internal_damage_step(
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<DamageDeliveryOwnerId>, EffectError> {
     if !replacement::damage_may_split(state) {
-        apply_damage_to_target(state, &ctx, target, amount, false, events)?;
+        let display_id = state.allocate_damage_batch_id();
+        replacement::with_damage_result_batch(state, Some(display_id), |state| {
+            apply_damage_to_target(state, &ctx, target, amount, false, events)
+        })?;
         return Ok(None);
     }
     run_owned_hero_damage(
@@ -5943,6 +5948,7 @@ fn legacy_damage_batch_carrier(
     let mut carrier = keep_chain_identity(state, node, parent);
     carrier.context.settled_damage_guards = pending.settled_damage_guards.clone().into();
     carrier.context.damage_delivery_owner = Some(owner);
+    carrier.context.damage_batch_id = pending.damage_batch_id;
     carrier.context.direct_damage_result = None;
     carrier.context.parked_damage_batch = Some(Box::new(ParkedDamageBatch {
         split: queue,
@@ -6466,7 +6472,7 @@ fn inspect_damage_decision<T>(
     if consult.awaited.is_some() || parked.awaited_context.is_some() {
         return Err(EngineError::StaleAction);
     }
-    replacement::with_damage_batch(state, &ability, |state| {
+    replacement::with_damage_batch_context(state, &ability, None, |state| {
         open_damage_replacements(
             state,
             ability.context.direct_damage_result.clone(),
@@ -6802,6 +6808,7 @@ fn remaining_damage_chain(
         let mut node = keep_chain_identity(state, node, ability);
         node.context.direct_damage_result = Some(DamageInstructionResult::ContinuationPortion);
         node.context.damage_delivery_owner = current_damage_delivery_owner();
+        node.context.damage_batch_id = DisplayOnly::new(state.current_damage_batch_id());
         if own_source {
             node.source_incarnation = ability.source_incarnation;
             node.announced_source_incarnation = ability.announced_source_incarnation;
@@ -7413,6 +7420,7 @@ fn pause_for_resolution_division(
     node.sub_ability = None;
     node.else_ability = None;
     node.context.damage_delivery_owner = current_damage_delivery_owner();
+    node.context.damage_batch_id = DisplayOnly::new(state.current_damage_batch_id());
     state.set_waiting_for(crate::types::game_state::WaitingFor::DistributeAmong {
         player,
         total,
@@ -12947,6 +12955,7 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
 
         let stash = |source: ObjectId, stage: DamagePostLossStage| {
             Some(Box::new(PendingDamagePostLoss {
+                damage_batch_id: Default::default(),
                 damage_delivery_owner: None,
                 source_id: source,
                 source_incarnation: None,
@@ -12997,6 +13006,7 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
         toxic_poison: u32,
     ) -> crate::types::game_state::PendingDamagePostLoss {
         crate::types::game_state::PendingDamagePostLoss {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
             source_id: source,
             source_incarnation: None,

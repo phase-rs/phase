@@ -2665,14 +2665,17 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         filtered.pending_replacement = None;
     } else if let Some(pending) = &mut filtered.pending_replacement {
         pending.damage_delivery_owner = None;
+        pending.damage_batch_id = Default::default();
         pending.redact_terminal_spell_report();
         pending.redact_copied_faces();
     }
     if let Some(post) = &mut filtered.pending_damage_post_loss {
         post.damage_delivery_owner = None;
+        post.damage_batch_id = Default::default();
     }
     if let Some(post) = &mut filtered.pending_damage_post_counter {
         post.damage_delivery_owner = None;
+        post.damage_batch_id = Default::default();
     }
 
     filtered.active_library_searches.retain(|_, search| {

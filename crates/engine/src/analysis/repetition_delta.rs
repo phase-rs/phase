@@ -1031,6 +1031,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         initiative,
         combat_prevention_tally,
         damage_batch_ledger,
+        damage_result_batch_id: _,
         damage_event_losses,
     } = &a;
     macro_rules! compare {

@@ -1990,13 +1990,17 @@ fn finish_replacement_execute_epilogue(
             .is_some_and(|stashed| !stashed.is_combat)
         && state.active_batch_delivery().is_none()
     {
-        let owner = state
+        let stash = state
             .pending_damage_post_counter
             .as_ref()
-            .and_then(|stash| stash.damage_delivery_owner);
+            .expect("a noncombat counter result is parked");
+        let owner = stash.damage_delivery_owner;
+        let display_id = *stash.damage_batch_id.get();
         let start = events.len();
         let outcome = effects::resume_damage_delivery(state, owner, |state| {
-            effects::deal_damage::drain_pending_damage_post_counter(state, events)
+            super::replacement::with_damage_result_batch(state, display_id, |state| {
+                effects::deal_damage::drain_pending_damage_post_counter(state, events)
+            })
         });
         return_damage_result_events(state, owner, events, start);
         if matches!(
@@ -2695,10 +2699,12 @@ fn handle_replacement_choice_inner(
                     *source_id,
                     *source_incarnation,
                     pending.damage_delivery_owner,
+                    *pending.damage_batch_id.get(),
                 )),
                 _ => None,
             });
-    let parked_damage_owner = parked_damage.and_then(|(_, _, owner)| owner);
+    let parked_damage_owner = parked_damage.and_then(|(_, _, owner, _)| owner);
+    let parked_damage_display_id = parked_damage.and_then(|(_, _, _, display_id)| display_id);
     // CR 400.6: capture child admissions only for the exact owner selected
     // above, before continuation consumes its parked boundary.
     let outer_destructions =
@@ -3183,8 +3189,14 @@ fn handle_replacement_choice_inner(
                     ) {
                         let result =
                             effects::resume_damage_delivery(state, parked_damage_owner, |state| {
-                                apply_damage_after_replacement(
-                                    state, &ctx, damage, is_combat, events,
+                                super::replacement::with_damage_result_batch(
+                                    state,
+                                    parked_damage_display_id,
+                                    |state| {
+                                        apply_damage_after_replacement(
+                                            state, &ctx, damage, is_combat, events,
+                                        )
+                                    },
                                 )
                             });
                         if matches!(result, DamageResult::NeedsChoice) {
@@ -4042,7 +4054,7 @@ fn handle_replacement_choice_inner(
                     state, owner, recipient, None,
                 );
             }
-            if let Some((source, incarnation, owner)) = parked_damage {
+            if let Some((source, incarnation, owner, _)) = parked_damage {
                 super::effects::deal_damage::return_prevented_portion_to_batch(
                     state,
                     source,
@@ -4699,13 +4711,17 @@ fn drain_settled_non_combat_damage_stash(
     {
         return None;
     }
-    let owner = state
+    let stash = state
         .pending_damage_post_loss
         .as_ref()
-        .and_then(|stash| stash.damage_delivery_owner);
+        .expect("a noncombat player damage result is parked");
+    let owner = stash.damage_delivery_owner;
+    let display_id = *stash.damage_batch_id.get();
     let start = events.len();
     let outcome = effects::resume_damage_delivery(state, owner, |state| {
-        effects::deal_damage::drain_pending_damage_post_loss(state, events)
+        super::replacement::with_damage_result_batch(state, display_id, |state| {
+            effects::deal_damage::drain_pending_damage_post_loss(state, events)
+        })
     });
     return_damage_result_events(state, owner, events, start);
     match outcome {
@@ -10812,6 +10828,7 @@ mod tests {
                 Zone::Battlefield,
             );
             state.pending_damage_post_loss = Some(Box::new(PendingDamagePostLoss {
+                damage_batch_id: crate::types::display_only::DisplayOnly::new(Some(41)),
                 damage_delivery_owner: None,
                 source_id: source,
                 source_incarnation: None,
@@ -10844,8 +10861,9 @@ mod tests {
                     e,
                     GameEvent::DamageDealt {
                         is_combat: false,
+                        damage_batch_id,
                         ..
-                    }
+                    } if *damage_batch_id.get() == Some(41)
                 ))
                 .count(),
             1
@@ -10924,6 +10942,7 @@ mod tests {
                 "reach-guard: the observer parsed"
             );
             state.pending_damage_post_loss = Some(Box::new(PendingDamagePostLoss {
+                damage_batch_id: Default::default(),
                 damage_delivery_owner: None,
                 source_id: specter,
                 source_incarnation: Some(state.objects[&specter].incarnation),
@@ -11306,6 +11325,7 @@ mod tests {
         // the terminal Connive survivor through `handle_replacement_choice`.
         let candidate = install_optional_replacement(&mut state, ReplacementEvent::Connive);
         state.pending_replacement = Some(crate::types::game_state::PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
             settled_damage_guards: Vec::new(),
             proposed: ProposedEvent::Connive {
@@ -12020,6 +12040,7 @@ mod tests {
             .description("Regenerate".to_string())]
         .into();
         state.pending_replacement = Some(crate::types::game_state::PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
             settled_damage_guards: Vec::new(),
             proposed: ProposedEvent::Destroy {

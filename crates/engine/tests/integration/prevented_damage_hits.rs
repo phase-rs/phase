@@ -1244,6 +1244,28 @@ fn comeuppance_ends_the_attackers_hit_whatever_becomes_of_its_own() {
             vec![stopped(giant)]
         )]
     );
+    let (mut combat_batch, mut rider_batch) = (None, None);
+    for response in board.hits() {
+        for event in &response.seen {
+            match event {
+                GameEvent::DamagePrevented {
+                    damage_batch_id, ..
+                } => {
+                    combat_batch = *damage_batch_id.get();
+                }
+                GameEvent::DamageDealt {
+                    source_id,
+                    damage_batch_id,
+                    ..
+                } if *source_id == comeuppance => {
+                    rider_batch = *damage_batch_id.get();
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(combat_batch.is_some() && rider_batch.is_some());
+    assert_ne!(combat_batch, rider_batch);
 
     let board = passage_then_comeuppance();
     let [mammoth, comeuppance] = ["War Mammoth", "Comeuppance"].map(|name| board.id(name));

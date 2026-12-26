@@ -5075,10 +5075,20 @@ pub(crate) fn with_damage_batch<T>(
     ability: &ResolvedAbility,
     body: impl FnOnce(&mut GameState) -> T,
 ) -> T {
-    with_resumed_damage_batch(state, ability, None, body)
+    with_resumed_damage_batch(state, ability, *ability.context.damage_batch_id.get(), body)
 }
 
 pub(crate) fn with_resumed_damage_batch<T>(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    display_id: Option<u32>,
+    body: impl FnOnce(&mut GameState) -> T,
+) -> T {
+    let display_id = display_id.unwrap_or_else(|| state.allocate_damage_batch_id());
+    with_damage_batch_context(state, ability, Some(display_id), body)
+}
+
+pub(super) fn with_damage_batch_context<T>(
     state: &mut GameState,
     ability: &ResolvedAbility,
     display_id: Option<u32>,
@@ -5089,13 +5099,47 @@ pub(crate) fn with_resumed_damage_batch<T>(
         guards => guards.to_vec(),
     };
     let joined_damage_run = ability.context.joined_damage_run.clone();
-    let display_id = display_id.unwrap_or_else(|| state.allocate_damage_batch_id());
-    with_settled_damage_guards(state, settled_guards, |state| {
+    with_settled_damage_guards(state, settled_guards, display_id, |state| {
         if let Some(ledger) = state.damage_batch_ledger.as_mut() {
             ledger.joined_damage_run = joined_damage_run;
-            ledger.display_id = Some(display_id);
         }
         body(state)
+    })
+}
+
+/// Restore presentation identity around delivery of a single parked result.
+pub(super) fn with_damage_result_batch<T>(
+    state: &mut GameState,
+    display_id: Option<u32>,
+    body: impl FnOnce(&mut GameState) -> T,
+) -> T {
+    let Some(display_id) = display_id else {
+        return body(state);
+    };
+    if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+        let previous = ledger.display_id.replace(display_id);
+        let output = body(state);
+        if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+            ledger.display_id = previous;
+        }
+        output
+    } else {
+        let previous = state.damage_result_batch_id.get_mut().replace(display_id);
+        let output = body(state);
+        *state.damage_result_batch_id.get_mut() = previous;
+        output
+    }
+}
+
+fn damage_replacement_batch_id(
+    state: &GameState,
+    proposed: &ProposedEvent,
+) -> DisplayOnly<Option<u32>> {
+    DisplayOnly::new(match proposed {
+        ProposedEvent::Damage {
+            is_combat: false, ..
+        } => state.current_damage_batch_id(),
+        _ => None,
     })
 }
 
@@ -5104,12 +5148,13 @@ pub(crate) fn with_resumed_damage_batch<T>(
 fn with_settled_damage_guards<T>(
     state: &mut GameState,
     settled_guards: Vec<SettledDamageGuard>,
+    display_id: Option<u32>,
     body: impl FnOnce(&mut GameState) -> T,
 ) -> T {
     let restore = state
         .damage_batch_ledger
         .replace(Box::new(DamageBatchLedger {
-            display_id: None,
+            display_id,
             consult: None,
             applications: Vec::new(),
             settled_guards,
@@ -21628,6 +21673,7 @@ fn park_entry_controller_choice(
     candidates: Vec<PlayerId>,
 ) -> ReplacementResult {
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
         settled_damage_guards: Vec::new(),
         proposed,
@@ -21822,6 +21868,7 @@ fn park_as_enters_named_choice(
 ) -> ReplacementResult {
     let object_id = rid.source;
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
         settled_damage_guards: Vec::new(),
         proposed,
@@ -22039,6 +22086,7 @@ fn park_as_enters_copy_choice(
     choice: AsEntersCopyChoice,
 ) -> ReplacementResult {
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
         settled_damage_guards: Vec::new(),
         proposed,
@@ -22388,6 +22436,7 @@ fn park_as_enters_pay_choice(
     events: &mut Vec<GameEvent>,
 ) -> ReplacementResult {
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
         settled_damage_guards: Vec::new(),
         proposed,
@@ -23213,6 +23262,7 @@ fn park_replacement_order(
     let search_found_candidates = snapshot_search_found_candidates(state, &proposed, &candidates);
     let recorded_chooser = proposed.has_appended_token_batches().then_some(actor);
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: damage_replacement_batch_id(state, &proposed),
         damage_delivery_owner: matches!(
             proposed,
             ProposedEvent::Damage {
@@ -23409,6 +23459,7 @@ fn pipeline_loop(
                 let search_found_candidates =
                     snapshot_search_found_candidates(state, &proposed, &candidates);
                 state.pending_replacement = Some(PendingReplacement {
+                    damage_batch_id: damage_replacement_batch_id(state, &proposed),
                     damage_delivery_owner: matches!(
                         proposed,
                         ProposedEvent::Damage {
@@ -26147,6 +26198,7 @@ fn continue_replacement_impl(
                 // `may_cost_remaining`. The carried `Execute` payload is inert — the
                 // flag short-circuits the caller before it is read.
                 let outer_replacement = crate::types::game_state::PendingReplacement {
+                    damage_batch_id: Default::default(),
                     damage_delivery_owner: None,
                     settled_damage_guards: Vec::new(),
                     proposed: proposed.clone(),
@@ -26971,15 +27023,23 @@ fn resume_pending_replacement(
         .map(|pending| pending.unrepresentable_life_change);
     // CR 608.2f + CR 700.1: the answer re-scans the parked portion under the guards its
     // batch read. An open combat batch (CR 510.2) already holds them.
-    let parked_guards = state
+    let (parked_guards, display_id) = state
         .pending_replacement
         .as_ref()
         .filter(|_| state.damage_batch_ledger.is_none())
-        .map(|pending| pending.settled_damage_guards.clone())
-        .filter(|guards| !guards.is_empty());
-    let result = match parked_guards {
-        Some(guards) => with_settled_damage_guards(state, guards, |state| operation(state, events)),
-        None => operation(state, events),
+        .map(|pending| {
+            (
+                pending.settled_damage_guards.clone(),
+                *pending.damage_batch_id.get(),
+            )
+        })
+        .unwrap_or_default();
+    let result = if parked_guards.is_empty() {
+        with_damage_result_batch(state, display_id, |state| operation(state, events))
+    } else {
+        with_settled_damage_guards(state, parked_guards, display_id, |state| {
+            operation(state, events)
+        })
     };
     // CR 616.1f: backstop for the stamp — a record re-parked while a stamped
     // record is answered stays stamped (a fresh park already reads the open
@@ -27194,6 +27254,7 @@ mod tests {
     fn an_optional_replacement_candidate_is_resolved_through_the_authority() {
         let state = GameState::new_two_player(7);
         let mut pending = PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(0),
@@ -30568,6 +30629,7 @@ mod tests {
         // single optional replacement produces): candidate 0 is the real Riot
         // replacement, decline is synthetic. This isolates the label builder.
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
             settled_damage_guards: Vec::new(),
             proposed: ProposedEvent::zone_change(ObjectId(20), Zone::Hand, Zone::Battlefield, None),
@@ -30636,6 +30698,7 @@ mod tests {
         ] {
             let mut state = test_state_with_object(commander, Zone::Battlefield, vec![]);
             state.pending_replacement = Some(PendingReplacement {
+                damage_batch_id: Default::default(),
                 damage_delivery_owner: None,
                 settled_damage_guards: Vec::new(),
                 proposed: ProposedEvent::zone_change(
@@ -30723,6 +30786,7 @@ mod tests {
                 description: "Retain green mana".to_string(),
             }];
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
             settled_damage_guards: Vec::new(),
             proposed: ProposedEvent::EmptyManaPool {
@@ -34476,6 +34540,7 @@ mod tests {
             MatchedProtectionQuality::Color(ManaColor::Red),
         ];
         let pending = PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
             proposed: ProposedEvent::Damage {
                 source_id: ObjectId(9),
@@ -39325,6 +39390,7 @@ mod tests {
         // ReplacementChoice — covering the non-None branch of the guard.
         let mut state = GameState::new_two_player(42);
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
             settled_damage_guards: Vec::new(),
             proposed: ProposedEvent::zone_change(ObjectId(20), Zone::Hand, Zone::Battlefield, None),

@@ -4282,6 +4282,14 @@ fn b8_1_resumed_damage_keeps_the_nested_poison_choice() {
     sources.sort_by_key(|id| id.0);
     assert_eq!(sources.len(), 2, "Furnace and Torbran compete");
     assert!(sources.contains(&board.torbran));
+    let damage_batch = *runner
+        .state()
+        .pending_replacement
+        .as_ref()
+        .unwrap()
+        .damage_batch_id
+        .get();
+    assert!(damage_batch.is_some(), "the damage choice parks its batch");
     let index = candidate_from(runner, board.torbran);
     events.extend(
         runner
@@ -4302,6 +4310,12 @@ fn b8_1_resumed_damage_keeps_the_nested_poison_choice() {
         .expect("the owed lifelink is parked");
     assert_eq!(stash.stage, DamagePostLossStage::LifelinkGain);
     assert_eq!(stash.actual_amount, 6);
+    assert_eq!(*stash.damage_batch_id.get(), damage_batch);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::DamageDealt { source_id, damage_batch_id, .. }
+            if *source_id == pyro && *damage_batch_id.get() == damage_batch
+    )));
     assert_eq!(runner.state().players[1].poison_counters, 0);
     assert_eq!(runner.state().players[0].life, life0);
     assert_eq!(damage_events(&events, pyro, false), 1);

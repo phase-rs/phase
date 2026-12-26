@@ -267,6 +267,22 @@ afterEach(() => {
 });
 
 describe("an exchange whose lead was prevented in full", () => {
+  it("splits the Kogla fight when an older host omits its batch ID", () => {
+    const name = "kogla_gatta_and_awe_strike";
+    const responses = batch(name).responses.map((response) => ({
+      ...response,
+      events: response.events.map((event) => {
+        if (event.type !== "DamagePrevented") return event;
+        const data = { ...event.data };
+        delete data.damage_batch_id;
+        return { ...event, data };
+      }),
+    }));
+    const hits = stepsOf(name, { responses })[0]!.filter((step) =>
+      step.effects.some(({ event }) => event.type === "DamageDealt"));
+    expect(hits).toHaveLength(2);
+  });
+
   it.each(MODES)("shows the real hit's burst once at the shared landing: awe_strike_exchange (%s)", (mode) => {
     const [step] = exchangeSteps("awe_strike_exchange");
     const { before, after } = runStep("awe_strike_exchange", step!, mode);
