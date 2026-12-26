@@ -867,9 +867,8 @@ fn sokenzan_chaos_in_the_second_main_phase_adds_a_combat_and_a_main_phase() {
 fn sokenzan_chaos_in_another_players_main_phase_adds_to_that_turn() {
     let mut board = plane_board("Sokenzan", SOKENZAN);
     drive_until(&mut board.runner, &[], |r| {
-        has_priority_in(r, Phase::PreCombatMain, P1)
+        r.state().active_player == P1 && has_priority_in(r, Phase::PreCombatMain, P1)
     });
-    assert_eq!(board.runner.state().active_player, P1);
     assert_eq!(board.runner.state().planar_controller, Some(P1));
     let mut events = roll_chaos(&mut board.runner, P1);
     events.extend(resolve_chaos(&mut board.runner, &[]).0);
