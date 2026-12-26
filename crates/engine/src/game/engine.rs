@@ -4138,8 +4138,11 @@ fn player_loss_waits_for_priority(state: &GameState) -> bool {
     resolution_waits_on_a_choice(state) || loss_waits_outside_resolution_choice(state)
 }
 
-/// CR 608.2d + CR 117.2e: a live spell or ability is paused on a player's choice.
-/// A carrier inside a `Priority` window is not paused.
+/// CR 608.2d + CR 117.2e: whether a resolution's carrier is installed outside a
+/// `Priority` wait, as it is while a spell or ability asks a player for a choice.
+/// The carrier can outlive the resolution's instructions: a finished one may be
+/// kept through reflexive trigger placement (see
+/// [`run_spell_final_part_if_due_for_priority_boundary`]).
 fn resolution_waits_on_a_choice(state: &GameState) -> bool {
     state.resolving_stack_entry.is_some()
         && !matches!(state.waiting_for, WaitingFor::Priority { .. })
@@ -4186,7 +4189,8 @@ fn loss_waits_outside_resolution_choice(state: &GameState) -> bool {
 
 /// CR 704.4: whether a resolution waits on a choice by a player whose loss is
 /// due. The engine removed that player at once until replay format
-/// `RESOLUTION_LOSS_TIMING_FORMAT_VERSION`; now they choose and lose afterwards.
+/// `RESOLUTION_LOSS_TIMING_FORMAT_VERSION`; now they choose, and lose only if the
+/// loss still applies when state-based actions are next checked (CR 704.3).
 pub(super) fn resolution_waits_on_a_losing_chooser(state: &GameState) -> bool {
     resolution_waits_on_a_choice(state)
         && !loss_waits_outside_resolution_choice(state)
@@ -4205,7 +4209,7 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
     // exception as the real player-loss SBA checks, and stays narrower than the
     // full SBA loop to avoid unrelated SBA prompts.
     if sba::has_pending_player_loss_sba(state, None) && !player_loss_waits_for_priority(state) {
-        // CR 117.2e: the loss may cancel parked work that is still under way;
+        // CR 800.4a: the departure may cancel parked work that is still under way;
         // that work is then finished before any player receives priority. The
         // departure collected its own triggers and claimed
         // its events (CR 603.10a, CR 603.2c), so the settlement's scan from

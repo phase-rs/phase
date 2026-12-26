@@ -851,7 +851,8 @@ fn cant_lose_active_for(state: &GameState, player_id: PlayerId) -> bool {
 /// eliminate a living player, or one of the named actors when an actor slice
 /// is present. The check shares the loss reasons and CR 810.8a departure
 /// membership with the SBA loop without applying unrelated SBAs.
-/// Public so the AI can tell that a seat loses once the current resolution is done.
+/// This reads the current state only: the seat may recover before state-based
+/// actions are next checked (CR 704.3). Public so the AI can read it.
 pub fn has_pending_player_loss_sba(state: &GameState, actors: Option<&[PlayerId]>) -> bool {
     let losses = player_losses(state);
     match actors {
