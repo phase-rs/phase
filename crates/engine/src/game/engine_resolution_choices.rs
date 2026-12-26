@@ -386,11 +386,37 @@ fn adopt_answer_after_departure(
 /// whose actor left is the generic dead-actor repoint's, except an explore's
 /// prompt: its resolution goes on (CR 608.2m), so it is answered as emptied and
 /// the explore completes (CR 701.44b).
+///
+/// A `DigBottomOrder` is pruned the same way, and answered once one card or none is
+/// left to order, so the resolution finishes even when its chooser left (CR 608.2m).
 pub(crate) fn settle_dig_choice_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     departure_triggers: DepartureTriggers,
 ) -> Result<(), EngineError> {
+    let in_library = |id: &ObjectId| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|object| object.zone == Zone::Library)
+    };
+    if let WaitingFor::DigBottomOrder {
+        player,
+        source_id,
+        cards,
+    } = &state.waiting_for
+    {
+        if cards.iter().all(in_library) {
+            return Ok(());
+        }
+        let chooser = *player;
+        let live: Vec<_> = cards.iter().copied().filter(in_library).collect();
+        effects::dig::pause_bottom_order(state, chooser, *source_id, live.clone());
+        if live.len() <= 1 {
+            answer_prompt_for_departure(state, events, departure_triggers, chooser, live)?;
+        }
+        return Ok(());
+    }
     let WaitingFor::DigChoice {
         player,
         cards,
@@ -402,12 +428,6 @@ pub(crate) fn settle_dig_choice_after_departure(
         return Ok(());
     };
     let chooser = *player;
-    let in_library = |id: &ObjectId| {
-        state
-            .objects
-            .get(id)
-            .is_some_and(|object| object.zone == Zone::Library)
-    };
     // CR 608.2m + CR 800.4a: an explore whose resolution has started keeps
     // resolving after any player leaves. Its prompt is put to the explorer's
     // controller about the top card of their own library (CR 701.44a), so a
@@ -5358,16 +5378,9 @@ pub(super) fn handle_resolution_choice(
             );
             ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
         }
-        // CR 701.20e + CR 608.2c: In a PriorLook Dig where the player chooses to
-        // put all looked-at cards on the bottom of the library "in any order",
-        // the controller announces the order. `order` must be a permutation of
-        // the offered pile.
+        // CR 401.4: the owner submits a permutation of the bottom pile.
         (
-            WaitingFor::DigBottomOrder {
-                player,
-                source_id,
-                cards,
-            },
+            WaitingFor::DigBottomOrder { player, cards, .. },
             GameAction::SelectCards { cards: order },
         ) => {
             if order.len() != cards.len()
@@ -5378,41 +5391,14 @@ pub(super) fn handle_resolution_choice(
                     "Dig bottom order must be a permutation of the looked-at cards".to_string(),
                 ));
             }
-            // Move the cards to the bottom of the library in the chosen order.
-            // The cards are currently in private_look_ids (still in the library).
-            let result = crate::game::zone_pipeline::move_objects_simultaneously_then(
-                state,
-                order
-                    .iter()
-                    .map(|&obj_id| {
-                        crate::game::zone_pipeline::ZoneMoveRequest::effect(
-                            obj_id,
-                            Zone::Library,
-                            source_id,
-                        )
-                        .at_library_position(crate::types::ability::LibraryPosition::Bottom)
-                    })
-                    .collect(),
-                Some(
-                    crate::types::game_state::BatchCompletion::DigPriorLookRestComplete {
-                        player,
-                        source_id,
-                    },
-                ),
-                events,
-            );
-            // If the move completed synchronously, the DigPriorLookRestComplete completion
-            // has already run finish_with_continuation and updated state.waiting_for.
-            // If it paused (NeedsChoice), state.waiting_for is still DigBottomOrder and
-            // will be updated when the batch drains.
-            match result {
-                crate::game::zone_pipeline::BatchMoveResult::Done => {
-                    ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
-                }
-                crate::game::zone_pipeline::BatchMoveResult::NeedsChoice => {
-                    ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
-                }
+            // CR 401.4: the pile goes back into its own library, whoever looked at it.
+            let owner = order.first().and_then(|id| state.objects.get(id));
+            if let Some(owner) = owner.map(|card| card.owner) {
+                zones::place_ordered_library_bottom(state, owner, &order);
             }
+            state.private_look_ids.clear();
+            state.private_look_player = None;
+            ResolutionChoiceOutcome::WaitingFor(finish_with_continuation(state, player, events))
         }
         // CR 608.2g + CR 601.2 + CR 202.3: Invoke Calamity's free-cast window —
         // the controller either picks one candidate to cast for free or declines
@@ -6619,6 +6605,13 @@ pub(super) fn handle_resolution_choice(
                 .copied()
                 .collect();
             if kept_destination == Some(Zone::Library) {
+                let order_source = dig_source_id.filter(|_| {
+                    player == library_owner
+                        && rest_remainder.is_route()
+                        && rest_destination == Some(Zone::Library)
+                        && rest_order == DigRestOrder::PlayerChoice
+                        && unkept.len() > 1
+                });
                 let holder = state.zone_storage_seat(Zone::Library, library_owner);
                 // CR 401.2: `rest_split_top_count` is deliberately not
                 // consulted on this branch. It only exists for a remainder
@@ -6650,10 +6643,14 @@ pub(super) fn handle_resolution_choice(
                 // the kept cards until its own zone change delivers it, and a
                 // SILENT remainder keeps the positions it already had relative to
                 // every card the instruction never touched.
-                let rest_of_library = state.library_of(holder).iter().copied().filter(|id| {
-                    !kept.contains(id) && !(rest_remainder.is_route() && unkept.contains(id))
-                });
-                let arrangement: Vec<ObjectId> = match (rest_remainder.is_route(), move_unkept_to) {
+                // CR 401.4: leave the rest in place until its order is known.
+                let route_now = rest_remainder.is_route() && order_source.is_none();
+                let rest_of_library = state
+                    .library_of(holder)
+                    .iter()
+                    .copied()
+                    .filter(|id| !kept.contains(id) && !(route_now && unkept.contains(id)));
+                let arrangement: Vec<ObjectId> = match (route_now, move_unkept_to) {
                     (false, _) => kept.iter().copied().chain(rest_of_library).collect(),
                     (true, None) => kept
                         .iter()
@@ -6668,11 +6665,12 @@ pub(super) fn handle_resolution_choice(
                         .chain(rest_of_library)
                         .collect(),
                 };
-                zones::resolve_and_apply_library_arrangement(state, holder, arrangement, &[])
-                    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
-                // CR 701.20d: This direct library reorder has the same
-                // information boundary as the shared reorder helper. Advance
-                // product knowledge before any unkept cards leave the library.
+                if order_source.is_none() || !kept.is_empty() {
+                    zones::resolve_and_apply_library_arrangement(state, holder, arrangement, &[])
+                        .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
+                }
+                // Invalidate viewer knowledge before opening a private bottom-order
+                // prompt, including when no cards were kept.
                 state.advance_library_knowledge_epoch(library_owner);
                 if kept.len() >= 2 {
                     state.arranged_libraries_this_resolution.insert(holder);
@@ -6775,7 +6773,7 @@ pub(super) fn handle_resolution_choice(
                 // ANY of it revealed, not the rest pile and not the kept card
                 // either (a revealed card that is reordered in a library stops
                 // being revealed). Close the window for the whole pile before
-                // the continuation resumes.
+                // the continuation resumes or the rest is ordered.
                 //
                 // CR 701.44a + CR 701.44b: the revealed card was put back or put into the
                 // graveyard, so the explore is complete — publish it before the reveal
@@ -6795,6 +6793,12 @@ pub(super) fn handle_resolution_choice(
                                 && look.count as usize == cards.len()
                                 && kept.len() == cards.len()
                         }));
+                }
+                if let Some(source_id) = order_source {
+                    effects::dig::pause_bottom_order(state, player, source_id, unkept);
+                    return Ok(ResolutionChoiceOutcome::WaitingFor(
+                        state.waiting_for.clone(),
+                    ));
                 }
                 return Ok(ResolutionChoiceOutcome::WaitingFor(
                     finish_with_continuation(state, player, events),

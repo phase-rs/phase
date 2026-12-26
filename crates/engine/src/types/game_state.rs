@@ -31070,13 +31070,14 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reveal_until_hit_snapshot: Option<Box<EventObjectSnapshot>>,
     },
-    /// CR 701.20e + CR 401.4 + CR 608.2d: In a `Dig` resolution (PriorLook source) where
-    /// all looked-at cards are put on the bottom of the library "in any order"
-    /// (`DigRestOrder::PlayerChoice`), the controller announces the order for
-    /// the cards. The response is `GameAction::SelectCards { cards }` carrying
-    /// a permutation of `cards`; the engine places them on the library bottom in
-    /// that submitted order. Raised only when 2+ cards are bottomed — a single
-    /// card has no ordering choice.
+    /// CR 701.20e + CR 401.4 + CR 608.2d: In a `Dig` resolution where looked-at cards
+    /// are put on the bottom of the library "in any order"
+    /// (`DigRestOrder::PlayerChoice`), the controller announces the order for the
+    /// cards: all of them (PriorLook source), or the rest after a keep that stays on
+    /// top. The response is `GameAction::SelectCards { cards }` carrying a permutation
+    /// of `cards`; the engine places them on the library bottom in that submitted
+    /// order. Raised only when 2+ cards are bottomed — a single card has no ordering
+    /// choice.
     DigBottomOrder {
         player: PlayerId,
         source_id: ObjectId,

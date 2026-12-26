@@ -2077,8 +2077,8 @@
     },
     "revealUntilBottom": {
       "title": "Metti il resto in fondo",
-      "subtitle_one": "Metti {{count}} carta rivelata in fondo al tuo grimorio",
-      "subtitle_other": "Metti {{count}} carte rivelate in fondo al tuo grimorio in qualsiasi ordine",
+      "subtitle_one": "Metti {{count}} carta in fondo al tuo grimorio",
+      "subtitle_other": "Metti {{count}} carte in fondo al tuo grimorio in qualsiasi ordine",
       "hint": "Trascina per riordinare · la posizione 1 va in cima a questa pila"
     },
     "libraryArrangement": {

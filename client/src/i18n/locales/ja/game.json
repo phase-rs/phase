@@ -2118,8 +2118,8 @@
     },
     "revealUntilBottom": {
       "title": "残りを一番下に並べる",
-      "subtitle_one": "公開したカード{{count}}枚をあなたのライブラリーの一番下に置く",
-      "subtitle_other": "公開したカード{{count}}枚を好きな順番であなたのライブラリーの一番下に置く",
+      "subtitle_one": "カード{{count}}枚をあなたのライブラリーの一番下に置く",
+      "subtitle_other": "カード{{count}}枚を好きな順番であなたのライブラリーの一番下に置く",
       "hint": "ドラッグして並べ替え · 位置1がこの束の一番上になる"
     },
     "libraryArrangement": {

@@ -2077,8 +2077,8 @@
     },
     "revealUntilBottom": {
       "title": "Pon el resto en el fondo",
-      "subtitle_one": "Pon {{count}} carta mostrada en el fondo de tu biblioteca",
-      "subtitle_other": "Pon {{count}} cartas mostradas en el fondo de tu biblioteca en cualquier orden",
+      "subtitle_one": "Pon {{count}} carta en el fondo de tu biblioteca",
+      "subtitle_other": "Pon {{count}} cartas en el fondo de tu biblioteca en cualquier orden",
       "hint": "Arrastra para reordenar · la posición 1 queda arriba de este montón"
     },
     "libraryArrangement": {

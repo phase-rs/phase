@@ -14382,7 +14382,7 @@ pub(super) fn ripple_resolution_cast_in_flight(state: &GameState) -> bool {
 /// revealing, so a looked-at card stays looked-at only "for as long as
 /// necessary to complete the parts of the effect that card is relevant to".
 /// The window survives while either holds:
-/// - the pending prompt is an `OptionalEffectChoice` or a `RevealChoice`
+/// - the prompt is a `DigBottomOrder`, `OptionalEffectChoice` or `RevealChoice`
 ///   (kept unconditionally, as before: these cover the dependent "you may
 ///   reveal that card" decision and a private look-at-hand); or
 /// - CR 608.2c: a parked ability continuation still holds an instruction that
@@ -14397,7 +14397,9 @@ pub(super) fn ripple_resolution_cast_in_flight(state: &GameState) -> bool {
 fn private_look_outlives_action_boundary(state: &GameState) -> bool {
     matches!(
         state.waiting_for,
-        WaitingFor::OptionalEffectChoice { .. } | WaitingFor::RevealChoice { .. }
+        WaitingFor::OptionalEffectChoice { .. }
+            | WaitingFor::RevealChoice { .. }
+            | WaitingFor::DigBottomOrder { .. }
     ) || state
         .resolution_stack
         .ability_continuations()
