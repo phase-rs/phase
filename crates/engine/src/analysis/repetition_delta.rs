@@ -6453,6 +6453,7 @@ impl AdvanceOperands for PendingCast {
             convoked_creatures,
             delved_cards,
             deferred_sacrificed_permanents: _,
+            deferred_exiled_objects: _,
             deferred_tapped_permanents: _,
             unpaid_replicate_energy: _,
             pinned_pool_units,

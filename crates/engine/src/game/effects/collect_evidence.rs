@@ -46,7 +46,7 @@ pub(crate) fn evidence_candidates(
         .unwrap_or_default()
 }
 
-fn total_mana_value(state: &GameState, cards: &[ObjectId]) -> u32 {
+pub(crate) fn total_mana_value(state: &GameState, cards: &[ObjectId]) -> u32 {
     cards
         .iter()
         .filter_map(|id| state.objects.get(id))
@@ -231,6 +231,21 @@ pub(crate) fn handle_choice(
             "Chosen cards have total mana value {}, need at least {}",
             total, minimum_mana_value
         )));
+    }
+    match resume {
+        CollectEvidenceResume::Casting { pending_cast, .. } => {
+            super::super::casting_costs::spell_selection_keeps_companions_payable(
+                super::super::casting_costs::SpellSelectionCheck::moving(
+                    state,
+                    player,
+                    pending_cast,
+                )?,
+                chosen,
+            )?;
+        }
+        CollectEvidenceResume::Effect { .. }
+        | CollectEvidenceResume::Resolution { .. }
+        | CollectEvidenceResume::ManaAbility { .. } => {}
     }
 
     move_evidence_costs(state, player, chosen.to_vec(), 0, resume.clone(), events)
