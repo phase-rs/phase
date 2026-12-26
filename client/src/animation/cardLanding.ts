@@ -84,6 +84,8 @@ export function flashCardArrival(element: HTMLElement, pace: number, seq: number
   if (signal?.aborted || !(pace > 0)) return;
   const flash = document.createElement("div");
   flash.dataset.arrivalFlash = "";
+  // Of the card on the board, not its face: a copy of a turning card's old face must not keep it.
+  flash.dataset.liveMark = "";
   flash.setAttribute("aria-hidden", "true");
   flash.style.cssText = "position:absolute;inset:0;z-index:40;pointer-events:none;border-radius:6px;"
     + "box-shadow:0 0 0 3px rgba(253,230,138,0.95),0 0 16px 4px rgba(253,230,138,0.6)";
