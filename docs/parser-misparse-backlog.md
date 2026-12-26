@@ -1684,7 +1684,6 @@ per-player target announcement.
 - The Dogronmaster
 - The Hive
 - Thelonite Druid
-- Thryx, the Sudden Storm
 - Toluz, Clever Conductor
 - Tomik, Wielder of Law
 - Tourach's Canticle
@@ -1777,7 +1776,6 @@ per-player target announcement.
 - Covenant of Minds
 - Crosis, the Purger
 - Cry of the Carnarium
-- Cunning Nightbonder
 - Cuombajj Witches
 - Dakkon Blackblade Avatar
 - Dark Salvation
