@@ -986,6 +986,7 @@ pub(crate) fn apply_damage_after_replacement(
     let ProposedEvent::Damage {
         target: ref t,
         amount: actual_amount,
+        ref source_name,
         ..
     } = event
     else {
@@ -1253,6 +1254,7 @@ pub(crate) fn apply_damage_after_replacement(
                     DamageDealer::new(
                         ctx.source_id,
                         ctx.source_incarnation,
+                        source_name.as_deref(),
                         ctx.controller,
                         actual_amount,
                     ),

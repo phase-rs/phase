@@ -4818,6 +4818,90 @@ fn choose_replacement_first(runner: &mut GameRunner, player: PlayerId, source: O
         .expect("choose the replacement order");
 }
 
+/// Metamorphic Alteration ({1}{U}: "Enchant creature / As this Aura enters, choose a creature. /
+/// Enchanted creature is a copy of the chosen creature.") makes P0's Grizzly Bears a copy of
+/// Colossapede, and it deals the last damage as Colossapede. Its hit is noted after the other
+/// attacker's: Boggart Ram-Gang (wither) leaves counters on its blocker, and P1 orders P0's
+/// Vorinclex and their own Winding Constrictor for them. When P2, who owns the Aura, gives up at
+/// that choice (CR 800.4a), the attacker is Grizzly Bears again before its hit is noted. That is
+/// not what dealt the damage (CR 510.2), so nobody is named.
+#[test]
+fn a_copy_is_named_as_it_was_when_it_dealt_the_damage() {
+    for aura_owner_leaves in [false, true] {
+        let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+        let ram_gang = on_board(&mut scenario, P0, "Boggart Ram-Gang");
+        let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+        on_board(&mut scenario, P0, "Vorinclex, Monstrous Raider");
+        let giant = on_board(&mut scenario, P1, "Hill Giant");
+        let constrictor = on_board(&mut scenario, P1, "Winding Constrictor");
+        let colossapede = on_board(&mut scenario, P2, "Colossapede");
+        let alteration = in_hand(&mut scenario, P2, "Metamorphic Alteration");
+        let mut runner = scenario.build();
+        for player in [P1, P2] {
+            next_turn_of(&mut runner, player);
+        }
+        ready(&mut runner, P2, &[BLUE, ManaType::Colorless]);
+        runner
+            .cast(alteration)
+            .target_object(bears)
+            .copy_target(colossapede)
+            .resolve();
+        assert_eq!(
+            runner.state().objects[&bears].name,
+            "Colossapede",
+            "reach guard: the Bears are a copy"
+        );
+        next_turn_of(&mut runner, P0);
+        set_life(&mut runner, &[P1], 5);
+
+        declare_attack_on(&mut runner, &[ram_gang, bears], P1);
+        play_until(&mut runner, "the blockers", |runner| {
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { .. }
+            )
+        });
+        runner
+            .declare_blockers(&[(giant, ram_gang)])
+            .expect("block Boggart Ram-Gang");
+        play_until(&mut runner, "the counter order", |runner| {
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { .. }
+            )
+        });
+        assert_eq!(
+            runner.life(P1),
+            5,
+            "reach guard: the copy's hit comes after the choice"
+        );
+        if aura_owner_leaves {
+            concede(&mut runner, P2);
+            assert_eq!(
+                runner.state().objects[&bears].name,
+                "Grizzly Bears",
+                "reach guard: the Aura left with its owner"
+            );
+        }
+        choose_replacement_first(&mut runner, P1, constrictor);
+        play_until(&mut runner, "P1 is out", |runner| {
+            runner.state().players[1].is_eliminated
+        });
+
+        let state = runner.state();
+        let left = departed_player(state, P1);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(hit_amounts(state, bears, P1), [5]);
+        let named = blow("Colossapede", P0, BlowCause::Damage, 5, Some(P1));
+        assert_eq!(
+            final_blow(state, P1),
+            named.filter(|_| !aura_owner_leaves),
+            "the Aura's owner left: {aura_owner_leaves}"
+        );
+    }
+}
+
 /// Fiery Confluence's two damage modes hit P1 and P2 twice. P1 goes out at its second damage-
 /// order prompt, while P2 has taken one hit and waits on the second; P2's final blow keeps both
 /// hits.
@@ -4907,6 +4991,7 @@ fn a_repeated_mode_keeps_both_hits_while_another_player_leaves() {
 fn a_waiting_life_loss_keeps_its_source_to_itself() {
     let mut scenario = duel();
     let bolt = in_hand(&mut scenario, P0, "Lightning Bolt");
+    // No two printed cards in the test data need an order for one life loss.
     let modifiers = scenario
         .add_creature(P1, "Life-Loss Modifiers", 0, 1)
         .with_replacement_definition(
@@ -5747,7 +5832,8 @@ fn one_commander_behind_a_shared_life_and_a_commander_loss_names_itself() {
     assert_eq!(departed_player(state, P3).commander, None);
 }
 
-/// Puts a real card into `player`'s hand in a game that is already running.
+/// Puts a real card into `player`'s hand in a game that is already running. Such a game was
+/// started by the match or the challenge deck, not by a scenario, so its hands are dealt at random.
 fn card_in_hand(state: &mut GameState, player: PlayerId, name: &str) -> ObjectId {
     let face = db()
         .get_face_by_name(name)

@@ -252,7 +252,7 @@ fn note_loss(
     let by = dealer.map_or(NotedSource::SeveralOrUnknown, |dealer| NotedSource::Alone {
         source: dealer.source,
         controller: dealer.controller,
-        card: card_shown_by(state, dealer.source).map(Arc::new),
+        card: card_shown_by(state, &dealer).map(Arc::new),
         cause,
         amount: dealer.damage,
         taken_by: Some(player),
@@ -310,8 +310,11 @@ pub(super) fn forget_loss_notes(state: &mut GameState) {
     }
 }
 
-/// `source` as every player sees it now, or as it was when it left.
-fn card_shown_by(state: &GameState, source: ObjectIncarnationRef) -> Option<ShownCard> {
+/// The source of the damage as every player sees it now, or as it was when it left. `None` if it
+/// no longer has the name it dealt the damage under: while the rest of a damage event waits on a
+/// choice, a copy effect can end (CR 510.2 + CR 800.4a).
+fn card_shown_by(state: &GameState, dealer: &DamageDealer) -> Option<ShownCard> {
+    let source = dealer.source;
     let live = state
         .objects
         .get(&source.object_id)
@@ -322,6 +325,9 @@ fn card_shown_by(state: &GameState, source: ObjectIncarnationRef) -> Option<Show
         None => filter::exit_lki_for_incarnation(state, source.object_id, source.incarnation)
             .map_or("", |lki| lki.name.as_str()),
     };
+    if !name.is_empty() && dealer.name.as_deref() != Some(name) {
+        return None;
+    }
     let public = public_source(state, source)?;
     shown_name(state, name, &public).map(|name| shown_card(name, &public))
 }
