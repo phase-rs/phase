@@ -60,6 +60,7 @@ import {
   reloadIfNoLiveGame,
   updateToLatestBuild,
 } from "../pwa/registerServiceWorker";
+import { probeDraftSpectator } from "../services/draftSpectatorSession";
 import { clearWsSession } from "../services/multiplayerSession";
 import { installServerMetricsLifecycle } from "../services/serverMetrics";
 import {
@@ -83,6 +84,7 @@ import {
   type DraftSessionOpenOutcome,
 } from "../stores/multiplayerDraftStore";
 import { storedDraftErrorMessage, useDraftPodStore } from "../stores/draftPodStore";
+import { normalizeSpectatorDraftCode, useDraftSpectatorStore } from "../stores/draftSpectatorStore";
 import { assertNever } from "../utils/assertNever";
 import { useGameStore, saveActiveGame } from "../stores/gameStore";
 import { useCardDataStore } from "../stores/cardDataStore";
@@ -229,7 +231,12 @@ function MultiplayerPageContent({
 }) {
   // Only the current page attempt may hand prepared decks to a transport.
   const preparationAttempt = useRef(0);
-  useEffect(() => () => { preparationAttempt.current += 1; }, []);
+  // The draft question a Watch is waiting on; it closes with the page or the next Watch.
+  const pendingSpectate = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    preparationAttempt.current += 1;
+    pendingSpectate.current?.abort();
+  }, []);
   const { t } = useTranslation("multiplayer");
   const { t: draftT } = useTranslation("draft");
   useAudioContext("lobby");
@@ -1025,7 +1032,9 @@ function MultiplayerPageContent({
 
   const handleSpectate = useCallback(
     async (code: string, origin: LobbySource | null, context?: LobbyGame) => {
-      preparationAttempt.current += 1;
+      pendingSpectate.current?.abort();
+      const attempt = ++preparationAttempt.current;
+      const current = () => attempt === preparationAttempt.current;
       // Boundary guard: spectating needs an authority to watch through, so a
       // null origin here is nothing this page can open a socket on.
       if (origin === null) {
@@ -1051,19 +1060,36 @@ function MultiplayerPageContent({
         watchDraft(resolved);
         return;
       }
-      // Past the branch above, `resolved` carries no draft metadata. A draft
-      // that is not in the public lobby still resolves via SpectateDraft when
-      // lookup reports not_found.
       const lookup = await lookupJoinTargetFromStore(code, origin);
+      if (!current()) return;
       if (!lookup.ok && lookup.reason === "not_found") {
-        navigate(`/draft-spectator?${spectatorParams.toString()}`);
-        return;
-      }
-      if (!lookup.ok) {
+        const probe = new AbortController();
+        pendingSpectate.current = probe;
+        try {
+          const result = await probeDraftSpectator(origin.url, normalizeSpectatorDraftCode(code), probe.signal);
+          if (!current()) {
+            if (result.status === "found") result.session.close();
+            return;
+          }
+          if (result.status === "found") {
+            void useDraftSpectatorStore.getState().watchDraft(code, origin.url, result);
+            navigate(`/draft-spectator?${spectatorParams.toString()}`);
+            return;
+          }
+          if (result.status === "failed") {
+            showToast(result.message ?? draftT("spectator.errorGeneric"));
+            return;
+          }
+        } catch {
+          if (current()) showToast(draftT("spectator.errorGeneric"));
+          return;
+        } finally {
+          if (pendingSpectate.current === probe) pendingSpectate.current = null;
+        }
+      } else if (!lookup.ok) {
         showToast(lookup.message);
         return;
-      }
-      if (lookup.info.draft_metadata) {
+      } else if (lookup.info.draft_metadata) {
         watchDraft(lookup.info);
         return;
       }
@@ -1073,7 +1099,7 @@ function MultiplayerPageContent({
         `/game/${gameId}?mode=spectate&code=${encodeURIComponent(code)}&server=${encodeURIComponent(origin.url)}`,
       );
     },
-    [navigate, lookupJoinTargetFromStore, showToast, t],
+    [draftT, navigate, lookupJoinTargetFromStore, showToast, t],
   );
 
   // Join from lobby → execute immediately if deck exists, otherwise prompt

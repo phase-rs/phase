@@ -699,9 +699,9 @@ export function GamePage() {
         // Also the terminal surface for a native AI driver fault (the adapter
         // emits `aiDriverFault`, then this `error`): the game cannot continue.
         useMultiplayerStore.getState().showToast(event.message);
-        // Native engine sockets emit an error before close; the provider disposes
-        // that terminal adapter, so no reconnectFailed event follows.
-        if (!isOnlineMode && !isGameOver()) {
+        // Native failures and initial spectator refusals have no retry episode
+        // to publish the persistent connection-loss banner.
+        if ((!isOnlineMode || (mode === "spectate" && !useGameStore.getState().gameState)) && !isGameOver()) {
           setReconnectState({ status: "failed" });
         }
         break;
@@ -718,7 +718,7 @@ export function GamePage() {
         });
         break;
     }
-  }, [gameId, navigate, joinCode, serverParam, isOnlineMode, t, handleTakebackEvent, markGameOver, isGameOver]);
+  }, [gameId, navigate, joinCode, serverParam, isOnlineMode, mode, t, handleTakebackEvent, markGameOver, isGameOver]);
 
   const handleP2PEvent = useCallback((event: P2PAdapterEvent) => {
     switch (event.type) {
@@ -2274,17 +2274,19 @@ function GamePageContent({
           data-tap-through
         >
           <BoardInputGatedContext.Provider value={isReconnecting}>
-            <GameBoard
-              effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
-              oppHud={oppHud}
-              playerHud={slimBar ? undefined : playerHud}
-              commandUnderPilesFor={opponentDockPlayerId}
-              commandReserve={commandReserve}
-              commandInRail={slimBar && !isSpectatorMode}
-              onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
-              onViewZone={handleViewZone}
-              tableWashHost={tableWashHost}
-            />
+            {(!watching || reconnectState.status !== "failed" || gameState) && (
+              <GameBoard
+                effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
+                oppHud={oppHud}
+                playerHud={slimBar ? undefined : playerHud}
+                commandUnderPilesFor={opponentDockPlayerId}
+                commandReserve={commandReserve}
+                commandInRail={slimBar && !isSpectatorMode}
+                onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
+                onViewZone={handleViewZone}
+                tableWashHost={tableWashHost}
+              />
+            )}
           </BoardInputGatedContext.Provider>
         </div>
 
