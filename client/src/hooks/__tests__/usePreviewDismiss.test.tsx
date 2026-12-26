@@ -26,13 +26,19 @@ describe("usePreviewDismiss", () => {
     cleanup();
   });
 
+  it("clears a stale highlight without dismissing a sticky preview", () => {
+    render(<PreviewDismissHarness />);
+    act(() => vi.advanceTimersByTime(300));
+    expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 9, previewSticky: true, hoveredObjectId: null });
+  });
+
   for (const pointerType of ["mouse", "pen", "touch"] as const) {
     it(`dismisses an outside ${pointerType} pointerdown after the delayed listener is installed`, () => {
       render(<PreviewDismissHarness />);
       const outside = screen.getByTestId("outside");
       vi.spyOn(document, "elementFromPoint").mockReturnValue(outside);
 
-      act(() => vi.runOnlyPendingTimers());
+      act(() => vi.advanceTimersByTime(0));
       fireEvent.pointerDown(document, { clientX: 200, clientY: 200, pointerType });
 
       expect(useUiStore.getState().inspectedObjectId).toBeNull();
@@ -47,7 +53,7 @@ describe("usePreviewDismiss", () => {
     preview.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
     vi.spyOn(document, "elementFromPoint").mockReturnValue(screen.getByTestId("outside"));
 
-    act(() => vi.runOnlyPendingTimers());
+    act(() => vi.advanceTimersByTime(0));
     fireEvent.pointerDown(document, { clientX: 50, clientY: 50 });
 
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
@@ -55,7 +61,7 @@ describe("usePreviewDismiss", () => {
     // The same node shown again is a hit region again.
     preview.style.visibility = "";
     act(() => useUiStore.setState({ inspectedObjectId: 9 }));
-    act(() => vi.runOnlyPendingTimers());
+    act(() => vi.advanceTimersByTime(0));
     fireEvent.pointerDown(document, { clientX: 50, clientY: 50 });
     expect(useUiStore.getState().inspectedObjectId).toBe(9);
   });
@@ -76,7 +82,7 @@ describe("usePreviewDismiss", () => {
       toJSON: () => ({}),
     });
     const elementFromPoint = vi.spyOn(document, "elementFromPoint");
-    act(() => vi.runOnlyPendingTimers());
+    act(() => vi.advanceTimersByTime(0));
 
     elementFromPoint.mockReturnValue(card);
     fireEvent.pointerDown(document, { clientX: 1, clientY: 1, pointerType: "touch" });

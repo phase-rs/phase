@@ -1,7 +1,9 @@
 import { useEffect } from "react";
 
 import { useUiStore } from "../stores/uiStore.ts";
-import { calloutPassesStillMouse, elementInCardPress, hoveredCard, pointerOverCardHover } from "../utils/cardHoverProbe.ts";
+import { calloutPassesStillMouse, elementInCardPress, pointerOverCardHover, pointerOverPermanent } from "../utils/cardHoverProbe.ts";
+
+const HOVER_CHECK_MS = 300;
 
 /**
  * Safety mechanism to dismiss the card preview when the pointer is no longer
@@ -14,16 +16,30 @@ import { calloutPassesStillMouse, elementInCardPress, hoveredCard, pointerOverCa
  * stale JS-tracked pointer that sparse remote-desktop pointer streams produce.
  *
  * When `previewSticky` is true (set by long-press on touch devices), the
- * interval-based dismiss is skipped. A delayed capture-phase pointer listener
+ * interval-based preview dismissal is skipped. A delayed capture-phase pointer listener
  * instead dismisses only a later interaction outside both a card and preview.
  */
 export function usePreviewDismiss() {
+  const hoveredObjectId = useUiStore((s) => s.hoveredObjectId);
   const inspectedObjectId = useUiStore((s) => s.inspectedObjectId);
   const inspectedCardName = useUiStore((s) => s.inspectedCardName);
   const previewSticky = useUiStore((s) => s.previewSticky);
   const altHeld = useUiStore((s) => s.altHeld);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const hoverObject = useUiStore((s) => s.hoverObject);
+
+  // The highlight needs the same safety net as the preview, and its own: a marker
+  // highlights its permanent without opening a preview, so no preview poll runs then.
+  // As below, the stack's bubble passing over a still mouse has not taken it off the card.
+  useEffect(() => {
+    if (hoveredObjectId == null) return;
+
+    const id = setInterval(() => {
+      if (!pointerOverPermanent(hoveredObjectId) && !calloutPassesStillMouse()) hoverObject(null);
+    }, HOVER_CHECK_MS);
+
+    return () => clearInterval(id);
+  }, [hoveredObjectId, hoverObject]);
 
   // Mouse: periodically verify the pointer is still over a card-hover element.
   // Skipped when the preview is sticky (touch-initiated) or Alt-pinned (frozen
@@ -51,16 +67,15 @@ export function usePreviewDismiss() {
       // the interactive info/parse panel too (also `[data-card-hover]`), and
       // pointer-events-none surfaces (the preview image) never match it — the
       // same "over a card or its info panel" test the old sample performed.
-      // An exempt control ends the preview but still belongs to the highlighted card.
+      // Exempt controls do not sustain a hover preview.
       // The stack's bubble passing over a still mouse has not taken it off the card.
       if (!pointerOverCardHover() && !calloutPassesStillMouse()) {
         dismissPreview();
-        if (!hoveredCard()) hoverObject(null);
       }
-    }, 300);
+    }, HOVER_CHECK_MS);
 
     return () => clearInterval(id);
-  }, [inspectedObjectId, inspectedCardName, previewSticky, altHeld, dismissPreview, hoverObject]);
+  }, [inspectedObjectId, inspectedCardName, previewSticky, altHeld, dismissPreview]);
 
   // Any later pointer interaction outside a card or the preview dismisses it.
   // Registering after the current event lets the long-press/click that opened

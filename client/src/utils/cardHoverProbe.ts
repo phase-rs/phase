@@ -1,3 +1,5 @@
+import type { ObjectId } from "../adapter/types.ts";
+
 /**
  * Controls with this attribute never sustain a hover preview. By default they also
  * count as outside presses (stack bolt tabs). Use "hover-only" for controls whose
@@ -16,14 +18,17 @@ export function calloutPassesStillMouse(): boolean {
   return document.querySelector(`[${MOVING_CALLOUT_ATTRIBUTE}]:not([${MOUSE_MOVED_ON_CALLOUT_ATTRIBUTE}]):hover`) != null;
 }
 
-/** The card or info panel under the browser's `:hover` hit-test, including its controls. */
-export function hoveredCard(): Element | null {
-  return document.querySelector("[data-card-hover]:hover");
+/**
+ * Whether the pointer is on this battlefield permanent, by the browser's `:hover`: its
+ * markers and the attachments drawn inside it count. No other card answers for the id.
+ */
+export function pointerOverPermanent(objectId: ObjectId): boolean {
+  return document.querySelector(`[data-permanent-card="${objectId}"]:hover`) != null;
 }
 
 /** Whether the pointer is on a surface that keeps a hover preview open. */
 export function pointerOverCardHover(): boolean {
-  const card = hoveredCard();
+  const card = document.querySelector("[data-card-hover]:hover");
   return card != null && card.querySelector(`[${CARD_HOVER_EXEMPT_ATTRIBUTE}]:hover`) == null;
 }
 
