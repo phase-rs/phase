@@ -951,6 +951,21 @@ fn completed_cast(
         .find_map(|answer| completed_cast(&next, id, answer, budget))
 }
 
+/// The mana spent to cast `id`, which is on the stack.
+fn mana_spent(runner: &GameRunner, id: ObjectId) -> u32 {
+    runner
+        .state()
+        .stack
+        .iter()
+        .find_map(|entry| match &entry.kind {
+            StackEntryKind::Spell {
+                actual_mana_spent, ..
+            } if entry.id == id => Some(*actual_mana_spent),
+            _ => None,
+        })
+        .expect("the spell is on the stack")
+}
+
 /// CR 118.3 + CR 601.2h + CR 702.74a: with too little mana and no card of its color
 /// to exile, an Incarnation can be cast for neither cost and is not offered, whether
 /// or not the mana source is one that is sacrificed.
@@ -995,6 +1010,7 @@ fn incarnations_with_a_card_to_exile_are_evoked_beside_a_sacrificed_source() {
         let cast = completed_cast(&runner, id, offered, &mut 200)
             .unwrap_or_else(|| panic!("{card} can be cast"));
         assert_eq!(stacked_variant(&cast, id), Some(CastingVariant::Evoke));
+        assert_eq!(mana_spent(&cast, id), 0, "{card}");
         assert_eq!(zone_of(&cast, pitch), Zone::Exile, "{card}");
         assert_eq!(zone_of(&cast, "Lotus Petal"), Zone::Battlefield, "{card}");
     }
@@ -1013,74 +1029,112 @@ fn fury_without_a_red_card_is_cast_for_its_mana_cost() {
     let offered = offered_cast(&runner, fury).expect("{3}{R}{R} is payable");
     let cast = completed_cast(&runner, fury, offered, &mut 200).expect("Fury can be cast");
     assert_eq!(stacked_variant(&cast, fury), Some(CastingVariant::Normal));
+    assert_eq!(mana_spent(&cast, fury), 5);
     assert_eq!(zone_of(&cast, "Black Lotus"), Zone::Graveyard);
+}
+
+/// A board where only mana made by hand pays the printed cost of `card`, and what that
+/// payment must take.
+struct PaidByHand {
+    card: &'static str,
+    hand: &'static [&'static str],
+    board: &'static [&'static str],
+    mana: u32,
+    life: i32,
+    /// The cards sacrificed or discarded for mana.
+    given_up: &'static [&'static str],
 }
 
 /// CR 601.2g + CR 605.3a: the printed cost is payable here, but only with mana abilities
 /// that the player activates by hand, in ways the payment check doesn't find. So the card
-/// stays offered although its alternative cost is not payable.
+/// stays offered although its alternative cost is not payable. CR 601.2h: the cost is
+/// paid in full.
 #[test]
 fn a_printed_cost_payable_only_by_hand_keeps_the_card_offered() {
-    let cases: [(&str, &[&str], &[&str]); 7] = [
-        (
-            "Fury",
-            &[],
-            &["Krark-Clan Ironworks", "Memnite", "Mountain", "Mountain"],
-        ),
-        (
-            "Fury",
-            &["Memnite", "Duress"],
-            &["Skirge Familiar", "Lotus Petal", "Mountain", "Mountain"],
-        ),
-        (
-            "Sabin, Master Monk",
-            &[],
-            &["Krark-Clan Ironworks", "Memnite", "Lotus Petal", "Mountain"],
-        ),
+    let cases = [
+        PaidByHand {
+            card: "Fury",
+            hand: &[],
+            board: &["Krark-Clan Ironworks", "Memnite", "Mountain", "Mountain"],
+            mana: 5,
+            life: 0,
+            given_up: &["Krark-Clan Ironworks", "Memnite"],
+        },
+        PaidByHand {
+            card: "Fury",
+            hand: &["Memnite", "Duress"],
+            board: &["Skirge Familiar", "Lotus Petal", "Mountain", "Mountain"],
+            mana: 5,
+            life: 0,
+            given_up: &["Memnite", "Duress", "Lotus Petal"],
+        },
+        PaidByHand {
+            card: "Sabin, Master Monk",
+            hand: &[],
+            board: &["Krark-Clan Ironworks", "Memnite", "Lotus Petal", "Mountain"],
+            mana: 5,
+            life: 0,
+            // Any two of the three artifacts pay {4}.
+            given_up: &[],
+        },
         // "You may pay 2 life. Those spells cost {R} less": then two sacrificed Goblins
         // pay {2}.
-        (
-            "Detective's Phoenix",
-            &[],
-            &[
+        PaidByHand {
+            card: "Detective's Phoenix",
+            hand: &[],
+            board: &[
                 "Defiler of Instinct",
                 "Skirk Prospector",
                 "Mons's Goblin Raiders",
             ],
-        ),
+            mana: 2,
+            life: 2,
+            given_up: &["Skirk Prospector", "Mons's Goblin Raiders"],
+        },
         // Mana of any type pays {R}{R}: three Forests, and Ironworks sacrificing itself.
-        (
-            "Fury",
-            &[],
-            &[
+        PaidByHand {
+            card: "Fury",
+            hand: &[],
+            board: &[
                 "Vizier of the Menagerie",
                 "Krark-Clan Ironworks",
                 "Forest",
                 "Forest",
                 "Forest",
             ],
-        ),
+            mana: 5,
+            life: 0,
+            given_up: &["Krark-Clan Ironworks"],
+        },
         // Four life pays {B}{B}.
-        (
-            "Grief",
-            &[],
-            &["K'rrik, Son of Yawgmoth", "Krark-Clan Ironworks"],
-        ),
+        PaidByHand {
+            card: "Grief",
+            hand: &[],
+            board: &["K'rrik, Son of Yawgmoth", "Krark-Clan Ironworks"],
+            mana: 2,
+            life: 4,
+            given_up: &["Krark-Clan Ironworks"],
+        },
         // The Academy taps for {U}{U} only before the Petal is sacrificed.
-        (
-            "Sabin, Master Monk",
-            &[],
-            &[
+        PaidByHand {
+            card: "Sabin, Master Monk",
+            hand: &[],
+            board: &[
                 "Tolarian Academy",
                 "Lotus Petal",
                 "Memnite",
                 "Mountain",
                 "Mountain",
             ],
-        ),
+            mana: 5,
+            life: 0,
+            given_up: &["Lotus Petal"],
+        },
     ];
-    for (card, hand, board) in cases {
-        let (runner, id) = non_mana_cost_board(card, hand, board, &[]);
+    for case in cases {
+        let (card, board) = (case.card, case.board);
+        let (runner, id) = non_mana_cost_board(card, case.hand, board, &[]);
+        let life = runner.state().players[0].life;
         let offered = offered_cast(&runner, id).unwrap_or_else(|| panic!("{card}, {board:?}"));
         let cast = completed_cast(&runner, id, offered, &mut 5000)
             .unwrap_or_else(|| panic!("{card} can be cast beside {board:?}"));
@@ -1089,64 +1143,92 @@ fn a_printed_cost_payable_only_by_hand_keeps_the_card_offered() {
             Some(CastingVariant::Normal),
             "{card}, {board:?}"
         );
+        assert_eq!(mana_spent(&cast, id), case.mana, "{card}, {board:?}");
+        assert_eq!(
+            life - cast.state().players[0].life,
+            case.life,
+            "{card}, {board:?}"
+        );
+        for name in case.given_up {
+            assert_eq!(
+                zone_of(&cast, name),
+                Zone::Graveyard,
+                "{name} for {card}, {board:?}"
+            );
+        }
     }
 }
 
-/// CR 601.2b + CR 601.2h: the menu that Omniscience or Tannuk's warp opens for Fury
-/// lists evoke only when a card can be exiled for it.
+/// Short names for the ways to cast Fury in the test below.
+fn cost_name(variant: CastingVariant) -> &'static str {
+    match variant {
+        CastingVariant::Normal => "mana cost",
+        CastingVariant::Evoke => "evoke",
+        CastingVariant::Warp => "warp",
+        CastingVariant::HandPermission { .. } => "free",
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// CR 601.2b + CR 601.2h: casting Fury beside Omniscience or Tannuk's warp asks which
+/// cost to pay, or pays the only one there is. Evoke is a choice only when a card can be
+/// exiled for it, and each choice can be paid.
 #[test]
 fn cost_menu_lists_evoke_only_with_a_card_to_exile() {
     let petal: &[&str] = &["Omniscience", "Lotus Petal"];
     // {3}{R}{R} is payable here, which doesn't make evoke payable.
     let lotus: &[&str] = &["Omniscience", "Black Lotus", "Mountain", "Mountain"];
+    // Ironworks needs a choice from the player. That can keep a card offered that has only
+    // its printed cost left, but never an unpayable evoke in a menu.
     let ironworks: &[&str] = &["Omniscience", "Krark-Clan Ironworks"];
     let tannuk: &[&str] = &["Tannuk, Steadfast Second", "Ancient Tomb", "Mountain"];
-    for (board, hand, evoke) in [
-        (petal, "Memnite", false),
-        (lotus, "Memnite", false),
-        // Mana made by hand could pay the printed cost, but not an evoke chosen from
-        // the menu.
-        (ironworks, "Memnite", false),
-        (tannuk, "Memnite", false),
-        (petal, "Pyroblast", true),
-    ] {
-        let (runner, fury) = non_mana_cost_board("Fury", &[hand], board, &[]);
-        let variants: Vec<CastingVariant> =
-            engine::game::casting::current_casting_variant_choice_options(runner.state(), P0, fury)
+    // The costs to choose from, each with the mana it takes.
+    let cases = [
+        (petal, "Memnite", &[("free", 0)][..]),
+        (lotus, "Memnite", &[("free", 0), ("mana cost", 5)]),
+        (ironworks, "Memnite", &[("free", 0)]),
+        (tannuk, "Memnite", &[("warp", 3)]),
+        (petal, "Pyroblast", &[("evoke", 0), ("free", 0)]),
+    ];
+    for (board, hand, costs) in cases {
+        let (mut runner, fury) = non_mana_cost_board("Fury", &[hand], board, &[]);
+        let offered = offered_cast(&runner, fury).expect("Fury is offered");
+        runner.act(offered).expect("the cast is accepted");
+        let menu: Option<Vec<&str>> = match &runner.state().waiting_for {
+            WaitingFor::CastingVariantChoice { options, .. } => Some(
+                options
+                    .iter()
+                    .map(|option| cost_name(option.variant))
+                    .collect(),
+            ),
+            WaitingFor::Priority { .. } => None,
+            prompt => panic!("{board:?}, {hand}: unexpected {prompt:?}"),
+        };
+        assert_eq!(menu.is_some(), costs.len() > 1, "{board:?}, {hand}");
+        let casts: Vec<(&str, Option<GameRunner>)> = match menu {
+            Some(names) => names
                 .into_iter()
-                .map(|option| option.variant)
-                .collect();
-        assert!(
-            variants.iter().any(|variant| matches!(
-                variant,
-                CastingVariant::HandPermission { .. } | CastingVariant::Warp
-            )),
-            "{hand}: {variants:?}"
-        );
-        let elected = variants
-            .iter()
-            .position(|variant| *variant == CastingVariant::Evoke);
-        assert_eq!(elected.is_some(), evoke, "{hand}: {variants:?}");
-
-        // Evoke, chosen from the menu, is paid by exiling the card.
-        if let Some(index) = elected {
-            let mut runner = runner;
-            let offered = offered_cast(&runner, fury).expect("Fury is offered");
-            runner.act(offered).expect("the cast is accepted");
-            assert!(matches!(
-                runner.state().waiting_for,
-                WaitingFor::CastingVariantChoice { .. }
-            ));
-            let cast = completed_cast(
-                &runner,
-                fury,
-                GameAction::ChooseCastingVariant { index },
-                &mut 200,
-            )
-            .expect("Fury can be evoked");
-            assert_eq!(stacked_variant(&cast, fury), Some(CastingVariant::Evoke));
-            assert_eq!(zone_of(&cast, hand), Zone::Exile);
+                .enumerate()
+                .map(|(index, name)| {
+                    let choice = GameAction::ChooseCastingVariant { index };
+                    (name, completed_cast(&runner, fury, choice, &mut 200))
+                })
+                .collect(),
+            // The only cost was paid without asking.
+            None => vec![(costs[0].0, Some(runner))],
+        };
+        let mut paid: Vec<(&str, u32)> = Vec::new();
+        for (name, cast) in casts {
+            let cast = cast.unwrap_or_else(|| panic!("{name} beside {board:?}, {hand}"));
+            let variant = stacked_variant(&cast, fury).expect("Fury is on the stack");
+            assert_eq!(cost_name(variant), name, "{board:?}, {hand}");
+            // Only evoke exiles the card.
+            let exiled = zone_of(&cast, hand) == Zone::Exile;
+            assert_eq!(exiled, name == "evoke", "{board:?}, {hand}");
+            paid.push((name, mana_spent(&cast, fury)));
         }
+        paid.sort_unstable();
+        assert_eq!(paid, costs, "{board:?}, {hand}");
     }
 }
 
@@ -1162,6 +1244,7 @@ fn sabin_blitz_beside_a_sacrificed_source_needs_a_card_to_discard() {
     let offered = offered_cast(&runner, sabin).expect("Memnite can be discarded");
     let cast = completed_cast(&runner, sabin, offered, &mut 200).expect("Sabin can be cast");
     assert_eq!(stacked_variant(&cast, sabin), Some(CastingVariant::Blitz));
+    assert_eq!(mana_spent(&cast, sabin), 4);
     assert_eq!(zone_of(&cast, "Memnite"), Zone::Graveyard);
 }
 
@@ -1183,7 +1266,14 @@ fn detectives_phoenix_bestow_beside_a_sacrificed_source_needs_evidence() {
         stacked_variant(&cast, phoenix),
         Some(CastingVariant::Bestow)
     );
-    assert_eq!(zone_of(&cast, "Force of Will"), Zone::Exile);
+    assert_eq!(mana_spent(&cast, phoenix), 1);
+    for (name, zone) in [
+        ("Force of Will", Zone::Exile),
+        ("Pyroblast", Zone::Exile),
+        ("Lotus Petal", Zone::Graveyard),
+    ] {
+        assert_eq!(zone_of(&cast, name), zone, "{name}");
+    }
 }
 
 // ---------------------------------------------------------------------------
