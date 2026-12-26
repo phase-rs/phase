@@ -3,6 +3,7 @@
 
 use engine::game::conspiracy::record_secret_agenda_choices;
 use engine::game::deck_loading::create_command_zone_card_from_card_face;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::actions::GameAction;
@@ -391,8 +392,14 @@ fn echoing_boon_copies_a_spell_that_targets_the_named_creature() {
     cast(&mut runner, P0, growth, &[bears], &[]);
     settle(&mut runner);
 
-    assert_eq!(runner.state().objects[&bears].power, Some(8));
-    assert_eq!(runner.state().objects[&bears].toughness, Some(8));
+    assert_eq!(
+        runner.state().objects[&bears].power(Reader::Outside),
+        Some(8)
+    );
+    assert_eq!(
+        runner.state().objects[&bears].toughness(Reader::Outside),
+        Some(8)
+    );
 }
 
 #[test]
@@ -449,8 +456,14 @@ fn shiko_copies_a_spell_that_targets_a_permanent() {
     cast(&mut runner, P0, second, &[bears], &[]);
     settle(&mut runner);
 
-    assert_eq!(runner.state().objects[&bears].power, Some(11));
-    assert_eq!(runner.state().objects[&bears].toughness, Some(11));
+    assert_eq!(
+        runner.state().objects[&bears].power(Reader::Outside),
+        Some(11)
+    );
+    assert_eq!(
+        runner.state().objects[&bears].toughness(Reader::Outside),
+        Some(11)
+    );
     assert_eq!(zone_of(&runner, library_card), Zone::Library);
 }
 
