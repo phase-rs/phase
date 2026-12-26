@@ -6,10 +6,11 @@ Never regenerate this file with a newer engine: its value is that it is what
 v0.149.0 wrote, byte for byte. It is written by the generator below, which runs
 on a clean checkout of the tag.
 
-In v0.149.0 `prune_controller_controls_source_on_leave` cleaned only the face
-that was up when a permanent left the battlefield. A double-faced permanent
-turns back to its front first (CR 712.8a), so the lock Spider-Woman, Secret
-Agent had put on the back face stayed in the stored face. In this game P0
+When a permanent left the battlefield, v0.149.0 first swapped a double-faced
+card back to its front face, then ran `prune_controller_controls_source_on_leave`
+on the face that was up. So the lock Spider-Woman, Secret Agent had put on the
+back face stayed in the stored face. In the hand the card has only the
+characteristics of its front face (CR 712.8a). In this game P0
 casts Fable of the Mirror-Breaker, whose chapter III turns it into Reflection of
 Kiki-Jiki. P1 casts Spider-Woman, Secret Agent with flash targeting the
 Reflection, which taps and locks it. P0 casts Unsummon to return the Fable to
