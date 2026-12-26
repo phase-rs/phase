@@ -13671,23 +13671,7 @@ pub fn parse_you_put_into_hand_this_way_condition(
             },
         ));
     }
-    let (rest, _) = alt((
-        value((), tag("at least one ")),
-        value((), tag("one or more ")),
-        value(
-            (),
-            nom::combinator::peek(alt((tag("a "), tag("an "), tag("another ")))),
-        ),
-    ))
-    .parse(rest)?;
-    let (filter, after_filter) = parse_type_phrase_folding(rest);
-    if matches!(filter, TargetFilter::Any) {
-        return Err(nom::Err::Error(nom::error::Error::new(
-            input,
-            nom::error::ErrorKind::Fail,
-        )));
-    }
-    let (rest, _) = tag("into your hand this way").parse(after_filter.trim_start())?;
+    let (rest, filter) = parse_cards_moved_this_way(rest, "into your hand this way")?;
     Ok((
         rest,
         AbilityCondition::ZoneChangedThisWay {
@@ -13753,6 +13737,32 @@ pub fn parse_you_put_counters_on_type_this_way_condition(
 /// filter; the bounce publishes the moved cards into `state.last_zone_changed_ids`.
 pub fn parse_returned_to_hand_this_way_clause(input: &str) -> OracleResult<'_, TargetFilter> {
     let (rest, _) = tag("returned ").parse(input)?;
+    parse_cards_moved_this_way(rest, "to your hand this way")
+}
+
+/// CR 400.7 + CR 608.2c: "you return a nonland card to your hand this way"
+/// (Vengeful Rebirth).
+pub fn parse_you_return_to_hand_this_way_condition(
+    input: &str,
+) -> OracleResult<'_, AbilityCondition> {
+    let (rest, _) = tag("you return ").parse(input)?;
+    let (rest, filter) = parse_cards_moved_this_way(rest, "to your hand this way")?;
+    Ok((
+        rest,
+        AbilityCondition::ZoneChangedThisWay {
+            filter,
+            destination: Some(Zone::Hand),
+            arrival_controller: None,
+        },
+    ))
+}
+
+/// CR 608.2c: "[quantifier] [type] <destination>", where `destination` ends the
+/// clause ("into your hand this way").
+fn parse_cards_moved_this_way<'a>(
+    input: &'a str,
+    destination: &'static str,
+) -> OracleResult<'a, TargetFilter> {
     let (rest, _) = alt((
         value((), tag("at least one ")),
         value((), tag("one or more ")),
@@ -13761,7 +13771,7 @@ pub fn parse_returned_to_hand_this_way_clause(input: &str) -> OracleResult<'_, T
             nom::combinator::peek(alt((tag("a "), tag("an "), tag("another ")))),
         ),
     ))
-    .parse(rest)?;
+    .parse(input)?;
     let (filter, after_filter) = parse_type_phrase_folding(rest);
     if matches!(filter, TargetFilter::Any) {
         return Err(nom::Err::Error(nom::error::Error::new(
@@ -13769,7 +13779,7 @@ pub fn parse_returned_to_hand_this_way_clause(input: &str) -> OracleResult<'_, T
             nom::error::ErrorKind::Fail,
         )));
     }
-    let (rest, _) = tag("to your hand this way").parse(after_filter.trim_start())?;
+    let (rest, _) = tag(destination).parse(after_filter.trim_start())?;
     Ok((rest, filter))
 }
 
@@ -13803,7 +13813,7 @@ pub fn parse_you_control_or_returned_this_way_condition(
                 },
                 AbilityCondition::ZoneChangedThisWay {
                     filter: returned_filter,
-                    destination: None,
+                    destination: Some(Zone::Hand),
                     arrival_controller: None,
                 },
             ],
@@ -28812,6 +28822,30 @@ mod tests {
         ] {
             assert!(parse_inner_condition(text).is_err(), "{text:?}");
         }
+    }
+
+    #[test]
+    fn parse_you_return_to_hand_this_way_condition_binds_the_hand() {
+        let (rest, condition) = parse_you_return_to_hand_this_way_condition(
+            "you return a nonland card to your hand this way",
+        )
+        .unwrap();
+        assert!(rest.is_empty());
+        let AbilityCondition::ZoneChangedThisWay {
+            filter: TargetFilter::Typed(filter),
+            destination: Some(Zone::Hand),
+            arrival_controller: None,
+        } = condition
+        else {
+            panic!("unexpected condition: {condition:?}");
+        };
+        assert!(filter
+            .type_filters
+            .contains(&TypeFilter::Non(Box::new(TypeFilter::Land))));
+        assert!(parse_you_return_to_hand_this_way_condition(
+            "you return four or more nontoken permanents you control this way"
+        )
+        .is_err());
     }
 
     /// CR 701.23a + CR 608.2c: only the controller's own "you search your library this way" is
