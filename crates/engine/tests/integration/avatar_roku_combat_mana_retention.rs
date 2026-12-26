@@ -4,8 +4,8 @@
 //! CR 106.4 + CR 500.5: unspent mana empties as each step and phase ends.
 //! CR 500.5a: an "until end of combat" duration expires at the end of the combat
 //! phase, so the mana is usable in every remaining step of that combat.
-//! CR 500.8: an additional combat phase is a different phase, so the mana does
-//! not reach it.
+//! CR 500.8: an additional combat phase is a separate phase. The first combat's
+//! retention expires before it begins, and the normal mana-emptying rules apply.
 
 use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
