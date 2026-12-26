@@ -50,10 +50,10 @@ use crate::types::ability::{
     AbilityDefinition, AbilityKind, AbilityUseTally, AdditionalCostOrigin, AttachCardinality,
     AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, CoinFlipFilter,
     CoinFlipResult, Comparator, ControllerRef, CostCategory, CountScope, DamageChannel,
-    DieResultFilter, DigSource, Duration, Effect, EffectOutcomeSignal, FilterProp, GuessOutcome,
-    LibraryPosition, ObjectScope, ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr,
-    QuantityRef, SharedQuality, SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter,
-    TargetSelectionMode, TypeFilter, TypedFilter,
+    DieResultFilter, DieResultTally, DigSource, Duration, Effect, EffectOutcomeSignal, FilterProp,
+    GuessOutcome, LibraryPosition, ObjectScope, ParsedCondition, PlayerScope, PtStat, PtValueScope,
+    QuantityExpr, QuantityRef, SharedQuality, SpentColor, StaticCondition, TargetChoiceTiming,
+    TargetFilter, TargetSelectionMode, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
@@ -7843,7 +7843,7 @@ pub(crate) fn try_parse_dig_instead_alternative(
         .or_else(|| parse_control_count_as_ability_condition(&cond_text))
         .or_else(|| parse_cast_using_teamwork_condition_text(&cond_text));
 
-    if let ContinuationAst::DigFromAmongFilterUnreadable { fragment } = alt_continuation {
+    if let ContinuationAst::SelectionFilterUnreadable { fragment, .. } = alt_continuation {
         return Some(unreadable_dig_alternative(text, kind, fragment, condition));
     }
     let ContinuationAst::DigFromAmong {
@@ -11193,7 +11193,8 @@ fn parse_die_result_condition(lower: &str) -> Option<AbilityCondition> {
         return Some(AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::DieResultCount {
-                    filter: DieResultFilter::Exact(vec![face]),
+                    filter: Some(DieResultFilter::Exact(vec![face])),
+                    tally: DieResultTally::EveryResult,
                 },
             },
             comparator: Comparator::EQ,
@@ -20977,7 +20978,8 @@ mod tests {
         let six_exactly_seven = Some(AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::DieResultCount {
-                    filter: crate::types::ability::DieResultFilter::Exact(vec![6]),
+                    filter: Some(DieResultFilter::Exact(vec![6])),
+                    tally: DieResultTally::EveryResult,
                 },
             },
             comparator: Comparator::EQ,

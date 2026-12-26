@@ -4081,15 +4081,7 @@ pub(super) fn player_choice_mana_ability_usable_for_payment(
             // is a plain {T}. An inline-preamble ability (Empowered
             // Autogenerator) likewise resolves its counter and colour choice
             // live, which auto-tap does not drive.
-            let payer_chooses_at_resolution = reveal_then_mana_shape(ability).is_some()
-                || crate::types::ability::inline_mana_preamble(ability).is_some()
-                || crate::types::ability::chosen_player_mana_production(ability).is_some();
-            payer_chooses_at_resolution
-                || !((has_tap_component(&ability.cost)
-                    && !mana_abilities::cost_requires_object_choice(
-                        state, controller, object_id, ability,
-                    ))
-                    || has_unambiguous_self_sacrifice_component(&ability.cost))
+            auto_tap_never_activates(state, controller, object_id, ability)
         }
     };
     in_scope
@@ -4101,6 +4093,378 @@ pub(super) fn player_choice_mana_ability_usable_for_payment(
             ability,
             payment_context,
         )
+}
+
+/// CR 605.3a: whether auto-tap leaves this mana ability to the player, judged by
+/// its shape alone: a choice at resolution, a cost that chooses an object, or a
+/// cost with neither {T} nor an unambiguous self-sacrifice.
+fn auto_tap_never_activates(
+    state: &GameState,
+    controller: PlayerId,
+    object_id: ObjectId,
+    ability: &AbilityDefinition,
+) -> bool {
+    let payer_chooses_at_resolution = reveal_then_mana_shape(ability).is_some()
+        || crate::types::ability::inline_mana_preamble(ability).is_some()
+        || crate::types::ability::chosen_player_mana_production(ability).is_some();
+    payer_chooses_at_resolution
+        || !((has_tap_component(&ability.cost)
+            && !mana_abilities::cost_requires_object_choice(state, controller, object_id, ability))
+            || has_unambiguous_self_sacrifice_component(&ability.cost))
+}
+
+/// How paying one node of a cost changes the payer's graveyard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GraveyardChange {
+    /// CR 701.21a + CR 701.9a: a sacrificed permanent or a discarded card goes there.
+    Adds,
+    /// The cost exiles cards from there.
+    Removes,
+    Unchanged,
+}
+
+pub(super) fn graveyard_change_of_cost_node(node: &AbilityCost) -> GraveyardChange {
+    match node {
+        AbilityCost::Sacrifice(_) | AbilityCost::Discard { .. } => GraveyardChange::Adds,
+        AbilityCost::Exile {
+            zone: Some(Zone::Graveyard),
+            ..
+        }
+        | AbilityCost::ExileWithAggregate {
+            zone: Zone::Graveyard,
+            ..
+        }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. } => GraveyardChange::Removes,
+        // CR 605.1a: an ability whose cost mills isn't a mana ability. The
+        // containers' own nodes change nothing; their contents are visited.
+        AbilityCost::Mill { .. }
+        | AbilityCost::Composite { .. }
+        | AbilityCost::OneOf { .. }
+        | AbilityCost::PerCounter { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::Mana { .. }
+        | AbilityCost::ManaDynamic { .. }
+        | AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::PayLife { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PayEnergy { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::Waterbend { .. }
+        | AbilityCost::NinjutsuFamily { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => GraveyardChange::Unchanged,
+    }
+}
+
+/// Whether this mana ability can sacrifice its own source as it resolves: the
+/// depletion lands and Gemstone Mine ("If there are no depletion counters on this
+/// land, sacrifice it"). They are the only printed mana abilities whose effect,
+/// rather than cost, puts a card into a graveyard. The condition isn't judged.
+pub(super) fn may_sacrifice_source_on_resolution(ability: &AbilityDefinition) -> bool {
+    std::iter::successors(ability.sub_ability.as_deref(), |link| {
+        link.sub_ability.as_deref()
+    })
+    .any(|link| {
+        matches!(
+            &*link.effect,
+            Effect::Sacrifice {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        )
+    })
+}
+
+fn takes_cards_from_graveyard(ability: &AbilityDefinition) -> bool {
+    let mut takes = false;
+    if let Some(cost) = &ability.cost {
+        cost.for_each_cost_node(&mut |node| {
+            takes |= graveyard_change_of_cost_node(node) == GraveyardChange::Removes;
+        });
+    }
+    takes
+}
+
+/// Whether an object's mana abilities can be used together or for different
+/// amounts, so that the one auto-tap picks may not be the one the player needs
+/// (Crystal Vein). Judged from the definitions, without activating anything.
+fn has_unequal_mana_abilities(
+    state: &GameState,
+    controller: PlayerId,
+    object_id: ObjectId,
+) -> bool {
+    let nets: Vec<Option<u32>> = state.objects[&object_id]
+        .abilities
+        .iter()
+        .filter(|ability| is_payment_mana_ability(ability))
+        .map(|ability| {
+            has_tap_component(&ability.cost)
+                .then(|| fixed_mana_net(state, object_id, controller, ability))
+                .flatten()
+        })
+        .collect();
+    nets.len() > 1 && (nets[0].is_none() || nets.iter().any(|net| *net != nets[0]))
+}
+
+/// The mana one activation adds, less the mana it costs, when the definition fixes both.
+fn fixed_mana_net(
+    state: &GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+    ability: &AbilityDefinition,
+) -> Option<u32> {
+    let Effect::Mana { produced, .. } = &*ability.effect else {
+        return None;
+    };
+    if ability.sub_ability.is_some()
+        || !adds_fixed_amount(produced)
+        || mana_abilities::mana_ability_cost_amount_is_chosen(&ability.cost)
+    {
+        return None;
+    }
+    usable_mana_ability_net(
+        state,
+        object_id,
+        controller,
+        ability,
+        CapacityUse::Castability,
+        None,
+    )
+}
+
+/// CR 601.2g: how a search over mana windows should treat one mana ability of a
+/// player's payment, whose sacrifice may put the source among the cards the
+/// payment needs (`source_can_pay`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WindowUse {
+    /// Automatic payment uses it whenever that can matter.
+    Automatic,
+    /// Automatic payment can't make the choice it needs, so the search tries it.
+    PlayerChoice,
+    /// Automatic payment uses it, but may miss a payment a player could make.
+    MayBeUnderused,
+}
+
+/// Classifies by shape, so it copies no state: it never asks whether the ability
+/// can be activated now.
+pub(super) fn mana_window_use(
+    state: &GameState,
+    controller: PlayerId,
+    object_id: ObjectId,
+    ability: &AbilityDefinition,
+    source_can_pay: bool,
+) -> WindowUse {
+    if auto_tap_never_activates(state, controller, object_id, ability) {
+        return WindowUse::PlayerChoice;
+    }
+    let order_matters = mana_abilities::mana_sub_cost_of(&ability.cost).is_some()
+        || mana_abilities::mana_ability_cost_amount_is_chosen(&ability.cost);
+    if source_can_pay && cost_sacrifices_own_source(&ability.cost) {
+        // CR 118.3: tapping the source for another of its abilities would leave
+        // this one unpayable (Crystal Vein).
+        let has_another = state.objects[&object_id]
+            .abilities
+            .iter()
+            .filter(|ability| is_payment_mana_ability(ability))
+            .nth(1)
+            .is_some();
+        if order_matters || has_another {
+            return WindowUse::PlayerChoice;
+        }
+    }
+    if order_matters || has_unequal_mana_abilities(state, controller, object_id) {
+        WindowUse::MayBeUnderused
+    } else {
+        WindowUse::Automatic
+    }
+}
+
+/// Whether automatic payment may miss mana that a player could make with one of
+/// their permanents, other than those in `window_payers` whose sacrifice the
+/// search itself tries ([`mana_window_use`]).
+pub(super) fn mana_window_may_be_underused(
+    state: &GameState,
+    player: PlayerId,
+    excluded: &std::collections::HashSet<ObjectId>,
+    window_payers: &[ObjectId],
+) -> bool {
+    state
+        .battlefield
+        .iter()
+        .filter(|id| !excluded.contains(id))
+        .filter_map(|id| state.objects.get(id))
+        .filter(|object| object.controller == player)
+        .any(|object| {
+            object.abilities.iter().any(|ability| {
+                is_payment_mana_ability(ability)
+                    && !(object.tapped && has_tap_component(&ability.cost))
+                    && mana_window_use(
+                        state,
+                        player,
+                        object.id,
+                        ability,
+                        window_payers.contains(&object.id),
+                    ) == WindowUse::MayBeUnderused
+            })
+        })
+}
+
+fn cost_sacrifices_own_source(cost: &Option<AbilityCost>) -> bool {
+    cost_has_component(cost, sacrifices_own_source)
+}
+
+fn sacrifices_own_source(node: &AbilityCost) -> bool {
+    matches!(
+        node,
+        AbilityCost::Sacrifice(SacrificeCost {
+            target: TargetFilter::SelfRef,
+            ..
+        })
+    )
+}
+
+/// The most mana a player's sources can make in one payment, without activating
+/// any ability that exiles cards from the graveyard.
+pub(super) struct ManaCeiling {
+    pub(super) without_exilers: u32,
+    /// What each source that can exile cards for mana adds on top of that.
+    exiler_gains: Vec<u32>,
+}
+
+impl ManaCeiling {
+    /// The fewest graveyard-exiling activations that bring the total to `needed`;
+    /// `None` when all of them together don't.
+    pub(super) fn exilers_needed(&self, needed: u32) -> Option<usize> {
+        let mut gains = self.exiler_gains.clone();
+        gains.sort_unstable_by(|a, b| b.cmp(a));
+        let mut total = self.without_exilers;
+        for used in 0..=gains.len() {
+            if total >= needed {
+                return Some(used);
+            }
+            total = total.saturating_add(*gains.get(used)?);
+        }
+        None
+    }
+}
+
+/// Whether anything on the board could add mana beyond what an ability's own definition
+/// says: a replacement of produced mana (CR 106.12b) or a mana trigger (CR 605.4a). Wider
+/// than [`has_uncounted_mana_effect`], which reads ability definitions, because a basic
+/// land type's own mana ability (CR 305.6) may have none.
+fn board_may_add_uncounted_mana(state: &GameState) -> bool {
+    use crate::types::ability::DelayedTriggerCondition;
+    use crate::types::triggers::trigger_mode_observes_mana_event;
+
+    super::replacement::produced_mana_may_be_replaced(state)
+        || state
+            .battlefield
+            .iter()
+            .chain(state.command_zone.iter())
+            .filter_map(|id| state.objects.get(id))
+            .flat_map(|object| object.trigger_definitions.iter_all())
+            .any(|entry| trigger_mode_observes_mana_event(&entry.definition().mode))
+        || state.delayed_triggers.iter().any(|delayed| {
+            matches!(
+                &delayed.condition,
+                DelayedTriggerCondition::WheneverEvent { trigger, .. }
+                    if trigger_mode_observes_mana_event(&trigger.mode)
+            )
+        })
+}
+
+/// CR 118.3 + CR 601.2g: an upper bound on the mana of one payment, read from the
+/// ability definitions, so it counts a Signet that still waits for its {1}. `None`,
+/// which proves nothing, when an ability can be used more than once, untaps, adds an
+/// amount its definition doesn't fix or works outside the battlefield, or when another
+/// effect adds mana.
+pub(super) fn mana_ceiling(
+    state: &GameState,
+    player: PlayerId,
+    excluded: &std::collections::HashSet<ObjectId>,
+) -> Option<ManaCeiling> {
+    if state.layers_dirty.is_dirty() || board_may_add_uncounted_mana(state) {
+        return None;
+    }
+    let seat = state.players.get(player.0 as usize)?;
+    let mut ceiling = ManaCeiling {
+        without_exilers: u32::try_from(seat.mana_pool.total()).unwrap_or(u32::MAX),
+        exiler_gains: Vec::new(),
+    };
+    let elsewhere = seat
+        .hand
+        .iter()
+        .chain(state.graveyard_of(player).iter())
+        .chain(state.exile.iter())
+        .chain(state.command_zone.iter())
+        .filter_map(|id| state.objects.get(id));
+    for object in elsewhere {
+        if object.controller_or_owner() == player
+            && object.abilities.iter().any(|ability| {
+                is_payment_mana_ability(ability) && ability.activation_zone == Some(object.zone)
+            })
+        {
+            return None;
+        }
+    }
+    for object in state
+        .battlefield
+        .iter()
+        .filter(|id| !excluded.contains(id))
+        .filter_map(|id| state.objects.get(id))
+        .filter(|object| object.controller == player)
+    {
+        let abilities: Vec<&AbilityDefinition> = object
+            .abilities
+            .iter()
+            .filter(|ability| {
+                is_payment_mana_ability(ability)
+                    && ability.activation_zone.unwrap_or(Zone::Battlefield) == Zone::Battlefield
+            })
+            .collect();
+        // CR 305.6: a basic land type's own ability may have no definition.
+        let mut ordinary =
+            u32::from(object.card_types.core_types.contains(&CoreType::Land) && !object.tapped);
+        let mut exiling = 0;
+        for ability in &abilities {
+            let taps = has_tap_component(&ability.cost);
+            let used_once = taps
+                || (abilities.len() == 1
+                    && has_unambiguous_self_sacrifice_component(&ability.cost));
+            if !used_once || has_untap_component(&ability.cost) {
+                return None;
+            }
+            let net = fixed_mana_net(state, object.id, player, ability)?;
+            if taps && object.tapped {
+                continue;
+            }
+            if takes_cards_from_graveyard(ability) {
+                exiling = net.max(exiling);
+            } else {
+                ordinary = net.max(ordinary);
+            }
+        }
+        ceiling.without_exilers = ceiling.without_exilers.saturating_add(ordinary);
+        if exiling > ordinary {
+            ceiling.exiler_gains.push(exiling - ordinary);
+        }
+    }
+    Some(ceiling)
 }
 
 /// CR 605.3a: whether `controller` may get more mana by activating this ability
