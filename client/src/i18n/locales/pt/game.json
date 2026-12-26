@@ -2077,8 +2077,8 @@
     },
     "revealUntilBottom": {
       "title": "Coloque o resto no fundo",
-      "subtitle_one": "Coloque {{count}} card revelado no fundo do seu grimório",
-      "subtitle_other": "Coloque {{count}} cards revelados no fundo do seu grimório em qualquer ordem",
+      "subtitle_one": "Coloque {{count}} card no fundo do seu grimório",
+      "subtitle_other": "Coloque {{count}} cards no fundo do seu grimório em qualquer ordem",
       "hint": "Arraste para reordenar · a posição 1 fica no topo desta pilha"
     },
     "libraryArrangement": {

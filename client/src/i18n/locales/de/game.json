@@ -2077,8 +2077,8 @@
     },
     "revealUntilBottom": {
       "title": "Die restlichen Karten unter die Bibliothek legen",
-      "subtitle_one": "{{count}} aufgedeckte Karte unter deine Bibliothek legen",
-      "subtitle_other": "Lege {{count}} aufgedeckte Karten in beliebiger Reihenfolge unter deine Bibliothek",
+      "subtitle_one": "{{count}} Karte unter deine Bibliothek legen",
+      "subtitle_other": "Lege {{count}} Karten in beliebiger Reihenfolge unter deine Bibliothek",
       "hint": "Ziehen zum Neuordnen · Position 1 landet oben auf diesem Stapel"
     },
     "libraryArrangement": {

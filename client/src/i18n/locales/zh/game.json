@@ -915,8 +915,8 @@
     },
     "revealUntilBottom": {
       "hint": "拖动以重新排序 · 第1位将位于此牌堆顶部",
-      "subtitle_one": "将{{count}}张展示的牌置于你的牌库底",
-      "subtitle_other": "将{{count}}张展示的牌以任意顺序置于你的牌库底",
+      "subtitle_one": "将{{count}}张牌置于你的牌库底",
+      "subtitle_other": "将{{count}}张牌以任意顺序置于你的牌库底",
       "title": "将其余的按顺序置于牌库底"
     },
     "libraryArrangement": {

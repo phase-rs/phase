@@ -2077,8 +2077,8 @@
     },
     "revealUntilBottom": {
       "title": "Mettez le reste en dessous",
-      "subtitle_one": "Mettez {{count}} carte révélée au-dessous de votre bibliothèque",
-      "subtitle_other": "Mettez {{count}} cartes révélées au-dessous de votre bibliothèque, dans l'ordre de votre choix",
+      "subtitle_one": "Mettez {{count}} carte au-dessous de votre bibliothèque",
+      "subtitle_other": "Mettez {{count}} cartes au-dessous de votre bibliothèque, dans l'ordre de votre choix",
       "hint": "Faites glisser pour réorganiser · la position 1 se retrouve au-dessus de ce tas"
     },
     "libraryArrangement": {
