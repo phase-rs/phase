@@ -56,6 +56,12 @@ function host() {
     pick_selection_mode: "Direct", packs_per_player: 3, min_deck_size: 40,
     match_config: { match_type: "Bo1" },
   };
+  (runtime as unknown as { lobbyMetadata: unknown }).lobbyMetadata = {
+    source: { type: "Set", data: { layout: { UniformByRound: { codes: ["ISD"] } } } },
+    pack_count: 3,
+    pack_set_codes: ["ISD", "ISD", "ISD"],
+    pick_clock: "Timed",
+  };
   return runtime;
 }
 

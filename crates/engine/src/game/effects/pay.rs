@@ -2030,6 +2030,7 @@ mod tests {
             });
         }
         state.current_trigger_event = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -2553,6 +2554,7 @@ mod tests {
         }
         // CR 119.3: Three life gained — this is the `EventContextAmount` cap.
         state.current_trigger_event = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -2726,6 +2728,7 @@ mod tests {
             });
         }
         state.current_trigger_event = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -3130,6 +3133,7 @@ mod tests {
         // production these would be identical; forcing a difference is what makes
         // the carry-over assertion below able to discriminate.
         let event_b = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -3214,6 +3218,7 @@ mod tests {
             });
         }
         state.current_trigger_event = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -3347,6 +3352,7 @@ mod tests {
         }
         // Only 2 life gained.
         state.current_trigger_event = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 2,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -4530,6 +4536,7 @@ mod tests {
         assert_eq!(max_with_event(None), 3);
         assert_eq!(
             max_with_event(Some(GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(0),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),

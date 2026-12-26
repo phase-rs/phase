@@ -7022,8 +7022,8 @@ pub(super) fn apply_clause_continuation(
                 },
             ));
         }
-        ContinuationAst::DigFromAmongFilterUnreadable { fragment } => {
-            append_unreadable_dig_filter(defs, kind, fragment);
+        ContinuationAst::SelectionFilterUnreadable { gap, fragment } => {
+            append_unreadable_selection(defs, kind, gap, fragment);
         }
         ContinuationAst::DigFromAmong {
             quantity,
@@ -9031,7 +9031,7 @@ pub(super) fn continuation_absorbs_current(
         // Recognition was gated on the preceding copy effect each one patches.
         ContinuationAst::CopyTokenExceptions { .. } | ContinuationAst::BecomeCopyExchange => true,
         ContinuationAst::DigFromAmong { .. }
-        | ContinuationAst::DigFromAmongFilterUnreadable { .. } => true,
+        | ContinuationAst::SelectionFilterUnreadable { .. } => true,
         ContinuationAst::FaceDownProfileSpec { .. } => true,
         // CR 303.4f: recognition was gated on a preceding battlefield
         // `ChangeZoneAll`; lowering patches it or fails closed.
@@ -9212,6 +9212,7 @@ fn parse_dig_from_among_filter<'a>(
 }
 
 pub(super) const UNREADABLE_DIG_FILTER: &str = "dig_from_among_filter";
+pub(super) const UNREADABLE_REVEAL_CHOICE: &str = "reveal_choice_card_filter";
 
 pub(super) fn unreadable_dig_filter(fragment: String) -> Effect {
     Effect::unimplemented(UNREADABLE_DIG_FILTER, fragment)
@@ -9219,14 +9220,15 @@ pub(super) fn unreadable_dig_filter(fragment: String) -> Effect {
 
 // Keep the ability and effect temporaries off the shared continuation frame.
 #[inline(never)]
-fn append_unreadable_dig_filter(
+fn append_unreadable_selection(
     defs: &mut Vec<AbilityDefinition>,
     kind: AbilityKind,
+    gap: &'static str,
     fragment: String,
 ) {
     defs.push(AbilityDefinition::new(
         kind,
-        unreadable_dig_filter(fragment),
+        Effect::unimplemented(gap, fragment),
     ));
 }
 
@@ -9412,7 +9414,8 @@ pub(super) fn parse_dig_from_among(
         .is_err()
             || names_total_mana_value_budget(lower)
         {
-            return Some(ContinuationAst::DigFromAmongFilterUnreadable {
+            return Some(ContinuationAst::SelectionFilterUnreadable {
+                gap: UNREADABLE_DIG_FILTER,
                 fragment: original.to_owned(),
             });
         }
@@ -9538,7 +9541,8 @@ pub(super) fn parse_dig_from_among(
             || parse_dig_from_among_source(source_tail).is_err()
             || names_total_mana_value_budget(source_tail)
         {
-            return Some(ContinuationAst::DigFromAmongFilterUnreadable {
+            return Some(ContinuationAst::SelectionFilterUnreadable {
+                gap: UNREADABLE_DIG_FILTER,
                 fragment: original.to_owned(),
             });
         }
@@ -9609,7 +9613,8 @@ pub(super) fn parse_dig_from_among(
         let before_of = before_of.trim();
         if let Ok((after_put, (you_may, verb))) = parse_dig_keep_lead(before_of) {
             if names_total_mana_value_budget(lower) {
-                return Some(ContinuationAst::DigFromAmongFilterUnreadable {
+                return Some(ContinuationAst::SelectionFilterUnreadable {
+                    gap: UNREADABLE_DIG_FILTER,
                     fragment: original.to_owned(),
                 });
             }
@@ -11023,18 +11028,28 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             .is_some()
             {
                 None
-            } else if alt((
-                tag::<_, _, OracleError<'_>>("you may choose "),
-                tag("you choose "),
-                tag("may choose "),
-                tag("choose "),
-            ))
-            .parse(lower)
-            .is_ok()
-            {
-                Some(super::parse_choose_filter(lower, ctx))
             } else {
-                Some(super::parse_choose_filter_from_sentence(lower, ctx))
+                let filter = if alt((
+                    tag::<_, _, OracleError<'_>>("you may choose "),
+                    tag("you choose "),
+                    tag("may choose "),
+                    tag("choose "),
+                ))
+                .parse(lower)
+                .is_ok()
+                {
+                    super::parse_choose_filter(lower, ctx)
+                } else {
+                    super::parse_choose_filter_from_sentence(lower, ctx)
+                };
+                // CR 608.2d: an unread restriction leaves no set of legal choices to offer.
+                if filter.is_none() {
+                    return Some(ContinuationAst::SelectionFilterUnreadable {
+                        gap: UNREADABLE_REVEAL_CHOICE,
+                        fragment: text.to_owned(),
+                    });
+                }
+                filter
             };
             let choice_optional = reveal_choice_is_optional(lower);
             Some(ContinuationAst::RevealHandFilter {
@@ -17637,7 +17652,7 @@ mod tests {
             assert!(
                 matches!(
                     parse_dig_from_among(&fragment, &fragment, &mut ctx),
-                    Some(ContinuationAst::DigFromAmongFilterUnreadable { .. })
+                    Some(ContinuationAst::SelectionFilterUnreadable { .. })
                 ),
                 "{fragment:?} must fail honestly"
             );

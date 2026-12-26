@@ -81,6 +81,12 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
           min_deck_size: 40,
           post_draft_play: "TournamentPairings",
         })),
+        draftLobbyMetadata: vi.fn(async () => ({
+          source: { type: "Set", data: { layout: { UniformByRound: { codes: ["TST"] } } } },
+          pack_count: 3,
+          pack_set_codes: ["TST", "TST", "TST"],
+          pick_clock: "Timed",
+        })),
         createMultiplayerDraft: vi.fn(async () => {}),
         getViewForSeat: vi.fn(async (seat: number) => ({
           status: "Deckbuilding",
