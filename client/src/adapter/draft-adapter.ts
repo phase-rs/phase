@@ -46,6 +46,9 @@ export type DraftSeatDeckSubmission = DraftPlayerView & {
   } | null;
 };
 
+/** CR 205.4c: engine-owned land classification of a resolved card. */
+export type DraftWorkspaceLandKind = "basic" | "nonbasic" | "nonland";
+
 /** Engine-authoritative visibility state for `DraftLogView` (`draft_core::view::DraftLogVisibility`). */
 export type DraftLogVisibility =
   | "OwnSeatUntilComplete"
@@ -104,6 +107,8 @@ export interface DraftCardInstance {
   colors: string[];
   cmc: number;
   type_line: string;
+  /** CR 205.4c: engine-owned land classification carried on the drafted copy. */
+  land_kind?: DraftWorkspaceLandKind;
   draft_effect?: "additional_pick";
 }
 
@@ -1534,12 +1539,30 @@ export interface DraftWorkspacePolicyRequest {
   addable_cards: string[];
   grantable_commander_fillers: GrantableCommanderFiller[];
   virtual_copies: DraftWorkspaceVirtualCopy[];
+  /** The names of the drafted copies in the Deck, one entry per copy. */
+  drafted_deck: string[];
+  /**
+   * CR 205.4c: the Deck's drafted names whose engine-owned `land_kind` is
+   * `"basic"`, forwarded from the drafted copies on the view so a P2P guest or
+   * offline workspace recognizes importable basics before loading card data.
+   */
+  deck_basic_lands?: string[];
 }
 
 export interface DraftWorkspaceAdditionCapacity {
   name: string;
   /** Already bounded by `remaining_materialization`. */
   remaining: number;
+}
+
+/** The Deck's copies of one name, drafted and added together. */
+export interface DraftWorkspaceDeckCount {
+  name: string;
+  count: number;
+  /** CR 205.4c: `"basic"` when classified by the drafted copy's `land_kind`,
+   *  the installed card database's off-stack card type, or the printed basic
+   *  fallback; otherwise `null`. */
+  land_kind: DraftWorkspaceLandKind | null;
 }
 
 /**
@@ -1552,6 +1575,8 @@ export interface DraftWorkspacePolicy {
   remaining_materialization: number;
   virtual_deck_only_ids: string[];
   remove_virtual_ids: string[];
+  /** Every name in the Deck, in name order, whatever the event lets a player add. */
+  deck_counts: DraftWorkspaceDeckCount[];
 }
 
 export type DraftWorkspaceSuggestionMode = "FullDeck" | "AutoLands";
@@ -1620,6 +1645,9 @@ export interface DraftWorkspaceAddition {
   basic_land: boolean | null;
   land: boolean | null;
   snow: boolean | null;
+  /** Colored mana this land can produce as far as the card alone tells, WUBRG
+   *  (the scope of `color_sources`); `null` when unresolved. */
+  mana_colors: boolean[] | null;
   spell_stack: { row: number; column: number } | null;
 }
 
@@ -1647,6 +1675,14 @@ export interface DraftWorkspaceDeckStatistics {
   type_rows: DraftWorkspaceTypeRow[];
   /** Mana symbols per color, WUBRG. */
   color_pips: number[];
+  /**
+   * Lands able to produce each color of mana as far as each card alone tells,
+   * WUBRG. A color the card names under a condition counts (River of Tears).
+   * Mana from a triggered ability (Crumbling Vestige) and a color the card
+   * leaves to other cards, a commander or other game state (Reflecting Pool,
+   * Command Tower) do not, so a display states that scope beside the counts.
+   */
+  color_sources: number[];
 }
 
 export interface DraftWorkspaceDeckAnalysis {
@@ -1679,6 +1715,8 @@ export interface DraftWorkspaceDeckRow {
   mana_value: number | null;
   colors: string[];
   land_kind: "basic" | "nonbasic" | "nonland" | null;
+  /** As `DraftWorkspaceAddition.mana_colors`. */
+  mana_colors: boolean[] | null;
 }
 
 /** One Deck section, its rows in order (`draft_core::workspace::DraftWorkspaceDeckSection`). */
@@ -1767,9 +1805,9 @@ export function workspacePolicyPrepared(): boolean {
 }
 
 /**
- * The engine's workspace policy for `request`, or `null` while the draft engine
- * is not prepared. Stateless: it reads no session and no card database, so it
- * runs outside the operation queue.
+ * Resolve workspace policy synchronously. Returns `null` until draft WASM is
+ * prepared. Basic-land classification uses the installed card database when
+ * available.
  */
 export function resolveWorkspacePolicy(
   request: DraftWorkspacePolicyRequest,

@@ -1151,7 +1151,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/zone/GraveyardPile.tsx": 1, "components/zone/LibraryPile.tsx": 1,
       "components/animation/GrowArtWarmers.tsx": 1,
       "components/animation/ResolvedAnimationImage.tsx": 1, "components/animation/RevealOverlay.tsx": 1,
-      "components/hand/CompanionFanCard.tsx": 1,
+      "components/hand/CompanionFanCard.tsx": 1, "components/animation/TilePictureProbe.tsx": 1,
     };
     const excludedHooks: Record<string, number> = {
       "components/card/CardReportDialog.tsx": 1,

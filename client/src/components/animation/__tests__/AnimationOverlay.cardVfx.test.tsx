@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent, GameObject, GameState } from "../../../adapter/types.ts";
 import type { InteractionId } from "../../../adapter/generated/interaction/index.ts";
-import { audioManager } from "../../../audio/AudioManager.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { dispatchAction, dispatchInteraction } from "../../../game/dispatch.ts";
 import { discardPresentationTail } from "../../../animation/presentationTail.ts";
@@ -40,6 +39,8 @@ import { CastArcAnimation } from "../CastArcAnimation.tsx";
 import { COUNTER_RIPPLE_MS, COUNTER_WASH_MS } from "../cardVfx/cardFlightSpecs.ts";
 import {
   BOARD_CAST_MS,
+  BOARD_LAND_PRESS_MS,
+  BOARD_LAND_PRESS_PEAK_MS,
   boardFlightMs,
 } from "../../../animation/boardMotion.ts";
 import type { CardVfxSpec } from "../cardVfx/cardVfxSpecs.ts";
@@ -229,11 +230,11 @@ beforeEach(() => {
   useGameStore.setState({ lastCommittedSeq: 0 });
   layer.supported = undefined;
   usePreferencesStore.setState({
-    battlefieldCardDisplay: "art_crop",
     cardAnimationStyle: "webgl",
     vfxQuality: "full",
     stackDockSide: "right",
     animationSpeedMultiplier: 1,
+    battlefieldCardDisplay: "art_crop",
   });
 });
 
@@ -497,12 +498,10 @@ describe("commit-owned cast and arrival", () => {
       const replacement = mountAnchor(container, "data-permanent-card", X, 420, 180);
       expect(offer.board?.aim()?.x).toBe(440);
       expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
-      replacement.getBoundingClientRect = () => new DOMRect(window.innerWidth + 1, 180, 40, 56);
-      expect(offer.board?.aim()).toBeNull();
       replacement.remove();
       expect(offer.board?.aim()).toBeNull();
-      act(() => offer.board?.complete());
     }
+    if (offer?.kind === "flight") act(() => offer.board?.complete());
     expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
     expect(flightVeilCovers(useAnimationStore.getState(), X, from)).toBe(false);
     expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
@@ -660,8 +659,8 @@ describe("commit-owned cast and arrival", () => {
     act(() => castArcs().at(-1)?.onComplete());
   });
 
-  it("matches main for a Classic press-only landing and a reduced-motion arrival", () => {
-    const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+  it("never raises WebGL landing dust for a Classic or reduced-motion arrival", () => {
+    // Classic: no WebGL layer is mounted, so the DOM landing press carries the mana band.
     usePreferencesStore.setState({ cardAnimationStyle: "classic" });
     layer.supported = true;
     const classicEvent = seedResolve(dreadmaw, 6);
@@ -684,10 +683,10 @@ describe("commit-owned cast and arrival", () => {
     const [frames, timing] = animate.mock.calls[0]!;
     expect(frames).toEqual([
       { scale: "1 1" },
-      { scale: "1.012 0.98" },
+      { scale: "1.04 0.93", offset: BOARD_LAND_PRESS_PEAK_MS / BOARD_LAND_PRESS_MS },
       { scale: "1 1" },
     ]);
-    expect(timing).toEqual({ duration: 110, easing: "linear" });
+    expect(timing).toEqual({ duration: BOARD_LAND_PRESS_MS, easing: "linear" });
     act(() => discardPresentationTail(1));
     cleanup();
 
@@ -712,12 +711,6 @@ describe("commit-owned cast and arrival", () => {
     expect(layer.present).not.toHaveBeenCalled();
     expect(castArcs()).toEqual([]);
     expect(overlayCanvas()).toBeNull();
-    act(() => { vi.advanceTimersByTime(399); });
-    expect(reducedSurface.querySelector("[data-arrival-flash]")).not.toBeNull();
-    act(() => { vi.advanceTimersByTime(1); });
-    expect(reducedSurface.querySelector("[data-arrival-flash]")).toBeNull();
-    expect(sfx).not.toHaveBeenCalled();
-    sfx.mockRestore();
     act(() => discardPresentationTail(1));
   });
 

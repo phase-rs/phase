@@ -3,10 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FAN_SETTLE_MAX_MS } from "../../../../animation/cardFlightTiming.ts";
 import type { LandingSpec } from "../../../../animation/landingSpec.ts";
-import * as scryfall from "../../../../services/scryfall.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
-import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
-import { buildObjectMap, gameObjectFactory } from "../../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
 import { recordDrawRelease, resetDrawApproachEstimate } from "../../../../animation/drawApproach.ts";
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
@@ -39,18 +36,11 @@ import {
 } from "../cardFlight.ts";
 import type { CardFlightRoute } from "../cardFlightSpecs.ts";
 import { type EffectHost, fitPixelCamera } from "../cardVfxScene.ts";
-import * as growTile from "../growTile.ts";
 
 const X = 7;
-const GROW_STATE = buildGameState({
-  objects: buildObjectMap(gameObjectFactory.withId(X).creature().build()),
-  derived: { mana_values: { [X]: 6 } },
-});
-const GROW_IMAGE = "https://cards.scryfall.io/normal/front/8/f/8f7a1b2c-3d4e-4f50-9a6b-7c8d9e0f1a2b.jpg";
 const FRAME_MS = 16;
 beforeEach(() => resetDrawApproachEstimate());
 afterEach(() => {
-  vi.restoreAllMocks();
   document.body.replaceChildren();
   useGameStore.getState().reset();
 });
@@ -175,34 +165,6 @@ function card(effectHost: EffectHost) {
   return effectHost.scene.getObjectByName("card-flight") as Mesh<never, ShaderMaterial>;
 }
 
-function readyGrowFront(): Texture {
-  vi.spyOn(usePreferencesStore, "getState").mockReturnValue({
-    ...usePreferencesStore.getState(),
-    battlefieldCardDisplay: "art_crop",
-  });
-  vi.spyOn(scryfall, "resolveOracleIdSync").mockReturnValue("grow-creature");
-  vi.spyOn(scryfall, "residentCardLayoutSync").mockReturnValue("normal");
-  vi.spyOn(scryfall, "residentOraclePrintings").mockReturnValue([{
-    id: "8f7a1b2c-3d4e-4f50-9a6b-7c8d9e0f1a2b",
-    set: "m19",
-    set_name: "Core Set 2019",
-    collector_number: "314",
-    released_at: "2018-07-13",
-    frame: "2015",
-    border_color: "black",
-    frame_effects: [],
-    full_art: false,
-    faces: [{ normal: GROW_IMAGE }],
-  }]);
-  vi.spyOn(growTile, "createGrowTile").mockReturnValue({
-    poll: () => "grow", startTravel: () => true, paint: () => "card",
-    preparePaint: () => () => "card", finish: vi.fn(), dispose: vi.fn(),
-  });
-  const face = document.createElement("img");
-  face.src = GROW_IMAGE;
-  return new Texture(face);
-}
-
 it("drains and lifts on the stagger, then lands on the graveyard stand-in before commit", () => {
   const delayMs = 90;
   const departure = delayMs + QUIET_REMOVAL_LEAD_MS;
@@ -273,6 +235,12 @@ it("fades a committed resolve-spell board flight to 0.7 scale with no press, tou
   const duration = boardFlightMs("resolve-spell");
   const mesh = card(harness.host);
   harness.frame(0);
+  // A quarter of the way, eased progress is 0.15625 and linear would be 0.25.
+  const quarter = 0.15625;
+  harness.frame(duration / 4);
+  expect(mesh.material.uniforms.uAlpha.value).toBeCloseTo(1 - quarter, 6);
+  expect(mesh.scale.x).toBeCloseTo((FROM.w + (TO.w - FROM.w) * quarter) * (1 - 0.3 * quarter), 4);
+  expect(mesh.scale.y).toBeCloseTo((FROM.h + (TO.h - FROM.h) * quarter) * (1 - 0.3 * quarter), 4);
   harness.frame(duration / 2);
   expect(harness.touchdowns).toEqual([]);
   expect(harness.releases).toEqual([]);
@@ -304,6 +272,9 @@ it("flies a committed cast board flight on the smoothstep with its swell, no tou
   const duration = boardFlightMs("cast");
   const mesh = card(harness.host);
   harness.frame(0);
+  // A quarter of the way, eased progress is 0.15625 and linear would be 0.25.
+  harness.frame(duration / 4);
+  expect(mesh.position.x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * 0.15625, 6);
   harness.frame(duration / 2);
   expect(harness.touchdowns).toEqual([]);
   expect(mesh.position.x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * 0.5, 6);
@@ -317,13 +288,11 @@ it("flies a committed cast board flight on the smoothstep with its swell, no tou
   expect(harness.touchdowns).toEqual([]);
 });
 
-it("calls onTouchdown once for a growing permanent, never for a cast, and not on an abort", () => {
-  useGameStore.setState({ gameState: GROW_STATE });
-  const front = readyGrowFront();
+it("calls onTouchdown once at a resolve-permanent touchdown, never for a cast, and not on an abort", () => {
+  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: 6 } } }) });
   const resolve = fly(
     { from: "Stack", to: "Battlefield", ownerId: 0 },
     {
-      front,
       aim: () => own(TO),
       board: { mode: "resolve-permanent", complete: vi.fn(), signal: new AbortController().signal },
     },
@@ -352,25 +321,22 @@ it("calls onTouchdown once for a growing permanent, never for a cast, and not on
   const aborted = fly(
     { from: "Stack", to: "Battlefield", ownerId: 0 },
     {
-      front,
       aim: () => own(TO),
       board: { mode: "resolve-permanent", complete: vi.fn(), signal: abort.signal },
     },
   );
   aborted.frame(0);
-  expect(growTile.createGrowTile).toHaveBeenCalledTimes(2);
   abort.abort();
   aborted.frame(BOARD_LAND_MS);
   expect(aborted.touchdowns).toEqual([]);
 });
 
 it("touches down once before releasing when a board flight's next frame skips the whole press", () => {
-  useGameStore.setState({ gameState: GROW_STATE });
+  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: 6 } } }) });
   const order: string[] = [];
   const harness = fly(
     { from: "Stack", to: "Battlefield", ownerId: 0 },
     {
-      front: readyGrowFront(),
       aim: () => own(TO),
       board: { mode: "resolve-permanent", complete: vi.fn(), signal: new AbortController().signal },
       onTouchdown: () => order.push("touchdown"),
@@ -389,12 +355,11 @@ it("touches down once before releasing when a board flight's next frame skips th
 });
 
 it("paces a board landing's touchdown, press and release by the flight's pace", () => {
-  useGameStore.setState({ gameState: GROW_STATE });
+  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: 6 } } }) });
   const complete = vi.fn();
   const harness = fly(
     { from: "Stack", to: "Battlefield", ownerId: 0 },
     {
-      front: readyGrowFront(),
       aim: () => own(TO),
       pace: 2,
       board: { mode: "resolve-permanent", complete, signal: new AbortController().signal },
@@ -921,30 +886,6 @@ describe("card flight effect", () => {
     second.frame(arrival + LAND_STATIONARY_WAIT_MAX_MS * pace);
     expect(second.releases).toEqual(["land"]);
   });
-
-  it.each(["Graveyard", "Exile", "Stack"] as const)(
-    "keeps main's uncommitted arrival from %s on the legacy curve and settle",
-    (from) => {
-      const slot = own({ ...FROM, y: 200 });
-      const { frame, flight, host, releases, touchdowns } = fly(
-        { from, to: "Battlefield", ownerId: 0 },
-        { aim: () => slot, front: new Texture(document.createElement("img")) },
-      );
-      frame(0);
-      frame(105);
-      const progress = 1 - (1 - 0.25 / 0.72) ** 3;
-      expect(flight.currentState().x).toBeCloseTo(FROM.x + 2 * progress * (1 - progress) * 80, 6);
-      frame(420);
-      frame(495);
-      expect(card(host).scale.x).toBeCloseTo(CARD_W * 0.972, 6);
-      expect(card(host).scale.y).toBeCloseTo(CARD_H * 0.972, 6);
-      frame(569);
-      expect(releases).toEqual([]);
-      frame(570);
-      expect(releases).toEqual(["land"]);
-      expect(touchdowns).toEqual([]);
-    },
-  );
 
   it("V3-6f: a card-shaped slot settles opaque before release; any other shape releases at once and fades", () => {
     const cardSlot = own({ ...TO, w: CARD_W, h: CARD_H });

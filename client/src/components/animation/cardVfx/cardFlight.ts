@@ -21,7 +21,7 @@ import {
 
 import type { ObjectId } from "../../../adapter/types.ts";
 import type { VfxQuality } from "../../../animation/types.ts";
-import { boardFlightFrame, boardFlightMs, boardFlightWashAmount, boardPressMs, type BoardFlightWash } from "../../../animation/boardMotion.ts";
+import { boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS, type BoardFlightWash } from "../../../animation/boardMotion.ts";
 import { DRAW_FLIGHT_MS, FAN_SETTLE_MAX_MS } from "../../../animation/cardFlightTiming.ts";
 import { growWaitEndMs, TEXT_GONE_AT } from "../../../animation/growMotion.ts";
 import {
@@ -33,7 +33,7 @@ import {
   stepDrawApproach,
 } from "../../../animation/drawApproach.ts";
 import { CARD_ASPECT } from "../../../constants/ui.ts";
-import { landingAtTakeoff, type LandingSpec } from "../../../animation/landingSpec.ts";
+import { landingSpecFor, type LandingSpec } from "../../../animation/landingSpec.ts";
 import { canPrepareGrow } from "../../../animation/growEligibility.ts";
 import type { Aim, CardPose } from "./cardAnchors.ts";
 import type { CardFlightRoute, CommittedBoardFlight, FlightDestination, QuietFlightDrain, RippleLook } from "./cardFlightSpecs.ts";
@@ -416,8 +416,8 @@ export interface CardFlightParams {
   aim: (origin: DOMRectReadOnly) => Aim;
   /** Whether the engine has committed the state this flight moves to. */
   committed: () => boolean;
-  onRelease: (reason: FlightRelease, growLanding?: LandingSpec | null) => void;
-  /** A growing permanent reached the end of its travel; called once. */
+  onRelease: (reason: FlightRelease) => void;
+  /** A permanent's board flight reached the end of its travel; called once. */
   onTouchdown?: (landing: LandingSpec) => void;
   /** Draws wait at the projected fan for commit; disposal settles their tail. */
   draw?: { cancelled: () => boolean; faceWithdrawn?: () => boolean; dispose: (cancelled: boolean) => void };
@@ -491,7 +491,6 @@ class CardFlightEffect implements CardFlight {
   private growWaitUntilMs: number | undefined;
   /** The flight time of the last frame the grow picture drew; negative while it is hidden. */
   private growPaintedT = -1;
-  private growPaint: "unpainted" | "painted" | "stale-before-paint" = "unpainted";
   /** The last board frame, for finishing the landing from a lost context. */
   private lastBoardFrame: FlightFrame | null = null;
 
@@ -701,24 +700,20 @@ class CardFlightEffect implements CardFlight {
       const timing = this.params.board?.timing;
       this.boardStartMs = nowMs;
       if (mode === "resolve-permanent") {
-        this.boardStartMs = timing?.startedAtMs ?? nowMs;
-        // Decided at take-off: a tile not ready by now flies as a card.
-        this.landing = timing?.startedAtMs === undefined
-          ? landingAtTakeoff(this.objectId, this.grow ?? null)
-          : timing.landing ?? null;
-        if (!this.landing) this.dropGrow();
-        if (timing) timing.landing = this.landing;
+        this.landing = landingSpecFor(this.objectId);
+        if (this.grow?.startTravel()) {
+          if (timing) timing.landing = this.landing;
+        } else if (this.grow) {
+          this.dropGrow();
+        }
       }
       if (timing) timing.startedAtMs ??= this.boardStartMs;
     }
     const elapsed = nowMs - this.boardStartMs;
     const duration = boardFlightMs(mode) * pace;
-    const pressMs = boardPressMs(mode, pace);
-    // Keep the takeoff curve through travel, even if the picture is gone.
-    const inPress = elapsed > duration;
-    const pose = boardFlightFrame(mode, from, aim.pose, elapsed, duration, pressMs,
-      inPress && this.growPaint === "stale-before-paint" ? null : this.landing);
-    const { t, progress, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = pose;
+    const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * pace : 0;
+    const { t, progress, x, y, w, h, angleDeg, scaleX, scaleY, alpha } =
+      boardFlightFrame(mode, from, aim.pose, elapsed, duration, pressMs, this.landing);
     if (!this.reachedMidpoint && t >= 0.5) {
       this.reachedMidpoint = true;
       this.updateBack();
@@ -731,27 +726,17 @@ class CardFlightEffect implements CardFlight {
     };
     this.state = frame;
     if (this.grow) this.lastBoardFrame = frame;
-    let press = pose;
     if (this.grow) {
       const origin = this.host.canvasOrigin();
       const painted = this.grow.paint({
         x: x + origin.left, y: y + origin.top, angleDeg, scaleX, scaleY, flip, t, progress, from, toWidth: aim.pose.w,
       });
-      if (painted === "drawn") this.growPaint = "painted";
-      if (painted === "stale") {
-        this.dropGrow();
-        if (this.growPaint === "unpainted") {
-          this.growPaint = "stale-before-paint";
-          const timing = this.params.board?.timing;
-          if (timing) timing.ordinaryPress = true;
-          if (inPress) press = boardFlightFrame(mode, from, aim.pose, elapsed, duration, pressMs, null);
-        }
-      }
+      if (painted === "stale") this.dropGrow();
       this.card.visible = painted !== "drawn";
       this.growPaintedT = painted === "drawn" ? t : -1;
     }
-    // Check the grow picture first, even on a frame that skips the whole press.
-    if (this.landing && this.growPaint !== "stale-before-paint" && !this.touchedDown && elapsed >= duration) {
+    // Before the release below, so a frame that skips the whole press still touches down.
+    if (this.landing && !this.touchedDown && elapsed >= duration) {
       this.touchedDown = true;
       this.params.onTouchdown?.(this.landing);
     }
@@ -761,7 +746,7 @@ class CardFlightEffect implements CardFlight {
       this.release("land", { kind: "fading", startMs: nowMs, durationMs: 0, frame });
       return false;
     }
-    this.draw(frame, press.scaleX, alpha, press.scaleY);
+    this.draw(frame, scaleX, alpha, scaleY);
     return true;
   }
 
@@ -984,8 +969,7 @@ class CardFlightEffect implements CardFlight {
   private release(reason: FlightRelease, next: FlightPhase) {
     this.phase = next;
     if (reason === "land" && this.params.board) this.boardReleased = true;
-    if (this.landing && this.growPaint !== "stale-before-paint") this.params.onRelease(reason, this.landing);
-    else this.params.onRelease(reason);
+    this.params.onRelease(reason);
   }
 
   private draw(pose: FlightFrame, squash: number, alpha: number, squashY = squash) {

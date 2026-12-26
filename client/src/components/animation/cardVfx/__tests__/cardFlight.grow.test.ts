@@ -208,13 +208,13 @@ it.each([2, 3, 4])("flies %i staggered WebGL arrivals on main's path and release
     frame(due);
     expect(timing.startedAtMs).toBe(due);
     frame(due + BOARD_LAND_MS / 4);
-    expect(flight.currentState().x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * 0.15625, 6);
+    expect(flight.currentState().x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * 0.25 ** 1.6, 6);
     frame(due + BOARD_LAND_MS);
     expect(flight.currentState().x).toBeCloseTo(TO.x, 6);
-    frame(due + BOARD_LAND_MS + BOARD_LAND_PRESS_MS / 2);
+    frame(due + BOARD_LAND_MS + 30);
     const mesh = host.scene.getObjectByName("card-flight")!;
-    expect(mesh.scale.x).toBeCloseTo(CARD_W * 1.012, 6);
-    expect(mesh.scale.y).toBeCloseTo(CARD_H * 0.98, 6);
+    expect(mesh.scale.x).toBeCloseTo(CARD_W * 1.025, 6);
+    expect(mesh.scale.y).toBeCloseTo(CARD_H * 0.96, 6);
     frame(due + PRESS_DONE_MS - 1);
     expect(releases).toEqual([]);
     frame(due + PRESS_DONE_MS);

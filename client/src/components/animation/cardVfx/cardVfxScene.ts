@@ -56,6 +56,7 @@ import {
 import { type CounterRippleParams, counterRippleKind, createCounterRipple } from "./counterRipple.ts";
 import { createExileDissolve, type ExileDissolveParams, exileDissolveKind } from "./exileDissolve.ts";
 import { createLandingDust, landingDustKind } from "./landingDust.ts";
+import { landingSpecFor } from "../../../animation/landingSpec.ts";
 import { createQuietTurns, type QuietTurns } from "./quietTurns.ts";
 
 /** One running effect. `update` draws a frame and returns whether it is still
@@ -526,7 +527,8 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
       previous.dispose(true);
     }
     const dusty = request.route.to === "Battlefield" && request.tier === "full";
-    const kickUpDust = (specks?: number) => this.add(
+    const landsOnBoard = request.board?.mode === "resolve-permanent";
+    const kickUpDust = (specks: number) => this.add(
       createLandingDust(this, flight.currentState(), landingColors, request.pace, this.pixelRatio, specks),
     );
     const flight = createCardFlight(this, {
@@ -535,12 +537,16 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
       back: this.backTexture,
       startBack,
       endBack,
-      // Grow raises weighted dust at touchdown. Ordinary flights raise dust at release.
+      // A board flight raises its dust as it touches down, any other as it is released.
       onTouchdown: (landing) => {
         if (dusty && landing.dust) kickUpDust(landing.specks);
       },
-      onRelease: (reason, growLanding) => {
-        if (reason === "land" && dusty && !growLanding) kickUpDust();
+      onRelease: (reason) => {
+        // Tokens and cards an effect puts onto the battlefield land here.
+        if (reason === "land" && dusty && !landsOnBoard) {
+          const landing = landingSpecFor(objectId);
+          if (landing.dust) kickUpDust(landing.specks);
+        }
         request.onRelease(reason);
       },
     });

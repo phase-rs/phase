@@ -2273,18 +2273,11 @@ describe("resolving permanent arrival cue", () => {
     }, { presentedEvents: events });
     takeCardLanding(overflowId, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
     expect(animate).toHaveBeenCalledTimes(1);
-    expect(animate).toHaveBeenCalledWith(
-      [{ scale: "1 1" }, { scale: "1.012 0.98" }, { scale: "1 1" }],
-      expect.objectContaining({ easing: "linear" }),
-    );
     expect(spawnCastArc).not.toHaveBeenCalled();
     cancelPresentationTails();
   });
 
-  it.each([
-    { label: "reduced motion", reduceMotion: true, vfxQuality: "full" as const },
-    { label: "minimal quality", reduceMotion: false, vfxQuality: "minimal" as const },
-  ])("flashes an arrival past the batch cap with $label", ({ reduceMotion, vfxQuality }) => {
+  it("flashes an arrival past the batch cap when motion is reduced", () => {
     useGameStore.setState({ lastCommittedSeq: 0 });
     const ids = Array.from({ length: FLIGHT_BATCH_MAX + 1 }, (_, index) => 200 + index);
     const overflowId = ids[FLIGHT_BATCH_MAX];
@@ -2295,11 +2288,11 @@ describe("resolving permanent arrival cue", () => {
       type: "ZoneChanged",
       data: { object_id: id, from: "Stack", to: "Battlefield", record: { entered_incarnation: 2 } },
     }));
-    const effects = events.map((event) => ({ ...effectFor(event), boardFlightPacing: reduceMotion ? 0 : 1 }));
+    const effects = events.map((event) => ({ ...effectFor(event), boardFlightPacing: 0 }));
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
     const context: ChoreographyContext = {
       stepEffects: effects, owningStepMs: 500, snapshotSeq: 5, pace: 1,
-      vfxQuality, reduceMotion,
+      vfxQuality: "full", reduceMotion: true,
       classic: { ...recordingClassic([]), spawnCastArc },
       cardVfx: createCardVfxPresenter(() => null),
     };

@@ -2,7 +2,6 @@ import { useCallback, useRef } from "react";
 
 import type { PlayerId } from "../../adapter/types.ts";
 import { OPPONENT_CARD_TURN } from "../hand/handFanPresentation.ts";
-import { setFlightStyle } from "./flightStyle.ts";
 
 /** How far a landing card's strip cut has opened: uncut at takeoff, cut to the
  *  strip's edge as it arrives, so no painted pixel vanishes under the resting card. */
@@ -19,27 +18,29 @@ export function opponentRowStripProgress(t: number): number {
 export function useOpponentRowFlight(opponentRow: boolean, ownerId: PlayerId | undefined) {
   const stripRef = useRef<HTMLDivElement>(null);
   const clipRef = useRef<HTMLDivElement>(null);
-  const preparePaint = useCallback((progress: number) => {
+  const paint = useCallback((progress: number) => {
     const clipLayer = clipRef.current;
+    if (clipLayer) {
+      const plate = opponentRow && ownerId !== undefined
+        ? document.querySelector<HTMLElement>(`[data-player-hud="${ownerId}"]`)
+        : null;
+      const box = plate?.getBoundingClientRect();
+      clipLayer.style.clipPath = box && box.width > 0 && box.height > 0
+        ? `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${box.left}px ${box.top}px, ${box.left}px ${box.bottom}px, ${box.right}px ${box.bottom}px, ${box.right}px ${box.top}px, ${box.left}px ${box.top}px)`
+        : "";
+    }
     const stripLayer = stripRef.current;
-    const plateBox = clipLayer && opponentRow && ownerId !== undefined
-      ? document.querySelector<HTMLElement>(`[data-player-hud="${ownerId}"]`)?.getBoundingClientRect()
-      : undefined;
-    const plateCut = plateBox && plateBox.width > 0 && plateBox.height > 0
-      ? `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${plateBox.left}px ${plateBox.top}px, ${plateBox.left}px ${plateBox.bottom}px, ${plateBox.right}px ${plateBox.bottom}px, ${plateBox.right}px ${plateBox.top}px, ${plateBox.left}px ${plateBox.top}px)`
-      : "";
-    const box = stripLayer && opponentRow && ownerId !== undefined && progress > 0
-      ? document.querySelector<HTMLElement>(`[data-opponent-hand-clip="${ownerId}"]`)?.getBoundingClientRect()
-      : undefined;
+    if (!stripLayer) return;
+    const strip = opponentRow && ownerId !== undefined
+      ? document.querySelector<HTMLElement>(`[data-opponent-hand-clip="${ownerId}"]`)
+      : null;
+    const box = strip?.getBoundingClientRect();
+    if (!box || box.width <= 0 || box.height <= 0 || progress <= 0) {
+      stripLayer.style.clipPath = "";
+      return;
+    }
     const edge = (open: number) => Math.max(0, open * progress);
-    const stripCut = box && box.width > 0 && box.height > 0
-      ? `inset(${edge(box.top)}px ${edge(window.innerWidth - box.right)}px ${edge(window.innerHeight - box.bottom)}px ${edge(box.left)}px)`
-      : "";
-    return () => {
-      if (clipLayer) setFlightStyle(clipLayer, "clipPath", plateCut);
-      if (stripLayer) setFlightStyle(stripLayer, "clipPath", stripCut);
-    };
+    stripLayer.style.clipPath = `inset(${edge(box.top)}px ${edge(window.innerWidth - box.right)}px ${edge(window.innerHeight - box.bottom)}px ${edge(box.left)}px)`;
   }, [opponentRow, ownerId]);
-  const paint = useCallback((progress: number) => preparePaint(progress)(), [preparePaint]);
-  return { stripRef, clipRef, paint, preparePaint, turn: opponentRow ? OPPONENT_CARD_TURN : undefined };
+  return { stripRef, clipRef, paint, turn: opponentRow ? OPPONENT_CARD_TURN : undefined };
 }
