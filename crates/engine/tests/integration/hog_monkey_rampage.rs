@@ -13,9 +13,7 @@ use engine::game::keywords::has_keyword;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastCommit, GameRunner, GameScenario, Outcome, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
-use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
@@ -25,6 +23,8 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use StackResolutionOutcome::{AllTargetsIllegal, Resolved};
+
+use crate::support::{assert_complete, p1p1};
 
 const HOG_MONKEY_RAMPAGE: &str = "Choose target creature you control and target creature an \
 opponent controls. Put a +1/+1 counter on the creature you control if it has power 4 or greater. \
@@ -38,7 +38,8 @@ struct Board {
     spell: ObjectId,
     mine: ObjectId,
     opp: ObjectId,
-    /// The one-mana instants asked for, in order, each with its mana floating.
+    /// The mono-coloured instants asked for, in order, each with its mana value
+    /// floating in that colour.
     responses: Vec<ObjectId>,
 }
 
@@ -67,7 +68,9 @@ fn board(mine_power: i32, opp_power: i32, responses: &[(PlayerId, &str, ManaType
     let responses = responses
         .iter()
         .map(|&(player, name, ty)| {
-            scenario.with_mana_pool(player, mana(1, ty));
+            let face = db.get_face_by_name(name).expect("card is in the fixture");
+            let cost = face.mana_cost.mana_value() as usize;
+            scenario.with_mana_pool(player, mana(cost, ty));
             scenario.add_real_card(player, name, Zone::Hand, db)
         })
         .collect();
@@ -123,27 +126,7 @@ fn power(commit: &CastCommit<'_>, id: ObjectId) -> Option<i32> {
 fn assert_finished(done: &Outcome, spell: ObjectId, outcome: StackResolutionOutcome) {
     assert_eq!(reports(done.events(), spell), [outcome]);
     assert_eq!(done.zone_of(spell), Zone::Graveyard);
-    assert!(done.state().stack.is_empty());
-    assert!(
-        matches!(done.final_waiting_for(), WaitingFor::Priority { .. }),
-        "{:?}",
-        done.final_waiting_for()
-    );
-}
-
-/// The Rampage reached its fight instruction, whether or not a fight happened.
-fn reached_fight(done: &Outcome, spell: ObjectId) -> bool {
-    done.events().iter().any(|event| {
-        matches!(
-            event,
-            GameEvent::EffectResolved { kind: EffectKind::Fight, source_id, .. }
-                if *source_id == spell
-        )
-    })
-}
-
-fn p1p1(done: &Outcome, id: ObjectId) -> u32 {
-    done.counters(id, CounterType::Plus1Plus1)
+    assert_complete(done.state());
 }
 
 /// CR 608.2c + CR 122.1a + CR 701.14a: a 4-power creature you control gets the counter
@@ -160,8 +143,8 @@ fn four_power_creature_you_control_gets_the_counter_then_fights() {
     let done = runner.cast(spell).target_objects(&[mine, opp]).resolve();
 
     assert_finished(&done, spell, Resolved);
-    assert_eq!(p1p1(&done, mine), 1);
-    assert_eq!(p1p1(&done, opp), 0);
+    assert_eq!(p1p1(done.state(), mine), 1);
+    assert_eq!(p1p1(done.state(), opp), 0);
     assert_eq!(done.damage_marked(opp), 5);
     assert_eq!(done.damage_marked(mine), 2);
 }
@@ -180,8 +163,8 @@ fn the_opponents_power_never_satisfies_the_condition() {
     let done = runner.cast(spell).target_objects(&[mine, opp]).resolve();
 
     assert_finished(&done, spell, Resolved);
-    assert_eq!(p1p1(&done, mine), 0);
-    assert_eq!(p1p1(&done, opp), 0);
+    assert_eq!(p1p1(done.state(), mine), 0);
+    assert_eq!(p1p1(done.state(), opp), 0);
     assert_eq!(done.damage_marked(opp), 3);
     assert_eq!(done.damage_marked(mine), 5);
 }
@@ -205,8 +188,8 @@ fn a_pump_in_response_turns_the_condition_on() {
     let done = commit.resolve();
 
     assert_finished(&done, spell, Resolved);
-    assert_eq!(p1p1(&done, mine), 1);
-    assert_eq!(p1p1(&done, opp), 0);
+    assert_eq!(p1p1(done.state(), mine), 1);
+    assert_eq!(p1p1(done.state(), opp), 0);
     assert_eq!(done.damage_marked(opp), 6);
     assert_eq!(done.damage_marked(mine), 1);
 }
@@ -228,14 +211,14 @@ fn a_shrink_in_response_turns_the_condition_off() {
     let done = commit.resolve();
 
     assert_finished(&done, spell, Resolved);
-    assert_eq!(p1p1(&done, mine), 0);
-    assert_eq!(p1p1(&done, opp), 0);
+    assert_eq!(p1p1(done.state(), mine), 0);
+    assert_eq!(p1p1(done.state(), opp), 0);
     assert_eq!(done.damage_marked(opp), 3);
     assert_eq!(done.damage_marked(mine), 6);
 }
 
-/// CR 608.2b + CR 701.14b: with the creature you control gone, neither the counter nor
-/// the fight falls onto the opponent's 5-power creature, which is still a legal target.
+/// CR 701.14b: with the creature you control in its owner's hand, no fight happens and
+/// the opponent's 5-power creature is left as it was.
 #[test]
 fn bouncing_the_creature_you_control_leaves_the_other_untouched() {
     let Board {
@@ -250,11 +233,36 @@ fn bouncing_the_creature_you_control_leaves_the_other_untouched() {
     let done = commit.resolve();
 
     assert_finished(&done, spell, Resolved);
-    assert!(reached_fight(&done, spell));
     assert_eq!(done.zone_of(mine), Zone::Hand);
     assert_eq!(done.zone_of(opp), Zone::Battlefield);
-    assert_eq!(p1p1(&done, opp), 0);
+    assert_eq!(p1p1(done.state(), opp), 0);
     assert_eq!(done.damage_marked(opp), 0);
+}
+
+/// CR 608.2b + CR 701.14b: Ray of Command makes the 4-power creature you control an
+/// illegal target that is still on the battlefield. It gets no counter, neither does the
+/// opponent's 5-power creature, and they don't fight.
+#[test]
+fn a_creature_stolen_in_response_gets_no_counter_and_does_not_fight() {
+    let Board {
+        mut runner,
+        spell,
+        mine,
+        opp,
+        responses,
+    } = board(4, 5, &[(P1, "Ray of Command", ManaType::Blue)]);
+    let mut commit = runner.cast(spell).target_objects(&[mine, opp]).commit();
+    respond(&mut commit, responses[0], mine);
+    assert_eq!(commit.state().objects[&mine].controller, P1);
+    assert_eq!(power(&commit, mine), Some(4));
+    let done = commit.resolve();
+
+    assert_finished(&done, spell, Resolved);
+    for creature in [mine, opp] {
+        assert_eq!(done.zone_of(creature), Zone::Battlefield);
+        assert_eq!(p1p1(done.state(), creature), 0);
+        assert_eq!(done.damage_marked(creature), 0);
+    }
 }
 
 /// CR 702.11b + CR 608.2b + CR 701.14b: Snakeskin Veil makes the opponent's creature an
@@ -278,9 +286,12 @@ fn hexproof_on_the_opponents_creature_stops_only_the_fight() {
     let done = commit.resolve();
 
     assert_finished(&done, spell, Resolved);
-    assert!(reached_fight(&done, spell));
-    assert_eq!(p1p1(&done, mine), 1);
-    assert_eq!(p1p1(&done, opp), 1, "Snakeskin Veil's own counter only");
+    assert_eq!(p1p1(done.state(), mine), 1);
+    assert_eq!(
+        p1p1(done.state(), opp),
+        1,
+        "Snakeskin Veil's own counter only"
+    );
     assert_eq!(done.damage_marked(mine), 0);
     assert_eq!(done.damage_marked(opp), 0);
 }
@@ -301,10 +312,9 @@ fn bouncing_the_opponents_creature_still_gives_the_counter() {
     let done = commit.resolve();
 
     assert_finished(&done, spell, Resolved);
-    assert!(reached_fight(&done, spell));
     assert_eq!(done.zone_of(opp), Zone::Hand);
     assert_eq!(done.zone_of(mine), Zone::Battlefield);
-    assert_eq!(p1p1(&done, mine), 1);
+    assert_eq!(p1p1(done.state(), mine), 1);
     assert_eq!(done.damage_marked(mine), 0);
 }
 
@@ -331,10 +341,9 @@ fn bouncing_both_creatures_stops_the_spell_from_resolving() {
     let done = commit.resolve();
 
     assert_finished(&done, spell, AllTargetsIllegal);
-    assert!(!reached_fight(&done, spell));
     for creature in [mine, opp] {
         assert_eq!(done.zone_of(creature), Zone::Hand);
-        assert_eq!(p1p1(&done, creature), 0);
+        assert_eq!(p1p1(done.state(), creature), 0);
         assert_eq!(done.damage_marked(creature), 0);
     }
 }

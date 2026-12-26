@@ -3572,7 +3572,7 @@ fn parse_reflexive_object_property(input: &str) -> OracleResult<'_, FilterProp> 
 /// the subject (`it`, `that creature|permanent|card`, possessive `that X's <stat>` /
 /// `X has <stat>`, bare `its <stat>` / `it has <stat>`), the tense/polarity, and the predicate
 /// leaf — and a surface selects which subject × form pairings a given recognizer is licensed to
-/// claim, so each entry point keeps exactly the claim set it had before the owner existed.
+/// claim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReferentSurface {
     /// `it | that creature|permanent|card` + tense + a reflexive leaf ("it was dealt damage

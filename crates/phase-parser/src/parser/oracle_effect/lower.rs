@@ -3491,8 +3491,8 @@ fn count_typed_target_only_slots(def: &AbilityDefinition) -> usize {
 fn rekey_counter_slot_in_chain(def: &mut AbilityDefinition) {
     let recipient_slot = match &mut *def.effect {
         // CR 608.2c: "put a +1/+1 counter on [the you-control creature]" — the
-        // `ParentTarget`/"it" anaphor must bind slot 0 (Malamet / Longstalk /
-        // Duel), not the most-recent opponent target.
+        // `ParentTarget`/"it" anaphor must bind slot 0 (Malamet), not the
+        // most-recent opponent target.
         Effect::PutCounter { target, .. } if matches!(target, TargetFilter::ParentTarget) => {
             *target = TargetFilter::ParentTargetSlot { index: 0 };
             Some(0)
