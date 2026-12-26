@@ -2974,6 +2974,11 @@ fn split_comma_clause_boundary(current: &str, remainder: &str) -> Option<(Clause
         return Some((ClauseBoundary::Comma, whitespace_len));
     }
 
+    // CR 608.2c + CR 500.8: the grant shares the preceding instruction's gate.
+    if starts_additional_phase_conjunct(&trimmed_lower) {
+        return Some((ClauseBoundary::Comma, whitespace_len + "and ".len()));
+    }
+
     if starts_prefix_clause(&current_lower) {
         return None;
     }
@@ -3308,6 +3313,16 @@ fn starts_leading_duration_conjunct(remainder_lower: &str) -> bool {
     tag::<_, _, OracleError<'_>>("and ")
         .parse(remainder_lower)
         .is_ok_and(|(conjunct, _)| super::lower::strip_leading_duration(conjunct).is_some())
+}
+
+#[inline(never)]
+fn starts_additional_phase_conjunct(lower: &str) -> bool {
+    tag::<_, _, OracleError<'_>>("and ")
+        .parse(lower)
+        .is_ok_and(|(body, _)| {
+            super::imperative::parse_complete_additional_phase_grant(before_sentence_boundary(body))
+                .is_ok()
+        })
 }
 
 /// The text up to the first sentence boundary (". "), or all of it when the text
@@ -12895,6 +12910,43 @@ mod tests {
     use super::super::parse_effect_chain;
     use super::*;
     use crate::types::ability::{QuantityExpr, SearchSelectionConstraint, ZoneChoiceChooser};
+
+    #[test]
+    fn comma_and_splits_only_a_complete_phase_grant_inside_a_condition() {
+        let head = "If you pay, untap all creatures you control";
+        let grant = "after this phase, there is an additional combat phase";
+        // Synthetic sentence endings on Lightning Runner check where recognition stops.
+        assert!(starts_additional_phase_conjunct(&format!("and {grant}.  ")));
+        assert!(starts_additional_phase_conjunct(&format!(
+            "and {grant}. Draw a card."
+        )));
+        let chunks = split_clause_sequence(&format!("{head}, and {grant}."));
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].text, head);
+        assert_eq!(chunks[0].boundary_after, Some(ClauseBoundary::Comma));
+        assert_eq!(chunks[1].text, grant);
+
+        // Synthetic variants of Lightning Runner. No printed example has these tails.
+        for tail in ["draw a card", &format!("{grant} with a restriction")] {
+            let text = format!("{head}, and {tail}");
+            let chunks = split_clause_sequence(&text);
+            assert_eq!(chunks.len(), 1, "{text}");
+            assert_eq!(chunks[0].text, text);
+        }
+    }
+
+    #[test]
+    fn unpunctuated_combat_grants_stay_with_the_untap() {
+        for (card, text) in [
+            ("Breath of Fury", "If you do, untap all creatures you control and after this phase, there is an additional combat phase."),
+            ("Combat Celebrant", "When you do, untap all other creatures you control and after this phase, there is an additional combat phase."),
+            ("Hellkite Charger", "If you do, untap all attacking creatures and after this phase, there is an additional combat phase."),
+        ] {
+            let chunks = split_clause_sequence(text);
+            assert_eq!(chunks.len(), 1, "{card}");
+            assert_eq!(chunks[0].text, text.trim_end_matches('.'), "{card}");
+        }
+    }
 
     #[test]
     fn choice_partition_destination_accepts_every_owner_possessive() {

@@ -1,5 +1,5 @@
 //! Counter-indexed unless costs and the Chroma "for each" count, driven through
-//! the real trigger pipeline from verbatim Oracle text (Scryfall).
+//! the real trigger pipeline from printed cards.
 //!
 //! - Cyclone / Phantasmal Sphere: "put a <kind> counter on this <type>, then
 //!   sacrifice this <type> unless you pay {cost} for each <kind> counter on it".
@@ -11,8 +11,10 @@
 //!   symbols devotion counts (CR 700.5): each symbol once, hybrid once, only the
 //!   controller's permanents, the Shepherd itself included.
 
+use crate::support::shared_card_db;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityCost;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -22,11 +24,6 @@ use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
-
-const CYCLONE: &str = "At the beginning of your upkeep, put a wind counter on this enchantment, \
-     then sacrifice this enchantment unless you pay {G} for each wind counter on it. If you \
-     pay, this enchantment deals damage equal to the number of wind counters on it to each \
-     creature and each player.";
 
 const PHANTASMAL_SPHERE: &str = "Flying\nAt the beginning of your upkeep, put a +1/+1 counter \
      on this creature, then sacrifice this creature unless you pay {1} for each +1/+1 counter \
@@ -84,76 +81,62 @@ fn green(count: usize) -> AbilityCost {
     }
 }
 
-/// Cyclone on P0's battlefield with `seeded` wind counters, with a P1 creature
-/// on the battlefield as a damage witness, driven to the upkeep unless prompt.
-fn cyclone_at_unless_prompt(seeded: u32) -> (GameRunner, ObjectId, ObjectId) {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::Untap);
-    let cyclone = scenario
-        .add_enchantment_from_oracle(P0, "Cyclone", CYCLONE)
-        .id();
-    scenario.with_counter(cyclone, wind(), seeded);
-    let witness = scenario.add_vanilla(P1, 3, 3);
-    let mut runner = scenario.build();
-    advance_to_upkeep_unless_prompt(&mut runner);
-    (runner, cyclone, witness)
-}
-
-/// CR 608.2c + CR 118.12a + CR 608.2h: Cyclone's prompt comes after the wind
-/// counter is put and charges {G} per wind counter, the new one included.
+/// CR 608.2c + CR 608.2h: the new wind counter counts for both cost and damage.
+/// CR 118.12a + CR 120.3a + CR 120.3e: only payment causes damage.
 #[test]
-fn cyclone_prompts_g_per_wind_counter_after_the_counter() {
-    let (runner, cyclone, _) = cyclone_at_unless_prompt(0);
-    let (payer, cost) = unless_prompt(&runner);
-    assert_eq!(payer, P0, "Cyclone's controller is asked to pay");
-    assert_eq!(
-        counters(&runner, cyclone, &wind()),
-        1,
-        "the wind counter is put before the payment is asked for"
-    );
-    assert_eq!(cost, green(1), "one wind counter → {{G}}");
-
-    let (runner, cyclone, _) = cyclone_at_unless_prompt(1);
-    let (payer, cost) = unless_prompt(&runner);
-    assert_eq!(payer, P0);
-    assert_eq!(counters(&runner, cyclone, &wind()), 2);
-    assert_eq!(cost, green(2), "two wind counters → {{G}}{{G}}");
-}
-
-/// CR 118.12a: declining sacrifices Cyclone. The "If you pay, …" continuation is
-/// honestly unrepresented, so nothing deals damage on the decline either.
-#[test]
-fn cyclone_declined_is_sacrificed_without_damage() {
-    let (mut runner, cyclone, witness) = cyclone_at_unless_prompt(0);
-    runner
-        .act(GameAction::PayUnlessCost { pay: false })
-        .expect("declining must be accepted");
-    runner.advance_until_stack_empty();
-
-    // Reach guard for the negatives below: the decline took effect.
-    assert_eq!(runner.state().objects[&cyclone].zone, Zone::Graveyard);
-    assert_eq!(
-        runner.state().objects[&witness].damage_marked(Reader::Outside),
-        0
-    );
-    assert_eq!(runner.life(P0), 20);
-    assert_eq!(runner.life(P1), 20);
-}
-
-/// CR 118.12a: paying {G} keeps Cyclone on the battlefield. The paid-branch
-/// damage is out of scope (the continuation fails closed) and is not asserted.
-#[test]
-fn cyclone_paid_stays_on_the_battlefield() {
-    let (mut runner, cyclone, _) = cyclone_at_unless_prompt(0);
-    let _ = runner.state_mut().add_mana_to_pool(
-        P0,
-        ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
-    );
-    runner
-        .act(GameAction::PayUnlessCost { pay: true })
-        .expect("paying must be accepted");
-    runner.advance_until_stack_empty();
-    assert_eq!(runner.state().objects[&cyclone].zone, Zone::Battlefield);
+fn cyclone_payment_gates_damage_per_wind_counter() {
+    for count in [1_u32, 2] {
+        for pay in [true, false] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::Untap);
+            let cyclone =
+                scenario.add_real_card(P0, "Cyclone", Zone::Battlefield, shared_card_db().unwrap());
+            scenario.with_counter(cyclone, wind(), count - 1);
+            let creatures = [
+                scenario.add_vanilla(P0, 3, 3),
+                scenario.add_vanilla(P1, 3, 3),
+            ];
+            let mut runner = scenario.build();
+            advance_to_upkeep_unless_prompt(&mut runner);
+            assert_eq!(counters(&runner, cyclone, &wind()), count);
+            assert_eq!(unless_prompt(&runner), (P0, green(count as usize)));
+            for _ in 0..count {
+                let _ = runner.state_mut().add_mana_to_pool(
+                    P0,
+                    ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
+                );
+            }
+            runner.act(GameAction::PayUnlessCost { pay }).unwrap();
+            runner.advance_until_stack_empty();
+            assert!(runner.state().stack.is_empty());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            assert_eq!(
+                runner.state().objects[&cyclone].zone,
+                if pay {
+                    Zone::Battlefield
+                } else {
+                    Zone::Graveyard
+                }
+            );
+            let damage = if pay { count } else { 0 };
+            assert_eq!(
+                runner.state().players[0].mana_pool.total() as u32,
+                count - damage
+            );
+            for id in creatures {
+                assert_eq!(
+                    runner.state().objects[&id].damage_marked(Reader::Outside),
+                    damage
+                );
+            }
+            for player in [P0, P1] {
+                assert_eq!(runner.life(player), 20 - damage as i32);
+            }
+        }
+    }
 }
 
 /// Phantasmal Sphere on P0's battlefield with `seeded` +1/+1 counters, driven to

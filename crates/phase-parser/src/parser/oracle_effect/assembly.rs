@@ -8166,12 +8166,12 @@ mod arena_tests {
     #[test]
     fn token_creation_result_requires_the_bare_controller_connector() {
         use crate::parser::oracle_nom::condition::AffirmativeReflexiveConnector::{
-            BareControllerIf, ControllerWhen, EchoedDiscardIf, OtherSubjectIf,
+            BareControllerIf, ControllerWhen, EchoedActionIf, OtherSubjectIf,
         };
 
         // Springheart Nantuko supplies the payment, creation and result pattern.
-        // Switch only the connector. Chains of Mephistopheles supplies the
-        // echoed-discard form that shares the same general outcome condition.
+        // Synthetic substitutions use the echoed actions from Lightning Runner
+        // and Chains of Mephistopheles.
         let parse = |connector| {
             token_result_ir(&format!(
             "You may pay {{1}}. {connector}, create a 1/1 green Insect creature token. If you didn't create a token this way, draw a card."
@@ -8215,8 +8215,9 @@ mod arena_tests {
             ("If they do", OtherSubjectIf),
             ("If that player does", OtherSubjectIf),
             ("If the player does", OtherSubjectIf),
-            ("If you discard a card this way", EchoedDiscardIf),
-            ("If the player discards a card this way", EchoedDiscardIf),
+            ("If you pay", EchoedActionIf),
+            ("If you discard a card this way", EchoedActionIf),
+            ("If the player discards a card this way", EchoedActionIf),
         ] {
             let ir = parse(connector);
             let [same_payment, other_producer, other_reader] = ir.clauses.as_slice() else {
