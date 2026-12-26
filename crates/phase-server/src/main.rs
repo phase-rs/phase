@@ -34682,6 +34682,7 @@ mod issue_4548_full_create_tests {
 
     mod watch_admission {
         use super::*;
+        use seat_reducer::types::SeatMutation;
 
         fn watch_game(code: &str) -> ClientMessage {
             ClientMessage::SpectatorJoin {
