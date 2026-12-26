@@ -230,6 +230,9 @@ pub fn analyze_land_plays_with_work(
         let enabled_now = if let Some(alternatives) = alternatives {
             let mut common = scan.enabled_now(&next, land)?;
             for alternative in alternatives {
+                if common.is_none() {
+                    break;
+                }
                 if scan.enabled_now(&alternative, land)? != common {
                     common = None;
                 }

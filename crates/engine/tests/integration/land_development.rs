@@ -454,8 +454,10 @@ fn thriving_bluff_castability_requires_agreement_across_entry_colors() {
         );
         assert_eq!(a.work.entry_simulations, 2);
         assert_eq!(a.work.continuation_submissions, 4);
-        assert_eq!(a.work.cast_probes, 5);
-        assert_eq!(a.work.cast_checks, 15);
+        // One probe for the Island. The Bluff's stop once two colors disagree.
+        let probes = if board == "Island" { 5 } else { 3 };
+        assert_eq!(a.work.cast_probes, probes);
+        assert_eq!(a.work.cast_checks, probes * 3);
     }
 }
 
