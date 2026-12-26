@@ -18,7 +18,7 @@ use engine::types::game_state::{
     ReplacementChoiceKind, ShardChoice, WaitingFor, ZoneDeparture,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaType;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -526,37 +526,44 @@ fn p1_leaves_while_p0_pays(runner: &mut GameRunner, spell: ObjectId) -> Vec<Game
 
 /// CR 800.4a + CR 701.68a: Soul Immolation costs "blight X". Vorinclex and Winding Constrictor
 /// both change how many counters P0 puts, and P0 is choosing which comes first when the spell's
-/// owner leaves. The payment goes with the spell: no counter is put.
+/// owner leaves. The payment goes with the spell: no counter is put. Vedalken Orrery ("You may cast
+/// spells as though they had flash.") allows it in P2's turn too.
 #[test]
 fn an_abandoned_spells_blight_puts_no_counters() {
-    let (mut runner, soul, permanents, _) = p0_may_cast_p1s_card(
-        "Soul Immolation",
-        P0,
-        &["Vorinclex, Monstrous Raider", "Winding Constrictor"],
-        &[],
-    );
-    announce(&mut runner, soul, CastPaymentMode::Auto);
-    let vorinclex = permanents[0];
-    runner
-        .act(GameAction::ChooseX { value: 1 })
-        .expect("X can be 1");
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![vorinclex],
-        })
-        .expect("P0 may blight Vorinclex");
-    let events = p1_leaves_while_p0_pays(&mut runner, soul);
-    assert!(!events
-        .iter()
-        .any(|event| matches!(event, GameEvent::CounterAdded { .. })));
-    for id in permanents {
-        assert!(runner.state().objects[&id]
-            .counters(Reader::Outside)
-            .is_empty());
+    for turn in [P0, P2] {
+        let (mut runner, soul, permanents, _) = p0_may_cast_p1s_card(
+            "Soul Immolation",
+            turn,
+            &[
+                "Vorinclex, Monstrous Raider",
+                "Winding Constrictor",
+                "Vedalken Orrery",
+            ],
+            &[],
+        );
+        announce(&mut runner, soul, CastPaymentMode::Auto);
+        let vorinclex = permanents[0];
+        runner
+            .act(GameAction::ChooseX { value: 1 })
+            .expect("X can be 1");
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![vorinclex],
+            })
+            .expect("P0 may blight Vorinclex");
+        let events = p1_leaves_while_p0_pays(&mut runner, soul);
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, GameEvent::CounterAdded { .. })));
+        for id in permanents {
+            assert!(runner.state().objects[&id]
+                .counters(Reader::Outside)
+                .is_empty());
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 has priority");
     }
-    runner
-        .act(GameAction::PassPriority)
-        .expect("P0 has priority");
 }
 
 /// The same for a sacrifice. Kalitas and Rest in Peace would both exile the creature P0
@@ -784,23 +791,16 @@ fn a_mana_ability_for_an_abandoned_spell_is_finished() {
         unreachable!("P0 has two Bears and the Altar")
     };
     announce(&mut runner, rites, CastPaymentMode::Manual);
-    let select = |id| GameAction::SelectCards { cards: vec![id] };
-    let order = || GameAction::ChooseReplacement { index: 0 };
-    let color = || GameAction::ChooseManaColor {
-        choice: ManaChoice::SingleColor(ManaType::Red),
-        count: 1,
-    };
     let activate = GameAction::ActivateAbility {
         source_id: altar,
         ability_index: 0,
         payment_mode: CastPaymentMode::Auto,
     };
-    for action in [select(first), activate] {
+    for action in [GameAction::SelectCards { cards: vec![first] }, activate] {
         runner.act(action).expect("P0 is paying for Village Rites");
     }
 
-    let mut steps = vec![("PayCost", select(second)), ("ReplacementChoice", order())];
-    steps.push(("ChooseManaColor", color()));
+    let steps = altar_steps(second);
     for left_at in 0..steps.len() {
         let mut runner = GameRunner::from_state(runner.state().clone());
         for (index, (prompt, action)) in steps.iter().enumerate() {
@@ -826,68 +826,472 @@ fn a_mana_ability_for_an_abandoned_spell_is_finished() {
 
 /// Etali, Primal Conqueror: "When Etali enters, each player exiles cards from the top of their
 /// library until they exile a nonland card. You may cast any number of spells from among the
-/// nonland cards exiled this way without paying their mana costs." P1 leaves while P0 is casting
-/// theirs. The ability is still resolving (CR 608.2g), so nobody has priority yet: P0 may cast P2's
-/// card, and then the ability is done.
-#[test]
-fn the_other_offered_spells_can_still_be_cast() {
+/// nonland cards exiled this way without paying their mana costs." The ability is resolving, and
+/// P0 is asked which spell to cast next.
+struct EtalisOffer {
+    runner: GameRunner,
+    /// P1's card.
+    spell: ObjectId,
+    /// The last player's Shivan Dragon.
+    dragon: ObjectId,
+    /// What P0 controls besides Etali.
+    permanents: Vec<ObjectId>,
+}
+
+fn etali_offers(players: u8, spell: &str, permanents: &[&str], opposing: &[&str]) -> EtalisOffer {
     let db = shared_card_db().expect("the integration card fixture is committed");
-    let mut scenario = GameScenario::new_n_player(3, 42);
+    let mut scenario = GameScenario::new_n_player(players, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let etali = scenario.add_real_card(P0, "Etali, Primal Conqueror", Zone::Hand, db);
-    for _ in 0..7 {
-        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 7],
+    );
+    let permanents = permanents
+        .iter()
+        .map(|name| scenario.add_real_card(P0, name, Zone::Battlefield, db))
+        .collect();
+    for name in opposing {
+        scenario.add_real_card(P2, name, Zone::Battlefield, db);
     }
-    for player in [P0, P1, P2] {
+    for player in (0..players).map(PlayerId) {
         scenario.add_real_card(player, "Forest", Zone::Library, db);
     }
-    let charm = scenario.add_real_card(P1, "Izzet Charm", Zone::Library, db);
-    let dragon = scenario.add_real_card(P2, "Shivan Dragon", Zone::Library, db);
+    let spell = scenario.add_real_card(P1, spell, Zone::Library, db);
+    let dragon = scenario.add_real_card(PlayerId(players - 1), "Shivan Dragon", Zone::Library, db);
     let mut runner = scenario.build();
     runner.cast(etali).commit();
-    let offered = |state: &GameState| {
-        matches!(
-            state.waiting_for,
-            WaitingFor::CastOffer {
-                player: P0,
-                kind: CastOfferKind::FreeCastWindow { .. }
-            }
-        )
-    };
-    for _ in 0..12 {
-        if offered(runner.state()) {
+    for _ in 0..16 {
+        if is_offered(runner.state(), dragon) {
             break;
         }
         runner
             .act(GameAction::PassPriority)
             .expect("Etali resolves, then its ability");
     }
-    let cast = |id| GameAction::FreeCastWindowChoice {
-        selection: Some(id),
-    };
-    runner.act(cast(charm)).expect("P0 may cast the Charm");
+    assert!(is_offered(runner.state(), spell), "reach: Etali offers it");
+    EtalisOffer {
+        runner,
+        spell,
+        dragon,
+        permanents,
+    }
+}
+
+/// Whether P0 is being asked which offered spell to cast next, and may choose `card`.
+fn is_offered(state: &GameState, card: ObjectId) -> bool {
+    matches!(
+        &state.waiting_for,
+        WaitingFor::CastOffer {
+            player: P0,
+            kind: CastOfferKind::FreeCastWindow { candidates, .. }
+        } if candidates.contains(&card)
+    )
+}
+
+fn cast_offered(card: ObjectId) -> GameAction {
+    GameAction::FreeCastWindowChoice {
+        selection: Some(card),
+    }
+}
+
+/// CR 608.2g: Etali's ability is still resolving, so nobody has priority yet. P0 may cast the
+/// Dragon but no longer P1's card, and then the ability is done.
+fn the_dragon_can_still_be_cast(runner: &GameRunner, spell: ObjectId, dragon: ObjectId) {
+    assert!(left_the_game(runner.state(), spell));
+    assert!(
+        is_offered(runner.state(), dragon),
+        "P0 is asked again, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().resolution_stack.is_empty(),
+        "what outlived the cast is done"
+    );
+    let mut runner = saved_and_restored(runner);
+    assert!(
+        runner.act(cast_offered(spell)).is_err(),
+        "P1's card is gone"
+    );
+    runner
+        .act(cast_offered(dragon))
+        .expect("P0 may cast the Dragon");
+    runner.advance_until_stack_empty();
+    let state = runner.state();
+    assert_eq!(state.objects[&dragon].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&dragon].controller, P0);
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+}
+
+/// P1 leaves while P0 is choosing modes for their card.
+#[test]
+fn the_other_offered_spells_can_still_be_cast() {
+    let EtalisOffer {
+        mut runner,
+        spell: charm,
+        dragon,
+        ..
+    } = etali_offers(3, "Izzet Charm", &[], &[]);
+    runner
+        .act(cast_offered(charm))
+        .expect("P0 may cast the Charm");
     assert_eq!(
         runner.state().waiting_for.variant_name(),
         "ModeChoice",
         "reach: P0 is casting the Charm"
     );
-
     runner
         .act(GameAction::Concede { player_id: P1 })
         .expect("a player may concede at any time");
-    assert!(left_the_game(runner.state(), charm));
+    the_dragon_can_still_be_cast(&runner, charm, dragon);
+}
+
+/// The questions Phyrexian Altar's "Sacrifice a creature: Add one mana of any color." asks P0,
+/// each with its answer, when P2 controls Kalitas and Rest in Peace.
+fn altar_steps(sacrificed: ObjectId) -> [(&'static str, GameAction); 3] {
+    [
+        (
+            "PayCost",
+            GameAction::SelectCards {
+                cards: vec![sacrificed],
+            },
+        ),
+        (
+            "ReplacementChoice",
+            GameAction::ChooseReplacement { index: 0 },
+        ),
+        (
+            "ChooseManaColor",
+            GameAction::ChooseManaColor {
+                choice: ManaChoice::SingleColor(ManaType::Red),
+                count: 1,
+            },
+        ),
+    ]
+}
+
+/// P0 casts the offered Izzet Charm for its draw mode. Thalia, Guardian of Thraben ("Noncreature
+/// spells cost {1} more to cast.") makes them pay, and they begin to activate Phyrexian Altar.
+fn paying_thalias_tax_with_the_altar(players: u8) -> EtalisOffer {
+    let mut offer = etali_offers(
+        players,
+        "Izzet Charm",
+        &["Runeclaw Bear", "Phyrexian Altar"],
+        &[
+            "Thalia, Guardian of Thraben",
+            "Kalitas, Traitor of Ghet",
+            "Rest in Peace",
+        ],
+    );
+    let altar = offer.permanents[1];
+    for action in [
+        cast_offered(offer.spell),
+        GameAction::SelectModes { indices: vec![2] },
+        GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    ] {
+        offer.runner.act(action).expect("P0 is casting the Charm");
+    }
+    offer
+}
+
+/// CR 605.3b + CR 608.2g: P0 finishes the activation of Phyrexian Altar, once, though the spell it
+/// was to pay for left with P1 at one of its steps. Then Etali's ability goes on.
+#[test]
+fn the_offer_goes_on_after_the_mana_ability_for_the_abandoned_spell() {
+    let EtalisOffer {
+        runner,
+        spell: charm,
+        dragon,
+        permanents,
+    } = paying_thalias_tax_with_the_altar(3);
+    let bear = permanents[0];
+    let steps = altar_steps(bear);
+    for left_at in 0..steps.len() {
+        let mut runner = GameRunner::from_state(runner.state().clone());
+        for (index, (prompt, action)) in steps.iter().enumerate() {
+            assert_eq!(runner.state().waiting_for.variant_name(), *prompt, "reach");
+            if index == left_at {
+                runner
+                    .act(GameAction::Concede { player_id: P1 })
+                    .expect("a player may concede at any time");
+                assert!(left_the_game(runner.state(), charm));
+                assert_eq!(
+                    runner.state().waiting_for.variant_name(),
+                    *prompt,
+                    "P0 is still activating the Altar"
+                );
+                runner = saved_and_restored(&runner);
+            }
+            runner.act(action.clone()).expect("the activation goes on");
+        }
+        let state = runner.state();
+        assert_eq!(state.objects[&bear].zone, Zone::Exile);
+        assert_eq!(state.players[usize::from(P0.0)].mana_pool.total(), 1);
+        the_dragon_can_still_be_cast(&runner, charm, dragon);
+    }
+}
+
+/// CR 605.4a: the same for a triggered mana ability. P0 taps the Mountain for Thalia's tax, and
+/// P2's Overabundance ("Whenever a player taps a land for mana, that player adds one mana of any
+/// type that land produced, and this enchantment deals 1 damage to the player.") triggers. P1
+/// leaves while P0 is asked whether Torbran or Furnace of Rath changes that damage first.
+#[test]
+fn the_offer_goes_on_after_the_triggered_mana_ability_for_the_abandoned_spell() {
+    let EtalisOffer {
+        mut runner,
+        spell: charm,
+        dragon,
+        ..
+    } = etali_offers(
+        3,
+        "Izzet Charm",
+        &["Mountain"],
+        &[
+            "Thalia, Guardian of Thraben",
+            "Overabundance",
+            "Furnace of Rath",
+            "Torbran, Thane of Red Fell",
+        ],
+    );
+    for action in [
+        cast_offered(charm),
+        GameAction::SelectModes { indices: vec![2] },
+        GameAction::Concede { player_id: P1 },
+    ] {
+        runner.act(action).expect("P0 is casting the Charm");
+    }
     assert!(
-        offered(runner.state()),
-        "P0 is asked again, got {:?}",
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P0, .. }
+        ),
+        "P0 is still asked, got {:?}",
         runner.state().waiting_for
     );
     let mut runner = saved_and_restored(&runner);
-    assert!(runner.act(cast(charm)).is_err(), "the Charm is gone");
-    runner.act(cast(dragon)).expect("P0 may cast the Dragon");
-    runner.advance_until_stack_empty();
+    let before = runner.life(P0);
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("P0 orders the replacement effects");
+    assert!(runner.life(P0) < before);
+    let pool = &runner.state().players[usize::from(P0.0)].mana_pool;
+    assert_eq!(pool.total(), 2);
+    the_dragon_can_still_be_cast(&runner, charm, dragon);
+}
+
+/// With these, a creature that pays for a spell gives P2 a question. Kalitas exiles it and P2
+/// creates a Zombie, and P2 chooses whether Chatterfang ("those tokens plus that many 1/1 green
+/// Squirrel creature tokens") or Divine Visitation ("that many 4/4 white Angel creature tokens")
+/// changes that first.
+const P2S_TOKENS: &[&str] = &[
+    "Kalitas, Traitor of Ghet",
+    "Chatterfang, Squirrel General",
+    "Divine Visitation",
+];
+
+/// P0 sacrifices the Bear to P1's Village Rites, and P1 leaves. The sacrifice was made, so what the
+/// replacement effects do with it outlives the spell.
+fn p1_leaves_while_p2_orders_their_tokens(runner: &mut GameRunner, bear: ObjectId) {
+    runner
+        .act(GameAction::SelectCards { cards: vec![bear] })
+        .expect("P0 may sacrifice the Bear");
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("a player may concede at any time");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P2, .. }
+        ),
+        "P2 is still asked, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().objects[&bear].zone, Zone::Exile, "reach");
+}
+
+fn p2s_tokens(state: &GameState) -> usize {
+    state
+        .objects
+        .values()
+        .filter(|object| object.is_token && object.controller == P2)
+        .count()
+}
+
+/// CR 608.2g: Etali's ability goes on once P2 has the tokens.
+#[test]
+fn the_offer_goes_on_after_a_replacement_effect_is_done() {
+    let EtalisOffer {
+        mut runner,
+        spell: rites,
+        dragon,
+        permanents,
+    } = etali_offers(3, "Village Rites", &["Runeclaw Bear"], P2S_TOKENS);
+    runner
+        .act(cast_offered(rites))
+        .expect("P0 may cast Village Rites");
+    p1_leaves_while_p2_orders_their_tokens(&mut runner, permanents[0]);
+    let mut runner = saved_and_restored(&runner);
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("P2 orders the replacement effects");
+    assert_eq!(p2s_tokens(runner.state()), 2);
+    the_dragon_can_still_be_cast(&runner, rites, dragon);
+}
+
+/// The payment that is still waiting on a replacement choice goes with the spell, and the offer
+/// goes on at once.
+#[test]
+fn the_offer_goes_on_when_the_abandoned_spells_blight_is_not_paid() {
+    let EtalisOffer {
+        mut runner,
+        spell: soul,
+        dragon,
+        permanents,
+    } = etali_offers(
+        3,
+        "Soul Immolation",
+        &["Vorinclex, Monstrous Raider", "Winding Constrictor"],
+        &[],
+    );
+    for action in [
+        cast_offered(soul),
+        GameAction::ChooseX { value: 1 },
+        GameAction::SelectCards {
+            cards: vec![permanents[0]],
+        },
+    ] {
+        runner.act(action).expect("P0 is casting Soul Immolation");
+    }
+    assert_eq!(
+        runner.state().waiting_for.variant_name(),
+        "ReplacementChoice",
+        "reach: P0 orders the replacement effects"
+    );
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("a player may concede at any time");
+    assert!(runner.state().objects[&permanents[0]]
+        .counters(Reader::Outside)
+        .is_empty());
+    the_dragon_can_still_be_cast(&runner, soul, dragon);
+}
+
+/// CR 117.3c: P0 cast P1's card from priority in P2's turn. After whatever outlived the cast, P0
+/// has priority again, not the active player.
+#[test]
+fn p0_has_priority_after_what_outlived_the_cast() {
+    let (mut runner, rites, permanents, _) =
+        p0_may_cast_p1s_card("Village Rites", P2, &["Runeclaw Bear"], P2S_TOKENS);
+    announce(&mut runner, rites, CastPaymentMode::Auto);
+    p1_leaves_while_p2_orders_their_tokens(&mut runner, permanents[0]);
+    let mut runner = saved_and_restored(&runner);
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("P2 orders the replacement effects");
+    assert_eq!(p2s_tokens(runner.state()), 2);
     let state = runner.state();
-    assert_eq!(state.objects[&dragon].zone, Zone::Battlefield);
-    assert_eq!(state.objects[&dragon].controller, P0);
+    assert!(state.stack.is_empty());
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(state.priority_player, P0);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 has priority");
+}
+
+/// Whoever else leaves before the mana ability is finished, the game goes on. The caster takes the
+/// rest of Etali's ability along; without P2, P0 may still cast P3's Dragon.
+#[test]
+fn a_second_departure_does_not_strand_the_offer() {
+    let offer = paying_thalias_tax_with_the_altar(4);
+    let steps = altar_steps(offer.permanents[0]);
+    for (second, prompt_ends) in [(P0, true), (P2, false)] {
+        let mut runner = GameRunner::from_state(offer.runner.state().clone());
+        for (_, action) in &steps[..2] {
+            runner.act(action.clone()).expect("the activation goes on");
+        }
+        for player_id in [P1, second] {
+            runner
+                .act(GameAction::Concede { player_id })
+                .expect("a player may concede at any time");
+        }
+        let mut runner = saved_and_restored(&runner);
+        if prompt_ends {
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player != P0),
+                "got {:?}",
+                runner.state().waiting_for
+            );
+            assert!(runner.state().stack.is_empty());
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the game goes on");
+        } else {
+            runner
+                .act(steps[2].1.clone())
+                .expect("P0 still chooses the color");
+            the_dragon_can_still_be_cast(&runner, offer.spell, offer.dragon);
+        }
+    }
+}
+
+/// Villainous Wealth: "Target opponent exiles the top X cards of their library. You may cast any
+/// number of spells with mana value X or less from among them without paying their mana costs."
+/// All of them were P1's. The spell itself is P0's, so it finishes resolving and is put into the
+/// graveyard (CR 608.2n), but only after the mana ability.
+#[test]
+fn the_offering_spell_finishes_after_the_mana_ability() {
+    let db = shared_card_db().expect("the integration card fixture is committed");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let wealth = scenario.add_real_card(P0, "Villainous Wealth", Zone::Hand, db);
+    for land in ["Swamp", "Forest", "Island", "Swamp", "Swamp", "Swamp"] {
+        scenario.add_real_card(P0, land, Zone::Battlefield, db);
+    }
+    let bear = scenario.add_real_card(P0, "Runeclaw Bear", Zone::Battlefield, db);
+    let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+    scenario.add_real_card(P2, "Thalia, Guardian of Thraben", Zone::Battlefield, db);
+    for player in [P0, P2] {
+        scenario.add_real_card(player, "Forest", Zone::Library, db);
+    }
+    scenario.add_real_card(P1, "Forest", Zone::Library, db);
+    let charm = scenario.add_real_card(P1, "Izzet Charm", Zone::Library, db);
+    let mut runner = scenario.build();
+    runner.cast(wealth).x(2).target_player(P1).commit();
+    for _ in 0..4 {
+        if is_offered(runner.state(), charm) {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("Villainous Wealth resolves");
+    }
+    for action in [
+        cast_offered(charm),
+        GameAction::SelectModes { indices: vec![2] },
+        GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+        GameAction::SelectCards { cards: vec![bear] },
+        GameAction::Concede { player_id: P1 },
+    ] {
+        runner.act(action).expect("P0 is casting the Charm");
+    }
+    assert!(left_the_game(runner.state(), charm));
+    assert_eq!(runner.state().objects[&wealth].zone, Zone::Stack);
+    let mut runner = saved_and_restored(&runner);
+    let color = GameAction::ChooseManaColor {
+        choice: ManaChoice::SingleColor(ManaType::Red),
+        count: 1,
+    };
+    runner.act(color).expect("P0 finishes the activation");
+    let state = runner.state();
+    assert_eq!(state.objects[&wealth].zone, Zone::Graveyard);
     assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
 }
 

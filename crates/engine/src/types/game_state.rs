@@ -13934,6 +13934,27 @@ pub struct PendingResolutionCompletion {
     pub final_cast: Option<ObjectId>,
 }
 
+/// CR 800.4a: a cast whose card left the game with its owner, while its caster plays on. If a
+/// question outlives the cast (the mana ability being activated for it, CR 605.3b, or what a
+/// replacement effect does with an object that paid for it), this waits until that is done.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AbandonedCast {
+    pub caster: PlayerId,
+    pub card: ObjectId,
+    pub owed: AbandonedCastDebt,
+}
+
+/// What happens where an [`AbandonedCast`] would have ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum AbandonedCastDebt {
+    /// CR 117.3c: the caster had priority when they began the cast, and has it again.
+    Priority,
+    /// CR 608.2g: a resolving effect offered the card. The offer is settled as one that was not
+    /// taken up, and the resolution goes on.
+    Offer(Box<crate::types::ability::ResolutionCastCleanup>),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LibrarySearchDeliveryResume {
@@ -42005,6 +42026,10 @@ declare_game_state! {
     /// that spell's cast triggers into the same deferred ordering batch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_resolution_completion: Option<PendingResolutionCompletion>,
+    /// CR 800.4a: the cast that ended because its card left with its owner, until what
+    /// outlived it is done (`engine::settle_abandoned_cast_if_due`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) abandoned_cast: Option<Box<AbandonedCast>>,
     /// CR 107.3i: the X announced for an in-flight COST, keyed by the object whose cost
     /// it is. CR 107.3i: "Normally, all instances of X on an object have the same value
     /// at any given time" — so a triggered ability of that SAME object which fires
@@ -48028,6 +48053,18 @@ impl GameState {
         self.pending_combat_lifelink.is_some()
     }
 
+    /// CR 800.4a: whether everything that outlived an [`AbandonedCast`] is done: no mana ability
+    /// is being activated (CR 605.3b), and the replacement effects of the cast's costs have done
+    /// all they do. What the cast owes then comes before the rest of the resolution the cast was
+    /// part of.
+    pub(crate) fn abandoned_cast_is_due(&self) -> bool {
+        self.abandoned_cast.is_some()
+            && matches!(self.waiting_for, WaitingFor::Priority { .. })
+            && !self.withholds_priority()
+            && self.pending_replacement.is_none()
+            && !self.resolution_stack.holds_replacement_work()
+    }
+
     /// CR 601.2: The cast or activation announcement currently in flight, if
     /// any, read from whichever typed [`PendingCastOwner`] holds it, provided
     /// that owner is eligible at the current prompt (see
@@ -48136,8 +48173,9 @@ impl GameState {
     /// external `GameState::pending_cast`: the `ManaPayment` family, Assist
     /// (CR 702.132a), `DistributeAmong` (CR 601.2d), a nested mana ability's
     /// continuation prompt whose activation returns to the cast's payment
-    /// (CR 601.2g + CR 605.3b), or a mana ability's paused cost parked in a
-    /// typed root whose activation chain returns to that payment.
+    /// (CR 601.2g + CR 605.3b), a mana ability's paused cost parked in a
+    /// typed root whose activation chain returns to that payment, or the
+    /// replacement choice for a blight cost's counters (CR 701.68a + CR 616.1).
     fn prompt_continues_external_pending_cast(&self) -> bool {
         self.waiting_for.has_pending_cast()
             || matches!(
@@ -48150,7 +48188,12 @@ impl GameState {
                 .waiting_for
                 .continued_mana_ability()
                 .is_some_and(PendingManaAbility::resumes_pending_cast)
-            || (self.cost_root_child_prompt_open() && self.parked_mana_cost_resumes_pending_cast())
+            || (self.cost_root_child_prompt_open()
+                && (self.parked_mana_cost_resumes_pending_cast()
+                    || self
+                        .pending_cast
+                        .as_ref()
+                        .is_some_and(|pending| pending.blight_in_flight.is_some())))
     }
 
     /// A typed cost root parks behind the prompt its paused cost opened; once
@@ -53507,6 +53550,7 @@ impl GameState {
             resolving_stack_object: None,
             resolving_stack_metadata: None,
             pending_resolution_completion: None,
+            abandoned_cast: None,
             resolution_source_relatch: None,
             current_trigger_events: Vec::new(),
             last_discover_value: None,
@@ -58380,6 +58424,7 @@ impl GameState {
             resolving_stack_object: _,
             resolving_stack_metadata: _,
             pending_resolution_completion: _,
+            abandoned_cast: _,
             lki_copiable_values: _,
             linked_exile_lki: _,
             cost_payment_failed_flag: _,
@@ -59931,6 +59976,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // — a companion to the live carrier, cleared whenever it settles.
         resolving_stack_metadata: _,
         pending_resolution_completion: _,
+        abandoned_cast: _,
         current_trigger_events: _,
         stack_trigger_event_batches: _,
         stack_trigger_firings: _,
@@ -60582,6 +60628,7 @@ impl PartialEq for GameState {
             && self.spell_cast_reversal == other.spell_cast_reversal
             && self.activation_reversal == other.activation_reversal
             && self.pending_resolution_completion == other.pending_resolution_completion
+            && self.abandoned_cast == other.abandoned_cast
             && self.resolving_spell_final_part == other.resolving_spell_final_part
             && self.resolving_stack_outcome == other.resolving_stack_outcome
             && self.resolution_coin_flip == other.resolution_coin_flip

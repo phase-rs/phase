@@ -2481,6 +2481,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // hidden card and target context. The projected WaitingFor is the only
     // viewer-facing interaction surface.
     filtered.pending_deferred_life_cost_resume = None;
+    // An abandoned cast's offer names the other offered cards and its server-only receipts.
+    filtered.abandoned_cast = None;
     // CR 605.4a: The triggered-mana continuation is trusted persistence
     // authority. Its pending context can carry hidden object identities,
     // last-known source snapshots, controller-only event batches, chosen

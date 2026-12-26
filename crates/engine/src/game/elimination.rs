@@ -6,10 +6,11 @@ use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
-    ActiveSearchDecisionAuthority, CastingVariant, CostResume, EventLosses, GameEnd, GameState,
-    LeavingGameDeparture, PayCostKind, PayableResource, PendingCast, PendingCastOwner,
-    PendingCostMoveResume, PendingDiscardForCostResume, PendingSacrificeCostCompletion,
-    SpellAlternativeCostElection, StackEntryKind, WaitingFor, ZoneDeparture,
+    AbandonedCast, AbandonedCastDebt, ActiveSearchDecisionAuthority, CastingVariant, CostResume,
+    EventLosses, GameEnd, GameState, LeavingGameDeparture, PayCostKind, PayableResource,
+    PendingCast, PendingCastOwner, PendingCostMoveResume, PendingDiscardForCostResume,
+    PendingSacrificeCostCompletion, SpellAlternativeCostElection, StackEntryKind, WaitingFor,
+    ZoneDeparture,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchPhase;
@@ -333,6 +334,22 @@ fn abandon_pending_casts(
         state.set_waiting_for(WaitingFor::Priority { player });
     }
     caster_returned
+}
+
+/// CR 800.4a: `cast` was under way before the departure. If its card left with its owner and its
+/// caster plays on, what the cast owes is parked until every question that outlived it is
+/// answered (`engine::settle_abandoned_cast_if_due`). A caster who is back at priority already
+/// (`caster_returned`) is owed nothing more, unless the card was offered (CR 608.2g).
+///
+/// A caster who left is owed nothing, also when their card left first.
+fn park_abandoned_cast(state: &mut GameState, cast: AbandonedCast, caster_returned: bool) {
+    let owed = match cast.owed {
+        AbandonedCastDebt::Priority => !caster_returned,
+        AbandonedCastDebt::Offer(_) => true,
+    };
+    if owed && !state.objects.contains_key(&cast.card) {
+        state.abandoned_cast = Some(Box::new(cast));
+    }
 }
 
 /// Preserve the completed prefix of a replacement-paused resolution sacrifice
@@ -939,11 +956,11 @@ pub(crate) fn eliminate_players(
     // that player's own sweep.
     let mut leave_nodes: Vec<(PlayerId, RulesExecutionNodeRef)> = Vec::new();
     // CR 117.3c + CR 608.2g: who has priority again if this departure ends the
-    // play under way, and, for a cast a resolving effect offered, what settles
-    // the offer. Read while the spell's card, whose permission tells the two
-    // apart, is still in the game.
+    // play under way, and what a cast that ends owes. Read while the spell's
+    // card, whose permission tells a cast from priority from one a resolving
+    // effect offered, is still in the game.
     let announcer = super::casting::interrupted_play_recipient(state);
-    let mut offered_cast = super::casting::resolution_cast_under_way(state);
+    let cast_under_way = super::casting::cast_under_way(state);
     let mut abandoned_announcement = DepartureResume::Settled;
     // Departure order: each listed living player in seat order, then the
     // teammates it folds in.
@@ -1185,13 +1202,22 @@ pub(crate) fn eliminate_players(
                 announcer,
                 events,
             );
-            offered_cast = offered_cast.filter(|_| caster_returned);
+            if let Some(cast) = cast_under_way {
+                park_abandoned_cast(state, cast, caster_returned);
+            }
             if caster_returned && announcer.is_some() {
                 // CR 117.5 + CR 704.3: a player receives priority again, so state-based
                 // actions and waiting triggers are owed first.
                 abandoned_announcement = DepartureResume::AnnouncementTail {
                     events_from: events.len(),
                 };
+            }
+            if state
+                .abandoned_cast
+                .as_ref()
+                .is_some_and(|cast| !players::is_alive(state, cast.caster))
+            {
+                state.abandoned_cast = None;
             }
             retire_suppressors_of_controlled_sources_that_left(state, &leaving_set);
         }
@@ -1996,37 +2022,12 @@ pub(crate) fn eliminate_players(
             }
         }
 
-        // CR 800.4a + CR 608.2g: a card a resolving effect offered to a player who is
-        // still in the game left with its owner before it was cast. The offer is settled
-        // as one that was not taken up: the player may still cast what else is offered,
-        // and then the resolution goes on.
-        if let Some((caster, card, cleanup)) = offered_cast {
-            let offer_event_start = events.len();
-            match super::engine_resolution_choices::abort_resolution_cast(
-                state, caster, card, cleanup, events,
-            ) {
-                Ok(waiting_for) => {
-                    state.set_waiting_for(waiting_for);
-                    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-                        resume = DepartureResume::ResolutionTail;
-                    }
-                }
-                Err(error) => {
-                    tracing::error!(%error, "an offered cast was not settled after its card left");
-                    debug_assert!(
-                        false,
-                        "an offered cast was not settled after its card left: {error}"
-                    );
-                }
-            }
-            if departure_triggers == DepartureTriggers::CollectedByDeparture {
-                super::triggers::collect_unclaimed_triggers_into_deferred(
-                    state,
-                    events,
-                    offer_event_start,
-                    None,
-                );
-            }
+        // CR 608.2g: the caller settles the offer the abandoned cast owes, unless a question
+        // outlived the cast.
+        if state.abandoned_cast.is_some()
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        {
+            resume = DepartureResume::ResolutionTail;
         }
 
         // CR 805.10b + CR 800.4a: staged shares die with their owners, and
@@ -5539,6 +5540,7 @@ pub(super) fn retire_game_resolution(state: &mut GameState) {
     state.pending_paradigm_remaining_offers = None;
     state.un_actions.pending_offers.clear();
     state.un_actions.gotcha_offers.clear();
+    state.abandoned_cast = None;
     let resolution_live =
         state.resolving_stack_entry.is_some() || !state.resolution_stack.is_empty();
     if !resolution_live {

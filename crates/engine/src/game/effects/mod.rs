@@ -2138,7 +2138,10 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
     // CR 601.2h + CR 605.3b + CR 608.2c: a parked counter-cost root whose
     // replacement subtree has retired resumes before any further resolution
     // work; every frame left on top of it is outer work.
-    if state.counter_cost_root_is_due() || state.outside_game_entry_resume_is_due() {
+    if state.counter_cost_root_is_due()
+        || state.outside_game_entry_resume_is_due()
+        || state.abandoned_cast_is_due()
+    {
         return;
     }
     counters::drain_pending_counter_moves(state, events);
@@ -2559,7 +2562,7 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
     // CR 601.2h + CR 605.3b + CR 608.2c: a parked counter-cost root whose
     // replacement subtree has retired resumes before any further resolution
     // work; every frame left on top of it is outer work.
-    if state.counter_cost_root_is_due() {
+    if state.counter_cost_root_is_due() || state.abandoned_cast_is_due() {
         return;
     }
     // CR 701.38d: Resume per-ballot vote iteration after an interactive
@@ -2965,7 +2968,10 @@ pub(crate) fn resume_resolution_frames(state: &mut GameState, events: &mut Vec<G
     // CR 601.2h + CR 605.3b + CR 608.2c: a parked counter-cost root whose
     // replacement subtree has retired resumes before any further resolution
     // work; every frame left on top of it is outer work.
-    if state.counter_cost_root_is_due() || state.outside_game_entry_resume_is_due() {
+    if state.counter_cost_root_is_due()
+        || state.outside_game_entry_resume_is_due()
+        || state.abandoned_cast_is_due()
+    {
         return;
     }
 
