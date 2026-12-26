@@ -457,9 +457,12 @@ describe("commit-owned cast and arrival", () => {
     act(() => castArcs().at(-1)?.onComplete());
   });
 
-  it.each([2, 4])("forwards the shared slot for %i landings to WebGL and its Classic fallback", (count) => {
+  it.each([2, 3, 4].flatMap((count) => [
+    { count, style: "webgl" as const },
+    { count, style: "classic" as const },
+  ]))("routes $count landings in $style mode", ({ count, style }) => {
     layer.supported = true;
-    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", cardAnimationStyle: "webgl" });
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", cardAnimationStyle: style });
     const ids = Array.from({ length: count }, (_, index) => X + index);
     const before = ids.map((id) => gameObjectFactory.withId(id).named("Forest").inHand()
       .params({ incarnation: 3, display_visible_to_viewer: true }).build());
@@ -485,6 +488,17 @@ describe("commit-owned cast and arrival", () => {
       act(() => takeCardLanding(id, 4, generation, 1, surface));
     }
     expect(growWarm.warm).not.toHaveBeenCalled();
+    if (style === "classic") {
+      expect(overlayCanvas()).toBeNull();
+      for (const id of ids) {
+        const arc = castArcs().find(({ board }) => board.objectId === id);
+        expect(arc?.board.timing?.skipGrow).toBe(true);
+        act(() => arc?.onComplete());
+      }
+      expect(layer.present).not.toHaveBeenCalled();
+      expect(overlayCanvas()).toBeNull();
+      return;
+    }
     const offers = layer.present.mock.calls;
     expect(offers).toHaveLength(count);
     for (const [offer, fallback] of offers) {

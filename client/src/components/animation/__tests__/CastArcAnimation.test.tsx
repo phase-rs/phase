@@ -584,6 +584,7 @@ it("holds only GROW_LATE_LOOK_MS more after a late first look", () => {
 });
 
 it.each([2, 3, 4])("flies %i Classic arrivals on main's path and release clock", (count) => {
+  expect([BOARD_LAND_MS, BOARD_LAND_PRESS_MS]).toEqual([280, 110]);
   growMock.create.mockReturnValue(makeGrowTile("wait").tile);
   const { advance } = frames();
   const complete = vi.fn();
@@ -785,14 +786,16 @@ it("finishes the ordinary Classic arc when grow goes stale before the hidden-han
   render(<CastArcAnimation snapshot={null} mode="resolve-permanent" onComplete={onComplete}
     board={growBoard(undefined, SNAPSHOT)} />);
   const face = loadedFace();
-  const arrival = face.parentElement!;
   const shell = face.closest<HTMLElement>("[data-board-card-flight]")!;
+  const [arrival, departure] = Array.from(shell.firstElementChild!.children) as HTMLElement[];
+  expect(arrival).toContainElement(face);
 
   advance(0);
   advance(BOARD_LAND_MS * 0.25);
   expect(growMock.create).toHaveBeenCalledWith(7, face, 45);
   expect(fake.paint).not.toHaveBeenCalled();
   expect(arrival.style.visibility).toBe("hidden");
+  expect(departure.style.visibility).toBe("inherit");
   const beforeFlip = shell.style.transform;
 
   fake.setPaintResult("stale");
@@ -802,6 +805,7 @@ it("finishes the ordinary Classic arc when grow goes stale before the hidden-han
   expect(onComplete).not.toHaveBeenCalled();
   expect(shell.style.visibility).toBe("visible");
   expect(arrival.style.visibility).toBe("inherit");
+  expect(departure.style.visibility).toBe("hidden");
   expect(shell.style.transform).not.toBe(beforeFlip);
 
   const end = BOARD_LAND_MS + BOARD_LAND_PRESS_MS;

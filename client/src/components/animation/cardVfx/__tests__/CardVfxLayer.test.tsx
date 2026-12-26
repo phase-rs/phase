@@ -1942,6 +1942,59 @@ describe("CardVfxLayer landing dust", () => {
     expect(canvas().style.visibility).toBe("hidden");
   });
 
+  it.each([2, 3, 4])("raises one ordinary dust cloud per landing at release for a batch of %i", async (count) => {
+    const { present } = await readyLayer();
+    const ids = Array.from({ length: count }, (_, index) => X + index);
+    const name = "Colossal Dreadmaw";
+    act(() => {
+      useGameStore.setState({
+        gameState: buildGameState({
+          players: buildPlayers([0, 1]),
+          objects: buildObjectMap(...ids.map((id) => gameObjectFactory.withId(id).controlledBy(0).build())),
+          derived: { mana_values: Object.fromEntries(ids.map((id) => [id, 6])) },
+        }),
+      });
+    });
+    const leaveAtMs = performance.now() + 4 * FRAME_MS;
+    const landings = ids.map((id) => {
+      const timing: BoardFlightTiming = { leaveAtMs, skipGrow: true };
+      const landing = committedBoard(
+        spec(id, { ...RESOLVE, from: "Hand" }, { startFace: face(id, name), endFace: face(id, name) }, 0),
+        "resolve-permanent",
+      );
+      return { ...landing, timing };
+    });
+    commitEngine();
+    canvas().getBoundingClientRect = () => new DOMRect(10, 20, 800, 600);
+    const fallbacks = landings.map(({ flight, timing }) => present({
+      ...flight,
+      board: { ...flight.board, timing },
+    }));
+    await frames(2);
+    const loaders = faceLoaders(name);
+    expect(loaders.length).toBeGreaterThan(0);
+    await act(async () => {
+      for (const loader of loaders) fireEvent.load(loader);
+    });
+    await frames(2);
+    const drawnFlights = last(flightRenders())?.children?.filter((child) => child.name === "card-flight" && child.visible);
+    expect(drawnFlights).toHaveLength(count);
+    for (const { timing } of landings) expect(timing.startedAtMs).toBe(leaveAtMs);
+
+    await frames(RELEASE_FRAME - 1);
+    expect(noDustSeen()).toBe(true);
+    for (const { complete } of landings) expect(complete).not.toHaveBeenCalled();
+
+    await frames(1);
+    for (const { complete } of landings) expect(complete).toHaveBeenCalledTimes(1);
+    for (const fallback of fallbacks) expect(fallback).not.toHaveBeenCalled();
+    expect(visibleDust(last(calls("render")))).toHaveLength(count);
+    expect(dustSpecks()).toBe(count * 110);
+
+    await frames(1);
+    expect(dustClouds()).toBe(count);
+  });
+
   it.each([
     [3, 70, "Centaur Courser"],
     [4, 110, "Hill Giant"],
