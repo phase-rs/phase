@@ -34712,7 +34712,7 @@ fn declared_object_target_controller_antecedent(clauses: &[ClauseIr]) -> Option<
 /// shape; `TriggeringPlayer`, the third-party-voice shape). Every other payer
 /// fails closed to `None` (current behavior): per-player-iteration payers
 /// (`ScopedPlayer`) must fall through to the `ScopedPlayer` rung (Tariff
-/// class), `Controller` would merely restate the `You` fallback, and
+/// class), `OriginalController` would merely restate the `You` fallback, and
 /// `AllPlayers`/`Opponent`/disjunctive payers name no single antecedent. The
 /// declared-target payer shape (`Typed`, "target player pays") likewise fails
 /// closed: no `TargetFilter::TargetPlayer` variant exists, and a `Typed` shape
@@ -65779,7 +65779,7 @@ fn extract_resolution_unless_pay_modifier(
                 {
                     TargetFilter::ScopedPlayer
                 } else {
-                    TargetFilter::Controller
+                    TargetFilter::OriginalController
                 };
                 return (
                     cleaned,
@@ -65929,7 +65929,7 @@ fn parse_unless_says_payer(input: &str) -> OracleResult<'_, TargetFilter> {
                         tag("that permanent's controller"),
                     )),
                 ),
-                value(TargetFilter::Controller, tag("you")),
+                value(TargetFilter::OriginalController, tag("you")),
             )),
             alt((tag(" says "), tag(" say "))),
         ),
@@ -65971,7 +65971,7 @@ fn parse_resolution_unless_payer(input: &str) -> OracleResult<'_, TargetFilter> 
                     tag("pays "),
                 ),
             ),
-            value(TargetFilter::Controller, tag("you pay ")),
+            value(TargetFilter::OriginalController, tag("you pay ")),
             // CR 118.12a: "unless they pay ..." — `they` is anaphoric to the
             // effect's player subject. Emitted as `Player` provisionally;
             // `extract_resolution_unless_pay_modifier` resolves it to

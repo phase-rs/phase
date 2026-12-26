@@ -11939,7 +11939,7 @@ fn cyclone_paid_continuation_fails_closed() {
                     }
                 }),
             },
-            payer: TargetFilter::Controller,
+            payer: TargetFilter::OriginalController,
         })
     );
     let Effect::Unimplemented { name, description } = &*defs[2].effect else {
@@ -20611,7 +20611,7 @@ fn read_the_runes_draw_then_discard_unless_sacrifice_permanent() {
         .unless_pay
         .as_ref()
         .expect("discard must carry unless_pay sacrifice alternative");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(
         matches!(
             &unless_pay.cost,
@@ -80571,8 +80571,8 @@ fn resolution_unless_anaphoric_payers_unchanged() {
         extract_resolution_unless_pay_modifier("Draw a card unless you pay 2 life.", None);
     assert_eq!(
         you.expect("you-pay unless-pay").payer,
-        TargetFilter::Controller,
-        "\"you pay\" must stay Controller"
+        TargetFilter::OriginalController,
+        "\"you pay\" must stay OriginalController"
     );
 }
 

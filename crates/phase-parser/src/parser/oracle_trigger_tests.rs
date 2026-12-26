@@ -19664,7 +19664,7 @@ fn trigger_unless_you_pay_mana() {
         "Test Card",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(
         matches!(unless_pay.cost, AbilityCost::Mana { .. }),
         "cost should be Fixed mana, got {:?}",
@@ -19686,7 +19686,7 @@ fn trigger_unless_you_pay_energy() {
         "Lathnu Hellion",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert_eq!(
         unless_pay.cost,
         AbilityCost::PayEnergy {
@@ -19712,7 +19712,7 @@ fn trigger_unless_you_pay_dynamic_energy() {
             "Volatile Stormdrake",
         );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert_eq!(
         unless_pay.cost,
         AbilityCost::PayEnergy {
@@ -19786,7 +19786,7 @@ fn trigger_unless_you_discard_a_card_at_random_lowers_as_random_cost() {
         .unless_pay
         .as_ref()
         .expect("the random discard must lower to a real unless cost");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(
         matches!(
             unless_pay.cost,
@@ -19817,7 +19817,7 @@ fn trigger_unless_you_sacrifice_filter() {
         "Bog Elemental",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     match &unless_pay.cost {
         AbilityCost::Sacrifice(cost) => {
             assert_eq!(cost.requirement, SacrificeRequirement::count(1));
@@ -19846,7 +19846,7 @@ fn trigger_unless_you_sacrifice_power_threshold() {
             "Phyrexian Dreadnought",
         );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     match &unless_pay.cost {
         AbilityCost::Sacrifice(cost) => match &cost.requirement {
             SacrificeRequirement::Aggregate {
@@ -19886,7 +19886,7 @@ fn trigger_unless_you_pay_n_life() {
         "Carnophage",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(
         matches!(
             unless_pay.cost,
@@ -19900,16 +19900,17 @@ fn trigger_unless_you_pay_n_life() {
 }
 
 #[test]
-fn trigger_unless_they_pay_life_binds_phase_that_player_to_scoped_player() {
-    // Blood Clock — phase-scoped "that player" is the active player whose
-    // upkeep began, not an event player from a spell/action trigger.
+fn trigger_unless_they_pay_life_binds_phase_that_player_to_triggering_player() {
+    // Blood Clock, CR 603.2b + CR 805.4d: "that player" is the player identified
+    // by this upkeep firing. A shared team upkeep can produce a separate firing for
+    // each appropriate player.
     let def = parse_trigger_line(
             "At the beginning of each player's upkeep, that player returns a permanent they control to its owner's hand unless they pay 2 life.",
             "Blood Clock",
         );
 
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::TriggeringPlayer);
     assert!(
         matches!(
             unless_pay.cost,
@@ -20748,7 +20749,7 @@ fn trigger_unless_you_return_artifact_to_hand() {
             "Glint Hawk",
         );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     match &unless_pay.cost {
         AbilityCost::ReturnToHand {
             count,
@@ -21056,7 +21057,7 @@ fn trigger_unless_you_return_any_enchantment_to_hand() {
         "Drake Familiar",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     match &unless_pay.cost {
         AbilityCost::ReturnToHand {
             count,
@@ -21129,8 +21130,8 @@ fn trigger_unless_you_tap_untapped_creature() {
     }
     assert_eq!(
         unless_pay.payer,
-        TargetFilter::Controller,
-        "payer should be Controller"
+        TargetFilter::OriginalController,
+        "payer should be OriginalController"
     );
 }
 
@@ -21151,8 +21152,8 @@ fn trigger_unless_you_tap_untapped_permanent() {
     }
     assert_eq!(
         unless_pay.payer,
-        TargetFilter::Controller,
-        "payer should be Controller"
+        TargetFilter::OriginalController,
+        "payer should be OriginalController"
     );
 }
 
@@ -21210,8 +21211,8 @@ fn trigger_unless_you_exile_card_from_graveyard() {
     }
     assert_eq!(
         unless_pay.payer,
-        TargetFilter::Controller,
-        "payer should be Controller"
+        TargetFilter::OriginalController,
+        "payer should be OriginalController"
     );
 }
 
@@ -21389,7 +21390,7 @@ fn trigger_unless_you_disjunction_builds_controller_one_of() {
         "Fear My Authority",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     let AbilityCost::OneOf { costs } = &unless_pay.cost else {
         panic!("cost should be OneOf, got {:?}", unless_pay.cost);
     };
@@ -21495,8 +21496,8 @@ fn trigger_unless_they_pay_binds_each_opponent_to_scoped_player() {
         );
 
     // CR 608.2f: the per-iteration scoped opponent pays, resolved via
-    // `ability.scoped_player` (not `state.active_player` as `Controller`
-    // would yield on a non-active opponent's behalf). Because that identity is
+    // `ability.scoped_player` (not `OriginalController`, which is the ability's
+    // controller rather than the scoped opponent). Because that identity is
     // bound by the fan-out, the payer travels with the scoped clause instead of
     // being hoisted onto the trigger definition, where nothing rebinds it.
     assert!(
@@ -21853,8 +21854,8 @@ fn trigger_prepositional_for_each_opponent_unless_still_hoists() {
 /// scope-subject scan — `effect_references_that_player` matches "to that
 /// player" in "deals 1 damage to that player" and returns `TriggeringPlayer`.
 /// This pins that arm ordering. It does not assert the resulting payer is the
-/// right one for this card: `TriggeringPlayer` is unresolvable on a phase
-/// trigger, so the payment is skipped — a known residual; no follow-up issue filed yet.
+/// right one for this card: on a phase trigger `TriggeringPlayer` resolves to
+/// the player whose upkeep it is, but Hex should ask each player separately.
 #[test]
 fn trigger_that_player_anaphor_unless_still_hoists_triggering_player() {
     let def = parse_trigger_line(
@@ -21874,18 +21875,17 @@ fn trigger_that_player_anaphor_unless_still_hoists_triggering_player() {
     );
 }
 
-/// NEGATIVE, CR 603.2b: Mogis's phase-scoped "that player" is
-/// answered by the `condition_introduces_scoped_phase_player` arm, which
-/// precedes the scope-subject scan and must keep winning.
+/// CR 603.2b + CR 102.1: Mogis's "that player" is the player whose upkeep
+/// began, i.e. the player of the triggering phase event, not Mogis's controller.
 #[test]
-fn trigger_scoped_phase_player_unless_keeps_controller_payer() {
+fn trigger_scoped_phase_player_unless_binds_triggering_player() {
     let def = parse_trigger_line(
             "At the beginning of each opponent's upkeep, Mogis deals 2 damage to that player unless they sacrifice a creature of their choice.",
             "Mogis, God of Slaughter",
         );
 
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::TriggeringPlayer);
     let AbilityCost::Sacrifice(cost) = &unless_pay.cost else {
         panic!("cost should be Sacrifice, got {:?}", unless_pay.cost);
     };
@@ -22088,7 +22088,7 @@ fn trigger_unless_you_pay_mana_still_routes_to_mana_block() {
         "Test Card",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(
         matches!(unless_pay.cost, AbilityCost::Mana { .. }),
         "cost should be Mana, got {:?}",
@@ -22703,7 +22703,7 @@ fn trigger_unless_pay_for_each_uses_dynamic_generic_cost() {
         );
 
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(
         matches!(
             unless_pay.cost,
