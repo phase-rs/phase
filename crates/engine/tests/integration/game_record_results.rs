@@ -6260,14 +6260,14 @@ fn both_heads_at_the_commander_limit_share_the_final_blow() {
 }
 
 /// CR 510.2 + CR 615.5: Kenrith deals combat damage as Hill Giant. A prevention
-/// follow-up makes P0 sacrifice Assimilation Aegis, ending that copy (CR 611.2b).
+/// follow-up makes P0 sacrifice Metamorphic Alteration, ending that copy.
 /// The same permanent then deals the last life-loss damage as Vengeful Archon.
 #[test]
 fn a_name_change_between_combat_and_a_prevention_rider_hides_the_final_blow() {
     let (mut scenario, kenrith) = two_headed_giant_commander_game("Kenrith, the Returned King");
     let warhammer = in_hand(&mut scenario, P0, "Loxodon Warhammer");
-    let aegis = in_hand(&mut scenario, P0, "Assimilation Aegis");
-    let giant = on_board(&mut scenario, P0, "Hill Giant");
+    let alteration = in_hand(&mut scenario, P0, "Metamorphic Alteration");
+    let giant = in_hand(&mut scenario, P0, "Hill Giant");
     let archon = on_board(&mut scenario, P0, "Vengeful Archon");
     let dralnu = in_hand(&mut scenario, P0, "Dralnu, Lich Lord");
     let mirrorweave = in_hand(&mut scenario, P0, "Mirrorweave");
@@ -6310,14 +6310,6 @@ fn a_name_change_between_combat_and_a_prevention_rider_hides_the_final_blow() {
     cast_at(
         &mut runner,
         P0,
-        aegis,
-        &[WHITE, BLUE, WHITE],
-        TargetRef::Object(giant),
-    );
-    assert_eq!(runner.state().objects[&giant].zone, Zone::Exile);
-    cast_at(
-        &mut runner,
-        P0,
         mirrorweave,
         &[WHITE; 4],
         TargetRef::Object(archon),
@@ -6326,6 +6318,7 @@ fn a_name_change_between_combat_and_a_prevention_rider_hides_the_final_blow() {
     ready_team(&mut runner, P0, &[BLUE, BLACK, BLUE, BLUE, BLUE]);
     runner.cast(dralnu).resolve();
     assert_eq!(runner.state().objects[&dralnu].zone, Zone::Battlefield);
+    // Register Channel Harm first so its rider can pause ahead of the Archon's.
     cast_at(
         &mut runner,
         P0,
@@ -6346,7 +6339,22 @@ fn a_name_change_between_combat_and_a_prevention_rider_hides_the_final_blow() {
         .target_player(P3)
         .resolve();
     assert!(runner.state().stack.is_empty());
-    equip(&mut runner, aegis, kenrith, &[WHITE; 2]);
+    // Mirrorweave affects the creatures present when it resolves. A Hill Giant
+    // cast afterward is still a Hill Giant for Alteration to copy.
+    ready_team(&mut runner, P0, &[RED; 4]);
+    runner.cast(giant).resolve();
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&giant].name, "Hill Giant");
+    ready_team(&mut runner, P0, &[BLUE, WHITE]);
+    runner
+        .cast(alteration)
+        .target_object(kenrith)
+        .copy_target(giant)
+        .resolve();
+    assert_eq!(
+        runner.state().objects[&alteration].attached_to,
+        Some(AttachTarget::Object(kenrith))
+    );
     let source = &runner.state().objects[&kenrith];
     assert_eq!(source.name, "Hill Giant");
     assert_eq!(source.power(Reader::Outside), Some(8));
@@ -6394,6 +6402,26 @@ fn a_name_change_between_combat_and_a_prevention_rider_hides_the_final_blow() {
             controller_damage: 0,
         })
         .expect("assign lethal to the Viper and 7 to P2");
+    // P2 controls the Viper and can allocate Harm's Way across both recipients.
+    play_until(&mut runner, "Harm's Way's allocation", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DistributeAmong { .. }
+        )
+    });
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DistributeAmong {
+            player: P2,
+            total: 2,
+            ..
+        }
+    ));
+    runner
+        .act(GameAction::DistributeAmong {
+            distribution: vec![(TargetRef::Object(viper), 0), (TargetRef::Player(P2), 2)],
+        })
+        .expect("redirect both points from P2 to the Archon's shield");
     play_until(&mut runner, "Channel Harm's follow-up", |runner| {
         matches!(
             runner.state().waiting_for,
@@ -6405,10 +6433,18 @@ fn a_name_change_between_combat_and_a_prevention_rider_hides_the_final_blow() {
     assert_eq!(commander_damage_on(state, P2, kenrith), 21);
     assert_eq!(players::team_life_total(state, P2), 1);
     let notes = state.loss_notes.get().as_ref().expect("running loss notes");
-    assert!(notes.notes.iter().any(|note| {
-        note.total == (LossTotal::Commander { player: P2, commander: kenrith })
-            && matches!(&note.by, NotedSource::Alone { card: Some(card), .. } if card.name == "Hill Giant")
-    }));
+    for total in [
+        LossTotal::Commander {
+            player: P2,
+            commander: kenrith,
+        },
+        LossTotal::Life(P2),
+    ] {
+        assert!(notes.notes.iter().any(|note| {
+            note.total == total
+                && matches!(&note.by, NotedSource::Alone { card: Some(card), amount: 5, .. } if card.name == "Hill Giant")
+        }));
+    }
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
         .expect("Channel Harm deals the Viper's prevented damage to Dralnu");
@@ -6425,16 +6461,18 @@ fn a_name_change_between_combat_and_a_prevention_rider_hides_the_final_blow() {
         );
     };
     assert_eq!((*player, *count), (P0, 2));
-    assert!(cards.contains(&aegis) && cards.contains(&warhammer));
+    assert!(cards.contains(&alteration) && cards.contains(&warhammer));
     runner
         .act(GameAction::SelectCards {
-            cards: vec![aegis, warhammer],
+            cards: vec![alteration, warhammer],
         })
-        .expect("the sacrifice ends the Aegis copy before the Archon's follow-up");
+        .expect("the sacrifice ends the Aura's copy before the Archon's follow-up");
 
     assert_over(&runner, false);
     let state = runner.state();
-    assert_eq!(state.objects[&aegis].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&alteration].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&warhammer].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&kenrith].name, "Vengeful Archon");
     assert_eq!(state.objects[&kenrith].incarnation, incarnation);
     let late_hit = state
         .damage_dealt_this_turn
