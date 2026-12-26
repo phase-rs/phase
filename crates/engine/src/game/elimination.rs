@@ -5438,7 +5438,7 @@ mod tests {
         PendingReplacement {
             damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: expected_event,
             token_substitute: None,
             sacrifice_provenance: None,
@@ -7742,7 +7742,7 @@ mod tests {
         state.pending_replacement = Some(PendingReplacement {
             damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::AddCounter {
                 placement: CounterPlacement::Object {
                     actor: PlayerId(2),
@@ -7891,7 +7891,7 @@ mod tests {
         state.pending_replacement = Some(PendingReplacement {
             damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(0),
                 count: 1,
@@ -7959,7 +7959,7 @@ mod tests {
         state.pending_replacement = Some(PendingReplacement {
             damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::SearchFound {
                 searcher: PlayerId(0),
                 library_owner: Some(PlayerId(0)),
@@ -8020,7 +8020,7 @@ mod tests {
         state.pending_replacement = Some(PendingReplacement {
             damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(0),
                 count: 1,
@@ -8112,7 +8112,7 @@ mod tests {
         state.pending_replacement = Some(PendingReplacement {
             damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(0),
                 count: 1,

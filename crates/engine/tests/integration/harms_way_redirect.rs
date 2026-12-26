@@ -5963,7 +5963,10 @@ mod finite_allocation {
         let index = redirect(r.state(), Player(P0));
         order(&mut r, index);
         let saved_allocator = |runner: &GameRunner| {
-            serde_json::to_value(runner.state()).unwrap()["last_damage_batch_id"].clone()
+            let snapshot = PersistedGameState::capture(runner.state().clone());
+            serde_json::to_value(snapshot).unwrap()["state"]["resolution_frames"]
+                ["last_damage_batch_id"]
+                .clone()
         };
         let allocator_before_restore = saved_allocator(&r);
         assert!(allocator_before_restore.is_number());

@@ -560,7 +560,6 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         next_delayed_trigger_instance,
         next_resolution_cast_offer_id,
         next_damage_delivery_owner_id,
-        last_damage_batch_id: _,
         next_attach_operation_id,
         next_logical_zone_change_group_id,
         next_pip_id,
@@ -1031,7 +1030,6 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         initiative,
         combat_prevention_tally,
         damage_batch_ledger,
-        damage_result_batch_id: _,
         damage_event_losses,
     } = &a;
     macro_rules! compare {

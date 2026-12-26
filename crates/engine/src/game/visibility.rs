@@ -2536,7 +2536,6 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.loop_decision_tally = Default::default();
     filtered.next_resolution_cast_offer_id = 0;
     filtered.next_damage_delivery_owner_id = 0;
-    filtered.last_damage_batch_id = Default::default();
     filtered.next_attach_operation_id = 0;
     filtered.pending_trigger_firing = None;
     filtered.stack_trigger_firings.clear();

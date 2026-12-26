@@ -11327,7 +11327,7 @@ mod tests {
         state.pending_replacement = Some(crate::types::game_state::PendingReplacement {
             damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Connive {
                 object_id: conniver,
                 subject: Box::new(original_subject.snapshot.clone()),
@@ -12042,7 +12042,7 @@ mod tests {
         state.pending_replacement = Some(crate::types::game_state::PendingReplacement {
             damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Destroy {
                 object_id: bear,
                 source: None,

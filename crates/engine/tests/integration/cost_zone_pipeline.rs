@@ -1199,7 +1199,7 @@ fn stage_prevented_cost_move(state: &mut GameState, source: engine::types::ident
     state.pending_replacement = Some(PendingReplacement {
         damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed: ProposedEvent::Destroy {
             object_id: source,
             source: None,
@@ -5811,7 +5811,7 @@ fn effect_pay_cost_composite_mana_life_prevention_serializes_and_rides_once() {
     runner.state_mut().pending_replacement = Some(PendingReplacement {
         damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed: ProposedEvent::Destroy {
             object_id: source,
             source: None,

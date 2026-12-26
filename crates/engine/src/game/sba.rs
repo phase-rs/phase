@@ -5242,7 +5242,7 @@ mod tests {
         state.pending_replacement = Some(crate::types::game_state::PendingReplacement {
             damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(0),
                 count: 1,
@@ -5428,7 +5428,7 @@ mod tests {
         state.pending_replacement = Some(crate::types::game_state::PendingReplacement {
             damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(2),
                 count: 1,

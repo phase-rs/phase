@@ -1584,6 +1584,15 @@ pub struct ResolutionStack {
     /// unstamped frame is `None`, and no handle can carry `None`.
     #[serde(default)]
     last_post_replacement_frame_id: u64,
+    /// Last presentation identity issued for a damage batch in this game.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    last_damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
+    /// Presentation identity scoped to delivery of a standalone damage result.
+    #[serde(skip)]
+    pub(crate) damage_result_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
 }
 
 /// A dispatch handle bound to the identity of the frame that issued it.
@@ -1690,6 +1699,17 @@ macro_rules! paused_ability {
 }
 
 impl ResolutionStack {
+    pub(crate) fn allocate_damage_batch_id(&mut self) -> u32 {
+        // Consumers compare these wrapping identities within one event stream.
+        let id = self
+            .last_damage_batch_id
+            .get()
+            .unwrap_or_default()
+            .wrapping_add(1);
+        *self.last_damage_batch_id.get_mut() = Some(id);
+        id
+    }
+
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
     }
@@ -10034,6 +10054,7 @@ pub(crate) fn canonicalize_legacy_resolution_state(
         frame.validate(state)?;
     }
     let mut frames = ResolutionStack::default();
+    frames.last_damage_batch_id = state.resolution_stack.last_damage_batch_id;
     frames
         .restore_next_draw_sequence_frame_id(state.resolution_stack.next_draw_sequence_frame_id());
     frames.restore_next_discard_frame_id(state.resolution_stack.next_discard_frame_id());
@@ -10064,6 +10085,7 @@ fn project_frames_into_legacy_state(
 ) -> Result<GameState, String> {
     let mut projected = state.clone();
     clear_legacy_resolution_slots(&mut projected);
+    projected.resolution_stack.last_damage_batch_id = frames.last_damage_batch_id;
     projected
         .resolution_stack
         .restore_next_draw_sequence_frame_id(frames.next_draw_sequence_frame_id());
@@ -15126,7 +15148,7 @@ mod tests {
         spell.pending_replacement = Some(crate::types::game_state::PendingReplacement {
             damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Destroy {
                 object_id: bear,
                 source: None,

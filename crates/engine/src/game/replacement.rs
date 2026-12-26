@@ -5124,9 +5124,13 @@ pub(super) fn with_damage_result_batch<T>(
         }
         output
     } else {
-        let previous = state.damage_result_batch_id.get_mut().replace(display_id);
+        let previous = state
+            .resolution_stack
+            .damage_result_batch_id
+            .get_mut()
+            .replace(display_id);
         let output = body(state);
-        *state.damage_result_batch_id.get_mut() = previous;
+        *state.resolution_stack.damage_result_batch_id.get_mut() = previous;
         output
     }
 }
@@ -21675,7 +21679,7 @@ fn park_entry_controller_choice(
     state.pending_replacement = Some(PendingReplacement {
         damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed,
         sacrifice_provenance: None,
         destroy_provenance: None,
@@ -21870,7 +21874,7 @@ fn park_as_enters_named_choice(
     state.pending_replacement = Some(PendingReplacement {
         damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed,
         sacrifice_provenance: None,
         destroy_provenance: None,
@@ -22088,7 +22092,7 @@ fn park_as_enters_copy_choice(
     state.pending_replacement = Some(PendingReplacement {
         damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed,
         sacrifice_provenance: None,
         destroy_provenance: None,
@@ -22438,7 +22442,7 @@ fn park_as_enters_pay_choice(
     state.pending_replacement = Some(PendingReplacement {
         damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed,
         sacrifice_provenance: None,
         destroy_provenance: None,
@@ -23272,7 +23276,7 @@ fn park_replacement_order(
         )
         .then(super::effects::current_damage_delivery_owner)
         .flatten(),
-        settled_damage_guards: settled_damage_guards(state),
+        settled_damage_guards: settled_damage_guards(state).into(),
         proposed,
         sacrifice_provenance: None,
         destroy_provenance: None,
@@ -23469,7 +23473,7 @@ fn pipeline_loop(
                     )
                     .then(super::effects::current_damage_delivery_owner)
                     .flatten(),
-                    settled_damage_guards: settled_damage_guards(state),
+                    settled_damage_guards: settled_damage_guards(state).into(),
                     proposed,
                     sacrifice_provenance: None,
                     destroy_provenance: None,
@@ -26200,7 +26204,7 @@ fn continue_replacement_impl(
                 let outer_replacement = crate::types::game_state::PendingReplacement {
                     damage_batch_id: Default::default(),
                     damage_delivery_owner: None,
-                    settled_damage_guards: Vec::new(),
+                    settled_damage_guards: Default::default(),
                     proposed: proposed.clone(),
                     sacrifice_provenance: reparked_sacrifice_provenance,
                     destroy_provenance: reparked_destroy_provenance,
@@ -27029,7 +27033,7 @@ fn resume_pending_replacement(
         .filter(|_| state.damage_batch_ledger.is_none())
         .map(|pending| {
             (
-                pending.settled_damage_guards.clone(),
+                pending.settled_damage_guards.as_slice().to_vec(),
                 *pending.damage_batch_id.get(),
             )
         })
@@ -27280,7 +27284,7 @@ mod tests {
             delivery_boundary: None,
             unrepresentable_life_change: state.ingress_life_policy(),
             source_incarnation: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             token_substitute: None,
         };
         assert_eq!(pending_replacement_option_count(&state, &pending), 2);
@@ -30631,7 +30635,7 @@ mod tests {
         state.pending_replacement = Some(PendingReplacement {
             damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::zone_change(ObjectId(20), Zone::Hand, Zone::Battlefield, None),
             sacrifice_provenance: None,
             destroy_provenance: None,
@@ -30700,7 +30704,7 @@ mod tests {
             state.pending_replacement = Some(PendingReplacement {
                 damage_batch_id: Default::default(),
                 damage_delivery_owner: None,
-                settled_damage_guards: Vec::new(),
+                settled_damage_guards: Default::default(),
                 proposed: ProposedEvent::zone_change(
                     commander,
                     Zone::Battlefield,
@@ -30788,7 +30792,7 @@ mod tests {
         state.pending_replacement = Some(PendingReplacement {
             damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::EmptyManaPool {
                 player_id: PlayerId(0),
                 units: vec![],
@@ -34570,7 +34574,7 @@ mod tests {
             may_cost_remaining: None,
             delivery_boundary: None,
             unrepresentable_life_change: Default::default(),
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
         };
         let json = serde_json::to_string(&pending).expect("pending choice serializes");
         assert!(
@@ -39392,7 +39396,7 @@ mod tests {
         state.pending_replacement = Some(PendingReplacement {
             damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::zone_change(ObjectId(20), Zone::Hand, Zone::Battlefield, None),
             sacrifice_provenance: None,
             destroy_provenance: None,

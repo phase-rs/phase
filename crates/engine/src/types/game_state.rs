@@ -17059,21 +17059,13 @@ impl GameState {
 
     /// Mint a presentation identity for one damage batch.
     pub(crate) fn allocate_damage_batch_id(&mut self) -> u32 {
-        // Consumers compare identities within one event stream. Wrapping needs no
-        // rules error or save migration after more than u32::MAX batches.
-        let id = self
-            .last_damage_batch_id
-            .get()
-            .unwrap_or_default()
-            .wrapping_add(1);
-        *self.last_damage_batch_id.get_mut() = Some(id);
-        id
+        self.resolution_stack.allocate_damage_batch_id()
     }
 
     pub(crate) fn current_damage_batch_id(&self) -> Option<u32> {
         match self.damage_batch_ledger.as_ref() {
             Some(ledger) => ledger.display_id,
-            None => *self.damage_result_batch_id.get(),
+            None => *self.resolution_stack.damage_result_batch_id.get(),
         }
     }
 
@@ -38703,9 +38695,6 @@ declare_game_state! {
     /// Persisted allocator for damage instructions that can resume after a pause.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub(crate) next_damage_delivery_owner_id: u64,
-    /// Last batch identity issued for damage presentation.
-    #[serde(default, skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none")]
-    pub(crate) last_damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub(crate) next_attach_operation_id: u64,
     /// Monotonic allocator for [`LogicalZoneChangeGroupId`]. It is pure
@@ -42124,9 +42113,6 @@ declare_game_state! {
     /// populated only while a batch settles (`game_state_size.rs`).
     #[serde(skip)]
     pub(crate) damage_batch_ledger: Option<Box<DamageBatchLedger>>,
-    /// Presentation identity while a standalone damage result is being delivered.
-    #[serde(skip)]
-    pub(crate) damage_result_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     /// CR 104.4a + CR 614.6 + CR 120.4: how an effect-stated win or loss settles while a
     /// two-phase damage batch runs (`elimination::event_outcomes`): recorded with the batch's one
     /// simultaneous event (its damage and substitution actions), or at once. `None` outside a
@@ -46664,9 +46650,10 @@ pub struct PendingReplacement {
     pub damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     pub proposed: ProposedEvent,
     /// CR 608.2f + CR 700.1: the guards of the simultaneous damage batch this portion
-    /// belongs to, read again when the answer re-scans this portion.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub settled_damage_guards: Vec<crate::types::ability::SettledDamageGuard>,
+    /// belongs to, read again when the answer re-scans this portion. Lazily boxed to
+    /// keep the inline pending replacement within the state size budget.
+    #[serde(default, skip_serializing_if = "LazyBoxedVec::is_empty")]
+    pub settled_damage_guards: LazyBoxedVec<crate::types::ability::SettledDamageGuard>,
     /// CR 701.21a + CR 614.1: An inner Battlefield→graveyard `ZoneChange`
     /// can pause for a `Moved` replacement after its enclosing sacrifice was
     /// already accepted. Preserve that action's subject and controller until
@@ -52707,7 +52694,6 @@ impl GameState {
             next_delayed_trigger_instance: initial_delayed_trigger_instance_id(),
             next_resolution_cast_offer_id: 1,
             next_damage_delivery_owner_id: 1,
-            last_damage_batch_id: Default::default(),
             next_attach_operation_id: 0,
             next_logical_zone_change_group_id: initial_logical_zone_change_group_id(),
             // CR 118.3a: start at 1 so minted pip ids never collide with the
@@ -53134,7 +53120,6 @@ impl GameState {
             initiative: None,
             combat_prevention_tally: None,
             damage_batch_ledger: None,
-            damage_result_batch_id: Default::default(),
             damage_event_losses: None,
             cancelled_casts: Vec::new(),
             pending_activations: Vec::new(),
@@ -57629,7 +57614,6 @@ impl GameState {
             next_delayed_trigger_instance: _,
             next_resolution_cast_offer_id: _,
             next_damage_delivery_owner_id: _,
-            last_damage_batch_id: _,
             next_attach_operation_id: _,
             next_logical_zone_change_group_id: _,
             next_pip_id: _,
@@ -57992,7 +57976,6 @@ impl GameState {
             initiative: _,
             combat_prevention_tally: _,
             damage_batch_ledger: _,
-            damage_result_batch_id: _,
             damage_event_losses: _,
             liminal_entries: _,
             pending_liminal_entry_resume: _,
@@ -59085,7 +59068,6 @@ fn _gamestate_partition_is_total(s: &GameState) {
         next_delayed_trigger_instance: _,
         next_resolution_cast_offer_id: _,
         next_damage_delivery_owner_id: _,
-        last_damage_batch_id: _,
         next_attach_operation_id: _,
         next_logical_zone_change_group_id: _,
         next_pip_id: _,
@@ -59556,7 +59538,6 @@ fn _gamestate_partition_is_total(s: &GameState) {
         initiative: _,
         combat_prevention_tally: _,
         damage_batch_ledger: _,
-        damage_result_batch_id: _,
         damage_event_losses: _,
         // Post-rebase upstream additions (v0.21.x: #5515 discover + liminal mechanic).
         // Strict-compared by eq_except_growable's GameState PartialEq reuse (fail-safe:
@@ -88641,7 +88622,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         PendingReplacement {
             damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::LifeGain {
                 player_id: PlayerId(0),
                 amount: 1,
@@ -88825,7 +88806,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(legacy.settled_damage_guards.is_empty());
 
         let mut carried = empty;
-        carried.settled_damage_guards = vec![guard.clone()];
+        carried.settled_damage_guards = vec![guard.clone()].into();
         let json = serde_json::to_value(&carried).expect("record must serialize");
         assert!(json.get("settled_damage_guards").is_some(), "{json}");
         let round_trip: PendingReplacement =

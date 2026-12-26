@@ -5946,7 +5946,7 @@ fn legacy_damage_batch_carrier(
         parent.controller,
     );
     let mut carrier = keep_chain_identity(state, node, parent);
-    carrier.context.settled_damage_guards = pending.settled_damage_guards.clone().into();
+    carrier.context.settled_damage_guards = pending.settled_damage_guards.clone();
     carrier.context.damage_delivery_owner = Some(owner);
     carrier.context.damage_batch_id = pending.damage_batch_id;
     carrier.context.direct_damage_result = None;
