@@ -118,7 +118,12 @@
     "draftedCardCount_many": "{{count}} cartas drafteadas por {{player}}",
     "draftedCardCount_other": "{{count}} cartas drafteadas por {{player}}"
   },
+  "cardSupport": {
+    "unsupported": "El motor no admite completamente esta carta.",
+    "unknown": "El motor no tiene datos de reglas para esta carta."
+  },
   "setSelector": {
+    "supportNotice": "Algunas cartas aún no son totalmente compatibles. Se marcan con ! en tus sobres y en tu reserva.",
     "botDifficulty": "Dificultad de los bots",
     "pickEnhancements": {
       "label": "Usar la IA integrada con mejoras de selección de draft",
@@ -404,6 +409,9 @@
     "addLands": "Añadir tierras",
     "snowCovered": "Nevadas",
     "autoLands": "Tierras automáticas",
+    "pips": "Símbolos",
+    "inDeck": "En el mazo",
+    "done": "Listo",
     "lands": "Tierras",
     "visualBuilder": "Constructor visual",
     "textBasedBuilder": "Constructor de texto",
@@ -412,12 +420,15 @@
     "deckStats": "Estadísticas del mazo",
     "manaColor": "Color de maná",
     "countInCost": "Cantidad en el coste",
+    "manaSources": "Fuentes",
+    "manaSourcesNote": "Fuentes cuenta las tierras según los colores que nombra su propia carta, incluidos cualquier color que puedas elegir y los colores sujetos a una condición (River of Tears). No cuenta el maná de habilidades disparadas (Crumbling Vestige) ni los colores que la carta deja en manos de otras cartas, de un comandante o de la partida (Reflecting Pool, Command Tower).",
     "type": "Tipo",
     "count": "Cantidad",
     "percent": "%",
     "basicLand": "Tierra básica",
     "total": "Total",
     "suggestDeck": "Sugerir mazo",
+    "deckSuggested": "Mazo sugerido",
     "submitDeck": "Enviar mazo",
     "validationTitle": "El mazo necesita atención",
     "submitFailed": "No se pudo enviar el mazo",
@@ -445,8 +456,7 @@
     "statisticsUnavailable": "Las estadísticas del mazo no están disponibles ahora — no se pudieron identificar algunas cartas.",
     "addCards": "Añadir cartas",
     "cards": "Cartas",
-    "queueReduced": "Ahora se pueden añadir menos copias, así que se redujo la selección. Revísala y vuelve a añadir.",
-    "queueRefused": "No se pudieron añadir algunas copias. El resto sigue en la selección.",
+    "addCardRefused": "No se pudo añadir esa copia.",
     "cardDetailsPending": "Cargando los detalles de las cartas: por ahora las tierras básicas nevadas aparecen con las demás.",
     "cardDataUnavailable": "No se pudieron cargar los detalles de las cartas, así que las estadísticas del mazo y Vaciar no están disponibles.",
     "retryCardData": "Reintentar",
