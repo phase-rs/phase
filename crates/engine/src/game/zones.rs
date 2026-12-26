@@ -1803,17 +1803,24 @@ pub fn apply_resolved_zone_change(
     if command.to == Zone::Graveyard {
         record_descend_on_graveyard_arrival(state, command.object.object_id, expected_owner);
     }
-    // CR 400.7: A permanent that re-enters the battlefield is a new object with no
-    // relation to its previous existence, so it sheds the "exiled with it"
-    // associations of its prior incarnation. The battlefield-exit prune in
-    // `zone_exit_bookkeeping` preserves a source's `TrackedBySource` links when it
-    // leaves TO EXILE (so a self-exiled source's pending linked return still finds
-    // its pile — Mechtitan Core); this paired entry prune is the blink-back reset
-    // that drops those stale links if that same source is later returned to the
-    // battlefield, preventing `ExiledBySource` from reading a prior incarnation's
-    // pile. Scoped to `TrackedBySource`: `CraftMaterial` links must survive re-entry
-    // (the craft source returns transformed and must still read its materials).
-    if command.to == Zone::Battlefield {
+    // CR 400.7: A permanent that re-enters the battlefield, or a card put onto the
+    // stack as a new spell, is a new object with no relation to its previous
+    // existence, so it sheds the "exiled with it" associations of its prior
+    // incarnation.
+    // * A recast spell must not count the cards its earlier cast exiled among those
+    //   "exiled this way" (Espers to Magicite). CR 113.7a: an ability of the earlier
+    //   cast still reads them from the linked-exile LKI recorded as that spell left
+    //   the stack (`record_departed_spell_exiles`).
+    // * The battlefield-exit prune in `zone_exit_bookkeeping` preserves a source's
+    //   `TrackedBySource` links when it leaves TO EXILE (so a self-exiled source's
+    //   pending linked return still finds its pile — Mechtitan Core); this paired
+    //   entry prune is the blink-back reset that drops those stale links if that
+    //   same source is later returned to the battlefield, preventing
+    //   `ExiledBySource` from reading a prior incarnation's pile.
+    // Scoped to `TrackedBySource`: `CraftMaterial` links must survive re-entry (the
+    // craft source returns transformed and must still read its materials), and
+    // `CastCost` links are the cards exiled to pay for this very spell.
+    if matches!(command.to, Zone::Battlefield | Zone::Stack) {
         let object_id = command.object.object_id;
         state.exile_links.retain(|link| {
             link.source_id != object_id
@@ -2143,6 +2150,14 @@ pub(crate) fn move_to_zone_with_entry_flags(
         new_incarnation,
         &zone_change_record.linked_exile_snapshot,
         &cast_cost_pile,
+    );
+    record_departed_spell_exiles(
+        state,
+        object_id,
+        from,
+        to,
+        pre_bump_incarnation,
+        new_incarnation,
     );
 
     // CR 603.6c: Drop the leaving permanent from the TriggerIndex. The
@@ -3284,11 +3299,11 @@ pub(crate) fn live_linked_exile_snapshots(
         })
 }
 
-/// CR 607.2a + CR 607.2b + CR 113.7a: Persist a battlefield departure's
-/// linked-exile snapshot as last-known information so an ability of the departed
-/// source (Rod of Absorption sacrificing itself) still finds the cards exiled
-/// with it. CR 400.7: bound it to this departure's incarnations so a later
-/// object under the same id cannot read it. Shared by every departure path
+/// CR 607.2a + CR 607.2b + CR 113.7a: Persist a departure's linked-exile
+/// snapshot as last-known information so an ability of the departed source (Rod of
+/// Absorption sacrificing itself) still finds the cards exiled with it. CR 400.7:
+/// bound it to this departure's incarnations so a later object under the same id
+/// cannot read it. Shared by every departure path
 /// (`move_to_zone_with_entry_flags`, `move_to_library_at_index`). The cards in
 /// `cast_cost_pile` (the departed permanent's `CastCost` links) get an entry of
 /// their own that admits only the departed incarnation.
@@ -3325,6 +3340,40 @@ fn record_linked_exile_departure(
             }
         }
     });
+}
+
+/// CR 113.7a + CR 607.2a: Persist the cards a spell exiled as it leaves the
+/// stack, so an ability it created that is still pending (Espers to Magicite's
+/// reflexive "when you do") finds them after the card is cast again. CR 400.7:
+/// that cast is a new object, and its entry prune (`apply_resolved_zone_change`)
+/// drops the live links; until then they stay live and this entry only repeats
+/// them. Only `TrackedBySource` links are pruned there, so only they are kept
+/// here. A spell that becomes a permanent is excluded: an entry admitting its
+/// successor would give the permanent the spell's pile.
+fn record_departed_spell_exiles(
+    state: &mut GameState,
+    object_id: ObjectId,
+    from: Zone,
+    to: Zone,
+    departed: u64,
+    successor: u64,
+) {
+    if from != Zone::Stack || matches!(to, Zone::Stack | Zone::Battlefield) {
+        return;
+    }
+    let exiled: Vec<LinkedExileSnapshot> =
+        crate::game::exile_links::live_links_for_source(state, object_id)
+            .filter(|link| {
+                matches!(
+                    link.kind,
+                    crate::types::game_state::ExileLinkKind::TrackedBySource
+                )
+            })
+            .filter_map(|link| {
+                crate::game::exile_links::exiled_card_snapshot(state, link.exiled_id, link.supplier)
+            })
+            .collect();
+    record_linked_exile_departure(state, object_id, departed, successor, &exiled, &[]);
 }
 
 /// After leave-time snapshots are captured on the zone-change record, sever
@@ -4190,6 +4239,7 @@ pub fn move_to_library_at_index(
         &zone_change_record.linked_exile_snapshot,
         &cast_cost_pile,
     );
+    record_departed_spell_exiles(state, object_id, from, Zone::Library, pre, new);
 
     if let Some(old_target) = unattached_from {
         events.push(GameEvent::Unattached {
@@ -8561,6 +8611,83 @@ mod tests {
 
         assert_ne!(departures[0].successor, departures[1].departed);
         assert_eq!(state.linked_exile_lki.get(&source), Some(&departures));
+    }
+
+    /// CR 113.7a + CR 400.7: a spell leaving the stack records the cards it exiled
+    /// for its own incarnations while its live links stay; casting the card again
+    /// drops the live links and keeps the record. A cast-cost link is not one of
+    /// them, and a spell that becomes a permanent hands its pile to nobody.
+    #[test]
+    fn a_departing_spell_records_its_linked_exiles() {
+        use crate::types::game_state::{ExileLink, ExileLinkKind};
+
+        let leave_stack = |to: Zone| {
+            let mut state = setup();
+            let mut object = |card, owner, name: &str, zone| {
+                create_object(&mut state, CardId(card), PlayerId(owner), name.into(), zone)
+            };
+            let spell = object(72, 0, "Exiling Spell", Zone::Stack);
+            let exiled = object(73, 1, "Exiled By Spell", Zone::Exile);
+            let cost = object(74, 0, "Exiled As Cost", Zone::Exile);
+            for (exiled_id, kind) in [
+                (exiled, ExileLinkKind::TrackedBySource),
+                (cost, ExileLinkKind::CastCost),
+            ] {
+                state.exile_links.push(ExileLink {
+                    source_id: spell,
+                    exiled_id,
+                    kind,
+                    supplier: None,
+                });
+            }
+            let departed = state.objects[&spell].incarnation;
+            move_to_zone(&mut state, spell, to, &mut Vec::new());
+            let record = LinkedExileLki {
+                departed,
+                successor: state.objects[&spell].incarnation,
+                snapshot: vec![LinkedExileSnapshot {
+                    exiled_id: exiled,
+                    owner: PlayerId(1),
+                    mana_value: 0,
+                    incarnation: state.objects[&exiled].incarnation,
+                    supplier: None,
+                }],
+            };
+            (state, spell, exiled, record)
+        };
+        let live = |state: &GameState| -> Vec<ObjectId> {
+            state
+                .exile_links
+                .iter()
+                .map(|link| link.exiled_id)
+                .collect()
+        };
+
+        for to in [Zone::Graveyard, Zone::Library, Zone::Hand, Zone::Exile] {
+            let (mut state, spell, exiled, record) = leave_stack(to);
+            let recorded = vec![record];
+            assert_eq!(
+                state.linked_exile_lki.get(&spell),
+                Some(&recorded),
+                "{to:?}"
+            );
+            assert_eq!(live(&state), [exiled], "{to:?}");
+
+            move_to_zone(&mut state, spell, Zone::Stack, &mut Vec::new());
+            assert!(live(&state).is_empty(), "{to:?}");
+            assert_eq!(
+                state.linked_exile_lki.get(&spell),
+                Some(&recorded),
+                "{to:?}"
+            );
+            assert!(
+                !recorded[0].admits(state.objects[&spell].incarnation),
+                "the recast spell is a new object ({to:?})"
+            );
+        }
+
+        let (state, spell, ..) = leave_stack(Zone::Battlefield);
+        assert!(!state.linked_exile_lki.contains_key(&spell));
     }
 
     /// CR 607.5 + CR 607.2a: each exile link's `supplier` — the ability pair that

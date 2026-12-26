@@ -30665,6 +30665,21 @@ pub fn extract_target_filter_from_effect(effect: &Effect) -> Option<&TargetFilte
             return None;
         }
     }
+    // CR 115.1 + CR 607.2a: `TargetOnly` is the "choose target <filter>"
+    // instruction, so a linked-exile filter on it ("choose up to one target
+    // creature card exiled this way", Espers to Magicite; "choose target card
+    // exiled with ~", Quintorius, Loremaster) is the population the target is
+    // announced from. On any other effect the filter alone does not say whether
+    // the card printed "target", and most such readers take the cards from the
+    // source's exile links without announcing anything, so `is_context_ref` below
+    // keeps calling it a context reference there. A resolution-timed `TargetOnly`
+    // ("choose a <filter>") is excluded by the callers'
+    // `TargetChoiceTiming::Stack` gate, as for any other `TargetOnly` filter.
+    if let Effect::TargetOnly { target } = effect {
+        if target.references_exiled_by_source() {
+            return Some(target);
+        }
+    }
     // CR 608.2c + CR 115.1: resolution-local anaphors ("the card milled this
     // way", "the revealed card") are filled from the event ledger
     // (`last_zone_changed_ids` / `last_revealed_ids`) as the resolution
