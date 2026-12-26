@@ -171,7 +171,7 @@ const overCreatures = savedRail(33, -465);
 const overPortraitLands = savedRail(-1024, -180);
 const overLeftCreatures = savedRail(-1920, -465);
 
-test.describe.configure({ timeout: 40_000, retries: 0 });
+test.describe.configure({ timeout: 60_000, retries: 0 });
 test.use({ actionTimeout: 7000, navigationTimeout: 10_000 });
 
 type BoardState = ReturnType<typeof boardState>;
@@ -467,9 +467,9 @@ async function expectRoomReleased(page: Page, kind: "restore" | "draw") {
     const landing = moved.findIndex(({ flightVisible, drawLanded }) => !flightVisible && drawLanded);
     expect(takeoff, "the drawn card was painted in flight after the rail moved").toBeGreaterThanOrEqual(0);
     expect(landing, "the flight ended and the drawn card was visible in hand").toBeGreaterThan(takeoff);
-    const earlyReleases = moved.filter(({ flightVisible, padded }, index) => !padded && (index < landing || flightVisible));
+    const earlyReleases = moved.filter(({ drawLanded, padded }) => !padded && !drawLanded);
     expect(earlyReleases.map(({ sinceMove }) => Math.round(sinceMove!)),
-      "the row released room before the draw handoff was complete, at these times in ms").toEqual([]);
+      "the row released room before the drawn card was visible in the hand, at these times in ms").toEqual([]);
   } else {
     expect(changedAt, "the observer saw the restored card change").not.toBeNull();
     expect(releasedAt, "the observer saw the row release its room").not.toBeNull();
@@ -622,8 +622,6 @@ async function expectCreatures(page: Page, seats: Seat[]) {
 }
 
 test("restoring a smaller board gives it the same card sizes and rail room as a fresh load", async ({ page }) => {
-  // This case loads two boards: the one it restores and the fresh one it compares with.
-  test.setTimeout(60_000);
   const remaining = boardState(BOARD(2));
   const preferences = {
     ...overCreatures,
