@@ -471,8 +471,9 @@ export function createGrowTile(
 
   let picture: Picture | null = null;
   let prepared = false;
+  let retried = false;
   let tile: HTMLElement | null = null;
-  let decoded = false;
+  let decodeState: "pending" | "ready" | "failed" = "pending";
   let refused = false;
   let warming = false;
   let warmSettled = false;
@@ -491,7 +492,7 @@ export function createGrowTile(
     observer = null;
     picture?.remove();
     picture = null;
-    decoded = false;
+    decodeState = "pending";
   };
 
   const refuse = () => {
@@ -517,8 +518,19 @@ export function createGrowTile(
 
   const poll = (phase?: "prepare" | "build"): GrowReadiness => {
     if (refused) return "today";
-    if (picture && prepared && picture.stale("prepared")) remove();
-    if (picture) return decoded ? "grow" : "wait";
+    // A stale copy gets the same retry whether or not its decode succeeded.
+    if (picture && prepared && picture.stale("prepared")) {
+      remove();
+      if (retried) return refuse();
+      retried = true;
+    }
+    if (picture) {
+      if (decodeState === "failed") {
+        remove();
+        return refuse();
+      }
+      return decodeState === "ready" ? "grow" : "wait";
+    }
     if (face.src !== url) return refuse();
     const verdict = growVerdict(id, url);
     if (verdict === "today") return refuse();
@@ -552,12 +564,8 @@ export function createGrowTile(
     picture = built;
     prepared = true;
     void built.decoded.then(
-      () => { if (picture === built) decoded = true; },
-      () => {
-        if (picture !== built) return;
-        remove();
-        refuse();
-      },
+      () => { if (picture === built) decodeState = "ready"; },
+      () => { if (picture === built) decodeState = "failed"; },
     );
     return "wait";
   };

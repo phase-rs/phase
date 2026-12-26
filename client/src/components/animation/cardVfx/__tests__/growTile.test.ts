@@ -394,6 +394,27 @@ describe("createGrowTile", () => {
     grow.dispose();
   });
 
+  it("falls back after one rebuild when the resting tile keeps changing", async () => {
+    const { grow, tile, name } = await readyGrowTile();
+    const clone = vi.spyOn(tile, "cloneNode");
+    name.textContent = "First change";
+    expect(grow.poll("prepare")).toBe("wait");
+    flushAnimationFrame(16);
+    await settle();
+    expect(grow.poll("prepare")).toBe("grow");
+
+    for (let frame = 2; frame <= 4; frame++) {
+      name.textContent = `Change ${frame}`;
+      expect(grow.poll("prepare")).toBe("today");
+      flushAnimationFrame(frame * 16);
+      await settle();
+    }
+    expect(clone).toHaveBeenCalledTimes(1);
+    expect(grow.poll()).toBe("today");
+    expect(grow.paint(growPose())).toBe("card");
+    expect(overlay()).toBeNull();
+  });
+
   it("builds one waiting picture per frame and releases both queued and unused pictures", async () => {
     const objects = Array.from({ length: 3 }, (_, index) => card({ id: X + index }));
     placeCard();
@@ -807,6 +828,30 @@ describe("createGrowTile", () => {
     expect(overlay()).toBeNull();
     expect(grow.paint(growPose())).toBe("card");
     expect(overlay()).toBeNull();
+  });
+
+  it("retries an outdated resting picture when its decode rejects", async () => {
+    placeCard();
+    const { name } = makeTile();
+    let fail!: (error: Error) => void;
+    const gate = new Promise<void>((_resolve, reject) => { fail = reject; });
+    decodeMock.mockImplementationOnce(() => gate);
+    const grow = createGrowTile(X, makeFace())!;
+    expect(grow.poll("prepare")).toBe("wait");
+    flushAnimationFrame(16);
+    expect(overlay()?.textContent).toContain("Llanowar Elves");
+
+    name.textContent = "Updated label";
+    fail(new Error("outdated decode failed"));
+    await settle();
+    expect(grow.poll()).toBe("wait");
+    expect(overlay()).toBeNull();
+    flushAnimationFrame(32);
+    await settle();
+    expect(grow.poll()).toBe("grow");
+    expect(grow.paint(growPose())).toBe("drawn");
+    expect(overlay()?.textContent).toContain("Updated label");
+    grow.dispose();
   });
 
   it.each(["face down", "another printing", "another aspect"] as const)(
