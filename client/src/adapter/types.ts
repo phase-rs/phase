@@ -3883,6 +3883,7 @@ export type DistributionUnit =
 
 export type RetargetScope =
   | { type: "Single" }
+  | { type: "OneOf" }
   | { type: "All" }
   | { type: "ForcedTo"; data: TargetRef };
 

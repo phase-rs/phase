@@ -3043,10 +3043,9 @@ fn restore_engine_derived_retarget_prompts(
             state.set_waiting_for(prompt);
         } else {
             let mut events = Vec::new();
-            let waiting_for = complete_retarget(state, &mut events, player, stack_entry_index)
-                .map_err(|error| {
-                    PersistedRestoreError::PrioritySettlementFailed(error.to_string())
-                })?;
+            let waiting_for = complete_retarget(state, &mut events, player).map_err(|error| {
+                PersistedRestoreError::PrioritySettlementFailed(error.to_string())
+            })?;
             // CR 608.2c + CR 608.2n + CR 603.3: completing the no-choice
             // instruction also owes the ordinary resolution boundary. Its
             // pipeline finishes the owning spell and settles the resulting
@@ -21566,7 +21565,7 @@ fn apply_retarget(
         }
     });
 
-    complete_retarget(state, events, player, stack_entry_index)
+    complete_retarget(state, events, player)
 }
 
 /// CR 608.2c: finish the parked instruction and resume its owning continuation,
@@ -21575,14 +21574,8 @@ fn complete_retarget(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     player: PlayerId,
-    stack_entry_index: usize,
 ) -> Result<WaitingFor, EngineError> {
-    effects::change_targets::finish_retarget_instruction(
-        state,
-        events,
-        player,
-        Some(stack_entry_index),
-    );
+    effects::change_targets::finish_retarget_instruction(state, events, player);
     resume_pending_continuation_if_priority(state, events)?;
     Ok(state.waiting_for.clone())
 }
@@ -21827,7 +21820,7 @@ pub(crate) fn validate_retarget_submission(
     };
 
     match scope {
-        RetargetScope::Single => {
+        RetargetScope::Single | RetargetScope::OneOf => {
             // CR 115.7a: "change the target" names one new target; there is
             // nothing to keep, so the single pick must choose.
             let [Some(target)] = new_targets else {
@@ -21916,8 +21909,10 @@ pub(crate) fn validate_retarget_submission(
     // CR 115.7a + CR 115.7b: Single and ForcedTo change one target; keeping the
     // same occurrence is not a response, including through the legacy pool
     // fallback.
-    if matches!(scope, RetargetScope::Single | RetargetScope::ForcedTo(_))
-        && !positions_changed.contains(&true)
+    if matches!(
+        scope,
+        RetargetScope::Single | RetargetScope::OneOf | RetargetScope::ForcedTo(_)
+    ) && !positions_changed.contains(&true)
     {
         return Err(EngineError::InvalidAction(
             "Retarget: single-target change must choose a different target".into(),

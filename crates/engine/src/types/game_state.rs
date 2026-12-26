@@ -25918,6 +25918,54 @@ fn migrate_legacy_tap_effect(effect: &mut serde_json::Value) {
     effect.insert("state".to_string(), serde_json::json!({ "type": state }));
 }
 
+/// CR 115.7a + CR 115.7b: older versions saved "change a target of ... to this creature"
+/// (Spellskite, Mizzium Meddler) with the `Single` scope of "change the target of ... to this
+/// creature" (Muck Drubb, Hydroelectric Specimen). Every printed card with the second wording
+/// restricts the targets of the spell it finds and neither card with the first does, so a saved
+/// effect that names its new target and restricts nothing is the first. Scoped to `effect`
+/// payloads, following `migrate_legacy_tap_effects`.
+fn migrate_legacy_change_a_target_effects(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(values) => {
+            for value in values {
+                migrate_legacy_change_a_target_effects(value);
+            }
+        }
+        serde_json::Value::Object(object) => {
+            if let Some(effect) = object.get_mut("effect") {
+                migrate_legacy_change_a_target_effect(effect);
+            }
+            for value in object.values_mut() {
+                migrate_legacy_change_a_target_effects(value);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn migrate_legacy_change_a_target_effect(effect: &mut serde_json::Value) {
+    fn restricts_targets(filter: &serde_json::Value) -> bool {
+        match filter {
+            serde_json::Value::Array(values) => values.iter().any(restricts_targets),
+            serde_json::Value::Object(object) => {
+                matches!(
+                    object.get("type").and_then(serde_json::Value::as_str),
+                    Some("HasSingleTarget" | "TargetsOnly")
+                ) || object.values().any(restricts_targets)
+            }
+            _ => false,
+        }
+    }
+
+    if effect["type"] == "ChangeTargets"
+        && effect["scope"]["type"] == "Single"
+        && effect["forced_to"]["type"] == "SelfRef"
+        && !restricts_targets(&effect["target"])
+    {
+        effect["scope"] = serde_json::json!({ "type": "OneOf" });
+    }
+}
+
 /// Upgrade the pre-merge coin-flip effects (`FlipCoin`, `FlipCoins { count }` and
 /// `FlipCoinUntilLose`) to the merged `FlipCoins { flips, .. }` at the persisted-state
 /// boundary, following the `migrate_legacy_tap_effects` precedent: card data and the
@@ -45040,6 +45088,7 @@ impl GameStateDecode {
         )?;
         migrate_legacy_mana_target_roles(value)?;
         migrate_legacy_tap_effects(value);
+        migrate_legacy_change_a_target_effects(value);
         migrate_legacy_coin_flip_effects(value);
         migrate_legacy_energy_casting_permissions(value);
         migrate_legacy_turn_face_up_resume(value)?;
@@ -64312,6 +64361,41 @@ mod tests {
             serde_json::json!({ "type": "Untap" }),
             "only serialized Effect payloads are migrated"
         );
+    }
+
+    /// CR 115.7a + CR 115.7b: Spellskite's saved effect becomes what a fresh parse of the card
+    /// gives, wherever an ability carries it. Muck Drubb's, Bolt Bend's and Deflecting Swat's stay.
+    #[test]
+    fn saved_change_a_target_effects_take_the_scope_of_their_wording() {
+        let parsed = |text: &str| {
+            let chain = crate::parser::oracle_effect::parse_effect_chain(text, AbilityKind::Spell);
+            serde_json::to_value(&chain.effect).expect("the effect serializes")
+        };
+        let spellskite = parsed("change a target of target spell or ability to ~");
+        assert_eq!(spellskite["scope"]["type"], "OneOf");
+        let mut older = spellskite.clone();
+        older["scope"]["type"] = "Single".into();
+        let kept = [
+            "change the target of target spell that targets only a single creature to ~",
+            "change the target of target spell or ability with a single target",
+            "you may choose new targets for target spell or ability",
+        ]
+        .map(parsed);
+
+        let saved = |change: &serde_json::Value| {
+            serde_json::json!({
+                "objects": { "3": { "abilities": [
+                    { "effect": change },
+                    { "effect": kept[0], "sub_ability": { "effect": change } },
+                    { "effect": kept[1], "sub_ability": { "effect": kept[2] } },
+                ] } },
+                "stack": [{ "kind": { "data": { "ability": { "effect": change } } } }],
+                "unrelated": older,
+            })
+        };
+        let mut migrated = saved(&older);
+        migrate_legacy_change_a_target_effects(&mut migrated);
+        assert_eq!(migrated, saved(&spellskite));
     }
 
     /// CR 608.2g + CR 118.9 (issue #778): a save made before the fix carries

@@ -3022,9 +3022,7 @@ pub fn fallback_action(
         //   submission. (The pool merely excluding the current target is NOT
         //   sufficient — row 2b of `retarget_fallback_action.rs` is exactly that
         //   case and its submission IS accepted.) That is a reducer-level gap,
-        //   not an AI one, and it shares the upstream cause already carried
-        //   below — `FilterProp::HasSingleTarget` is permissive with no
-        //   resolution-time validation. `None` is the correct signal for it: the
+        //   not an AI one. `None` is the correct signal for it: the
         //   AI reporting "I have no legal action" is honest, whereas submitting a
         //   knowingly-rejected action would launder an engine gap into an AI
         //   retry loop.

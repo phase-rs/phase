@@ -2,7 +2,6 @@ use crate::game::ability_utils;
 use crate::game::ability_utils::{RetargetSlotBinding, SlotEnforcement};
 use crate::game::engine::{validate_retarget_submission, RetargetProposal};
 use crate::game::engine_resolution_choices::DepartureSettlement;
-use crate::game::filter::single_target_count;
 use crate::game::retarget_completion::{RetargetPick, RetargetSearch};
 use crate::game::targeting;
 use crate::types::ability::{
@@ -20,8 +19,9 @@ use crate::types::ObjectId;
 ///
 /// Resolves in two modes:
 /// - `forced_to` is `None`: set `WaitingFor::RetargetChoice` so the player selects the new target.
-/// - `forced_to` is `Some`: the effect names the new target. It is written when there is nothing to
-///   choose; when it could replace any of several targets, `WaitingFor::RetargetChoice` asks which
+/// - `forced_to` is `Some`: the effect names the new target, and `scope` says how many targets
+///   change to it. All of them do, or none, without a choice (CR 115.7a), or one of them does. That
+///   one is written when no other could change; otherwise `WaitingFor::RetargetChoice` asks which
 ///   (CR 115.7b + CR 608.2d).
 pub fn resolve(
     state: &mut GameState,
@@ -69,7 +69,15 @@ pub fn resolve(
         })?;
 
     let prompt = match forced_to {
-        None => retarget_prompt(state, stack_entry_index, scope, ability.controller),
+        None => {
+            // CR 115.7b: no printed card says "change a target of" without naming
+            // the new target. One target changes, as for `Single`.
+            let asked = match scope {
+                RetargetScope::OneOf => &RetargetScope::Single,
+                RetargetScope::Single | RetargetScope::All | RetargetScope::ForcedTo(_) => scope,
+            };
+            retarget_prompt(state, stack_entry_index, asked, ability.controller)
+        }
         Some(filter) => {
             let trigger_context = Some(crate::game::targeting::StackTriggerContext::for_entry(
                 state,
@@ -83,27 +91,31 @@ pub fn resolve(
                     ability.controller,
                     trigger_context,
                 );
-            if single_target_count(target).is_some() {
+            match scope {
                 // CR 115.7a + CR 115.9c: "change the target of target spell that
                 // targets only a single creature" (Muck Drubb) also finds a spell
                 // that targets that creature several times (Seeds of Strength).
                 // Each of those targets changes, or none does.
-                for new_target in new_targets {
-                    if change_every_target(state, stack_entry_index, &new_target) {
-                        break;
+                RetargetScope::Single => {
+                    for new_target in new_targets {
+                        if change_every_target(state, stack_entry_index, &new_target) {
+                            break;
+                        }
                     }
+                    None
                 }
-                None
-            } else {
-                // CR 115.7b: "change a target" (Spellskite) changes one of them.
-                new_targets.into_iter().find_map(|new_target| {
-                    retarget_prompt(
-                        state,
-                        stack_entry_index,
-                        &RetargetScope::ForcedTo(new_target),
-                        ability.controller,
-                    )
-                })
+                // CR 115.7b: "change a target" (Spellskite) changes one of them. No
+                // printed card says "choose new targets" and names the new one.
+                RetargetScope::OneOf | RetargetScope::All | RetargetScope::ForcedTo(_) => {
+                    new_targets.into_iter().find_map(|new_target| {
+                        retarget_prompt(
+                            state,
+                            stack_entry_index,
+                            &RetargetScope::ForcedTo(new_target),
+                            ability.controller,
+                        )
+                    })
+                }
             }
         }
     };
@@ -218,7 +230,7 @@ pub(crate) fn retarget_prompt(
     // prefix is the first node that does.
     let exposed = match scope {
         RetargetScope::All | RetargetScope::ForcedTo(_) => &bindings[..],
-        RetargetScope::Single => base_exposed_prefix(&bindings),
+        RetargetScope::Single | RetargetScope::OneOf => base_exposed_prefix(&bindings),
     };
     debug_assert!(
         !ability_utils::declared_position_addresses(stack_ability)
@@ -244,7 +256,7 @@ pub(crate) fn retarget_prompt(
         // that is known without trying every combination.
         RetargetScope::All => RetargetSearch::for_entry(state, entry)?.completable_pools(),
         // CR 115.7a + CR 400.7: Single must elect a different target occurrence.
-        RetargetScope::Single => {
+        RetargetScope::Single | RetargetScope::OneOf => {
             let mut pools =
                 derive_slot_pools(state, entry, stack_ability, exposed, trigger_context);
             for (address, pool) in slots.iter().zip(&mut pools) {
@@ -380,7 +392,9 @@ pub(crate) fn retarget_prompt_is_dischargeable(
         // `slot_pools[0]`, with NO unchanged-position exemption — CR 115.7a/b
         // make "change a target" mandatory where an alternative exists, so the
         // exemption `All` has under CR 115.7d must NOT be granted here.
-        RetargetScope::Single => slot_pools.first().is_some_and(|p| !p.is_empty()),
+        RetargetScope::Single | RetargetScope::OneOf => {
+            slot_pools.first().is_some_and(|p| !p.is_empty())
+        }
         // CR 115.7d: `All` always admits the no-change submission (every
         // position takes `apply_retarget`'s unchanged-position skip), so it is
         // dischargeable whenever there is anything to RENDER. That is the
@@ -417,17 +431,17 @@ fn base_exposed_prefix(bindings: &[RetargetSlotBinding]) -> &[RetargetSlotBindin
 }
 
 /// CR 608.2c: report the instruction finished and return priority to `player`.
-/// The caller resumes what is left of the resolution. `stack_entry_index` is
-/// where the retargeted spell or ability is now, `None` when it has left the
-/// stack.
+/// The caller resumes what is left of the resolution. The effect's source is
+/// that of the spell or ability now resolving (CR 113.7), never of the one whose
+/// targets changed. `ObjectId(0)` when nothing is resolving.
 pub(crate) fn finish_retarget_instruction(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     player: PlayerId,
-    stack_entry_index: Option<usize>,
 ) {
-    let source_id = stack_entry_index
-        .and_then(|index| state.stack.get(index))
+    let source_id = state
+        .resolving_stack_entry
+        .as_ref()
         .map_or(ObjectId(0), |entry| entry.source_id);
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::ChangeTargets,
@@ -486,7 +500,7 @@ pub(crate) fn reconcile_retarget_prompt_after_departure(
             return DepartureSettlement::NotSettled;
         }
         let next = crate::game::players::next_player(state, player);
-        finish_retarget_instruction(state, events, next, live_index);
+        finish_retarget_instruction(state, events, next);
         return DepartureSettlement::Settled;
     };
     let rebuilt = live_index.and_then(|index| retarget_prompt(state, index, &scope, chooser));
@@ -496,7 +510,7 @@ pub(crate) fn reconcile_retarget_prompt_after_departure(
             DepartureSettlement::NotSettled
         }
         None => {
-            finish_retarget_instruction(state, events, chooser, live_index);
+            finish_retarget_instruction(state, events, chooser);
             DepartureSettlement::Settled
         }
     }
@@ -1525,7 +1539,7 @@ mod tests {
         let spellskite_ability = ResolvedAbility::new(
             Effect::ChangeTargets {
                 target: TargetFilter::Any,
-                scope: RetargetScope::Single,
+                scope: RetargetScope::OneOf,
                 forced_to: Some(TargetFilter::SelfRef),
             },
             vec![TargetRef::Object(spell_id)],

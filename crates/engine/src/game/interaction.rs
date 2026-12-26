@@ -1923,7 +1923,8 @@ fn target_sequence_projection(
                 // empty is the deliberate outer-empty compat fallback
                 // (INVARIANT SC), where the union already equals the sole
                 // position's real pool.
-                crate::types::game_state::RetargetScope::Single => (
+                crate::types::game_state::RetargetScope::Single
+                | crate::types::game_state::RetargetScope::OneOf => (
                     slot_pools
                         .first()
                         .cloned()

@@ -29320,7 +29320,7 @@ pub enum Effect {
     },
     /// CR 115.7: Change the target(s) of a spell or ability on the stack.
     /// `target` filters which stack entries are valid to select (e.g. "instant or sorcery spell").
-    /// `scope` controls whether a single target or all targets are changed.
+    /// `scope` is which of its targets the wording changes: all or none, one, or any number.
     /// `forced_to` is `Some` only when the new target is specified in Oracle text
     /// (e.g. "change the target of that spell to [target]").
     ChangeTargets {

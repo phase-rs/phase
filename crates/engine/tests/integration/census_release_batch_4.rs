@@ -17,11 +17,12 @@
 //! permanents and nothing of the caster's or of the other opponent), then the resolved effect for
 //! each opponent (CR 608.2c), then the printed duration or the rider that follows the fan-out.
 use engine::ai_support::legal_actions;
+use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{AbilityCost, TargetRef};
+use engine::types::ability::{AbilityCost, EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -1615,6 +1616,21 @@ fn offered_new_targets(r: &GameRunner) -> Vec<Vec<TargetRef>> {
     }
 }
 
+/// The source named by each finished instruction to change targets or choose new ones in `events`.
+fn retarget_sources(events: &[GameEvent]) -> Vec<ObjectId> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::EffectResolved {
+                kind: EffectKind::ChangeTargets,
+                source_id,
+                ..
+            } => Some(*source_id),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The objects the stack object `id` targets.
 fn object_targets(r: &GameRunner, id: ObjectId) -> Vec<ObjectId> {
     targets_of(r, id)
@@ -1776,7 +1792,11 @@ fn change_to(new_target: ObjectId, positions: &[usize], count: usize) -> GameAct
 
 /// `r`'s game, saved and loaded.
 fn reloaded(r: &GameRunner) -> GameRunner {
-    let saved = serde_json::to_value(PersistedGameState::capture(r.state().clone())).expect("save");
+    loaded(serde_json::to_value(PersistedGameState::capture(r.state().clone())).expect("save"))
+}
+
+/// The game in the save file `saved`.
+fn loaded(saved: serde_json::Value) -> GameRunner {
     GameRunner::from_state(
         serde_json::from_value::<PersistedGameState>(saved)
             .expect("decode")
@@ -1921,6 +1941,43 @@ fn spellskites_controller_chooses_which_treasure_it_replaces() {
     }
 }
 
+/// Older versions saved Spellskite's "Change a target of" with the scope of "Change the target of"
+/// (CR 115.7a). A game they saved with the ability already on the stack loads with Spellskite's own
+/// wording: P1 is asked which one of the three targets changes.
+#[test]
+fn spellskites_ability_saved_by_an_older_version_still_changes_one_target() {
+    let (mut r, (crow, seeds, spellskite)) = table(|s| {
+        (
+            s.add_real_card(P0, "Storm Crow", Zone::Battlefield, db()),
+            s.add_real_card(P0, "Seeds of Strength", Zone::Hand, db()),
+            s.add_real_card(P1, "Spellskite", Zone::Battlefield, db()),
+        )
+    });
+    cast_and_announce(&mut r, seeds, &[crow]);
+    activate_spellskite(&mut r, P1, spellskite, seeds);
+    let saved = serde_json::to_string(&PersistedGameState::capture(r.state().clone()));
+    let saved = saved.expect("save");
+    let older = saved.replace(
+        r#""scope":{"type":"OneOf"}"#,
+        r#""scope":{"type":"Single"}"#,
+    );
+    assert_ne!(older, saved, "the saved ability has a scope to age");
+    let mut r = loaded(serde_json::from_str(&older).expect("the saved game is JSON"));
+
+    to_replacement_choice(&mut r, P1, spellskite);
+    r.act(change_to(spellskite, &[1], 3))
+        .expect("one of the three targets");
+    let seeds_entry = r.state().stack.iter().find(|entry| entry.id == seeds);
+    assert_eq!(
+        declared_targets_in_chain(
+            seeds_entry
+                .and_then(|entry| entry.ability())
+                .expect("Seeds")
+        ),
+        [crow, spellskite, crow].map(TargetRef::Object)
+    );
+}
+
 /// Exactly one target changes to Spellskite (CR 115.7b), so P3 can't keep both Treasures, replace
 /// both, choose something else or leave a target out. The two answers left are the ones the AI is
 /// given.
@@ -2056,6 +2113,109 @@ fn spellskite_replaces_a_target_of_either_mode() {
     assert_eq!(zone_of(&r, spellskite), Zone::Graveyard);
 }
 
+/// P0 casts Seeds of Strength ("Target creature gets +1/+1 until end of turn." three times) with its
+/// Storm Crow as every target. `changer` finds the spell and changes one of the three targets to
+/// itself: P1 chooses which one, that one changes and the other two stay (CR 115.7b). The change is
+/// `changer`'s effect, also after the game was saved and loaded, so the finished instruction names
+/// `changer` as its source and not Seeds of Strength.
+fn changes_the_chosen_target_of_seeds_of_strength(
+    setup: impl Fn(&mut GameScenario) -> ObjectId,
+    ask: impl Fn(&mut GameRunner, ObjectId, ObjectId),
+) {
+    for load in [false, true] {
+        for chosen in 0..3 {
+            let (mut r, (crow, seeds, changer)) = table(|s| {
+                (
+                    s.add_real_card(P0, "Storm Crow", Zone::Battlefield, db()),
+                    s.add_real_card(P0, "Seeds of Strength", Zone::Hand, db()),
+                    setup(s),
+                )
+            });
+            cast_and_announce(&mut r, seeds, &[crow]);
+            let targets = |r: &GameRunner| {
+                let entry = r.state().stack.iter().find(|entry| entry.id == seeds);
+                declared_targets_in_chain(entry.and_then(|entry| entry.ability()).expect("Seeds"))
+            };
+            let mut expected = [crow; 3].map(TargetRef::Object);
+            assert_eq!(targets(&r), expected);
+
+            ask(&mut r, changer, seeds);
+            to_replacement_choice(&mut r, P1, changer);
+            if load {
+                r = reloaded(&r);
+            }
+            let answered = r
+                .act(change_to(changer, &[chosen], 3))
+                .expect("any of the three targets");
+            expected[chosen] = TargetRef::Object(changer);
+            assert_eq!(targets(&r), expected);
+            assert_eq!(retarget_sources(&answered.events), [changer]);
+
+            let [crow_before, changer_before] = [crow, changer].map(|id| power_toughness(&r, id));
+            assert_eq!(
+                resolve_top_entry(&mut r, seeds),
+                StackResolutionOutcome::Resolved
+            );
+            assert_eq!(
+                power_toughness(&r, crow),
+                (crow_before.0 + 2, crow_before.1 + 2)
+            );
+            assert_eq!(
+                power_toughness(&r, changer),
+                (changer_before.0 + 1, changer_before.1 + 1)
+            );
+        }
+    }
+}
+
+/// "{U/P}: Change a target of target spell or ability to this creature."
+#[test]
+fn spellskite_changes_the_chosen_target_of_seeds_of_strength() {
+    changes_the_chosen_target_of_seeds_of_strength(
+        |s| s.add_real_card(P1, "Spellskite", Zone::Battlefield, db()),
+        |r, spellskite, seeds| {
+            activate_spellskite(r, P1, spellskite, seeds);
+        },
+    );
+}
+
+/// "Flash. When this creature enters, you may change a target of target spell or ability to this
+/// creature."
+#[test]
+fn mizzium_meddler_changes_the_chosen_target_of_seeds_of_strength() {
+    changes_the_chosen_target_of_seeds_of_strength(
+        |s| {
+            s.with_mana_pool(
+                P1,
+                vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 3],
+            );
+            s.add_real_card(P1, "Mizzium Meddler", Zone::Hand, db())
+        },
+        |r, meddler, seeds| {
+            pass_to(r, P1);
+            r.cast(meddler).commit();
+            for _ in 0..12 {
+                match r.state().waiting_for {
+                    WaitingFor::Priority { .. } => {
+                        r.pass_holding_team().expect("pass");
+                    }
+                    WaitingFor::TriggerTargetSelection { .. } => {
+                        r.act(GameAction::ChooseTarget {
+                            target: Some(TargetRef::Object(seeds)),
+                        })
+                        .expect("target Seeds of Strength");
+                    }
+                    WaitingFor::OptionalEffectChoice { player: P1, .. } => {
+                        r.act(GameAction::DecideOptionalEffect { accept: true })
+                            .expect("change a target");
+                    }
+                    _ => break,
+                }
+            }
+        },
+    );
+}
+
 /// P0 targets one of P2's two Grizzly Bears. P1 answers with Deflecting Swat ("You may choose new
 /// targets for target spell or ability."), or with Bolt Bend ("Change the target of target spell or
 /// ability with a single target."), and both offer P1's own Grizzly Bears as well as P2's other one.
@@ -2102,10 +2262,12 @@ fn conceding_during_the_choice_of_new_targets_offers_the_remaining_opponents_cre
             vec![vec![TargetRef::Object(p1_bears)]],
             "{name}"
         );
-        r.act(GameAction::RetargetSpell {
-            new_targets: vec![Some(TargetRef::Object(p1_bears))],
-        })
-        .expect("P1's Grizzly Bears is a legal new target");
+        let chosen = r
+            .act(GameAction::RetargetSpell {
+                new_targets: vec![Some(TargetRef::Object(p1_bears))],
+            })
+            .expect("P1's Grizzly Bears is a legal new target");
+        assert_eq!(retarget_sources(&chosen.events), [answer], "{name}");
         assert_eq!(object_targets(&r, ability), vec![p1_bears], "{name}");
         assert_eq!(zone_of(&r, answer), Zone::Graveyard, "{name} has resolved");
         assert_eq!(
@@ -2279,8 +2441,10 @@ fn conceding_during_the_choice_of_a_new_target_still_finishes_the_spells_instruc
     answer_to_target_choice(&mut r, P1, mischief, unsummon);
     assert_eq!(r.state().players[1].life, 20);
 
-    r.act(GameAction::Concede { player_id: P2 })
+    let conceded = r
+        .act(GameAction::Concede { player_id: P2 })
         .expect("P2 concedes");
+    assert_eq!(retarget_sources(&conceded.events), [mischief]);
     assert!(
         matches!(r.state().waiting_for, WaitingFor::Priority { .. }),
         "no target can be chosen: {:?}",
@@ -2403,8 +2567,14 @@ fn the_choosing_player_conceding_leaves_the_spell_unchanged() {
         cast_and_announce(&mut r, unsummon, &[p2_bear]);
         answer_to_target_choice(&mut r, P1, answer, unsummon);
 
-        r.act(GameAction::Concede { player_id: P1 })
+        let conceded = r
+            .act(GameAction::Concede { player_id: P1 })
             .expect("P1 concedes");
+        assert_eq!(
+            retarget_sources(&conceded.events),
+            [answer],
+            "{answer_name}"
+        );
         assert!(
             matches!(r.state().waiting_for, WaitingFor::Priority { player } if player != P1),
             "{answer_name}: the choice is over: {:?}",
@@ -2636,8 +2806,10 @@ fn the_abilitys_controller_conceding_ends_the_choice_of_new_targets() {
     let ability = r.state().stack[0].id;
     answer_to_target_choice(&mut r, P1, swat, ability);
 
-    r.act(GameAction::Concede { player_id: P0 })
+    let conceded = r
+        .act(GameAction::Concede { player_id: P0 })
         .expect("P0 concedes");
+    assert_eq!(retarget_sources(&conceded.events), [swat]);
     assert!(
         matches!(r.state().waiting_for, WaitingFor::Priority { player } if player != P0),
         "the choice is over: {:?}",
