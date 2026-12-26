@@ -8090,6 +8090,15 @@ fn resolve_ref_exact(
             .as_ref()
             .filter(|_| ctx.entering.is_none())
             .map(|source| usize_to_i32_saturating(source.source_read(state).kickers_paid().len()))
+            // CR 601.2b + CR 702.33d: the resolving spell's own announcement,
+            // which precedes the object stamp while targets are declared.
+            .or_else(|| {
+                ability
+                    .filter(|_| ctx.entering.is_none())
+                    .map(|ability| ability.context.kickers_paid.len())
+                    .filter(|&kicks| kicks > 0)
+                    .map(usize_to_i32_saturating)
+            })
             .or_else(|| {
                 state
                     .objects
@@ -17990,6 +17999,35 @@ mod tests {
             qty: QuantityRef::KickerCount,
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), obj_id), 3);
+    }
+
+    /// CR 601.2b: the announcement is read before the object stamp.
+    #[test]
+    fn kicker_count_prefers_the_abilitys_own_announcement() {
+        let mut state = GameState::new_two_player(42);
+        let obj_id = create_object(
+            &mut state,
+            CardId(1000),
+            PlayerId(0),
+            "Multikicked".to_string(),
+            Zone::Stack,
+        );
+        state.objects.get_mut(&obj_id).unwrap().kickers_paid = vec![KickerVariant::First];
+        let expr = QuantityExpr::Ref {
+            qty: QuantityRef::KickerCount,
+        };
+        let mut ability = ResolvedAbility::new(
+            crate::types::ability::Effect::TargetOnly {
+                target: crate::types::ability::TargetFilter::Any,
+            },
+            vec![],
+            obj_id,
+            PlayerId(0),
+        );
+        // An empty announcement falls back to the object.
+        assert_eq!(resolve_quantity_with_targets(&state, &expr, &ability), 1);
+        ability.context.kickers_paid = vec![KickerVariant::First; 2];
+        assert_eq!(resolve_quantity_with_targets(&state, &expr, &ability), 2);
     }
 
     #[test]

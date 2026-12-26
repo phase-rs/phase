@@ -15595,7 +15595,8 @@ pub struct PendingCast {
     /// gift, ...) were announced through the queue before targets. Once targets
     /// are chosen, the additional-cost authority still collects the spell's
     /// other costs (a required sacrifice, a printed choice, a cost an effect
-    /// imposes for the chosen targets) and does not offer the queue again.
+    /// imposes for the chosen targets) and does not offer the queue again. A
+    /// kicker declared before targets takes the same route.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keyword_queue_before_targets: bool,
     /// CR 601.2b + CR 601.2f: retain the alternative declaration across
@@ -15604,10 +15605,10 @@ pub struct PendingCast {
     pub alternative_cost_election: SpellAlternativeCostElection,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_kickers_to_pay: Vec<KickerVariant>,
-    /// CR 702.33f: Non-repeatable kicker options the player has declined in
-    /// the current casting announcement. Paid options are tracked on
-    /// `ability.context.kickers_paid`; this list only prevents re-prompting
-    /// declined sibling kickers.
+    /// CR 702.33c + CR 702.33f: kicker costs the player has finished declaring
+    /// in the current casting announcement, including a multikicker's. Paid
+    /// options are tracked on `ability.context.kickers_paid`; this list only
+    /// prevents re-prompting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declined_kickers: Vec<KickerVariant>,
     /// CR 702.51c: Creatures tapped to pay this spell's convoke cost.

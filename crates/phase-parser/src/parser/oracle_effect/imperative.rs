@@ -30634,8 +30634,7 @@ mod tests {
     /// antecedent, and the remainder is reported as a `TargetFallback` coverage
     /// gap instead of being dropped silently. One verbatim printed clause per
     /// recognizer arm covered here: an "or" leg, "who" (triggered and
-    /// activated), "with", "controlled by", "for
-    /// each", and a coordinated declared target.
+    /// activated), "with", "controlled by", and a coordinated declared target.
     ///
     /// Reach guards: Daretti's −6 reaches the same fallback with an empty
     /// remainder, keeps its cross-zone `TargetOnly` and reports nothing;
@@ -30681,14 +30680,6 @@ mod tests {
                 strings(&["Sorcery"]),
                 strings(&[]),
                 "controlled by the same opponent",
-            ),
-            (
-                "Comet Storm",
-                "Multikicker {1} (You may pay an additional {1} any number of times as you cast this spell.)\nChoose any target, then choose another target for each time this spell was kicked. Comet Storm deals X damage to each of them.",
-                strings(&["multikicker"]),
-                strings(&["Instant"]),
-                strings(&[]),
-                "for each time this spell was kicked",
             ),
             (
                 "Capricious Efreet",

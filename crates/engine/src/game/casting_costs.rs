@@ -3517,12 +3517,12 @@ fn handle_decide_kicker_cost(
     pay: bool,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    let Some((variant, cost, repeatability)) = next_kicker_option(state, player, &pending) else {
+    let Some((variant, cost, _)) = next_kicker_option(state, player, &pending) else {
         pending.additional_cost_flow = None;
         return finish_pending_cost_or_cast(state, player, pending, events);
     };
 
-    record_kicker_answer(&mut pending, variant, repeatability, pay);
+    record_kicker_answer(&mut pending, variant, pay);
     if !pay {
         return finish_pending_cost_or_cast(state, player, pending, events);
     }
@@ -3554,17 +3554,10 @@ fn handle_decide_kicker_cost(
 }
 
 /// CR 702.33d + CR 601.2b: declining one addition never clears another payment.
-fn record_kicker_answer(
-    pending: &mut PendingCast,
-    variant: KickerVariant,
-    repeatability: crate::types::ability::AdditionalCostRepeatability,
-    pay: bool,
-) {
+fn record_kicker_answer(pending: &mut PendingCast, variant: KickerVariant, pay: bool) {
     if pay {
         pending.ability.context.additional_cost_paid = true;
         pending.ability.context.kickers_paid.push(variant);
-    } else if repeatability.is_repeatable() {
-        pending.additional_cost_flow = None;
     } else if !pending.declined_kickers.contains(&variant) {
         pending.declined_kickers.push(variant);
     }
@@ -3782,12 +3775,7 @@ fn kicker_damage_branch(
 ) -> Option<(u32, ManaCost)> {
     let mut branch = state.clone();
     let mut pending = p.clone();
-    record_kicker_answer(
-        &mut pending,
-        KickerVariant::First,
-        crate::types::ability::AdditionalCostRepeatability::Once,
-        pay,
-    );
+    record_kicker_answer(&mut pending, KickerVariant::First, pay);
     if pay {
         pending.declared_mana_additions.push(cost.clone());
     }
@@ -4782,6 +4770,10 @@ fn next_kicker_option(
     };
 
     if repeatability.is_repeatable() {
+        // CR 702.33c: declining ends the multikicker's declaration.
+        if pending.declined_kickers.contains(&KickerVariant::First) {
+            return None;
+        }
         let cost = costs.first()?.clone();
         return Some((
             KickerVariant::First,
@@ -4854,10 +4846,6 @@ pub(crate) fn next_offerable_kicker_option(
         if context == KickerOfferContext::Announcement
             && !kicker_declaration_targets_are_feasible(state, player, pending, variant)
         {
-            if repeatability.is_repeatable() {
-                pending.additional_cost_flow = None;
-                return Ok(None);
-            }
             if !pending.declined_kickers.contains(&variant) {
                 pending.declined_kickers.push(variant);
             }
@@ -4866,16 +4854,30 @@ pub(crate) fn next_offerable_kicker_option(
         let mut preview = pending.clone();
         preview.ability.context.additional_cost_paid = true;
         preview.ability.context.kickers_paid.push(variant);
+        // CR 601.2b + CR 601.2f + CR 601.2h: kicks declared before targets are
+        // still unpaid, so this one must be payable together with them.
+        let mut owed: Vec<AbilityCost> = pending
+            .additional_cost_flow
+            .as_ref()
+            .map(|flow| {
+                pending
+                    .declared_kickers_to_pay
+                    .iter()
+                    .filter_map(|declared| kicker_variant_cost(flow, *declared))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let probe = if owed.is_empty() {
+            cost.clone()
+        } else {
+            owed.push(cost.clone());
+            AbilityCost::Composite { costs: owed }
+        };
         let prior_pending = state.pending_cast.replace(Box::new(preview));
-        let offerable =
-            additional_cost_declaration_is_offerable(state, player, pending, cost.clone());
+        let offerable = additional_cost_declaration_is_offerable(state, player, pending, probe);
         state.pending_cast = prior_pending;
         if offerable? {
             return Ok(Some((variant, cost, repeatability)));
-        }
-        if repeatability.is_repeatable() {
-            pending.additional_cost_flow = None;
-            return Ok(None);
         }
         if !pending.declined_kickers.contains(&variant) {
             pending.declined_kickers.push(variant);
@@ -6671,6 +6673,18 @@ fn recovered_target_mode_labels(
 
 fn next_declared_kicker_cost(pending: &mut PendingCast) -> Option<AbilityCost> {
     let additional = pending.additional_cost_flow.as_ref()?;
+    if !matches!(additional, AdditionalCost::Kicker { .. }) {
+        return None;
+    }
+    let variant = pending.declared_kickers_to_pay.pop()?;
+    kicker_variant_cost(additional, variant)
+}
+
+/// CR 702.33b + CR 702.33c: the cost a declared kick pays.
+pub(super) fn kicker_variant_cost(
+    additional: &AdditionalCost,
+    variant: KickerVariant,
+) -> Option<AbilityCost> {
     let AdditionalCost::Kicker {
         costs,
         repeatability,
@@ -6678,7 +6692,6 @@ fn next_declared_kicker_cost(pending: &mut PendingCast) -> Option<AbilityCost> {
     else {
         return None;
     };
-    let variant = pending.declared_kickers_to_pay.pop()?;
     if repeatability.is_repeatable() {
         return costs.first().cloned();
     }
@@ -14522,7 +14535,14 @@ pub(super) fn finish_pending_cast_cost_or_pay(
     // CR 601.2f: a keyword queue decided before targets is not such a cost
     // alone: the authority below still collects the spell's other additional
     // costs, now that targets are known, without offering the queue again.
-    let skip_redetection = pending.additional_cost_flow.is_some()
+    // A kicker declared on the keyword-queue route still owes the authority
+    // the spell's other costs.
+    let kicker_awaits_authority = pending.keyword_queue_before_targets
+        && matches!(
+            pending.additional_cost_flow,
+            Some(AdditionalCost::Kicker { .. })
+        );
+    let skip_redetection = (pending.additional_cost_flow.is_some() && !kicker_awaits_authority)
         || !pending.additional_cost_queue.is_empty()
         || (pending.additional_cost_decided && !pending.keyword_queue_before_targets);
     // CR 118.6a + CR 601.2b: a card with no mana cost is cast only through its
@@ -14558,8 +14578,8 @@ pub(super) fn finish_pending_cast_cost_or_pay(
     }
     if skip_redetection {
         // CR 118.9d + CR 601.2b + CR 601.2f: a cast whose additional costs were
-        // declared before its targets (kicker-instead, a required cost with X,
-        // an optional cost decided first) settles here without the authority,
+        // declared before its targets (a required cost with X, an optional
+        // cost decided first) settles here without the authority,
         // so it goes through the same declaration tail: the cast variant's
         // residual is still owed and a matching Defiler is still offered.
         // `begin_deferred_target_selection` clears the deferral, and the
@@ -14732,10 +14752,10 @@ pub(super) fn begin_target_dependent_additional_cost_declaration(
         .get(&object_id)
         .and_then(|obj| obj.additional_cost.clone());
     match additional {
-        // CR 601.2b + CR 702.33a: Kicker "instead" — VERBATIM prior behavior.
-        // The kicker decision (and any repeated payment) is tracked through
-        // `additional_cost_flow` and drained by the kicker-specific arms of
-        // `finish_pending_cost_or_cast`.
+        // CR 601.2b + CR 702.33a: the kicker is declared before targets, after
+        // any keyword queue. The decision (and any repeated payment) is tracked
+        // through `additional_cost_flow`; after targets the authority collects
+        // the other costs (CR 601.2f).
         Some(AdditionalCost::Kicker {
             costs,
             repeatability,
@@ -14750,7 +14770,12 @@ pub(super) fn begin_target_dependent_additional_cost_declaration(
             pending.origin_zone = origin_zone;
             pending.linked_exile = linked_exile;
             pending.payment_mode = payment_mode;
-            pending.deferred_target_selection = true;
+            (
+                pending.deferred_target_selection,
+                pending.keyword_queue_before_targets,
+            ) = super::casting::CastTargetRoute::Kicker.keyword_declaration_flags();
+            pending.additional_cost_queue =
+                build_effective_additional_cost_queue(state, player, object_id);
             pending.additional_cost_flow = Some(AdditionalCost::Kicker {
                 costs,
                 repeatability,
@@ -20059,6 +20084,10 @@ pub(super) struct CostLockInput {
     pub deferred_exiled_objects: LazyBoxedVec<DeferredSpellExile>,
     pub unpaid_replicate_energy: u32,
     pub restore_face_down_in_origin_zone: Option<bool>,
+    /// CR 601.2b: kicker answers given before targets, so no rebuilt pending
+    /// offers a kicker again or drops a declared kick.
+    declined_kickers: Vec<KickerVariant>,
+    declared_kickers_to_pay: Vec<KickerVariant>,
 }
 
 impl CostLockInput {
@@ -20086,6 +20115,8 @@ impl CostLockInput {
             deferred_exiled_objects: pending.deferred_exiled_objects.clone(),
             unpaid_replicate_energy: pending.unpaid_replicate_energy,
             restore_face_down_in_origin_zone: pending.restore_face_down_in_origin_zone,
+            declined_kickers: pending.declined_kickers.clone(),
+            declared_kickers_to_pay: pending.declared_kickers_to_pay.clone(),
         }
     }
 
@@ -20113,6 +20144,10 @@ impl CostLockInput {
             .clone_from(&self.deferred_exiled_objects);
         pending.unpaid_replicate_energy = self.unpaid_replicate_energy;
         pending.restore_face_down_in_origin_zone = self.restore_face_down_in_origin_zone;
+        pending.declined_kickers.clone_from(&self.declined_kickers);
+        pending
+            .declared_kickers_to_pay
+            .clone_from(&self.declared_kickers_to_pay);
     }
 }
 
@@ -33188,6 +33223,10 @@ mod tests {
             next_kicker_option(&state, PlayerId(0), &pending).expect("repeatable kicker option");
         assert_eq!(variant, KickerVariant::First);
         assert!(repeatability.is_repeatable());
+
+        // CR 702.33c: a declined multikicker is not offered again.
+        pending.declined_kickers.push(KickerVariant::First);
+        assert!(next_kicker_option(&state, PlayerId(0), &pending).is_none());
     }
 
     #[test]

@@ -5658,8 +5658,10 @@ pub(crate) fn deterministic_choice_with_deadline(
         // and single-mana Kicker branches so the AI does not over-commit on
         // multikicker re-prompts (CR 702.33c — they arrive as real Kicker).
         let affordable_mana_cost = |extra_mana: &engine::types::mana::ManaCost| -> bool {
-            let combined =
-                engine::game::restrictions::add_mana_cost(&pending_cast.cost, extra_mana);
+            let combined = engine::game::restrictions::add_mana_cost(
+                &engine::game::casting::pending_cost_with_declared_kicks(pending_cast),
+                extra_mana,
+            );
             let affordable = engine::game::casting::can_pay_cost_after_auto_tap(
                 state,
                 *player,
@@ -16694,6 +16696,28 @@ mod tests {
             GameAction::DecideOptionalCost { index: 0 },
             "AI must pay a multikick when it has mana to spare"
         );
+    }
+
+    /// CR 601.2f: kicks declared before targets are owed but not yet in
+    /// `pending_cast.cost`; the over-commit guard counts them.
+    #[test]
+    fn ai_counts_declared_kicks_against_its_mana() {
+        let mut state = multikicker_choice_state(6); // {2} owed twice + {2} = 6
+        let WaitingFor::OptionalCostChoice {
+            cost, pending_cast, ..
+        } = &mut state.waiting_for
+        else {
+            panic!("fixture must present the kicker prompt");
+        };
+        pending_cast.additional_cost_flow = Some(cost.clone());
+        pending_cast.declared_kickers_to_pay = vec![
+            engine::types::ability::KickerVariant::First,
+            engine::types::ability::KickerVariant::First,
+        ];
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        let action = deterministic_choice(&state, PlayerId(0), &config, &[], None)
+            .expect("deterministic_choice must decide the kicker prompt");
+        assert_eq!(action, GameAction::DecideOptionalCost { index: 1 });
     }
 
     // --- Additional-cost Choice branch selection (issue #10442) ---

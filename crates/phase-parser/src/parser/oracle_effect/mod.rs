@@ -14461,10 +14461,24 @@ fn parse_effect_clause_inner_with_damage_context(
         });
     }
 
+    let lower = text.to_ascii_lowercase();
+    // CR 601.2c + CR 702.33d + CR 115.3: "choose T, then choose another T for
+    // each time ~ was kicked" declares one plus the kick count distinct targets.
+    if let Ok((_, (head, qty))) = lower::parse_choose_then_another_per_kick(&lower) {
+        let start = "choose ".len();
+        let (target, remainder) = parse_target_with_ctx(&text[start..start + head.len()], ctx);
+        if remainder.trim().is_empty() {
+            let mut clause = parsed_clause(Effect::TargetOnly { target });
+            clause.multi_target = Some(MultiTargetSpec::exact(QuantityExpr::Offset {
+                inner: Box::new(QuantityExpr::Ref { qty }),
+                offset: 1,
+            }));
+            return clause;
+        }
+    }
     // CR 115.1c + CR 115.6: "Choose two target players." is a pure
     // exact-count target declaration (Scheming Symmetry); carry the count on
     // the clause so the engine opens that many distinct target slots.
-    let lower = text.to_ascii_lowercase();
     if let Ok((after_choose, _)) = tag::<_, _, OracleError<'_>>("choose ").parse(lower.as_str()) {
         let consumed = lower.len() - after_choose.len();
         let after_orig = &text[consumed..];

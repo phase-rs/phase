@@ -334,7 +334,6 @@ face = [
   { key = "codecracker hound", class = "wrong_zone", clauses = ["Put one into your hand and the other into your graveyard."] },
   { key = "cogwork librarian", class = "missing_effect", clauses = ["Draft this card face up.", "As you draft a card, you may draft an additional card from that booster pack.", "If you do, put this card into that booster pack."] },
   { key = "coils of the medusa", class = "dropped_qualifier", clauses = ["Sacrifice this Aura: Destroy all non-Wall creatures blocking enchanted creature."] },
-  { key = "comet storm", class = "wrong_count", clauses = ["then choose another target for each time this spell was kicked.", "Comet Storm deals X damage to each of them."] },
   # Manual #12164: Command the Stage's graveyard upkeep trigger never returns after Yixlid Jailer leaves because Layer 6 RemoveAllAbilities clears off-battlefield abilities and the layer reset does not restore them; base layer defect queued separately.
   { key = "command the stage", class = "other", clauses = ["At the beginning of each upkeep, if an opponent was dealt noncombat damage last turn, return this card from your graveyard to your hand."] },
   { key = "common black removal", class = "missing_effect", clauses = ["Destroy target creature, then —", "That creature's controller mills cards equal to its power."] },
@@ -1885,7 +1884,6 @@ face = [
   { key = "stranglehold", class = "wrong_player", clauses = ["If an opponent would begin an extra turn, that player skips that turn instead."] },
   { key = "stream of thought", class = "wrong_count", clauses = ["You shuffle up to four cards from your graveyard into your library."] },
   { key = "street savvy", class = "missing_effect", clauses = ["Enchanted creature gets +0/+2 and can block creatures with landwalk abilities as though they didn't have those abilities."] },
-  { key = "strength of the tajuru", class = "wrong_count", clauses = ["Choose target creature, then choose another target creature for each time this spell was kicked.", "Put X +1/+1 counters on each of them."] },
   { key = "stress dream", class = "wrong_zone", clauses = ["Put one of those cards into your hand and the other on the bottom of your library."] },
   { key = "strixhaven stadium", class = "dropped_qualifier", clauses = ["Whenever a creature you control deals combat damage to an opponent, put a point counter on this artifact.", "Then if it has ten or more point counters on it, remove them all and that player loses the game."] },
   { key = "stroke of luck", class = "dropped_qualifier", clauses = ["Choose one of them and put all cards with the same name as the chosen card from among them into your hand.", "Put the rest on the bottom of your library in a random order."] },
