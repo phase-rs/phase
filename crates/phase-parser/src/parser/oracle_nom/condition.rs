@@ -366,27 +366,31 @@ fn parse_single_inner_condition(input: &str) -> OracleResult<'_, StaticCondition
     .parse(input)
 }
 
-/// CR 500.1 + CR 109.5 + CR 102.1: "your" step or phase requires both
-/// live phase membership and the controller's turn. In "it isn't your
-/// <phase>", negation applies to the entire conjunction.
+/// CR 500.1 + CR 109.5 + CR 102.1: a named step or phase is live phase
+/// membership. "your" also requires the controller's turn; "a" / "an" names no
+/// player, so any player's turn qualifies. In "it isn't your <phase>",
+/// negation applies to the entire conjunction.
 pub(crate) fn parse_current_phase_condition(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, copula_negated) = alt((
         value(None, tag("during ")),
         map(preceded(tag("it"), parse_it_copula), Some),
     ))
     .parse(input)?;
-    let (rest, phases) = preceded(
-        tag("your "),
-        crate::parser::oracle_effect::parse_phase_name_set,
-    )
+    let (rest, turn) = alt((
+        value(Some(StaticCondition::DuringYourTurn), tag("your ")),
+        value(None, parse_article),
+    ))
     .parse(rest)?;
+    let (rest, phases) = crate::parser::oracle_effect::parse_phase_name_set(rest)?;
     let phase = StaticCondition::CurrentPhaseIs { phases };
-    let turn = StaticCondition::DuringYourTurn;
-    // Preserve the serialized operand order of both existing forms.
-    let condition = StaticCondition::And {
-        conditions: match copula_negated {
-            None => vec![turn, phase],
-            Some(_) => vec![phase, turn],
+    // Preserve the serialized operand order of both existing "your" forms.
+    let condition = match (turn, copula_negated) {
+        (None, _) => phase,
+        (Some(turn), None) => StaticCondition::And {
+            conditions: vec![turn, phase],
+        },
+        (Some(turn), Some(_)) => StaticCondition::And {
+            conditions: vec![phase, turn],
         },
     };
     let condition = if copula_negated == Some(true) {
