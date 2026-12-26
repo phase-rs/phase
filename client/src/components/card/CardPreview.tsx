@@ -1269,13 +1269,15 @@ function CardPreviewInner({
         cancelFrame(hold);
         // A spring finishing in update can clear the new spring's MotionValue
         // handle after postRender. Stop the retained spring before replacing it.
+        // Stopping clears the value's speed: read it first, so a glide restarted under way keeps it.
+        const velocity = from?.velocity ?? previewX.getVelocity();
         stopGlide();
         const pose = previewRestingPose(handPreviewLeft, enterDuration, mouseZoomSpeed);
         void previewControls.start({
           ...pose,
           transition: {
             ...pose.transition,
-            x: { ...springAtSpeed(SLIM_HAND_SPRING, mouseZoomSpeed), ...(from && { velocity: from.velocity }) },
+            x: { ...springAtSpeed(SLIM_HAND_SPRING, mouseZoomSpeed), velocity },
           },
         });
         glideAnimationRef.current = previewX.animation;
