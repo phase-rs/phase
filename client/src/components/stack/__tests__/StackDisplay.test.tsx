@@ -161,12 +161,35 @@ function row(id: number) {
 
 let nextFrame = 0;
 const frames = new Map<number, FrameRequestCallback>();
+let ahead = 0;
 function frame() {
   act(() => {
     const pending = [...frames.values()];
     frames.clear();
-    for (const callback of pending) callback(performance.now());
+    for (const callback of pending) callback(performance.now() + ahead);
   });
+}
+/** Draws until every arrow has come out and has its strength. */
+function settleArrows() {
+  for (let count = 0; count < 12; count++) {
+    ahead += 50;
+    frame();
+  }
+}
+/** The arrow of a stack entry's first target: its strength, and where it starts and ends across. */
+function spellArrow(id: number) {
+  const arrow = document.querySelector(`[data-arrow-key="${id}-0"]`);
+  return arrow && {
+    strength: Number(arrow.getAttribute("opacity")),
+    startX: Number(arrow.querySelector("[data-arrow-line]")!.getAttribute("d")!.split(" ")[1]),
+    tipX: Number(/translate\((\S+)/.exec(arrow.querySelector("[data-arrow-head]")!.getAttribute("transform")!)![1]),
+  };
+}
+/** The one arrow at full strength is this entry's. */
+function expectActiveArrow(id: number) {
+  settleArrows();
+  const strong = Array.from(document.querySelectorAll("[data-arrow-key]")).filter((arrow) => arrow.getAttribute("opacity") === "1");
+  expect(strong.map((arrow) => arrow.getAttribute("data-arrow-key"))).toEqual([`${id}-0`]);
 }
 
 describe("StackDisplay real grouped surfaces", () => {
@@ -804,20 +827,20 @@ describe("StackDisplay real grouped surfaces", () => {
         act(() => usePreferencesStore.getState().setShowOwnerPrintings(enabled));
         frame();
         expect(renderedIds()).toEqual(enabled ? [10, 11, 20] : [10, 20]);
-        const targetArc = Array.from(document.querySelectorAll<SVGPathElement>('path[fill="none"]'))
-          .find((path) => path.getAttribute("d")?.startsWith("M 840 460 "))!;
-        expect(targetArc).toHaveAttribute("d", expect.stringMatching(enabled ? / 440 160$/ : / 140 160$/));
+        settleArrows();
+        const { startX, tipX } = spellArrow(20)!;
+        expect(startX).toBeCloseTo(840, 0);
+        // On the drawn card that stands for the target: 11 itself, or 10 for its group.
+        expect(tipX).toBeGreaterThan(enabled ? 400 : 100);
+        expect(tipX).toBeLessThan(enabled ? 480 : 180);
         for (const id of renderedIds()) {
           fireEvent.mouseEnter(row(id));
           act(() => vi.advanceTimersByTime(200));
           frame();
           expect(row(id)).toHaveStyle({ zIndex: renderedIds().length + 1 });
-          const rectX = id === 10 ? 140 : id === 11 ? 440 : 840;
-          const active = Array.from(document.querySelectorAll<SVGPathElement>('path[fill="none"]'))
-            .find((path) => path.getAttribute("d")?.startsWith(`M ${rectX} `))!;
-          expect(active).toHaveAttribute("stroke", "#C9B037");
-          expect(active).toHaveAttribute("opacity", "1");
-          expect(document.querySelectorAll('path[fill="none"][stroke="#C9B037"]')).toHaveLength(1);
+          // The arrows answer a moment later than the card.
+          act(() => vi.advanceTimersByTime(200));
+          expectActiveArrow(id);
           fireEvent.mouseLeave(row(id));
         }
       }
@@ -851,12 +874,8 @@ describe("StackDisplay real grouped surfaces", () => {
     try {
       render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
       expect(renderedIds()).toEqual([10]);
-      frame();
-      const arc = Array.from(document.querySelectorAll<SVGPathElement>('path[fill="none"]'))
-        .find((path) => path.getAttribute("d")?.startsWith("M 140 160 "));
-      expect(arc).toBeDefined();
-      expect(arc).toHaveAttribute("stroke", "#C9B037");
-      expect(arc).toHaveAttribute("opacity", "1");
+      expectActiveArrow(10);
+      expect(spellArrow(10)!.startX).toBeCloseTo(140, 0);
     } finally {
       hud.remove();
     }
@@ -879,11 +898,11 @@ describe("StackDisplay real grouped surfaces", () => {
     const hud = document.createElement("div");
     hud.dataset.playerHud = "1";
     document.body.appendChild(hud);
+    // The arrows answer a moment later than the card.
     const expectActive = (id: number) => {
-      frame();
-      const active = document.querySelectorAll('path[fill="none"][stroke="#C9B037"]');
-      expect(active).toHaveLength(1);
-      expect(active[0]).toHaveAttribute("d", expect.stringMatching(`^M ${140 + (id - 10) * 300} 160 `));
+      act(() => vi.advanceTimersByTime(200));
+      expectActiveArrow(id);
+      expect(spellArrow(id)!.startX).toBeCloseTo(140 + (id - 10) * 300, 0);
     };
     // A covered row takes the hover once the pointer rests on it.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

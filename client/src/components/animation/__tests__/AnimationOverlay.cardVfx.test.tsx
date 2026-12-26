@@ -7,7 +7,8 @@ import type { InteractionId } from "../../../adapter/generated/interaction/index
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { dispatchAction, dispatchInteraction } from "../../../game/dispatch.ts";
 import { discardPresentationTail } from "../../../animation/presentationTail.ts";
-import { cancelDrawFlights } from "../../../animation/director.ts";
+import { isAutomaticPassHeld } from "../../../game/automaticPassHold.ts";
+import { cancelDrawFlights, director } from "../../../animation/director.ts";
 import { QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "../../../animation/quietRemoval.ts";
 import {
   type AnimationEvent,
@@ -182,6 +183,7 @@ beforeEach(() => {
     vfxQuality: "full",
     stackDockSide: "right",
     animationSpeedMultiplier: 1,
+    battlefieldCardDisplay: "art_crop",
   });
 });
 
@@ -195,6 +197,70 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe("activation copy", () => {
+  const ENTRY = 70;
+  // Shivan Dragon: {4}{R}{R} 5/5 flying, "{R}: This creature gets +1/+0 until end of turn."
+  const dragon = gameObjectFactory.withId(X).named("Shivan Dragon").creature(5, 5).withCost(["Red", "Red"], 4)
+    .params({ keywords: ["Flying"], base_keywords: ["Flying"] });
+  const activated: GameEvent = { type: "AbilityActivated", data: { player_id: 0, source_id: X, kind: "Normal", stack_entry: ENTRY } };
+  const withStack = (onStack: boolean): GameState => ({
+    ...stateWith(dragon.onBattlefield().build()),
+    stack: onStack ? [buildStackEntry({
+      id: ENTRY, source_id: X, controller: 0,
+      kind: { type: "ActivatedAbility", data: { source_id: X, ability: { targets: [] } } },
+    })] : [],
+  });
+  const veiled = () => flightVeilCovers(useAnimationStore.getState(), ENTRY, "Stack");
+
+  /** The copy after its commit, still in flight. */
+  function fly() {
+    // The arc itself is mocked away, so nothing but the overlay can end it.
+    const { container } = render(<div />);
+    mountAnchor(container, "data-permanent-card", X, 200, 300);
+    act(() => {
+      useGameStore.setState({ gameState: withStack(false) });
+      useAnimationStore.getState().setAnimationNewState(withStack(true));
+      useAnimationStore.getState().enqueueSteps(normalizeEvents([activated]), 1);
+    });
+    renderOverlay();
+    commitPresentedState([activated]);
+  }
+
+  it("stays Classic under the New style, and keeps flying while its entry is on the stack", () => {
+    layer.supported = true;
+    fly();
+    expect(castArcs().at(-1)).toMatchObject({ mode: "activation-copy", board: { objectId: ENTRY, imageSize: "art_crop" } });
+    expect(layer.present.mock.calls.filter(([spec]) => spec.kind === "flight")).toEqual([]);
+    act(() => useGameStore.setState({ gameState: withStack(true), lastCommittedSeq: 2 }));
+    expect(veiled()).toBe(true);
+    expect(isAutomaticPassHeld()).toBe(true);
+    act(() => castArcs().at(-1)!.onComplete());
+    expect(veiled()).toBe(false);
+    expect(isAutomaticPassHeld()).toBe(false);
+  });
+
+  it.each<[string, () => void]>([
+    ["its entry leaves the stack", () => useGameStore.setState({ gameState: withStack(false), lastCommittedSeq: 2 })],
+    ["the player undoes it", () => useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }))],
+    ["another game starts", () => useGameStore.setState((s) => ({ gameSessionGeneration: s.gameSessionGeneration + 1 }))],
+    ["the animation is skipped", () => director.skip("all")],
+    ["the overlay goes away", () => cleanup()],
+  ])("removes the copy, shows the entry and lets the game pass on when %s", (_, interrupt) => {
+    usePreferencesStore.setState({ cardAnimationStyle: "classic" });
+    // The real arc, so that a copy left behind is seen.
+    classic.render = true;
+    const copy = () => document.querySelector('[data-board-card-flight="activation-copy"]');
+    fly();
+    expect(copy()).not.toBeNull();
+    expect(veiled()).toBe(true);
+    expect(isAutomaticPassHeld()).toBe(true);
+    act(interrupt);
+    expect(copy()).toBeNull();
+    expect(veiled()).toBe(false);
+    expect(isAutomaticPassHeld()).toBe(false);
+  });
 });
 
 describe("commit-owned cast and arrival", () => {
