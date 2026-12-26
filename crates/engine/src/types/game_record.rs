@@ -253,7 +253,8 @@ pub enum TotalBefore {
 pub enum LossTotal {
     /// A life total, by the first seat that shares it.
     Life(PlayerId),
-    /// CR 704.5c: a poison total, by the first seat that shares it. No version writes it yet.
+    /// CR 704.5c / CR 704.6b: a poison total, by the first seat that shares it. No version
+    /// writes it yet.
     Poison(PlayerId),
     /// CR 903.10a: the combat damage of one commander to one player.
     Commander {
