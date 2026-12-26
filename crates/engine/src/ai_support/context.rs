@@ -196,6 +196,13 @@ impl AiDecisionContract {
     /// by the heuristic candidate sample. CR 805.10b: on a shared team turn
     /// the attack declaration is team-owned, so every expanded owner — not
     /// just the holder — gets the validator escape, mirroring `permits`.
+    /// In a staged flow the contract names a share, not the whole
+    /// declaration: the share is acceptable iff the engine would stage it
+    /// (the same [`crate::game::combat::staged_share_stageable`] gate the
+    /// reducer applies, including what teammates already staged). No
+    /// completion judgment is needed here: with other shares staged, a
+    /// failing completion reopens the declaration as a success rather than
+    /// rejecting, so every stageable share is an acceptable action.
     /// (DeclareBlockers prompts name one defender at a time, so its owner
     /// set is always the singleton holder and the widened guard is
     /// equivalent there.)
@@ -205,7 +212,17 @@ impl AiDecisionContract {
                 WaitingFor::DeclareAttackers { .. },
                 GameAction::DeclareAttackers { attacks, bands },
             ) if turn_control::decision_owners(state).contains(&self.semantic_owner) => {
-                crate::game::combat::validate_attack_declaration(state, attacks, bands).is_ok()
+                if state.staged_attack_declarations.is_empty() {
+                    return crate::game::combat::validate_attack_declaration(state, attacks, bands)
+                        .is_ok();
+                }
+                crate::game::combat::staged_share_stageable(
+                    state,
+                    self.semantic_owner,
+                    attacks,
+                    bands,
+                )
+                .is_ok()
             }
             (
                 WaitingFor::DeclareBlockers { player, .. },
@@ -535,6 +552,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: rep,
             valid_attacker_ids: vec![a1, a2],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(2)),
                 AttackTarget::Player(PlayerId(3)),

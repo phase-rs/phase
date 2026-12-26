@@ -2911,9 +2911,12 @@
     "title": "Cambia bersaglio",
     "scopeSingle": "Scegli un nuovo bersaglio per la magia",
     "scopeMulti": "Scegli nuovi bersagli per la magia",
+    "scopeNamed": "Scegli un bersaglio da cambiare in {{target}}",
     "subtitle": "{{scope}}. Attuale: {{current}}",
     "confirm": "Conferma",
     "badgeNewTarget": "Nuovo bersaglio",
+    "badgeReplaced": "Diventa {{target}}",
+    "positionLabel": "Bersaglio {{index}}",
     "slotLabel": "Bersaglio {{index}}: {{current}} → {{chosen}}",
     "unselected": "invariato",
     "keep": "Mantieni"
