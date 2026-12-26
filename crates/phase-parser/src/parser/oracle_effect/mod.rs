@@ -98,7 +98,10 @@ use nom::Parser;
 use std::collections::{HashMap, HashSet};
 
 use super::oracle_nom::bridge::nom_on_lower;
-use super::oracle_nom::condition::{parse_it_is, parse_reflexive_conditional_connector};
+use super::oracle_nom::condition::{
+    parse_it_is, parse_player_or_planeswalker_controller_referent,
+    parse_reflexive_conditional_connector,
+};
 use super::oracle_nom::enters_under::{parse_control_clause, ControlClausePossessor};
 use super::oracle_nom::error::OracleResult;
 use super::oracle_nom::filter as nom_filter;
@@ -202,8 +205,8 @@ use self::imperative::{
     lower_imperative_family_ast, lower_shuffle_ast, lower_targeted_action_ast,
     lower_zone_counter_ast, parse_imperative_family_ast, parse_shuffle_ast, try_parse_amass,
 };
-use self::search::parse_search_filter;
 use self::search::{classify_search_zone_list, parse_search_library_details, parse_seek_details};
+use self::search::{parse_search_filter, parse_search_filter_in_full};
 use self::sequence::SearchResultReferent;
 use self::sequence::{
     apply_clause_continuation, clause_is_dig_lookback_transparent, continuation_absorbs_current,
@@ -32004,12 +32007,23 @@ fn has_anaphoric_reference(lower: &str) -> bool {
 /// CR 608.2c: "that player" / "the player" after an earlier explicit player
 /// target binds to that chosen player, not to the triggering-event player and
 /// not to the controller of an object target.
+///
+/// CR 608.2c + CR 109.4: "that player or that planeswalker's controller"
+/// (Blightning, Rakdos's Return, Nicol Bolas, Planeswalker) is one compound
+/// referent, not a bare "that player": for a planeswalker target it names the
+/// planeswalker's controller, a player the chain never announced. Its subject
+/// already reads `ParentTargetController`, which answers for both kinds of
+/// target, so its "that player" is skipped here. Any other "that player" in the
+/// same text still counts (Quenchable Fire: "to that player or planeswalker").
 fn has_player_anaphoric_reference(lower: &str) -> bool {
     nom_primitives::scan_at_word_boundaries(lower, |input| {
-        alt((
-            tag::<_, _, OracleError<'_>>("that player"),
-            tag("the player"),
-        ))
+        preceded(
+            not(parse_player_or_planeswalker_controller_referent),
+            alt((
+                tag::<_, _, OracleError<'_>>("that player"),
+                tag("the player"),
+            )),
+        )
         .parse(input)
     })
     .is_some()
@@ -47493,12 +47507,18 @@ fn choose_filter_parts(text: &str) -> (&str, &str) {
     (text.trim(), "")
 }
 
+/// The card description before `"card from it"`, without its leading article.
+/// A descriptor that is only the article ("a card from it") has no body.
 fn parse_choose_filter_leading_body(input: &str) -> &str {
     type E<'a> = OracleError<'a>;
-    preceded(opt(alt((tag::<_, _, E>("a "), tag("an ")))), rest::<_, E>)
-        .parse(input.trim())
-        .map(|(_, body)| body.trim())
-        .unwrap_or(input.trim())
+    let input = input.trim();
+    alt((
+        value("", all_consuming(alt((tag::<_, _, E>("an"), tag("a"))))),
+        preceded(opt(alt((tag("a "), tag("an ")))), rest),
+    ))
+    .parse(input)
+    .map(|(_, body)| body.trim())
+    .unwrap_or(input)
 }
 
 fn trailing_bare_article_only(input: &str) -> bool {
@@ -47521,15 +47541,17 @@ fn trailing_bare_article_only(input: &str) -> bool {
 /// `parse_search_filter`, whose `search_filter_region` self-bounds at the first
 /// `". "`/`"."`, so any trailing sentence (Dread Fugue's "That player discards
 /// that card.") is naturally dropped without bracket-specific extraction.
+///
+/// CR 202.3 + CR 608.2d: with no descriptor before it, the restriction
+/// qualifies the head noun "card" that `choose_filter_parts` consumed ("a card
+/// from it with mana value 4 or greater"), so the noun is restored.
 fn combine_choose_filter_parts(filter_part: &str, suffix_part: &str) -> String {
     let filter_part = parse_choose_filter_leading_body(filter_part);
     let suffix = suffix_part.trim();
-    if suffix.is_empty() {
-        filter_part.to_string()
-    } else if filter_part.is_empty() {
-        suffix.to_string()
-    } else {
-        format!("{filter_part} {suffix}")
+    match (filter_part.is_empty(), suffix.is_empty()) {
+        (_, true) => filter_part.to_string(),
+        (true, false) => format!("card {suffix}"),
+        (false, false) => format!("{filter_part} {suffix}"),
     }
 }
 
@@ -47554,7 +47576,12 @@ pub(super) fn split_reveal_choice_for_each<'a>(
     .unwrap_or((lower, None))
 }
 
-fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> TargetFilter {
+/// The filter of a "choose … card from it" clause, or `None` when part of its restriction is
+/// unread.
+///
+/// CR 608.2d: a player can't choose an illegal option. Sly Spy's "with the longest name" has no
+/// filter, so offering every card the read part admits would offer illegal ones.
+fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> Option<TargetFilter> {
     // Extract type info between "choose" and "card from it"
     // Handle both "choose X" and "you choose X" forms
     let after_choose = alt((
@@ -47571,22 +47598,22 @@ fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> TargetFilter {
         .parse(after_choose)
         .is_ok()
     {
-        return TargetFilter::ParentTarget;
+        return Some(TargetFilter::ParentTarget);
     }
 
     let (filter_part, suffix_part) = choose_filter_parts(after_choose);
     let combined = combine_choose_filter_parts(filter_part, suffix_part);
 
-    // Intentional: bare article "a [card]" or empty string means any card — not a parse failure
-    if combined.is_empty() || combined == "a" {
-        return TargetFilter::Any;
+    // Intentional: a bare "a [card]" has no restriction — any card, not a parse failure
+    if combined.is_empty() {
+        return Some(TargetFilter::Any);
     }
 
     // CR 202.3: Delegate full card restrictions (type + mana value bounds, etc.) to the
     // shared search-filter parser — cleave bracket suffixes after "from it" are merged above.
-    let search_filter = parse_search_filter(&combined, ctx);
+    let search_filter = parse_search_filter_in_full(&combined, ctx)?;
     if !is_unrestricted_card_filter(&search_filter) {
-        return search_filter;
+        return Some(search_filter);
     }
 
     let cleaned = filter_part;
@@ -47614,7 +47641,7 @@ fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> TargetFilter {
             }
         }
         if all_resolved {
-            return TargetFilter::Typed(tf);
+            return Some(TargetFilter::Typed(tf));
         }
     }
 
@@ -47623,7 +47650,7 @@ fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> TargetFilter {
     let (phrase_filter, phrase_rem) =
         parse_type_phrase_folding_with_ctx(cleaned, &mut ctx.clone_player_antecedents());
     if !matches!(phrase_filter, TargetFilter::Any) && phrase_rem.trim().is_empty() {
-        return phrase_filter;
+        return Some(phrase_filter);
     }
 
     let parts: Vec<&str> = cleaned.split(" or ").collect();
@@ -47633,21 +47660,21 @@ fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> TargetFilter {
             .filter_map(|p| type_str_to_target_filter(p.trim()))
             .collect();
         if filters.len() > 1 {
-            return TargetFilter::Or { filters };
+            return Some(TargetFilter::Or { filters });
         }
         if let Some(f) = filters.into_iter().next() {
-            return f;
+            return Some(f);
         }
     }
     if let Some(f) = type_str_to_target_filter(cleaned) {
-        return f;
+        return Some(f);
     }
     ctx.push_diagnostic(OracleDiagnostic::TargetFallback {
         context: "unrecognized type string".into(),
         text: cleaned.into(),
         line_index: 0,
     });
-    TargetFilter::Any
+    None
 }
 
 fn type_str_to_target_filter(s: &str) -> Option<TargetFilter> {
@@ -47806,7 +47833,8 @@ fn choose_filter_search_text(phrase: &str) -> String {
 
 /// Extract card type filter from a sub-ability sentence containing "card from it/among".
 /// Handles forms like "exile a nonland card from it", "discard a creature card from it".
-fn parse_choose_filter_from_sentence(lower: &str, ctx: &mut ParseContext) -> TargetFilter {
+/// `None` when the description is unread (see [`parse_choose_filter`]).
+fn parse_choose_filter_from_sentence(lower: &str, ctx: &mut ParseContext) -> Option<TargetFilter> {
     let before_card = match take_until::<_, _, OracleError<'_>>("card from")
         .parse(lower)
         .ok()
@@ -47818,38 +47846,38 @@ fn parse_choose_filter_from_sentence(lower: &str, ctx: &mut ParseContext) -> Tar
                 text: lower.trim().into(),
                 line_index: 0,
             });
-            return TargetFilter::Any;
+            return None;
         }
     };
     // Use the full type phrase before "card from" (e.g. "nonland", "creature with mana
     // value 3 or less"), not only the last word.
     let phrase = type_phrase_before_card_from(before_card);
     if phrase.is_empty() || phrase == "a" {
-        return TargetFilter::Any;
+        return Some(TargetFilter::Any);
     }
     let search_text = choose_filter_search_text(phrase);
-    let filter = parse_search_filter(&search_text, ctx);
+    let filter = parse_search_filter_in_full(&search_text, ctx)?;
     if !is_unrestricted_card_filter(&filter) {
-        return filter;
+        return Some(filter);
     }
     // Legacy single-word fallback for short descriptors ("nonland", "creature").
     let word = phrase.rsplit(' ').next().unwrap_or(phrase);
     if let Some(negated) = word.strip_prefix("non") {
         if let Some(TargetFilter::Typed(tf)) = type_str_to_target_filter(negated) {
             if let Some(primary) = tf.get_primary_type().cloned() {
-                return TargetFilter::Typed(
+                return Some(TargetFilter::Typed(
                     TypedFilter::card().with_type(TypeFilter::Non(Box::new(primary))),
-                );
+                ));
             }
         }
     }
-    type_str_to_target_filter(word).unwrap_or_else(|| {
+    type_str_to_target_filter(word).or_else(|| {
         ctx.push_diagnostic(OracleDiagnostic::TargetFallback {
             context: "unrecognized choose-from-sentence type".into(),
             text: phrase.into(),
             line_index: 0,
         });
-        TargetFilter::Any
+        None
     })
 }
 
@@ -62990,7 +63018,7 @@ fn parse_effect_chain_ir_body(
                         match parse_followup_continuation_ast(normalized_text, &deeper, ctx) {
                             Some(
                                 continuation @ (ContinuationAst::DigFromAmong { .. }
-                                | ContinuationAst::DigFromAmongFilterUnreadable {
+                                | ContinuationAst::SelectionFilterUnreadable {
                                     ..
                                 }
                                 | ContinuationAst::PutRest { .. }),
@@ -63341,16 +63369,27 @@ fn parse_effect_chain_ir_body(
             // CR 608.2c: A rejected selection produces no remainder for the
             // next instruction to bind. Keep its gap as a separate clause so
             // "put the rest" cannot skip over it and patch the original look.
-            if let Some(ContinuationAst::DigFromAmongFilterUnreadable { fragment }) =
+            if let Some(ContinuationAst::SelectionFilterUnreadable { gap, fragment }) =
                 &followup_continuation
             {
-                unimplemented_clause(
-                    &mut builder,
-                    sequence::UNREADABLE_DIG_FILTER,
-                    fragment,
-                    chunk.boundary_after,
-                );
+                unimplemented_clause(&mut builder, gap, fragment, chunk.boundary_after);
                 continue 'chunks;
+            }
+            // CR 608.2c: after an unread reveal choice, "that card" names a card no instruction
+            // chose (Sly Spy). Left executable, the discard would fall back to some player's
+            // whole hand and a zone move to the trigger event's object or the source, so the
+            // clause is a gap too. Instructions that don't read the chosen card are unaffected.
+            if matches!(
+                clause.effect.target_filter(),
+                Some(TargetFilter::ParentTarget)
+            ) && builder.clauses().iter().any(|prior| {
+                matches!(
+                    &prior.parsed.effect,
+                    Effect::Unimplemented { name, .. }
+                        if name == sequence::UNREADABLE_REVEAL_CHOICE
+                )
+            }) {
+                clause.effect = Effect::unimplemented("unbound_reveal_choice", normalized_text);
             }
             let absorb_followup = followup_continuation.as_ref().is_some_and(|continuation| {
                 continuation_absorbs_current(continuation, &clause.effect)
@@ -64374,9 +64413,9 @@ fn counts_a_finished_flip_run(clauses: &[ClauseIr]) -> bool {
         .unwrap_or(false)
 }
 
-/// CR 706.4 + CR 705.2 + CR 701.7a + CR 122.6 + CR 614.1a: "For each even/odd
-/// result, <create a token | put N counters on X>" and "for each flip you
-/// win/lose, <draw a card | ~ deals N damage to you>" are ONE instruction for
+/// CR 706.4 + CR 705.2 + CR 701.7a + CR 122.6 + CR 614.1a: "For each
+/// even/odd/different result, <create a token | put N counters on X>" and "for
+/// each flip you win/lose, <draw a card | ~ deals N damage to you>" are ONE instruction for
 /// (N × matching results), so a replacement that modifies the whole batch
 /// (Vorinclex's halving, Mystic Reflection's "the next time one or more
 /// creatures enter") applies once. Tokens, counters and damage are one event.
@@ -64395,8 +64434,10 @@ fn try_fold_roll_result_repeat_into_count(effect: &mut Effect, qty: &QuantityExp
     if !matches!(
         qty,
         QuantityExpr::Ref {
-            qty: QuantityRef::DieResultCount { filter: _ }
-                | QuantityRef::CoinFlipCount { filter: _ }
+            qty: QuantityRef::DieResultCount {
+                filter: _,
+                tally: _
+            } | QuantityRef::CoinFlipCount { filter: _ }
         }
     ) {
         return false;
@@ -64998,9 +65039,17 @@ fn try_parse_put_zone_change_parts(
             // on it" clause and stamp it onto `enter_with_counters`. This covers
             // The Darkness Crystal's "with two additional +1/+1 counters on it"
             // and the broader class of put-onto-battlefield-with-counters
-            // activated abilities. The combinator scans the post-destination
-            // remainder so the suffix is consumed only when present.
-            let enter_with_counters = parse_with_counters_suffix(after_put_tp.lower);
+            // activated abilities.
+            // CR 109.2a + CR 122.6: only the post-destination tail is scanned. A
+            // "with a <kind> counter on it" phrase BEFORE the destination
+            // describes which card moves ("put a card you own with a silver
+            // counter on it from exile into your hand" — Karn, Scion of Urza;
+            // "put a card you own in exile with a study counter on it into your
+            // hand" — Imbraham, Dean of Theory). `parse_target_with_ctx` above
+            // already read it as `FilterProp::Counters`; reading it here too
+            // would give the moved card a new counter where it arrives. Same
+            // tail-scoping as `sequence::parse_dig_keep_entry_counters`.
+            let enter_with_counters = parse_with_counters_suffix(after.lower);
             // CR 508.4 + CR 614.1: The post-destination tail may carry inline
             // entry-qualifier clauses ("tapped" / "tapped and attacking
             // [<player_phrase>]") that propagate flags onto the produced
@@ -71966,7 +72015,8 @@ mod iteration_destination_rebinding_tests {
     fn die_results(parity: crate::types::ability::Parity) -> QuantityExpr {
         QuantityExpr::Ref {
             qty: QuantityRef::DieResultCount {
-                filter: crate::types::ability::DieResultFilter::Parity(parity),
+                filter: Some(crate::types::ability::DieResultFilter::Parity(parity)),
+                tally: crate::types::ability::DieResultTally::EveryResult,
             },
         }
     }

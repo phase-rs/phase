@@ -11,6 +11,7 @@ import {
   type DraftPickPlacementHint,
 } from "../stores/draftStore";
 import { setPackSequence } from "../adapter/draft-adapter";
+import { usePickPreview } from "../components/draft/workspace/useWorkspaceDeckAnalysis";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import type { CardHoverInfo } from "../components/card/CardPreview";
 import { HoverCardPreview } from "../components/card/HoverCardPreview";
@@ -479,6 +480,7 @@ export function DraftPage() {
   const [searchParams] = useSearchParams();
   const requestedSetupMode = searchParams.get("mode");
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
+  const { preview: pickPreview, packCallbacks } = usePickPreview(draftView, selectedCard);
   const [introDismissed, setIntroDismissed] = useState(false);
   const [resumeLoading, setResumeLoading] = useState(false);
   const [launchPending, setLaunchPending] = useState(false);
@@ -941,6 +943,7 @@ export function DraftPage() {
                 controller={packController}
                 presentation={packPresentation}
                 onCardHover={setHoveredCard}
+                {...packCallbacks}
                 responsiveLayout={responsiveLayout}
                 phoneToolbarPinned={phoneLayout && !mobileWorkspaceOpen}
                 mobileWorkspaceOpen={mobileWorkspaceOpen}
@@ -973,6 +976,8 @@ export function DraftPage() {
                   onWorkspaceChange={(next, baseline) => useDraftStore.getState().setWorkspaceState(next, baseline)}
                   onPreferencesChange={handleWorkspacePreferencesChange}
                   onCardHover={setHoveredCard}
+                  candidateCards={pickPreview.candidateCards}
+                  activatedEffectIds={pickPreview.activatedEffectIds}
                 />
               </div>
             )}

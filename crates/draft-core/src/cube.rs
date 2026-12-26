@@ -276,10 +276,11 @@ pub fn refresh_cube_copies(
 }
 
 pub(crate) fn card_colors(db: &CardDatabase, entry: &DeckEntry) -> Vec<String> {
-    db.off_stack_colors_for_face(entry.off_stack_face())
-        .iter()
-        .map(mana_color_letter)
-        .collect()
+    mana_color_letters(&db.off_stack_colors_for_face(entry.off_stack_face()))
+}
+
+pub(crate) fn mana_color_letters(colors: &[ManaColor]) -> Vec<String> {
+    colors.iter().map(mana_color_letter).collect()
 }
 
 fn mana_color_letter(color: &ManaColor) -> String {

@@ -47,10 +47,10 @@ use crate::types::ability::{
     AggregateFunction, AttachmentReferent, BlockPairDirection, CardTypeSetSource,
     CastManaObjectScope, CastManaSpentMetric, CombatRelation, CombatRelationSubject, Comparator,
     ControllerRef, CountBinding, CountScope, DamageChannel, DamageKindFilter, DevotionColors,
-    DieResultFilter, FilterProp, LetterQuery, NameStickerSet, ObjectProperty, ObjectScope, Parity,
-    PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, QuantityExpr,
-    QuantityRef, RoundingMode, SharedQuality, SubtypeExclusion, TargetFilter, ThisWayCause,
-    TrackedAnaphorSource, TurnJournalKind, TypeFilter, TypedFilter, ZoneRef,
+    DieResultFilter, DieResultTally, FilterProp, LetterQuery, NameStickerSet, ObjectProperty,
+    ObjectScope, Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat,
+    QuantityExpr, QuantityRef, RoundingMode, SharedQuality, SubtypeExclusion, TargetFilter,
+    ThisWayCause, TrackedAnaphorSource, TurnJournalKind, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::SubtypeSet;
 use crate::types::counter::{CounterMatch, CounterType};
@@ -6820,23 +6820,35 @@ fn parse_for_each_card_drawn_this_way(input: &str) -> OracleResult<'_, QuantityR
 /// CR 706.4: "for each even result" / "for each odd result" — the instruction
 /// that rolled the dice says how to use their results (Luck Bobblehead, Clown
 /// Car, Attempted Murder). Counts the individual results of the most recent
-/// completed roll in this resolution with that parity. The word-boundary guard
-/// rejects "results" and other longer words.
+/// completed roll in this resolution with that parity. "For each different
+/// result" (Circuits Act) counts every result, equal results once. The
+/// word-boundary guard rejects "results" and other longer words.
 fn parse_for_each_die_result(input: &str) -> OracleResult<'_, QuantityRef> {
     map(
         terminated(
             alt((
-                value(Parity::Even, tag("even")),
-                value(Parity::Odd, tag("odd")),
+                value(
+                    (
+                        Some(DieResultFilter::Parity(Parity::Even)),
+                        DieResultTally::EveryResult,
+                    ),
+                    tag("even"),
+                ),
+                value(
+                    (
+                        Some(DieResultFilter::Parity(Parity::Odd)),
+                        DieResultTally::EveryResult,
+                    ),
+                    tag("odd"),
+                ),
+                value((None, DieResultTally::DifferentResults), tag("different")),
             )),
             terminated(
                 tag(" result"),
                 peek(alt((eof, tag(" "), tag(","), tag(".")))),
             ),
         ),
-        |parity| QuantityRef::DieResultCount {
-            filter: DieResultFilter::Parity(parity),
-        },
+        |(filter, tally)| QuantityRef::DieResultCount { filter, tally },
     )
     .parse(input)
 }
@@ -14686,7 +14698,8 @@ mod tests {
         assert_eq!(
             q,
             QuantityRef::DieResultCount {
-                filter: DieResultFilter::Parity(Parity::Even)
+                filter: Some(DieResultFilter::Parity(Parity::Even)),
+                tally: DieResultTally::EveryResult,
             }
         );
         assert_eq!(rest, "");
@@ -14694,14 +14707,32 @@ mod tests {
         assert_eq!(
             q,
             QuantityRef::DieResultCount {
-                filter: DieResultFilter::Parity(Parity::Odd)
+                filter: Some(DieResultFilter::Parity(Parity::Odd)),
+                tally: DieResultTally::EveryResult,
             }
         );
         assert_eq!(rest, ", create a token");
-        // Negatives: no parity, plural, and a longer word never bind.
+        // "for each different result" counts every result, equal results once.
+        let different = QuantityRef::DieResultCount {
+            filter: None,
+            tally: DieResultTally::DifferentResults,
+        };
+        let (rest, q) = parse_for_each_clause_ref("different result").unwrap();
+        assert_eq!((rest, &q), ("", &different));
+        let (rest, q) = parse_for_each_clause_ref("different result, create a token").unwrap();
+        assert_eq!((rest, &q), (", create a token", &different));
+        // Negatives: no qualifier, plural, and a longer word never bind.
         assert!(parse_for_each_die_result("result").is_err());
         assert!(parse_for_each_die_result("even results").is_err());
         assert!(parse_for_each_die_result("even resultx").is_err());
+        assert!(parse_for_each_die_result("different results").is_err());
+        assert!(parse_for_each_die_result("different resultx").is_err());
+        // Golden Ratio's "for each different power among creatures you control"
+        // still reaches its own arm.
+        let (rest, q) =
+            parse_for_each_clause_ref("different power among creatures you control").unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(distinct_qualities(&q), vec![SharedQuality::Power]);
     }
 
     #[test]
