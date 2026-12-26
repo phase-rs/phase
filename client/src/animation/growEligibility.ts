@@ -10,6 +10,7 @@ import {
   resolveOracleIdSync,
 } from "../services/scryfall.ts";
 import type { PrintingEntry } from "../services/scryfall.ts";
+import { getEffectiveOffline, useEffectiveOffline } from "../stores/connectivityStore.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import type { BoardFlightMode, BoardFlightTiming } from "./boardMotion.ts";
@@ -90,7 +91,8 @@ export function useGrowWarmEnabled(): boolean {
   const reduceMotion = useReducedMotion();
   const moving = usePreferencesStore((s) => s.animationSpeedMultiplier > 0);
   const quality = usePreferencesStore((s) => s.vfxQuality);
-  return artCrop && quality !== "minimal" && !liveReducedMotion && !reduceMotion && moving;
+  const offline = useEffectiveOffline();
+  return artCrop && quality !== "minimal" && !liveReducedMotion && !reduceMotion && moving && !offline;
 }
 
 /** `unknown` while an eligible card's picture or printing list is pending. */
@@ -110,6 +112,7 @@ export function growVerdict(
   // so their lower half does not line up with a plain `normal` frame.
   if (residentCardLayoutSync(oracleId) !== "normal") return "today";
   const printings = residentOraclePrintings(oracleId);
+  if (!printings && getEffectiveOffline()) return "today";
   // Undefined means an image is still possible; null means there is none.
   if (shownImageUrl === undefined) {
     return !printings || printings.some(isPlainModernFramePrinting) ? "unknown" : "today";

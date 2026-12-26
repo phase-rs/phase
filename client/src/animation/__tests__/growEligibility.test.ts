@@ -3,12 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject } from "../../adapter/types.ts";
 import type { PrintingEntry } from "../../services/scryfall.ts";
+import { useConnectivityStore } from "../../stores/connectivityStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../test/factories/gameStateFactory.ts";
 import {
-  growsIntoTile, growVerdict, sameCardPicture, useGrowWarmEnabled, warmGrowPrintings,
+  canPrepareGrow, growsIntoTile, growVerdict, sameCardPicture, useGrowWarmEnabled, warmGrowPrintings,
 } from "../growEligibility.ts";
 
 const scryfallMock = vi.hoisted(() => ({
@@ -132,6 +133,7 @@ function setReducedMotion(matches: boolean): void {
 }
 
 beforeEach(() => {
+  useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
   usePreferencesStore.setState({
     battlefieldCardDisplay: "art_crop",
     vfxQuality: "full",
@@ -149,6 +151,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
   useGameStore.getState().reset();
   setReducedMotion(false);
 });
@@ -505,6 +508,19 @@ describe("growVerdict", () => {
     expect(growVerdict(X, faceUrl(MODERN_ELVES))).toBe("unknown");
   });
 
+  it("skips the Grow takeoff wait for missing printings in Work Offline", () => {
+    useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(card()), battlefield: [X] }) });
+    scryfallMock.resident.clear();
+    useConnectivityStore.setState({ forcedOffline: true });
+    expect(canPrepareGrow(X, "resolve-permanent")).toBe(false);
+    expect(growVerdict(X, faceUrl(MODERN_ELVES))).toBe("today");
+  });
+
+  it("allows Grow in Work Offline when the matching printing is resident", () => {
+    useConnectivityStore.setState({ forcedOffline: true });
+    expect(place(card())).toBe(true);
+  });
+
   it("returns today for a face-down card even when its printings are not resident", () => {
     const object = card({ face_down: true });
     useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(object), battlefield: [X] }) });
@@ -539,6 +555,16 @@ describe("sameCardPicture", () => {
 });
 
 describe("useGrowWarmEnabled", () => {
+  it("stops speculative warming in Work Offline and resumes when online", () => {
+    const { result, unmount } = renderHook(() => useGrowWarmEnabled());
+    expect(result.current).toBe(true);
+    act(() => useConnectivityStore.setState({ forcedOffline: true }));
+    expect(result.current).toBe(false);
+    act(() => useConnectivityStore.setState({ forcedOffline: false }));
+    expect(result.current).toBe(true);
+    unmount();
+  });
+
   it("is false when VFX quality is minimal", () => {
     const { result, unmount } = renderHook(() => useGrowWarmEnabled());
     expect(result.current).toBe(true);
