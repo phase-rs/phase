@@ -722,7 +722,7 @@ pub struct DraftPickPreviewImpact {
 }
 
 /// Request to project a candidate pick (including any activated draft-effect
-/// cards that leave the pool per CR 905.2 + CR 905.2c) onto the drafter's pool.
+/// cards that leave the pool as instructed by their abilities) onto the drafter's pool.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftPickPreviewRequest {
     /// Cards currently in the drafter's pool.
