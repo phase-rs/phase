@@ -85,7 +85,8 @@
   },
   "manaCurve": {
     "title": "Curva de maná",
-    "bucketLabel": "Valor de maná {{bucket}}"
+    "bucketLabel": "Valor de maná {{bucket}}",
+    "bucketPreviewValue": "{{count}} ({{delta}} vista previa)"
   },
   "pickTimer": {
     "label": "Temporizador de elección",
@@ -320,7 +321,18 @@
     "inspector": { "rail": "Carta y mazo", "stats": "Estadísticas", "empty": "Pasa el cursor o enfoca una carta para examinarla." },
     "phoneLayout": { "tabs": "Pestañas", "drawer": "Cajón" },
     "drawer": { "label": "Mazo", "view": "Ver mazo", "done": "Listo" },
-    "picks": { "label": "Tus elecciones", "pending": "Leyendo tus elecciones...", "unavailable": "Las estadísticas de tus elecciones no están disponibles." },
+    "picks": {
+      "label": "Tus elecciones",
+      "pending": "Leyendo tus elecciones...",
+      "unavailable": "Las estadísticas de tus elecciones no están disponibles.",
+      "averageManaValue": "VM prom.",
+      "averageManaValueLabel": "Valor de maná promedio: {{value}}",
+      "averageManaValuePreview": "Valor de maná promedio: {{value}}, {{next}} con vista previa",
+      "stats": "Estadísticas",
+      "statsLabel": "Estadísticas de elecciones",
+      "previewHeading": "Vista previa con {{names}}",
+      "colorPreview": "{{color}}: {{count}} ({{delta}} vista previa)"
+    },
     "stacks": { "rail": "Resumen del mazo", "otherLands": "Otras tierras" },
     "filters": {
       "label": "Filtros",

@@ -85,7 +85,8 @@
   },
   "manaCurve": {
     "title": "Courbe de mana",
-    "bucketLabel": "Valeur de mana {{bucket}}"
+    "bucketLabel": "Valeur de mana {{bucket}}",
+    "bucketPreviewValue": "{{count}} ({{delta}} aperçu)"
   },
   "pickTimer": {
     "label": "Minuteur de sélection",
@@ -320,7 +321,18 @@
     "inspector": { "rail": "Carte et deck", "stats": "Stats", "empty": "Survolez ou sélectionnez une carte pour l'examiner." },
     "phoneLayout": { "tabs": "Onglets", "drawer": "Tiroir" },
     "drawer": { "label": "Deck", "view": "Voir le deck", "done": "Terminé" },
-    "picks": { "label": "Vos choix", "pending": "Lecture de vos choix…", "unavailable": "Les statistiques de vos choix sont indisponibles." },
+    "picks": {
+      "label": "Vos choix",
+      "pending": "Lecture de vos choix…",
+      "unavailable": "Les statistiques de vos choix sont indisponibles.",
+      "averageManaValue": "VM moy.",
+      "averageManaValueLabel": "Valeur de mana moyenne : {{value}}",
+      "averageManaValuePreview": "Valeur de mana moyenne : {{value}}, {{next}} avec aperçu",
+      "stats": "Stats",
+      "statsLabel": "Statistiques des choix",
+      "previewHeading": "Aperçu avec {{names}}",
+      "colorPreview": "{{color}} : {{count}} ({{delta}} aperçu)"
+    },
     "stacks": { "rail": "Résumé du deck", "otherLands": "Autres terrains" },
     "filters": {
       "label": "Filtres",

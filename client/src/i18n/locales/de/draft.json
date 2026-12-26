@@ -85,7 +85,8 @@
   },
   "manaCurve": {
     "title": "Manakurve",
-    "bucketLabel": "Manawert {{bucket}}"
+    "bucketLabel": "Manawert {{bucket}}",
+    "bucketPreviewValue": "{{count}} ({{delta}} Vorschau)"
   },
   "pickTimer": {
     "label": "Pick-Timer",
@@ -320,7 +321,18 @@
     "inspector": { "rail": "Karte und Deck", "stats": "Statistik", "empty": "Zeige auf eine Karte oder fokussiere sie, um sie anzusehen." },
     "phoneLayout": { "tabs": "Tabs", "drawer": "Schublade" },
     "drawer": { "label": "Deck", "view": "Deck ansehen", "done": "Fertig" },
-    "picks": { "label": "Deine Picks", "pending": "Deine Picks werden gelesen …", "unavailable": "Die Pick-Statistik ist nicht verfügbar." },
+    "picks": {
+      "label": "Deine Picks",
+      "pending": "Deine Picks werden gelesen …",
+      "unavailable": "Die Pick-Statistik ist nicht verfügbar.",
+      "averageManaValue": "Ø MW",
+      "averageManaValueLabel": "Durchschnittlicher Manawert: {{value}}",
+      "averageManaValuePreview": "Durchschnittlicher Manawert: {{value}}, {{next}} mit Vorschau",
+      "stats": "Statistik",
+      "statsLabel": "Pick-Statistik",
+      "previewHeading": "Vorschau mit {{names}}",
+      "colorPreview": "{{color}}: {{count}} ({{delta}} Vorschau)"
+    },
     "stacks": { "rail": "Deck-Übersicht", "otherLands": "Weitere Länder" },
     "filters": {
       "label": "Filter",
