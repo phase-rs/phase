@@ -150,18 +150,9 @@ fn kaalia_reveal_list_makes_angel_demon_and_dragon_selectable() {
         );
     }
 
-    // The instruction is "you may reveal <one card from the list> … and put it
-    // into your hand. Put the rest on the bottom of your library in a random
-    // order." Optional pick, hand-bound, library remainder.
-    //
-    // KNOWN GAP, deliberately not encoded as correct: the printed instruction is
-    // per-category (WotC ruling 2019-07-12: "You can put up to three cards into
-    // your hand this way: one Angel card, one Demon card, and/or one Dragon
-    // card"), while `Dig` models one `keep_count`. This change restores the
-    // SELECTABILITY of every listed type — the reported defect — and the single
-    // keep count is today's lowering; taking one card of each type needs a
-    // per-leg selection model, which is a separate change.
-    assert_eq!(keep_count, 1, "current single-pick lowering");
+    // "you may reveal an Angel card, a Demon card, and/or a Dragon card" is one
+    // optional pick per type. Optional pick, hand-bound, library remainder.
+    assert_eq!(keep_count, 3, "one pick per listed type");
     assert!(up_to, "\"you may reveal\" is optional");
     assert_eq!(kept_destination, Some(Zone::Hand));
     assert_eq!(rest_destination, Some(Zone::Library));

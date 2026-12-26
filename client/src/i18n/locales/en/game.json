@@ -1693,6 +1693,8 @@
       "subtitleUpTo_other": "Select up to {{count}} cards to put {{destination}}",
       "subtitleManaValueUpTo_one": "Select up to {{count}} card with total mana value {{value}} or less to put {{destination}}",
       "subtitleManaValueUpTo_other": "Select up to {{count}} cards with total mana value {{value}} or less to put {{destination}}",
+      "subtitleMatchUpTo_one": "Choose up to {{count}} card, one for each listed description",
+      "subtitleMatchUpTo_other": "Choose up to {{count}} cards, one for each listed description",
       "destinationTop": "on top of your library",
       "destinationBattlefield": "onto the battlefield",
       "destinationHand": "into your hand",

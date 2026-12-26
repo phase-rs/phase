@@ -1644,6 +1644,8 @@
       "subtitleUpTo_other": "Selecione até {{count}} cartas para colocar {{destination}}",
       "subtitleManaValueUpTo_one": "Selecione até {{count}} carta com valor de mana total {{value}} ou menos para colocar {{destination}}",
       "subtitleManaValueUpTo_other": "Selecione até {{count}} cartas com valor de mana total {{value}} ou menos para colocar {{destination}}",
+      "subtitleMatchUpTo_one": "Escolha até {{count}} carta, uma para cada descrição listada",
+      "subtitleMatchUpTo_other": "Escolha até {{count}} cartas, uma para cada descrição listada",
       "destinationTop": "no topo de seu grimório",
       "destinationBattlefield": "no campo de batalha",
       "destinationHand": "em sua mão",

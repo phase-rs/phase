@@ -2439,7 +2439,6 @@ per-player target announcement.
 - Banishing Slash
 - Battle of Frost and Fire
 - Bebop & Rocksteady
-- Benefaction of Rhonas
 - Bill Potts
 - Blood Reckoning
 - Break the Ice
@@ -2500,7 +2499,6 @@ per-player target announcement.
 - Geralf, the Fleshwright
 - Ghostly Dancers
 - Giant Oyster
-- Gift of the Gargantuan
 - Gift of the Woods
 - Gitaxian Mindstinger
 - Glarb, Calamity's Augur
@@ -2522,7 +2520,6 @@ per-player target announcement.
 - Jin-Gitaxias, Progress Tyrant
 - Jodah's Avenger
 - Jukai Trainee
-- Kaalia, Zenith Seeker
 - Kami of Mourning
 - Kastral, the Windcrested
 - Katara's Reversal
@@ -2719,7 +2716,6 @@ per-player target announcement.
 - Goliath Daydreamer
 - Groffskithur
 - Gwenom, Remorseless
-- Harper Recruiter
 - Haunted Angel
 - Hazardroot Herbalist
 - Hellkite Courser
@@ -4030,7 +4026,6 @@ are outside the detector's class.
 - Reconstruct History
 - Redeem
 - Redirect
-- Relentless Pursuit
 - Rimehorn Aurochs
 - Risky Move
 - Sex Appeal

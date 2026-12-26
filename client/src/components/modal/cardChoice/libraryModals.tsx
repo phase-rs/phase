@@ -786,15 +786,17 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
       ? data.constraint.value
       : null;
 
-  const subtitle = isUpTo
-    ? budget != null
-      ? t("cardChoice.dig.subtitleManaValueUpTo", {
-        count: data.keep_count,
-        value: budget,
-        destination: destLabel,
-      })
-      : t("cardChoice.dig.subtitleUpTo", { count: data.keep_count, destination: destLabel })
-    : t("cardChoice.dig.subtitleExact", { count: data.keep_count, destination: destLabel });
+  const subtitle = data.constraint?.type === "MatchEachFilter"
+    ? t("cardChoice.dig.subtitleMatchUpTo", { count: data.keep_count })
+    : isUpTo
+      ? budget != null
+        ? t("cardChoice.dig.subtitleManaValueUpTo", {
+          count: data.keep_count,
+          value: budget,
+          destination: destLabel,
+        })
+        : t("cardChoice.dig.subtitleUpTo", { count: data.keep_count, destination: destLabel })
+      : t("cardChoice.dig.subtitleExact", { count: data.keep_count, destination: destLabel });
   const confirmLabel = t("cardChoice.buttons.confirmCount", {
     selected: selected.length,
     count: data.keep_count,

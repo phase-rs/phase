@@ -74,7 +74,12 @@ describe("DigChoice modal", () => {
     expect(screen.queryByText(/into your hand/i)).not.toBeInTheDocument();
   });
 
-  function setBattlefieldDig(constraint?: { type: "TotalManaValue"; comparator: string; value: number }) {
+  function setBattlefieldDig(
+    constraint?:
+      | { type: "TotalManaValue"; comparator: string; value: number }
+      | { type: "MatchEachFilter"; filters: [] },
+    keepCount = 3,
+  ) {
     setWaitingFor(
       {
         type: "DigChoice",
@@ -82,7 +87,7 @@ describe("DigChoice modal", () => {
           mode: "Select",
           player: 0,
           cards: [42, 43, 44],
-          keep_count: 3,
+          keep_count: keepCount,
           up_to: true,
           selectable_cards: [42, 43, 44],
           kept_destination: "Battlefield",
@@ -118,6 +123,28 @@ describe("DigChoice modal", () => {
     expect(dispatchMock).toHaveBeenCalledWith({
       type: "SelectCards",
       data: { cards: [42, 43, 44] },
+    });
+  });
+
+  it("asks for one card per listed description and submits the picks", () => {
+    setBattlefieldDig({ type: "MatchEachFilter", filters: [] }, 2);
+
+    render(<CardChoiceModal />);
+
+    expect(
+      screen.getByText("Choose up to 2 cards, one for each listed description"),
+    ).toBeInTheDocument();
+
+    const confirm = screen.getByRole("button", { name: /confirm/i });
+    const cards = screen.getAllByRole("button").filter((button) => button !== confirm);
+    fireEvent.click(cards[0]);
+    fireEvent.click(cards[1]);
+
+    // Which cards fit which description is the engine's call.
+    fireEvent.click(confirm);
+    expect(dispatchMock).toHaveBeenCalledWith({
+      type: "SelectCards",
+      data: { cards: [42, 43] },
     });
   });
 
