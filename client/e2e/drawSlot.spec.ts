@@ -366,6 +366,16 @@ for (const [width, height] of [[1920, 1080], [1366, 768]] as const) {
       expect(bend.length, "the flight was still uncommitted some frames after the hand changed").toBeGreaterThan(0);
       expect(Math.max(...bend), "px by which the aim has moved toward the new pose").toBeGreaterThan(25);
 
+      // A 16 ms frame moves the aim by at most about 9 px of the 50 px raise (90 ms follower).
+      // Allow 20 px for sampling slack while catching a full 50 px snap hidden by the flight easing.
+      const aimSteps = path.slice(inputAt).flatMap((point, i) => {
+        const previous = path[inputAt + i - 1];
+        if (previous.cards !== 7 || point.cards !== 7) return [];
+        return [Math.abs(point.aimTop - previous.aimTop)];
+      });
+      expect(aimSteps.length, "pre-commit aim steps after the input").toBeGreaterThan(0);
+      expect(Math.max(...aimSteps), "largest pre-commit aim step in px").toBeLessThanOrEqual(20);
+
       // On frames of one length a painted point stays on the curve: no sudden change of the step, no step back.
       const steps = path.slice(1).map((point, i) => ({ x: point.left - path[i].left, y: point.top - path[i].top }));
       const kinks = steps.slice(1).map((step, i) => Math.hypot(step.x - steps[i].x, step.y - steps[i].y));
