@@ -5363,3 +5363,178 @@ fn plural_reveal_requires_agreement_and_complete_description() {
         );
     }
 }
+
+fn name_gate() -> AbilityCondition {
+    AbilityCondition::RevealedHasCardType {
+        card_types: Vec::new(),
+        additional_filter: None,
+        subtype_filter: Some(Box::new(TargetFilter::HasChosenName)),
+    }
+}
+
+fn instructions(head: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+    std::iter::successors(Some(head), |def| def.sub_ability.as_deref()).collect()
+}
+
+fn condition_if_warning(parsed: &crate::parser::oracle::ParsedAbilities) -> bool {
+    parsed.parse_warnings.iter().any(|warning| {
+        matches!(
+            warning,
+            crate::parser::oracle_ir::diagnostic::OracleDiagnostic::SwallowedClause {
+                detector,
+                ..
+            } if detector == "Condition_If"
+        )
+    })
+}
+
+/// CR 201.2a + CR 608.2c: the chosen-name guard gates the first instruction
+/// after the one-card reveal, and only that one.
+#[test]
+fn chosen_name_guard_gates_the_first_instruction_after_the_reveal() {
+    let gate = name_gate();
+    for (oracle, name, types, expected_len) in [
+        (
+            "{3}, {T}: Choose a card name, then reveal a card at random from your hand. If that card has the chosen name, this artifact deals 2 damage to any target.",
+            "Cursed Scroll",
+            "Artifact",
+            3,
+        ),
+        (
+            "{3}, {T}: Choose a card name, then reveal a card at random from your hand. If that card has the chosen name, this creature deals 2 damage to any target.",
+            "Magus of the Scroll",
+            "Creature",
+            3,
+        ),
+        (
+            "Choose a nonland card name, then reveal the top card of your library. If that card has the chosen name, you draw three cards.",
+            "Mise",
+            "Instant",
+            3,
+        ),
+        (
+            "{1}, {T}: Choose a card name, then reveal the top card of your library. If that card has the chosen name, sacrifice this artifact and draw three cards. Activate only as a sorcery.",
+            "Diviner's Lockbox",
+            "Artifact",
+            4,
+        ),
+    ] {
+        let parsed = parse_card(oracle, name, &[], &[types]);
+        let nodes = instructions(&parsed.abilities[0]);
+        assert_eq!(nodes.len(), expected_len, "{name}");
+        assert!(matches!(nodes[0].effect.as_ref(), Effect::Choose { .. }));
+        for (index, node) in nodes.iter().enumerate() {
+            assert_eq!(
+                node.condition.as_ref(),
+                (index == 2).then_some(&gate),
+                "{name} instruction {index}"
+            );
+        }
+        assert!(!condition_if_warning(&parsed), "{name}");
+    }
+}
+
+#[test]
+fn chosen_name_guard_and_its_opposite_on_petra_sphinx() {
+    let parsed = parse_card(
+        "{T}: Target player chooses a card name, then reveals the top card of their library. If that card has the chosen name, that player puts it into their hand. If it doesn't, the player puts it into their graveyard.",
+        "Petra Sphinx",
+        &[],
+        &["Creature"],
+    );
+    let nodes = instructions(&parsed.abilities[0]);
+    let [_, _, put] = nodes.as_slice() else {
+        panic!("expected choose, reveal and one gated move: {nodes:?}")
+    };
+    assert!(matches!(
+        put.effect.as_ref(),
+        Effect::ChangeZone {
+            destination: Zone::Hand,
+            ..
+        }
+    ));
+    assert_eq!(put.condition, Some(name_gate()));
+    let otherwise = put.else_ability.as_deref().expect("the opposite branch");
+    assert!(matches!(
+        otherwise.effect.as_ref(),
+        Effect::ChangeZone {
+            destination: Zone::Graveyard,
+            ..
+        }
+    ));
+    assert_eq!(
+        otherwise.condition,
+        Some(AbilityCondition::Not {
+            condition: Box::new(name_gate())
+        })
+    );
+    assert!(!condition_if_warning(&parsed));
+}
+
+#[test]
+fn chosen_name_guard_inside_dementia_slivers_granted_ability() {
+    let parsed = parse_card(
+        "All Slivers have \"{T}: Choose a card name. Target opponent reveals a card at random from their hand. If that card has the chosen name, that player discards it. Activate only during your turn.\"",
+        "Dementia Sliver",
+        &[],
+        &["Creature"],
+    );
+    let [crate::types::ability::ContinuousModification::GrantAbility { definition }] =
+        parsed.statics[0].modifications.as_slice()
+    else {
+        panic!("expected one granted ability");
+    };
+    let nodes = instructions(definition);
+    let [_, _, discard] = nodes.as_slice() else {
+        panic!("expected choose, reveal and discard: {nodes:?}")
+    };
+    assert!(matches!(
+        discard.effect.as_ref(),
+        Effect::DiscardCard { .. }
+    ));
+    assert_eq!(discard.condition, Some(name_gate()));
+    assert!(!condition_if_warning(&parsed));
+}
+
+/// Vexing Arcanix's "Otherwise" and Conundrum Sphinx's per-player names are
+/// not supported, so neither gets the gate.
+#[test]
+fn chosen_name_guard_leaves_unsupported_cards_alone() {
+    let arcanix = parse_card(
+        "{3}, {T}: Target player chooses a card name, then reveals the top card of their library. If that card has the chosen name, that player puts it into their hand. Otherwise, they put it into their graveyard and this artifact deals 2 damage to them.",
+        "Vexing Arcanix",
+        &[],
+        &["Artifact"],
+    );
+    let json = serde_json::to_string(&arcanix).unwrap();
+    assert!(json.contains("ChangeZone"));
+    assert!(json.contains("\"name\":\"otherwise\""), "{json}");
+    assert!(!json.contains("RevealedHasCardType"));
+
+    let conundrum = parse_card(
+        "Flying\nWhenever this creature attacks, each player chooses a card name. Then each player reveals the top card of their library. If the card a player revealed has the name they chose, that player puts it into their hand. If it doesn't, that player puts it on the bottom of their library.",
+        "Conundrum Sphinx",
+        &["Flying"],
+        &["Creature"],
+    );
+    let json = serde_json::to_string(&conundrum).unwrap();
+    assert!(json.contains("PutAtLibraryPosition"));
+    assert!(!json.contains("RevealedHasCardType"));
+    assert!(condition_if_warning(&conundrum));
+}
+
+// Synthetic: no printed card has these shapes. Nearest: Cursed Scroll with no
+// name choice, Mise with a draw in between, Diviner's Lockbox revealing two.
+#[test]
+fn chosen_name_guard_requires_a_named_single_reveal() {
+    for oracle in [
+        "{3}, {T}: Reveal a card at random from your hand. If that card has the chosen name, this artifact deals 2 damage to any target.",
+        "{1}, {T}: Choose a card name, then reveal the top card of your library. Draw a card. If that card has the chosen name, sacrifice this artifact.",
+        "{1}, {T}: Choose a card name, then reveal the top two cards of your library. If that card has the chosen name, sacrifice this artifact.",
+    ] {
+        let parsed = parse_card(oracle, "Test Relic", &[], &["Artifact"]);
+        let json = serde_json::to_string(&parsed).unwrap();
+        assert!(!json.contains("HasChosenName"), "{oracle}");
+        assert!(condition_if_warning(&parsed), "{oracle}");
+    }
+}
