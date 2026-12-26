@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use crate::game::ability_utils::build_resolved_from_def;
 use crate::game::players;
 use crate::types::ability::{
-    AbilityDefinition, ChooseOneOfKind, Effect, EffectError, EffectKind, ResolvedAbility,
-    TargetFilter, TargetRef,
+    AbilityDefinition, ChooseOneOfKind, Effect, EffectError, EffectKind, ParentTargetMissingReason,
+    ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -14,20 +14,39 @@ use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::AppliedReplacementKey;
 
-/// CR 701.55a-b + CR 608.2d: Prompt the instructed player to choose one
-/// branch at resolution. The branch itself is not pre-validated for
-/// possibility; the chosen instructions perform as much as possible.
+/// Prompts the instructed player to choose one branch at resolution.
+/// CR 608.2d: Ordinary choices exclude impossible options. This resolver
+/// checks source availability for hand-or-top reveals.
+/// CR 701.55a-b: Villainous choices may include impossible options.
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let (chooser, branches) = match &ability.effect {
+    let (chooser, mut branches) = match &ability.effect {
         Effect::ChooseOneOf {
             chooser, branches, ..
         } => (chooser, branches.clone()),
         _ => return Err(EffectError::MissingParam("ChooseOneOf".to_string())),
     };
+
+    // CR 608.2d: an empty zone can't supply the card. Whether the card then
+    // meets a later condition doesn't make the reveal impossible.
+    if crate::types::ability::is_hand_or_top_reveal(&ability.effect) {
+        let hand = &state.players[ability.controller.0 as usize].hand;
+        let library = state.library_of(ability.controller);
+        branches.retain(|branch| match *branch.effect {
+            Effect::RevealTop { .. } => !library.is_empty(),
+            Effect::ChooseFromZone { .. } => !hand.is_empty(),
+            _ => true,
+        });
+        if branches.is_empty() {
+            // CR 608.2c: nothing was revealed, so the next instruction must not
+            // read an earlier target or reveal instead.
+            super::publish_reveal_result(state, Vec::new());
+            state.last_parent_target_missing_reason = Some(ParentTargetMissingReason::Dig);
+        }
+    }
 
     if branches.is_empty() {
         events.push(GameEvent::EffectResolved {
