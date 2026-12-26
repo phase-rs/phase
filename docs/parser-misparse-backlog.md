@@ -447,7 +447,6 @@ per-player target announcement.
 - Krovikan Sorcerer
 - Ladies' Knight
 - Lae'zel, Primal Warrior
-- Lae'zel, Vlaakith's Champion
 - Lara Croft, Tomb Raider
 - Lazav, Wearer of Faces
 - Legion of Clay

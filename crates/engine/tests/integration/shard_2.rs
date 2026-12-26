@@ -458,6 +458,7 @@ mod counter_double_redirect_choice;
 mod counter_indexed_unless_and_chroma_runtime;
 mod counter_kind_census_cost_is_unsupported;
 mod counter_kind_census_on_another_object_is_unsupported;
+mod counter_placement_recipients;
 mod counter_quantity_object_forms;
 mod counter_recipient_exact_count;
 mod counter_recipient_incarnation;

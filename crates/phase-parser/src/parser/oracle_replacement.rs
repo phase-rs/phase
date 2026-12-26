@@ -863,16 +863,10 @@ fn parse_replacement_line_inner(
         return Some(def);
     }
 
-    if nom_primitives::scan_contains(&lower, "counters would be put on")
-        || nom_primitives::scan_contains(&lower, "counter would be put on")
-        || nom_primitives::scan_contains(&lower, "would put one or more counters")
-        || nom_primitives::scan_contains(&lower, "would put a counter")
-        // CR 614.1a: the scope-anchor combinator is the detector — every anchor routes here (Zabaz, the Glimmerwasp's keyword-triggered anchor has no other marker).
-        || nom_primitives::scan_preceded(&lower, parse_counter_replacement_scope_anchor).is_some()
-    {
-        if let Some(def) = parse_counter_replacement(&lower, &text) {
-            return Some(def);
-        }
+    // CR 614.1a: the head reader (placer, recipient, tail) is the detector, so a
+    // line with an unread part isn't a replacement. `norm_lower` carries `~`.
+    if let Some(def) = parse_counter_replacement(&norm_lower, &text) {
+        return Some(def);
     }
 
     // --- Global counter-prohibition replacements: Solemnity class ---
@@ -14855,6 +14849,9 @@ fn parse_energy_get_replacement(lower: &str, original_text: &str) -> Option<Repl
 fn parse_counter_replacement(lower: &str, original_text: &str) -> Option<ReplacementDefinition> {
     use crate::types::ability::QuantityModification;
 
+    let (_, (anchor, recipient), _) =
+        nom_primitives::scan_preceded(lower, parse_counter_replacement_head)?;
+
     let modification = if nom_primitives::scan_contains(lower, "half that many") {
         QuantityModification::Half
     } else if nom_primitives::scan_contains(lower, "twice that many") {
@@ -14877,41 +14874,13 @@ fn parse_counter_replacement(lower: &str, original_text: &str) -> Option<Replace
         QuantityModification::Minus { value }
     };
 
-    let mut def = ReplacementDefinition::new(ReplacementEvent::AddCounter)
-        .quantity_modification(modification)
-        .description(original_text.to_string());
-    match parse_counter_replacement_scope(lower) {
-        Some((anchor, Some(valid_card))) => {
-            def = def.valid_card(valid_card);
-            if let Some(condition) = anchor.condition() {
-                def = def.condition(condition);
-            }
-        }
-        // CR 614.1a + CR 702.43a: a keyword-triggered anchor is the line's only
-        // routing evidence, and its origin gate is meaningful only on the scoped
-        // object; without a parsed scope the definition would replace every
-        // placement, so fail closed and leave the line unsupported.
-        Some((CounterScopeAnchor::KeywordTriggered(_), None)) => return None,
-        // Pre-existing behavior: bare / effect-worded lines without an object scope
-        // (actor-scoped Vorinclex wordings) keep their scope-free definition.
-        Some((CounterScopeAnchor::EffectWorded | CounterScopeAnchor::Bare, None)) | None => {}
-    }
-    // CR 614.1a: Vorinclex/Halving Season count doublers-and-halvers scope by the
-    // player *putting* the counters (the actor), per the official Vorinclex ruling
-    // — distinct from prevention/affected-controller doublers (Doubling Season)
-    // that scope by the recipient and gate via `valid_card`. Mark these actor-scoped
-    // so the runtime compares `valid_player` against `CounterPlacement::actor`.
-    if nom_primitives::scan_contains(lower, "an opponent would put")
-        || nom_primitives::scan_contains(lower, "opponent would put")
-    {
-        def.valid_player = Some(ReplacementPlayerScope::Opponent);
-        def.counter_replacement_subject = CounterReplacementSubject::Actor;
-    } else if nom_primitives::scan_contains(lower, "a player would put") {
-        def.valid_player = Some(ReplacementPlayerScope::AnyPlayer);
-        def.counter_replacement_subject = CounterReplacementSubject::Actor;
-    } else if nom_primitives::scan_contains(lower, "you would put") {
-        def.valid_player = Some(ReplacementPlayerScope::You);
-        def.counter_replacement_subject = CounterReplacementSubject::Actor;
+    let mut def = anchor.restrict(
+        ReplacementDefinition::new(ReplacementEvent::AddCounter)
+            .quantity_modification(modification)
+            .description(original_text.to_string()),
+    );
+    if let Some(valid_card) = recipient {
+        def = def.valid_card(valid_card);
     }
 
     // CR 122.1a + CR 614.1a: When the Oracle text names a specific counter type
@@ -14932,9 +14901,10 @@ fn parse_counter_replacement(lower: &str, original_text: &str) -> Option<Replace
 /// stamps `ReplacementCondition::EffectCausedPlacement` on the def, the
 /// keyword-triggered branch ("a modular triggered ability would put ...",
 /// Zabaz, the Glimmerwasp) stamps `ReplacementCondition::PlacementByTaggedAbility`,
-/// and the bare branch ("counters would be put on ...", Constrictor) leaves it
-/// untagged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// the player-worded branch ("you / an opponent / a player would put ...")
+/// scopes the placer, and the bare branch ("counters would be put on ...",
+/// Constrictor) leaves the definition untouched.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum CounterScopeAnchor {
     EffectWorded,
     Bare,
@@ -14942,38 +14912,114 @@ enum CounterScopeAnchor {
     /// (Zabaz, the Glimmerwasp) — only placements proposed by that keyword's
     /// triggered ability.
     KeywordTriggered(AbilityTag),
+    /// CR 614.1a: who must put the counters.
+    PlayerWorded(ReplacementPlayerScope),
 }
 
 impl CounterScopeAnchor {
-    /// The replacement condition each scope wording carries.
-    fn condition(self) -> Option<ReplacementCondition> {
+    /// Stamp the restriction each scope wording carries.
+    fn restrict(self, def: ReplacementDefinition) -> ReplacementDefinition {
         match self {
             // CR 614.16: effect-worded doublers ("if an effect would put ...",
             // Doubling Season) apply only to effect-caused placements. The gate
             // arm reads the placement's `CounterCause` at runtime.
-            Self::EffectWorded => Some(ReplacementCondition::EffectCausedPlacement),
+            Self::EffectWorded => def.condition(ReplacementCondition::EffectCausedPlacement),
             // CR 614.1a + CR 702.43a: keyword-origin gate.
             Self::KeywordTriggered(tag) => {
-                Some(ReplacementCondition::PlacementByTaggedAbility { tag })
+                def.condition(ReplacementCondition::PlacementByTaggedAbility { tag })
+            }
+            // CR 614.1a: Vorinclex/Halving Season count doublers-and-halvers
+            // scope by the player *putting* the counters (the actor), per the
+            // official Vorinclex ruling — distinct from
+            // prevention/affected-controller doublers (Doubling Season) that
+            // scope by the recipient and gate via `valid_card`. Mark these
+            // actor-scoped so the runtime compares `valid_player` against
+            // `CounterPlacement::actor`.
+            Self::PlayerWorded(scope) => {
+                let mut def = def;
+                def.valid_player = Some(scope);
+                def.counter_replacement_subject = CounterReplacementSubject::Actor;
+                def
             }
             // Bare wordings stay cause-blind (Winding Constrictor).
-            Self::Bare => None,
+            Self::Bare => def,
         }
     }
 }
 
-/// The scope anchor a counter-replacement line uses, with its object scope
-/// when the type phrase and tail after the anchor parse (`None` otherwise).
-fn parse_counter_replacement_scope(
-    lower: &str,
-) -> Option<(CounterScopeAnchor, Option<TargetFilter>)> {
-    let (_, anchor, after_anchor) =
-        nom_primitives::scan_preceded(lower, parse_counter_replacement_scope_anchor)?;
-    let (filter, rest) = parse_type_phrase_folding(after_anchor);
-    let scope = (is_counter_replacement_object_scope(&filter)
-        && parse_counter_replacement_scope_tail(rest).is_ok())
-    .then_some(filter);
-    Some((anchor, scope))
+/// The head of a counter-replacement sentence: placer, recipient and tail. All
+/// three must be read. A `None` recipient means every permanent and player.
+fn parse_counter_replacement_head(
+    input: &str,
+) -> OracleResult<'_, (CounterScopeAnchor, Option<TargetFilter>)> {
+    terminated(
+        (
+            parse_counter_replacement_scope_anchor,
+            parse_counter_recipient,
+        ),
+        parse_counter_replacement_scope_tail,
+    )
+    .parse(input)
+}
+
+/// The recipient of a counter replacement; `None` means every permanent and
+/// player.
+fn parse_counter_recipient(input: &str) -> OracleResult<'_, Option<TargetFilter>> {
+    alt((
+        value(None, tag::<_, _, OracleError<'_>>("a permanent or player")),
+        map(parse_counter_prohibition_subject_filter, Some),
+        map(parse_typed_counter_recipient, Some),
+    ))
+    .parse(input)
+}
+
+/// A type-phrase recipient, with its optional team and "yourself" riders.
+fn parse_typed_counter_recipient(input: &str) -> OracleResult<'_, TargetFilter> {
+    let (filter, rest) = parse_type_phrase_folding(input);
+    if !is_counter_replacement_object_scope(&filter) {
+        return Err(oracle_err(input));
+    }
+    let (rest, team) = opt(preceded(
+        multispace0,
+        tag::<_, _, OracleError<'_>>("your team controls"),
+    ))
+    .parse(rest)?;
+    // CR 102.3 + CR 102.4: your team is you and your teammates, so "your team
+    // controls" is "not controlled by an opponent".
+    let filter = match team {
+        Some(_) => TargetFilter::And {
+            filters: vec![
+                filter,
+                TargetFilter::Not {
+                    filter: Box::new(TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::Opponent),
+                    )),
+                },
+            ],
+        },
+        None => filter,
+    };
+    let (rest, yourself) = opt(preceded(
+        multispace0,
+        tag::<_, _, OracleError<'_>>("or on yourself"),
+    ))
+    .parse(rest)?;
+    if yourself.is_none() {
+        return Ok((rest, filter));
+    }
+    // CR 109.2 + CR 109.5: "yourself" is the source's controller. A union with a
+    // player leg no longer reads as battlefield-only, so each object leg names
+    // the battlefield.
+    let legs = match filter {
+        TargetFilter::Or { filters } => filters,
+        other => vec![other],
+    };
+    let filters = legs
+        .into_iter()
+        .map(|leg| attach_zone_to_filter(leg, Zone::Battlefield))
+        .chain([TargetFilter::Controller])
+        .collect();
+    Ok((rest, TargetFilter::Or { filters }))
 }
 
 fn is_counter_replacement_object_scope(filter: &TargetFilter) -> bool {
@@ -14991,34 +15037,60 @@ fn parse_counter_replacement_scope_anchor(input: &str) -> OracleResult<'_, Count
     alt((
         value(
             CounterScopeAnchor::Bare,
-            tag::<_, _, OracleError<'_>>("counters would be put on "),
+            alt((
+                tag::<_, _, OracleError<'_>>("counters would be put on "),
+                tag("counter would be put on "),
+            )),
         ),
-        value(CounterScopeAnchor::Bare, tag("counter would be put on ")),
-        value(
-            CounterScopeAnchor::EffectWorded,
-            tag("an effect would put one or more counters on "),
-        ),
-        value(
-            CounterScopeAnchor::EffectWorded,
-            tag("an effect would put a counter on "),
-        ),
-        // CR 702.43a + CR 614.1a: "a <keyword> triggered ability would put … on " —
-        // gated to placements proposed by that keyword's triggered ability.
-        map(
-            (
-                nom_primitives::parse_article,
-                nom_primitives::parse_triggered_ability_tag,
-                tag(" triggered ability would put "),
-                alt((tag("one or more "), tag("a "))),
-                opt(terminated(
-                    nom_primitives::parse_strict_counter_type,
-                    tag(" "),
-                )),
-                alt((tag("counters on "), tag("counter on "))),
-            ),
-            |(_, ability_tag, _, _, _, _)| CounterScopeAnchor::KeywordTriggered(ability_tag),
+        terminated(
+            alt((
+                value(
+                    CounterScopeAnchor::EffectWorded,
+                    tag::<_, _, OracleError<'_>>("an effect"),
+                ),
+                // CR 702.43a + CR 614.1a: "a <keyword> triggered ability" — gated
+                // to placements proposed by that keyword's triggered ability.
+                map(
+                    (
+                        nom_primitives::parse_article,
+                        nom_primitives::parse_triggered_ability_tag,
+                        tag(" triggered ability"),
+                    ),
+                    |(_, ability_tag, _)| CounterScopeAnchor::KeywordTriggered(ability_tag),
+                ),
+                value(
+                    CounterScopeAnchor::PlayerWorded(ReplacementPlayerScope::You),
+                    tag("you"),
+                ),
+                value(
+                    CounterScopeAnchor::PlayerWorded(ReplacementPlayerScope::Opponent),
+                    tag("an opponent"),
+                ),
+                value(
+                    CounterScopeAnchor::PlayerWorded(ReplacementPlayerScope::AnyPlayer),
+                    tag("a player"),
+                ),
+            )),
+            parse_would_put_counters_on,
         ),
     ))
+    .parse(input)
+}
+
+/// The verb phrase after a named placer: " would put … counter(s) on ".
+fn parse_would_put_counters_on(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag::<_, _, OracleError<'_>>(" would put "),
+            alt((tag("one or more "), tag("a "))),
+            opt(terminated(
+                nom_primitives::parse_strict_counter_type,
+                tag(" "),
+            )),
+            alt((tag("counters on "), tag("counter on "))),
+        ),
+    )
     .parse(input)
 }
 
@@ -15031,6 +15103,8 @@ fn parse_counter_replacement_scope_tail(input: &str) -> OracleResult<'_, ()> {
                 tag::<_, _, OracleError<'_>>(", that many"),
                 tag(", twice that many"),
                 tag(", it puts"),
+                tag(", they put"),
+                tag(", put"),
             )),
         ),
     )
@@ -15289,8 +15363,8 @@ fn parse_no_counters_replacement(
     )
 }
 
-/// CR 303.4b + CR 614.6: Subject of a counter-placement prohibition, as a
-/// `valid_card` filter. CR 303.4b: the object an Aura is attached to is the
+/// CR 303.4b + CR 614.6: Subject of a counter-placement prohibition, or
+/// recipient of a counter-placement replacement, as a `valid_card` filter. CR 303.4b: the object an Aura is attached to is the
 /// "enchanted" permanent. Covers the source itself (`~` → `SelfRef`) and the
 /// Aura's attached host across the type hierarchy ("enchanted creature" /
 /// "enchanted permanent"). Composed as one `alt` over typed subjects so a future
@@ -30463,7 +30537,7 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         let text = "If a modular triggered ability would put one or more +1/+1 counters on a creature you control this turn, that many plus one +1/+1 counters are put on it instead.";
         let lower = text.to_lowercase();
         // Reach-guard: the anchor is found, so the gate routes the line to the
-        // counter branch and the `None` comes from the fail-closed arm.
+        // counter branch and the `None` comes from the unread tail.
         let (_, anchor, _) =
             nom_primitives::scan_preceded(&lower, parse_counter_replacement_scope_anchor)
                 .expect("keyword-triggered anchor present");
@@ -30472,6 +30546,164 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             CounterScopeAnchor::KeywordTriggered(AbilityTag::Modular)
         );
         assert_eq!(parse_replacement_line(text, "Zabaz, the Glimmerwasp"), None);
+    }
+
+    /// CR 614.1a: an unread recipient or tail isn't a replacement, for the
+    /// bare, effect-worded and player-worded anchors. Synthetic: no printed card
+    /// has " this turn" here. The unedited lines are the paired positives.
+    #[test]
+    fn counter_replacement_unread_recipient_fails_closed() {
+        for (name, line) in [
+            (
+                "Hardened Scales",
+                "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.",
+            ),
+            (
+                "Doubling Season",
+                "If an effect would put one or more counters on a permanent you control, it puts twice that many of those counters on that permanent instead.",
+            ),
+            (
+                "Doc Samson, Super Psychiatrist",
+                "If you would put one or more counters on a permanent you control, put that many plus one of each of those kinds of counters on that permanent instead.",
+            ),
+        ] {
+            assert!(parse_replacement_line(line, name).is_some(), "{name}");
+            let hostile = line.replacen("you control", "you control this turn", 1);
+            assert_eq!(parse_replacement_line(&hostile, name), None, "{name}");
+        }
+    }
+
+    /// CR 614.1a + CR 102.4 + CR 109.5: the head reader's placer and recipient
+    /// axes, on verbatim printed lines.
+    #[test]
+    fn counter_replacement_placer_and_recipient() {
+        use ReplacementPlayerScope::{Opponent, You};
+        let yours =
+            |typed: TypedFilter| Some(TargetFilter::Typed(typed.controller(ControllerRef::You)));
+        let on_battlefield = |typed: TypedFilter| {
+            TargetFilter::Typed(typed.controller(ControllerRef::You).properties(vec![
+                FilterProp::InZone {
+                    zone: Zone::Battlefield,
+                },
+            ]))
+        };
+        let team = Some(TargetFilter::And {
+            filters: vec![
+                TargetFilter::Typed(TypedFilter::permanent()),
+                TargetFilter::Not {
+                    filter: Box::new(TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::Opponent),
+                    )),
+                },
+            ],
+        });
+        let laezel = Some(TargetFilter::Or {
+            filters: vec![
+                on_battlefield(TypedFilter::creature()),
+                on_battlefield(TypedFilter::new(TypeFilter::Planeswalker)),
+                TargetFilter::Controller,
+            ],
+        });
+        let plus_one = || Some(CounterMatch::OfType(CounterType::Plus1Plus1));
+        let charge = Some(CounterMatch::OfType(CounterType::Generic(
+            "charge".to_string(),
+        )));
+        let rows = [
+            (
+                "Mowu, Loyal Companion",
+                "If one or more +1/+1 counters would be put on Mowu, that many plus one +1/+1 counters are put on it instead.",
+                Some(TargetFilter::SelfRef),
+                None,
+                None,
+                plus_one(),
+            ),
+            (
+                "Pir, Imaginative Rascal",
+                "If one or more counters would be put on a permanent your team controls, that many plus one of each of those kinds of counters are put on that permanent instead.",
+                team,
+                None,
+                None,
+                None,
+            ),
+            (
+                "Doc Samson, Super Psychiatrist",
+                "If you would put one or more counters on a permanent you control, put that many plus one of each of those kinds of counters on that permanent instead.",
+                yours(TypedFilter::permanent()),
+                Some(You),
+                None,
+                None,
+            ),
+            (
+                "Lae'zel, Vlaakith's Champion",
+                "If you would put one or more counters on a creature or planeswalker you control or on yourself, put that many plus one of each of those kinds of counters on that permanent or player instead.",
+                laezel,
+                Some(You),
+                None,
+                None,
+            ),
+            (
+                "Dr. Joseph M'Benga",
+                "If you would put one or more counters on a creature you control, put twice that many of each of those kinds of counters on that creature instead.",
+                yours(TypedFilter::creature()),
+                Some(You),
+                None,
+                None,
+            ),
+            (
+                "Lt. Cmdr. Geordi La Forge",
+                "If you would put one or more charge counters on an artifact you control, put twice that many charge counters on that artifact instead.",
+                yours(TypedFilter::new(TypeFilter::Artifact)),
+                Some(You),
+                None,
+                charge,
+            ),
+            (
+                "Vorinclex, Monstrous Raider",
+                "If you would put one or more counters on a permanent or player, put twice that many of each of those kinds of counters on that permanent or player instead.",
+                None,
+                Some(You),
+                None,
+                None,
+            ),
+            (
+                "Vorinclex, Monstrous Raider",
+                "If an opponent would put one or more counters on a permanent or player, they put half that many of each of those kinds of counters on that permanent or player instead, rounded down.",
+                None,
+                Some(Opponent),
+                None,
+                None,
+            ),
+            (
+                "Doubling Season",
+                "If an effect would put one or more counters on a permanent you control, it puts twice that many of those counters on that permanent instead.",
+                yours(TypedFilter::permanent()),
+                None,
+                Some(ReplacementCondition::EffectCausedPlacement),
+                None,
+            ),
+            (
+                "Hardened Scales",
+                "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.",
+                yours(TypedFilter::creature()),
+                None,
+                None,
+                plus_one(),
+            ),
+        ];
+        for (name, line, valid_card, valid_player, condition, counter_match) in rows {
+            let def = parse_replacement_line(line, name).unwrap_or_else(|| panic!("{name}"));
+            let subject = if valid_player.is_some() {
+                CounterReplacementSubject::Actor
+            } else {
+                CounterReplacementSubject::Recipient
+            };
+            assert_eq!(def.event, ReplacementEvent::AddCounter, "{name}");
+            assert_eq!(def.valid_card, valid_card, "{name}");
+            assert_eq!(def.valid_player, valid_player, "{name}");
+            assert_eq!(def.counter_replacement_subject, subject, "{name}");
+            assert_eq!(def.condition, condition, "{name}");
+            assert_eq!(def.counter_match, counter_match, "{name}");
+        }
     }
 
     fn controlled_or_branch_types(valid_card: Option<TargetFilter>) -> Vec<Vec<TypeFilter>> {
