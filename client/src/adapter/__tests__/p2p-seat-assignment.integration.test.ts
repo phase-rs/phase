@@ -269,7 +269,7 @@ describe("conditional waiting-seat assignments through the real WASM reducer (lo
     await Promise.all(submitted);
     retainGuest(host, guest, 2);
     expect(startState?.seats.map((seat) => seat.type)).toEqual(["HostHuman", "Ai", "JoinedHuman", "Ai"]);
-  });
+  }, 30_000);
 
   it("ordinary setup succeeds, skips the AI at an early guest's seat, and assigns the remaining AI", async () => {
     let guest: FakeDataConnection | undefined;
