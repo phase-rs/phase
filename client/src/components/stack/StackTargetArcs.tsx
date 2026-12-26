@@ -147,8 +147,8 @@ export function StackTargetArcs({
 
   // Only a presented attachment change takes the arrow with it.
   const attachedKeys = useGameStore((s) => {
-    if (!panelLeaving || !s.gameState || !s.presentedEvents) return "";
-    const hosts = attachedHosts(s.presentedEvents, s.gameState);
+    if (!panelLeaving || !s.gameState || !s.eventsPresented || s.pendingUndoId !== null) return "";
+    const hosts = attachedHosts(s.events, s.gameState);
     return arcData.filter(({ sourceObjectId, targetObjectId }) =>
       targetObjectId !== undefined && hosts.get(sourceObjectId) === targetObjectId,
     ).map(({ key }) => key).join(" ");

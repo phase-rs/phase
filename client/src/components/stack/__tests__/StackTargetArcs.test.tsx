@@ -176,10 +176,11 @@ describe("StackTargetArcs", () => {
     });
 
     it.each([
-      ["leaves with the Equipment that moved onto its target", null, 42, false],
-      ["stays with the panel when the Equipment went nowhere", null, null, true],
-      ["stays with the panel when Equip targets its current host", 42, 42, true],
-    ])("the arrow %s", (_name, before, after, drawn) => {
+      ["leaves with the Equipment that moved onto its target", null, 42, false, true],
+      ["leaves with the Equipment on a local read-forward delivery", null, 42, false, false],
+      ["stays with the panel when the Equipment went nowhere", null, null, true, false],
+      ["stays with the panel when Equip targets its current host", 42, 42, true, false],
+    ])("the arrow %s", (_name, before, after, drawn, paired) => {
       anchor("data-stack-entry", "9", 500);
       anchor("data-object-id", "42", 100);
       setGameStoreForTest({ gameState: board(before) });
@@ -190,10 +191,10 @@ describe("StackTargetArcs", () => {
       const events: GameEvent[] = before !== after && after !== null
         ? [{ type: "Attached", data: { attachment_id: 8, target: { Object: after } } }] : [];
       const gameState = board(after);
-      setGameStoreForTest({ gameState, presentedEvents: new Set(events) });
+      setGameStoreForTest({ gameState, events, eventsPresented: true, presentedEvents: paired ? new Set(events) : null });
       view.rerender(arcs(true, slots, equipping));
       expect(path() !== undefined).toBe(drawn);
-      setGameStoreForTest({ gameState, presentedEvents: null });
+      setGameStoreForTest({ gameState, events: [], eventsPresented: false, presentedEvents: null });
       act(() => { vi.advanceTimersByTime(200); });
       expect(path() !== undefined).toBe(drawn);
     });
