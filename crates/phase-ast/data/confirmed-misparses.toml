@@ -1369,7 +1369,6 @@ face = [
   { key = "old way phyrexian", class = "dropped_qualifier", clauses = ["Creatures you control with toxic lose toxic and gain infect."] },
   { key = "ominous lockbox", class = "dropped_qualifier", clauses = ["As Ominous Lockbox enters, secretly choose a number between 1 and 20."] },
   { key = "omnath, locus of all", class = "dropped_qualifier", clauses = ["You may reveal that card if it has three or more colored mana symbols in its mana cost."] },
-  { key = "on wings of gold", class = "dropped_qualifier", clauses = ["Creatures you control that are Zombies and/or tokens get +1/+1 and have flying."] },
   { key = "once and future", class = "missing_effect", clauses = ["Adamant — If at least three green mana was spent to cast this spell, instead return those cards to your hand and exile Once and Future."] },
   { key = "one with the multiverse", class = "wrong_zone", clauses = ["Once during each of your turns, you may cast a spell from your hand or the top of your library without paying its mana cost."] },
   { key = "only i know what awaits", class = "wrong_object", clauses = ["When you set this scheme in motion, for each card type among permanents your opponents control, you may put a permanent card of that type from your hand onto the battlefield."] },
