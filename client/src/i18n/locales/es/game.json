@@ -1537,8 +1537,8 @@
       "unknownCardsTitle": "Cartas desconocidas:\n{{cards}}"
     },
     "config": {
-      "universesBeyond": "Universes Beyond",
-      "universesBeyondHint": "Uncheck to reject decks with Universes Beyond cards (AI and multiplayer).",
+      "universesBeyond": "Allow Universes Beyond cards",
+      "universesBeyondHint": "Off by default: decks holding Universes Beyond cards are rejected for every seat (AI and multiplayer). Check to allow them.",
       "startingLife": "Vida inicial",
       "commanderDamage": "Daño de comandante",
       "poisonCounters": "Contadores de veneno",

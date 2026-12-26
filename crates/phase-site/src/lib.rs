@@ -702,7 +702,9 @@ async fn queue_join(
     }
     let user = session_user(&state, &headers);
     let (identity, cookie) = deck_identity_for_anon(&state, &headers, body.guest_id.as_deref());
-    let wants_clean = body.only_face_no_ub.unwrap_or(false);
+    // Instance default: public queues match decks without Universes Beyond
+    // cards. A player opts into UB by sending `only_face_no_ub: false`.
+    let wants_clean = body.only_face_no_ub.unwrap_or(true);
     // Resolve deck. No deck => the first curated loaner for this format.
     // Readiness above guarantees at least MIN_CURATED_DECKS real decks; there
     // is no basic-land fallback.
@@ -729,6 +731,12 @@ async fn queue_join(
         }
     };
     let joiner_has_ub = deck_choice_has_ub(&state, &deck_choice);
+    if wants_clean && joiner_has_ub {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "deck contains Universes Beyond cards; enable Universes Beyond to use it",
+        );
+    }
     let (deck_kind, premade_id, deck_json) = match deck_choice.kind.as_str() {
         "premade" => {
             let pid = deck_choice.premade_id.clone().unwrap_or_default();
@@ -1642,96 +1650,116 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queue_default_is_any_opponent_and_clean_preference_matches_deck_contents() {
-        // 1. No preference on either side: two decks pair even when one has UB.
+    async fn queue_default_is_clean_and_ub_is_opt_in() {
+        // 1. Omitted preference: clean decks are the default and pair.
         {
-        let app = app();
-        let (_, _, a) = call(
-            &app,
-            "POST",
-            "/api/queue/join",
-            Some(json!({"format_id": "pauper", "deck": custom_deck("Lara Croft, Tomb Raider"), "guest_id": "guestAAA111"})),
-            None,
-        )
-        .await;
-        assert_eq!(a["status"], "waiting");
-        assert_eq!(a["deck_has_ub"], true);
-        let (_, _, b) = call(
-            &app,
-            "POST",
-            "/api/queue/join",
-            Some(json!({"format_id": "pauper", "deck": custom_deck("Sol Ring"), "guest_id": "guestBBB222"})),
-            None,
-        )
-        .await;
-        assert_eq!(b["status"], "matched", "default is any opponent, no queue split");
+            let app = app();
+            let (_, _, a) = call(
+                &app,
+                "POST",
+                "/api/queue/join",
+                Some(json!({"format_id": "pauper", "deck": custom_deck("Sol Ring"), "guest_id": "guestAAA111"})),
+                None,
+            )
+            .await;
+            assert_eq!(a["status"], "waiting");
+            assert_eq!(a["only_face_no_ub"], true, "non-UB is the instance default");
+            let (_, _, b) = call(
+                &app,
+                "POST",
+                "/api/queue/join",
+                Some(json!({"format_id": "pauper", "deck": custom_deck("Sol Ring"), "guest_id": "guestBBB222"})),
+                None,
+            )
+            .await;
+            assert_eq!(b["status"], "matched", "two default clean decks pair");
         }
 
-        // 2. Clean-seeking player matches a clean deck even if its owner never
-        // set the preference.
+        // 2. Omitted preference with a UB deck is refused; the player must
+        // opt in explicitly.
         {
-        let app = app();
-        let (_, _, a) = call(
-            &app,
-            "POST",
-            "/api/queue/join",
-            Some(json!({"format_id": "pauper", "only_face_no_ub": true, "deck": custom_deck("Sol Ring"), "guest_id": "guestCCC333"})),
-            None,
-        )
-        .await;
-        assert_eq!(a["status"], "waiting");
-        assert_eq!(a["only_face_no_ub"], true);
-        let (_, _, b) = call(
-            &app,
-            "POST",
-            "/api/queue/join",
-            Some(json!({"format_id": "pauper", "deck": custom_deck("Sol Ring"), "guest_id": "guestDDD444"})),
-            None,
-        )
-        .await;
-        assert_eq!(b["status"], "matched", "clean deck matches without touching the setting");
+            let app = app();
+            let (status, _, a) = call(
+                &app,
+                "POST",
+                "/api/queue/join",
+                Some(json!({"format_id": "pauper", "deck": custom_deck("Lara Croft, Tomb Raider"), "guest_id": "guestCCC333"})),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{a}");
+            assert!(a["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Universes Beyond"));
         }
 
-        // 3. A UB deck does not match a clean-seeking player; a clean deck
-        // still does, and the UB deck stays waiting.
+        // 3. Explicit allow-UB (only_face_no_ub: false): the UB deck waits,
+        // a default clean joiner skips it, and another explicit allow deck
+        // pairs with it. The clean joiner stays waiting with the default pref.
+        let app2 = app();
         let app = app();
         let (_, _, ub) = call(
             &app,
             "POST",
             "/api/queue/join",
-            Some(json!({"format_id": "pauper", "deck": custom_deck("Lara Croft, Tomb Raider"), "guest_id": "guestEEE555"})),
+            Some(json!({"format_id": "pauper", "only_face_no_ub": false, "deck": custom_deck("Lara Croft, Tomb Raider"), "guest_id": "guestEEE555"})),
             None,
         )
         .await;
         assert_eq!(ub["status"], "waiting");
-        let (_, _, clean_seeker) = call(
-            &app,
-            "POST",
-            "/api/queue/join",
-            Some(json!({"format_id": "pauper", "only_face_no_ub": true, "deck": custom_deck("Sol Ring"), "guest_id": "guestFFF666"})),
-            None,
-        )
-        .await;
-        assert_eq!(clean_seeker["status"], "waiting", "skips the UB deck");
+        assert_eq!(ub["only_face_no_ub"], false);
+        assert_eq!(ub["deck_has_ub"], true);
         let (_, _, clean_default) = call(
             &app,
             "POST",
             "/api/queue/join",
-            Some(json!({"format_id": "pauper", "deck": custom_deck("Sol Ring"), "guest_id": "guestGGG777"})),
+            Some(json!({"format_id": "pauper", "deck": custom_deck("Sol Ring"), "guest_id": "guestFFF666"})),
             None,
         )
         .await;
-        assert_eq!(clean_default["status"], "matched", "default any matches the oldest compatible waiting entry");
+        assert_eq!(
+            clean_default["status"], "waiting",
+            "default clean skips the UB deck"
+        );
+        assert_eq!(clean_default["only_face_no_ub"], true);
         let (_, _, poll) = call(
             &app,
             "GET",
-            &format!("/api/queue/poll?entry_id={}", clean_seeker["entry_id"].as_str().unwrap()),
+            &format!(
+                "/api/queue/poll?entry_id={}",
+                clean_default["entry_id"].as_str().unwrap()
+            ),
             None,
             None,
         )
         .await;
-        assert_eq!(poll["status"], "waiting", "clean-seeking entry was skipped by the UB deck");
+        assert_eq!(poll["status"], "waiting");
         assert_eq!(poll["only_face_no_ub"], true);
+
+        // 4. A fresh queue with only a UB opt-in waiter pairs an allow-UB
+        // clean deck with it.
+        let (_, _, ub) = call(
+            &app2,
+            "POST",
+            "/api/queue/join",
+            Some(json!({"format_id": "pauper", "only_face_no_ub": false, "deck": custom_deck("Lara Croft, Tomb Raider"), "guest_id": "guestHHH888"})),
+            None,
+        )
+        .await;
+        assert_eq!(ub["status"], "waiting");
+        let (_, _, allow_clean) = call(
+            &app2,
+            "POST",
+            "/api/queue/join",
+            Some(json!({"format_id": "pauper", "only_face_no_ub": false, "deck": custom_deck("Sol Ring"), "guest_id": "guestIII999"})),
+            None,
+        )
+        .await;
+        assert_eq!(
+            allow_clean["status"], "matched",
+            "two allow-UB players pair"
+        );
     }
 
     #[tokio::test]

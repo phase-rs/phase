@@ -12,12 +12,13 @@ export interface QueueHostHandoff {
   originUrl: string;
   pairId: string;
   claimToken: string;
-  /** The host joined the public queue asking to meet UB-free decks only. */
+  /** The host joined the public queue under the clean-deck preference. */
   onlyFaceNoUb: boolean;
 }
 
 export interface QueueJoinOptions {
-  /** Small preference, off by default: only match decks without UB cards. */
+  /** Instance default true: only match decks without UB cards. Pass false
+   *  when the player has enabled "Allow Universes Beyond cards". */
   onlyFaceNoUb?: boolean;
   /** Whether the joining player's active deck contains a UB card. */
   deckHasUb?: boolean;
@@ -118,13 +119,13 @@ export const useQueueStore = create<QueueState>((set, get) => ({
   gameCode: null,
   countsByServer: {},
   hostHandoffPending: false,
-  onlyFaceNoUb: false,
+  onlyFaceNoUb: true,
   detachLobby: null,
   detachAmbient: null,
 
   join: async (format, originUrl, options) => {
     if (get().status !== "idle") return false;
-    const onlyFaceNoUb = options?.onlyFaceNoUb ?? false;
+    const onlyFaceNoUb = options?.onlyFaceNoUb ?? true;
     const deckHasUb = options?.deckHasUb ?? false;
     set({
       status: "joining",

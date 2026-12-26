@@ -785,8 +785,8 @@ fn universes_beyond_overrides() -> &'static std::collections::HashMap<String, bo
     static OVERRIDES: std::sync::OnceLock<std::collections::HashMap<String, bool>> =
         std::sync::OnceLock::new();
     OVERRIDES.get_or_init(|| {
-        let parsed: serde_json::Value =
-            serde_json::from_str(UNIVERSES_BEYOND_OVERRIDES_JSON).unwrap_or(serde_json::Value::Null);
+        let parsed: serde_json::Value = serde_json::from_str(UNIVERSES_BEYOND_OVERRIDES_JSON)
+            .unwrap_or(serde_json::Value::Null);
         parsed
             .get("overrides")
             .and_then(|v| v.as_object())

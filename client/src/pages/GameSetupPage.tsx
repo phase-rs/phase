@@ -624,10 +624,10 @@ export function GameSetupPage() {
                     />
                   </label>
 
-                  {/* Issue #12701: turning Universes Beyond off bans decks holding
-                      such cards (AI seats included) and is saved as the player's
-                      lobby preference, so the player only joins rooms whose host
-                      turned it off too. */}
+                  {/* Allow Universes Beyond cards — off by default. When off,
+                      decks holding such cards are rejected for every seat (AI
+                      included) and the choice is saved as the player's lobby
+                      preference. Checking it opts this player into UB decks. */}
                   <label className="flex cursor-pointer items-start gap-2">
                     <input
                       type="checkbox"

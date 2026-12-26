@@ -194,7 +194,7 @@ describe("queueStore", () => {
     await vi.waitFor(() => expect(ws.send).toHaveBeenCalledTimes(1));
     expect(JSON.parse(ws.send.mock.calls[0][0] as string)).toMatchObject({
       type: "JoinQueue",
-      data: { format: "Standard" },
+      data: { format: "Standard", only_face_no_ub: true, deck_has_ub: false },
     });
     ws.dispatchEvent(new MessageEvent("message", {
       data: JSON.stringify({

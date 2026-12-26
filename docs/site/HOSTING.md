@@ -109,10 +109,11 @@ Add the second form to cron (daily). Restore drill:
   `engine_price_enforcement: false`; `/api/enjoyment` returns votes and a
   0.75–1.5× `rotation_multiplier`; `/api/universes-beyond` returns the
   generated UB card-name list (MTGJSON flag + overrides).
-- On `/play`, the Universes Beyond checkbox is off by default; ticked queues
-  still pair with clean decks that never set it, the public queue does not
-  split into two keys, and the 45s wait offers **Widen search to any deck**
-  beside the bot offer.
+- On `/play`, the **Allow Universes Beyond cards** checkbox is off by default
+  (non-UB instance default). Ticked is the explicit opt-in; public queues still
+  pair on deck contents, not a separate queue key. The 45s wait offers **Widen
+  search to any deck** beside the bot offer. Host setup and game setup start
+  with Allow UB unchecked; checking it allows UB decks/filters in AI catalogs.
 - `/api/rotation?weeks=1` shows 3 slots with format names and reasons, with
   Heirloom marked "House favourite — featured every other week".
 - `/tutorial` is HTML with `<h1>`; `SITE_ONBOARDING_DOC` points at the baked file.

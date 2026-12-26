@@ -103,8 +103,7 @@ fn normalize(name: &str) -> String {
 }
 
 fn parse_overrides(text: &str) -> HashMap<String, bool> {
-    let parsed: serde_json::Value =
-        serde_json::from_str(text).unwrap_or(serde_json::Value::Null);
+    let parsed: serde_json::Value = serde_json::from_str(text).unwrap_or(serde_json::Value::Null);
     parsed
         .get("overrides")
         .and_then(|v| v.as_object())

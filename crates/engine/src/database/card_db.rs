@@ -712,32 +712,31 @@ impl CardDatabase {
     }
 
     /// Per-card corrections to MTGJSON's set-level `isUniversesBeyond` flag.
-/// The set flag covers whole Universes Beyond products; mixed products
-/// (`SLD`, `PLIST`) need the occasional card-name override.
+    /// The set flag covers whole Universes Beyond products; mixed products
+    /// (`SLD`, `PLIST`) need the occasional card-name override.
     const UNIVERSES_BEYOND_OVERRIDES_JSON: &str =
         include_str!("../../../../data/universes-beyond-overrides.json");
 
-fn universes_beyond_override(name_lower: &str) -> Option<bool> {
-    static OVERRIDES: OnceLock<HashMap<String, bool>> = OnceLock::new();
-    let map = OVERRIDES.get_or_init(|| {
-        let parsed: serde_json::Value =
-            serde_json::from_str(Self::UNIVERSES_BEYOND_OVERRIDES_JSON).unwrap_or(serde_json::Value::Null);
-        parsed
-            .get("overrides")
-            .and_then(|v| v.as_object())
-            .map(|obj| {
-                obj.iter()
-                    .filter_map(|(name, flag)| {
-                        flag.as_bool().map(|b| (name.to_lowercase(), b))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    });
-    map.get(name_lower).copied()
-}
+    fn universes_beyond_override(name_lower: &str) -> Option<bool> {
+        static OVERRIDES: OnceLock<HashMap<String, bool>> = OnceLock::new();
+        let map = OVERRIDES.get_or_init(|| {
+            let parsed: serde_json::Value =
+                serde_json::from_str(Self::UNIVERSES_BEYOND_OVERRIDES_JSON)
+                    .unwrap_or(serde_json::Value::Null);
+            parsed
+                .get("overrides")
+                .and_then(|v| v.as_object())
+                .map(|obj| {
+                    obj.iter()
+                        .filter_map(|(name, flag)| flag.as_bool().map(|b| (name.to_lowercase(), b)))
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+        map.get(name_lower).copied()
+    }
 
-/// CR 712.2 + CR 601.3e: whether the face stored under `key` (a
+    /// CR 712.2 + CR 601.3e: whether the face stored under `key` (a
     /// `face_iter` key, already normalized) is the card's FRONT face — the one
     /// a printed card presents outside the battlefield.
     ///

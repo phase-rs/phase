@@ -234,8 +234,8 @@
     "invalidJoinServer": "L'adresse de serveur de ce code n'est pas valide."
   },
   "hostSetup": {
-    "universesBeyond": "Universes Beyond cards",
-    "universesBeyondHelp": "Unchecked: decks holding Universes Beyond cards are rejected for every seat (AI and players).",
+    "universesBeyond": "Allow Universes Beyond cards",
+    "universesBeyondHelp": "Off by default: decks holding Universes Beyond cards are rejected for every seat (AI and players). Check to allow them.",
     "dedicatedUnavailable": "Aucun serveur dédié n’est disponible pour le moment. Vous pouvez héberger une partie en P2P.",
     "hostDirectMatch": "Héberger un match direct",
     "hostMatch": "Héberger un match",

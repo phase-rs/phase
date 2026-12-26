@@ -34,6 +34,12 @@ pub fn is_supported_queue_format(format: GameFormat) -> bool {
     )
 }
 
+/// Instance default: public queue matches decks without Universes Beyond cards.
+/// A player opts in by sending `only_face_no_ub: false`.
+fn default_only_face_no_ub() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct QueueEntry {
     pub queue_id: String,
@@ -48,9 +54,9 @@ pub struct QueueEntry {
     pub build_commit: String,
     pub joined_at_ms: u64,
     pub state: QueueEntryState,
-    /// Matching preference, off by default: only match an opponent whose deck
-    /// has no Universes Beyond cards (and who does not object to ours).
-    #[serde(default)]
+    /// Matching preference, on by default: only match an opponent whose deck
+    /// has no Universes Beyond cards. False is the explicit UB opt-in.
+    #[serde(default = "default_only_face_no_ub")]
     pub only_face_no_ub: bool,
     /// Whether this player's deck contains a Universes Beyond card. Sent by
     /// the client because the broker does not validate decks; the room's
@@ -92,9 +98,11 @@ impl QueuePair {
     }
 }
 
-/// Usage counters for the public-queue "only face decks without Universes
-/// Beyond cards" preference. Review after ~2 months: if few players use it,
-/// limit the option to private rooms. Carried in the queue snapshot.
+/// Usage counters for the public-queue Universes Beyond preference. Clean
+/// decks are the default; `allow_ub_joins` counts explicit opt-ins
+/// (`only_face_no_ub: false`). Review after ~2 months: if the opt-in is
+/// unused, keep the clean default; wait metrics still cover clean seekers.
+/// `joins`/`matches`/`abandons` count entries playing under clean mode.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct QueuePrefUsage {
     pub joins: u64,
@@ -102,6 +110,8 @@ pub struct QueuePrefUsage {
     pub abandons: u64,
     pub wait_ms_total: u64,
     pub wait_samples: u64,
+    #[serde(default)]
+    pub allow_ub_joins: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -163,7 +173,7 @@ impl QueueManager {
         build_commit: String,
         env: &impl BrokerEnv,
     ) -> Result<QueueJoinOutcome, String> {
-        self.join_with_prefs(format, display_name, build_commit, false, false, env)
+        self.join_with_prefs(format, display_name, build_commit, true, false, env)
     }
 
     pub fn join_with_prefs(
@@ -181,8 +191,16 @@ impl QueueManager {
         if self.entries.len() >= MAX_QUEUE_ENTRIES {
             return Err("queue is full".to_string());
         }
+        if only_face_no_ub && deck_has_ub {
+            return Err(
+                "deck contains Universes Beyond cards; enable Universes Beyond to use it"
+                    .to_string(),
+            );
+        }
         if only_face_no_ub {
             self.pref_usage.joins += 1;
+        } else {
+            self.pref_usage.allow_ub_joins += 1;
         }
         let entry = QueueEntry {
             queue_id: env.new_token(),
@@ -620,10 +638,19 @@ mod tests {
     }
 
     #[test]
-    fn clean_preference_matches_deck_contents_without_a_queue_key() {
+    fn clean_default_and_ub_opt_in_matches_on_deck_contents() {
         let env = FakeEnv::new();
         let mut q = QueueManager::default();
-        // Default any: a UB deck waiting still matches a default clean joiner.
+
+        // Default join is clean (non-UB), and a default clean deck refuses an
+        // explicit allow-UB deck.
+        let clean_a = q
+            .join(GameFormat::Pauper, "CleanA".into(), "build".into(), &env)
+            .unwrap();
+        assert!(
+            clean_a.entry.only_face_no_ub,
+            "non-UB is the broker default"
+        );
         let ub = q
             .join_with_prefs(
                 GameFormat::Pauper,
@@ -634,35 +661,37 @@ mod tests {
                 &env,
             )
             .unwrap();
-        assert!(ub.pair.is_none());
-        let clean_seeker = q
-            .join_with_prefs(
-                GameFormat::Pauper,
-                "CleanSeeker".into(),
-                "build".into(),
-                true,
-                false,
-                &env,
-            )
-            .unwrap();
-        assert!(clean_seeker.pair.is_none(), "skips the waiting UB deck");
-        let default_clean = q
-            .join_with_prefs(
-                GameFormat::Pauper,
-                "DefaultClean".into(),
-                "build".into(),
-                false,
-                false,
-                &env,
-            )
-            .unwrap();
-        let pair = default_clean.pair.expect("default matches the UB deck");
-        assert_eq!(pair.host_name, "UB");
-        assert_eq!(pair.guest_name, "DefaultClean");
+        assert!(ub.pair.is_none(), "clean default skips the UB deck");
+        assert_eq!(q.pref_usage.allow_ub_joins, 1);
 
-        // A clean-seeking player matches a clean deck even when that owner
-        // never set the preference.
-        let mut q = QueueManager::default();
+        // A second default clean deck pairs with the first, not the UB deck.
+        let clean_b = q
+            .join(GameFormat::Pauper, "CleanB".into(), "build".into(), &env)
+            .unwrap();
+        let pair = clean_b.pair.expect("clean defaults pair");
+        assert_eq!(pair.host_name, "CleanA");
+        assert_eq!(pair.guest_name, "CleanB");
+
+        // Two explicit allow-UB players pair.
+        let allow_clean = q
+            .join_with_prefs(
+                GameFormat::Pauper,
+                "AllowClean".into(),
+                "build".into(),
+                false,
+                false,
+                &env,
+            )
+            .unwrap();
+        let pair = allow_clean
+            .pair
+            .expect("allow-UB opt-in pairs with the UB deck");
+        assert_eq!(pair.host_name, "UB");
+        assert_eq!(pair.guest_name, "AllowClean");
+        assert_eq!(q.pref_usage.allow_ub_joins, 2);
+
+        // A clean-seeking player (now the default) matches a clean deck even
+        // when that owner never touched the setting (join() supplies default true).
         let seeker = q
             .join_with_prefs(
                 GameFormat::Pauper,
@@ -675,18 +704,40 @@ mod tests {
             .unwrap();
         assert!(seeker.pair.is_none());
         let clean_default = q
-            .join_with_prefs(
+            .join(
                 GameFormat::Pauper,
                 "CleanDefault".into(),
                 "build".into(),
-                false,
-                false,
                 &env,
             )
             .unwrap();
         let pair = clean_default.pair.expect("clean deck is compatible");
         assert_eq!(pair.host_name, "Seeker");
         assert_eq!(pair.guest_name, "CleanDefault");
+
+        // A contradictory default-clean + UB-deck join is refused by name.
+        let bad = q.join_with_prefs(
+            GameFormat::Pauper,
+            "Bad".into(),
+            "build".into(),
+            true,
+            true,
+            &env,
+        );
+        assert!(
+            bad.as_ref().is_err_and(|e| e.contains("Universes Beyond")),
+            "{bad:?}"
+        );
+        assert!(q
+            .join_with_prefs(
+                GameFormat::Pauper,
+                "Bad2".into(),
+                "build".into(),
+                true,
+                true,
+                &env
+            )
+            .is_err());
     }
 
     #[test]

@@ -228,7 +228,7 @@ beforeEach(() => {
   queueState.join.mockResolvedValue(true);
   launchAiGame.mockReset();
   localStorage.clear();
-  usePreferencesStore.setState({ universesBeyondBanned: false });
+  usePreferencesStore.setState({ universesBeyondBanned: true });
 });
 
 afterEach(cleanup);
@@ -269,6 +269,7 @@ describe("PlayPage", () => {
     const call = launchAiGame.mock.calls[0];
     expect(call[1].query).toContain("source=playpage");
     expect(call[1].formatConfig.format).toBe("Legacy");
+    expect(call[1].formatConfig.universes_beyond).toBe("banned");
   });
 
   it("ready online format joins the game-server queue with the chosen loaner", async () => {
@@ -280,20 +281,19 @@ describe("PlayPage", () => {
     });
     fireEvent.click(button);
     await waitFor(() =>
-      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test", { onlyFaceNoUb: false, deckHasUb: false }),
+      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test", { onlyFaceNoUb: true, deckHasUb: false }),
     );
     expect(localStorage.getItem("phase-active-deck")).toBe("Loaner — Pauper Burn");
     expect(launchAiGame).not.toHaveBeenCalled();
   });
 
-  it("clean-seeking pref sends onlyFaceNoUb when the chosen loaner is UB-free", async () => {
+  it("opts into Universes Beyond cards only when Allow is checked", async () => {
     renderPage();
     await screen.findAllByText(/House favourite/);
     fireEvent.change(screen.getByLabelText("Format"), { target: { value: "pauper" } });
-    const checkbox = await screen.findByLabelText(
-      "Only face decks without Universes Beyond cards",
-    );
+    const checkbox = await screen.findByLabelText("Allow Universes Beyond cards");
     expect((checkbox as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText(/Off by default/)).toBeTruthy();
     fireEvent.click(checkbox);
     expect((checkbox as HTMLInputElement).checked).toBe(true);
     fireEvent.click(
@@ -301,16 +301,16 @@ describe("PlayPage", () => {
     );
     await waitFor(() =>
       expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test", {
-        onlyFaceNoUb: true,
+        onlyFaceNoUb: false,
         deckHasUb: false,
       }),
     );
     expect((await screen.findByTestId("action-note")).textContent).toMatch(
-      /no Universes Beyond cards/,
+      /Searching for a Pauper opponent with/,
     );
   });
 
-  it("a loaner holding a crossover card reports deckHasUb and never asks for a clean opponent", async () => {
+  it("blocks a UB loaner under the non-UB default until Allow is checked", async () => {
     const ubDeck = deck("pauper-ub", "Pauper Crossover", "pauper");
     ubDeck.main.push({ name: "Lara Croft, Tomb Raider", count: 1 });
     apiMock.premadeDecks.mockImplementation(async (formatId: string) =>
@@ -335,9 +335,16 @@ describe("PlayPage", () => {
     renderPage();
     await screen.findAllByText(/House favourite/);
     fireEvent.change(screen.getByLabelText("Format"), { target: { value: "pauper" } });
+    const checkbox = await screen.findByLabelText("Allow Universes Beyond cards");
+    expect((checkbox as HTMLInputElement).checked).toBe(false);
     fireEvent.click(
-      await screen.findByLabelText("Only face decks without Universes Beyond cards"),
+      await screen.findByRole("button", { name: /Play online — free loaner deck/i }),
     );
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/contains a Universes Beyond card/);
+    expect(queueState.join).not.toHaveBeenCalled();
+
+    fireEvent.click(checkbox);
     fireEvent.click(
       await screen.findByRole("button", { name: /Play online — free loaner deck/i }),
     );
@@ -348,7 +355,7 @@ describe("PlayPage", () => {
       }),
     );
     expect((await screen.findByTestId("action-note")).textContent).toMatch(
-      /contains a Universes Beyond card/,
+      /Searching for a Pauper opponent with/,
     );
   });
 
@@ -422,7 +429,7 @@ describe("PlayPage", () => {
     expect(excluded).toContain("heirloom");
     expect(excluded).toContain("classic-heirloom");
     await waitFor(() =>
-      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test", { onlyFaceNoUb: false, deckHasUb: false }),
+      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test", { onlyFaceNoUb: true, deckHasUb: false }),
     );
     expect(await screen.findByTestId("action-note")).toBeTruthy();
   });

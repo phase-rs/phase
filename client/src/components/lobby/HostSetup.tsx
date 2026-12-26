@@ -409,9 +409,9 @@ export function HostSetup({
       : null;
   const baseInitialFormatConfig =
     seedFormat ?? remembered?.formatConfig ?? storeFormatConfig ?? FORMAT_DEFAULTS.Commander;
-  // Issue #12701: a player who turned Universes Beyond off hosts under that
-  // policy (they only play with players who did the same); otherwise the
-  // remembered/room choice stands (absent = allowed).
+  // Non-UB is the instance default: a host starts with `universes_beyond:
+  // "banned"` unless they enabled "Allow Universes Beyond cards"; otherwise
+  // the remembered/room choice stands.
   const initialFormatConfig = usePreferencesStore.getState().universesBeyondBanned
     ? withUniversesBeyondPolicy(baseInitialFormatConfig, true)
     : baseInitialFormatConfig;
@@ -1513,9 +1513,10 @@ export function HostSetup({
             onChange={(v) => setLocalFormatConfig((prev) => ({ ...prev, allow_debug_actions: v }))}
             accent={accentTone}
           />
-          {/* Issue #12701: host-chosen Universes Beyond policy for the room.
-              Off = decks holding Universes Beyond cards are rejected for every
-              seat, by the engine gate, so the room only plays without them. */}
+          {/* Default (unchecked, non-UB): host-chosen Universes Beyond policy
+              for the room. Off = decks holding Universes Beyond cards are
+              rejected for every seat by the engine gate; check Allow UB to
+              permit them. */}
           <OptionRow
             label={t("hostSetup.universesBeyond")}
             desc={t("hostSetup.universesBeyondHelp")}

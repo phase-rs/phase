@@ -1963,12 +1963,12 @@ pub enum LobbyClientMessage {
     JoinQueue {
         format: GameFormat,
         display_name: String,
-        /// Small preference, off by default: only match a deck with no
-        /// Universes Beyond cards (deck-contents matching, not a queue key).
-        #[serde(default)]
+        /// Instance default true: only match a deck with no Universes Beyond
+        /// cards (deck-contents matching, not a queue key). False = UB opt-in.
+        #[serde(default = "default_true", skip_serializing_if = "is_true")]
         only_face_no_ub: bool,
         /// Whether this player's active deck contains a Universes Beyond card.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_false")]
         deck_has_ub: bool,
     },
     LeaveQueue,
@@ -2283,6 +2283,10 @@ fn default_player_count() -> u8 {
 
 fn default_true() -> bool {
     true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// The lobby subset of `server_core::protocol::ServerMessage`. Includes the
@@ -2868,7 +2872,7 @@ mod tests {
         let join = LobbyClientMessage::JoinQueue {
             format: engine::types::format::GameFormat::Standard,
             display_name: "Alice".into(),
-            only_face_no_ub: false,
+            only_face_no_ub: true,
             deck_has_ub: false,
         };
         let json = serde_json::to_string(&join).unwrap();
@@ -2877,7 +2881,41 @@ mod tests {
             r#"{"type":"JoinQueue","data":{"format":"Standard","display_name":"Alice"}}"#
         );
         let back: LobbyClientMessage = serde_json::from_str(&json).unwrap();
-        assert!(matches!(back, LobbyClientMessage::JoinQueue { .. }));
+        match back {
+            LobbyClientMessage::JoinQueue {
+                only_face_no_ub,
+                deck_has_ub,
+                ..
+            } => {
+                assert!(only_face_no_ub, "omitted only_face_no_ub defaults to clean");
+                assert!(!deck_has_ub);
+            }
+            other => panic!("expected JoinQueue, got {other:?}"),
+        }
+
+        let allow = LobbyClientMessage::JoinQueue {
+            format: engine::types::format::GameFormat::Standard,
+            display_name: "UB Player".into(),
+            only_face_no_ub: false,
+            deck_has_ub: true,
+        };
+        let allow_json = serde_json::to_string(&allow).unwrap();
+        assert_eq!(
+            allow_json,
+            r#"{"type":"JoinQueue","data":{"format":"Standard","display_name":"UB Player","only_face_no_ub":false,"deck_has_ub":true}}"#
+        );
+        let back: LobbyClientMessage = serde_json::from_str(&allow_json).unwrap();
+        match back {
+            LobbyClientMessage::JoinQueue {
+                only_face_no_ub,
+                deck_has_ub,
+                ..
+            } => {
+                assert!(!only_face_no_ub);
+                assert!(deck_has_ub);
+            }
+            other => panic!("expected JoinQueue, got {other:?}"),
+        }
 
         let matched = LobbyServerMessage::QueueMatched {
             pair: QueueMatchView {

@@ -17,6 +17,7 @@ import {
 import {
   deckHasUniversesBeyond,
   loadUniversesBeyondCards,
+  withUniversesBeyondPolicy,
 } from "../services/universesBeyond";
 import {
   siteApi,
@@ -196,7 +197,13 @@ export function PlayPage() {
       if (!keepQueue) queueLeave();
       const practiceFormat = practiceGameFormat(formatId);
       const launch = loanerAiLaunch(deck, practiceFormat);
-      const formatConfig = FORMAT_DEFAULTS[launch.formatConfigKey] ?? FORMAT_DEFAULTS.Legacy;
+      const baseConfig = FORMAT_DEFAULTS[launch.formatConfigKey] ?? FORMAT_DEFAULTS.Legacy;
+      // Non-UB is the instance default; the Allow Universes Beyond opt-in
+      // carries into practice as well as rooms.
+      const formatConfig = withUniversesBeyondPolicy(
+        baseConfig,
+        usePreferencesStore.getState().universesBeyondBanned,
+      );
       launchAiGame(navigate, {
         formatConfig: { ...formatConfig, max_players: 2 },
         resume: {
@@ -232,7 +239,6 @@ export function PlayPage() {
       setActionError(null);
       setActionNote(null);
       try {
-        saveLoanerAsActiveDeck(deck);
         const store = useMultiplayerStore.getState();
         const origin = store.hostingServer ?? DEFAULT_MULTIPLAYER_SERVER_URL;
         if (!origin) {
@@ -244,7 +250,14 @@ export function PlayPage() {
         const wantsClean = forceAnyOpponent
           ? false
           : usePreferencesStore.getState().universesBeyondBanned;
+        if (wantsClean && deckHasUb) {
+          setActionError(
+            `${deck.name} contains a Universes Beyond card. Pick a UB-free loaner or tick "Allow Universes Beyond cards".`,
+          );
+          return;
+        }
         const onlyFaceNoUb = wantsClean && !deckHasUb;
+        saveLoanerAsActiveDeck(deck);
         const ok = await useQueueStore.getState().join(online, origin, {
           onlyFaceNoUb,
           deckHasUb,
@@ -252,10 +265,8 @@ export function PlayPage() {
         if (ok) {
           setActionNote(
             onlyFaceNoUb
-              ? `Searching for a ${online} opponent whose deck has no Universes Beyond cards, with ${deck.name}. Leave the preference off to meet any opponent.`
-              : deckHasUb && wantsClean
-                ? `${deck.name} contains a Universes Beyond card, so the clean-opponent preference is not applied to this queue. Pick a UB-free loaner or leave the preference off.`
-                : `Searching for a ${online} opponent with ${deck.name}. A Play button appears the moment a match is ready; you can practice vs AI while waiting.`,
+              ? `Searching for a ${online} opponent whose deck has no Universes Beyond cards, with ${deck.name}. Tick "Allow Universes Beyond cards" to meet any opponent.`
+              : `Searching for a ${online} opponent with ${deck.name}. A Play button appears the moment a match is ready; you can practice vs AI while waiting.`,
           );
         } else {
           setActionError("Could not join the online queue. Check your connection and try again.");
@@ -422,16 +433,17 @@ export function PlayPage() {
               <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-2">
                 <input
                   type="checkbox"
-                  checked={ubBanned}
-                  onChange={(event) => setUbBanned(event.target.checked)}
-                  aria-label="Only face decks without Universes Beyond cards"
+                  checked={!ubBanned}
+                  onChange={(event) => setUbBanned(!event.target.checked)}
+                  aria-label="Allow Universes Beyond cards"
                   className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-amber-400"
                 />
                 <span className="flex flex-col text-xs">
-                  <span className="text-slate-200">Only face decks without Universes Beyond cards</span>
+                  <span className="text-slate-200">Allow Universes Beyond cards</span>
                   <span className="text-slate-500">
-                    Off by default (any opponent). Public queue pairs on deck contents, not a
-                    separate queue; private rooms use the host&apos;s setting.
+                    Off by default — only face decks without Universes Beyond cards. Public queue
+                    pairs on deck contents, not a separate queue; private rooms use the host&apos;s
+                    setting.
                   </span>
                 </span>
               </label>

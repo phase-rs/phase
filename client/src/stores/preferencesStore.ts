@@ -400,7 +400,7 @@ function buildDefaultPreferences(): PreferencesState {
     flexLayout: defaultFlexLayout(),
     telemetryEnabled: true,
     nativeEngineEnabled: true,
-    universesBeyondBanned: false,
+    universesBeyondBanned: true,
   };
 }
 
@@ -563,10 +563,11 @@ interface PreferencesState {
   /** Prefer the shell-managed native engine for eligible desktop local games
    * and P2P games hosted through a lobby. */
   nativeEngineEnabled: boolean;
-  /** Issue #12701: when true, games and rooms this player hosts are created
-   *  with `universes_beyond: "banned"` (decks holding Universes Beyond cards
-   *  are rejected, for AI and PvP alike) and rooms that allow them are not
-   *  joinable. Off by default (the engine's Allowed policy). */
+  /** Instance default: non-UB decks only. When true, games and rooms this
+   *  player hosts are created with `universes_beyond: "banned"` (decks holding
+   *  Universes Beyond cards are rejected, for AI and PvP alike) and public
+   *  queues seek UB-free decks. Set to false (the "Allow Universes Beyond
+   *  cards" opt-in) to allow them. */
   universesBeyondBanned: boolean;
 }
 
@@ -999,7 +1000,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
     }),
     {
       name: "phase-preferences",
-      version: 44,
+      version: 45,
       partialize: ({ priorityPassingModePicks: _session, ...stored }) => stored,
       // v0 → v1: flat aiDifficulty + aiDeckName become aiSeats[0].
       // v1 → v2: discrete animationSpeed/combatPacing enums become numeric
@@ -1106,7 +1107,10 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       // v42 → v43: Add graveyardSort; legacy stores default to "none" (graveyard
       //          order — the prior viewer behavior) via the shallow merge.
       // v43 → v44: Add universesBeyondBanned; legacy stores default to false
-      //          (the engine's Allowed policy) via the shallow merge.
+      //          (the engine's Allowed policy).
+      // v44 → v45: Instance default changes to non-UB (banned). Existing
+      //          stores are moved once so the new default applies; choosing
+      //          "Allow Universes Beyond cards" persists false at v45+.
       migrate: (persisted: unknown, version: number) => {
         if (!persisted || typeof persisted !== "object") return persisted;
         let migrated = persisted as Record<string, unknown>;
@@ -1339,6 +1343,10 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
 
         if (version < 40 && isMemoryConstrainedDevice()) {
           migrated = { ...migrated, cardAnimationStyle: "classic" };
+        }
+
+        if (version < 45) {
+          migrated = { ...migrated, universesBeyondBanned: true };
         }
 
         return {

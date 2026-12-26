@@ -22,7 +22,7 @@ describe("preferencesStore", () => {
       await store.persist.rehydrate();
       expect(store.getState()).toMatchObject({ defaultSleeve: { pattern: "Orbit", color: "#1b183e" }, showOpponentsSleeves: false });
 
-      expect(saved.version).toBe(44);
+      expect(saved.version).toBe(45);
       localStorage.setItem(key, JSON.stringify({ version: 41, state: { defaultSleeve: "moss" } }));
       await store.persist.rehydrate();
       expect(store.getState().defaultSleeve).toEqual({ pattern: "Panel", color: "#213626" });
@@ -511,35 +511,50 @@ describe("preferencesStore", () => {
       localStorage.removeItem("phase-preferences");
     });
 
-    it("defaults to false and persists an explicit true through rehydration", async () => {
-      expect(usePreferencesStore.getInitialState().universesBeyondBanned).toBe(false);
-
-      act(() => usePreferencesStore.getState().setUniversesBeyondBanned(true));
-      expect(usePreferencesStore.getState().universesBeyondBanned).toBe(true);
-      const saved = localStorage.getItem("phase-preferences")!;
-      expect(JSON.parse(saved)).toMatchObject({ state: { universesBeyondBanned: true } });
+    it("defaults to true (non-UB) and persists an explicit false opt-in through rehydration", async () => {
+      expect(usePreferencesStore.getInitialState().universesBeyondBanned).toBe(true);
 
       act(() => usePreferencesStore.getState().setUniversesBeyondBanned(false));
+      expect(usePreferencesStore.getState().universesBeyondBanned).toBe(false);
+      const saved = localStorage.getItem("phase-preferences")!;
+      expect(JSON.parse(saved)).toMatchObject({ state: { universesBeyondBanned: false } });
+
+      act(() => usePreferencesStore.getState().setUniversesBeyondBanned(true));
       localStorage.setItem("phase-preferences", saved);
       await act(async () => { await usePreferencesStore.persist.rehydrate(); });
-      expect(usePreferencesStore.getState().universesBeyondBanned).toBe(true);
+      expect(usePreferencesStore.getState().universesBeyondBanned).toBe(false);
     });
 
-    it("legacy stores without the field default to false and reject a non-boolean", async () => {
+    it("migrates legacy stores to true and keeps an explicit v45 false", async () => {
       localStorage.setItem("phase-preferences", JSON.stringify({
         state: { cardSize: "large" },
         version: 43,
       }));
       await act(async () => { await usePreferencesStore.persist.rehydrate(); });
-      expect(usePreferencesStore.getState().universesBeyondBanned).toBe(false);
+      expect(usePreferencesStore.getState().universesBeyondBanned).toBe(true);
       expect(usePreferencesStore.getState().cardSize).toBe("large");
 
       localStorage.setItem("phase-preferences", JSON.stringify({
-        state: { universesBeyondBanned: "yes" },
+        state: { universesBeyondBanned: false },
         version: 44,
       }));
       await act(async () => { await usePreferencesStore.persist.rehydrate(); });
+      expect(usePreferencesStore.getState().universesBeyondBanned).toBe(true);
+
+      localStorage.setItem("phase-preferences", JSON.stringify({
+        state: { universesBeyondBanned: false },
+        version: 45,
+      }));
+      await act(async () => { await usePreferencesStore.persist.rehydrate(); });
       expect(usePreferencesStore.getState().universesBeyondBanned).toBe(false);
+
+      act(() => usePreferencesStore.setState(usePreferencesStore.getInitialState()));
+      localStorage.setItem("phase-preferences", JSON.stringify({
+        state: { universesBeyondBanned: "yes" },
+        version: 45,
+      }));
+      await act(async () => { await usePreferencesStore.persist.rehydrate(); });
+      expect(usePreferencesStore.getState().universesBeyondBanned).toBe(true);
     });
   });
 

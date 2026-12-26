@@ -86,10 +86,10 @@ export function TutorialPage() {
         <section className="mt-4 space-y-2 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-sm">
           <h2 className="text-lg font-semibold text-white">5. Universes Beyond</h2>
           <p className="text-slate-300">
-            Universes Beyond cards can be disabled for site queues. When you choose
-            your setting, matchmaking only pairs you with players who chose the same
-            policy.
-          </p>
+            This site plays without Universes Beyond cards by default. Public queues
+            match you with decks that have none, and rooms you host reject them.
+            Tick <strong>Allow Universes Beyond cards</strong> in your preferences to
+            opt in. Matching is on deck contents, not a separate queue.</p>
         </section>
 
         <section className="mt-4 space-y-2 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-sm">

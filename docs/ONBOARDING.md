@@ -21,12 +21,15 @@ A complete, legal, curated loaner deck is supplied for you:
 - Online play uses the game server's real matchmaking (`lobby-broker` queue):
   pressing Play joins the queue with the chosen loaner saved as your active deck.
   A **Play** prompt appears when an opponent is ready.
-- A small preference under the Play buttons, **Only face decks without
-  Universes Beyond cards**, is off by default (any opponent). When ticked, the
-  public queue matches on deck contents rather than a separate queue, and a
-  clean loaner matches a clean opponent even if they never touched the setting.
-  If the wait gets long, **Widen search to any deck** is offered explicitly;
-  the search never widens silently. Private rooms use the host's setting.
+- This instance plays **without Universes Beyond cards by default**. The small
+  Play-page option **Allow Universes Beyond cards** is off by default; tick it to
+  opt in. By default the public queue seeks decks with no UB cards and rooms or
+  practice games you host use the engine's `universes_beyond: banned` policy.
+  The public queue matches on deck contents rather than a separate queue, and a
+  clean deck matches a clean-seeking player even if its owner never touched the
+  setting. If the wait gets long, **Widen search to any deck** is offered
+  explicitly; the search never widens silently. Private rooms use the host's
+  setting, and a host can tick Allow Universes Beyond cards too.
 - While waiting, **Practice vs AI while waiting** is available immediately; if
   nobody joins within ~45 seconds the button becomes a highlighted **Play a bot
   game now (queue stays open)** offer. The queue entry is never cancelled by
@@ -137,10 +140,11 @@ screen may show one non-blocking question beside Rematch:
 - No account is needed to join a queue, browse cards or share a result. Ranked
   queues for Standard, Pioneer and Modern use placement games (5 per queue),
   Bronze–Mythic tiers, MMR decay and 10-week seasons.
-- The Play page's public queue pairs on deck contents for the optional
-  "Only face decks without Universes Beyond cards" preference (default: any
-  opponent; no queue split). Private rooms and bot games keep the host-chosen
-  engine policy. Data and telemetry notes: `docs/site/UNIVERSES_BEYOND.md`.
+- The Play page's public queue is non-UB by default and pairs on deck contents;
+  the **Allow Universes Beyond cards** checkbox opts a player into UB decks
+  (no queue split). Private rooms and bot games keep the host-chosen engine
+  policy, non-UB by default. Data and telemetry notes:
+  `docs/site/UNIVERSES_BEYOND.md`.
 - **Share a result** creates a self-contained `r1.` link with an OG/Twitter card
   and a 1200×630 PNG (`/r/<token>` and `/r/<token>/card.png`).
 
