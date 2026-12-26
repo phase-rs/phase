@@ -5971,10 +5971,17 @@ fn one_commander_behind_a_shared_life_and_a_commander_loss_names_itself() {
     attack_player(&mut runner, &[ghalta], P2);
     assert_over(&runner, false);
     let state = runner.state();
+    // Both heads have left. Use the damage records for the split and the departure records
+    // below for their shared life at the loss.
     assert_eq!(
-        players::team_life_total(state, P2),
-        -4,
-        "reach guard: 8 shared life minus 10 to P2 and 2 to P3"
+        combat_hits_on(state, P2, ghalta),
+        [("Ghalta, Primal Hunger", P0, 10)],
+        "reach guard: 10 combat damage reached P2"
+    );
+    assert_eq!(
+        combat_hits_on(state, P3, ghalta),
+        [("Ghalta, Primal Hunger", P0, 2)],
+        "reach guard: 2 combat damage was redirected to P3"
     );
     assert_eq!(
         commander_damage_on(state, P2, ghalta),
@@ -5985,14 +5992,6 @@ fn one_commander_behind_a_shared_life_and_a_commander_loss_names_itself() {
         commander_damage_on(state, P3, ghalta),
         2,
         "the redirected 2"
-    );
-    assert_eq!(
-        combat_hits_on(state, P2, ghalta),
-        [("Ghalta, Primal Hunger", P0, 10)]
-    );
-    assert_eq!(
-        combat_hits_on(state, P3, ghalta),
-        [("Ghalta, Primal Hunger", P0, 2)]
     );
     let both = blow(
         "Ghalta, Primal Hunger",
