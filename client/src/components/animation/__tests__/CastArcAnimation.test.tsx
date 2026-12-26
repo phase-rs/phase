@@ -684,7 +684,7 @@ it("prepares a solo Classic landing while it rests and uses the picture on the d
 
   fake.setPoll("grow");
   advance(due);
-  expect(fake.paints[0]?.t).toBe(0);
+  expect(fake.paint.mock.calls[0]?.[0].t).toBe(0);
   advance(due + BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
   expect(onComplete).toHaveBeenCalledTimes(1);
 });
