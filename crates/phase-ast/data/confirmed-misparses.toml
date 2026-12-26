@@ -332,7 +332,6 @@ face = [
   { key = "cobra trap", class = "cost_wrong", clauses = ["If a noncreature permanent under your control was destroyed this turn by a spell or ability an opponent controlled, you may pay {G} rather than pay this spell's mana cost."] },
   { key = "cocoon", class = "condition_wrong", clauses = ["Enchanted creature doesn't untap during your untap step if this Aura has a pupa counter on it.", "If you can't, sacrifice it, put a +1/+1 counter on enchanted creature, and that creature gains flying."] },
   { key = "codecracker hound", class = "wrong_zone", clauses = ["Put one into your hand and the other into your graveyard."] },
-  { key = "cogwork librarian", class = "missing_effect", clauses = ["Draft this card face up.", "As you draft a card, you may draft an additional card from that booster pack.", "If you do, put this card into that booster pack."] },
   { key = "coils of the medusa", class = "dropped_qualifier", clauses = ["Sacrifice this Aura: Destroy all non-Wall creatures blocking enchanted creature."] },
   { key = "comet storm", class = "wrong_count", clauses = ["then choose another target for each time this spell was kicked.", "Comet Storm deals X damage to each of them."] },
   # Manual #12164: Command the Stage's graveyard upkeep trigger never returns after Yixlid Jailer leaves because Layer 6 RemoveAllAbilities clears off-battlefield abilities and the layer reset does not restore them; base layer defect queued separately.
