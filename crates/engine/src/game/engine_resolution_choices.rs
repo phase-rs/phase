@@ -6669,7 +6669,8 @@ pub(super) fn handle_resolution_choice(
                     zones::resolve_and_apply_library_arrangement(state, holder, arrangement, &[])
                         .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
                 }
-                // CR 401.4 + CR 701.20d: retire known positions even when the whole pile awaits ordering.
+                // Invalidate viewer knowledge before opening a private bottom-order
+                // prompt, including when no cards were kept.
                 state.advance_library_knowledge_epoch(library_owner);
                 if kept.len() >= 2 {
                     state.arranged_libraries_this_resolution.insert(holder);

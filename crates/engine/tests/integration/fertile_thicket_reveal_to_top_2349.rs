@@ -81,7 +81,8 @@ fn fertile_thicket_keeps_revealed_basic_land_on_top_and_rest_on_bottom() {
     let state = runner.state();
     let library: Vec<ObjectId> = state.players[0].library.iter().copied().collect();
 
-    // CR 401.4: the chosen basic stays on top.
+    // Fertile Thicket puts the chosen basic on top. CR 401.4 gives the owner
+    // the order of the bottom pile.
     assert_eq!(library[0], basic_land);
     assert_eq!(&library[1..], order);
     assert_eq!(state.objects[&basic_land].zone, Zone::Library);
