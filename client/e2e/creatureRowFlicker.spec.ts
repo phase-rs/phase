@@ -485,6 +485,8 @@ async function expectRoomReleased(page: Page, kind: "restore" | "draw") {
 }
 
 test("the creature row does not flip back between line layouts when the rail moves", async ({ page }) => {
+  // Two boards, each watched until still: 53 s on a loaded host, and CI's runners are slower. Each step keeps its own limit.
+  test.setTimeout(150_000);
   await loadBoard(page, boardState(BOARD(24)), landscape);
   await waitForRoom(page);
   await startBoardWatch(page, { kind: "rail" });
