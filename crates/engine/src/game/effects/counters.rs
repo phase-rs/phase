@@ -9,10 +9,10 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::play_trace::AnswerOptionality;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
-    AbilityTag, CounterMoveSelection, CounterRemovalScope, CounterTransferMode,
-    DelayedTriggerCondition, DelayedTriggerKind, Duration, Effect, EffectError, EffectKind,
-    EventCounterReproductionCount, QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetFilter,
-    TargetRef,
+    AbilityDefinition, AbilityKind, AbilityTag, ChooseOneOfKind, CounterMoveSelection,
+    CounterRemovalScope, CounterTransferMode, DelayedTriggerCondition, DelayedTriggerKind,
+    Duration, Effect, EffectError, EffectKind, EventCounterReproductionCount, PlayerFilter,
+    QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetFilter, TargetRef,
 };
 #[cfg(test)]
 use crate::types::counter::parse_counter_type;
@@ -2127,8 +2127,17 @@ fn counter_move_commit_is_valid(state: &GameState, counter_move: &PendingCounter
     counter_move.remove_count > 0
         && counter_move.add_count > 0
         && counter_move.source_id != counter_move.destination_id
-        && state.objects.contains_key(&counter_move.source_id)
-        && state.objects.contains_key(&counter_move.destination_id)
+        // CR 122.5: no counter is removed or put if either object is no longer
+        // in the correct zone. A departed player's permanents stay in
+        // `state.objects` after CR 800.4a exiles them.
+        && [counter_move.source_id, counter_move.destination_id]
+            .iter()
+            .all(|id| {
+                state
+                    .objects
+                    .get(id)
+                    .is_some_and(|object| object.zone == Zone::Battlefield)
+            })
         && counter_count(state, counter_move.source_id, &counter_move.counter_type)
             >= counter_move.remove_count
 }
@@ -3267,6 +3276,64 @@ pub(super) fn resolve_defined_or_targets(
         .collect()
 }
 
+/// CR 122.5 + CR 608.2d: the kinds of counter that can be moved from `source_id`
+/// onto `destination_id`: present on the first, removable from it, and able to
+/// be put on the second. Sorted, so the offered order does not follow `HashMap`
+/// iteration.
+fn movable_counter_kinds(
+    state: &GameState,
+    actor: PlayerId,
+    source_id: ObjectId,
+    destination_id: ObjectId,
+) -> Vec<CounterType> {
+    // CR 122.5: a counter can't be moved from an object onto itself.
+    if source_id == destination_id {
+        return Vec::new();
+    }
+    let Some(source) = state.objects.get(&source_id) else {
+        return Vec::new();
+    };
+    let prohibitions = replacement::CounterPlacementProhibitions::active(state);
+    let mut kinds: Vec<CounterType> = removable_counter_entries(state, source, &CounterMatch::Any)
+        .map(|(kind, _)| kind)
+        .filter(|kind| {
+            !prohibitions.forbid_object_counters(
+                state,
+                actor,
+                destination_id,
+                (*kind).clone(),
+                1,
+                CounterCause::ResolvingEffect,
+            )
+        })
+        .cloned()
+        .collect();
+    kinds.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    kinds
+}
+
+/// CR 608.2d: the offered option "move one counter of `kind`", bound to the two
+/// objects already determined for this resolution.
+fn counter_move_branch(
+    kind: CounterType,
+    source_id: ObjectId,
+    destination_id: ObjectId,
+) -> AbilityDefinition {
+    let description = format!("move a {} counter", kind.display_phrase());
+    AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::MoveCounters {
+            source: TargetFilter::SpecificObject { id: source_id },
+            counter_type: Some(kind),
+            count: Some(QuantityExpr::Fixed { value: 1 }),
+            mode: CounterTransferMode::Move,
+            selection: CounterMoveSelection::StackTarget,
+            target: TargetFilter::SpecificObject { id: destination_id },
+        },
+    )
+    .description(description)
+}
+
 /// CR 122.5 / CR 122.8: Read counters from source and transfer them to target.
 /// True move effects remove counters from the source. "Put its counters on"
 /// effects copy matching counters from source/LKI state without removal.
@@ -3398,6 +3465,51 @@ pub fn resolve_move(
         });
         return Ok(());
     }
+
+    // CR 608.2d: "move a counter" names no kind, so the controller chooses one as
+    // the effect is applied, among the kinds that can be moved (CR 122.5). One
+    // such kind needs no choice.
+    let sole_kind;
+    let counter_type_filter = match (counter_type_filter, transfer_limit, source_ids.as_slice()) {
+        (None, Some(1), &[source_id]) => {
+            let destination_id = dest_ids[0];
+            let kinds = movable_counter_kinds(state, ability.controller, source_id, destination_id);
+            match kinds.as_slice() {
+                [] => {
+                    events.push(GameEvent::EffectResolved {
+                        kind: EffectKind::from(&ability.effect),
+                        source_id: ability.source_id,
+                        subject: None,
+                    });
+                    return Ok(());
+                }
+                [kind] => {
+                    sole_kind = kind.clone();
+                    Some(&sole_kind)
+                }
+                _ => {
+                    let branches = kinds
+                        .into_iter()
+                        .map(|kind| counter_move_branch(kind, source_id, destination_id))
+                        .collect();
+                    // The chain walker parks the parent's `sub_ability` behind
+                    // this prompt, so the choice carries none of its own.
+                    let choice = ResolvedAbility::new(
+                        Effect::ChooseOneOf {
+                            chooser: PlayerFilter::Controller,
+                            branches,
+                            kind: ChooseOneOfKind::Ordinary,
+                        },
+                        Vec::new(),
+                        ability.source_id,
+                        ability.controller,
+                    );
+                    return super::choose_one_of::resolve(state, &choice, events);
+                }
+            }
+        }
+        (filter, _, _) => filter,
+    };
 
     for source_id in source_ids {
         let source_counters =

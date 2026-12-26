@@ -25,6 +25,11 @@ export interface HandSlotRect {
  */
 export const HAND_REORDER_SELECTOR = "[data-hand-card]";
 
+/** The hand's cards, without the leaving ones: those are out of the row. */
+export function cardsInRow(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(HAND_REORDER_SELECTOR)).filter((el) => !el.closest("[inert]"));
+}
+
 /**
  * Fraction of a card's width that the *visible* slot between the two flanking
  * cards should open to once they slide apart. The drop target reads as a real

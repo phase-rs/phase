@@ -4727,6 +4727,29 @@ fn charger_trigger_top(state: &GameState) -> bool {
         && state.stack.len() == 1
 }
 
+/// CR 732.2a: Attended Healer's "Whenever you gain life for the first time each turn"
+/// never sees an event in this combat loop, so it must not cost the loop its offer.
+#[test]
+fn a_hellkite_charger_period_is_offered_beside_an_idle_attended_healer() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, charger) = charger_board(
+        7,
+        true,
+        &["Attended Healer"],
+        LoopDetectionMode::Interactive,
+        db,
+    );
+    charger_until(
+        &mut runner,
+        charger,
+        |_| true,
+        |state| is_offer(state) || combats_begun(state) > 6,
+    );
+    let (span, _) = offer_of(runner.state());
+    assert_eq!(span.reach, PeriodReach::Combat);
+    assert_eq!(combats_begun(runner.state()), 2);
+}
+
 /// CR 500.8 + CR 732.2a: Hellkite Charger ("Whenever this creature attacks, you may pay
 /// {5}{R}{R}. If you do, untap all attacking creatures and after this phase, there is an
 /// additional combat phase.") wearing Bear Umbra, whose granted attack trigger untaps the Mountains
@@ -10981,6 +11004,21 @@ fn spike_thune_slice_reapplies_its_counter_records() {
         Ok(())
     );
     assert!(repetition_state_diff(&applied, s[3]).is_empty());
+}
+
+/// CR 603.2 + CR 732.2a: the loop's first gain makes Attended Healer's one Cat before the
+/// offer; ten more gains in the same turn make none.
+#[test]
+fn a_spike_feeder_period_with_attended_healer_is_offered_and_keeps_one_cat() {
+    let mut state = spike_feeder_offer(20, &[(P0, "Archangel of Thune"), (P0, "Attended Healer")]);
+    let before = tokens(&state, P0);
+    assert_eq!(before.len(), 1);
+    assert_eq!(state.objects[&before[0]].name, "Cat");
+    let life = state.players[0].life;
+    take_recorded(&mut state, 10);
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(state.players[0].life, life + 20);
+    assert_eq!(tokens(&state, P0), before);
 }
 
 /// P0's Spike Feeder ("Remove a +1/+1 counter from this creature: You gain 2 life.") with two

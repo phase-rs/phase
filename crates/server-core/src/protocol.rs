@@ -4351,6 +4351,7 @@ mod tests {
             colors: vec!["W".to_string()],
             cmc: 1,
             type_line: "Creature — Test".to_string(),
+            land_kind: None,
             draft_effect: None,
         };
         let second_pull = DraftCardInstance {
@@ -4366,6 +4367,7 @@ mod tests {
             colors: Vec::new(),
             cmc: 0,
             type_line: "Artifact".to_string(),
+            land_kind: None,
             draft_effect: None,
         };
         let pool = vec![first_pull.clone(), second_pull.clone()];
@@ -4418,6 +4420,7 @@ mod tests {
             next_pairing_round: 1,
             tournament_format: TournamentFormat::Swiss,
             pod_policy: PodPolicy::Competitive,
+            pick_clock: Some(draft_core::types::PickClockClassification::Inapplicable),
             post_draft_play: DraftKind::Sealed.procedure().post_draft_play,
             deck_submission_open: false,
             pairings: Vec::new(),

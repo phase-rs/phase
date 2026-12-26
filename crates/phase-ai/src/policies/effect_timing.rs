@@ -593,7 +593,7 @@ fn threatened_own_spell_value(worths: &[CounterWorth]) -> f64 {
         .iter()
         .map(|worth| match worth {
             CounterWorth::Protects(value) => *value,
-            CounterWorth::Nothing | CounterWorth::Stops(_) => 0.0,
+            CounterWorth::NoGain | CounterWorth::Nothing | CounterWorth::Stops(_) => 0.0,
         })
         .fold(0.0_f64, f64::max)
 }
@@ -2440,7 +2440,7 @@ Wilson, Subtle Bear can't be blocked.
         );
         assert_eq!(
             forecast.worth(c_spell, None),
-            CounterWorth::Nothing,
+            CounterWorth::NoGain,
             "C's spell is countered already"
         );
         assert_eq!(best_counter_impact(&forecast.worths(None)), 0.0);
