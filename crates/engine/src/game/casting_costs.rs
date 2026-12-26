@@ -9522,10 +9522,32 @@ fn continue_prepaid_spell(
         let covers_costs =
             |view: &GameState| queue_payable_holding(view, player, &costs, &pending.delved_cards);
         if !covers_costs(state) {
-            if !has_graveyard_incoming(&pending)
-                || !projected_graveyard(state, player, &pending)
+            // CR 601.2h + CR 701.59a: if projection also fails, let the order
+            // search try any queued discard. Count credit cannot predict the
+            // card's mana value or whether it matches a filter.
+            if has_graveyard_incoming(&pending)
+                && projected_graveyard(state, player, &pending)
                     .as_ref()
                     .is_some_and(covers_costs)
+            {
+                if !pending.deferred_sacrificed_permanents.is_empty() {
+                    return finish_prepaid_spell(state, player, pending, events);
+                }
+                let receipt = pending.prepaid_finalization.take();
+                if let Some(waiting) = pay_deferred_hand_discard_cost(
+                    state,
+                    player,
+                    &mut pending,
+                    receipt.as_deref(),
+                    events,
+                )? {
+                    return Ok(waiting);
+                }
+                pending.prepaid_finalization = receipt;
+            } else if !pending
+                .unpaid_spell_costs
+                .iter()
+                .any(|leg| matches!(leg.cost, AbilityCost::Discard { .. }))
             {
                 return Err(unpayable_cost_leg(
                     player,
@@ -9533,20 +9555,6 @@ fn continue_prepaid_spell(
                     "Insufficient graveyard cards",
                 ));
             }
-            if !pending.deferred_sacrificed_permanents.is_empty() {
-                return finish_prepaid_spell(state, player, pending, events);
-            }
-            let receipt = pending.prepaid_finalization.take();
-            if let Some(waiting) = pay_deferred_hand_discard_cost(
-                state,
-                player,
-                &mut pending,
-                receipt.as_deref(),
-                events,
-            )? {
-                return Ok(waiting);
-            }
-            pending.prepaid_finalization = receipt;
         }
     }
     let independent = pending

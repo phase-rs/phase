@@ -1412,7 +1412,12 @@ fn assist_mana_is_refunded_when_a_later_cost_fails() {
     assert_eq!(r.state().players[0].mana_pool.total(), 1);
 }
 
-fn tender_mana(r: &mut GameRunner, tender: ObjectId, fuel: ObjectId, color: ManaType) {
+fn tender_mana(
+    r: &mut GameRunner,
+    tender: ObjectId,
+    fuel: ObjectId,
+    color: ManaType,
+) -> Vec<GameEvent> {
     assert!(
         matches!(
             r.state().waiting_for,
@@ -1421,22 +1426,31 @@ fn tender_mana(r: &mut GameRunner, tender: ObjectId, fuel: ObjectId, color: Mana
         "{}",
         r.waiting_for_kind()
     );
-    r.act(GameAction::ActivateAbility {
-        source_id: tender,
-        ability_index: 1,
-        payment_mode: CastPaymentMode::Auto,
-    })
-    .unwrap();
+    let mut events = r
+        .act(GameAction::ActivateAbility {
+            source_id: tender,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap()
+        .events;
     if matches!(r.state().waiting_for, WaitingFor::PayCost { .. }) {
-        r.act(GameAction::SelectCards { cards: vec![fuel] })
-            .unwrap();
+        events.extend(
+            r.act(GameAction::SelectCards { cards: vec![fuel] })
+                .unwrap()
+                .events,
+        );
     }
-    r.act(GameAction::ChooseManaColor {
-        choice: ManaChoice::SingleColor(color),
-        count: 1,
-    })
-    .unwrap();
+    events.extend(
+        r.act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(color),
+            count: 1,
+        })
+        .unwrap()
+        .events,
+    );
     assert_eq!(r.state().objects[&fuel].zone, Zone::Exile);
+    events
 }
 
 // CR 733.1: each discard would shuffle Darksteel Colossus into the library and
@@ -1819,6 +1833,138 @@ fn delve_reserves_evidence_in_a_large_graveyard() {
         assert!(r.state().pending_cast.is_none(), "{}", r.waiting_for_kind());
         assert!(r.state().stack.iter().any(|entry| entry.id == spell));
     }
+}
+
+// CR 601.2g–h + CR 701.59a: the Tender spends two mana value before
+// payment. Only the discarded Bears can restore evidence ten, even if
+// the spell will also sacrifice the one-mana Tender.
+fn discard_funds_evidence(name: &str, tender_zone: Zone) {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    let unraveler = s.add_real_card(P0, "Conspiracy Unraveler", Zone::Battlefield, db);
+    s.add_real_card(P0, "Sphere of Resistance", Zone::Battlefield, db);
+    let island = s.add_real_card(P0, "Island", Zone::Battlefield, db);
+    let tender = s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db);
+    let crusher = s.add_real_card(P0, "Ulamog's Crusher", Zone::Graveyard, db);
+    let fuel = s.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let discard = s.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let spell = s.add_real_card(P0, name, Zone::Hand, db);
+    let mut r = s.build();
+    let mut events = r
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id: r.state().objects[&spell].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .unwrap()
+        .events;
+    let mut evidence_announced = false;
+    let mut sacrificed = None;
+    for _ in 0..3 {
+        let action = match &r.state().waiting_for {
+            WaitingFor::OptionalCostChoice {
+                cost: engine::types::ability::AdditionalCost::Choice(costs),
+                ..
+            } => {
+                let index = costs
+                    .iter()
+                    .position(|cost| matches!(cost, AbilityCost::CollectEvidence { amount: 10 }))
+                    .unwrap();
+                evidence_announced = true;
+                GameAction::DecideOptionalCost { index }
+            }
+            WaitingFor::TargetSelection { .. } => GameAction::SelectTargets {
+                targets: [unraveler, tender].map(TargetRef::Object).to_vec(),
+            },
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                choices,
+                count: 1,
+                ..
+            } => {
+                assert!(choices.contains(&tender));
+                sacrificed = Some(tender);
+                GameAction::SelectCards {
+                    cards: vec![tender],
+                }
+            }
+            WaitingFor::ManaPayment { .. } => break,
+            _ => panic!("unexpected declaration prompt: {}", r.waiting_for_kind()),
+        };
+        events.extend(r.act(action).unwrap().events);
+    }
+    assert!(evidence_announced);
+    assert_eq!(
+        sacrificed,
+        (tender_zone == Zone::Graveyard).then_some(tender)
+    );
+    events.extend(tender_mana(&mut r, tender, fuel, ManaType::Blue));
+    assert_eq!(r.state().objects[&discard].zone, Zone::Hand);
+    assert_eq!(r.state().players[0].mana_pool.total(), 1);
+    events.extend(confirm(&mut r));
+    let WaitingFor::CollectEvidenceChoice {
+        minimum_mana_value: 10,
+        cards,
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!(
+            "expected evidence after discard, got {}",
+            r.waiting_for_kind()
+        );
+    };
+    assert_eq!(cards, &[crusher, discard]);
+    assert_eq!(r.state().objects[&discard].zone, Zone::Graveyard);
+    assert_eq!(r.state().objects[&tender].zone, Zone::Battlefield);
+    events.extend(
+        r.act(GameAction::SelectCards {
+            cards: vec![crusher, discard],
+        })
+        .unwrap()
+        .events,
+    );
+    completed(&r, &events, spell, 1);
+    assert!(!r.state().objects[&island].tapped);
+    assert_eq!(r.state().objects[&tender].zone, tender_zone);
+    let mut exiled = Vec::new();
+    let mut discards = Vec::new();
+    let mut sacrifices = Vec::new();
+    let mut evidence = 0;
+    for event in events {
+        match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Graveyard),
+                to: Zone::Exile,
+                ..
+            } => exiled.push(object_id),
+            GameEvent::Discarded { object_id, .. } => discards.push(object_id),
+            GameEvent::PermanentSacrificed { object_id, .. } => sacrifices.push(object_id),
+            GameEvent::PlayerPerformedAction {
+                action: PlayerActionKind::CollectEvidence,
+                ..
+            } => evidence += 1,
+            _ => {}
+        }
+    }
+    assert_eq!(discards, [discard]);
+    assert_eq!(sacrifices, sacrificed.as_slice());
+    assert_eq!(evidence, 1);
+    assert_eq!(exiled, [fuel, crusher, discard]);
+    for id in exiled {
+        assert_eq!(r.state().objects[&id].zone, Zone::Exile);
+    }
+}
+
+#[test]
+fn thrill_of_possibility_discards_to_fund_evidence_after_mana() {
+    discard_funds_evidence("Thrill of Possibility", Zone::Battlefield);
+}
+
+#[test]
+fn ruthless_disposal_discards_to_fund_evidence_before_sacrifice() {
+    discard_funds_evidence("Ruthless Disposal", Zone::Graveyard);
 }
 
 // CR 601.2g–h + CR 702.138a: after two mana activations the discard
