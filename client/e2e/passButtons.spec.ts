@@ -1544,6 +1544,51 @@ test.describe("one press, one pass", () => {
     await expect.poll(() => passes).toEqual(["pass-0", "pass-3"]);
   });
 
+  for (const input of ["Space", "pointer"] as const) {
+    test(`Pass All drops a held ${input} when its Fewer stops offer is replaced`, async ({ page }) => {
+      const base = state(3, "PreCombatMain", { populated: true, active: 1 });
+      const first = bolt(400, { Player: 0 }, 1);
+      const second = bolt(401, { Player: 0 }, 2);
+      const mine = { ...base, objects: { ...base.objects, [first.spell.id]: first.spell }, stack: [first.entry] };
+      const replacement = {
+        ...mine, objects: { ...mine.objects, [second.spell.id]: second.spell }, stack: [first.entry, second.entry],
+      };
+      const { deliver, passTurns } = await openOnlineFixture(page, mine, {
+        database, playerCount: 3, legalActions: [{ type: "PassPriority" }],
+        offersPass: true, offersPassTurn: true, preferences: { priorityPassingMode: "SkipLowUseWindows" },
+      });
+      const button = page.locator('[data-action-button-panel] button[data-corner-press="passAll"]:not(.corner-action-fading *)');
+      await expect(button).toHaveText("Pass All");
+      await expect(button).toBeEnabled();
+      if (input === "Space") {
+        await page.keyboard.press("Tab");
+        await button.focus();
+        await page.keyboard.down(" ");
+      } else {
+        await button.hover();
+        await page.mouse.down();
+      }
+      deliver(replacement, []);
+      await expect.poll(() => onStack(page)).toEqual([400, 401]);
+      await expect(button).toHaveText("Pass All");
+      await expect(button).toBeEnabled();
+      if (input === "Space") {
+        await expect(button).toBeFocused();
+        await page.keyboard.up(" ");
+      } else {
+        await button.hover();
+        await page.mouse.up();
+      }
+      await page.waitForTimeout(250);
+      expect(passTurns).toEqual([]);
+
+      // A new press on the very same button can submit the replacement.
+      if (input === "Space") await page.keyboard.press(" ");
+      else await button.click();
+      await expect.poll(() => passTurns).toEqual(["pass-turn.0.1.pass-turn"]);
+    });
+  }
+
   test("a Stop queued behind an accepted pass tells the player to try again after reconnect", async ({ page }) => {
     const held = read("../src/test-fixtures/pass-turn-envelopes/held-own-seat.json");
     const armed = read("../src/test-fixtures/pass-turn-envelopes/armed-not-held.json");

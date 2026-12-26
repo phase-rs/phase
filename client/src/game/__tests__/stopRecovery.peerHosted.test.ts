@@ -41,7 +41,10 @@ class GuestChannel extends EventEmitter implements TransportConnection {
   }
 }
 
-it("keeps the Stop retry notice after a peer host accepts a pass and loses the reply", async () => {
+it.each([
+  { title: "keeps the Stop retry notice after a peer host accepts a pass and loses the reply", sendStop: false },
+  { title: "keeps the Stop retry notice after a sent peer Stop loses its reply", sendStop: true },
+])("$title", async ({ sendStop }) => {
   const initial = new GuestChannel();
   const reconnected = new GuestChannel();
   reconnected.open = false;
@@ -100,23 +103,36 @@ it("keeps the Stop retry notice after a peer host accepts a pass and loses the r
     useGameStore.setState({ adapter, gameMode: "p2p-join" });
     store.commitEngineSnapshot(await adapter.getSnapshot());
 
-    const pass = dispatchAction({ type: "PassPriority" }, 1).catch((error: unknown) => error);
-    await vi.waitFor(async () => {
-      const submissions = (await Promise.all(initial.sent)).filter((frame) => frame.type === "interaction");
-      expect(submissions).toEqual([expect.objectContaining({ senderPlayerId: 1, submission: passOffer.pass_submission })]);
-    });
-    // The host has moved priority to seat 2. Disconnect before returning that board.
+    const pass = sendStop ? null : dispatchAction({ type: "PassPriority" }, 1).catch((error: unknown) => error);
+    if (pass) {
+      await vi.waitFor(async () => {
+        const submissions = (await Promise.all(initial.sent)).filter((frame) => frame.type === "interaction");
+        expect(submissions).toEqual([expect.objectContaining({ senderPlayerId: 1, submission: passOffer.pass_submission })]);
+      });
+    }
     const stop = dispatchAction({ type: "CancelAutoPass" }, 1).catch((error: unknown) => error);
+    if (sendStop) {
+      await vi.waitFor(async () => {
+        const actions = (await Promise.all(initial.sent)).filter((frame) => frame.type === "action");
+        expect(actions).toEqual([expect.objectContaining({
+          senderPlayerId: 1, action: { type: "CancelAutoPass" }, requestId: expect.any(Number),
+        })]);
+      });
+    }
+    // Drop the in-flight reply. The host may have received Stop without applying it.
     initial.close();
     const stopResult = await stop;
-    expect(useAppNotificationStore.getState().notification).toMatchObject({
+    expect(stopResult).toMatchObject({ code: sendStop ? "ACTION_OUTCOME_UNKNOWN" : "ACTION_NOT_SENT" });
+    const retryNotice = useAppNotificationStore.getState().notification;
+    expect(retryNotice).toMatchObject({
       title: i18n.t("actionError.stopUnconfirmed"),
       description: i18n.t("actionError.stopAgain"),
       persistent: true,
     });
-    expect(stopResult).toMatchObject({ code: "ACTION_NOT_SENT" });
-    expect(await pass).toMatchObject({ code: "ACTION_OUTCOME_UNKNOWN" });
-    expect((await Promise.all(initial.sent)).some((frame) => frame.type === "action")).toBe(false);
+    if (pass) {
+      expect(await pass).toMatchObject({ code: "ACTION_OUTCOME_UNKNOWN" });
+      expect((await Promise.all(initial.sent)).some((frame) => frame.type === "action")).toBe(false);
+    }
 
     await vi.waitFor(async () => {
       expect(await Promise.all(reconnected.sent)).toContainEqual(expect.objectContaining({
@@ -128,7 +144,7 @@ it("keeps the Stop retry notice after a peer host accepts a pass and loses the r
       revision: 2, state: accepted, legalActions: [],
     });
     await vi.waitFor(() => expect(useGameStore.getState().gameState?.priority_player).toBe(2));
-    expect(useAppNotificationStore.getState().notification?.persistent).toBe(true);
+    expect(useAppNotificationStore.getState().notification).toBe(retryNotice);
 
     await reconnected.deliver({ type: "state_update", revision: 3, state: ended, events: [], legalActions: [] });
     await vi.waitFor(() => expect(useGameStore.getState().gameState?.auto_pass).toEqual({}));

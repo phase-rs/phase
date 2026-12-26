@@ -16,6 +16,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   legalActions,
   legalActionsByObject,
   offersPass = false,
+  offersPassTurn = false,
   afterPass,
   passTurnInteractions,
   loseFirstPassReply,
@@ -33,6 +34,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   legalActionsByObject?: Record<string, GameAction[]>;
   /** The server offers the viewer a bound pass. A new decision gets a new offer. `passes` holds those taken. */
   offersPass?: boolean;
+  offersPassTurn?: boolean;
   /** The board the server answers the first pass with, offering the viewer nothing: somebody else decides on it. */
   afterPass?: Record<string, unknown>;
   /** Viewer projections before the pass and on the board it leaves behind. */
@@ -50,7 +52,12 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   const sockets: WebSocketRoute[] = [];
   const actions: { socket: WebSocketRoute; action: GameAction }[] = [];
   const passes: string[] = [];
+  const passTurns: string[] = [];
   let passOffer = 0;
+  const passTurnSubmission = () => ({
+    interactionId: `pass-turn.0.${passOffer}`,
+    response: { type: "choose", data: { choiceId: `pass-turn.0.${passOffer}.pass-turn` } },
+  });
   const theirs = () => state === afterPass || state === afterStop?.state;
   const projection = () => {
     if (afterStop && state === afterStop.state) return { viewer_interaction: afterStop.viewerInteraction };
@@ -64,6 +71,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
       ...(state.derived as Record<string, unknown> | undefined),
       pass_destination: { type: "Step", data: "BeginCombat" },
       pass_submission: { interactionId: `pass-${passOffer}`, response: { type: "choose", data: { choiceId: "pass" } } },
+      ...(offersPassTurn ? { pass_turn_submission: passTurnSubmission() } : {}),
     },
   } : state);
   const sendStarted = (socket: WebSocketRoute) => socket.send(JSON.stringify({
@@ -101,7 +109,10 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
       },
     }));
     socket.onMessage(async (raw) => {
-      const message = JSON.parse(String(raw)) as { type?: string; data?: { game_code?: string; action?: GameAction; submission?: { interactionId?: string } } };
+      const message = JSON.parse(String(raw)) as {
+        type?: string;
+        data?: { game_code?: string; action?: GameAction; submission?: ReturnType<typeof passTurnSubmission> };
+      };
       if (message.type === "JoinGameWithPassword") {
         // The join setup frame: ws-adapter.ts:2274-2283.
         expect(message.data?.game_code).toBe("GAME01");
@@ -121,11 +132,18 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
           data: { state_revision: stateRevision, state: shown(), events: [], full_key: fullKey, ...offered, ...projection() },
         }));
       } else if (message.type === "Interaction" && offersPass) {
-        // Only the pass on offer is taken; the next board carries a new one.
-        if (message.data?.submission?.interactionId !== `pass-${passOffer}`) return;
-        passes.push(message.data.submission.interactionId);
+        // Record every Pass turn attempt, even if the authority rejects its stale offer.
+        const submission = message.data?.submission;
+        if (offersPassTurn && submission?.interactionId.startsWith("pass-turn.")) {
+          passTurns.push(submission.response.data.choiceId);
+          const current = passTurnSubmission();
+          if (submission.interactionId !== current.interactionId || submission.response.data.choiceId !== current.response.data.choiceId) return;
+        } else {
+          if (submission?.interactionId !== `pass-${passOffer}`) return;
+          passes.push(submission.interactionId);
+          if (afterPass && passes.length === 1) state = afterPass;
+        }
         passOffer += 1;
-        if (afterPass && passes.length === 1) state = afterPass;
         stateRevision += 1;
         if (loseFirstPassReply && passes.length === 1) {
           await loseFirstPassReply;
@@ -168,5 +186,5 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   await page.goto(
     `/game/attack-target-e2e-ws?mode=join&code=GAME01&server=${encodeURIComponent(WS_ENDPOINT)}&players=${playerCount}`,
   );
-  return { sockets, actions, passes, deliver };
+  return { sockets, actions, passes, passTurns, deliver };
 }
