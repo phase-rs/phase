@@ -494,7 +494,8 @@ describe("one press makes one visible change", () => {
     expect(off()).toBe(true);
     press();
     expect(passes()).toBe(0);
-    act(() => usePreferencesStore.setState({ priorityPassingMode: "FullControl" }));
+    // The game loop then publishes that nothing passes by itself; the test above runs the real one.
+    act(() => { usePreferencesStore.setState({ priorityPassingMode: "FullControl" }); setAutomaticPass(false); });
     expect(off()).toBe(false);
     later(10);
     press();
