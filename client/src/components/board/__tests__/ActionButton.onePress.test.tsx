@@ -3,6 +3,7 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState } from "../../../adapter/types";
+import type { InteractionId } from "../../../adapter/generated/interaction";
 import { createGameLoopController } from "../../../game/controllers/gameLoopController";
 import { dispatchAction, dispatchResolveAll } from "../../../game/dispatch.ts";
 import { DOUBLE_PRESS_MS } from "../../../game/passPress.ts";
@@ -122,11 +123,11 @@ describe("one press passes one window", () => {
   });
 
   it("a press that began on one window does not pass the one that took its place under the finger", () => {
-    const resolveOffer = (interactionId: string, stack: number): GameState => {
+    const resolveOffer = (id: string, stack: number): GameState => {
       const state = board(0, stack);
       return { ...state, derived: {
         ...state.derived,
-        pass_submission: { interactionId, response: { type: "choose", data: { choiceId: "pass" } } },
+        pass_submission: { interactionId: id as InteractionId, response: { type: "choose", data: { choiceId: "pass" } } },
       } };
     };
     commit(resolveOffer("before", 2));
@@ -173,6 +174,30 @@ describe("one press passes one window", () => {
     } finally {
       act(() => controller.dispose());
       act(() => useUiStore.getState().releaseCardGestureHold(owner));
+    }
+  });
+
+  it("refreshes the automatic pass decision when the multiplayer seat changes", () => {
+    const controller = createGameLoopController({ mode: "online" });
+    const state: GameState = { ...board(1), derived: {
+      pass_destination: { type: "Step", data: "BeginCombat" },
+      pass_submission: {
+        interactionId: "seat-one-pass" as InteractionId,
+        response: { type: "choose", data: { choiceId: "pass" } },
+      },
+    } };
+    commit(state, true);
+    act(() => useGameStore.setState({ gameMode: "online" }));
+    try {
+      act(() => controller.start());
+      expect(usePassPress.getState().automatic).toBe(false);
+
+      act(() => useMultiplayerStore.setState({ activePlayerId: 1 }));
+      expect(usePassPress.getState().automatic).toBe(true);
+      act(() => useMultiplayerStore.setState({ activePlayerId: 0 }));
+      expect(usePassPress.getState().automatic).toBe(false);
+    } finally {
+      act(() => controller.dispose());
     }
   });
 

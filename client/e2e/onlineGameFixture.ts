@@ -19,6 +19,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   afterPass,
   passTurnInteractions,
   loseFirstPassReply,
+  afterStop,
 }: {
   database: Record<string, unknown>;
   playerCount: number;
@@ -38,6 +39,8 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   passTurnInteractions?: { before: ViewerInteraction; after: ViewerInteraction };
   /** Accept the first pass, then close the socket at this signal without answering it. */
   loseFirstPassReply?: Promise<void>;
+  /** Authoritative response to Stop passing after the first pass. */
+  afterStop?: { state: Record<string, unknown>; viewerInteraction: ViewerInteraction };
 }) {
   const offered = { ...(legalActions ? { legal_actions: legalActions } : {}), ...(legalActionsByObject ? { legal_actions_by_object: legalActionsByObject } : {}) };
   let state = initialState;
@@ -47,10 +50,13 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   const sockets: WebSocketRoute[] = [];
   const actions: { socket: WebSocketRoute; action: GameAction }[] = [];
   const passes: string[] = [];
-  const theirs = () => afterPass !== undefined && state === afterPass;
-  const projection = () => passTurnInteractions
-    ? { viewer_interaction: theirs() ? passTurnInteractions.after : passTurnInteractions.before }
-    : {};
+  const theirs = () => state === afterPass || state === afterStop?.state;
+  const projection = () => {
+    if (afterStop && state === afterStop.state) return { viewer_interaction: afterStop.viewerInteraction };
+    return passTurnInteractions
+      ? { viewer_interaction: theirs() ? passTurnInteractions.after : passTurnInteractions.before }
+      : {};
+  };
   const shown = () => (offersPass && !theirs() ? {
     ...state,
     derived: {
@@ -102,6 +108,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
         const action = message.data?.action;
         if (action) actions.push({ socket, action });
         if (action?.type === "SelectCards" && afterSelectCards) state = afterSelectCards;
+        if (action?.type === "CancelAutoPass" && afterStop) state = afterStop.state;
         // The preference sync sends SetPhaseStops/SetPriorityPassingMode through
         // submitAction; an uncorrelated StateUpdate settles the pending command
         // (submissionSlot.ts:61-69) and carries the Full key the follow-up guard

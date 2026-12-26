@@ -1504,6 +1504,10 @@ test.describe("one press, one pass", () => {
       database, playerCount: 3, legalActions: [{ type: "PassPriority" }], offersPass: true,
       afterPass: theirs, resume: true, loseFirstPassReply,
       passTurnInteractions: { before: held.viewerInteraction, after: armed.viewerInteraction },
+      afterStop: {
+        state: { ...theirs, auto_pass: {} },
+        viewerInteraction: { ...armed.viewerInteraction, passTurnCancelSeats: [] },
+      },
     });
     const button = mainButton(page);
     const stop = page.getByRole("button", { name: "Stop passing", exact: true });
@@ -1517,8 +1521,14 @@ test.describe("one press, one pass", () => {
     await expect.poll(() => sockets.length).toBe(2);
     await expect(page.locator("[data-action-button-panel]").getByRole("status")).toHaveText("Passing…");
     await expect(stop).toBeEnabled();
+    const notice = page.getByText("Could not confirm Stop", { exact: true });
+    await expect(notice).toBeVisible();
     await expect(page.getByText("If passing is still active after reconnecting, press Stop again.")).toBeVisible();
     expect(actions.some(({ action }) => action.type === "CancelAutoPass")).toBe(false);
+    await stop.click();
+    await expect.poll(() => actions.filter(({ action }) => action.type === "CancelAutoPass").map(({ socket }) => sockets.indexOf(socket))).toEqual([1]);
+    await expect(stop).toBeHidden();
+    await expect(notice).toBeHidden();
   });
 
   test("a Space let go on a held End turn ends nothing, and a fresh Space ends the turn once", async ({ page }) => {
