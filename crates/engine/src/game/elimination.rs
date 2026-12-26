@@ -3630,7 +3630,9 @@ fn reveal_face_down_objects_leaving_game(
         .objects
         .values()
         .filter(|object| {
-            object.owner == player && matches!(object.zone, Zone::Battlefield | Zone::Stack)
+            object.owner == player
+                && (matches!(object.zone, Zone::Battlefield | Zone::Stack)
+                    || super::zones::object_has_stack_residency(state, object))
         })
         .filter(|object| object.face_down || object.is_face_down_component())
         .map(|object| {

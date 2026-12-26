@@ -36,7 +36,7 @@ use super::printed_cards::{apply_back_face_to_object, swap_object_faces};
 /// finalization. The retained-origin representation is stack-resident only while
 /// the exact spell's `PendingCast` lifecycle and announcement placeholder both
 /// remain live; a bare same-id stack entry is insufficient.
-fn object_has_stack_residency(state: &GameState, obj: &GameObject) -> bool {
+pub(crate) fn object_has_stack_residency(state: &GameState, obj: &GameObject) -> bool {
     if obj.zone == Zone::Stack {
         return true;
     }
