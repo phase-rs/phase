@@ -4604,7 +4604,7 @@ pub(crate) fn parse_no_other_has_stat(
 ) -> OracleResult<'_, (ObjectProperty, Comparator, QuantityExpr)> {
     let (rest, _) = tag("no other ").parse(input)?;
     let (filter, remainder) = parse_type_phrase_folding(rest);
-    if matches!(filter, TargetFilter::Any) {
+    if !filter.names_enumerable_population() {
         return Err(oracle_err(input));
     }
     let (rest, _) = preceded(opt(tag(" ")), tag("has ")).parse(remainder)?;
