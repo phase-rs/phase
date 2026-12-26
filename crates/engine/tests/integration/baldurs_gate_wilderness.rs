@@ -366,7 +366,12 @@ fn parent_of(room: u8) -> u8 {
 /// position at its parent (or hold no dungeon for room 0), venture, and
 /// steer through any branch prompt. Leaves the room trigger on the stack.
 fn enter_room(runner: &mut GameRunner, room: u8) {
-    if room == 0 {
+    let _ = enter_room_with_choice_result(runner, room);
+}
+
+/// Returns the `ChooseDungeonRoom` result when entry required a branch choice.
+fn enter_room_with_choice_result(runner: &mut GameRunner, room: u8) -> Option<ActionResult> {
+    let choice = if room == 0 {
         resolve_venture(runner, P0);
         assert!(
             choose_dungeon_option_ids(runner).contains(&DungeonId::BaldursGateWilderness),
@@ -377,6 +382,7 @@ fn enter_room(runner: &mut GameRunner, room: u8) {
                 dungeon: DungeonId::BaldursGateWilderness,
             })
             .expect("choose the Wilderness");
+        None
     } else {
         position_marker(runner, parent_of(room));
         resolve_venture(runner, P0);
@@ -384,11 +390,15 @@ fn enter_room(runner: &mut GameRunner, room: u8) {
             runner.state().waiting_for,
             WaitingFor::ChooseDungeonRoom { .. }
         ) {
-            runner
-                .act(GameAction::ChooseDungeonRoom { room_index: room })
-                .expect("steer into the room");
+            Some(
+                runner
+                    .act(GameAction::ChooseDungeonRoom { room_index: room })
+                    .expect("steer into the room"),
+            )
+        } else {
+            None
         }
-    }
+    };
     let current = runner
         .state()
         .dungeon_progress
@@ -399,6 +409,7 @@ fn enter_room(runner: &mut GameRunner, room: u8) {
         !runner.state().stack.is_empty(),
         "entering room {room} must queue its trigger"
     );
+    choice
 }
 
 /// Pass priority until the stack is empty. Panics on any prompt — rooms
@@ -565,7 +576,27 @@ fn room_16_steel_watch_foundry_emblem_pumps_your_team() {
     let mut scenario = freeform_scenario();
     let bear = scenario.add_creature(P0, "Emblem Bear", 2, 2).id();
     let mut runner = scenario.build();
-    enter_room(&mut runner, 16);
+    let choice =
+        enter_room_with_choice_result(&mut runner, 16).expect("room 16 must require a room choice");
+    let is_emblem_log = |segments: &[LogSegment]| {
+        segments.iter().any(
+            |segment| matches!(segment, LogSegment::Text(text) if text.contains(" gets an emblem")),
+        )
+    };
+    assert!(
+        !choice
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::EmblemCreated { .. })),
+        "choosing room 16 must not emit EmblemCreated before its trigger resolves"
+    );
+    assert!(
+        !choice
+            .log_entries
+            .iter()
+            .any(|row| is_emblem_log(&row.segments)),
+        "choosing room 16 must not log an emblem grant before its trigger resolves"
+    );
 
     let mut created = None;
     let mut announced = false;
@@ -582,11 +613,11 @@ fn room_16_steel_watch_foundry_emblem_pumps_your_team() {
                 );
             }
         }
-        for row in result.log_entries.into_iter().filter(|row| {
-            row.segments.iter().any(
-                |segment| matches!(segment, LogSegment::Text(text) if text.contains(" gets an emblem")),
-            )
-        }) {
+        for row in result
+            .log_entries
+            .into_iter()
+            .filter(|row| is_emblem_log(&row.segments))
+        {
             assert!(!announced, "room 16 must log only one emblem grant");
             assert!(matches!(
                 row.segments.as_slice(),
