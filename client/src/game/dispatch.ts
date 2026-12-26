@@ -298,6 +298,26 @@ type GameSessionPreferenceAction = Extract<
 /** Module-level mutex — replaces useRef from the hook version. */
 let isAnimating = false;
 
+const dispatchIdleListeners = new Set<() => void>();
+
+/** Subscribes to changes of `isDispatchIdle`, in `useSyncExternalStore`'s contract. */
+export function subscribeDispatchIdle(listener: () => void): () => void {
+  dispatchIdleListeners.add(listener);
+  return () => {
+    dispatchIdleListeners.delete(listener);
+  };
+}
+
+function notifyDispatchIdle(): void {
+  for (const listener of dispatchIdleListeners) listener();
+}
+
+/** The one writer of `isAnimating`: `isDispatchIdle` is false whenever it is set. */
+function setAnimating(value: boolean): void {
+  isAnimating = value;
+  notifyDispatchIdle();
+}
+
 /**
  * Unified queue for local actions and remote state updates.
  *
@@ -482,12 +502,14 @@ export function abandonPendingDispatches({
   if (keepPresentation) useAnimationStore.getState().abandonPendingSnapshotCommits();
   else director.abandon();
   inFlightLocalAction = null;
-  isAnimating = false;
+  setAnimating(false);
   while (pendingQueue.length > 0) {
     const discarded = pendingQueue.shift()!;
     if (discarded.kind === "remote") discarded.resolve();
     else discarded.settle({ status: "superseded", cause });
   }
+  // `setAnimating(false)` notified before the drain, so notify again now that the queue is empty.
+  notifyDispatchIdle();
   // Queued callers settled above, in order, ahead of the active one.
   clearAutomaticPassHolds();
   for (const observer of replaced.observers ?? []) observer({ status: "superseded", cause });
@@ -512,10 +534,10 @@ function releaseDispatchMutex(generation: DispatchGeneration): void {
 
   if (pendingQueue.length > 0) {
     processQueue(generation).catch(() => {
-      if (isCurrentDispatchGeneration(generation)) isAnimating = false;
+      if (isCurrentDispatchGeneration(generation)) setAnimating(false);
     });
   } else {
-    isAnimating = false;
+    setAnimating(false);
   }
 }
 
@@ -1433,7 +1455,7 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
       }
     }
   }
-  if (isCurrentDispatchGeneration(generation)) isAnimating = false;
+  if (isCurrentDispatchGeneration(generation)) setAnimating(false);
 }
 
 /**
@@ -1600,14 +1622,14 @@ async function admitAction(
       });
     });
     if (!isAnimating) {
-      isAnimating = true;
+      setAnimating(true);
       releaseDispatchMutex(dispatchGeneration);
     }
     return queued;
   }
 
   const generation = dispatchGeneration;
-  isAnimating = true;
+  setAnimating(true);
   inFlightLocalAction = {
     action: submittedAction,
     actor,
@@ -1652,7 +1674,7 @@ export function dispatchActionRun(
   return new Promise<void>((resolve, reject) => {
     pendingQueue.push({ kind: "run", actor, run: next, settle: () => resolve(), reject });
     if (!isAnimating) {
-      isAnimating = true;
+      setAnimating(true);
       releaseDispatchMutex(dispatchGeneration);
     }
   });
@@ -1915,7 +1937,7 @@ export async function processRemoteUpdate(
   }
 
   const generation = dispatchGeneration;
-  isAnimating = true;
+  setAnimating(true);
   try {
     await processRemoteUpdateInner(snapshot, [arrival], generation, rewindPublication);
   } finally {

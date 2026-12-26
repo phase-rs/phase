@@ -2219,11 +2219,13 @@ fn torment_forecast_is_unknown_when_first_strike_counter_placement_pauses() {
         let counters: u32 = branch
             .state()
             .counter_added_this_turn
+            .entries()
             .iter()
-            .filter(|record| {
-                record.object_id == blocker && record.counter_type == CounterType::Minus1Minus1
+            .filter(|entry| {
+                entry.record.object_id == blocker
+                    && entry.record.counter_type == CounterType::Minus1Minus1
             })
-            .map(|record| record.count)
+            .map(|entry| entry.counters_placed())
             .sum();
         assert_eq!(counters, expected_counters);
         assert_eq!(life_of(&branch, P0), 16);
