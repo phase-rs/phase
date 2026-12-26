@@ -414,12 +414,15 @@ describe("commit-owned cast and arrival", () => {
     expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
     expect(flightVeilCovers(useAnimationStore.getState(), X, from)).toBe(true);
     if (offer?.kind === "flight") {
-      const originalAim = offer.board?.aim();
+      expect(offer.board?.aim()?.x).toBe(270);
       surface.remove();
-      expect(offer.board?.aim()).toEqual(originalAim);
-      mountAnchor(container, "data-permanent-card", X, 420, 180);
+      const replacement = mountAnchor(container, "data-permanent-card", X, 420, 180);
       expect(offer.board?.aim()?.x).toBe(440);
       expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+      replacement.getBoundingClientRect = () => new DOMRect(window.innerWidth + 1, 180, 40, 56);
+      expect(offer.board?.aim()).toBeNull();
+      replacement.remove();
+      expect(offer.board?.aim()).toBeNull();
       act(() => offer.board?.complete());
     }
     expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
@@ -467,6 +470,36 @@ describe("commit-owned cast and arrival", () => {
     expect(castArcs().at(-1)).toBeDefined();
     expect(growWarm.warm).not.toHaveBeenCalled();
     act(() => castArcs().at(-1)?.onComplete());
+  });
+
+  it.each(["offscreen", "unmounted"])("releases a Classic full-card arrival at its last paint when the tile is %s", (loss) => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    layer.supported = false;
+    classic.render = true;
+    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card", cardAnimationStyle: "classic" });
+    const event = seedResolve(elves, 1);
+    const { container } = render(<div />);
+    mountAnchor(container, "data-stack-entry", X, 40, 270);
+    const surface = mountAnchor(container, "data-permanent-card", X, 420, 180);
+    renderOverlay();
+    commitPresentedState([event]);
+    const generation = useGameStore.getState().gameSessionGeneration;
+    act(() => takeCardLanding(X, 4, generation, 1, surface));
+    const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
+    act(() => vi.advanceTimersToNextFrame());
+    const firstPaint = shell.style.transform;
+    act(() => vi.advanceTimersToNextFrame());
+    const lastTravel = shell.style.transform;
+    expect(firstPaint).not.toBe("");
+    expect(lastTravel).not.toBe(firstPaint);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+
+    if (loss === "unmounted") surface.remove();
+    else surface.getBoundingClientRect = () => new DOMRect(window.innerWidth + 1, 180, 40, 56);
+    act(() => vi.advanceTimersToNextFrame());
+    expect(shell.isConnected).toBe(false);
+    expect(shell.style.transform).toBe(lastTravel);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
   });
 
   it.each([2, 3, 4].flatMap((count) => [

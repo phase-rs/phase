@@ -249,12 +249,12 @@ function committedBoard(
 }
 
 // Stand in for the DOM grow picture while the real flight and scene draw.
-function stubGrowPicture(readiness: "grow" | "wait") {
+function stubGrowPicture(readiness: "grow" | "wait", paint: growTile.GrowTile["paint"] = () => "card") {
   vi.spyOn(scryfall, "resolveOracleIdSync").mockImplementation((name) => name.toLowerCase());
   vi.spyOn(scryfall, "residentCardLayoutSync").mockReturnValue("normal");
   const startTravel = vi.fn(() => readiness === "grow");
   vi.spyOn(growTile, "createGrowTile").mockReturnValue({
-    poll: () => readiness, startTravel, paint: () => "card",
+    poll: () => readiness, startTravel, paint,
     preparePaint: () => () => "card", finish: vi.fn(), dispose: vi.fn(),
   });
   return startTravel;
@@ -1918,10 +1918,11 @@ describe("CardVfxLayer landing dust", () => {
   /** Presents a committed board landing and waits for its first drawn frame (elapsed 0). */
   async function boardLanding(
     present: Present,
-    { id = X, name, manaValue, controller = 0, players = [0, 1] as number[], destination, grow = true,
+    { id = X, name, manaValue, controller = 0, players = [0, 1] as number[], destination, grow = true, aim,
       route = RESOLVE, hiddenHand = false, isToken = false, isCardCopy = false, noImage = false }:
       { id?: number; name: string; manaValue: number; controller?: number; players?: number[]; destination?: CardPose;
-        grow?: boolean; route?: CardFlightRoute; hiddenHand?: boolean; isToken?: boolean; isCardCopy?: boolean; noImage?: boolean },
+        grow?: boolean; route?: CardFlightRoute; hiddenHand?: boolean; isToken?: boolean; isCardCopy?: boolean;
+        noImage?: boolean; aim?: () => CardPose | null },
   ) {
     if (grow) stubGrowPicture("grow");
     seedTable(id, { manaValue, controller, players, isToken, isCardCopy });
@@ -1933,7 +1934,7 @@ describe("CardVfxLayer landing dust", () => {
     );
     commitEngine();
     canvas().getBoundingClientRect = () => new DOMRect(10, 20, 800, 600);
-    const classic = present(flight);
+    const classic = present(aim ? { ...flight, board: { ...flight.board, aim } } : flight);
     if (picture) {
       await frames(2);
       const loader = faceLoader(name);
@@ -1943,6 +1944,64 @@ describe("CardVfxLayer landing dust", () => {
     await frames(1);
     return { abort, classic, complete, to };
   }
+
+  it("releases an ordinary WebGL arrival where it stopped when the aim disappears", async () => {
+    const { present } = await readyLayer();
+    const destination = { x: 360, y: 445, w: 120, h: 90, angleDeg: 0 };
+    let aim: CardPose | null = destination;
+    const { complete, classic } = await boardLanding(present, {
+      name: "Colossal Dreadmaw", manaValue: 6, grow: false, aim: () => aim,
+    });
+    await frames(5);
+    const lastTravel = last(flightRenders())?.children?.find((child) => child.name === "card-flight");
+    const t = 5 * FRAME_MS / BOARD_LAND_MS;
+    expect(lastTravel?.position[0]).toBeCloseTo(60 + (destination.x - 70) * t * t * (3 - 2 * t), 2);
+    const drawn = flightRenders().length;
+    aim = null;
+    await frames(1);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(flightRenders()).toHaveLength(drawn);
+    expect(classic).not.toHaveBeenCalled();
+    expect(noDustSeen()).toBe(true);
+  });
+
+  it.each([
+    { splitRow: false, painted: false, specks: 110 },
+    { splitRow: true, painted: false, specks: 110 },
+    { splitRow: false, painted: true, specks: 150 },
+    { splitRow: true, painted: true, specks: 0 },
+  ])("presses and dusts a stale WebGL grow (split row: $splitRow, painted: $painted)", async ({ splitRow, painted, specks }) => {
+    const { present } = await readyLayer();
+    const target = anchor({ "data-permanent-card": String(X) }, 300, 400);
+    if (splitRow) {
+      const split = document.createElement("div");
+      split.setAttribute("data-split-seats", "");
+      document.body.appendChild(split);
+      split.appendChild(target);
+    }
+    const paint = vi.fn<growTile.GrowTile["paint"]>(({ t }) => {
+      if (t >= 1) return "stale";
+      return painted ? "drawn" : "card";
+    });
+    const startTravel = stubGrowPicture("grow", paint);
+    const { complete, to } = await boardLanding(present, { name: "Colossal Dreadmaw", manaValue: 6, grow: false });
+    expect(startTravel).toHaveReturnedWith(true);
+    await frames(TOUCHDOWN_FRAME);
+    expect(paint).toHaveReturnedWith("stale");
+    expect(noDustSeen()).toBe(!painted || splitRow);
+    const pressing = last(flightRenders())?.children?.find((child) => child.name === "card-flight");
+    const intoPress = TOUCHDOWN_FRAME * FRAME_MS - BOARD_LAND_MS;
+    const press = intoPress / (painted ? 30 : BOARD_LAND_PRESS_MS / 2);
+    expect(pressing?.object.scale.x).toBeCloseTo(to.w * (1 + press * (painted ? 0.04 : 0.012)), 2);
+    expect(pressing?.object.scale.y).toBeCloseTo(to.h * (1 - press * (painted ? 0.07 : 0.02)), 2);
+    await frames(RELEASE_FRAME - TOUCHDOWN_FRAME - 1);
+    expect(complete).not.toHaveBeenCalled();
+    expect(noDustSeen()).toBe(!painted || splitRow);
+    await frames(1);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(dustSpecks()).toBe(specks || undefined);
+    expect(dustClouds()).toBe(specks ? 1 : 0);
+  });
 
   it("raises one dust cloud on the touchdown frame of a resolve-permanent flight, and none when aborted", async () => {
     const { present } = await readyLayer();

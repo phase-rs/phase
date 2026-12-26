@@ -29,6 +29,8 @@ export interface BoardFlightTiming {
   startedAtMs?: number;
   /** The landing chosen at takeoff. Null explicitly records an ordinary flight. */
   landing?: LandingSpec | null;
+  /** A discarded grow picture keeps its travel curve but uses the ordinary press. */
+  ordinaryPress?: boolean;
 }
 
 /** Shift a counter clock to its launch so the wash is not already spent.

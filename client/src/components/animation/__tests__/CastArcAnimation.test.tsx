@@ -883,7 +883,7 @@ it("grows a hidden-hand Classic landing from the arrival face once the back turn
   expect(onComplete).toHaveBeenCalledTimes(1);
 });
 
-it("finishes the ordinary Classic arc when grow goes stale before the hidden-hand flip", () => {
+it("keeps the Classic travel curve and uses the ordinary press when grow goes stale before the hidden-hand flip", () => {
   const fake = makeGrowTile();
   fake.setPaintResult("drawn");
   growMock.create.mockReturnValue(fake.tile);
@@ -913,6 +913,14 @@ it("finishes the ordinary Classic arc when grow goes stale before the hidden-han
   expect(arrival.style.visibility).toBe("inherit");
   expect(departure.style.visibility).toBe("hidden");
   expect(shell.style.transform).not.toBe(beforeFlip);
+  const t = 0.75;
+  advance(BOARD_LAND_MS * t);
+  const left = Number(/translate\(([-\d.]+)px/.exec(shell.style.transform)?.[1]);
+  const progress = t ** 1.6;
+  expect(left).toBeCloseTo(FROM.x + (TO.x - FROM.x) * progress - (FROM.w + (TO.w - FROM.w) * progress) / 2, 6);
+
+  advance(BOARD_LAND_MS + BOARD_LAND_PRESS_MS / 2);
+  expect(shell.style.transform).toContain(`scale(${BOARD_LAND_PRESS_SCALE_X}, ${BOARD_LAND_PRESS_SCALE_Y})`);
 
   const end = BOARD_LAND_MS + BOARD_LAND_PRESS_MS;
   advance(end - 1);

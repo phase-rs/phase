@@ -101,6 +101,7 @@ export function CastArcAnimation({
   const rowTileRef = useRef<HTMLDivElement>(null);
   const departureRef = useRef<HTMLDivElement>(null);
   const growRef = useRef<GrowTile | null | undefined>(undefined);
+  const growPaint = useRef<"unpainted" | "painted" | "stale-before-paint">("unpainted");
   const exhaustedFace = useRef<AnimationImageSnapshot | null>(null);
   const takeoff = useRef<{ at: number; landing: LandingSpec | null; differ: boolean } | null>(null);
   const isPermanentArrival = mode === "resolve-permanent";
@@ -110,6 +111,7 @@ export function CastArcAnimation({
   useLayoutEffect(() => () => {
     growRef.current?.dispose();
     growRef.current = undefined;
+    growPaint.current = "unpainted";
     takeoff.current = null;
   }, []);
   useLayoutEffect(() => {
@@ -214,9 +216,9 @@ export function CastArcAnimation({
       return (showArrival && shownFade < 1) || renamed;
     };
     const prepareCard = (pose: BoardFlightFrame, now: number) => {
-      const { t, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = pose;
+      const { t, x, y, w, h, angleDeg, alpha } = pose;
       const paintOpponentRow = prepareOpponentRow(opponentRowStripProgress(t));
-      return (grown: boolean) => {
+      return (grown: boolean, { scaleX, scaleY } = pose) => {
         setFlightStyle(node, "width", `${w}px`);
         setFlightStyle(node, "height", `${h}px`);
         setFlightStyle(node, "transform", `translate(${x - w / 2}px, ${y - h / 2}px) rotate(${angleDeg}deg) scale(${scaleX}, ${scaleY})`);
@@ -302,7 +304,11 @@ export function CastArcAnimation({
         }
       }
       const elapsed = Math.max(0, now - began);
-      const pose = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs, landing);
+      const ordinaryPress = board.timing?.ordinaryPress || growPaint.current === "stale-before-paint";
+      // The curve has reached its endpoint before switching the press.
+      const inPress = elapsed > duration;
+      const pose = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs,
+        inPress && ordinaryPress ? null : landing);
       const grow = landing ? growRef.current : null;
       // A different departing picture still shows until the flip at the middle.
       const paintGrow = !(pose.t < 0.5 && differ)
@@ -315,9 +321,17 @@ export function CastArcAnimation({
       return whileActive(() => {
         if (discardGrow) dropGrow();
         const grown = paintGrow?.();
-        if (grown === "stale") dropGrow();
+        let press = pose;
+        if (grown === "drawn") growPaint.current = "painted";
+        if (grown === "stale") {
+          dropGrow();
+          if (growPaint.current === "unpainted") {
+            growPaint.current = "stale-before-paint";
+            if (inPress) press = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs, null);
+          }
+        }
         const fadeBefore = shownFade;
-        const fadingOrRenamed = paint(grown === "drawn");
+        const fadingOrRenamed = paint(grown === "drawn", press);
         lastDestination = destination;
         const landed = elapsed >= duration + pressMs;
         // Start the hold's deadline on the first landing paint.

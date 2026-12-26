@@ -491,6 +491,7 @@ class CardFlightEffect implements CardFlight {
   private growWaitUntilMs: number | undefined;
   /** The flight time of the last frame the grow picture drew; negative while it is hidden. */
   private growPaintedT = -1;
+  private growPaint: "unpainted" | "painted" | "stale-before-paint" = "unpainted";
   /** The last board frame, for finishing the landing from a lost context. */
   private lastBoardFrame: FlightFrame | null = null;
 
@@ -713,7 +714,11 @@ class CardFlightEffect implements CardFlight {
     const elapsed = nowMs - this.boardStartMs;
     const duration = boardFlightMs(mode) * pace;
     const pressMs = boardPressMs(mode, pace);
-    const { t, progress, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = boardFlightFrame(mode, from, aim.pose, elapsed, duration, pressMs, this.landing);
+    // Keep the takeoff curve through travel, even if the picture is gone.
+    const inPress = elapsed > duration;
+    const pose = boardFlightFrame(mode, from, aim.pose, elapsed, duration, pressMs,
+      inPress && this.growPaint === "stale-before-paint" ? null : this.landing);
+    const { t, progress, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = pose;
     if (!this.reachedMidpoint && t >= 0.5) {
       this.reachedMidpoint = true;
       this.updateBack();
@@ -726,19 +731,29 @@ class CardFlightEffect implements CardFlight {
     };
     this.state = frame;
     if (this.grow) this.lastBoardFrame = frame;
-    // Before the release below, so a frame that skips the whole press still touches down.
-    if (this.landing && !this.touchedDown && elapsed >= duration) {
-      this.touchedDown = true;
-      this.params.onTouchdown?.(this.landing);
-    }
+    let press = pose;
     if (this.grow) {
       const origin = this.host.canvasOrigin();
       const painted = this.grow.paint({
         x: x + origin.left, y: y + origin.top, angleDeg, scaleX, scaleY, flip, t, progress, from, toWidth: aim.pose.w,
       });
-      if (painted === "stale") this.dropGrow();
+      if (painted === "drawn") this.growPaint = "painted";
+      if (painted === "stale") {
+        this.dropGrow();
+        if (this.growPaint === "unpainted") {
+          this.growPaint = "stale-before-paint";
+          const timing = this.params.board?.timing;
+          if (timing) timing.ordinaryPress = true;
+          if (inPress) press = boardFlightFrame(mode, from, aim.pose, elapsed, duration, pressMs, null);
+        }
+      }
       this.card.visible = painted !== "drawn";
       this.growPaintedT = painted === "drawn" ? t : -1;
+    }
+    // Check the grow picture first, even on a frame that skips the whole press.
+    if (this.landing && this.growPaint !== "stale-before-paint" && !this.touchedDown && elapsed >= duration) {
+      this.touchedDown = true;
+      this.params.onTouchdown?.(this.landing);
     }
     if (elapsed >= duration + pressMs) {
       // Release the commit owner's veil at landing, before dispose or any later reveal.
@@ -746,7 +761,7 @@ class CardFlightEffect implements CardFlight {
       this.release("land", { kind: "fading", startMs: nowMs, durationMs: 0, frame });
       return false;
     }
-    this.draw(frame, scaleX, alpha, scaleY);
+    this.draw(frame, press.scaleX, alpha, press.scaleY);
     return true;
   }
 
@@ -969,7 +984,7 @@ class CardFlightEffect implements CardFlight {
   private release(reason: FlightRelease, next: FlightPhase) {
     this.phase = next;
     if (reason === "land" && this.params.board) this.boardReleased = true;
-    if (this.landing) this.params.onRelease(reason, this.landing);
+    if (this.landing && this.growPaint !== "stale-before-paint") this.params.onRelease(reason, this.landing);
     else this.params.onRelease(reason);
   }
 

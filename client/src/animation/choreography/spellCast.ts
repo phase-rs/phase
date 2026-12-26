@@ -1,5 +1,5 @@
 import {
-  boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow, permanentSurface, sourceElement,
+  boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow, ownPermanentSurface, sourceElement,
   viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
@@ -144,11 +144,9 @@ export const presentBoardFlight = (
       else if (spec.arrivalOnly || !from) playCardLanding(surface, spec.pace, snapshotSeq, context.presentationLifetime);
       else {
         let target: HTMLElement | null = surface;
-        let destination = pose;
         launch(() => {
-          if (!target?.isConnected) target = permanentSurface(objectId);
-          destination = viewportCardPose(target) ?? destination;
-          return destination;
+          if (!target?.isConnected) target = ownPermanentSurface(objectId);
+          return viewportCardPose(target);
         });
       }
     }, releaseVeil);
