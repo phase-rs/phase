@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { gameKeyboardBoundary } from "./gameKeyboardBoundary.ts";
 
 import type { GameState, LoopRecordingKey } from "../adapter/types";
 import { dispatchActionForGameSession } from "../game/dispatch";
@@ -63,7 +64,7 @@ export function useLoopRecordingKey(): void {
       send(next);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === name && !e.repeat) edge(true);
+      if (e.key === name && !e.repeat && !gameKeyboardBoundary(e)) edge(true);
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === name) edge(false);

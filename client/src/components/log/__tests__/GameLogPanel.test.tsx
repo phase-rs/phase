@@ -1,8 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
+import { MemoryRouter } from "react-router";
 
 import type { EngineSnapshot, GameLogEntry } from "../../../adapter/types.ts";
+import { useAltToggle } from "../../../hooks/useAltToggle.ts";
+import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { GAME_Z } from "../../../constants/ui.ts";
@@ -13,7 +18,11 @@ import {
   buildPriorityWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
+import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
+import { GameMenu } from "../../chrome/GameMenu.tsx";
+import { ConcedeDialog } from "../../multiplayer/ConcedeDialog.tsx";
+import { TakebackRequestDialog } from "../../multiplayer/TakebackRequestDialog.tsx";
 import { GameLogPanel } from "../GameLogPanel.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -23,7 +32,7 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
 
 vi.mock("../../../hooks/useEngineCardData.ts", () => ({
   useEngineCardData: () => null,
-  useCardParseDetails: () => null,
+  useCardParseDetails: (name: string | null) => name === "Bala Ged Sanctuary" ? [] : null,
   useCardRulings: () => [],
 }));
 
@@ -44,7 +53,17 @@ function entry(
 }
 
 function entriesRegion(): HTMLElement {
-  return screen.getByRole("region", { name: "Game Log" });
+  return screen.getByRole("region", { name: "Game log" });
+}
+
+function GameShortcuts() {
+  useKeyboardShortcuts();
+  return null;
+}
+
+function LogWithPreview() {
+  useAltToggle();
+  return <><GameLogPanel /><GameCardPreview /></>;
 }
 
 function setScrollMetrics(
@@ -95,23 +114,25 @@ describe("GameLogPanel", () => {
   afterEach(() => {
     cleanup();
     useGameStore.getState().reset();
-    useUiStore.setState({ logPanelOpen: false, flexEditMode: false });
+    useUiStore.setState({ logPanelOpen: false, flexEditMode: false, selectedCardIds: [] });
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("layers the drawer above stack target arcs portaled over the board", () => {
     render(<GameLogPanel />);
 
-    const drawer = screen.getByRole("heading", { name: "Game Log" }).closest("aside");
+    const drawer = screen.getByRole("heading", { name: "Game log" }).closest("aside");
     expect(drawer).not.toBeNull();
     expect(drawer).toHaveClass("relative");
     expect(drawer!.style.zIndex).toBe(String(GAME_Z.gameLog));
   });
 
   it("follows appended entries only when the reader is at the bottom", () => {
-    const requestFrame = vi.fn((callback: FrameRequestCallback) => {
-      callback(0);
-      return 1;
+    const frames: FrameRequestCallback[] = [];
+    const requestFrame = vi.fn((callback: FrameRequestCallback) => frames.push(callback));
+    const flushFrames = () => act(() => {
+      for (const callback of frames.splice(0)) callback(0);
     });
     vi.stubGlobal("requestAnimationFrame", requestFrame);
     render(<GameLogPanel />);
@@ -122,6 +143,8 @@ describe("GameLogPanel", () => {
     setScrollMetrics(log, { clientHeight: 100, scrollHeight: 240, scrollTop: 100 });
     act(() => useGameStore.setState({ logHistory: [entry(0, "Initial event"), entry(1, "Latest event")] }));
 
+    flushFrames();
+    flushFrames();
     expect(log.scrollTop).toBe(240);
     expect(screen.queryByRole("button", { name: /jump to latest/i })).not.toBeInTheDocument();
 
@@ -133,11 +156,39 @@ describe("GameLogPanel", () => {
     expect(log.scrollTop).toBe(24);
     const jump = screen.getByRole("button", { name: "Jump to latest (1)" });
     // The shortcut must stay reachable without scrolling past unread entries.
-    expect(screen.getByRole("group", { name: "Log view" })).toContainElement(jump);
+    expect(log).not.toContainElement(jump);
+    expect(log.parentElement).not.toContainElement(jump);
     fireEvent.click(jump);
     expect(log.scrollTop).toBe(280);
     expect(jump).not.toBeInTheDocument();
-    expect(requestFrame).toHaveBeenCalledOnce();
+    expect(log).toHaveFocus();
+    // The follow, and one more pass for each scroll once rows have laid out.
+    expect(requestFrame).toHaveBeenCalledTimes(3);
+  });
+
+  it("cancels a queued follow when the reader changes the search", () => {
+    const frames = new Map<number, FrameRequestCallback>();
+    let frameId = 0;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frames.set(++frameId, callback);
+      return frameId;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames.delete(id); });
+    render(<GameLogPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Search game log" }));
+    const log = entriesRegion();
+    setScrollMetrics(log, { clientHeight: 100, scrollHeight: 200, scrollTop: 100 });
+    fireEvent.scroll(log);
+    setScrollMetrics(log, { clientHeight: 100, scrollHeight: 260, scrollTop: 100 });
+    act(() => useGameStore.setState({ logHistory: [entry(0, "Initial event"), entry(1, "Another event")] }));
+
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Initial" } });
+    act(() => {
+      const queued = [...frames.values()];
+      frames.clear();
+      for (const callback of queued) callback(0);
+    });
+    expect(log.scrollTop).toBe(100);
   });
 
   it("keeps the unread shortcut until both scrollports reveal the latest event", () => {
@@ -220,18 +271,21 @@ describe("GameLogPanel", () => {
 
     const log = entriesRegion();
     setScrollMetrics(log, { clientHeight: 100, scrollHeight: 300, scrollTop: 40 });
+    await user.click(screen.getByRole("button", { name: "Log options" }));
     await user.click(screen.getByRole("button", { name: "Details" }));
-    await user.click(screen.getByRole("button", { name: "Filters (0)" }));
     await user.click(screen.getByRole("button", { name: "Life" }));
     expect(screen.getByRole("button", { name: "Life" })).toHaveAttribute("aria-pressed", "true");
     expect(log.scrollTop).toBe(40);
 
+    await user.click(screen.getByRole("button", { name: "Search game log" }));
     await user.type(screen.getByRole("searchbox", { name: "Search game log" }), "missing");
     expect(screen.getByText("No matching events")).toBeInTheDocument();
     expect(log.scrollTop).toBe(40);
 
     await user.click(within(log).getByRole("button", { name: "Clear filters" }));
+    expect(log).toHaveFocus();
     expect(screen.getByRole("searchbox", { name: "Search game log" })).toHaveValue("");
+    await user.click(screen.getByRole("button", { name: "Log options" }));
     expect(screen.getByRole("button", { name: "Life" })).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByRole("button", { name: "Details" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("Life event")).toBeInTheDocument();
@@ -253,10 +307,10 @@ describe("GameLogPanel", () => {
     });
     render(<GameLogPanel />);
 
-    await user.click(screen.getByRole("button", { name: "Filters (0)" }));
+    await user.click(screen.getByRole("button", { name: "Log options" }));
     await user.selectOptions(screen.getByRole("combobox", { name: "Filter by turn" }), "2");
 
-    expect(screen.getByText("Turn 2 · Upkeep")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Turn 2" })).toBeInTheDocument();
     expect(screen.queryByText("No matching events")).not.toBeInTheDocument();
   });
 
@@ -286,10 +340,34 @@ describe("GameLogPanel", () => {
     });
     render(<GameLogPanel />);
 
-    const divider = screen.getByText(/Turn 2 — Chandra · Declare Attackers/);
-    expect(divider).toBeInTheDocument();
-    expect(divider).toHaveAttribute("data-boundary", "Turn");
-    expect(divider).toHaveClass("border-cyan-700/70", "font-bold", "tracking-[0.14em]");
+    const heading = screen.getByRole("heading", { name: "Chandra Turn 2" });
+    expect(heading.closest("[data-boundary]")).toHaveAttribute("data-boundary", "Turn");
+  });
+
+  it("only drops a phase's turn number after a heading in the same game and turn", () => {
+    const phase = (seq: number, game_number: number, step: GameLogEntry["phase"]) => entry(seq, "", {
+      game_number, phase: step, category: "Turn",
+      presentation: { importance: "Context", tone: "Neutral", boundary: "Phase", visibility: "Public" },
+    });
+    setGameStoreForTest({
+      logHistory: [
+        phase(1, 1, "Upkeep"), entry(2, "Game one", { game_number: 1 }),
+        phase(3, 2, "Draw"), entry(4, "Before heading", { game_number: 2 }),
+        entry(5, "", {
+          game_number: 2, category: "Turn", segments: [],
+          presentation: { importance: "Context", tone: "Neutral", boundary: "Turn", visibility: "Public" },
+        }),
+        entry(6, "After heading", { game_number: 2 }),
+        phase(7, 2, "DeclareAttackers"), entry(8, "Attack", { game_number: 2 }),
+      ],
+    });
+    render(<GameLogPanel />);
+
+    expect(screen.getByText("Turn 1 · Upkeep")).toBeInTheDocument();
+    expect(screen.getByText("Turn 1 · Draw")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Turn 1" })).toBeInTheDocument();
+    expect(screen.getByText("Declare Attackers")).toBeInTheDocument();
+    expect(screen.queryByText("Turn 1 · Declare Attackers")).not.toBeInTheDocument();
   });
 
   it("renders typed presentation metadata and segments as a readable visual hierarchy", () => {
@@ -321,15 +399,13 @@ describe("GameLogPanel", () => {
     expect(row).toHaveAttribute("data-category", "Combat");
     expect(row).toHaveAttribute("data-tone", "Negative");
     expect(row).toHaveAttribute("data-importance", "Essential");
-    expect(row).toHaveClass("border-l-red-400", "bg-red-950/25", "text-gray-100");
-    expect(row?.querySelector('[aria-hidden="true"]')).toHaveTextContent("⚔");
-    expect(row?.querySelector('[data-segment="Number"]')).toHaveClass("tabular-nums", "bg-white/10");
-    expect(row?.querySelector('[data-segment="CardName"]')).toHaveClass("font-bold", "text-yellow-200");
+    expect(row).toHaveClass("text-gray-100");
+    expect(row?.querySelector('[data-segment="Number"]')).toHaveClass("tabular-nums");
+    expect(row?.querySelector('[data-segment="CardName"]')).toHaveClass("font-bold", "text-white");
     expect(cardButton).toHaveClass("min-h-11", "min-w-11", "-my-3");
     expect(row?.querySelector('[data-segment="PlayerName"]')).toHaveClass("font-bold");
-    expect(row?.querySelector('[data-segment="Zone"]')).toHaveClass("bg-sky-950/70");
-    expect(row?.querySelector('[data-segment="Keyword"]')).toHaveClass("bg-violet-950/70");
-    expect(row?.querySelector('[data-segment="Mana"]')).toHaveClass("bg-amber-950/70");
+    expect(row?.querySelector('[data-segment="Zone"]')).toHaveTextContent("Battlefield");
+    expect(within(row as HTMLElement).getByRole("img", { name: "white" })).toHaveAttribute("data-segment", "Mana");
     expect(screen.getByText("Combat:")).toHaveClass("sr-only");
   });
 
@@ -343,6 +419,7 @@ describe("GameLogPanel", () => {
     expect(screen.getByText("Stack:")).toHaveClass("sr-only");
     expect(screen.queryByText("Stack", { selector: "span" })).not.toBeInTheDocument();
 
+    await user.click(screen.getByRole("button", { name: "Log options" }));
     await user.click(screen.getByRole("button", { name: "Details" }));
 
     expect(screen.getByText("Stack", { selector: "span" })).not.toHaveClass("sr-only");
@@ -362,10 +439,9 @@ describe("GameLogPanel", () => {
     });
     render(<GameLogPanel />);
 
-    const divider = screen.getByText("T1 · Upkeep");
+    const divider = screen.getByText("Turn 1 · Upkeep");
     expect(divider).toHaveAttribute("data-boundary", "Phase");
-    expect(divider).toHaveClass("bg-gray-800/30", "font-semibold", "tracking-wider");
-    expect(divider).not.toHaveClass("border-cyan-700/70", "font-bold");
+    expect(within(divider).queryByRole("heading")).not.toBeInTheDocument();
   });
 
   it("opens a closed panel when the game ends and can then be dismissed", () => {
@@ -400,6 +476,7 @@ describe("GameLogPanel", () => {
     });
     render(<GameLogPanel />);
 
+    await user.click(screen.getByRole("button", { name: "Log options" }));
     await user.click(screen.getByRole("button", { name: "Diagnostics" }));
     expect(screen.queryByText("AI draws a card")).not.toBeInTheDocument();
 
@@ -559,7 +636,7 @@ describe("GameLogPanel", () => {
   });
 
   it("uses a separate bottom row on narrow screens", () => {
-    setViewportWidth(800);
+    setViewportWidth(390);
     usePreferencesStore.setState({ logDockSide: "left" });
 
     render(<GameLogPanel />);
@@ -573,7 +650,10 @@ describe("GameLogPanel", () => {
     const panel = screen.getByRole("region", { name: "Game log panel" });
     expect(panel).toHaveClass("h-[min(50dvh,28rem)]", "w-full", "border-t");
     expect(panel).not.toHaveClass("fixed", "right-0", "left-0");
-    expect(screen.queryByRole("button", { name: /dock game log/i })).not.toBeInTheDocument();
+    expect(within(panel).getByRole("group", { name: "Log view" })).toContainElement(screen.getByRole("button", { name: "Timeline" }));
+    expect(within(panel).getByText("Initial event")).toBeInTheDocument();
+    fireEvent.click(within(panel).getByRole("button", { name: "Filters (0)" }));
+    expect(within(panel).getByRole("searchbox")).toBeVisible();
   });
 
   it("opens a sticky preview when a card-name link is clicked", () => {
@@ -603,7 +683,7 @@ describe("GameLogPanel", () => {
         logHistory: [entry(0, "", { segments: [{ type: "CardName", value: { object_id: 42, name } }] })],
       });
       render(<><GameLogPanel /><GameCardPreview /></>);
-      fireEvent.click(name ? screen.getByRole("button", { name }) : screen.getAllByRole("button", { name: "" }).at(-1)!);
+      fireEvent.click(screen.getByRole("button", { name: name || "Face-down card" }));
     }
 
     it.each([
@@ -686,7 +766,7 @@ describe("GameLogPanel", () => {
         ],
       })],
     });
-    render(<><GameLogPanel /><GameCardPreview /></>);
+    render(<LogWithPreview />);
 
     return { land, link: screen.getByRole("button", { name: loggedName }) };
   }
@@ -726,12 +806,19 @@ describe("GameLogPanel", () => {
     // contract, then exercise the permitted click through the dismiss listener.
     expect(preview).toHaveClass("pointer-events-none");
     expect(within(preview).getByText("Land")).toBeInTheDocument();
+    expect(link).toHaveFocus();
     await user.keyboard("{Control>}");
     expect(within(preview).getByRole("img", { name: "Bala Ged Recovery" })).toBeInTheDocument();
-    await user.keyboard("{/Control}");
+    await user.keyboard("{/Control}{Alt}");
+    expect(within(preview).getByText("Engine Parse")).toBeInTheDocument();
+    await user.keyboard("{Alt}");
     expect(within(preview).getByRole("img", { name: land.name })).toBeInTheDocument();
 
     const closeLog = screen.getByRole("button", { name: "Close game log" });
+    act(() => closeLog.focus());
+    await user.keyboard("{Control>}{Alt}");
+    expect(within(preview).getByRole("img", { name: land.name })).toBeInTheDocument();
+    await user.keyboard("{/Control}");
     vi.spyOn(preview, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 100, 300, 420));
     const hitTest = vi.spyOn(document, "elementFromPoint").mockReturnValue(closeLog);
     await user.pointer({ keys: "[MouseLeft]", target: closeLog, coords: { clientX: 1300, clientY: 30 } });
@@ -740,19 +827,397 @@ describe("GameLogPanel", () => {
     expect(useUiStore.getState().logPanelOpen).toBe(false);
   });
 
-  it("copies filtered entries with their translated context and announces success", async () => {
+  it("pages overflowing preview details only from the focused card link that opened them", async () => {
+    const measures: Array<() => void> = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(measure: () => void) { measures.push(measure); }
+      observe() {}
+      disconnect() {}
+    });
+    try {
+      const user = userEvent.setup();
+      const { link } = renderDoubleFacedLogCard();
+      act(() => link.focus());
+      await user.keyboard("{Enter}");
+
+      const info = document.querySelector<HTMLElement>("[data-preview-info]")!;
+      Object.defineProperties(info, { clientHeight: { value: 100 }, scrollHeight: { value: 350 } });
+      Object.defineProperty(info.parentElement, "clientHeight", { value: 120 });
+      act(() => measures.forEach((measure) => measure()));
+      expect(screen.getByText("PgUp / PgDn")).toBeVisible();
+      await user.keyboard("{PageDown}");
+      expect(info.scrollTop).toBeGreaterThan(0);
+      await user.keyboard("{PageUp}");
+      expect(info.scrollTop).toBe(0);
+
+      const pageDoesNotReachPreview = async (target: HTMLElement) => {
+        act(() => target.focus());
+        await user.keyboard("{PageDown}");
+        expect(info.scrollTop).toBe(0);
+        expect(screen.queryByText("PgUp / PgDn")).not.toBeInTheDocument();
+      };
+      await pageDoesNotReachPreview(entriesRegion());
+      fireEvent.click(screen.getByRole("button", { name: "Search game log" }));
+      await pageDoesNotReachPreview(screen.getByRole("searchbox"));
+      fireEvent.click(screen.getByRole("button", { name: "Log options" }));
+      await pageDoesNotReachPreview(screen.getByRole("button", { name: "Details" }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("renders, finds and copies the online name You verbatim with translated context", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: { writeText },
     });
-    useGameStore.setState({ logHistory: [entry(0, "casts Lightning Bolt")] });
+    const names = useMultiplayerStore.getState().playerNames;
+    useMultiplayerStore.setState({ playerNames: new Map([[0, "You"]]) });
+    useGameStore.setState({ gameMode: "online", logHistory: [entry(0, "", { segments: [
+      { type: "PlayerName", value: { player_id: 0, name: "Engine name" } },
+      { type: "Text", value: " copies " },
+      { type: "CardName", value: { object_id: 77, name: "Legitimate Businessperson" } },
+    ], token_image_ref: { scryfall_id: "goblin", preset_id: "goblin" } })] });
+    try {
+      render(<GameLogPanel />);
+      expect(screen.getByText("You")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Search game log" }));
+      await user.keyboard("You");
+      expect(screen.getByText("You")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Log options" }));
+      await user.click(screen.getByRole("button", { name: "Copy 1 filtered log entry" }));
+
+      expect(writeText).toHaveBeenCalledWith("Turn 1 · Main Phase 1 · Stack: You copies Legitimate Businessperson");
+      expect(await screen.findByText("Log copied to clipboard")).toBeInTheDocument();
+    } finally {
+      useMultiplayerStore.setState({ playerNames: names });
+    }
+  });
+
+  it("keeps search and filters behind the header until asked for", async () => {
+    const user = userEvent.setup();
     render(<GameLogPanel />);
 
-    await user.click(screen.getByRole("button", { name: "Copy 1 filtered log entry" }));
+    expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Details" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Search game log" }));
+    expect(screen.getByRole("searchbox", { name: "Search game log" })).toHaveFocus();
+    await user.keyboard("nothing");
+    expect(screen.getByText("Filtered")).toBeInTheDocument();
 
-    expect(writeText).toHaveBeenCalledWith("Turn 1 · Main Phase 1 · Stack: casts Lightning Bolt");
-    expect(await screen.findByText("Log copied to clipboard")).toBeInTheDocument();
+    // Closing search by its button clears it, as Escape does.
+    await user.click(screen.getByRole("button", { name: "Search game log" }));
+    expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+    expect(screen.queryByText("Filtered")).not.toBeInTheDocument();
+    expect(screen.getByText("Initial event")).toBeInTheDocument();
+  });
+
+  it("takes one Escape per step and keeps it from the game", async () => {
+    const user = userEvent.setup();
+    const heard = vi.fn();
+    render(<GameLogPanel />);
+    await user.click(screen.getByRole("button", { name: "Search game log" }));
+    await user.keyboard("Initial");
+    await user.click(screen.getByRole("button", { name: "Log options" }));
+    const listen = (event: KeyboardEvent) => { if (event.key === "Escape") heard(); };
+    window.addEventListener("keydown", listen);
+    try {
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog", { name: "Log options" })).not.toBeInTheDocument();
+      expect(screen.getByRole("searchbox")).toHaveValue("Initial");
+
+      // Escape from anywhere in the panel closes search, not only from the field.
+      act(() => entriesRegion().focus());
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Search game log" })).toHaveFocus();
+      expect(heard).not.toHaveBeenCalled();
+
+      await user.keyboard("{Escape}");
+      expect(heard).not.toHaveBeenCalled();
+      expect(useUiStore.getState().logPanelOpen).toBe(false);
+    } finally {
+      window.removeEventListener("keydown", listen);
+    }
+  });
+
+  it.each([
+    { isComposing: true },
+    { keyCode: 229 },
+  ])("leaves Escape to the IME ($isComposing/$keyCode)", (composition) => {
+    render(<GameLogPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Search game log" }));
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "Initial" } });
+
+    expect(fireEvent.keyDown(search, { key: "Escape", ...composition })).toBe(true);
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("Initial");
+    expect(screen.getByText("Initial event")).toBeInTheDocument();
+
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search).not.toBeInTheDocument();
+  });
+
+  it("lets Tab leave the pointer-focused log and Enter press the board control", async () => {
+    const user = userEvent.setup();
+    const pressed = vi.fn();
+    render(<><GameShortcuts /><GameLogPanel /><button onClick={pressed}>Board control</button></>);
+
+    await user.click(entriesRegion());
+    expect(entriesRegion()).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Board control" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    expect(pressed).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves Escape with a Takeback dialog that takes focus while options are open", async () => {
+    const user = userEvent.setup();
+    const decline = vi.fn();
+    const optionsTrigger = () => screen.getByRole("button", { name: "Log options" });
+    const elements = (takeback: boolean) => (
+      <>
+        <GameShortcuts />
+        <GameLogPanel />
+        <TakebackRequestDialog isOpen={takeback} requesterName="Alice" isOwnRequest={false} onApprove={vi.fn()} onDecline={decline} onCancel={vi.fn()} />
+      </>
+    );
+    const view = render(elements(false));
+    await user.click(optionsTrigger());
+    const options = screen.getByRole("dialog", { name: "Log options" });
+    view.rerender(elements(true));
+    const declineButton = screen.getByRole("button", { name: "Decline" });
+    await waitFor(() => expect(declineButton).toHaveFocus());
+
+    await user.keyboard("{Escape}");
+    expect(decline).toHaveBeenCalledTimes(1);
+    expect(options).toBeInTheDocument();
+    expect(declineButton).toHaveFocus();
+  });
+
+  it.each(["{Enter}", "{Escape}"])("keeps %s on a game-menu confirmation with the log open", async (key) => {
+    const user = userEvent.setup();
+    const concede = vi.fn();
+    const cancel = vi.fn();
+    function Table() {
+      const [confirm, setConfirm] = useState(false);
+      return (
+        <MemoryRouter>
+          <GameShortcuts />
+          <GameLogPanel />
+          <GameMenu gameId="game" isAiMode={false} isOnlineMode showAiHand={false} logPanelOpen
+            onToggleAiHand={() => {}} onToggleGameLog={() => {}} onSettingsClick={() => {}} onHelpClick={() => {}}
+            onConcede={() => setConfirm(true)} />
+          <ConcedeDialog isOpen={confirm} gameAction={{ kind: "game", consequence: "ordinary-game", onConfirm: concede }} onCancel={() => { cancel(); setConfirm(false); }} />
+        </MemoryRouter>
+      );
+    }
+    useUiStore.setState({ selectedCardIds: [42] });
+    render(<Table />);
+    await user.click(screen.getByRole("button", { name: "Game menu", exact: true }));
+    await user.click(screen.getByRole("button", { name: "Concede", exact: true }));
+    const confirmation = screen.getByRole("alertdialog");
+    const cancelButton = within(confirmation).getByRole("button", { name: "Cancel", exact: true });
+    await waitFor(() => expect(cancelButton).toHaveFocus());
+
+    await user.keyboard(key);
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(concede).not.toHaveBeenCalled();
+    expect(useUiStore.getState().selectedCardIds).toEqual([42]);
+    expect(screen.getByRole("region", { name: "Game log panel" })).toBeInTheDocument();
+  });
+
+  it("reaches the menu by keyboard and returns to the dots on Tab off its end", async () => {
+    const user = userEvent.setup();
+    render(<GameLogPanel />);
+    const dots = screen.getByRole("button", { name: "Log options" });
+
+    act(() => screen.getByRole("button", { name: "Search game log" }).focus());
+    await user.tab();
+    expect(dots).toHaveFocus();
+    await user.keyboard("{Enter}");
+    const menu = screen.getByRole("dialog", { name: "Log options" });
+    expect(menu).toHaveFocus();
+    const controls = within(menu).getAllByRole("button");
+    act(() => controls[controls.length - 1]!.focus());
+    const at = Object.getOwnPropertyDescriptor(Array.prototype, "at");
+    Object.defineProperty(Array.prototype, "at", { configurable: true, value: undefined });
+    try {
+      fireEvent.keyDown(document.activeElement!, { key: "Tab" });
+    } finally {
+      if (at) Object.defineProperty(Array.prototype, "at", at);
+      else Reflect.deleteProperty(Array.prototype, "at");
+    }
+    expect(menu).not.toBeInTheDocument();
+    expect(dots).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await user.tab({ shift: true });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(dots).toHaveFocus();
+  });
+
+  it("does not take focus when a log closed with search open is reopened", async () => {
+    const user = userEvent.setup();
+    render(<GameLogPanel />);
+    await user.click(screen.getByRole("button", { name: "Search game log" }));
+    await user.click(screen.getByRole("button", { name: "Close game log" }));
+    act(() => useUiStore.getState().setLogPanelOpen(true));
+
+    expect(screen.getByRole("searchbox")).not.toHaveFocus();
+  });
+
+  it("starts the next game unfiltered, and keeps the reader's choices through a recovery", async () => {
+    const user = userEvent.setup();
+    useGameStore.setState({ gameId: "first" });
+    render(<GameLogPanel />);
+    await user.click(screen.getByRole("button", { name: "Search game log" }));
+    await user.keyboard("Initial");
+
+    act(() => useGameStore.setState({ gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1 }));
+    act(() => useUiStore.getState().setLogPanelOpen(true));
+    expect(screen.getByRole("searchbox")).toHaveValue("Initial");
+
+    act(() => useGameStore.setState({ gameState: { ...useGameStore.getState().gameState!, game_number: 2 } }));
+    expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+    expect(screen.queryByText("Filtered")).not.toBeInTheDocument();
+  });
+
+  it("says when a category from the menu is narrowing the log", async () => {
+    const user = userEvent.setup();
+    render(<GameLogPanel />);
+    await user.click(screen.getByRole("button", { name: "Log options" }));
+    await user.click(screen.getByRole("button", { name: "Life" }));
+    expect(screen.getByText("Filtered")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Log options" }).querySelector("[data-log-dot]")).not.toBeNull();
+
+    // The line's Clear, above the list's own.
+    await user.click(screen.getAllByRole("button", { name: "Clear filters" })[0]!);
+    expect(screen.queryByText("Filtered")).not.toBeInTheDocument();
+    expect(entriesRegion()).toHaveFocus();
+  });
+
+  it("lights the newest row, and not an older one that a search leaves last", async () => {
+    useGameStore.setState({ logHistory: [entry(0, "Older play"), entry(1, "Newest play")] });
+    const user = userEvent.setup();
+    render(<GameLogPanel />);
+
+    const row = (text: string) => screen.getByText(text).closest("[role=listitem]")!;
+    expect(row("Newest play")).toHaveAttribute("data-newest");
+    expect(row("Older play")).not.toHaveAttribute("data-newest");
+
+    await user.click(screen.getByRole("button", { name: "Search game log" }));
+    await user.type(screen.getByRole("searchbox"), "Older");
+    expect(row("Older play")).not.toHaveAttribute("data-newest");
+  });
+
+  it("finds the latest event in an ES2020 runtime with a trailing boundary", () => {
+    const history = [entry(0, "Latest play"), entry(1, "Hidden boundary", {
+      category: "Turn",
+      presentation: { importance: "Context", tone: "Neutral", boundary: "Phase", visibility: "Public" },
+    })];
+    const findLast = Object.getOwnPropertyDescriptor(Array.prototype, "findLast");
+    Object.defineProperty(Array.prototype, "findLast", { configurable: true, value: undefined });
+    try {
+      useGameStore.setState({ logHistory: history });
+      render(<GameLogPanel />);
+      expect(screen.getByText("Latest play").closest("[role=listitem]")).toHaveAttribute("data-newest");
+    } finally {
+      if (findLast) Object.defineProperty(Array.prototype, "findLast", findLast);
+      else Reflect.deleteProperty(Array.prototype, "findLast");
+    }
+  });
+
+  const rowTexts = () => screen.getAllByRole("listitem").map((row) => row.textContent);
+  const damage = (seq: number, objectId: number, to: string): GameLogEntry => entry(seq, "", {
+    segments: [
+      { type: "CardName", value: { object_id: objectId, name: "Goblin" } },
+      { type: "Text", value: " deals " },
+      { type: "Number", value: 1 },
+      { type: "Text", value: ` damage to ${to}` },
+    ],
+  });
+  const tapped = (seq: number, objectId: number): GameLogEntry => entry(seq, "", {
+    segments: [
+      { type: "CardName", value: { object_id: objectId, name: "Goblin" } },
+      { type: "Text", value: " becomes tapped" },
+    ],
+  });
+
+  it("joins identical neighbouring rows in the Timeline and keeps every row in Details", async () => {
+    setGameStoreForTest({ logHistory: [damage(0, 7, "Jace"), damage(1, 7, "Jace"), damage(2, 7, "Jace")] });
+    const user = userEvent.setup();
+    render(<GameLogPanel />);
+
+    expect(rowTexts()).toHaveLength(1);
+    expect(screen.getByRole("listitem")).toHaveTextContent("×3");
+    expect(screen.getByText("3 times")).toHaveClass("sr-only");
+    expect(screen.getByRole("listitem")).toHaveAttribute("data-newest");
+
+    await user.click(screen.getByRole("button", { name: "Log options" }));
+    await user.click(screen.getByRole("button", { name: "Details" }));
+    expect(rowTexts()).toHaveLength(3);
+  });
+
+  it("does not join different targets, different objects or rows with something between them", () => {
+    useGameStore.setState({
+      logHistory: [
+        damage(0, 7, "Jace"), damage(1, 8, "Jace"), damage(2, 8, "Sorin"),
+        tapped(3, 7), tapped(4, 8),
+        entry(5, "Draw"), entry(6, "Something else"), entry(7, "Draw"),
+        entry(8, "Gain", { turn: 1 }), entry(9, "Gain", { turn: 2 }),
+      ],
+    });
+    render(<GameLogPanel />);
+
+    expect(rowTexts()).toHaveLength(10);
+    expect(screen.queryByText(/×/)).not.toBeInTheDocument();
+  });
+
+  it("does not bring rows together that a search separates from what stood between them", async () => {
+    useGameStore.setState({ logHistory: [entry(0, "Draw"), entry(1, "Something else"), entry(2, "Draw")] });
+    const user = userEvent.setup();
+    render(<GameLogPanel />);
+
+    await user.click(screen.getByRole("button", { name: "Search game log" }));
+    await user.type(screen.getByRole("searchbox"), "Draw");
+    expect(rowTexts()).toHaveLength(2);
+  });
+
+  it("keeps a held Escape in the log after it has closed the search", async () => {
+    const user = userEvent.setup();
+    const reachedGame = vi.fn();
+    window.addEventListener("keydown", reachedGame);
+    render(<GameLogPanel />);
+
+    await user.click(screen.getByRole("button", { name: "Search game log" }));
+    fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Escape" });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Search game log" }), { key: "Escape", repeat: true });
+    expect(reachedGame).not.toHaveBeenCalled();
+
+    // The next press closes the log, too.
+    fireEvent.keyDown(screen.getByRole("button", { name: "Search game log" }), { key: "Escape" });
+    expect(reachedGame).not.toHaveBeenCalled();
+    expect(useUiStore.getState().logPanelOpen).toBe(false);
+    window.removeEventListener("keydown", reachedGame);
+  });
+
+  it("keeps the search through sideboarding and drops it when the next game starts", async () => {
+    const user = userEvent.setup();
+    render(<GameLogPanel />);
+    const match = (game_number: number, match_phase: "InGame" | "BetweenGames") =>
+      act(() => useGameStore.setState({ gameState: { ...useGameStore.getState().gameState!, game_number, match_phase } }));
+
+    await user.click(screen.getByRole("button", { name: "Search game log" }));
+    await user.type(screen.getByRole("searchbox"), "Initial");
+    match(2, "BetweenGames");
+    expect(screen.getByRole("searchbox")).toHaveValue("Initial");
+    match(2, "InGame");
+    expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
   });
 });

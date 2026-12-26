@@ -82,6 +82,16 @@ test("a name in the game log opens its own card, also once that card lies face d
     // "Grizzly Bears is targeted by Griptide" wraps, so one name is right above the other.
     const [upper, lower] = await Promise.all([names.nth(0), names.nth(1)].map((name) => name.boundingBox()));
     expect(upper!.y + upper!.height, "the two tap areas overlap").toBeGreaterThan(lower!.y);
+    await expect.poll(async () => names.evaluateAll((buttons) => buttons.slice(0, 2).some((button) => {
+      const row = button.closest('[role="listitem"]')?.getBoundingClientRect();
+      if (!row) return false;
+      const box = button.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      // Inspect the hit stack because a neighbouring name can overlap the same point.
+      return [row.top - 1, row.bottom + 1].some((y) => (
+        y > box.top && y < box.bottom && document.elementsFromPoint(x, y).includes(button)
+      ));
+    })), { message: "a wrapped card name is hit-testable outside its log row" }).toBe(true);
     await opens("Grizzly Bears");
     await opens("Griptide");
   });

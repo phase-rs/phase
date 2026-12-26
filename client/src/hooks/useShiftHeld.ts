@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { gameKeyboardBoundary } from "./gameKeyboardBoundary.ts";
 
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { useUiStore } from "../stores/uiStore";
@@ -37,7 +38,7 @@ export function useShiftHeld(explicitEnabled?: boolean): void {
     enabledRegistrationCount += 1;
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Shift") useUiStore.getState().setShiftHeld(true);
+      if (e.key === "Shift" && !gameKeyboardBoundary(e)) useUiStore.getState().setShiftHeld(true);
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === "Shift") useUiStore.getState().setShiftHeld(false);

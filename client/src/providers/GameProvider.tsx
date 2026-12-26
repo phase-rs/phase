@@ -131,6 +131,7 @@ import {
 } from "../services/playerAvatars";
 import type { PlayerAvatarIdentity } from "../services/playerAvatars";
 import { getSeatCount } from "../viewmodel/seatCount";
+import { setSyntheticViewerName } from "../viewmodel/playerNames.ts";
 import { releaseEngineOnLeave } from "../game/engineRecovery";
 
 /** Build per-seat AI controller bindings for a game about to start. Reads
@@ -162,7 +163,7 @@ function setupRandomAvatars(playerCount: number, seed: string, preservePlayerNam
   const avatars = assignRandomAvatars(playerCount, seed);
   const names = new Map<number, string>();
   const playerAvatars = new Map<number, PlayerAvatarIdentity>();
-  names.set(0, "You");
+  setSyntheticViewerName(names, 0);
   for (const [playerId, avatar] of avatars.entries()) {
     if (playerId > 0) names.set(playerId, avatar.name);
     playerAvatars.set(playerId, { kind: "card", cardName: avatar.cardName });
@@ -374,7 +375,7 @@ function writeOneVsOneDraftMatchSeats(
   const names = new Map<number, string>();
 
   const opponentName = knownOpponentName ?? randomAvatars[1]?.name ?? "Opponent";
-  names.set(localPlayerId, "You");
+  setSyntheticViewerName(names, localPlayerId);
   names.set(opponentPlayerId, opponentName);
 
   const avatarCards = new Map<number, string | undefined>([

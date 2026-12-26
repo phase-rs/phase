@@ -22,6 +22,7 @@ import { ABILITY_BLOCK_REASON_KEY } from "../../viewmodel/abilityBlockReason.ts"
 import { collectObjectActions } from "../../viewmodel/cardActionChoice.ts";
 import { abilityLabel, loyaltyBadge, spellCostDisplay, stripLoyaltyCostPrefix } from "../../viewmodel/costLabel.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
+import { isLogPreviewOwner, previewShortcutAllowed, readingSurfaceOwnsKeyboard } from "../../hooks/gameKeyboardBoundary.ts";
 import type { OwnerImageFace, SourcePrinting } from "../../hooks/useCardImage.ts";
 import { useOpenedPrinting } from "../../hooks/useOpenedPrinting.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
@@ -709,7 +710,9 @@ function CardPreviewInner({
     if (typeof window === "undefined") return undefined;
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Control") setCtrlHeld(true);
+      if (event.key === "Control" && previewShortcutAllowed(event, useUiStore.getState().previewOwner)) {
+        setCtrlHeld(true);
+      }
     }
 
     function handleKeyUp(event: KeyboardEvent) {
@@ -2352,11 +2355,17 @@ function ownsVerticalScroll(target: Element, inspectedFrom: Element | null = nul
   return false;
 }
 
-function canPagePreview(panel: HTMLElement, target: EventTarget | null, inspectedFrom: Element | null) {
+function canPagePreview(panel: HTMLElement, target: EventTarget | null, inspectedFrom: Element | null, objectId: number) {
+  const ownPanel = target instanceof Element && panel.contains(target);
+  if (!ownPanel && readingSurfaceOwnsKeyboard(target)) {
+    // The owning link sits inside the scrollable list but pages its own preview.
+    const { inspectedObjectId, previewOwner } = useUiStore.getState();
+    return inspectedObjectId === objectId && isLogPreviewOwner(target, previewOwner);
+  }
   if (!(target instanceof Element)) return true;
   if (target instanceof HTMLElement && target.isContentEditable) return false;
   if (target.closest("input, textarea, select, [role=region][tabindex]")) return false;
-  return panel.contains(target) || !ownsVerticalScroll(target, inspectedFrom);
+  return ownPanel || !ownsVerticalScroll(target, inspectedFrom);
 }
 
 /** The pointer often has to stay on the permanent to keep its preview open. */
@@ -2387,7 +2396,7 @@ function PreviewInfoScroll({ objectId, passPointer, children }: {
     const available = panel.parentElement!;
     // Include the space taken by the paging hint when deciding whether it
     // is still needed. Otherwise the hint can keep itself on screen.
-    const updateKeys = () => setShowKeys(canPagePreview(panel, document.activeElement, inspectedFrom(panel)));
+    const updateKeys = () => setShowKeys(canPagePreview(panel, document.activeElement, inspectedFrom(panel), objectId));
     const measure = () => {
       setOverflow(panel.scrollHeight > available.clientHeight);
       updateKeys();
@@ -2403,7 +2412,7 @@ function PreviewInfoScroll({ objectId, passPointer, children }: {
       document.removeEventListener("focusin", updateKeys);
       document.removeEventListener("focusout", updateKeys);
     };
-  }, [inspectedFrom]);
+  }, [inspectedFrom, objectId]);
 
   useEffect(() => {
     if (!isPresent || !overflow) return;
@@ -2412,7 +2421,7 @@ function PreviewInfoScroll({ objectId, passPointer, children }: {
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== "PageDown" && event.key !== "PageUp") return;
       if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
-      if (!canPagePreview(panel, event.target, inspectedFrom(panel))) return;
+      if (!canPagePreview(panel, event.target, inspectedFrom(panel), objectId)) return;
       event.preventDefault();
       panel.scrollTop += event.key === "PageDown" ? pageSize() : -pageSize();
     }

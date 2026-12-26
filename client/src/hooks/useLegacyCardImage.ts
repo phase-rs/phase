@@ -31,6 +31,7 @@ import type { TokenImageRef } from "../adapter/types.ts";
 import {
   cardBackCandidate,
   cardCandidateGroups,
+  exactTokenFaceGroups,
   semanticCardCandidateGroups,
   tokenCandidateGroups,
 } from "../services/visualPacks/candidateKeys.ts";
@@ -44,7 +45,7 @@ import type {
   VisualImageRung,
 } from "../services/visualPacks/types.ts";
 import { packId } from "../services/visualPacks/types.ts";
-import { useEffectiveOffline } from "../stores/connectivityStore.ts";
+import { getEffectiveOffline, useEffectiveOffline } from "../stores/connectivityStore.ts";
 import { usePreferencesStore, registerStrategyCacheClearFn } from "../stores/preferencesStore.ts";
 import type { ArtChainEntry } from "../stores/preferencesStore.ts";
 import { useFixedVisualImage } from "./useFixedVisualImage.ts";
@@ -59,6 +60,9 @@ interface UseCardImageOptions {
   size?: "small" | "normal" | "large" | "art_crop";
   faceIndex?: number;
   isToken?: boolean;
+  /** A token whose picture reference is authoritative (the engine's log row):
+   *  resolve only that reference, never a name or shape search. */
+  exactTokenImage?: boolean;
   tokenFilters?: TokenSearchFilters;
   tokenImageRef?: TokenImageRef | null;
   /** Canonical lookup id from `printed_ref.oracle_id`. When provided, the
@@ -331,8 +335,9 @@ function localCandidateGroups(
   tokenImageRef: TokenImageRef | null,
   explicitPrintingId: string,
   sourcePrinting: SourcePrinting | undefined,
+  exactTokenImage: boolean,
 ): VisualCandidateGroup[] {
-  if (isToken && size === "art_crop") return [];
+  if (isToken && size === "art_crop" && !exactTokenImage) return [];
   const requestedRung: VisualImageRung | "large" = size;
   const variant: VisualVariant = size === "art_crop" ? "art_crop" : "full_card";
   const groupsWithRungs = (
@@ -366,6 +371,9 @@ function localCandidateGroups(
     }));
   if (isToken) {
     const exact = tokenImageRef?.scryfall_id ? exactCardGroups(tokenImageRef.scryfall_id, false) : [];
+    if (exactTokenImage) {
+      return tokenImageRef ? [...exact, ...exactTokenFaceGroups(tokenImageRef, cardName, resolvedFaceIndex)] : [];
+    }
     const reference = groupsWithRungs((rung) => tokenCandidateGroups({
       scryfallId: tokenImageRef?.scryfall_id || undefined,
       oracleId: tokenImageRef?.scryfall_oracle_id || undefined,
@@ -677,6 +685,7 @@ function imagePresentationKey(
   explicitPrintingId: string,
   artChainKey: string,
   effectiveOffline: boolean,
+  exactTokenImage: boolean,
 ): string {
   return [
     oracleId || cardName,
@@ -686,6 +695,7 @@ function imagePresentationKey(
     String(resolvedFaceIndex),
     size,
     isToken ? "token" : "card",
+    exactTokenImage ? "exact-token" : "",
     filterPower ?? "",
     filterToughness ?? "",
     filterColors,
@@ -725,6 +735,7 @@ function imageRequestKey(
   effectiveOffline: boolean,
   artLocaleKey: string,
   invalidationGeneration: string,
+  exactTokenImage: boolean,
 ): string {
   return `${imagePresentationKey(
     cardName,
@@ -747,6 +758,7 @@ function imageRequestKey(
     explicitPrintingId,
     artChainKey,
     effectiveOffline,
+    exactTokenImage,
   )}|${repositoryRevision}|${artLocaleKey}|${invalidationGeneration}`;
 }
 
@@ -775,6 +787,7 @@ async function acquireCachedImageSrc(
   oracleId: string,
   faceName: string,
   sourcePrinting: SourcePrinting | undefined,
+  exactTokenImage: boolean,
 ): Promise<CardImageAsset | null> {
   const existing = imageRequestCache.get(key);
   if (existing) {
@@ -797,27 +810,35 @@ async function acquireCachedImageSrc(
       let resolvedFaceIndex = faceIndex;
       if (tokenImageRef) {
         try {
-          const tokenAsset = await fetchTokenImageAssetByRef(tokenImageRef, size);
-          remoteSrc = tokenAsset?.src ?? null;
-          resolvedFaceIndex = tokenAsset?.faceIndex ?? resolvedFaceIndex;
+          const tokenAsset = await fetchTokenImageAssetByRef(tokenImageRef, size, exactTokenImage ? cardName : undefined);
+          if (tokenAsset && (!exactTokenImage || tokenAsset.faceIndex === faceIndex)) {
+            remoteSrc = tokenAsset.src;
+            resolvedFaceIndex = tokenAsset.faceIndex;
+          }
         } catch {
           remoteSrc = null;
         }
       }
-      remoteSrc ??= await fetchTokenImageUrl(cardName, size, {
-        power: filterPower,
-        toughness: filterToughness,
-        colors: filterColors ? filterColors.split(",") : undefined,
-        subtypes: filterSubtypes ? filterSubtypes.split(",") : undefined,
-        hasAbilities: filterHasAbilities ?? undefined,
-        keywords: filterKeywords
-          ? decodeTokenFilterKeywords(filterKeywords)
-          : undefined,
-      }).catch((error: unknown) => {
-        const own = ownTokenArt(cardName, filterPower, filterHasAbilities);
-        if (!own) throw error;
-        return own;
-      });
+      if (!remoteSrc) {
+        if (exactTokenImage) {
+          imageRequestCache.delete(key);
+          return null;
+        }
+        remoteSrc = await fetchTokenImageUrl(cardName, size, {
+          power: filterPower,
+          toughness: filterToughness,
+          colors: filterColors ? filterColors.split(",") : undefined,
+          subtypes: filterSubtypes ? filterSubtypes.split(",") : undefined,
+          hasAbilities: filterHasAbilities ?? undefined,
+          keywords: filterKeywords
+            ? decodeTokenFilterKeywords(filterKeywords)
+            : undefined,
+        }).catch((error: unknown) => {
+          const own = ownTokenArt(cardName, filterPower, filterHasAbilities);
+          if (!own) throw error;
+          return own;
+        });
+      }
       asset = remoteAsset(
         remoteSrc,
         size,
@@ -868,6 +889,7 @@ export function useCardImage(
   const size = options?.size ?? "normal";
   const faceIndex = options?.faceIndex ?? 0;
   const isToken = options?.isToken ?? false;
+  const exactTokenImage = options?.exactTokenImage ?? false;
   const tokenFilters = options?.tokenFilters;
   const tokenImageRef = options?.tokenImageRef ?? null;
   const tokenImageRefKey = tokenImageRef
@@ -998,8 +1020,7 @@ export function useCardImage(
   // back face reports `transformed: false`, so the caller's `faceIndex` is 0 —
   // the front). Resolve the real index from `faceName` here so every override
   // path renders the active face; fall back to the caller's `faceIndex`.
-  const resolvedFaceIndex =
-    resolveFaceIndexSync(resolvedOracleId, faceName) ?? faceIndex;
+  const resolvedFaceIndex = exactTokenImage ? faceIndex : resolveFaceIndexSync(resolvedOracleId, faceName) ?? faceIndex;
 
   const explicitPrintingId = !isToken
     ? scryfallId || (resolvedOracleId ? artOverrides[resolvedOracleId]?.scryfallId ?? "" : "")
@@ -1028,6 +1049,7 @@ export function useCardImage(
     explicitPrintingId,
     artChainKey,
     effectiveOffline,
+    exactTokenImage,
   );
 
   const requestKey = imageRequestKey(
@@ -1054,6 +1076,7 @@ export function useCardImage(
     effectiveOffline,
     artLocaleKey,
     currentArtInvalidationGeneration,
+    exactTokenImage,
   );
   const previousPresentationKeyRef = useRef(presentationKey);
   const presentationChanged = previousPresentationKeyRef.current !== presentationKey;
@@ -1197,7 +1220,7 @@ export function useCardImage(
       if (continuation.promise) return continuation.promise;
       if (!cancelled) setIsLoading(true);
       continuation.promise = (async () => {
-        if (effectiveOffline || !canResolveRemotely) {
+        if (cancelled || effectiveOffline || getEffectiveOffline() || !canResolveRemotely) {
           continuation.settled = true;
           return;
         }
@@ -1206,7 +1229,7 @@ export function useCardImage(
           let imageAsset = selectedRemoteOverride();
           if (!isToken) {
             const metadata = await loadScryfallData();
-            if (cancelled) return;
+            if (cancelled || getEffectiveOffline()) return;
             if (metadata) {
               const nextOracleId = oracleId || resolveOracleIdSync(cardName) || "";
               const nextFaceIndex = resolveFaceIndexSync(nextOracleId, faceName) ?? faceIndex;
@@ -1237,8 +1260,10 @@ export function useCardImage(
               oracleId,
               faceName,
               artChain.length === 0 ? stableSourcePrinting : undefined,
+              exactTokenImage,
             );
           }
+          if (cancelled || getEffectiveOffline()) return;
           if (!imageAsset) {
             publish(fallback);
             return;
@@ -1281,6 +1306,7 @@ export function useCardImage(
         stableTokenImageRef,
         explicitPrintingId,
         stableSourcePrinting,
+        exactTokenImage,
       );
       const result = await visualPackRepository.resolve({
         groups,
@@ -1288,21 +1314,22 @@ export function useCardImage(
         allowRemote: false,
       }).catch(() => ({ sources: fallback }));
       if (cancelled) return;
+      const offline = effectiveOffline || getEffectiveOffline();
       const viable = result.sources.filter((source) => (
         source.src === null || !failedSources.current.values.has(source.src)
       ));
       const nextSources = viable.length > 0 ? viable : fallback;
       const installed = nextSources.some((source) => source.kind === "installed");
       // Offline, no lookup runs, and our own picture ships with the app.
-      const own = !installed && effectiveOffline && isToken ? ownTokenArt(cardName, filterPower, filterHasAbilities) : null;
+      const own = !installed && !exactTokenImage && offline && isToken ? ownTokenArt(cardName, filterPower, filterHasAbilities) : null;
       if (own && !failedSources.current.values.has(own)) {
         const asset = remoteAsset(own, size, { faceIndex: resolvedFaceIndex, alias: cardName.toLowerCase() }, false);
         publish([asset.source, ...fallback], asset);
         return;
       }
-      const settled = installed || effectiveOffline || !canResolveRemotely;
+      const settled = installed || offline || !canResolveRemotely;
       publish(nextSources, undefined, settled);
-      if (installed && !isToken && !effectiveOffline) {
+      if (installed && !isToken && !offline) {
         // Metadata readiness does not change the availability of installed art
         // or take ownership of its installed-to-remote continuation.
         const metadata = await loadScryfallData();
@@ -1343,6 +1370,7 @@ export function useCardImage(
     stableTokenImageRef,
     tokenImageRefKey,
     isToken,
+    exactTokenImage,
     language,
     oracleId,
     explicitPrintingId,

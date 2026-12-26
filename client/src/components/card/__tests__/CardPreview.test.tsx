@@ -1993,10 +1993,13 @@ describe("battlefield preview scrolling", () => {
     const { container, unmount } = render(
       <>
         <div data-permanent-card={object.id} />
-        <div role="region" tabIndex={0} aria-label="Game log" className="overflow-y-auto" />
+        <aside data-game-log-panel="">
+          <div role="region" tabIndex={0} aria-label="Game log" className="overflow-y-auto" />
+          <button>Log filter</button>
+        </aside>
         <div role="dialog" tabIndex={-1}><div data-permanent-card={object.id} /></div>
         <div role="alertdialog"><button>Concede</button></div>
-        <div style={{ overflowY: "auto" }}><button>Log filter</button></div>
+        <div style={{ overflowY: "auto" }}><button>Filter cards</button></div>
         <input />
         <CardPreview cardName={object.name} objectId={object.id} dockSide />
       </>,
@@ -2020,10 +2023,11 @@ describe("battlefield preview scrolling", () => {
     expect(page("PageUp")).toBe(false);
     expect(info.scrollTop).toBe(0);
     const log = screen.getByRole("region", { name: "Game log" });
-    const filter = screen.getByRole("button", { name: "Log filter" });
+    const logFilter = screen.getByRole("button", { name: "Log filter" });
+    const filter = screen.getByRole("button", { name: "Filter cards" });
     Object.defineProperty(filter.parentElement, "scrollHeight", { value: 200 });
     const drawer = screen.getByRole("dialog");
-    for (const control of [log, filter, screen.getByRole("button", { name: "Concede" }), drawer]) {
+    for (const control of [log, logFilter, filter, screen.getByRole("button", { name: "Concede" }), drawer]) {
       act(() => control.focus());
       expect(fireEvent.keyDown(control, { key: "PageDown" })).toBe(true);
       expect(fireEvent.keyDown(control, { key: "PageUp" })).toBe(true);

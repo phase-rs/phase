@@ -193,19 +193,24 @@ test("a docked preview leaves the log clickable and scrollable", async ({ page }
 
 test("paging keys stay with the focused log filters", async ({ page }) => {
   const { info, hint, first } = await openBoard(page, "side", "log");
+  // The filters live in the header's menu now, portaled outside the log panel.
+  // A shorter window leaves its list taller than the space under the trigger.
+  await page.setViewportSize({ width: 1280, height: 400 });
   const log = page.locator("[data-game-log-panel]");
-  await log.getByRole("button", { name: /^Filters/ }).click();
-  const filter = log.getByRole("button", { name: "Combat", exact: true });
+  await log.getByRole("button", { name: "Log options", exact: true }).click();
+  const menu = page.getByRole("dialog", { name: "Log options", exact: true });
+  const filter = menu.getByRole("button", { name: "Combat", exact: true });
   await filter.focus();
   await first.hover();
   await expect.poll(() => info.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+  await expect.poll(() => menu.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
   await expect(filter).toBeFocused();
-  const categories = filter.locator("..");
+  expect(await menu.evaluate((el) => el.closest("[data-game-log-panel]"))).toBeNull();
   await page.keyboard.press("PageDown");
-  await expect.poll(() => scrollTop(categories)).toBeGreaterThan(0);
+  await expect.poll(() => scrollTop(menu)).toBeGreaterThan(0);
   expect(await scrollTop(info)).toBe(0);
   await page.keyboard.press("PageUp");
-  await expect.poll(() => scrollTop(categories)).toBe(0);
+  await expect.poll(() => scrollTop(menu)).toBe(0);
   await expect(hint).toBeHidden();
 });
 

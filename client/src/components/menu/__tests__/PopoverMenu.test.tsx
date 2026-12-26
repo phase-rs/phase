@@ -219,6 +219,25 @@ describe("PopoverMenu", () => {
     expect(shut.defaultPrevented).toBe(false);
   });
 
+  it.each([true, false])("closes a dialog on Tab off its last control only when asked (%s)", (closeOnTabOut) => {
+    render(
+      <PopoverMenu ariaLabel="Panel" variant="dialog" closeOnTabOut={closeOnTabOut}>
+        {() => <><button type="button">First</button><button type="button">Last</button></>}
+      </PopoverMenu>,
+    );
+    const trigger = screen.getByRole("button", { name: "Panel" });
+    fireEvent.click(trigger);
+    const first = screen.getByRole("button", { name: "First" });
+    act(() => first.focus());
+    // Between two controls Tab is the browser's.
+    expect(fireEvent.keyDown(first, { key: "Tab" })).toBe(true);
+    const last = screen.getByRole("button", { name: "Last" });
+    act(() => last.focus());
+    expect(fireEvent.keyDown(last, { key: "Tab" })).toBe(!closeOnTabOut);
+    expect(screen.queryByRole("dialog") === null).toBe(closeOnTabOut);
+    if (closeOnTabOut) expect(trigger).toHaveFocus();
+  });
+
   describe("leaving an open menu by keyboard", () => {
     const tab = (from: HTMLElement, shiftKey = false) => {
       const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
