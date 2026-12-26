@@ -26842,6 +26842,7 @@ impl GameState {
     /// was never serialized, and keeps what everyone saw of its hidden Classes and Cases.
     fn settle_older_card_identity(&mut self) {
         self.card_identity_rules = CardIdentityRules::default();
+        self.stored_face_cleanup_rules = StoredFaceCleanupRules::default();
         self.settle_marks_of_an_older_save();
     }
 
@@ -38731,6 +38732,24 @@ pub enum CardIdentityRules {
     Lost,
 }
 
+/// Whether leaving the battlefield removes an old object's effects from the stored face too.
+///
+/// The engine restores the destination-zone characteristics before it sweeps the departing
+/// object's effects. That can move the old battlefield face into storage, so an effect put on
+/// it is in the stored face when the old object's effects end (CR 400.7, CR 611.2b). CR 712.8a
+/// and CR 710.4 describe the card after departure. The same
+/// rule decides whether losing control of a lock's source also ends a lock in the stored face.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StoredFaceCleanupRules {
+    /// CR 400.7: an effect that was put on the face that is up ends with the object, also
+    /// after the card has turned back and stored that face.
+    #[default]
+    EndsWithObject,
+    /// As games were played before the stored-face clean-up format: such an effect stayed in
+    /// the stored face and came back with the next object that turned that face over.
+    StaysInStoredFace,
+}
+
 /// Whose spellbook and "To solve" condition a copied or granted ability uses. The Oracle text of
 /// the ability holds neither.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -41172,6 +41191,10 @@ declare_game_state! {
     /// game is set up; anything but the default only while an older recording replays.
     #[serde(skip)]
     pub copied_card_data: CopiedCardData,
+    /// Whether an old object's effects are also removed from the stored face. Fixed when the
+    /// game is set up; anything but the default only while an older recording replays.
+    #[serde(skip)]
+    pub stored_face_cleanup_rules: StoredFaceCleanupRules,
 
     /// CR 400.11: the sealed booster products this game can open packs from.
     /// Populated only when some card in the game carries
@@ -53145,6 +53168,7 @@ impl GameState {
             card_db: None,
             card_identity_rules: CardIdentityRules::default(),
             copied_card_data: CopiedCardData::default(),
+            stored_face_cleanup_rules: StoredFaceCleanupRules::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
             log_player_names: Vec::new(),
@@ -58028,6 +58052,7 @@ impl GameState {
             card_db: _,
             card_identity_rules: _,
             copied_card_data: _,
+            stored_face_cleanup_rules: _,
             booster_shelf: _,
             booster_pack_pool: _,
             log_player_names: _,
@@ -59549,6 +59574,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         card_db: _,
         card_identity_rules: _,
         copied_card_data: _,
+        stored_face_cleanup_rules: _,
         booster_shelf: _,
         booster_pack_pool: _,
         log_player_names: _,
@@ -61965,6 +61991,20 @@ mod tests {
     use crate::types::resolved_commands::ResolvedDelayedTriggerCommand;
     use crate::types::triggers::TriggerMode;
     use EpicIngress::{BareGameState, PersistedRaw, TrustedEnvelope};
+
+    /// Today's rule is the default: a live game cleans the stored face when a permanent leaves.
+    #[test]
+    fn stored_face_cleanup_defaults_to_todays_rule() {
+        assert_eq!(
+            StoredFaceCleanupRules::default(),
+            StoredFaceCleanupRules::EndsWithObject
+        );
+        let live = GameState::new(crate::types::format::FormatConfig::standard(), 2, 1);
+        assert_eq!(
+            live.stored_face_cleanup_rules,
+            StoredFaceCleanupRules::EndsWithObject
+        );
+    }
 
     fn nonland_explore_completion() -> ExploreCompletion {
         ExploreCompletion {
