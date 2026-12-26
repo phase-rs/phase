@@ -385,6 +385,7 @@ mod they_gain_keyword_anaphor;
 mod thickest_in_the_thicket_target_anaphor_8460;
 mod thieving_skydiver_kicked_steal;
 mod this_way_gate_reads_named_instruction;
+mod this_way_second_instruction_checks;
 mod thor_god_of_thunder;
 mod thorin_reflexive_attach;
 mod thorna_and_twigtooth_shared_x_relay_6956;

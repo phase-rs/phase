@@ -43,8 +43,9 @@ use crate::types::card_type::{noncreature_subtype_set, CoreType, SubtypeSet};
 use crate::types::counter::{positive_counter_types, CounterType};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    BattlefieldDepartureSourceContext, CastOccurrence, DamageKind, DamageRecord, GameState,
-    LinkedExileSnapshot, TargetSelectionConstraint, TriggerSourceContext,
+    BattlefieldDepartureSourceContext, CastOccurrence, DamageKind, DamageRecord,
+    DiscardLedgerBinding, GameState, LinkedExileSnapshot, TargetSelectionConstraint,
+    TriggerSourceContext,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::mana::{ManaColor, ManaCost};
@@ -6243,7 +6244,28 @@ fn resolve_ref_exact(
             aggregate,
         } => {
             let mut buckets: HashMap<String, HashSet<ObjectId>> = HashMap::new();
+            // CR 701.9c: a card discarded into a hidden zone unrevealed has
+            // undefined characteristics, so it shares no quality.
+            let discard_receipt = state
+                .settled_discards_this_way
+                .as_deref()
+                .filter(|receipt| {
+                    receipt.ledger_binding == DiscardLedgerBinding::Current
+                        && crate::game::filter::filter_contains_last_zone_changed(filter)
+                });
             for id in object_count_matching_ids(state, filter, &filter_ctx, source_id) {
+                let undefined = discard_receipt.is_some_and(|receipt| {
+                    state.last_zone_changed_ids.contains(&id)
+                        && !receipt.discards.iter().any(|discard| {
+                            discard
+                                .public_departure
+                                .as_deref()
+                                .is_some_and(|departure| departure.object_id == id)
+                        })
+                });
+                if undefined {
+                    continue;
+                }
                 let Some(obj) = state.objects.get(&id) else {
                     continue;
                 };
