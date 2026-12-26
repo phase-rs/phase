@@ -1166,7 +1166,6 @@ face = [
   { key = "mana drain", class = "trigger_wrong", clauses = ["At the beginning of your next main phase, add an amount of {C} equal to that spell's mana value."] },
   { key = "mana sculpt", class = "trigger_wrong", clauses = ["If you control a Wizard, add an amount of {C} equal to the amount of mana spent to cast that spell at the beginning of your next main phase."] },
   { key = "mana web", class = "wrong_player", clauses = ["Whenever a land an opponent controls is tapped for mana, tap all lands that player controls that could produce any type of mana that land could produce."] },
-  { key = "manabond", class = "wrong_zone", clauses = ["At the beginning of your end step, you may reveal your hand and put all land cards from it onto the battlefield."] },
   { key = "mandate of abaddon", class = "wrong_object", clauses = ["Destroy all creatures with power less than that creature's power."] },
   { key = "manticore of the gauntlet", class = "target_wrong", clauses = ["This creature deals 3 damage to target opponent or planeswalker."] },
   { key = "march from velis vel", class = "missing_effect", clauses = ["Choose a nonbasic land type.", "Each land you control of that type becomes a copy of target creature you control until end of turn and gains haste until end of turn."] },

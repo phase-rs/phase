@@ -1589,6 +1589,7 @@ pub struct ParseContext {
     /// cast permission. Mirrors `chain_prior_publishers`' same-chain
     /// scan, but for the hand-reveal producer shape. `None` when no such
     /// producer exists in this chain, or during standalone clause parsing.
+    /// A later "from it" reads the revealed hand's owner through it too.
     pub chain_prior_hand_reveal_target: Option<TargetFilter>,
     /// CR 608.2c: The object POPULATION established by a mass ("each …") effect in
     /// an earlier clause of this same chain — Ardbert, Warrior of Darkness:
