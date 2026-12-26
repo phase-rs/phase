@@ -582,6 +582,14 @@ fn flamerush_rider_copying_goldhound_with_manufactor_respects_cr_506_3a_and_exil
             .with_subtypes(vec!["Treasure", "Dog"])
             .from_oracle_text_with_keywords(&["First strike", "Menace"], GOLDHOUND)
             .id();
+        // Second non-Treasure attacking creature (real printed card: Grizzly Bears,
+        // 2/2 Bear, no Oracle text) so Flamerush Rider's "another target attacking
+        // creature" trigger has 2 legal targets and pauses on TriggerTargetSelection
+        // rather than auto-selecting a sole target.
+        let grizzly_bears = scenario
+            .add_creature(P0, "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .id();
         let mut runner = scenario.build();
 
         runner.advance_to_combat();
@@ -589,18 +597,26 @@ fn flamerush_rider_copying_goldhound_with_manufactor_respects_cr_506_3a_and_exil
             .declare_attackers(&[
                 (rider, AttackTarget::Player(P1)),
                 (goldhound, AttackTarget::Player(P1)),
+                (grizzly_bears, AttackTarget::Player(P1)),
             ])
-            .expect("declare Flamerush Rider and Goldhound attacking P1");
+            .expect("declare Flamerush Rider, Goldhound, and Grizzly Bears attacking P1");
 
         let mut selected_target = false;
         for _ in 0..40 {
             match runner.state().waiting_for.clone() {
                 WaitingFor::TriggerTargetSelection { target_slots, .. } => {
+                    let legal = &target_slots[0].legal_targets;
                     assert!(
-                        target_slots[0]
-                            .legal_targets
-                            .contains(&TargetRef::Object(goldhound)),
-                        "Goldhound must be a legal target for Flamerush Rider"
+                        legal.contains(&TargetRef::Object(goldhound)),
+                        "Goldhound must be a legal target for Flamerush Rider; legal={legal:?}"
+                    );
+                    assert!(
+                        legal.contains(&TargetRef::Object(grizzly_bears)),
+                        "Grizzly Bears must be a legal target for Flamerush Rider; legal={legal:?}"
+                    );
+                    assert!(
+                        !legal.contains(&TargetRef::Object(rider)),
+                        "Flamerush Rider must not be a legal target for 'another' attacking creature; legal={legal:?}"
                     );
                     selected_target = true;
                     runner
@@ -615,9 +631,11 @@ fn flamerush_rider_copying_goldhound_with_manufactor_respects_cr_506_3a_and_exil
                     }
                     runner.act(GameAction::PassPriority).expect("pass priority");
                 }
-                WaitingFor::OrderTriggers { .. } => {
+                WaitingFor::OrderTriggers { triggers, .. } => {
                     runner
-                        .act(GameAction::OrderTriggers { order: vec![] })
+                        .act(GameAction::OrderTriggers {
+                            order: (0..triggers.len()).collect(),
+                        })
                         .expect("order triggers");
                 }
                 other => panic!("unexpected wait during Flamerush Rider trigger: {other:?}"),
@@ -654,6 +672,7 @@ fn flamerush_rider_copying_goldhound_with_manufactor_respects_cr_506_3a_and_exil
             .collect();
         for token in &tokens {
             assert_ne!(token.name, "Goldhound");
+            assert_ne!(token.name, "Grizzly Bears");
             assert!(token.tapped, "CR 614.6: {} must enter tapped", token.name);
             if animated {
                 assert!(
@@ -688,10 +707,12 @@ fn flamerush_rider_copying_goldhound_with_manufactor_respects_cr_506_3a_and_exil
                             .events,
                     );
                 }
-                WaitingFor::OrderTriggers { .. } => {
+                WaitingFor::OrderTriggers { triggers, .. } => {
                     events.extend(
                         runner
-                            .act(GameAction::OrderTriggers { order: vec![] })
+                            .act(GameAction::OrderTriggers {
+                                order: (0..triggers.len()).collect(),
+                            })
                             .expect("order end-of-combat triggers")
                             .events,
                     );
@@ -717,6 +738,16 @@ fn flamerush_rider_copying_goldhound_with_manufactor_respects_cr_506_3a_and_exil
         assert!(
             battlefield_tokens(&runner, P0).is_empty(),
             "all three replaced tokens must be gone after EndCombat exile"
+        );
+        assert_eq!(
+            runner.state().objects[&goldhound].zone,
+            Zone::Battlefield,
+            "exiling the replaced tokens must leave Goldhound on the battlefield"
+        );
+        assert_eq!(
+            runner.state().objects[&grizzly_bears].zone,
+            Zone::Battlefield,
+            "exiling the replaced tokens must leave Grizzly Bears on the battlefield"
         );
     }
 }
