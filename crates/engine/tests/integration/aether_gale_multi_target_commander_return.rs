@@ -4,17 +4,23 @@
 //! Constructed 4-player Commander board: two of the six targets are commanders.
 //! The resolver used to return on the first target's replacement pause and
 //! abandon every remaining target.
+//!
+//! The last section covers one "return" whose targets are listed separately
+//! ("target A and target B"): Peel from Reality, Churning Eddy, Wizard Mentor
+//! and Retrieve.
 
 use crate::support::shared_card_db;
 use engine::game::merge::MergeSide;
 use engine::game::object_reads::Reader;
 use engine::game::printed_cards::rehydrate_game_from_card_db;
-use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastingVariant, WaitingFor};
+use engine::types::game_state::{CastingVariant, PersistedGameState, WaitingFor};
+use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -23,6 +29,10 @@ use engine::types::zones::Zone;
 const AETHER_GALE: &str = "Return six target nonland permanents to their owners' hands.";
 const PARADOXICAL_OUTCOME: &str = "Return any number of target nonland, nontoken permanents you control to their owners' hands. Draw a card for each card returned to your hand this way.";
 const NURTURING_PIXIE: &str = "Flying\nWhen this creature enters, return up to one target non-Faerie, nonland permanent you control to its owner's hand. If a permanent was returned this way, put a +1/+1 counter on this creature.";
+const PEEL_FROM_REALITY: &str = "Return target creature you control and target creature you don't control to their owners' hands.";
+const CHURNING_EDDY: &str = "Return target creature and target land to their owners' hands.";
+const RETRIEVE: &str = "Return up to one target creature card and up to one target noncreature permanent card from your graveyard to your hand. Exile Retrieve.";
+const MURDER: &str = "Destroy target creature.";
 
 #[test]
 fn aether_gale_returns_every_target_after_commander_replacement_choices() {
@@ -403,5 +413,260 @@ fn nurturing_pixie_counter_depends_on_commander_actually_returning_to_hand() {
             if commander_to_command_zone { 0 } else { 1 },
             "command zone={commander_to_command_zone}: only a return to hand is 'returned this way'"
         );
+    }
+}
+
+// --- One "return" with separately listed targets --------------------------
+
+/// A spell in P0's hand parsed from its Oracle text, with no mana cost to pay.
+fn free_spell(scenario: &mut GameScenario, name: &str, is_instant: bool, oracle: &str) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(P0, name, is_instant, oracle)
+        .with_mana_cost(ManaCost::zero())
+        .id()
+}
+
+fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
+    runner.state().objects[&id].zone
+}
+
+/// The open hand-or-command-zone offer: who is asked, about which commander.
+fn asked_commander(runner: &GameRunner) -> (PlayerId, ObjectId) {
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected a commander's owner to be asked, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    (*player, candidates[0].source_id)
+}
+
+/// Answers the open offer with the option labelled `wanted`; returns the events.
+fn answer_commander(runner: &mut GameRunner, wanted: &str) -> Vec<GameEvent> {
+    let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for else {
+        panic!("no offer is open: {:?}", runner.state().waiting_for);
+    };
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.description == wanted)
+        .unwrap_or_else(|| panic!("{wanted:?} is not offered: {candidates:?}"));
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("the offer is answered")
+        .events
+}
+
+/// Saves the game at the open prompt and reopens it.
+fn round_trip(runner: &mut GameRunner) {
+    let saved = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+        .expect("the prompt serializes");
+    let restored = serde_json::from_str::<PersistedGameState>(&saved)
+        .expect("the prompt decodes")
+        .into_game_state()
+        .expect("the prompt restores");
+    assert_eq!(restored.waiting_for, runner.state().waiting_for);
+    *runner.state_mut() = restored;
+}
+
+fn assert_resolved(runner: &GameRunner) {
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "the resolution must finish without a prompt, got {:?}",
+        state.waiting_for
+    );
+    assert!(state.stack.is_empty(), "the stack must be empty");
+    assert!(
+        state.resolution_stack.is_empty(),
+        "no suspended resolution may remain: {:?}",
+        state.resolution_stack
+    );
+}
+
+/// How many times `id` moved to `destination`.
+fn moves_to(events: &[GameEvent], id: ObjectId, destination: Zone) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(event, GameEvent::ZoneChanged { object_id, to, .. }
+                if *object_id == id && *to == destination)
+        })
+        .count()
+}
+
+/// G1. CR 101.4 + CR 616.1 + CR 903.9b: Peel from Reality returns P1's commander, which P0
+/// controls, and P0's commander, which P1 controls. Each owner, not each controller, makes
+/// the choice; P0 is the active player and chooses first although P1's card is the first
+/// target, and neither creature moves until both have chosen.
+#[test]
+fn peel_from_reality_asks_both_commander_owners_before_moving_either() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let yargle = scenario
+        .add_creature(P1, "Yargle, Glutton of Urborg", 9, 3)
+        .commander()
+        .controlled_by(P0)
+        .id();
+    let caelorna = scenario
+        .add_creature(P0, "Caelorna, Coral Tyrant", 0, 8)
+        .commander()
+        .controlled_by(P1)
+        .id();
+    let peel = free_spell(&mut scenario, "Peel from Reality", true, PEEL_FROM_REALITY);
+    let mut runner = scenario.build();
+
+    runner
+        .cast(peel)
+        .target_objects(&[yargle, caelorna])
+        .resolve();
+
+    assert_eq!(
+        asked_commander(&runner),
+        (P0, caelorna),
+        "the active player is asked first, about the commander they own"
+    );
+    for id in [yargle, caelorna] {
+        assert_eq!(zone(&runner, id), Zone::Battlefield, "{id:?} has not moved");
+    }
+    round_trip(&mut runner);
+    answer_commander(&mut runner, "Move to command zone");
+
+    assert_eq!(asked_commander(&runner), (P1, yargle));
+    for id in [yargle, caelorna] {
+        assert_eq!(zone(&runner, id), Zone::Battlefield, "{id:?} has not moved");
+    }
+    round_trip(&mut runner);
+    answer_commander(&mut runner, "Put into hand");
+
+    assert_resolved(&runner);
+    assert_eq!(zone(&runner, caelorna), Zone::Command);
+    assert!(
+        runner.state().players[1].hand.contains(&yargle),
+        "Yargle is in its owner's hand"
+    );
+}
+
+/// G2. CR 608.2f + CR 603.10a: Churning Eddy returns Dour Port-Mage and Dryad Arbor, a land
+/// creature, at the same time. Dour Port-Mage ("Whenever one or more other creatures you
+/// control leave the battlefield without dying, draw a card") sees the Arbor leave with it.
+#[test]
+fn churning_eddy_creature_sees_the_land_leave_with_it() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let port_mage = scenario.add_real_card(P0, "Dour Port-Mage", Zone::Battlefield, db);
+    let arbor = scenario.add_real_card(P0, "Dryad Arbor", Zone::Battlefield, db);
+    let top_card = scenario.add_card_to_library_top(P0, "Island");
+    let second_card = scenario.add_card_to_library_top(P0, "Forest");
+    let eddy = free_spell(&mut scenario, "Churning Eddy", false, CHURNING_EDDY);
+    let mut runner = scenario.build();
+
+    runner
+        .cast(eddy)
+        .target_objects(&[port_mage, arbor])
+        .resolve();
+
+    assert_resolved(&runner);
+    for id in [port_mage, arbor] {
+        assert_eq!(
+            zone(&runner, id),
+            Zone::Hand,
+            "reach-guard: {id:?} returned"
+        );
+    }
+    let drawn = [top_card, second_card]
+        .into_iter()
+        .filter(|id| zone(&runner, *id) == Zone::Hand)
+        .count();
+    assert_eq!(drawn, 1, "Dour Port-Mage draws one card for the Arbor");
+}
+
+/// G3. CR 601.2c + CR 400.7: Wizard Mentor ("{T}: Return this creature and target creature you
+/// control to their owner's hand.") can target itself. It is one object, so it is returned
+/// once, and nothing else is returned.
+#[test]
+fn wizard_mentor_targeting_itself_is_returned_once() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mentor = scenario.add_real_card(P0, "Wizard Mentor", Zone::Battlefield, db);
+    let other = scenario.add_creature(P0, "Runeclaw Bear", 2, 2).id();
+    let mut runner = scenario.build();
+
+    let outcome = runner.activate(mentor, 0).target_object(mentor).resolve();
+
+    assert_resolved(&runner);
+    assert_eq!(moves_to(outcome.events(), mentor, Zone::Hand), 1);
+    assert_eq!(zone(&runner, mentor), Zone::Hand);
+    assert_eq!(zone(&runner, other), Zone::Battlefield);
+}
+
+/// G4. CR 608.2c: "Exile Retrieve." follows the whole return and happens once. When the
+/// creature card is P0's commander, neither card has moved and Retrieve is not yet exiled
+/// while P0 chooses.
+#[test]
+fn retrieve_runs_its_exile_once_after_the_whole_return() {
+    for with_commander in [false, true] {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 2, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let creature = if with_commander {
+            scenario
+                .add_creature(P0, "Caelorna, Coral Tyrant", 0, 8)
+                .commander()
+                .id()
+        } else {
+            scenario
+                .add_creature_to_graveyard(P0, "Runeclaw Bear", 2, 2)
+                .id()
+        };
+        let forest = scenario.add_land_to_graveyard(P0, "Forest").id();
+        let murder = free_spell(&mut scenario, "Murder", true, MURDER);
+        let retrieve = free_spell(&mut scenario, "Retrieve", false, RETRIEVE);
+        let mut runner = scenario.build();
+        if with_commander {
+            // CR 903.9a: P0 leaves the destroyed commander in the graveyard.
+            runner.cast(murder).target_object(creature).resolve();
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::CommanderZoneChoice { player: P0, .. }
+            ));
+            runner
+                .act(GameAction::DecideOptionalEffect { accept: false })
+                .expect("P0 leaves the commander in the graveyard");
+        }
+        assert_eq!(zone(&runner, creature), Zone::Graveyard);
+
+        let outcome = runner
+            .cast(retrieve)
+            .target_objects(&[creature, forest])
+            .resolve();
+        let mut events = outcome.events().to_vec();
+        if with_commander {
+            assert_eq!(asked_commander(&runner), (P0, creature));
+            for id in [creature, forest] {
+                assert_eq!(zone(&runner, id), Zone::Graveyard, "{id:?} has not moved");
+            }
+            assert_eq!(moves_to(&events, retrieve, Zone::Exile), 0);
+            events.extend(answer_commander(&mut runner, "Put into hand"));
+        }
+
+        assert_resolved(&runner);
+        for id in [creature, forest] {
+            assert_eq!(
+                moves_to(&events, id, Zone::Hand),
+                1,
+                "{id:?} is returned once"
+            );
+            assert_eq!(zone(&runner, id), Zone::Hand);
+        }
+        assert_eq!(
+            moves_to(&events, retrieve, Zone::Exile),
+            1,
+            "with_commander={with_commander}: Retrieve is exiled once"
+        );
+        assert_eq!(zone(&runner, retrieve), Zone::Exile);
     }
 }

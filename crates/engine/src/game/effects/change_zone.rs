@@ -3730,6 +3730,62 @@ pub(crate) fn change_zone_member_requests(
         .collect()
 }
 
+/// CR 608.2b + CR 400.7: the moves of one `ChangeZone { destination: Hand }` slot
+/// of a joined return (`bounce::prepare_joined_return_run`), with the values
+/// [`resolve_with_arrivals`] passes for a move to a hand. The entry and library
+/// fields of the effect do not apply to that destination. An object that can no
+/// longer make the move contributes none.
+pub(super) fn return_to_hand_slot_requests(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Vec<crate::game::zone_pipeline::ZoneMoveRequest> {
+    let Effect::ChangeZone {
+        origin,
+        destination: Zone::Hand,
+        target,
+        ..
+    } = &ability.effect
+    else {
+        return Vec::new();
+    };
+    let expected_origin = expected_move_origin(state, *origin, target);
+    let filter_controller =
+        crate::game::effects::controller_for_relative_filter(state, ability, target);
+    let performer = instruction_performer(state, ability, filter_controller);
+    let tracking = if crate::game::exile_links::should_track_exiled_by_source(
+        state,
+        ability.source_id,
+        ability,
+    ) {
+        ZoneDeliveryExileTracking::TrackBySource
+    } else {
+        ZoneDeliveryExileTracking::None
+    };
+    bound_move_members(state, ability, target)
+        .into_iter()
+        .filter(|&id| !zone_move_member_cannot_move(state, id, expected_origin))
+        .map(|id| {
+            let mut request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
+                id,
+                Zone::Hand,
+                ability.source_id,
+            )
+            .actors(crate::game::zone_pipeline::MoveActors {
+                performed_by: Some(performer),
+                ownership_actor: Some(ability.controller),
+            });
+            // Read only when a replacement sends the card to exile instead.
+            request.exile_links = crate::game::zone_pipeline::ExileLinkSpec {
+                duration: None,
+                controller: Some(ability.controller),
+                tracking,
+            };
+            request.face_down_in_exile = ability.context.face_down_in_exile;
+            request
+        })
+        .collect()
+}
+
 /// CR 401.4: Group object ids by owner in APNAP order for per-owner library
 /// arrangement prompts.
 pub(crate) fn group_object_ids_by_owner_apnap(
