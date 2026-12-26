@@ -206,6 +206,9 @@ fn card_instance_from_entry(
         colors: card_colors(db, entry),
         cmc: u8::try_from(entry.off_stack_mana_value()).unwrap_or(u8::MAX),
         type_line: type_line(entry.off_stack_card_type()),
+        land_kind: Some(crate::workspace::land_kind_for_card_type(
+            entry.off_stack_card_type(),
+        )),
         draft_effect: face
             .oracle_text
             .as_deref()
@@ -424,6 +427,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();
@@ -719,5 +723,143 @@ mod tests {
             &errors[0],
             CubeImportError::UnknownCard { name } if name == "Not A Card"
         ));
+    }
+
+    /// CR 205.4c: the pool a cube host publishes to a guest who drafted Barry's
+    /// Land, Snow-Covered Wastes and Savannah, made by the real import, draft
+    /// and view projection. The client feeds this recorded view through the
+    /// draft wire to a guest without card data (`LimitedDeckBuilder.test.tsx`),
+    /// so a classification lost here or on the way fails a test.
+    ///
+    /// Re-record with `UPDATE_WIRE_GOLDEN=1`.
+    #[test]
+    fn a_cube_guests_published_pool_carries_each_land_classification() {
+        use engine::types::player::PlayerId;
+
+        use crate::session::apply;
+        use crate::types::{DeckAddableCardPolicy, DraftAction, DraftSeat, DraftStatus};
+
+        let land = |name: &str, supertypes: &[&str], subtypes: &[&str], text: &str| {
+            serde_json::json!({
+                "name": name,
+                "mana_cost": { "type": "NoCost" },
+                "card_type": {
+                    "supertypes": supertypes, "core_types": ["Land"], "subtypes": subtypes,
+                },
+                "power": null, "toughness": null, "loyalty": null, "defense": null,
+                "oracle_text": text, "non_ability_text": null, "flavor_name": null,
+                "keywords": [], "abilities": [], "triggers": [], "static_abilities": [],
+                "replacements": [], "color_override": null, "legalities": {}
+            })
+        };
+        let db = CardDatabase::from_json_str(
+            &serde_json::json!({
+                "barry's land": land("Barry's Land", &["Basic"], &["Cloud"], "{T}: Add {C}."),
+                "snow-covered wastes":
+                    land("Snow-Covered Wastes", &["Basic", "Snow"], &[], "{T}: Add {C}."),
+                "savannah": land("Savannah", &[], &["Forest", "Plains"], "({T}: Add {G} or {W}.)"),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let entries = parse_cube_list("2 Barry's Land\n2 Snow-Covered Wastes\n2 Savannah").unwrap();
+        let source = CubePackSource::new(cube_cards_from_entries(&entries, &db).unwrap());
+        let config = DraftConfig {
+            flow: crate::types::DraftFlow::LegacyBarrier,
+            selection_policy: crate::types::DraftSelectionPolicy::default(),
+            clock_policy: crate::types::DraftClockPolicy::default(),
+            source: DraftSource::Cube {
+                id: "cube".to_string(),
+                name: "Cube".to_string(),
+            },
+            set_code: "cube".to_string(),
+            kind: DraftKind::Premier,
+            pod_size: 2,
+            cards_per_pack: 3,
+            pack_count: 1,
+            min_deck_size: 3,
+            addable_cards: DeckAddableCards {
+                policy: DeckAddableCardPolicy::CustomOnly,
+                custom: vec!["Island".to_string()],
+            },
+            rng_seed: 1,
+            tournament_format: TournamentFormat::Swiss,
+            pod_policy: PodPolicy::Competitive,
+            spectator_visibility: SpectatorVisibility::Public,
+        };
+        let seats = (0..2)
+            .map(|seat| DraftSeat::Human {
+                player_id: PlayerId(seat),
+                display_name: format!("Player {seat}"),
+            })
+            .collect();
+        let mut session = DraftSession::new(config, seats, "cube-guest".to_string());
+        apply(&mut session, DraftAction::StartDraft, Some(&source)).unwrap();
+        // The guest (seat 1) takes a land it does not hold yet, and the host
+        // (seat 0) one the guest already holds, so the guest gets all three.
+        for _ in 0..3 {
+            for seat in [1, 0] {
+                let guest_holds: HashSet<&str> = session.pools[1]
+                    .iter()
+                    .map(|card| card.name.as_str())
+                    .collect();
+                let pack = &session.current_pack[usize::from(seat)].as_ref().unwrap().0;
+                let picked = pack
+                    .iter()
+                    .find(|card| guest_holds.contains(card.name.as_str()) == (seat == 0))
+                    .unwrap_or(&pack[0])
+                    .instance_id
+                    .clone();
+                let pick = DraftAction::Pick {
+                    seat,
+                    card_instance_ids: vec![picked],
+                };
+                apply(&mut session, pick, None).unwrap();
+            }
+        }
+        assert_eq!(session.status, DraftStatus::Deckbuilding);
+
+        let view = serde_json::to_value(crate::view::filter_for_player(&session, 1)).unwrap();
+        let mut kinds: Vec<(&str, &str)> = view["pool"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|card| {
+                (
+                    card["name"].as_str().unwrap(),
+                    card["land_kind"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        kinds.sort_unstable();
+        assert_eq!(
+            kinds,
+            [
+                ("Barry's Land", "basic"),
+                ("Savannah", "nonbasic"),
+                ("Snow-Covered Wastes", "basic"),
+            ]
+        );
+
+        let published = serde_json::json!({
+            "pool": view["pool"],
+            "addable_cards": view["addable_cards"],
+        });
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../client/src/test/fixtures/cube-guest-lands-view.json"
+        );
+        if std::env::var_os("UPDATE_WIRE_GOLDEN").is_some() {
+            let text = serde_json::to_string_pretty(&published).unwrap();
+            std::fs::write(path, format!("{text}\n")).expect("write the cube guest view golden");
+        }
+        let committed: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(path).expect("committed cube guest view golden"),
+        )
+        .unwrap();
+        assert_eq!(
+            published, committed,
+            "the client's cube guest view golden drifted; re-run with UPDATE_WIRE_GOLDEN=1"
+        );
     }
 }
