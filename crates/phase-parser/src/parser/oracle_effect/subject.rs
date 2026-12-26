@@ -6655,9 +6655,6 @@ fn build_pt_choice_clause(
     })
 }
 
-/// Continuous-clause builder. Unstated durations default to Permanent at four
-/// keyword-driven arms: Suspend, in-addition-to-types, Licid attachable
-/// subtypes, and pure `GrantTrigger` grants (CR 611.2a).
 /// "<population> get|have|gain <G0> if it has <quality 0>, …" as a resolving effect
 /// (Akroma, Vision of Ixidor): one definition per grant, its quality in the affected
 /// filter.
@@ -6716,6 +6713,9 @@ fn build_recipient_qualified_grant_clause(
     })
 }
 
+/// Continuous-clause builder. Unstated durations default to Permanent at four
+/// keyword-driven arms: Suspend, in-addition-to-types, Licid attachable
+/// subtypes, and pure `GrantTrigger` grants (CR 611.2a).
 fn build_continuous_clause(
     application: SubjectApplication,
     predicate: &str,

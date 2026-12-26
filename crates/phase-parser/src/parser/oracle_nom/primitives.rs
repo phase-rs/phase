@@ -817,10 +817,11 @@ pub fn parse_keyword_name(input: &str) -> OracleResult<'_, &str> {
 }
 
 /// A bare keyword name read as a presence test, "[object] has <keyword>".
-/// CR 702.11e, CR 702.16a, CR 702.124n: any variant of the named keyword counts.
+/// CR 702.11e, CR 702.16a, CR 702.124n: variants sharing the keyword's kind count.
+/// Trample over planeswalkers (CR 702.19c) has a separate kind and does not.
 pub(crate) fn parse_keyword_presence_kind(input: &str) -> OracleResult<'_, KeywordKind> {
-    // Neither bare word reads through `Keyword::from_str` as its own kind, and
-    // "partner" is deliberately absent from `KEYWORDS`.
+    // `Keyword::from_str` reads bare "protection" as `Unknown`, and "partner" is
+    // deliberately absent from `KEYWORDS`.
     let bare: OracleResult<'_, KeywordKind> = terminated(
         alt((
             value(KeywordKind::Protection, tag("protection")),
