@@ -850,11 +850,7 @@
       "view": "查看套牌",
       "done": "完成"
     },
-    "picks": {
-      "label": "你的选牌",
-      "pending": "正在读取你的选牌…",
-      "unavailable": "选牌统计不可用。"
-    },
+    "picks": { "label": "你的选牌", "pending": "正在读取你的选牌…", "unavailable": "选牌统计不可用。" },
     "stacks": {
       "rail": "套牌概览",
       "otherLands": "其他地"
