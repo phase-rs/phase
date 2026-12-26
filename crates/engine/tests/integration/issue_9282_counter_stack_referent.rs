@@ -16,8 +16,8 @@ use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
-    ActionResult, CastOfferKind, CastPaymentMode, PersistedGameState, PersistedRestoreError,
-    ShardChoice, StackEntryKind, WaitingFor,
+    ActionResult, CastOfferKind, CastPaymentMode, PersistedGameState, ShardChoice, StackEntryKind,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::log::{GameLogEntry, LogSegment};
@@ -1886,29 +1886,29 @@ fn age_targeters(value: &mut serde_json::Value, shape: LegacyTargeter) -> usize 
 }
 
 /// Save the game as an older version wrote its targeting events, and restore it.
-fn restore_aged(
-    runner: &GameRunner,
-    shape: LegacyTargeter,
-) -> Result<GameRunner, PersistedRestoreError> {
+fn restore_aged(runner: &GameRunner, shape: LegacyTargeter) -> Result<GameRunner, String> {
     let mut wire = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
         .expect("the game saves");
     assert!(
         age_targeters(&mut wire, shape) > 0,
         "a targeting event aged"
     );
-    serde_json::from_value::<PersistedGameState>(wire)
-        .expect("the save decodes")
-        .into_game_state()
-        .map(GameRunner::from_state)
+    load(wire)
 }
 
-fn assert_refused_as_unnamed(result: Result<GameRunner, PersistedRestoreError>) {
+/// Load a save: the oldest versions' are refused as they are decoded, the
+/// others' as they are restored.
+fn load(save: serde_json::Value) -> Result<GameRunner, String> {
+    serde_json::from_value::<PersistedGameState>(save)
+        .map_err(|error| error.to_string())?
+        .into_game_state()
+        .map(GameRunner::from_state)
+        .map_err(|error| error.to_string())
+}
+
+fn assert_refused_as_unnamed(result: Result<GameRunner, String>) {
     let error = result.err().expect("the save is refused");
-    assert!(
-        matches!(&error, PersistedRestoreError::UnsupportedStackObject(reason)
-            if reason.contains("did not record which one it was")),
-        "{error:?}"
-    );
+    assert!(error.contains("did not record which one it was"), "{error}");
 }
 
 /// P0 has cast Ulamog, the Infinite Gyre, its cast trigger targeting Adrix and
@@ -2045,13 +2045,26 @@ fn an_older_save_does_not_bind_ward_to_a_later_activation() {
     assert_refused_as_unnamed(restore_aged(&board.runner, LegacyTargeter::Absent));
 }
 
-/// Removes both departure tables from a v0.149.0 fixture to exercise the
-/// missing-history fallback. v0.133.0 recorded departed activated abilities
-/// but did not record departed triggered abilities.
+/// The last resolution wire version with a writer that did not record every
+/// ability that left the stack without resolving.
+const PARTIAL_HISTORY_WIRE_VERSION: u64 = 16;
+
+/// `save` as a version that recorded no departed abilities would have written it.
 fn without_departure_records(mut save: serde_json::Value) -> serde_json::Value {
     let state = save["state"].as_object_mut().expect("a saved state");
     state.remove("departed_activated_abilities");
     state.remove("departed_triggered_abilities");
+    state.insert(
+        "resolution_state_version".into(),
+        PARTIAL_HISTORY_WIRE_VERSION.into(),
+    );
+    save
+}
+
+/// `save` after one more ability was put on the stack and left it.
+fn with_a_departed_later_ability(mut save: serde_json::Value) -> serde_json::Value {
+    let next = &mut save["state"]["next_object_id"];
+    *next = (next.as_u64().expect("the next object id") + 1).into();
     save
 }
 
@@ -2090,12 +2103,74 @@ fn the_released_v0_149_save_does_not_bind_ward_to_the_activation_already_paid_fo
         "the departed activation no longer declares the warded permanent"
     );
     for save in [save.clone(), without_departure_records(save)] {
-        let restored = serde_json::from_value::<PersistedGameState>(save)
-            .expect("the save decodes")
-            .into_game_state()
-            .map(GameRunner::from_state);
-        assert_refused_as_unnamed(restored);
+        assert_refused_as_unnamed(load(save));
     }
+}
+
+/// Saves the released v0.133.0 engine wrote. Wastescape Battlemage's return
+/// trigger targeted Patchwork Automaton and was countered, which that version
+/// did not record. Its exile trigger, which targeted Ornithopter, was then moved
+/// onto the Automaton, which put no second ward trigger on the stack. Nothing in
+/// the save says that the exile trigger is not what the waiting ward trigger
+/// means, so it is refused, whether ward waits on the stack or is asking for its
+/// payment. Provenance: `battlemage_ward_v0_133.provenance`.
+#[test]
+fn the_released_v0_133_saves_do_not_bind_ward_to_a_trigger_moved_onto_the_permanent() {
+    let (automaton, return_trigger, exile_trigger) = (2, 6, 7);
+    for (save, prompt) in [
+        (
+            include_str!("../fixtures/battlemage_ward_waiting_v0_133.json"),
+            "Priority",
+        ),
+        (
+            include_str!("../fixtures/battlemage_ward_paying_v0_133.json"),
+            "UnlessPayment",
+        ),
+    ] {
+        let save: serde_json::Value = serde_json::from_str(save).expect("JSON");
+        let state = &save["state"];
+        assert_eq!(
+            state["resolution_state_version"],
+            PARTIAL_HISTORY_WIRE_VERSION
+        );
+        assert_eq!(state["waiting_for"]["type"], prompt);
+        assert!(state.get("departed_triggered_abilities").is_none());
+        let stack = state["stack"].as_array().expect("the stack");
+        assert!(stack.iter().all(|entry| entry["id"] != return_trigger));
+        let exiles = stack
+            .iter()
+            .find(|entry| entry["id"] == exile_trigger)
+            .expect("the exile trigger is on the stack");
+        assert_eq!(
+            exiles["kind"]["data"]["ability"]["targets"],
+            serde_json::json!([{ "Object": automaton }])
+        );
+        assert_refused_as_unnamed(load(save));
+    }
+}
+
+/// What proves the targeting entry depends on what the writer recorded. A
+/// version that recorded every departed ability shows that none from Walking
+/// Ballista left. For an older one, any lost ability could have been the one
+/// that targeted, so only a save in which none was lost loads.
+#[test]
+fn an_older_save_loads_only_if_its_own_history_proves_the_targeting_ability() {
+    let save: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/ballista_ward_once_v0_149.json"))
+            .expect("JSON");
+    for proven in [
+        save.clone(),
+        with_a_departed_later_ability(save.clone()),
+        without_departure_records(save.clone()),
+    ] {
+        let mut runner = load(proven).expect("the save restores");
+        let activation = runner.state().stack[0].id;
+        let trace = decline_ward(&mut runner, P0);
+        assert_eq!(trace.countered(), vec![activation]);
+    }
+    assert_refused_as_unnamed(load(without_departure_records(
+        with_a_departed_later_ability(save),
+    )));
 }
 
 /// The same position in three players, saved with ward waiting on the stack and

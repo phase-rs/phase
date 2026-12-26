@@ -40,8 +40,11 @@ created card definitions.
   establishes it, and refuses the save when a trigger that counters "that spell
   or ability" (ward) is left without one, for example because another ability of
   the same source may have targeted and left the stack
-  (`GameState::restore_or_refuse_legacy_targeting_events`). The same step
-  handles the older events that carry no targeter at all.
+  (`GameState::restore_or_refuse_legacy_targeting_events`). Resolution wire
+  versions up to 16 did not all record a triggered ability that left the stack,
+  so the wire decoder refuses such a save unless no ability has left it
+  (`GameState::refuse_unproven_legacy_targeting_events`). The same steps handle
+  the older events that carry no targeter at all.
 - **Added in:** 0.150.0.
 - **Removal trigger:** the compile-time check fails after 0.164.x.
 - **Source:** `crates/phase-ast/src/types/ability.rs`

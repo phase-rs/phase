@@ -27813,15 +27813,20 @@ impl GameState {
         Ok(())
     }
 
-    /// CR 702.21a + CR 113.7a: a save from before `BecomesTarget` recorded which
-    /// stack entry targeted names an ability only by its source. Name the entry
-    /// where the saved stack establishes it, and refuse the save when a trigger
-    /// that counters "that spell or ability" (ward) is left without one.
-    fn restore_or_refuse_legacy_targeting_events(&mut self) -> Result<(), PersistedRestoreError> {
+    /// CR 702.21a + CR 113.7a: refuse a save from before `BecomesTarget` recorded
+    /// which stack entry targeted when a trigger that counters "that spell or
+    /// ability" (ward) is waiting and the save does not prove which entry it
+    /// means. What counts as proof depends on `history`, so the wire decoder,
+    /// which alone knows the version that wrote the save, runs this with
+    /// [`DepartureHistory::Partial`] for the versions that need it.
+    pub(crate) fn refuse_unproven_legacy_targeting_events(
+        &self,
+        history: DepartureHistory,
+    ) -> Result<(), PersistedRestoreError> {
         let ambiguous = |ability: &ResolvedAbility, event: Option<&GameEvent>| {
             counters_the_targeting_entry(ability)
                 && event.is_some_and(|event| {
-                    self.legacy_targeting_entry(event) == LegacyTargetingEntry::Ambiguous
+                    self.legacy_targeting_entry(event, history) == LegacyTargetingEntry::Ambiguous
                 })
         };
         let on_stack = self
@@ -27875,6 +27880,16 @@ impl GameState {
                 "a trigger that counters the spell or ability that targeted a permanent was saved by an older version that did not record which one it was",
             ));
         }
+        Ok(())
+    }
+
+    /// Name the stack entry in each `BecomesTarget` event of an older save, or
+    /// refuse the save. See [`Self::refuse_unproven_legacy_targeting_events`].
+    fn restore_or_refuse_legacy_targeting_events(&mut self) -> Result<(), PersistedRestoreError> {
+        // The decoder already refused a save whose version recorded departures
+        // only in part and which does not prove the entry without them.
+        let history = DepartureHistory::Complete;
+        self.refuse_unproven_legacy_targeting_events(history)?;
 
         let mut unnamed = Vec::new();
         let mut collect = |event: &GameEvent| {
@@ -27885,7 +27900,7 @@ impl GameState {
         self.for_each_trigger_event_carrier(&mut collect);
         let named: Vec<(GameEvent, Targeter)> = unnamed
             .into_iter()
-            .filter_map(|event| match self.legacy_targeting_entry(&event) {
+            .filter_map(|event| match self.legacy_targeting_entry(&event, history) {
                 LegacyTargetingEntry::Ability(ability) => Some((event, Targeter::Ability(ability))),
                 LegacyTargetingEntry::AsRecorded | LegacyTargetingEntry::Ambiguous => None,
             })
@@ -27939,25 +27954,27 @@ impl GameState {
         })
     }
 
-    /// Whether an object id minted after `id` names neither an object nor a stack
+    /// Whether an object id was minted that names neither an object nor a stack
     /// entry any more, as an ability's does once it has left the stack.
-    fn has_lost_an_id_minted_after(&self, id: ObjectId) -> bool {
-        (id.0.saturating_add(1)..self.next_object_id)
-            .map(ObjectId)
-            .any(|later| {
-                !self.objects.contains_key(&later)
-                    && !self
-                        .stack
-                        .iter()
-                        .chain(&self.resolving_stack_entry)
-                        .any(|entry| entry.id == later)
-            })
+    fn has_lost_a_minted_id(&self) -> bool {
+        (1..self.next_object_id).map(ObjectId).any(|id| {
+            !self.objects.contains_key(&id)
+                && !self
+                    .stack
+                    .iter()
+                    .chain(&self.resolving_stack_entry)
+                    .any(|entry| entry.id == id)
+        })
     }
 
     /// What the saved stack says about the entry that targeted, for a
     /// `BecomesTarget` event that does not name it. See
     /// [`Self::restore_or_refuse_legacy_targeting_events`].
-    fn legacy_targeting_entry(&self, event: &GameEvent) -> LegacyTargetingEntry {
+    fn legacy_targeting_entry(
+        &self,
+        event: &GameEvent,
+        history: DepartureHistory,
+    ) -> LegacyTargetingEntry {
         use crate::game::ability_utils::declared_targets_in_chain;
         if !is_unnamed_targeting_event(event) {
             return LegacyTargetingEntry::AsRecorded;
@@ -28005,25 +28022,33 @@ impl GameState {
             (Some(only), None) => only,
             (Some(_), Some(_)) => return LegacyTargetingEntry::Ambiguous,
         };
-        // Any other origin has left the stack. A recorded departure counts
-        // whatever it declares, because its target can have changed since it
-        // targeted (CR 115.7a). Versions before 0.134.0 did not record every
-        // departure, but each ability entry has an id of its own, so an origin
-        // placed after `entry` left an id that nothing in the save holds. So
-        // did one placed before it: `entry` set off a ward trigger too, which
-        // has either left the stack or is another reader below.
-        // A spell keeps its card's id, which says nothing about when it was
-        // cast. It needs no such check: the one printed spell with both a target
-        // and a targeting cast trigger, Supernatural Rescue, targets its
-        // caster's own creature, so it does not declare an opponent's.
+        // `entry` targeted unless another origin has left the stack. That origin
+        // was below its ward trigger, which still waits, so it did not resolve:
+        // it was countered or left with its controller. A complete history
+        // records it, and the record counts whatever it declares, because its
+        // target can have changed since it targeted (CR 115.7a).
+        // A partial history can lack it, and what `entry` declares now proves
+        // nothing, because its target can have changed too. But every ability
+        // entry has an id of its own, so an origin that left also left an id
+        // that nothing in the save holds. Only a save without such an id shows
+        // that no ability has left.
+        // A spell keeps its card's id and needs no such check: the one printed
+        // spell with both a target and a targeting cast trigger, Supernatural
+        // Rescue, targets its caster's own creature, so it does not declare an
+        // opponent's.
         let mut contradicted = !declared(entry).contains(target)
             || self
                 .departed_activated_abilities
                 .values()
                 .chain(self.departed_triggered_abilities.values())
                 .any(is_candidate)
-            || (!matches!(entry.kind, StackEntryKind::Spell { .. })
-                && self.has_lost_an_id_minted_after(entry.id));
+            || match history {
+                DepartureHistory::Complete => false,
+                DepartureHistory::Partial => {
+                    !matches!(entry.kind, StackEntryKind::Spell { .. })
+                        && self.has_lost_a_minted_id()
+                }
+            };
         // CR 603.3: a trigger is put on the stack above what caused it, so an
         // entry above the trigger is a later one, and two triggers of one
         // permanent can stand for two abilities, one of which has left.
@@ -44769,6 +44794,16 @@ fn validate_restored_attack_authority(
         }
     };
     visit_suspended_chains(state, &mut suspended)
+}
+
+/// Whether the version that wrote a save recorded every ability that left the
+/// stack without resolving (`departed_activated_abilities` and
+/// `departed_triggered_abilities`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DepartureHistory {
+    Complete,
+    /// It recorded none, or only activated abilities.
+    Partial,
 }
 
 /// What a save says about the stack entry an unnamed `BecomesTarget` event
