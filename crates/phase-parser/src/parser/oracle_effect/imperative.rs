@@ -7481,10 +7481,10 @@ fn try_parse_choose_from_zone(lower: &str, ctx: &mut ParseContext) -> Option<Cho
 
     // The post-zone suffix ("with mana value 3 or greater") is an optional
     // search-filter restriction. `parse_search_filter`'s suffix dispatch is
-    // strict: an unmodeled clause ("without blitz", "that hasn't been chosen")
-    // emits a `search-filter-suffix unmatched` TargetFallback diagnostic. Probe
-    // the prefix+suffix on a throwaway context first; only fold the suffix into
-    // the real parse when it classifies cleanly. An unmodeled suffix is dropped
+    // strict: an unmodeled clause ("that hasn't been chosen") emits a
+    // `search-filter-suffix unmatched` TargetFallback diagnostic. Probe the
+    // prefix+suffix on a throwaway context first; only fold the suffix into the
+    // real parse when it classifies cleanly. An unmodeled suffix is dropped
     // (the type filter still parses) rather than surfacing a false regression.
     let bare_filter_text = strip_choose_article(filter_prefix.trim())?.to_string();
     let suffix = zone_suffix.trim();
@@ -30209,19 +30209,16 @@ mod tests {
         }
     }
 
-    /// D-09 regression: Riveteers Provocateur's "choose a creature card in your
-    /// hand without blitz" has an unmodeled post-zone restriction ("without
-    /// blitz"). The bare type filter (`Creature`) must still parse, but the
-    /// unparseable suffix must NOT be force-fed to the strict search-filter
-    /// suffix dispatch — doing so emits a `search-filter-suffix unmatched`
-    /// TargetFallback diagnostic, which trips the parser-diagnostic ratchet.
+    /// CR 702.1d: Riveteers Provocateur's "without blitz" excludes every card
+    /// with a blitz ability, whatever its cost. The card is digital only; the
+    /// nearest printed "without [keyword]" choice is Mudslide's "tapped creatures
+    /// without flying they control".
     #[test]
-    fn parse_choose_creature_card_with_unmodeled_post_zone_suffix_emits_no_diagnostic() {
+    fn parse_choose_creature_card_without_blitz_uses_keyword_kind_filter() {
         let text = "choose a creature card in your hand without blitz";
         let lower = text.to_lowercase();
         let mut ctx = ParseContext::default();
-        let result = parse_choose_ast(text, &lower, &mut ctx);
-        match result {
+        match parse_choose_ast(text, &lower, &mut ctx) {
             Some(ChooseImperativeAst::FromZone {
                 zones,
                 zone_owner,
@@ -30234,6 +30231,53 @@ mod tests {
                     panic!("expected Typed creature filter, got {filter:?}");
                 };
                 assert!(tf.type_filters.contains(&TypeFilter::Creature));
+                assert!(tf.properties.contains(&FilterProp::WithoutKeywordKind {
+                    value: KeywordKind::Blitz,
+                }));
+            }
+            other => panic!("Expected FromZone, got {other:?}"),
+        }
+        assert!(ctx.diagnostics.is_empty(), "got {:?}", ctx.diagnostics);
+    }
+
+    /// D-09 regression: The Sabertooth Wizard's "whose name begins with "The.""
+    /// is an unmodeled post-zone restriction. The bare type filter must still
+    /// parse, but the unparseable suffix must NOT be force-fed to the strict
+    /// search-filter suffix dispatch — doing so emits a `search-filter-suffix
+    /// unmatched` TargetFallback diagnostic, which trips the parser-diagnostic
+    /// ratchet.
+    #[test]
+    fn parse_choose_creature_card_with_unmodeled_post_zone_suffix_emits_no_diagnostic() {
+        let text = "choose a creature or planeswalker card in your graveyard whose name begins with \"The.\"";
+        let lower = text.to_lowercase();
+        let mut ctx = ParseContext::default();
+        let result = parse_choose_ast(text, &lower, &mut ctx);
+        match result {
+            Some(ChooseImperativeAst::FromZone {
+                zones,
+                zone_owner,
+                filter,
+                ..
+            }) => {
+                assert_eq!(zones, vec![Zone::Graveyard]);
+                assert_eq!(zone_owner, ZoneOwner::Controller);
+                // The fallback parses the bare phrase alone: the suffix leaves no
+                // name property behind.
+                let mut bare_ctx = ParseContext::default();
+                let bare = super::super::search::parse_search_filter(
+                    "creature or planeswalker card",
+                    &mut bare_ctx,
+                );
+                assert_eq!(filter, bare);
+                assert_eq!(
+                    filter,
+                    TargetFilter::Or {
+                        filters: vec![
+                            TargetFilter::Typed(TypedFilter::creature()),
+                            TargetFilter::Typed(TypedFilter::new(TypeFilter::Planeswalker)),
+                        ],
+                    }
+                );
             }
             other => panic!("Expected FromZone, got {other:?}"),
         }

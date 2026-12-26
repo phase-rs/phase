@@ -168,7 +168,6 @@ per-player target announcement.
 - Begin Anew
 - Behold the Sinister Six!
 - Benalish Missionary
-- Blade of the Swarm
 - Bladegriff Prototype
 - Bladehold War-Whip
 - Blinding Fog
@@ -411,7 +410,6 @@ per-player target announcement.
 - Iterative Analysis
 - Ivorytusk Fortress
 - Jabari's Influence
-- Jacob Frye
 - Jasmine Seer
 - Jermane, Pride of the Circus
 - Joraga Auxiliary
@@ -535,7 +533,6 @@ per-player target announcement.
 - Pale Wayfarer
 - Paradise Plume
 - Paradox Surveyor
-- Parallax Inhibitor
 - Park Re-Entry
 - Penumbra Umbra
 - Pestilent Cauldron
@@ -1512,6 +1509,7 @@ per-player target announcement.
 - Illuna, Apex of Wishes
 - Illusory Gains
 - Iridescent Drake
+- Jacob Frye
 - Jaded Response
 - Jetsam
 - Join Forces
