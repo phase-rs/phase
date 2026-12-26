@@ -938,7 +938,7 @@ export function DraftPage() {
               onAutoSuggestDeck: () => useDraftStore.getState().autoSuggestDeck(),
               onAutoSuggestLands: () => useDraftStore.getState().autoSuggestLands(),
               onSubmitDeck: (commanders, companion) => useDraftStore.getState().submitDeck(commanders, companion),
-              // CR 702.139a: a reopened deck keeps the companion it was submitted with.
+              // Preselect the companion from the last accepted submission.
               initialCompanion: draftView.submitted_companion,
               // A Sealed event opens its boosters and drafts nothing.
               loadPickLog: draftView.distribution === "AllAtOnce"
