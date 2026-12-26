@@ -21367,3 +21367,66 @@ fn a_tracked_set_of_tokens_made_each_combat_is_compared_as_the_set_it_replaces()
     }
     assert!(!frames_certify(&lasting));
 }
+
+/// Passes and answers, targeting Basking Broodscale and accepting its "may", until the next
+/// priority after one more Eldrazi Spawn is made.
+fn broodscale_repetition(runner: &mut GameRunner, broodscale: ObjectId) -> GameState {
+    let spawns = |state: &GameState| {
+        tokens(state, P0)
+            .into_iter()
+            .filter(|id| state.objects[id].name != "Food")
+            .count()
+    };
+    let before = spawns(runner.state());
+    for _ in 0..40 {
+        let state = runner.state();
+        match &state.waiting_for {
+            WaitingFor::Priority { .. } if spawns(state) > before => return state.clone(),
+            WaitingFor::Priority { .. } => act(runner, GameAction::PassPriority),
+            _ => answer(runner, &|action| {
+                2 * names(&[broodscale])(action)
+                    + i32::from(matches!(
+                        action,
+                        GameAction::DecideOptionalEffect { accept: true }
+                    ))
+            }),
+        }
+    }
+    panic!("no Eldrazi Spawn was made");
+}
+
+/// CR 732.2a: Rosie Cotton of South Lane's "Whenever you create a token, put a +1/+1 counter on
+/// target creature you control other than Rosie Cotton" on Basking Broodscale, whose "Whenever one
+/// or more +1/+1 counters are put on this creature, you may create a 0/1 colorless Eldrazi Spawn
+/// creature token" makes one Spawn a repetition, so its two pairs show the growth constant; pairs
+/// making one Spawn and then two do not, and the grown Spawn's refusal stands.
+#[test]
+fn a_growth_not_shown_constant_keeps_its_grown_object_refusal() {
+    let Some(db) = shared_card_db() else { return };
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let broodscale = sc.add_real_card(P0, "Basking Broodscale", Zone::Battlefield, db);
+    let rosie = sc.add_real_card(P0, "Rosie Cotton of South Lane", Zone::Hand, db);
+    for _ in 0..3 {
+        sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let mut runner = sc.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Off;
+    cast(&mut runner, rosie, vec![], CastPaymentMode::Auto);
+    let [s1, s2, s3, s4] = [(); 4].map(|_| broodscale_repetition(&mut runner, broodscale));
+    let constant = certify_object_growth_frames_for_tests([&s1, &s2, &s3], &[], P0);
+    assert_eq!(
+        constant,
+        ObjectGrowthVerdict::FodderGrowth([vec![], vec![]]),
+        "one Spawn a repetition"
+    );
+    let ObjectGrowthVerdict::FodderGrowth([first, _]) =
+        certify_object_growth_frames_for_tests([&s1, &s2, &s4], &[], P0)
+    else {
+        panic!("a fodder verdict");
+    };
+    assert!(
+        first.contains(&FodderCoverRefusal::GrownNotInert),
+        "{first:?}"
+    );
+}

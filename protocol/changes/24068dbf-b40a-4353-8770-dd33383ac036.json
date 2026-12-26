@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "PeriodItem gains its replay-absent floor inside ConfirmedPeriod, which WaitingFor::LoopShortcut carries"
+}

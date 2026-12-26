@@ -90,6 +90,26 @@ zcat "$VARIANTS" | jq --slurpfile seeds "$seeds" \
       | map({cards: .[0].cards, families: (map(.families[]) | unique)})
     }
 ' > "$out"
+
+# The seed-class corpus test reads the tracked file, so a refresh may not shrink what it requires:
+# no seed name, and no class (a non-commander seed's role with a family of a combo it is in, by
+# front face).
+dropped=$(jq -r --slurpfile new "$out" '
+  def front: split(" // ")[0];
+  def classes:
+    (.seeds | map({key: (.name | front), value: .role}) | from_entries) as $role
+    | [.combos[] | .families as $families
+        | [.cards[] | front | $role[.] // empty | select(. != "commander")] | unique[]
+        | . as $r | $families[] | "\($r)/\(.)"]
+    | unique;
+  ((.seeds | map(.name)) - ($new[0].seeds | map(.name)) | map("seed: \(.)")[]),
+  ((classes - ($new[0] | classes)) | map("class: \(.)")[])
+' "$SEEDS")
+if [ -n "$dropped" ]; then
+  printf '%s\n' "$dropped" >&2
+  echo "refusing to overwrite $SEEDS: the refresh drops the members above" >&2
+  exit 1
+fi
 mv -f "$out" "$SEEDS"
 
 # Census: a DFC seed is looked up by its front face.

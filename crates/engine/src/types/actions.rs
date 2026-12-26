@@ -1,24 +1,26 @@
 use serde::{Deserialize, Serialize};
 
-use super::ability::{LibraryPosition, TargetRef};
+use super::ability::{
+    LibraryPosition, TargetRef, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef,
+};
 use super::counter::CounterType;
 use super::game_state::{
     AutoMayChoice, AutoPassRequest, CastPaymentMode, CombatDamageAssignmentMode,
     CompanionDeclaration, CounterCostChoice, CounterMoveChoice, CounterRemovalResponse,
-    LoopRecordingKey, MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PriorityPassingMode,
-    ReplacementAutoChoiceId, ShardChoice, YieldScope, YieldTarget,
+    LoopRecordingKey, MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, MayTriggerOrigin,
+    PriorityPassingMode, ReplacementAutoChoiceId, ShardChoice, YieldScope, YieldTarget,
 };
-use super::identifiers::{CardId, ObjectId};
+use super::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use super::keywords::Keyword;
-use super::mana::{ManaPipId, ManaSourceSelection, ManaType};
+use super::mana::{ManaPipId, ManaSourceSelection, ManaType, TapsForManaSelection};
 use super::match_config::DeckCardCount;
 use super::phase::Phase;
 use super::player::{PlayerCounterKind, PlayerId};
-use super::un_actions::SayPhraseReport;
+use super::un_actions::{SayPhraseReport, UnAction};
 use super::zones::Zone;
 use crate::analysis::decision_template::{
-    AnnouncementSubject, DecisionSlot, DecisionTemplate, PinnedDecision, Ranking, TargetPin,
-    TargetSchedule,
+    AnnouncementSubject, DecisionGroupKey, DecisionSlot, DecisionTemplate, PinnedDecision, Ranking,
+    TargetPin, TargetSchedule,
 };
 use crate::game::combat::AttackTarget;
 use crate::game::game_object::AttachTarget;
@@ -1566,53 +1568,6 @@ impl DebugTokenRequest {
 }
 
 impl DebugAction {
-    fn related_object_ids(&self, ids: &mut Vec<ObjectId>) {
-        match self {
-            Self::MoveToZone { object_id, .. }
-            | Self::RemoveObject { object_id }
-            | Self::Sacrifice { object_id }
-            | Self::SetBasePowerToughness { object_id, .. }
-            | Self::ModifyCounters { object_id, .. }
-            | Self::SetTapped { object_id, .. }
-            | Self::SetPrepared { object_id, .. }
-            | Self::SetController { object_id, .. }
-            | Self::SetSummoningSickness { object_id, .. }
-            | Self::SetFaceState { object_id, .. }
-            | Self::Detach { object_id }
-            | Self::GrantKeyword { object_id, .. }
-            | Self::RemoveKeyword { object_id, .. } => push_related_object_id(ids, *object_id),
-            Self::CreateCard { attach_to, .. } => {
-                if let Some(AttachTarget::Object(object_id)) = attach_to {
-                    push_related_object_id(ids, *object_id);
-                }
-            }
-            Self::Attach { object_id, target } => {
-                push_related_object_id(ids, *object_id);
-                if let AttachTarget::Object(target_id) = target {
-                    push_related_object_id(ids, *target_id);
-                }
-            }
-            Self::CreateTokenCopy { source_id, .. } => push_related_object_id(ids, *source_id),
-            Self::DrawCards { .. }
-            | Self::Mill { .. }
-            | Self::Reveal { .. }
-            | Self::ShuffleLibrary { .. }
-            | Self::Proliferate { .. }
-            | Self::SetLife { .. }
-            | Self::GainLife { .. }
-            | Self::LoseLife { .. }
-            | Self::ModifyPlayerCounters { .. }
-            | Self::ModifyEnergy { .. }
-            | Self::GivePlayerCounters { .. }
-            | Self::GiveEnergy { .. }
-            | Self::AddMana { .. }
-            | Self::SetInfiniteMana { .. }
-            | Self::SetPhase { .. }
-            | Self::RunStateBasedActions
-            | Self::CreateToken { .. } => {}
-        }
-    }
-
     /// A zero-count create request is an authorized, state-preserving no-op.
     /// The action boundary recognizes it before lifecycle/finalization work so
     /// UI count controls can submit zero without invalidating replays.
@@ -2033,104 +1988,961 @@ fn default_one() -> u32 {
     1
 }
 
-fn push_related_object_id(ids: &mut Vec<ObjectId>, object_id: ObjectId) {
-    if !ids.contains(&object_id) {
-        ids.push(object_id);
-    }
+/// One object an action names, as [`ObjectRefs::for_each_object_ref_mut`] yields it.
+pub(crate) enum ObjectRefMut<'a> {
+    /// The incarnation pinned for the named object, yielded before that object's `Id`.
+    Incarnation(ObjectId, &'a mut u64),
+    Id(&'a mut ObjectId),
 }
 
-fn push_target_ref(ids: &mut Vec<ObjectId>, target: &TargetRef) {
-    if let TargetRef::Object(object_id) = target {
-        push_related_object_id(ids, *object_id);
-    }
+/// The object-naming authority: every object an action names, in payload order. Destructuring
+/// is exhaustive, so a new variant or field fails to compile until classified; a field bound `_`
+/// names no object.
+pub(crate) trait ObjectRefs {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>));
 }
 
-fn push_target_refs(ids: &mut Vec<ObjectId>, targets: &[TargetRef]) {
-    for target in targets {
-        push_target_ref(ids, target);
-    }
-}
-
-fn push_attack_target(ids: &mut Vec<ObjectId>, target: &AttackTarget) {
-    match target {
-        AttackTarget::Player(_) => {}
-        AttackTarget::Planeswalker(object_id) | AttackTarget::Battle(object_id) => {
-            push_related_object_id(ids, *object_id);
+impl<T: ObjectRefs> ObjectRefs for Option<T> {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        if let Some(value) = self {
+            value.for_each_object_ref_mut(f);
         }
     }
 }
 
-fn push_yield_target(ids: &mut Vec<ObjectId>, target: &YieldTarget) {
-    match target {
-        YieldTarget::ThisObject { source_id, .. } => push_related_object_id(ids, *source_id),
-        YieldTarget::AllCopies { .. } => {}
-    }
-}
-
-fn push_decision_slot(ids: &mut Vec<ObjectId>, slot: &DecisionSlot) {
-    push_yield_target(ids, &slot.source);
-}
-
-fn push_ranking(ids: &mut Vec<ObjectId>, ranking: &Ranking) {
-    for subject in ranking.iter() {
-        match subject {
-            AnnouncementSubject::Object(source) => push_yield_target(ids, source),
-            AnnouncementSubject::Seat(_) => {}
+impl<T: ObjectRefs> ObjectRefs for Vec<T> {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        for value in self {
+            value.for_each_object_ref_mut(f);
         }
     }
 }
 
-fn push_target_schedule(ids: &mut Vec<ObjectId>, schedule: &TargetSchedule) {
-    match schedule {
-        TargetSchedule::Constant(ranking) => {
-            push_ranking(ids, ranking);
-        }
-        TargetSchedule::RoundRobin(rankings) => {
-            for ranking in rankings {
-                push_ranking(ids, ranking);
+impl<T: ObjectRefs> ObjectRefs for Box<T> {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        self.as_mut().for_each_object_ref_mut(f);
+    }
+}
+
+impl ObjectRefs for ObjectId {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        f(ObjectRefMut::Id(self));
+    }
+}
+
+impl ObjectRefs for ObjectIncarnationRef {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        let ObjectIncarnationRef {
+            object_id,
+            incarnation,
+        } = self;
+        f(ObjectRefMut::Incarnation(*object_id, incarnation));
+        f(ObjectRefMut::Id(object_id));
+    }
+}
+
+impl ObjectRefs for GameAction {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            Self::ChooseMeldPair {
+                source_id,
+                partner_id,
+            } => {
+                source_id.for_each_object_ref_mut(f);
+                partner_id.for_each_object_ref_mut(f);
             }
-        }
-        TargetSchedule::Piecewise(steps) => {
-            for (_, ranking) in steps {
-                push_ranking(ids, ranking);
+            Self::ChooseEntryAttackTarget { target } => {
+                target.for_each_object_ref_mut(f);
             }
-        }
-    }
-}
-
-fn push_target_pin(ids: &mut Vec<ObjectId>, pin: &TargetPin) {
-    match pin {
-        TargetPin::ByIdentity(source) => {
-            push_yield_target(ids, source);
-        }
-        TargetPin::Player(_) => {}
-        TargetPin::Scheduled(schedule) => {
-            push_target_schedule(ids, schedule);
-        }
-    }
-}
-
-fn push_decision_template(ids: &mut Vec<ObjectId>, template: &DecisionTemplate) {
-    for (source, _) in &template.key.sources {
-        push_yield_target(ids, source);
-    }
-    for decision in &template.decisions {
-        match decision {
-            PinnedDecision::Targets { slot, targets } => {
-                push_decision_slot(ids, slot);
-                for target in targets {
-                    push_target_pin(ids, target);
+            Self::PlayLand {
+                object_id,
+                card_id: _,
+            }
+            | Self::Foretell {
+                object_id,
+                card_id: _,
+            }
+            | Self::ChooseUntap {
+                object_id,
+                untap: _,
+            }
+            | Self::UntapLandForMana { object_id }
+            | Self::Transform { object_id }
+            | Self::PlayFaceDown {
+                object_id,
+                card_id: _,
+            }
+            | Self::TurnFaceUp { object_id, x: _ }
+            | Self::CastSpellAsMiracle {
+                object_id,
+                card_id: _,
+                payment_mode: _,
+            }
+            | Self::CastSpellAsMadness {
+                object_id,
+                card_id: _,
+                payment_mode: _,
+            }
+            | Self::UnlockRoomDoor { object_id, door: _ }
+            | Self::ChooseRoomDoor {
+                object_id,
+                op: _,
+                door: _,
+            }
+            | Self::TapForConvoke {
+                object_id,
+                mana_type: _,
+            } => {
+                object_id.for_each_object_ref_mut(f);
+            }
+            Self::CastSpell {
+                object_id,
+                card_id: _,
+                targets,
+                payment_mode: _,
+            } => {
+                object_id.for_each_object_ref_mut(f);
+                targets.for_each_object_ref_mut(f);
+            }
+            Self::ActivateAbility {
+                source_id,
+                ability_index: _,
+                payment_mode: _,
+            } => {
+                source_id.for_each_object_ref_mut(f);
+            }
+            Self::DeclareAttackers { attacks, bands } => {
+                for (attacker, target) in attacks {
+                    attacker.for_each_object_ref_mut(f);
+                    target.for_each_object_ref_mut(f);
+                }
+                bands.for_each_object_ref_mut(f);
+            }
+            Self::DeclareBlockers { assignments } => {
+                for (blocker, attacker) in assignments {
+                    blocker.for_each_object_ref_mut(f);
+                    attacker.for_each_object_ref_mut(f);
                 }
             }
-            PinnedDecision::Order { slot, .. }
-            | PinnedDecision::Mode { slot, .. }
-            | PinnedDecision::MayChoice { slot, .. }
-            | PinnedDecision::UnlessBreak { slot, .. }
-            | PinnedDecision::ConvokeTaps { slot }
-            | PinnedDecision::CleanupDiscard { slot }
-            | PinnedDecision::ManaColor { slot, .. } => {
-                push_decision_slot(ids, slot);
+            Self::ChooseEnlist { target } => {
+                target.for_each_object_ref_mut(f);
             }
+            Self::MulliganDecision { choice } => {
+                choice.for_each_object_ref_mut(f);
+            }
+            Self::ReorderHand { order } => {
+                order.for_each_object_ref_mut(f);
+            }
+            Self::TapLandForMana {
+                selection,
+                payment_mode: _,
+            }
+            | Self::ActivateManaSource { selection } => {
+                selection.for_each_object_ref_mut(f);
+            }
+            Self::ArrangeLibraryTop { arrangements } => {
+                arrangements.for_each_object_ref_mut(f);
+            }
+            Self::SelectCards { cards } => {
+                cards.for_each_object_ref_mut(f);
+            }
+            Self::ChooseRemoveCounterCostDistribution { distribution } => {
+                distribution.for_each_object_ref_mut(f);
+            }
+            Self::ChooseOutsideGameCards { selections } => {
+                selections.for_each_object_ref_mut(f);
+            }
+            Self::SelectTargets { targets } => {
+                targets.for_each_object_ref_mut(f);
+            }
+            Self::ChooseTarget { target } => {
+                target.for_each_object_ref_mut(f);
+            }
+            Self::Equip {
+                equipment_id,
+                target_id,
+            } => {
+                equipment_id.for_each_object_ref_mut(f);
+                target_id.for_each_object_ref_mut(f);
+            }
+            Self::CrewVehicle {
+                vehicle_id,
+                creature_ids,
+            } => {
+                vehicle_id.for_each_object_ref_mut(f);
+                creature_ids.for_each_object_ref_mut(f);
+            }
+            Self::ActivateStation {
+                spacecraft_id,
+                creature_id,
+            } => {
+                spacecraft_id.for_each_object_ref_mut(f);
+                creature_id.for_each_object_ref_mut(f);
+            }
+            Self::SaddleMount {
+                mount_id,
+                creature_ids,
+            } => {
+                mount_id.for_each_object_ref_mut(f);
+                creature_ids.for_each_object_ref_mut(f);
+            }
+            Self::SubmitPilePartition { pile_a } => {
+                pile_a.for_each_object_ref_mut(f);
+            }
+            Self::ChooseDamageSource { source }
+            | Self::CastPreparedCopy { source }
+            | Self::CastParadigmCopy { source } => {
+                source.for_each_object_ref_mut(f);
+            }
+            Self::ActivateNinjutsu {
+                ninjutsu_object_id,
+                creature_to_return,
+            } => {
+                ninjutsu_object_id.for_each_object_ref_mut(f);
+                creature_to_return.for_each_object_ref_mut(f);
+            }
+            Self::CastSpellAsSneak {
+                hand_object,
+                card_id: _,
+                creature_to_return,
+                payment_mode: _,
+            }
+            | Self::CastSpellAsWebSlinging {
+                hand_object,
+                card_id: _,
+                creature_to_return,
+                payment_mode: _,
+            } => {
+                hand_object.for_each_object_ref_mut(f);
+                creature_to_return.for_each_object_ref_mut(f);
+            }
+            Self::CastSpellForFree {
+                object_id,
+                card_id: _,
+                source_id,
+                payment_mode: _,
+            } => {
+                object_id.for_each_object_ref_mut(f);
+                source_id.for_each_object_ref_mut(f);
+            }
+            Self::RespondToSpliceOffer { card } => {
+                card.for_each_object_ref_mut(f);
+            }
+            Self::ChooseRingBearer { target } => {
+                target.for_each_object_ref_mut(f);
+            }
+            Self::ChoosePair { partner } => {
+                partner.for_each_object_ref_mut(f);
+            }
+            Self::HarmonizeTap { creature_id } => {
+                creature_id.for_each_object_ref_mut(f);
+            }
+            Self::FreeCastWindowChoice { selection } => {
+                selection.for_each_object_ref_mut(f);
+            }
+            Self::CipherEncode { creature } => {
+                creature.for_each_object_ref_mut(f);
+            }
+            Self::ChooseLegend { keep } => {
+                keep.for_each_object_ref_mut(f);
+            }
+            Self::SetPriorityYield { op } => {
+                op.for_each_object_ref_mut(f);
+            }
+            Self::SetMayTriggerAutoChoice { op } => {
+                op.for_each_object_ref_mut(f);
+            }
+            Self::UnAction { action } => {
+                action.for_each_object_ref_mut(f);
+            }
+            Self::AssignCombatDamage {
+                mode: _,
+                assignments,
+                trample_damage: _,
+                controller_damage: _,
+            }
+            | Self::AssignBlockerDamage { assignments } => {
+                for (object_id, _) in assignments {
+                    object_id.for_each_object_ref_mut(f);
+                }
+            }
+            Self::DistributeAmong { distribution } => {
+                for (target, _) in distribution {
+                    target.for_each_object_ref_mut(f);
+                }
+            }
+            Self::ChooseCounterMoveDistribution { selections } => {
+                selections.for_each_object_ref_mut(f);
+            }
+            Self::ChooseCountersToRemove { response } => {
+                response.for_each_object_ref_mut(f);
+            }
+            Self::RetargetSpell { new_targets } => {
+                new_targets.for_each_object_ref_mut(f);
+            }
+            Self::LearnDecision { choice } => {
+                choice.for_each_object_ref_mut(f);
+            }
+            Self::SelectCategoryPermanents { choices } => {
+                choices.for_each_object_ref_mut(f);
+            }
+            Self::ChooseKeptCreatures { kept } | Self::ChooseKeptPermanents { kept } => {
+                kept.for_each_object_ref_mut(f);
+            }
+            Self::Debug(v0) => {
+                v0.for_each_object_ref_mut(f);
+            }
+            Self::DeclareShortcut { count: _, template } => {
+                template.for_each_object_ref_mut(f);
+            }
+            Self::PassPriority
+            | Self::ChooseExert { exert: _ }
+            | Self::ChooseClashOpponent { opponent: _ }
+            | Self::ChooseZoneOpponentChooser { opponent: _ }
+            | Self::ChoosePileOpponent { opponent: _ }
+            | Self::ChooseAnnouncingOpponent { opponent: _ }
+            | Self::ChooseGiftRecipient { opponent: _ }
+            | Self::ChooseAssistPlayer { player: _ }
+            | Self::CommitAssistPayment { generic: _ }
+            | Self::BackToManaPayment
+            | Self::SpendPoolMana { pip_id: _ }
+            | Self::UnspendPoolMana { pip_id: _ }
+            | Self::SelectCoinFlips { keep_indices: _ }
+            | Self::SelectDieRolls { ignore_indices: _ }
+            | Self::ChooseReplacement { index: _ }
+            | Self::ChooseReplacementAndRemember { choice: _ }
+            | Self::SetReplacementAutoChoice { selector: _ }
+            | Self::ChooseEntryController { opponent: _ }
+            | Self::OrderTriggers { order: _ }
+            | Self::OrderCostReductions {
+                order: _,
+                hybrid_announcement: _,
+            }
+            | Self::CancelCast
+            | Self::SubmitSideboard {
+                main: _,
+                sideboard: _,
+            }
+            | Self::ChoosePlayDraw { play_first: _ }
+            | Self::ChooseStartingPlayer { player: _ }
+            | Self::ChooseDrawStepPlayer { player: _ }
+            | Self::ChooseOption { choice: _ }
+            | Self::SubmitVoteCandidate { candidate_index: _ }
+            | Self::SubmitSpellbookDraft { card: _ }
+            | Self::ChoosePile { pile: _ }
+            | Self::ChooseBranch { index: _ }
+            | Self::SubmitLifeRedistribution { option_index: _ }
+            | Self::SelectModes { indices: _ }
+            | Self::DecideOptionalCost { index: _ }
+            | Self::ChooseAdventureFace { creature: _ }
+            | Self::ChooseModalFace { back_face: _ }
+            | Self::ChooseAlternativeCast { choice: _ }
+            | Self::ChooseCastingVariant { index: _ }
+            | Self::KeepAllCopyTargets
+            | Self::ChoosePermanentTypeSlot { slot: _ }
+            | Self::DecideOptionalEffect { accept: _ }
+            | Self::ChooseResolutionOptionalPaymentBranch { choice: _ }
+            | Self::DecideOptionalEffectAndRemember {
+                choice: _,
+                scope: _,
+            }
+            | Self::PayUnlessCost { pay: _ }
+            | Self::SayPhrase {
+                payment: _,
+                seq: _,
+                at_ms: _,
+                report: _,
+            }
+            | Self::ChooseUnlessCostBranch { choice: _ }
+            | Self::ChooseActivationCostBranch { index: _ }
+            | Self::PayCombatTax { accept: _ }
+            | Self::ChooseDungeon { dungeon: _ }
+            | Self::ChooseDungeonRoom { room_index: _ }
+            | Self::RollPlanarDie
+            | Self::ChooseSecretAgendaNames { names: _ }
+            | Self::DeclareCompanion { choice: _ }
+            | Self::CompanionToHand
+            | Self::DiscoverChoice { choice: _ }
+            | Self::GraveyardPaidCastChoice { choice: _ }
+            | Self::CascadeChoice { choice: _ }
+            | Self::RippleChoice { choice: _ }
+            | Self::ChooseTopOrBottom { top: _ }
+            | Self::ChooseMutateMergeSide { side: _ }
+            | Self::ChooseBattleProtector { protector: _ }
+            | Self::SetAutoPass { mode: _ }
+            | Self::CancelAutoPass
+            | Self::SetPhaseStops { stops: _ }
+            | Self::SetPriorityPassingMode {
+                mode: _,
+                boundary: _,
+            }
+            | Self::SetTriggerOrderTemplate { op: _ }
+            | Self::SetLoopRecordingKey { key: _ }
+            | Self::SubmitPayAmount { amount: _ }
+            | Self::ChooseX { value: _ }
+            | Self::SubmitPhyrexianChoices { choices: _ }
+            | Self::ChooseManaColor {
+                choice: _,
+                count: _,
+            }
+            | Self::PayManaAbilityMana { payment: _ }
+            | Self::ChooseSpecializeColor { color: _ }
+            | Self::PassParadigmOffer
+            | Self::GrantDebugPermission { player_id: _ }
+            | Self::RevokeDebugPermission { player_id: _ }
+            | Self::Concede { player_id: _ }
+            | Self::RespondToShortcut { response: _ }
+            | Self::DeclineShortcut
+            | Self::PrecastCopyShortcut {
+                epoch: _,
+                response: _,
+            }
+            | Self::EndContinuousEffect {
+                group: _,
+                source_name: _,
+                cost: _,
+            }
+            | Self::BeginResolveAll {
+                max_resolutions: _,
+                scope: _,
+            }
+            | Self::RespondResolveAllConsent {
+                epoch: _,
+                decision: _,
+            }
+            | Self::RevokeResolveAllConsent {
+                epoch: _,
+                representative: _,
+            } => {}
+        }
+    }
+}
+
+impl ObjectRefs for AttackTarget {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            AttackTarget::Planeswalker(v0) | AttackTarget::Battle(v0) => {
+                v0.for_each_object_ref_mut(f);
+            }
+            AttackTarget::Player(_) => {}
+        }
+    }
+}
+
+impl ObjectRefs for MulliganChoice {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            MulliganChoice::UseSerumPowder { object_id } => {
+                object_id.for_each_object_ref_mut(f);
+            }
+            MulliganChoice::Keep | MulliganChoice::Mulligan | MulliganChoice::FreeReveal => {}
+        }
+    }
+}
+
+impl ObjectRefs for ManaSourceSelection {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        let ManaSourceSelection {
+            source,
+            ability_index: _,
+            mana_type: _,
+            output: _,
+            atomic_combination: _,
+            restrictions: _,
+            penalty: _,
+            taps_for_mana,
+        } = self;
+        source.for_each_object_ref_mut(f);
+        taps_for_mana.for_each_object_ref_mut(f);
+    }
+}
+
+impl ObjectRefs for LibraryTopArrangement {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        let LibraryTopArrangement {
+            holder: _,
+            top,
+            bottom,
+        } = self;
+        top.for_each_object_ref_mut(f);
+        bottom.for_each_object_ref_mut(f);
+    }
+}
+
+impl ObjectRefs for CounterCostChoice {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        let CounterCostChoice {
+            object_id,
+            counter_type: _,
+            count: _,
+        } = self;
+        object_id.for_each_object_ref_mut(f);
+    }
+}
+
+impl ObjectRefs for OutsideGameSelection {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            OutsideGameSelection::FaceUpExile { object_id } => {
+                object_id.for_each_object_ref_mut(f);
+            }
+            OutsideGameSelection::Sideboard { sideboard_index: _ }
+            | OutsideGameSelection::BoosterPack { pack_slot: _ }
+            | OutsideGameSelection::Companion => {}
+        }
+    }
+}
+
+impl ObjectRefs for TargetRef {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            TargetRef::Object(v0) => {
+                v0.for_each_object_ref_mut(f);
+            }
+            TargetRef::Player(_) => {}
+        }
+    }
+}
+
+impl ObjectRefs for PriorityYieldOp {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            PriorityYieldOp::Add {
+                source_id,
+                scope: _,
+            } => {
+                source_id.for_each_object_ref_mut(f);
+            }
+            PriorityYieldOp::Remove { target } => {
+                target.for_each_object_ref_mut(f);
+            }
+            PriorityYieldOp::ClearAll => {}
+        }
+    }
+}
+
+impl ObjectRefs for MayTriggerAutoChoiceOp {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            MayTriggerAutoChoiceOp::Remove { selector } => {
+                selector.for_each_object_ref_mut(f);
+            }
+            MayTriggerAutoChoiceOp::ClearAll => {}
+        }
+    }
+}
+
+impl ObjectRefs for UnAction {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            UnAction::SayGotcha { source_id, returns } => {
+                source_id.for_each_object_ref_mut(f);
+                returns.for_each_object_ref_mut(f);
+            }
+            UnAction::TouchObject { target } => {
+                target.for_each_object_ref_mut(f);
+            }
+            UnAction::SetEnabled { enabled: _ } | UnAction::PerformTell { tell: _ } => {}
+        }
+    }
+}
+
+impl ObjectRefs for CounterMoveChoice {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        let CounterMoveChoice {
+            destination_id,
+            counter_type: _,
+            count: _,
+        } = self;
+        destination_id.for_each_object_ref_mut(f);
+    }
+}
+
+impl ObjectRefs for CounterRemovalResponse {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            CounterRemovalResponse::Remove(v0) => {
+                v0.for_each_object_ref_mut(f);
+            }
+            CounterRemovalResponse::Decline => {}
+        }
+    }
+}
+
+impl ObjectRefs for LearnOption {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            LearnOption::Rummage { card_id } => {
+                card_id.for_each_object_ref_mut(f);
+            }
+            LearnOption::Skip => {}
+        }
+    }
+}
+
+impl ObjectRefs for DebugAction {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        // A keyword, library position or token request is a definition AST, whose ids are rule
+        // bindings rather than objects the action names.
+        match self {
+            DebugAction::MoveToZone {
+                object_id,
+                to_zone: _,
+                library_position: _,
+                simulate: _,
+            }
+            | DebugAction::RemoveObject { object_id }
+            | DebugAction::Sacrifice { object_id }
+            | DebugAction::SetBasePowerToughness {
+                object_id,
+                power: _,
+                toughness: _,
+            }
+            | DebugAction::ModifyCounters {
+                object_id,
+                counter_type: _,
+                delta: _,
+            }
+            | DebugAction::SetTapped {
+                object_id,
+                tapped: _,
+            }
+            | DebugAction::SetPrepared {
+                object_id,
+                prepared: _,
+            }
+            | DebugAction::SetController {
+                object_id,
+                controller: _,
+            }
+            | DebugAction::SetSummoningSickness { object_id, sick: _ }
+            | DebugAction::SetFaceState {
+                object_id,
+                face_down: _,
+                transformed: _,
+                flipped: _,
+            }
+            | DebugAction::Detach { object_id }
+            | DebugAction::GrantKeyword {
+                object_id,
+                keyword: _,
+            }
+            | DebugAction::RemoveKeyword {
+                object_id,
+                keyword: _,
+            } => {
+                object_id.for_each_object_ref_mut(f);
+            }
+            DebugAction::CreateCard {
+                card_name: _,
+                owner: _,
+                zone: _,
+                count: _,
+                attach_to,
+                run_etb: _,
+                nonlegendary: _,
+                creation_kind: _,
+            } => {
+                attach_to.for_each_object_ref_mut(f);
+            }
+            DebugAction::Attach { object_id, target } => {
+                object_id.for_each_object_ref_mut(f);
+                target.for_each_object_ref_mut(f);
+            }
+            DebugAction::CreateTokenCopy {
+                source_id,
+                owner: _,
+                count: _,
+                nonlegendary: _,
+            } => {
+                source_id.for_each_object_ref_mut(f);
+            }
+            DebugAction::DrawCards {
+                player_id: _,
+                count: _,
+            }
+            | DebugAction::Mill {
+                player_id: _,
+                count: _,
+            }
+            | DebugAction::Reveal {
+                player_id: _,
+                count: _,
+            }
+            | DebugAction::ShuffleLibrary { player_id: _ }
+            | DebugAction::Proliferate { player_id: _ }
+            | DebugAction::SetLife {
+                player_id: _,
+                life: _,
+            }
+            | DebugAction::GainLife {
+                player_id: _,
+                amount: _,
+            }
+            | DebugAction::LoseLife {
+                player_id: _,
+                amount: _,
+            }
+            | DebugAction::ModifyPlayerCounters {
+                player_id: _,
+                counter_kind: _,
+                delta: _,
+            }
+            | DebugAction::ModifyEnergy {
+                player_id: _,
+                delta: _,
+            }
+            | DebugAction::GivePlayerCounters {
+                player_id: _,
+                counter_kind: _,
+                count: _,
+            }
+            | DebugAction::GiveEnergy {
+                player_id: _,
+                count: _,
+            }
+            | DebugAction::AddMana {
+                player_id: _,
+                mana: _,
+            }
+            | DebugAction::SetInfiniteMana {
+                player_id: _,
+                enabled: _,
+            }
+            | DebugAction::SetPhase {
+                phase: _,
+                active_player: _,
+            }
+            | DebugAction::RunStateBasedActions
+            | DebugAction::CreateToken {
+                request: _,
+                count: _,
+                run_etb: _,
+            } => {}
+        }
+    }
+}
+
+impl ObjectRefs for DecisionTemplate {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        let DecisionTemplate {
+            owner: _,
+            decisions,
+            replay: _,
+            key,
+        } = self;
+        key.for_each_object_ref_mut(f);
+        decisions.for_each_object_ref_mut(f);
+    }
+}
+
+impl ObjectRefs for TapsForManaSelection {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        let TapsForManaSelection {
+            source,
+            occurrence,
+            production_override: _,
+        } = self;
+        source.for_each_object_ref_mut(f);
+        occurrence.for_each_object_ref_mut(f);
+    }
+}
+
+impl ObjectRefs for YieldTarget {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            YieldTarget::ThisObject {
+                source_id,
+                incarnation,
+                trigger_description: _,
+            } => {
+                if let Some(incarnation) = incarnation {
+                    f(ObjectRefMut::Incarnation(*source_id, incarnation));
+                }
+                source_id.for_each_object_ref_mut(f);
+            }
+            YieldTarget::AllCopies {
+                card_id: _,
+                trigger_description: _,
+            } => {}
+        }
+    }
+}
+
+impl ObjectRefs for MayTriggerAutoChoiceSelector {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            MayTriggerAutoChoiceSelector::ExactInstance {
+                player: _,
+                source_id,
+                origin,
+            } => {
+                source_id.for_each_object_ref_mut(f);
+                origin.for_each_object_ref_mut(f);
+            }
+            MayTriggerAutoChoiceSelector::SameCard {
+                player: _,
+                printed_ref: _,
+                printed_occurrence: _,
+            } => {}
+        }
+    }
+}
+
+impl ObjectRefs for AttachTarget {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            AttachTarget::Object(v0) => {
+                v0.for_each_object_ref_mut(f);
+            }
+            AttachTarget::Player(_) => {}
+        }
+    }
+}
+
+impl ObjectRefs for PinnedDecision {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            PinnedDecision::Order { slot, pos: _ }
+            | PinnedDecision::Mode { slot, indices: _ }
+            | PinnedDecision::MayChoice { slot, take: _ }
+            | PinnedDecision::UnlessBreak { slot, pay: _ }
+            | PinnedDecision::ConvokeTaps { slot }
+            | PinnedDecision::ManaColor { slot, color: _ }
+            | PinnedDecision::CleanupDiscard { slot } => {
+                slot.for_each_object_ref_mut(f);
+            }
+            PinnedDecision::Targets { slot, targets } => {
+                slot.for_each_object_ref_mut(f);
+                targets.for_each_object_ref_mut(f);
+            }
+        }
+    }
+}
+
+impl ObjectRefs for DecisionGroupKey {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        let DecisionGroupKey { sources, kind: _ } = self;
+        for (source, _) in sources {
+            source.for_each_object_ref_mut(f);
+        }
+    }
+}
+
+impl ObjectRefs for TriggerDefinitionOccurrenceRef {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            TriggerDefinitionOccurrenceRef::ExpandedGrant {
+                grant_instance: _,
+                provider,
+                provider_output_index: _,
+            } => {
+                provider.for_each_object_ref_mut(f);
+            }
+            TriggerDefinitionOccurrenceRef::Printed {
+                base_set: _,
+                printed_index: _,
+            }
+            | TriggerDefinitionOccurrenceRef::CopiedValue {
+                copy_effect: _,
+                copied_slot: _,
+                printed_origin: _,
+            }
+            | TriggerDefinitionOccurrenceRef::KeywordCompanion {
+                grant_instance: _,
+                companion_index: _,
+            }
+            | TriggerDefinitionOccurrenceRef::CopyRetained {
+                grant_instance: _,
+                source_base_set: _,
+                source_printed_index: _,
+            }
+            | TriggerDefinitionOccurrenceRef::Granted { grant_instance: _ }
+            | TriggerDefinitionOccurrenceRef::Unmaterialized => {}
+        }
+    }
+}
+
+impl ObjectRefs for MayTriggerOrigin {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            MayTriggerOrigin::Definition { definition_ref } => {
+                definition_ref.for_each_object_ref_mut(f);
+            }
+            MayTriggerOrigin::Printed { trigger_index: _ }
+            | MayTriggerOrigin::Keyword { keyword: _ } => {}
+        }
+    }
+}
+
+impl ObjectRefs for DecisionSlot {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        let DecisionSlot {
+            source,
+            point: _,
+            index: _,
+        } = self;
+        source.for_each_object_ref_mut(f);
+    }
+}
+
+impl ObjectRefs for TargetPin {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            TargetPin::ByIdentity(v0) => {
+                v0.for_each_object_ref_mut(f);
+            }
+            TargetPin::Scheduled(v0) => {
+                v0.for_each_object_ref_mut(f);
+            }
+            TargetPin::Player(_) => {}
+        }
+    }
+}
+
+impl ObjectRefs for TriggerDefinitionRef {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        let TriggerDefinitionRef { source, occurrence } = self;
+        source.for_each_object_ref_mut(f);
+        occurrence.for_each_object_ref_mut(f);
+    }
+}
+
+impl ObjectRefs for TargetSchedule {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            TargetSchedule::Constant(v0) => {
+                v0.for_each_object_ref_mut(f);
+            }
+            TargetSchedule::RoundRobin(v0) => {
+                v0.for_each_object_ref_mut(f);
+            }
+            TargetSchedule::Piecewise(v0) => {
+                for (_, ranking) in v0 {
+                    ranking.for_each_object_ref_mut(f);
+                }
+            }
+        }
+    }
+}
+
+impl ObjectRefs for Ranking {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        let mut subjects: Vec<AnnouncementSubject> = self.iter().cloned().collect();
+        subjects.for_each_object_ref_mut(f);
+        if let Ok(ranking) = Ranking::new(subjects) {
+            *self = ranking;
+        }
+    }
+}
+
+impl ObjectRefs for AnnouncementSubject {
+    fn for_each_object_ref_mut(&mut self, f: &mut impl FnMut(ObjectRefMut<'_>)) {
+        match self {
+            AnnouncementSubject::Object(v0) => {
+                v0.for_each_object_ref_mut(f);
+            }
+            AnnouncementSubject::Seat(_) => {}
         }
     }
 }
@@ -2282,311 +3094,13 @@ impl GameAction {
     /// action variant cannot silently omit identities from a rejection.
     pub fn related_object_ids(&self) -> Vec<ObjectId> {
         let mut ids = Vec::new();
-        match self {
-            Self::PassPriority
-            | Self::ChooseExert { .. }
-            | Self::ChooseClashOpponent { .. }
-            | Self::ChooseZoneOpponentChooser { .. }
-            | Self::ChoosePileOpponent { .. }
-            | Self::ChooseAnnouncingOpponent { .. }
-            | Self::ChooseGiftRecipient { .. }
-            | Self::ChooseAssistPlayer { .. }
-            | Self::CommitAssistPayment { .. }
-            | Self::BackToManaPayment
-            | Self::SpendPoolMana { .. }
-            | Self::UnspendPoolMana { .. }
-            | Self::SelectCoinFlips { .. }
-            | Self::SelectDieRolls { .. }
-            | Self::ChooseReplacement { .. }
-            | Self::ChooseReplacementAndRemember { .. }
-            | Self::SetReplacementAutoChoice { .. }
-            | Self::ChooseEntryController { .. }
-            | Self::OrderTriggers { .. }
-            | Self::OrderCostReductions { .. }
-            | Self::CancelCast
-            | Self::SubmitSideboard { .. }
-            | Self::ChoosePlayDraw { .. }
-            | Self::ChooseStartingPlayer { .. }
-            | Self::ChooseDrawStepPlayer { .. }
-            | Self::ChooseOption { .. }
-            | Self::SubmitVoteCandidate { .. }
-            | Self::SubmitSpellbookDraft { .. }
-            | Self::ChoosePile { .. }
-            | Self::ChooseBranch { .. }
-            | Self::SubmitLifeRedistribution { .. }
-            | Self::SelectModes { .. }
-            | Self::DecideOptionalCost { .. }
-            | Self::ChooseAdventureFace { .. }
-            | Self::ChooseModalFace { .. }
-            | Self::ChooseAlternativeCast { .. }
-            | Self::ChooseCastingVariant { .. }
-            | Self::KeepAllCopyTargets
-            | Self::ChoosePermanentTypeSlot { .. }
-            | Self::DecideOptionalEffect { .. }
-            | Self::ChooseResolutionOptionalPaymentBranch { .. }
-            | Self::DecideOptionalEffectAndRemember { .. }
-            | Self::PayUnlessCost { .. }
-            | Self::SayPhrase { .. }
-            | Self::ChooseUnlessCostBranch { .. }
-            | Self::ChooseActivationCostBranch { .. }
-            | Self::PayCombatTax { .. }
-            | Self::ChooseDungeon { .. }
-            | Self::ChooseDungeonRoom { .. }
-            | Self::RollPlanarDie
-            | Self::ChooseSecretAgendaNames { .. }
-            | Self::DeclareCompanion { .. }
-            | Self::CompanionToHand
-            | Self::DiscoverChoice { .. }
-            | Self::GraveyardPaidCastChoice { .. }
-            | Self::CascadeChoice { .. }
-            | Self::RippleChoice { .. }
-            | Self::ChooseTopOrBottom { .. }
-            | Self::ChooseMutateMergeSide { .. }
-            | Self::ChooseBattleProtector { .. }
-            | Self::SetAutoPass { .. }
-            | Self::CancelAutoPass
-            | Self::SetPhaseStops { .. }
-            | Self::SetPriorityPassingMode { .. }
-            | Self::UnAction { .. }
-            | Self::SetTriggerOrderTemplate { .. }
-            | Self::SetLoopRecordingKey { .. }
-            | Self::ChooseCountersToRemove { .. }
-            | Self::SubmitPayAmount { .. }
-            | Self::ChooseX { .. }
-            | Self::SubmitPhyrexianChoices { .. }
-            | Self::ChooseManaColor { .. }
-            | Self::PayManaAbilityMana { .. }
-            | Self::ChooseSpecializeColor { .. }
-            | Self::PassParadigmOffer
-            | Self::GrantDebugPermission { .. }
-            | Self::RevokeDebugPermission { .. }
-            | Self::Concede { .. }
-            | Self::RespondToShortcut { .. }
-            | Self::DeclineShortcut
-            | Self::PrecastCopyShortcut { .. }
-            | Self::EndContinuousEffect { .. }
-            | Self::BeginResolveAll { .. }
-            | Self::RespondResolveAllConsent { .. }
-            | Self::RevokeResolveAllConsent { .. } => {}
-            Self::ChooseMeldPair {
-                source_id,
-                partner_id,
-            } => {
-                push_related_object_id(&mut ids, *source_id);
-                push_related_object_id(&mut ids, *partner_id);
-            }
-            Self::ChooseEntryAttackTarget { target } => push_attack_target(&mut ids, target),
-            Self::PlayLand { object_id, .. }
-            | Self::Foretell { object_id, .. }
-            | Self::ChooseUntap { object_id, .. }
-            | Self::UntapLandForMana { object_id }
-            | Self::Transform { object_id }
-            | Self::PlayFaceDown { object_id, .. }
-            | Self::TurnFaceUp { object_id, .. }
-            | Self::UnlockRoomDoor { object_id, .. }
-            | Self::ChooseRoomDoor { object_id, .. }
-            | Self::TapForConvoke { object_id, .. }
-            | Self::CastSpellAsMiracle { object_id, .. }
-            | Self::CastSpellAsMadness { object_id, .. } => {
-                push_related_object_id(&mut ids, *object_id)
-            }
-            Self::CastSpell {
-                object_id, targets, ..
-            } => {
-                push_related_object_id(&mut ids, *object_id);
-                for target in targets {
-                    push_related_object_id(&mut ids, *target);
+        self.clone().for_each_object_ref_mut(&mut |object| {
+            if let ObjectRefMut::Id(id) = object {
+                if !ids.contains(id) {
+                    ids.push(*id);
                 }
             }
-            Self::ActivateAbility { source_id, .. }
-            | Self::ChooseDamageSource { source: source_id }
-            | Self::CastPreparedCopy { source: source_id }
-            | Self::CastParadigmCopy { source: source_id } => {
-                push_related_object_id(&mut ids, *source_id)
-            }
-            Self::DeclareAttackers { attacks, bands } => {
-                for (attacker, target) in attacks {
-                    push_related_object_id(&mut ids, *attacker);
-                    push_attack_target(&mut ids, target);
-                }
-                for band in bands {
-                    for object_id in band {
-                        push_related_object_id(&mut ids, *object_id);
-                    }
-                }
-            }
-            Self::DeclareBlockers { assignments } => {
-                for (blocker, attacker) in assignments {
-                    push_related_object_id(&mut ids, *blocker);
-                    push_related_object_id(&mut ids, *attacker);
-                }
-            }
-            Self::ChooseEnlist { target }
-            | Self::ChoosePair { partner: target }
-            | Self::RespondToSpliceOffer { card: target }
-            | Self::HarmonizeTap {
-                creature_id: target,
-            }
-            | Self::FreeCastWindowChoice { selection: target }
-            | Self::CipherEncode { creature: target } => {
-                if let Some(object_id) = target {
-                    push_related_object_id(&mut ids, *object_id);
-                }
-            }
-            Self::MulliganDecision { choice } => {
-                if let MulliganChoice::UseSerumPowder { object_id } = choice {
-                    push_related_object_id(&mut ids, *object_id);
-                }
-            }
-            Self::ArrangeLibraryTop { arrangements } => {
-                for id in arrangements
-                    .iter()
-                    .flat_map(|entry| entry.top.iter().chain(&entry.bottom))
-                {
-                    push_related_object_id(&mut ids, *id);
-                }
-            }
-            Self::ReorderHand { order }
-            | Self::SelectCards { cards: order }
-            | Self::SubmitPilePartition { pile_a: order }
-            | Self::ChooseKeptCreatures { kept: order }
-            | Self::ChooseKeptPermanents { kept: order } => {
-                for object_id in order {
-                    push_related_object_id(&mut ids, *object_id);
-                }
-            }
-            Self::TapLandForMana { selection, .. } | Self::ActivateManaSource { selection } => {
-                push_related_object_id(&mut ids, selection.source.object_id);
-            }
-            Self::ChooseRemoveCounterCostDistribution { distribution } => {
-                for choice in distribution {
-                    push_related_object_id(&mut ids, choice.object_id);
-                }
-            }
-            Self::ChooseOutsideGameCards { selections } => {
-                for selection in selections {
-                    if let OutsideGameSelection::FaceUpExile { object_id } = selection {
-                        push_related_object_id(&mut ids, *object_id);
-                    }
-                }
-            }
-            Self::SelectTargets { targets } => push_target_refs(&mut ids, targets),
-            Self::ChooseTarget { target } => {
-                if let Some(target) = target {
-                    push_target_ref(&mut ids, target);
-                }
-            }
-            Self::Equip {
-                equipment_id,
-                target_id,
-            } => {
-                push_related_object_id(&mut ids, *equipment_id);
-                push_related_object_id(&mut ids, *target_id);
-            }
-            Self::CrewVehicle {
-                vehicle_id,
-                creature_ids,
-            }
-            | Self::SaddleMount {
-                mount_id: vehicle_id,
-                creature_ids,
-            } => {
-                push_related_object_id(&mut ids, *vehicle_id);
-                for object_id in creature_ids {
-                    push_related_object_id(&mut ids, *object_id);
-                }
-            }
-            Self::ActivateStation {
-                spacecraft_id,
-                creature_id,
-            } => {
-                push_related_object_id(&mut ids, *spacecraft_id);
-                if let Some(object_id) = creature_id {
-                    push_related_object_id(&mut ids, *object_id);
-                }
-            }
-            Self::ChooseRingBearer { target } | Self::ChooseLegend { keep: target } => {
-                push_related_object_id(&mut ids, *target);
-            }
-            Self::ActivateNinjutsu {
-                ninjutsu_object_id,
-                creature_to_return,
-            }
-            | Self::CastSpellAsSneak {
-                hand_object: ninjutsu_object_id,
-                creature_to_return,
-                ..
-            }
-            | Self::CastSpellAsWebSlinging {
-                hand_object: ninjutsu_object_id,
-                creature_to_return,
-                ..
-            } => {
-                push_related_object_id(&mut ids, *ninjutsu_object_id);
-                push_related_object_id(&mut ids, *creature_to_return);
-            }
-            Self::CastSpellForFree {
-                object_id,
-                source_id,
-                ..
-            } => {
-                push_related_object_id(&mut ids, *object_id);
-                push_related_object_id(&mut ids, *source_id);
-            }
-            Self::SetPriorityYield { op } => match op {
-                PriorityYieldOp::Add { source_id, .. } => {
-                    push_related_object_id(&mut ids, *source_id);
-                }
-                PriorityYieldOp::Remove { target } => push_yield_target(&mut ids, target),
-                PriorityYieldOp::ClearAll => {}
-            },
-            Self::SetMayTriggerAutoChoice { op } => match op {
-                MayTriggerAutoChoiceOp::Remove { selector } => match selector {
-                    MayTriggerAutoChoiceSelector::ExactInstance { source_id, .. } => {
-                        push_related_object_id(&mut ids, *source_id);
-                    }
-                    MayTriggerAutoChoiceSelector::SameCard { .. } => {}
-                },
-                MayTriggerAutoChoiceOp::ClearAll => {}
-            },
-            Self::DeclareShortcut { template, .. } => {
-                if let Some(template) = template {
-                    push_decision_template(&mut ids, template);
-                }
-            }
-            Self::AssignCombatDamage { assignments, .. }
-            | Self::AssignBlockerDamage { assignments } => {
-                for (object_id, _) in assignments {
-                    push_related_object_id(&mut ids, *object_id);
-                }
-            }
-            Self::DistributeAmong { distribution } => {
-                for (target, _) in distribution {
-                    push_target_ref(&mut ids, target);
-                }
-            }
-            Self::ChooseCounterMoveDistribution { selections } => {
-                for selection in selections {
-                    push_related_object_id(&mut ids, selection.destination_id);
-                }
-            }
-            Self::RetargetSpell { new_targets } => {
-                for target in new_targets.iter().flatten() {
-                    push_target_ref(&mut ids, target);
-                }
-            }
-            Self::LearnDecision { choice } => {
-                if let LearnOption::Rummage { card_id } = choice {
-                    push_related_object_id(&mut ids, *card_id);
-                }
-            }
-            Self::SelectCategoryPermanents { choices } => {
-                for object_id in choices.iter().flatten() {
-                    push_related_object_id(&mut ids, *object_id);
-                }
-            }
-            Self::Debug(action) => action.related_object_ids(&mut ids),
-        }
+        });
         ids
     }
 
@@ -3129,5 +3643,80 @@ mod tests {
                 action.variant_name()
             );
         }
+    }
+
+    /// CR 400.7: every object an action names is in its projection, including a counter-removal
+    /// choice (Rhys, the Evermore's "Remove any number of counters from target creature you
+    /// control"), a spoken gotcha and a touched object, a tapped land's triggered mana source,
+    /// and the definition source of a stored may-trigger choice; an action naming only players or
+    /// nothing names no object.
+    #[test]
+    fn related_object_ids_name_every_object_an_action_names() {
+        use crate::types::ability::TriggerBaseSetInstanceRef;
+        use crate::types::game_state::ProductionOverride;
+        use crate::types::mana::{ManaSourceOutput, ManaSourcePenalty};
+        let at = |id: u64| ObjectIncarnationRef::of(ObjectId(id), 0);
+        let counters = GameAction::ChooseCountersToRemove {
+            response: CounterRemovalResponse::Remove(vec![CounterCostChoice {
+                object_id: ObjectId(1),
+                counter_type: CounterType::Plus1Plus1,
+                count: 1,
+            }]),
+        };
+        assert_eq!(counters.related_object_ids(), vec![ObjectId(1)]);
+        let gotcha = GameAction::UnAction {
+            action: UnAction::SayGotcha {
+                source_id: ObjectId(2),
+                returns: ObjectId(3),
+            },
+        };
+        assert_eq!(gotcha.related_object_ids(), vec![ObjectId(2), ObjectId(3)]);
+        let touch = GameAction::UnAction {
+            action: UnAction::TouchObject { target: at(4) },
+        };
+        assert_eq!(touch.related_object_ids(), vec![ObjectId(4)]);
+        let printed = TriggerDefinitionOccurrenceRef::Printed {
+            base_set: TriggerBaseSetInstanceRef::INITIAL,
+            printed_index: 0,
+        };
+        let tap = GameAction::TapLandForMana {
+            selection: ManaSourceSelection {
+                source: at(5),
+                ability_index: None,
+                mana_type: ManaType::Green,
+                output: ManaSourceOutput::Concrete(ManaType::Green),
+                atomic_combination: None,
+                restrictions: Vec::new(),
+                penalty: ManaSourcePenalty::None,
+                taps_for_mana: vec![TapsForManaSelection {
+                    source: at(6),
+                    occurrence: printed.clone(),
+                    production_override: ProductionOverride::SingleColor(ManaType::Green),
+                }],
+            },
+            payment_mode: CastPaymentMode::Auto,
+        };
+        assert_eq!(tap.related_object_ids(), vec![ObjectId(5), ObjectId(6)]);
+        let may = GameAction::SetMayTriggerAutoChoice {
+            op: MayTriggerAutoChoiceOp::Remove {
+                selector: MayTriggerAutoChoiceSelector::ExactInstance {
+                    player: PlayerId(0),
+                    source_id: ObjectId(7),
+                    origin: MayTriggerOrigin::Definition {
+                        definition_ref: TriggerDefinitionRef {
+                            source: at(8),
+                            occurrence: printed,
+                        },
+                    },
+                },
+            },
+        };
+        assert_eq!(may.related_object_ids(), vec![ObjectId(7), ObjectId(8)]);
+        assert!(GameAction::PassPriority.related_object_ids().is_empty());
+        assert!(GameAction::ChooseStartingPlayer {
+            player: PlayerId(1)
+        }
+        .related_object_ids()
+        .is_empty());
     }
 }

@@ -14688,3 +14688,286 @@ fn pre_action_play_window_classifies_without_the_prompt() {
     assert!(!variant.holds_priority());
     assert!(!variant.continues_settlement);
 }
+
+/// CR 613.1f + CR 702.9a + CR 732.2a: Archetype of Imagination's "Creatures you control have
+/// flying." moved onto the battlefield unflushed gives Sliver Queen's Slivers flying only once the
+/// layers are flushed, and only then does Skycat Sovereign's "This creature gets +1/+1 for each
+/// other creature you control with flying." read them, so the waiver reads the flushed frame.
+#[test]
+fn the_growth_waiver_reads_a_count_an_unsettled_keyword_grant_feeds() {
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::keywords::Keyword;
+    let db = crate::test_support::shared_card_db();
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let queen = sc.add_real_card(P0, "Sliver Queen", Zone::Battlefield, db);
+    sc.add_real_card(P0, "Skycat Sovereign", Zone::Battlefield, db);
+    let archetype = sc.add_real_card(P0, "Archetype of Imagination", Zone::Hand, db);
+    for _ in 0..4 {
+        sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let mut runner = sc.build();
+    runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+    let mut frames = vec![runner.state().clone()];
+    for _ in 0..2 {
+        let ability_index = runner.state().objects[&queen]
+            .abilities
+            .iter()
+            .position(|a| a.kind == AbilityKind::Activated)
+            .expect("Sliver Queen's ability");
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: queen,
+                ability_index,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Sliver Queen activates");
+        crate::test_support::drive_until(&mut runner, |s| s.stack.is_empty(), |_| 0);
+        frames.push(runner.state().clone());
+    }
+    let [f0, f1, f2]: [GameState; 3] = frames.try_into().expect("three frames");
+    assert!(
+        growth_constant_per_repetition((&f0, &f1), (&f1, &f2)),
+        "reach: with Archetype of Imagination in hand nothing reads a Sliver"
+    );
+    let moved = |frame: &GameState| {
+        let mut frame = frame.clone();
+        let mut events = Vec::new();
+        crate::game::zones::move_to_zone(&mut frame, archetype, Zone::Battlefield, &mut events);
+        frame
+    };
+    let [m0, m1, m2] = [&f0, &f1, &f2].map(moved);
+    for (prior, later) in [(&m0, &m1), (&m1, &m2)] {
+        let [sliver] = minted_battlefield_ids(prior, later)[..] else {
+            panic!("one Sliver a repetition");
+        };
+        assert!(later.layers_dirty.is_dirty());
+        assert!(!later.objects[&sliver].has_keyword(&Keyword::Flying));
+        assert!(
+            crate::analysis::resource::flush_clone(later).objects[&sliver]
+                .has_keyword(&Keyword::Flying)
+        );
+    }
+    assert!(!growth_constant_per_repetition((&m0, &m1), (&m1, &m2)));
+}
+
+/// A two-seat board at P0's precombat main with `observer` and two Swamps on P0's battlefield
+/// and Chain of Smog in P0's hand.
+fn chain_of_smog_board(observer: &str) -> (crate::game::scenario::GameRunner, ObjectId) {
+    use crate::game::scenario_db::GameScenarioDbExt;
+    let db = crate::test_support::shared_card_db();
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.add_real_card(P0, observer, Zone::Battlefield, db);
+    let chain = sc.add_real_card(P0, "Chain of Smog", Zone::Hand, db);
+    for _ in 0..2 {
+        sc.add_real_card(P0, "Swamp", Zone::Battlefield, db);
+    }
+    let mut runner = sc.build();
+    runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+    (runner, chain)
+}
+
+/// Chain of Smog's "That player may copy this spell and may choose a new target for that copy":
+/// accepted, with `target` as the copy's target.
+fn chain_of_smog_score(target: crate::types::player::PlayerId) -> impl Fn(&GameAction) -> i32 {
+    move |action| {
+        let chosen = TargetRef::Player(target);
+        3 * i32::from(matches!(
+            action,
+            GameAction::DecideOptionalEffect { accept: true }
+        )) + 2 * i32::from(match action {
+            GameAction::ChooseTarget { target } => target.as_ref() == Some(&chosen),
+            GameAction::SelectTargets { targets } => targets.contains(&chosen),
+            _ => false,
+        })
+    }
+}
+
+/// Casts `chain` through its target prompt, aimed at P0.
+fn cast_chain_of_smog(runner: &mut crate::game::scenario::GameRunner, chain: ObjectId) {
+    let card_id = runner.state().objects[&chain].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: chain,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Chain of Smog is cast");
+    crate::test_support::drive_until(
+        runner,
+        |s| {
+            matches!(
+                s.waiting_for,
+                WaitingFor::Priority { .. } | WaitingFor::PrecastCopyShortcutOffer { .. }
+            )
+        },
+        chain_of_smog_score(P0),
+    );
+}
+
+/// P0's priority over a stack that holds only a spell copy: that copy.
+fn lone_spell_copy(state: &GameState) -> Option<ObjectId> {
+    let entry = state.stack.front().filter(|_| state.stack.len() == 1)?;
+    (matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0)
+        && state.objects.get(&entry.id).is_some_and(|o| o.is_token))
+    .then_some(entry.id)
+}
+
+/// The next frame at which P0 holds priority over a new lone copy of Chain of Smog aimed at
+/// `target`.
+fn next_chain_of_smog_copy(
+    runner: &mut crate::game::scenario::GameRunner,
+    target: crate::types::player::PlayerId,
+) -> GameState {
+    let previous = lone_spell_copy(runner.state());
+    crate::test_support::drive_until(
+        runner,
+        |s| lone_spell_copy(s).is_some_and(|copy| Some(copy) != previous),
+        chain_of_smog_score(target),
+    );
+    runner.state().clone()
+}
+
+/// CR 707.10 + CR 707.10a: a copy of Chain of Smog that ceased to exist and one put on the stack
+/// with the same copied target are one remade object, so Professor Onyx's "Magecraft — Whenever
+/// you cast or copy an instant or sorcery spell, each opponent loses 2 life and you gain 2 life."
+/// period is covered; a copy whose new target is P1 is not paired, and the period is not covered.
+#[test]
+fn a_spell_copy_remade_with_its_copied_decisions_is_paired_and_a_retargeted_one_is_not() {
+    use crate::analysis::resource::ObjectGrowthVerdict::ResourceRecurrence;
+    use crate::game::scenario::P1;
+    let (mut runner, chain) = chain_of_smog_board("Professor Onyx");
+    cast_chain_of_smog(&mut runner, chain);
+    let f1 = next_chain_of_smog_copy(&mut runner, P0);
+    let f2 = next_chain_of_smog_copy(&mut runner, P0);
+    let mut branch = crate::game::scenario::GameRunner::from_state(f2.clone());
+    let f3 = next_chain_of_smog_copy(&mut runner, P0);
+    let retargeted = next_chain_of_smog_copy(&mut branch, P1);
+    let copy = |frame: &GameState| lone_spell_copy(frame).expect("a lone copy");
+    let copy_targets = |frame: &GameState| frame.stack[0].ability().map(|a| a.targets.clone());
+    assert_eq!(copy_targets(&f3), Some(vec![TargetRef::Player(P0)]));
+    assert_eq!(copy_targets(&retargeted), Some(vec![TargetRef::Player(P1)]));
+
+    assert_eq!(remade_objects(&f1, &f2), vec![(copy(&f1), copy(&f2))]);
+    assert!(matches!(
+        certify_object_growth_frames_for_tests([&f1, &f2, &f3], &[], P0),
+        ResourceRecurrence(Some(_))
+    ));
+    assert_eq!(remade_objects(&f2, &retargeted), vec![]);
+    assert_eq!(
+        certify_object_growth_frames_for_tests([&f1, &f2, &retargeted], &[], P0),
+        ResourceRecurrence(None)
+    );
+}
+
+/// CR 707.10c + CR 400.7: on Narset's Reversal's board each copy names the copy made before it,
+/// so a remade copy naming the successor of the object the repetition minted before the spent
+/// copy pairs with it; one naming an older object keeps comparing by id and stays unpaired.
+#[test]
+fn a_remade_copy_targeting_the_repetitions_minted_object_is_paired() {
+    let db = crate::test_support::shared_card_db();
+    let (_, f1) = crate::analysis::corpus::reversal_staff_emeritus_board(db, None)
+        .expect("the board's cards")
+        .played_to();
+    let copies = |frame: &GameState| -> Vec<(ObjectId, Option<Vec<TargetRef>>)> {
+        frame
+            .stack
+            .iter()
+            .filter(|entry| frame.objects.get(&entry.id).is_some_and(|o| o.is_token))
+            .map(|entry| (entry.id, entry.ability().map(|a| a.targets.clone())))
+            .collect()
+    };
+    let mut runner = crate::game::scenario::GameRunner::from_state(f1.clone());
+    runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+    // Decline the board's offer, if it stands, and retarget each copy at the newest spell it may,
+    // as the board does.
+    crate::test_support::drive_until(
+        &mut runner,
+        |s| {
+            let made = copies(s);
+            matches!(s.waiting_for, WaitingFor::Priority { player } if player == P0)
+                && s.stack.len() == f1.stack.len()
+                && !made.is_empty()
+                && made.iter().all(|(id, _)| !f1.objects.contains_key(id))
+        },
+        |action| match action {
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(id)),
+            } => id.0 as i32,
+            GameAction::DeclineShortcut => 1,
+            _ => 0,
+        },
+    );
+    let f2 = runner.state().clone();
+    let (spent, made) = (copies(&f1), copies(&f2));
+    let [(previous, _), (_, ref newest_targets)] = made[..] else {
+        panic!("reach: two copies a repetition, got {made:?}");
+    };
+    assert_eq!(
+        newest_targets,
+        &Some(vec![TargetRef::Object(previous)]),
+        "{spent:?} -> {made:?}"
+    );
+    assert_eq!(
+        remade_objects(&f1, &f2),
+        spent
+            .iter()
+            .zip(&made)
+            .map(|((spent, _), (made, _))| (*spent, *made))
+            .collect::<Vec<_>>(),
+        "{spent:?} -> {made:?}"
+    );
+
+    let (mut runner, chain) = chain_of_smog_board("Professor Onyx");
+    cast_chain_of_smog(&mut runner, chain);
+    let f1 = next_chain_of_smog_copy(&mut runner, P0);
+    let f2 = next_chain_of_smog_copy(&mut runner, P0);
+    let copy = |frame: &GameState| lone_spell_copy(frame).expect("a lone copy");
+    let (spent, shift) = (copy(&f1), f2.next_object_id - f1.next_object_id);
+    assert_eq!(remade_objects(&f1, &f2), vec![(spent, copy(&f2))], "reach");
+    // A hostile shape no printed card produces (Chain of Smog's copy targets a player); Narset's
+    // Reversal is the nearest printed card.
+    let aimed = |frame: &GameState, target: ObjectId| {
+        let mut frame = frame.clone();
+        match &mut frame.stack[0].kind {
+            crate::types::game_state::StackEntryKind::Spell {
+                ability: Some(ability),
+                ..
+            } => ability.targets = vec![TargetRef::Object(target)],
+            other => panic!("reach: a copied spell, got {other:?}"),
+        }
+        frame
+    };
+    let older = ObjectId(spent.0 - shift - 1);
+    assert_eq!(
+        remade_objects(&aimed(&f1, older), &aimed(&f2, ObjectId(older.0 + shift))),
+        vec![]
+    );
+}
+
+/// CR 732.2a + CR 732.2b: Witherbloom Apprentice's magecraft drain opens the precast shortcut
+/// window for a live cast of Chain of Smog, and none inside a simulation probe.
+#[test]
+fn no_precast_shortcut_window_opens_inside_a_simulation_probe() {
+    let (mut live, chain) = chain_of_smog_board("Witherbloom Apprentice");
+    cast_chain_of_smog(&mut live, chain);
+    assert!(
+        matches!(
+            live.state().waiting_for,
+            WaitingFor::PrecastCopyShortcutOffer { .. }
+        ),
+        "reach: {:?}",
+        live.state().waiting_for
+    );
+
+    let (mut probed, chain) = chain_of_smog_board("Witherbloom Apprentice");
+    let _probe = SimulationProbeGuard::enter();
+    cast_chain_of_smog(&mut probed, chain);
+    assert!(
+        matches!(probed.state().waiting_for, WaitingFor::Priority { .. }),
+        "{:?}",
+        probed.state().waiting_for
+    );
+}

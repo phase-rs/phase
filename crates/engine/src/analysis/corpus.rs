@@ -16,8 +16,7 @@
 use std::sync::LazyLock;
 
 use crate::analysis::resource::{
-    BoardDelta, FodderCoverRefusal, ObjectGrowthVerdict, ResidualPermanent, ResourceAxis,
-    ResourceVector,
+    BoardDelta, ObjectGrowthVerdict, ResidualPermanent, ResourceAxis, ResourceVector,
 };
 #[cfg(test)]
 use crate::analysis::{detect_loop, LoopProbe};
@@ -98,9 +97,10 @@ pub(crate) enum RowSpec {
 pub enum Expect {
     /// CR 732.2a: the loop offered at the count its cards bound it at.
     Offer(IterationCount),
-    /// A mandatory drain whose win the loop detector declared from the opponent's recorded
-    /// falling life. CR 704.5a: a player with 0 or less life loses the game.
-    Drain,
+    /// CR 104.1: the game end the loop detector declares: `Some` the winner, from the opponent's
+    /// recorded falling life (CR 704.5a), or `None`, a draw for a loop of mandatory actions
+    /// (CR 104.4b).
+    DetectorDeclaredEnd { winner: Option<PlayerId> },
     /// What the driver reads in place of that offer.
     Deferred(Deferral),
 }
@@ -193,9 +193,9 @@ fn refused(refusal: OfferRefusal, driver: fn(&CardDatabase) -> Option<Driven>) -
     deferred(Deferral::Refused(refusal), driver)
 }
 
-fn drained(driver: fn(&CardDatabase) -> Option<Driven>) -> RowSpec {
+fn declared_end(winner: Option<PlayerId>, driver: fn(&CardDatabase) -> Option<Driven>) -> RowSpec {
     RowSpec::Driven {
-        expect: Expect::Drain,
+        expect: Expect::DetectorDeclaredEnd { winner },
         driver,
     }
 }
@@ -205,9 +205,8 @@ const UNBOUNDED: u32 = crate::game::engine::MAX_SHORTCUT_CYCLES;
 
 /// The full acceptance corpus.
 pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
-    use FodderCoverRefusal::{GrownNotInert, NonObjectRemainder, StackEntryRead};
-    use ObjectGrowthVerdict::{FodderGrowth, ResourceRecurrence};
-    use OfferRefusal::{Cover, IllegalReplayedPlay, NoRecurrence, UnanswerablePrompt};
+    use ObjectGrowthVerdict::ResourceRecurrence;
+    use OfferRefusal::{Cover, NoRecurrence, UnanswerablePrompt};
     vec![
         ComboRow {
             name: "Heliod, Sun-Crowned + Walking Ballista",
@@ -335,14 +334,14 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Sanguine Bond", "Exquisite Blood"],
             family: ResourceFamily::Drain,
             win_kind: WinKind::LethalDamage,
-            spec: drained(drive_sanguine_exquisite),
+            spec: declared_end(Some(P0), drive_sanguine_exquisite),
         },
         ComboRow {
             name: "Marauding Blight-Priest + Bloodthirsty Conqueror",
             cards: &["Marauding Blight-Priest", "Bloodthirsty Conqueror"],
             family: ResourceFamily::Drain,
             win_kind: WinKind::LethalDamage,
-            spec: drained(drive_blight_priest_conqueror),
+            spec: declared_end(Some(P0), drive_blight_priest_conqueror),
         },
         ComboRow {
             name: "Niv-Mizzet, the Firemind + Curiosity",
@@ -363,14 +362,14 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Professor Onyx", "Chain of Smog"],
             family: ResourceFamily::Drain,
             win_kind: WinKind::LethalDamage,
-            spec: refused(Cover(ResourceRecurrence(None)), drive_onyx_smog),
+            spec: offer(8, drive_onyx_smog),
         },
         ComboRow {
             name: "Witherbloom Apprentice + Chain of Smog",
             cards: &["Witherbloom Apprentice", "Chain of Smog"],
             family: ResourceFamily::Drain,
             win_kind: WinKind::LethalDamage,
-            spec: refused(UnanswerablePrompt, drive_witherbloom_smog),
+            spec: offer(18, drive_witherbloom_smog),
         },
         ComboRow {
             name: "Kiki-Jiki, Mirror Breaker + Zealous Conscripts",
@@ -405,13 +404,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Dualcaster Mage", "Twinflame"],
             family: ResourceFamily::Tokens,
             win_kind: WinKind::Advantage,
-            spec: refused(
-                Cover(FodderGrowth([
-                    vec![StackEntryRead, NonObjectRemainder],
-                    vec![StackEntryRead, NonObjectRemainder],
-                ])),
-                drive_dualcaster_twinflame,
-            ),
+            spec: offer(UNBOUNDED, drive_dualcaster_twinflame),
         },
         ComboRow {
             name: "Felidar Guardian + Saheeli Rai",
@@ -425,17 +418,14 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Basking Broodscale", "Rosie Cotton of South Lane"],
             family: ResourceFamily::Tokens,
             win_kind: WinKind::Advantage,
-            spec: refused(
-                Cover(FodderGrowth([vec![GrownNotInert], vec![GrownNotInert]])),
-                drive_broodscale_rosie,
-            ),
+            spec: offer(UNBOUNDED, drive_broodscale_rosie),
         },
         ComboRow {
             name: "Ratadrabik of Urborg + Boromir, Warden of the Tower",
             cards: &["Ratadrabik of Urborg", "Boromir, Warden of the Tower"],
             family: ResourceFamily::Tokens,
             win_kind: WinKind::Advantage,
-            spec: refused(UnanswerablePrompt, drive_ratadrabik_boromir),
+            spec: refused(Cover(ResourceRecurrence(None)), drive_ratadrabik_boromir),
         },
         ComboRow {
             name: "Niv-Mizzet, Parun + Ophidian Eye",
@@ -449,7 +439,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Narset's Reversal", "Twinning Staff", "Archmage Emeritus"],
             family: ResourceFamily::Draw,
             win_kind: WinKind::Advantage,
-            spec: refused(UnanswerablePrompt, drive_reversal_staff_emeritus),
+            spec: offer(13, drive_reversal_staff_emeritus),
         },
         ComboRow {
             name: "Aggravated Assault + Sword of Feast and Famine",
@@ -462,14 +452,8 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             name: "Combat Celebrant + Helm of the Host",
             cards: &["Combat Celebrant", "Helm of the Host"],
             family: ResourceFamily::Combat,
-            win_kind: WinKind::Advantage,
-            spec: refused(
-                Cover(FodderGrowth([
-                    vec![GrownNotInert, NonObjectRemainder],
-                    vec![GrownNotInert, NonObjectRemainder],
-                ])),
-                drive_celebrant_helm,
-            ),
+            win_kind: WinKind::LethalDamage,
+            spec: offer(49, drive_celebrant_helm),
         },
         ComboRow {
             name: "Time Sieve + Thopter Assembly",
@@ -486,9 +470,9 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
                 "Lotus Cobra",
                 "Tireless Provisioner",
             ],
-            family: ResourceFamily::Landfall,
+            family: ResourceFamily::Tokens,
             win_kind: WinKind::Advantage,
-            spec: refused(UnanswerablePrompt, drive_nantuko_arbor),
+            spec: offer(UNBOUNDED, drive_nantuko_arbor),
         },
         ComboRow {
             name: "Ashaya, Soul of the Wild + Quirion Ranger + Lotus Cobra",
@@ -513,7 +497,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Worldgorger Dragon", "Animate Dead"],
             family: ResourceFamily::Engine,
             win_kind: WinKind::Advantage,
-            spec: refused(Cover(ResourceRecurrence(None)), drive_worldgorger_animate),
+            spec: offer(UNBOUNDED, drive_worldgorger_animate),
         },
         ComboRow {
             name: "Food Chain + Eternal Scourge",
@@ -549,7 +533,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             ],
             family: ResourceFamily::Tokens,
             win_kind: WinKind::Advantage,
-            spec: refused(UnanswerablePrompt, drive_abdel_restoration),
+            spec: offer(UNBOUNDED, drive_abdel_restoration),
         },
         ComboRow {
             name: "Underworld Breach + Lion's Eye Diamond + Brain Freeze",
@@ -586,7 +570,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             ],
             family: ResourceFamily::Death,
             win_kind: WinKind::Advantage,
-            spec: refused(IllegalReplayedPlay, drive_chatterfang_soultrader),
+            spec: offer(UNBOUNDED, drive_chatterfang_soultrader),
         },
         ComboRow {
             name: "Nim Deathmantle + Ashnod's Altar + Cathodion",
@@ -788,7 +772,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             ],
             family: ResourceFamily::Mill,
             win_kind: WinKind::Advantage,
-            spec: refused(Cover(ResourceRecurrence(None)), drive_emiel_suchi_kiki_dementia),
+            spec: offer(UNBOUNDED, drive_emiel_suchi_kiki_dementia),
         },
         ComboRow {
             name: "Breya, Etherium Shaper + Eldrazi Displacer + Krark-Clan Ironworks",
@@ -821,6 +805,27 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             family: ResourceFamily::Landfall,
             win_kind: WinKind::Advantage,
             spec: refused(UnanswerablePrompt, drive_drake_earthcraft_chulane),
+        },
+        ComboRow {
+            name: "Worldgorger Dragon + Animate Dead, no mana taken",
+            cards: &["Worldgorger Dragon", "Animate Dead"],
+            family: ResourceFamily::Engine,
+            win_kind: WinKind::Advantage,
+            spec: declared_end(None, drive_worldgorger_mandatory),
+        },
+        ComboRow {
+            name: "Shrieking Drake + Earthcraft + Torens, Fist of the Angels",
+            cards: &["Shrieking Drake", "Earthcraft", "Torens, Fist of the Angels"],
+            family: ResourceFamily::Tokens,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_drake_earthcraft_torens),
+        },
+        ComboRow {
+            name: "Shrieking Drake + Earthcraft + Chulane, Teller of Tales, the land drop declined",
+            cards: &["Shrieking Drake", "Earthcraft", "Chulane, Teller of Tales"],
+            family: ResourceFamily::Draw,
+            win_kind: WinKind::Advantage,
+            spec: offer(29, drive_drake_earthcraft_chulane_declined),
         },
     ]
 });
@@ -860,10 +865,13 @@ pub(crate) fn family_matches_axis(
             axis,
             ResourceAxis::LandfallTriggers | ResourceAxis::EtbTriggers | ResourceAxis::Mana(_)
         ),
-        F::Draw => matches!(
-            axis,
-            ResourceAxis::CardsDrawn | ResourceAxis::DamageDealt(_)
-        ),
+        // CR 121.1: a draw moves the top card of its drawer's library, so the proposer's falling
+        // library is the draw family's axis too.
+        F::Draw => match axis {
+            ResourceAxis::CardsDrawn | ResourceAxis::DamageDealt(_) => true,
+            ResourceAxis::LibraryDelta(seat) => *seat == proposer,
+            _ => false,
+        },
         F::Combat => matches!(axis, ResourceAxis::CombatPhases),
         F::Turns => matches!(axis, ResourceAxis::ExtraTurns),
         F::Counters => matches!(axis, ResourceAxis::Counter(_, _) | ResourceAxis::Life(_)),
@@ -879,7 +887,8 @@ pub(crate) fn family_matches_axis(
 /// Per-row classification result of [`drive_row`].
 #[derive(Debug)]
 pub enum RowStatus {
-    /// Driven to an offer or a game end whose cert/family/win_kind match the row.
+    /// Driven to an offer or a detector-declared win whose cert/family/win_kind match the row, or
+    /// to the detector's draw the row declares, whose `win_kind` is copied from the row.
     Confirmed {
         unbounded: Vec<ResourceAxis>,
         win_kind: WinKind,
@@ -898,9 +907,9 @@ pub enum RowStatus {
 pub enum Confirmation {
     /// The engine offered the loop (CR 732.2a).
     Offered,
-    /// The loop detector declared the win from the opponent's recorded falling life. CR 704.5a: a
-    /// player with 0 or less life loses the game.
-    DetectorDeclaredWin,
+    /// CR 104.1: the loop detector declared the game's end: `Some` the winner, from the opponent's
+    /// recorded falling life (CR 704.5a), or `None`, a draw (CR 104.4b).
+    DetectorDeclaredEnd { winner: Option<PlayerId> },
 }
 
 /// The derived, read-only report the CLI consumes for one corpus row.
@@ -971,28 +980,43 @@ pub(crate) fn judge(row: &ComboRow, expect: &Expect, driven: Option<Driven>) -> 
         // CR 704.5a: a detector-declared win for P0, whose loop takes P1's recorded falling life to
         // 0 or less.
         (
-            Expect::Drain,
+            Expect::DetectorDeclaredEnd { winner: declared },
             Driven::GameOver {
                 winner: Some(winner),
                 falling,
             },
-        ) if winner == P0
+        ) if *declared == Some(winner)
+            && winner == P0
             && row.win_kind == WinKind::LethalDamage
             && falling.contains(&ResourceAxis::Life(P1)) =>
         {
             RowStatus::Confirmed {
                 unbounded: falling,
                 win_kind: WinKind::LethalDamage,
-                by: Confirmation::DetectorDeclaredWin,
+                by: Confirmation::DetectorDeclaredEnd {
+                    winner: Some(winner),
+                },
             }
         }
+        // CR 104.4b + CR 732.4: the detector declared a loop of mandatory actions a draw.
+        (
+            Expect::DetectorDeclaredEnd { winner: None },
+            Driven::GameOver {
+                winner: None,
+                falling,
+            },
+        ) => RowStatus::Confirmed {
+            unbounded: falling,
+            win_kind: row.win_kind,
+            by: Confirmation::DetectorDeclaredEnd { winner: None },
+        },
         (Expect::Deferred(deferral), driven) if deferral.measured_by(&driven) => {
             RowStatus::Deferred {
                 deferral: deferral.clone(),
             }
         }
         (
-            expect @ (Expect::Offer(_) | Expect::Drain | Expect::Deferred(_)),
+            expect @ (Expect::Offer(_) | Expect::DetectorDeclaredEnd { .. } | Expect::Deferred(_)),
             driven @ (Driven::Offered { .. }
             | Driven::Refused(_)
             | Driven::NoSpanNamed
@@ -3128,7 +3152,7 @@ pub(crate) struct Response {
     pub(crate) target: &'static str,
 }
 
-/// Whether P1 keeps its [`Response`] in hand or casts it.
+/// Whether a seat keeps its spell in hand or casts it, such as P1's [`Response`].
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Stance {
@@ -4509,8 +4533,20 @@ fn drive_assault_sword(db: &CardDatabase) -> Option<Driven> {
 /// Host's "At the beginning of combat on your turn, create a token that's a copy of equipped
 /// creature".
 pub(crate) fn celebrant_helm_board(db: &CardDatabase, armed: Option<&Response>) -> Option<Board> {
+    celebrant_helm_board_beside(db, armed, &[])
+}
+
+/// [`celebrant_helm_board`] with each of `beside` on P0's battlefield.
+pub(crate) fn celebrant_helm_board_beside(
+    db: &CardDatabase,
+    armed: Option<&Response>,
+    beside: &[&str],
+) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     let celebrant = put(&mut sc, db, P0, "Combat Celebrant", Zone::Battlefield)?;
+    for card in beside {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
     sc.with_life(P1, 200);
     arm(&mut sc, db, armed)?;
     let mut runner = finish(sc);
@@ -4595,7 +4631,7 @@ fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
     put(&mut sc, db, P0, "Forest", Zone::Hand)?;
     played(
         finish(sc),
-        20,
+        30,
         |s| {
             if !idle(s) {
                 return None;
@@ -4612,6 +4648,19 @@ fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
             })
         },
         |s, a| {
+            // CR 603.3b: Nantuko's trigger goes on the stack first, so its {1}{G} is paid by
+            // Cobra's mana and Provisioner's Treasure, which resolve before it.
+            if let (
+                WaitingFor::OrderTriggers { triggers, .. },
+                GameAction::OrderTriggers { order },
+            ) = (&s.waiting_for, a)
+            {
+                return i32::from(
+                    order
+                        .first()
+                        .is_some_and(|&at| triggers[at].source_name == "Springheart Nantuko"),
+                );
+            }
             i32::from(matches!(
                 a,
                 GameAction::ChooseAlternativeCast {
@@ -4736,14 +4785,15 @@ fn drive_scute_coralhelm(db: &CardDatabase) -> Option<Driven> {
 /// permanents you control. When this creature leaves the battlefield, return the exiled cards"
 /// returns Animate Dead to do it again; P0 taps each Swamp for mana while the enters trigger waits.
 fn drive_worldgorger_animate(db: &CardDatabase) -> Option<Driven> {
-    let mut sc = scenario(db, 30)?;
-    put(&mut sc, db, P0, "Worldgorger Dragon", Zone::Graveyard)?;
-    put(&mut sc, db, P0, "Animate Dead", Zone::Hand)?;
-    put_n(&mut sc, db, P0, "Swamp", Zone::Battlefield, 2)?;
-    played(
-        finish(sc),
-        40,
-        |s| {
+    worldgorger_animate_board(db)?.played()
+}
+
+/// [`drive_worldgorger_animate`]'s board, built and not yet played.
+pub(crate) fn worldgorger_animate_board(db: &CardDatabase) -> Option<Board> {
+    Some(Board {
+        runner: finish(worldgorger_board(db)?),
+        stop: 40,
+        play: |s| {
             if !holds_priority(s) {
                 return None;
             }
@@ -4752,7 +4802,36 @@ fn drive_worldgorger_animate(db: &CardDatabase) -> Option<Driven> {
             }
             cast(s, Zone::Hand, "Animate Dead")
         },
-        |s, a| names_card(s, a, "Worldgorger Dragon") * 2 + accepts(a),
+        score: worldgorger_score,
+    })
+}
+
+/// Worldgorger Dragon in P0's graveyard, Animate Dead in hand and two Swamps.
+fn worldgorger_board(db: &CardDatabase) -> Option<GameScenario> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Worldgorger Dragon", Zone::Graveyard)?;
+    put(&mut sc, db, P0, "Animate Dead", Zone::Hand)?;
+    put_n(&mut sc, db, P0, "Swamp", Zone::Battlefield, 2)?;
+    Some(sc)
+}
+
+/// Animate Dead returns Worldgorger Dragon each time it enters.
+fn worldgorger_score(state: &GameState, action: &GameAction) -> i32 {
+    names_card(state, action, "Worldgorger Dragon") * 2 + accepts(action)
+}
+
+/// Animate Dead cast on Worldgorger Dragon and no play after: every action of the loop is
+/// mandatory.
+fn drive_worldgorger_mandatory(db: &CardDatabase) -> Option<Driven> {
+    played(
+        finish(worldgorger_board(db)?),
+        40,
+        |s| {
+            idle(s)
+                .then(|| cast(s, Zone::Hand, "Animate Dead"))
+                .flatten()
+        },
+        worldgorger_score,
     )
 }
 
@@ -4851,8 +4930,18 @@ fn drive_abdel_restoration(db: &CardDatabase) -> Option<Driven> {
             })
         },
         |s, a| {
-            if let GameAction::OrderTriggers { order } = a {
-                return i32::from(order.first() == Some(&0));
+            // CR 603.3b: Abdel's trigger goes on top, so it exiles the Angel before the Angel's
+            // trigger blinks Abdel.
+            if let (
+                WaitingFor::OrderTriggers { triggers, .. },
+                GameAction::OrderTriggers { order },
+            ) = (&s.waiting_for, a)
+            {
+                return i32::from(
+                    order
+                        .first()
+                        .is_some_and(|&at| triggers[at].source_name == "Restoration Angel"),
+                );
             }
             names_card(s, a, "Restoration Angel") * 2
                 + names_card(s, a, "Abdel Adrian, Gorion's Ward") * 2
@@ -5444,9 +5533,17 @@ fn drive_slimefoot_altar_procession(db: &CardDatabase) -> Option<Driven> {
 /// power" on the token (CR 701.17a), Su-Chi's "When this creature dies, add {C}{C}{C}{C}", and
 /// Emiel's "{3}: Exile another target creature you control, then return it to the battlefield under
 /// its owner's control" on Kiki-Jiki: +{C} and four cards of P1's a repetition, each token's
-/// end-step sacrifice outliving the token (CR 603.7c).
-fn drive_emiel_suchi_kiki_dementia(db: &CardDatabase) -> Option<Driven> {
-    let mut sc = scenario(db, 30)?;
+/// end-step sacrifice outliving the token (CR 603.7c). P1's library is 30 `p1_library` cards and
+/// `p1_permanents` are on P1's battlefield.
+pub(crate) fn emiel_kiki_dementia_board(
+    db: &CardDatabase,
+    p1_library: &'static str,
+    p1_permanents: &[&'static str],
+) -> Option<Board> {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    put_n(&mut sc, db, P0, "Island", Zone::Library, 30)?;
+    put_n(&mut sc, db, P1, p1_library, Zone::Library, 30)?;
     for card in [
         "Emiel the Blessed",
         "Su-Chi",
@@ -5455,10 +5552,13 @@ fn drive_emiel_suchi_kiki_dementia(db: &CardDatabase) -> Option<Driven> {
     ] {
         put(&mut sc, db, P0, card, Zone::Battlefield)?;
     }
-    played(
-        finish(sc),
-        OFFER_STOP,
-        |s| {
+    for card in p1_permanents {
+        put(&mut sc, db, P1, card, Zone::Battlefield)?;
+    }
+    Some(Board {
+        runner: finish(sc),
+        stop: OFFER_STOP,
+        play: |s| {
             if !idle(s) {
                 return None;
             }
@@ -5472,7 +5572,7 @@ fn drive_emiel_suchi_kiki_dementia(db: &CardDatabase) -> Option<Driven> {
                 .then(|| ab(s, "Emiel the Blessed", nonmana))
                 .flatten()
         },
-        |s, a| {
+        score: |s, a| {
             if let GameAction::SelectCards { cards } = a {
                 return cards
                     .iter()
@@ -5484,7 +5584,11 @@ fn drive_emiel_suchi_kiki_dementia(db: &CardDatabase) -> Option<Driven> {
                 + targets_player(a, P1) * 3
                 - accepts(a)
         },
-    )
+    })
+}
+
+fn drive_emiel_suchi_kiki_dementia(db: &CardDatabase) -> Option<Driven> {
+    emiel_kiki_dementia_board(db, "Island", &[])?.played()
 }
 
 /// Eldrazi Displacer's "{2}{C}: Exile another target creature, then return it to the battlefield
@@ -5617,8 +5721,39 @@ fn targets_tapped(state: &GameState, action: &GameAction, name: &str) -> i32 {
 /// the Drake's "When this creature enters, return a creature you control to its owner's hand"
 /// returns itself: +1 mana, card and land a repetition.
 fn drive_drake_earthcraft_chulane(db: &CardDatabase) -> Option<Driven> {
+    drive_drake_earthcraft(db, "Chulane, Teller of Tales", |s, a| {
+        names_card(s, a, "Shrieking Drake") * 2
+            + accepts(a)
+            + targets_tapped(s, a, "Island") * 3
+            + names_card(s, a, "Island")
+    })
+}
+
+/// Shrieking Drake cast for {U}: Torens's "Whenever you cast a creature spell, create a 1/1 green
+/// and white Human Soldier creature token with training" resolves above it, and, holding priority
+/// over the Drake's enters trigger, Earthcraft taps the Drake to untap the Island before the
+/// trigger returns the Drake: +1 token a repetition.
+fn drive_drake_earthcraft_torens(db: &CardDatabase) -> Option<Driven> {
+    drive_drake_earthcraft(db, "Torens, Fist of the Angels", |s, a| {
+        names_card(s, a, "Shrieking Drake") * 2
+            + targets_tapped(s, a, "Island") * 3
+            + names_card(s, a, "Island")
+    })
+}
+
+/// [`drive_drake_earthcraft_chulane`]'s board with Chulane's land drop declined: P0 draws and
+/// puts no land onto the battlefield, the same answer whatever card was drawn (CR 732.2a).
+fn drive_drake_earthcraft_chulane_declined(db: &CardDatabase) -> Option<Driven> {
+    drive_drake_earthcraft(db, "Chulane, Teller of Tales", |s, a| {
+        names_card(s, a, "Shrieking Drake") * 2 - accepts(a) + targets_tapped(s, a, "Island") * 3
+    })
+}
+
+/// Earthcraft, `payoff` and an Island on P0's battlefield and Shrieking Drake in hand, played
+/// round the Drake's cast and return under `score`.
+fn drive_drake_earthcraft(db: &CardDatabase, payoff: &str, score: Score) -> Option<Driven> {
     let mut sc = scenario(db, 30)?;
-    for card in ["Earthcraft", "Chulane, Teller of Tales", "Island"] {
+    for card in ["Earthcraft", payoff, "Island"] {
         put(&mut sc, db, P0, card, Zone::Battlefield)?;
     }
     put(&mut sc, db, P0, "Shrieking Drake", Zone::Hand)?;
@@ -5649,11 +5784,6 @@ fn drive_drake_earthcraft_chulane(db: &CardDatabase) -> Option<Driven> {
             }
             tap_for_mana(s, "Island")
         },
-        |s, a| {
-            names_card(s, a, "Shrieking Drake") * 2
-                + accepts(a)
-                + targets_tapped(s, a, "Island") * 3
-                + names_card(s, a, "Island")
-        },
+        score,
     )
 }
