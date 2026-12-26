@@ -42177,8 +42177,11 @@ fn change_targets_change_a_target_of_forced_to_self() {
     assert_eq!(forced_to, Some(TargetFilter::SelfRef));
 }
 
-/// CR 115.7a + CR 115.7b: how many targets change is read from "the target" or "a target", whatever
-/// the instruction says about which spell it finds.
+/// CR 115.7a + CR 115.7b: the instruction's wording determines how many targets change.
+/// Spellskite and Mizzium Meddler print "a target" with the spell-or-ability selection.
+/// Hydroelectric Specimen and Muck Drubb print "the target" with their respective restrictions.
+/// The other combinations are synthetic. Ricochet is the nearest printed card for the
+/// "that spell" rows and says "Change the target of that spell to the player with the lowest result."
 #[test]
 fn change_targets_operation_follows_the_wording_not_the_selection() {
     for (wording, scope) in [
