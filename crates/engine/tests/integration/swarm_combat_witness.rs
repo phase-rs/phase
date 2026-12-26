@@ -8,9 +8,11 @@ use engine::ai_support::{
 };
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
+#[cfg(feature = "test-support")]
+use engine::game::effects::attach::attach_to;
 use engine::game::object_reads::Reader;
 #[cfg(feature = "test-support")]
-use engine::game::sba::player_has_cant_lose;
+use engine::game::sba::{player_has_cant_lose, player_survives_zero_life};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -1241,6 +1243,63 @@ fn swarm_witness_abstains_when_a_division_decides_whether_platinum_angel_survive
         }
     }
 }
+
+/// CR 704.5a + CR 704.5g + CR 704.5n + CR 611.3a: the division can also decide whether the creature
+/// holding the protection survives. Pact Weapon ("As long as this Equipment is attached to a
+/// creature, you don't lose the game for having 0 or less life.") is on P1's Grizzly Bears, beside
+/// Hill Giant, in both orders.
+///
+/// Lure makes both block Gollum, and Boggart Brute's 3 puts P1 at 0. Gollum's 4 damage can kill the
+/// Bears, which leaves the Weapon unattached and P1 losing, or go to the Giant, which leaves P1 in
+/// the game, so the witness abstains.
+#[cfg(feature = "test-support")]
+#[test]
+fn swarm_witness_abstains_when_a_division_decides_whether_pact_weapons_holder_survives() {
+    let db = shared_card_db().expect("integration card fixture");
+    for (first, second) in [
+        ("Grizzly Bears", "Hill Giant"),
+        ("Hill Giant", "Grizzly Bears"),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(P0, lure_mana());
+        let gollum = scenario.add_real_card(P0, "Gollum, Silent Slinker", Zone::Battlefield, db);
+        let brute = scenario.add_real_card(P0, "Boggart Brute", Zone::Battlefield, db);
+        let lure = scenario.add_real_card(P0, "Lure", Zone::Hand, db);
+        let first_blocker = scenario.add_real_card(P1, first, Zone::Battlefield, db);
+        let second_blocker = scenario.add_real_card(P1, second, Zone::Battlefield, db);
+        let weapon = scenario
+            .add_artifact_from_oracle(P1, "Pact Weapon", PACT_WEAPON)
+            .with_subtypes(vec!["Equipment"])
+            .id();
+        scenario.with_life(P1, 3);
+        let mut runner = scenario.build();
+        let holder = if first == "Grizzly Bears" {
+            first_blocker
+        } else {
+            second_blocker
+        };
+        attach_to(runner.state_mut(), weapon, holder);
+        runner.cast(lure).target_object(gollum).resolve();
+        runner.advance_to_combat();
+        assert!(
+            player_survives_zero_life(runner.state(), P1)
+                && !player_has_cant_lose(runner.state(), P1),
+            "Pact Weapon protects P1 from the zero-life loss alone ({first}, {second})"
+        );
+
+        let (result, _) = witness_with_counters(&runner, &[gollum, brute]);
+        assert_eq!(
+            result,
+            SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::DamageChoice),
+            "({first}, {second})"
+        );
+    }
+}
+
+/// Verbatim Oracle text.
+#[cfg(feature = "test-support")]
+const PACT_WEAPON: &str = "As long as this Equipment is attached to a creature, you don't lose the game for having 0 or less life.\nWhenever equipped creature attacks, draw a card and reveal it. The creature gets +X/+X until end of turn and you lose X life, where X is that card's mana value.\nEquip\u{2014}Discard a card.";
 
 /// Pool mana for Lure's {1}{G}{G} (CR 106.4), so the cast pipeline pays its
 /// printed cost.

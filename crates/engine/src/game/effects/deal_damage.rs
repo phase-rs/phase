@@ -8275,9 +8275,10 @@ impl<'a> DivisionDamage<'a> {
                 {
                     result.life_loss = delivered;
                     // CR 704.5a + CR 704.6a + CR 101.2: compare this hit to
-                    // the applicable life total and honor can't-lose effects.
+                    // the applicable life total and honor effects that keep the
+                    // player in the game at 0 life.
                     result.lethal_to_player = i64::from(delivered) >= pool.to_threshold
-                        && !crate::game::sba::player_has_cant_lose(state, *player);
+                        && !crate::game::sba::player_survives_zero_life(state, *player);
                 }
             }
             TargetRef::Object(id) => {
