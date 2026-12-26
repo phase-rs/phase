@@ -6611,7 +6611,7 @@ pub(super) fn mana_production_retriggers_itself_mandatorily(
         return false;
     };
     super::trigger_index::ensure_ready(state);
-    let candidates = super::trigger_index::candidates_for_event(state, event);
+    let candidates = mana_trigger_candidates(state, event);
     let state = &*state;
     inline_tap_mana_trigger_abilities(state, event, candidates)
         .into_iter()
@@ -6634,6 +6634,16 @@ pub(super) fn mana_production_retriggers_itself_mandatorily(
         })
 }
 
+/// CR 605.4a: the objects whose mana triggers `event` can set off. The trigger index holds
+/// permanents. A plane's mana trigger (Eloren Wilds) functions in the command zone (CR 901.7),
+/// where `active_trigger_definitions` decides per definition.
+pub(super) fn mana_trigger_candidates(state: &GameState, event: &GameEvent) -> Vec<ObjectId> {
+    super::trigger_index::candidates_for_event(state, event)
+        .into_iter()
+        .chain(state.command_zone.iter().copied())
+        .collect()
+}
+
 pub(super) fn inline_tap_mana_trigger_abilities(
     state: &GameState,
     tap_event: &GameEvent,
@@ -6644,7 +6654,7 @@ pub(super) fn inline_tap_mana_trigger_abilities(
         let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
-        if object.zone != Zone::Battlefield {
+        if !matches!(object.zone, Zone::Battlefield | Zone::Command) {
             continue;
         }
         let source_context = trigger_source_context_for_latch(state, object);
@@ -6883,7 +6893,7 @@ pub(super) fn tap_mana_frame_left_occurrence(
             )
         })
         .any(|event| {
-            let candidates = super::trigger_index::candidates_for_event(state, event);
+            let candidates = mana_trigger_candidates(state, event);
             inline_tap_mana_trigger_abilities(state, event, candidates)
                 .iter()
                 .any(|(_, ability)| !inline_mana_trigger_already_resolved(state, ability, event))
@@ -6948,7 +6958,7 @@ pub(super) fn resolve_tap_mana_triggers_inline(
         // `is_triggered_mana_ability` the single CR 605.1b classifier — the same
         // predicate the post-action scan's skip guard uses, so "resolved here"
         // and "skipped there" cannot diverge.
-        let candidates = super::trigger_index::candidates_for_event(state, &tap_event);
+        let candidates = mana_trigger_candidates(state, &tap_event);
         let coupled =
             inline_tap_mana_trigger_abilities(state, &tap_event, candidates.iter().copied());
 
@@ -6968,7 +6978,8 @@ pub(super) fn resolve_tap_mana_triggers_inline(
                     .objects
                     .iter()
                     .filter(|(_, object)| object.zone == Zone::Battlefield)
-                    .map(|(object_id, _)| *object_id),
+                    .map(|(object_id, _)| *object_id)
+                    .chain(state.command_zone.iter().copied()),
             );
             let shadow_matches: HashSet<_> = shadow
                 .iter()
@@ -6988,7 +6999,19 @@ pub(super) fn resolve_tap_mana_triggers_inline(
                 indexed_matches.len(),
             );
         }
-        for (_, ability) in coupled {
+        for (definition, ability) in coupled {
+            // CR 901.7 + CR 605.4a: an undo of the tap wouldn't return a plane's mana. A tap
+            // that asked for a color (Birds of Paradise) was recorded before it produced any.
+            if state.command_zone.contains(&definition.source.object_id) {
+                if let GameEvent::TappedForMana {
+                    player_id,
+                    source_id,
+                    ..
+                } = &tap_event
+                {
+                    super::mana_sources::revoke_undoable_mana_tap(state, *player_id, *source_id);
+                }
+            }
             // CR 605.1b + CR 605.4a: a triggered mana ability whose chain does
             // more than add mana (Overabundance's damage) can raise a
             // replacement question (CR 616.1) or another interaction. Leave

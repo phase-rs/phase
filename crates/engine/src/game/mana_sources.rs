@@ -1602,8 +1602,10 @@ pub(crate) fn undoable_mana_taps(state: &GameState, player: PlayerId) -> Vec<Obj
 /// their observers are collected only once the choice is answered.
 /// CR 605.4a: nor is a tap recorded when a triggered mana ability it sets off
 /// does more than add mana (Overabundance's damage, Winter's Night's "doesn't
-/// untap" effect); that ability resolves with the tap, and undo reverses only
-/// the mana and the tap ([`tap_sets_off_non_mana_triggered_mana`]).
+/// untap" effect) or is a plane's own (Eloren Wilds, CR 901.7); that ability
+/// resolves with the tap, and undo reverses neither ([`tap_sets_off_irreversible_triggered_mana`]).
+/// A tap that asks for a color first is recorded before it produces mana; the inline
+/// pass withdraws that record once a plane's trigger is set off.
 /// Callers decide the penalty axis (`ManaSourcePenalty::is_undoable`) first.
 pub(crate) fn record_undoable_mana_tap(
     state: &mut GameState,
@@ -1631,7 +1633,7 @@ pub(crate) fn record_undoable_mana_tap(
             .deferred_triggers
             .iter()
             .any(|context| context.observes_mana_production())
-        || tap_sets_off_non_mana_triggered_mana(state, player, source_id, events)
+        || tap_sets_off_irreversible_triggered_mana(state, player, source_id, events)
     {
         return;
     }
@@ -1643,14 +1645,15 @@ pub(crate) fn record_undoable_mana_tap(
 }
 
 /// CR 605.4a + CR 605.3b: whether a triggered mana ability that `player`'s
-/// tap of `source_id` sets off does more than add mana. It resolves with the
+/// tap of `source_id` sets off can't be undone with the tap: it does more than
+/// add mana, or it is a plane's own trigger. It resolves with the
 /// tap (CR 605.4a): after this record on the `ability_index: None` fallback
 /// route, before it on the printed-ability and `ActivateAbility` routes.
-/// Either way an undo returns only the mana and the tap, never the ability's
-/// damage or "doesn't untap" effect. The abilities asked about come from the
+/// Either way an undo never returns a plane's mana or the ability's damage or
+/// "doesn't untap" effect. The abilities asked about come from the
 /// inline pass's own coupling builder, its condition gate included, so the
 /// record and the resolution agree on which abilities fire.
-fn tap_sets_off_non_mana_triggered_mana(
+fn tap_sets_off_irreversible_triggered_mana(
     state: &mut GameState,
     player: PlayerId,
     source_id: ObjectId,
@@ -1670,10 +1673,13 @@ fn tap_sets_off_non_mana_triggered_mana(
             )
         })
         .any(|event| {
-            let candidates = super::trigger_index::candidates_for_event(state, event);
+            let candidates = super::triggers::mana_trigger_candidates(state, event);
             super::triggers::inline_tap_mana_trigger_abilities(state, event, candidates)
                 .iter()
-                .any(|(_, ability)| !mana_abilities::chain_is_all_mana(ability))
+                .any(|(definition, ability)| {
+                    !mana_abilities::chain_is_all_mana(ability)
+                        || state.command_zone.contains(&definition.source.object_id)
+                })
         })
 }
 
@@ -3401,9 +3407,11 @@ fn has_uncounted_mana_effect(
     use crate::types::events::{ManaAbilityTriggerState, ManaResolutionShare};
     use crate::types::triggers::trigger_mode_observes_mana_event;
 
+    // CR 901.7: a plane's mana trigger functions in the command zone.
     let observers: Vec<ObjectId> = state
         .battlefield
         .iter()
+        .chain(&state.command_zone)
         .copied()
         .filter(|id| {
             state.objects.get(id).is_some_and(|object| {
@@ -3414,19 +3422,6 @@ fn has_uncounted_mana_effect(
             })
         })
         .collect();
-    // CR 113.6p: a plane's mana trigger (Eloren Wilds) functions in the command zone,
-    // which the resolver of coupled mana triggers doesn't read.
-    let has_command_zone_trigger = state
-        .command_zone
-        .iter()
-        .filter_map(|id| state.objects.get(id))
-        .any(|object| {
-            super::functioning_abilities::active_trigger_definitions(state, object)
-                .any(|active| trigger_mode_observes_mana_event(&active.definition.mode))
-        });
-    if has_command_zone_trigger && !sources.is_empty() {
-        return true;
-    }
     // A trigger's condition can become true during the payment, as sources are tapped.
     let all_tapped = (!observers.is_empty()).then(|| {
         let mut board = state.clone();

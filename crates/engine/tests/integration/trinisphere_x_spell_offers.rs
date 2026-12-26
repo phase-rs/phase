@@ -10,7 +10,12 @@
 use engine::ai_support::legal_actions;
 use engine::game::casting::can_cast_object_now;
 use engine::game::combat::AttackTarget;
+use engine::game::deck_loading::{load_deck_into_state, DeckEntry, DeckPayload, PlayerDeckPayload};
+use engine::game::mana_sources::{
+    activatable_mana_actions_for_player, activatable_mana_source_selections,
+};
 use engine::game::object_reads::Reader;
+use engine::game::planechase::{active_plane, reveal_starting_plane};
 use engine::game::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -18,6 +23,7 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     AlternativeCastKeyword, CastPaymentMode, CastingVariant, WaitingFor,
 };
@@ -1611,4 +1617,179 @@ fn chalice_of_the_void_counts_tapping_effects_only_for_tapped_permanents() {
     cast(&mut runner, chalice);
     complete_for_zero(&mut runner, chalice);
     assert_eq!(untapped_lands(&runner), 0);
+}
+
+/// P0 with Chalice of the Void in hand facing P1's untapped Trinisphere, with `sources` on the
+/// battlefield, in a Planechase game whose planar deck is the printed `plane`.
+fn planechase_board(plane: &str, sources: &[(PlayerId, &str)]) -> (GameRunner, ObjectId) {
+    let db = shared_card_db().expect("the integration card fixture is committed");
+    let mut scenario = GameScenario::new_with_format(FormatConfig::planechase(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for &(player, source) in sources {
+        real_card(&mut scenario, player, source, Zone::Battlefield);
+    }
+    real_card(&mut scenario, P1, "Trinisphere", Zone::Battlefield);
+    let chalice = real_card(&mut scenario, P0, "Chalice of the Void", Zone::Hand);
+    let mut runner = scenario.build();
+    load_deck_into_state(
+        runner.state_mut(),
+        &DeckPayload {
+            player: PlayerDeckPayload {
+                planar_deck: vec![DeckEntry {
+                    card: db.get_face_by_name(plane).expect("a printed plane").clone(),
+                    count: 1,
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    reveal_starting_plane(runner.state_mut());
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+    let active = active_plane(runner.state()).expect("the plane is face up");
+    assert_eq!(runner.state().objects[&active].name, plane);
+    (runner, chalice)
+}
+
+/// CR 605.1b: a plane's trigger adds to the payment only if it's a mana ability that this
+/// payment sets off. Tember City ("Whenever a player taps a land for mana, Tember City deals 1
+/// damage to that player.") and Forbidden Peach Orchard ("Whenever you tap a nonbasic land for
+/// mana, each opponent creates a Food token.") add no mana. The Fertile Lands of Saulvinia sees
+/// only lands, Event Horizon only {C}, and Eloren Wilds and Jace's Zendikar ("Whenever a player
+/// taps a permanent for mana, [...]") see everything. Desert is a nonbasic land with "{T}: Add {C}."
+#[test]
+fn chalice_of_the_void_is_cast_with_the_mana_a_plane_adds() {
+    for (plane, two_plains, two_deserts, sol_ring) in [
+        ("Tember City", false, false, false),
+        ("Forbidden Peach Orchard", false, false, false),
+        ("The Fertile Lands of Saulvinia", true, true, false),
+        ("Event Horizon", false, true, true),
+        ("Eloren Wilds", true, true, true),
+        ("Jace's Zendikar", true, true, true),
+    ] {
+        for (sources, expected) in [
+            (&[(P0, "Plains"), (P0, "Plains")][..], two_plains),
+            (&[(P0, "Desert"), (P0, "Desert")][..], two_deserts),
+            (&[(P0, "Sol Ring")][..], sol_ring),
+        ] {
+            let (mut runner, chalice) = planechase_board(plane, sources);
+            assert_eq!(offered(&runner, chalice), expected, "{plane}, {sources:?}");
+            if expected {
+                cast(&mut runner, chalice);
+                complete_for_zero(&mut runner, chalice);
+                runner.advance_until_stack_empty();
+                assert_eq!(
+                    runner.state().objects[&chalice].zone,
+                    Zone::Battlefield,
+                    "{plane}, {sources:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Creeping Peeper's {U} can only pay for an enchantment spell, unlocking a door or turning a
+/// permanent face up, so the planner leaves it untapped and falls short. The {U} that Eloren Wilds
+/// adds when P0 taps it by hand has no such restriction, and with the Plains it pays for Chalice.
+#[test]
+fn chalice_of_the_void_is_cast_with_a_planes_mana_the_planner_misses() {
+    let sources = [(P0, "Plains"), (P0, "Creeping Peeper")];
+    let (runner, chalice) = planechase_board("Tember City", &sources);
+    assert!(!offered(&runner, chalice));
+
+    let (mut runner, chalice) = planechase_board("Eloren Wilds", &sources);
+    assert!(offered(&runner, chalice));
+    cast(&mut runner, chalice);
+    announce_x(&mut runner, 0, 0);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "got {:?}",
+        runner.state().waiting_for
+    );
+    let tap_peeper = legal_actions(runner.state())
+        .into_iter()
+        .find(|action| matches!(action, GameAction::ActivateAbility { .. }))
+        .expect("Creeping Peeper can be tapped for mana");
+    runner.act(tap_peeper).expect("the mana ability resolves");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the Plains pays the rest");
+    assert_eq!(runner.state().objects[&chalice].zone, Zone::Stack);
+    assert_eq!(untapped_lands(&runner), 0);
+}
+
+/// Kinnan, Bonder Prodigy ("Whenever you tap a nonland permanent for mana, add one mana of any
+/// type that permanent produced.") adds mana on the battlefield, but not as a commander that is
+/// still in the command zone (CR 113.6).
+#[test]
+fn chalice_of_the_void_is_cast_with_the_mana_kinnan_adds_from_the_battlefield_only() {
+    for (zone, expected) in [(Zone::Command, false), (Zone::Battlefield, true)] {
+        let (mut runner, chalice) = board(Untapped, 0, ManaColor::White, |scenario| {
+            let kinnan = real_card(scenario, P0, "Kinnan, Bonder Prodigy", Zone::Battlefield);
+            if zone == Zone::Command {
+                scenario.with_commander(kinnan);
+            }
+            real_card(scenario, P0, "Sol Ring", Zone::Battlefield);
+            real_card(scenario, P0, "Chalice of the Void", Zone::Hand)
+        });
+        assert_eq!(offered(&runner, chalice), expected, "Kinnan in {zone:?}");
+        if expected {
+            cast(&mut runner, chalice);
+            complete_for_zero(&mut runner, chalice);
+        }
+    }
+}
+
+/// A land tapped for mana on Eloren Wilds can't be taken back, by either player: taking it back
+/// returns the land's own mana only, so one land would make any amount.
+#[test]
+fn a_land_tap_that_a_plane_added_mana_to_is_not_taken_back() {
+    let (mut runner, _) = planechase_board("Eloren Wilds", &[(P0, "Plains"), (P1, "Plains")]);
+    for player in [P0, P1] {
+        let taps = activatable_mana_actions_for_player(runner.state(), player);
+        let [GameAction::TapLandForMana { selection, .. }] = &taps[..] else {
+            panic!("one land to tap, got {taps:?}");
+        };
+        let land = selection.source.object_id;
+        runner.act(taps[0].clone()).expect("the land can be tapped");
+        assert!(runner
+            .act(GameAction::UntapLandForMana { object_id: land })
+            .is_err());
+        assert!(runner.state().objects[&land].tapped);
+        assert_eq!(
+            runner.state().players[usize::from(player.0)]
+                .mana_pool
+                .total(),
+            2
+        );
+        runner.act(GameAction::PassPriority).expect("priority");
+    }
+}
+
+/// The same for Birds of Paradise, whose tap asks for a color before it makes mana. On Event
+/// Horizon, which adds only to {C}, its colored tap can be taken back.
+#[test]
+fn a_colored_tap_that_a_plane_added_mana_to_is_not_taken_back() {
+    for (plane, mana) in [("Eloren Wilds", 2), ("Event Horizon", 1)] {
+        let (mut runner, _) = planechase_board(plane, &[(P0, "Birds of Paradise")]);
+        let selection = activatable_mana_source_selections(runner.state(), P0).remove(0);
+        let birds = selection.source.object_id;
+        runner
+            .act(GameAction::ActivateManaSource { selection })
+            .expect("Birds of Paradise can be tapped");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseManaColor { .. }
+        ));
+        let color = legal_actions(runner.state()).remove(0);
+        runner.act(color).expect("a color can be chosen");
+        assert_eq!(runner.state().players[0].mana_pool.total(), mana);
+        let taken_back = runner
+            .act(GameAction::UntapLandForMana { object_id: birds })
+            .is_ok();
+        assert_eq!(taken_back, mana == 1, "{plane}");
+        assert_eq!(runner.state().objects[&birds].tapped, !taken_back);
+        let left = if taken_back { 0 } else { mana };
+        assert_eq!(runner.state().players[0].mana_pool.total(), left);
+    }
 }

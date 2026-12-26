@@ -59674,52 +59674,6 @@ mod malcolm_cost_selection {
         }
     }
 
-    // CR 113.6p: Eloren Wilds ("Whenever a player taps a permanent for mana, that player adds
-    // one mana of any type that permanent produced."), a plane, functions in the command zone.
-    // A commander's trigger with the same text doesn't.
-    #[test]
-    fn mana_estimate_is_incomplete_beside_a_command_zone_mana_trigger() {
-        use crate::game::mana_sources::{reserved_offer_coverage, ManaCoverage};
-
-        let db = crate::test_support::shared_card_db();
-        for (zones, expected) in [
-            (
-                vec![Zone::Battlefield, Zone::Command],
-                ManaCoverage::MayFallShort,
-            ),
-            (vec![Zone::Battlefield], ManaCoverage::Complete),
-        ] {
-            let mut s = GameScenario::new();
-            s.add_real_card(P0, "Island", Zone::Battlefield, db);
-            let mana_flare = s.add_real_card(P1, "Mana Flare", Zone::Graveyard, db);
-            let spell = s.add_real_card(P0, BANKRUPT, Zone::Graveyard, db);
-            let mut r = s.build();
-            crate::game::rehydrate_game_from_card_db(r.state_mut(), db);
-            let state = r.state_mut();
-            let mut trigger = state.objects[&mana_flare]
-                .trigger_definitions
-                .iter_all()
-                .next()
-                .unwrap()
-                .definition()
-                .clone();
-            trigger.trigger_zones = zones;
-            let plane = create_object(
-                state,
-                CardId(83_113),
-                P1,
-                "Eloren Wilds".to_string(),
-                Zone::Command,
-            );
-            let object = state.objects.get_mut(&plane).unwrap();
-            object.trigger_definitions.push(trigger);
-            assert_eq!(
-                reserved_offer_coverage(state, P0, spell, &ManaCost::generic(3), &[]),
-                expected
-            );
-        }
-    }
-
     // CR 601.2g: two sacrifices to Phyrexian Altar make {B}{B}, but the estimate
     // plans one of them for colored symbols.
     #[test]
