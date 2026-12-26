@@ -2,7 +2,7 @@
  * GameSetupPage — the deck-played timestamp write must not turn a busy saved-deck
  * library into a stalled or crashed start. `handleStart` fires it through
  * `withSavedDeckLibraryOrSkip(..., "run-unguarded")` and never awaits or catches
- * the result, so the write must never reject.
+ * the result, so a busy library has to end in a skip, never in a rejection.
  */
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -133,5 +133,22 @@ describe("GameSetupPage — deck-played tracking under a busy saved-deck library
       lock.mockRestore();
       write.mockRestore();
     }
+  });
+
+  it("writes the started deck's last-played time in that transaction", async () => {
+    // The body runs here without the lock or its IndexedDB read, whose 1 s limit a busy
+    // machine can overrun: what the write records is under test, not the library.
+    vi.spyOn(savedDeckTransaction, "withSavedDeckLibraryOrSkip").mockImplementationOnce(
+      async (body) => ({ status: "committed", value: await body({} as savedDeckTransaction.SavedDeckTxn) }),
+    );
+
+    const user = userEvent.setup();
+    renderSetup();
+    await user.click(screen.getByRole("button", { name: /Start Match/i }));
+
+    await vi.waitFor(() => expect(
+      JSON.parse(localStorage.getItem(DECK_METADATA_KEY) ?? "{}")["My Deck"]?.lastPlayedAt,
+    ).toEqual(expect.any(Number)));
+    vi.mocked(savedDeckTransaction.withSavedDeckLibraryOrSkip).mockRestore();
   });
 });
