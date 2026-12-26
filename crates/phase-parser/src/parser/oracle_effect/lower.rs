@@ -3224,6 +3224,17 @@ pub(super) fn target_choice_timing_for_parsed(
             return TargetChoiceTiming::Resolution;
         }
     }
+    // CR 115.10a + CR 608.2d: "put a card from your graveyard on top of your
+    // library" has no target. The card is chosen while the effect is applied, so
+    // one milled earlier in the same resolution can be chosen (Glowspore Shaman).
+    if let Effect::PutAtLibraryPosition { target, .. } = &parsed.effect {
+        if target.extract_in_zone() == Some(Zone::Graveyard)
+            && target.controller_scope() == Some(ControllerRef::You)
+            && !nom_primitives::scan_contains(&lower, "target ")
+        {
+            return TargetChoiceTiming::Resolution;
+        }
+    }
     // CR 115.10a + CR 608.2d: an untargeted DESCRIBED damage recipient ("a
     // creature or player", "another creature you control") is not announced when
     // the ability goes on the stack — only a thing identified by the word "target"
@@ -22907,6 +22918,58 @@ mod change_zone_target_choice_timing_tests {
         let zones = target.extract_zones();
         assert!(zones.contains(&Zone::Hand));
         assert!(zones.contains(&Zone::Graveyard));
+    }
+}
+
+#[cfg(test)]
+mod graveyard_to_library_timing_tests {
+    use super::*;
+
+    fn placement_timing(text: &str, name: &str) -> TargetChoiceTiming {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            text,
+            name,
+            &[],
+            &["Creature".to_string()],
+            &[],
+        );
+        let execute = parsed
+            .triggers
+            .first()
+            .and_then(|trigger| trigger.execute.as_deref())
+            .expect("the trigger parses");
+        std::iter::successors(Some(execute), |node| node.sub_ability.as_deref())
+            .find(|node| matches!(*node.effect, Effect::PutAtLibraryPosition { .. }))
+            .expect("the placement parses")
+            .target_choice_timing
+    }
+
+    /// CR 115.10a + CR 608.2d: only the word "target" makes the graveyard card a
+    /// target; otherwise it is chosen on resolution.
+    #[test]
+    fn untargeted_graveyard_card_is_chosen_on_resolution() {
+        for (text, name) in [
+            ("When this creature enters, mill three cards. You may put a land card from your graveyard on top of your library. (To mill a card, put the top card of your library into your graveyard.)", "Glowspore Shaman"),
+            ("When this creature enters, each player mills two cards. Then you may put an instant, sorcery, or battle card from your graveyard on top of your library. (To mill two cards, a player puts the top two cards of their library into their graveyard.)", "Halo-Charged Skaab"),
+            ("Whenever this creature attacks, you may put an instant or sorcery card from your graveyard on the bottom of your library. If you do, exile the top two cards of your library. You may play those cards this turn.", "Ardent Dustspeaker"),
+            ("At the beginning of your upkeep, mill three cards. Then if your library has no cards in it, exile this enchantment and put five cards from your graveyard on top of your library in any order.", "Stillness in Motion"),
+        ] {
+            assert_eq!(
+                placement_timing(text, name),
+                TargetChoiceTiming::Resolution,
+                "{name}"
+            );
+        }
+        for (text, name) in [
+            ("Flying\nWhen this creature dies, you may put target Zombie card from your graveyard on top of your library.", "Aphetto Vulture"),
+            ("When this creature enters, you may put target card from a graveyard on the bottom of its owner's library.", "Nantuko Tracer"),
+        ] {
+            assert_eq!(
+                placement_timing(text, name),
+                TargetChoiceTiming::Stack,
+                "{name}"
+            );
+        }
     }
 }
 

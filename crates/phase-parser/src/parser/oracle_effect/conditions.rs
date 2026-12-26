@@ -2986,6 +2986,57 @@ fn parse_type_phrase_predicate(input: &str) -> OracleResult<'_, TargetFilter> {
     Ok((remainder, filter))
 }
 
+/// CR 201.2a + CR 608.2c: "another <permanent> with the same name is on the
+/// battlefield" (Winnow), where the name is the declared target's. The caller
+/// must have checked that the gated instruction declares a target.
+fn parse_same_name_as_target_present(input: &str) -> OracleResult<'_, AbilityCondition> {
+    let (rest, noun) = preceded(tag("another "), take_until(" with the same name")).parse(input)?;
+    let (rest, _) = tag(" with the same name is on the battlefield").parse(rest)?;
+    let (_, filter) = all_consuming(parse_type_phrase_predicate).parse(noun)?;
+    let TargetFilter::Typed(mut typed) = filter else {
+        return Err(oracle_err(input));
+    };
+    typed.properties.extend([
+        FilterProp::SameNameAsParentTarget,
+        FilterProp::DistinctFrom {
+            reference: Box::new(TargetFilter::ParentTarget),
+        },
+    ]);
+    Ok((
+        rest,
+        AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::Typed(typed),
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        },
+    ))
+}
+
+/// CR 702.110b + CR 608.2h: "the exploited creature had <property>" (Henry Wu,
+/// InGen Geneticist), read from the exploit event's sacrificed creature as it
+/// last existed on the battlefield. Past tense only: the creature is gone.
+fn parse_exploited_creature_condition(input: &str) -> OracleResult<'_, AbilityCondition> {
+    let (rest, _) = tag("the exploited creature").parse(input)?;
+    let (rest, (polarity, tense)) = parse_target_anaphoric_tense_polarity(rest)?;
+    if !matches!(tense, ReferentTense::Past) {
+        return Err(oracle_err(input));
+    }
+    let (rest, property) = parse_reflexive_object_property(rest)?;
+    Ok((
+        rest,
+        lower_referent_filter(
+            TargetFilter::Typed(TypedFilter::default().properties(vec![property])),
+            polarity,
+            tense,
+            ObjectScope::EventTarget,
+        ),
+    ))
+}
+
 fn parse_target_type_membership_condition<'a>(
     input: &'a str,
     declared_object_target: Option<&TargetFilter>,
@@ -3545,6 +3596,8 @@ fn parse_reflexive_object_property(input: &str) -> OracleResult<'_, FilterProp> 
         ),
         // CR 509.1a: combat status (blocking sibling).
         value(FilterProp::Blocking, tag("blocking")),
+        // CR 702.112b: the renowned designation (Enshrouding Mist "it's renowned").
+        value(FilterProp::Renowned, tag("renowned")),
         // CR 202.3: "mana value N or less/greater" (Consuming Ashes).
         map(
             preceded(tag("mana value "), parse_or_threshold),
@@ -5928,6 +5981,16 @@ pub(super) fn strip_routed_suffix_conditional(
         return (general(cond), effect_text);
     }
 
+    // CR 201.2a: "the same name" is the declared target's name, so the clause
+    // needs a gated instruction that declares one.
+    if let Some(cond) = nom_parse_lower(condition_core, |input| {
+        all_consuming(parse_same_name_as_target_present).parse(input)
+    })
+    .filter(|_| effect_has_declared_target(effect_prefix, ctx))
+    {
+        return (general(cond), effect_text);
+    }
+
     // CR 608.2c + CR 608.2h: a condition on the declared object target's
     // controller gates its own instruction as it resolves (Skulking Killer,
     // Unified Will) — never an intervening-if (CR 603.4).
@@ -6729,6 +6792,15 @@ pub(super) fn parse_condition_text_in(text: &str, ctx: &ParseContext) -> Option<
             }
         }
     }
+    // CR 702.110b: only a triggered ability has an exploit event to read.
+    if ctx.in_trigger {
+        let lower = text.trim().trim_end_matches('.').to_lowercase();
+        if let Some(condition) = nom_parse_lower(&lower, |input| {
+            all_consuming(parse_exploited_creature_condition).parse(input)
+        }) {
+            return Some(condition);
+        }
+    }
     parse_condition_text(text)
         .filter(|condition| !(ctx.in_trigger && reads_cast_time_snapshot(condition)))
 }
@@ -7330,7 +7402,10 @@ fn parse_paid_x_condition_text(text: &str) -> Option<AbilityCondition> {
     let lower = text.to_ascii_lowercase();
     let (comparator, amount) = nom_parse_lower(&lower, |input| {
         all_consuming(|input| {
-            let (rest, _) = tag::<_, _, OracleError<'_>>("x is ").parse(input)?;
+            // CR 107.3a: X keeps its announced value while the spell is on the
+            // stack, so "was" (Delve too Deep) asks the same question as "is".
+            let (rest, _) =
+                alt((tag::<_, _, OracleError<'_>>("x is "), tag("x was "))).parse(input)?;
             let (rest, amount) = nom_primitives::parse_number(rest)?;
             let (rest, comparator) = alt((
                 value(Comparator::GE, tag::<_, _, OracleError<'_>>(" or more")),
@@ -19035,6 +19110,161 @@ mod tests {
         let (prop, use_lki) = single_prop(condition);
         assert_eq!(*prop, FilterProp::Untapped);
         assert!(!use_lki, "present-tense 'isn't untapped' reads live state");
+    }
+
+    /// CR 702.112b: Enshrouding Mist "it's renowned", and the negated past form.
+    #[test]
+    fn reflexive_renowned_reads_tense_and_polarity() {
+        let cond = parse_target_reflexive_property_condition_text("it's renowned").unwrap();
+        assert_eq!(single_prop(&cond), (&FilterProp::Renowned, false));
+
+        let cond = parse_target_reflexive_property_condition_text("that creature wasn't renowned")
+            .unwrap();
+        let AbilityCondition::Not { condition } = &cond else {
+            panic!("expected Not, got {cond:?}");
+        };
+        assert_eq!(single_prop(condition), (&FilterProp::Renowned, true));
+    }
+
+    /// CR 107.3a: "X was N or greater" (Delve too Deep) asks the announced X.
+    #[test]
+    fn paid_x_condition_reads_past_tense() {
+        for (text, comparator, value) in [
+            ("X was 7 or greater", Comparator::GE, 7),
+            ("X was 2 or fewer", Comparator::LE, 2),
+        ] {
+            assert_eq!(
+                parse_paid_x_condition_text(text),
+                Some(AbilityCondition::QuantityCheck {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::CostXPaid,
+                    },
+                    comparator,
+                    rhs: QuantityExpr::Fixed { value },
+                }),
+                "{text}"
+            );
+        }
+    }
+
+    /// CR 201.2a: Winnow's trailing condition counts other permanents that share
+    /// the declared target's name; without a declared target it isn't read.
+    #[test]
+    fn same_name_as_target_condition_needs_a_declared_target() {
+        let (condition, effect) = strip_suffix_conditional(
+            "Destroy target nonland permanent if another permanent with the same name is on the battlefield",
+            &mut ParseContext::default(),
+        );
+        assert_eq!(effect, "Destroy target nonland permanent");
+        assert_eq!(
+            condition,
+            Some(AbilityCondition::QuantityCheck {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount {
+                        filter: TargetFilter::Typed(TypedFilter::permanent().properties(vec![
+                            FilterProp::SameNameAsParentTarget,
+                            FilterProp::DistinctFrom {
+                                reference: Box::new(TargetFilter::ParentTarget),
+                            },
+                        ])),
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            })
+        );
+
+        let (condition, _) = strip_suffix_conditional(
+            "counter it if another permanent with the same name is on the battlefield",
+            &mut ParseContext::default(),
+        );
+        assert_eq!(condition, None);
+    }
+
+    /// CR 702.110b + CR 608.2h: Henry Wu's condition reads the exploit event's
+    /// creature as it last existed, and only a triggered ability has that event.
+    #[test]
+    fn exploited_creature_condition_reads_the_trigger_event() {
+        let text = "the exploited creature had power 3 or greater";
+        let ctx = ParseContext {
+            in_trigger: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_condition_text_in(text, &ctx),
+            Some(AbilityCondition::TargetMatchesFilter {
+                filter: TargetFilter::Typed(TypedFilter::default().properties(vec![
+                    FilterProp::PtComparison {
+                        stat: PtStat::Power,
+                        scope: PtValueScope::Current,
+                        comparator: Comparator::GE,
+                        value: QuantityExpr::Fixed { value: 3 },
+                    },
+                ])),
+                use_lki: true,
+                subject_slot: None,
+                subject: ObjectScope::EventTarget,
+            })
+        );
+        assert_eq!(
+            parse_condition_text_in(text, &ParseContext::default()),
+            None
+        );
+    }
+
+    /// CR 207.2c: Wild Slash's "Ferocious" adds nothing to its printed "if". The
+    /// derived reading is one creature you control with power 4 or greater.
+    #[test]
+    fn ability_word_prevention_line_keeps_its_condition() {
+        let root_condition = |line: &str| {
+            let parsed = crate::parser::oracle::parse_oracle_text(
+                &format!("{line}\nWild Slash deals 2 damage to any target."),
+                "Wild Slash",
+                &[],
+                &["Instant".to_string()],
+                &[],
+            );
+            assert!(matches!(
+                parsed.abilities[0].effect.as_ref(),
+                Effect::AddRestriction { .. }
+            ));
+            parsed.abilities[0].condition.clone()
+        };
+        let printed = root_condition(
+            "Ferocious \u{2014} If you control a creature with power 4 or greater, damage can't be prevented this turn.",
+        );
+        assert_eq!(
+            printed,
+            Some(AbilityCondition::QuantityCheck {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount {
+                        filter: TargetFilter::Typed(
+                            TypedFilter::creature()
+                                .controller(ControllerRef::You)
+                                .properties(vec![
+                                    FilterProp::PtComparison {
+                                        stat: PtStat::Power,
+                                        scope: PtValueScope::Current,
+                                        comparator: Comparator::GE,
+                                        value: QuantityExpr::Fixed { value: 4 },
+                                    },
+                                    FilterProp::InZone {
+                                        zone: Zone::Battlefield,
+                                    },
+                                ]),
+                        ),
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            })
+        );
+        assert_eq!(
+            printed,
+            root_condition(
+                "If you control a creature with power 4 or greater, damage can't be prevented this turn.",
+            )
+        );
     }
 
     /// Sibling: negated present "that creature isn't attacking" → Not +
