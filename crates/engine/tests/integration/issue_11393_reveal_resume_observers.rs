@@ -12,7 +12,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::events::{GameEvent, PlayerActionKind, Targeter};
+use engine::types::events::{AbilityTargeter, GameEvent, PlayerActionKind, Targeter};
 use engine::types::game_state::{
     DelayedTrigger, DiscardBatchCursor, DiscardCause, GameRng, GameState,
     PendingDiscardBatchCompletion, PersistedGameState, RandomDraw, ReplacementChoiceKind,
@@ -1286,12 +1286,16 @@ fn enter_with_private_hand_choice(card_name: &str, oildeep: bool) -> PrivateLook
                 _ => None,
             })
             .collect::<Vec<_>>();
+        let placed = runner.state().stack.last().expect("the ETB").id;
         assert_eq!(
             announcements,
             [(
                 P0,
                 TargetRef::Player(P1),
-                Some(Targeter::Ability(StackAbilityKind::Triggered))
+                Some(Targeter::Ability(AbilityTargeter {
+                    kind: StackAbilityKind::Triggered,
+                    stack_entry: Some(placed),
+                }))
             )],
             "Salt Vampire's ETB actually announced its sole legal opponent",
         );

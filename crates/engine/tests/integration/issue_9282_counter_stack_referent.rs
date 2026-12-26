@@ -13,15 +13,17 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
-    ActionResult, CastOfferKind, CastPaymentMode, StackEntryKind, WaitingFor,
+    ActionResult, CastOfferKind, CastPaymentMode, PersistedGameState, PersistedRestoreError,
+    ShardChoice, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::{Keyword, WardCost};
 use engine::types::log::{GameLogEntry, LogSegment};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const FROST_TITAN: &str = "Whenever this creature becomes the target of a spell or ability an opponent controls, counter that spell or ability unless its controller pays {2}.\nWhenever this creature enters or attacks, tap target permanent. It doesn't untap during its controller's next untap step.";
@@ -1023,10 +1025,14 @@ fn frost_titans_counter_leaves_its_own_enters_trigger_on_the_stack() {
 // Ward.
 // ---------------------------------------------------------------------------
 
+/// P1's Adrix and Nev, Twincasters, which has ward {2}.
 fn warded(sc: &mut GameScenario) -> ObjectId {
-    sc.add_creature(P1, "Warded", 3, 3)
-        .with_keyword(Keyword::Ward(WardCost::Mana(ManaCost::generic(2))))
-        .id()
+    sc.add_real_card(
+        P1,
+        "Adrix and Nev, Twincasters",
+        Zone::Battlefield,
+        shared_card_db().expect("integration card fixture"),
+    )
 }
 
 /// Resolve every ward trigger of `warded` on the stack, declining each.
@@ -1413,52 +1419,180 @@ fn ward_counters_nothing_once_the_targeting_spell_has_left_the_stack() {
     assert!(on_stack(&runner, storm), "ward left the storm trigger");
 }
 
-const PING_AND_DRAW: &str = "When this creature enters, it deals 1 damage to target creature an opponent controls.\nWhen this creature enters, draw a card.";
+/// Activate `player`'s Spellskite, targeting the stack entry `target`, and let
+/// its ability resolve: it changes that entry's target to Spellskite.
+fn redirect_to_spellskite(runner: &mut GameRunner, spellskite: ObjectId, target: ObjectId) {
+    let player = runner.state().objects[&spellskite].controller;
+    for _ in 0..3 {
+        if runner.state().waiting_for == (WaitingFor::Priority { player }) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: spellskite,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Spellskite");
+    choose_targets_until_settled(runner, target);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::PhyrexianPayment { .. }
+    ) {
+        runner
+            .act(GameAction::SubmitPhyrexianChoices {
+                choices: vec![ShardChoice::PayLife],
+            })
+            .expect("pay 2 life");
+    }
+    let redirect = runner.state().stack.back().expect("a stack entry");
+    assert_eq!(redirect.source_id, spellskite);
+    assert_eq!(
+        redirect.ability().map(|a| a.targets.clone()),
+        Some(vec![TargetRef::Object(target)])
+    );
+    resolve_top_entry(runner);
+    assert_eq!(
+        targets_of(runner, target),
+        vec![TargetRef::Object(spellskite)],
+        "Spellskite changed the target"
+    );
+}
 
-struct TwoTriggers {
+fn targets_of(runner: &GameRunner, entry: ObjectId) -> Vec<TargetRef> {
+    runner
+        .state()
+        .stack
+        .iter()
+        .find(|e| e.id == entry)
+        .and_then(|e| e.ability())
+        .map(|ability| ability.targets.clone())
+        .expect("the entry is an ability on the stack")
+}
+
+/// Resolve the ward trigger on top of the stack. `payer` is asked for {2} and
+/// declines.
+fn decline_ward(runner: &mut GameRunner, payer: PlayerId) -> Trace {
+    let ward = runner.state().stack.back().expect("a stack entry").clone();
+    assert!(is_ward_trigger(&ward.kind), "ward is on top: {ward:?}");
+    let mut trace = Trace::default();
+    for _ in 0..runner.state().players.len() {
+        pass(runner, &mut trace);
+    }
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::UnlessPayment { player, .. } if *player == payer),
+        "the targeting ability's controller is asked to pay: {:?}",
+        runner.state().waiting_for
+    );
+    settle(runner, &mut trace);
+    assert_eq!(
+        trace
+            .events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == ward.id))
+            .count(),
+        1,
+        "the ward trigger resolved"
+    );
+    trace
+}
+
+struct BattlemageBoard {
     runner: GameRunner,
     warded: ObjectId,
-    ping: ObjectId,
-    draw: ObjectId,
+    spellskite: ObjectId,
+    battlemage: ObjectId,
+    /// "Return target creature": it targets Adrix and Nev, below `exile_trigger`.
+    return_trigger: ObjectId,
+    /// "Exile target artifact": it targets Spellskite.
+    exile_trigger: ObjectId,
     stifle: ObjectId,
 }
 
-/// One creature's two enters triggers, the one that targets P1's warded
-/// creature below the one that targets nothing, with ward above both.
-fn two_triggers_at_ward() -> TwoTriggers {
+/// P0 has cast Wastescape Battlemage with both kickers. Its return trigger
+/// targets P1's Adrix and Nev, its exile trigger above that targets P1's
+/// Spellskite, and ward waits on top.
+fn battlemage_at_ward() -> BattlemageBoard {
     let db = shared_card_db().expect("integration card fixture");
     let mut sc = scenario();
-    let creature = sc
-        .add_creature_to_hand_from_oracle(P0, "Ping and Draw", 2, 2, PING_AND_DRAW)
-        .with_mana_cost(ManaCost::generic(0))
-        .id();
+    let battlemage = sc.add_real_card(P0, "Wastescape Battlemage", Zone::Hand, db);
     let stifle = sc.add_real_card(P0, "Stifle", Zone::Hand, db);
     let warded = warded(&mut sc);
-    sc.with_mana_pool(P0, mana(1, ManaType::Blue));
+    let spellskite = sc.add_real_card(P1, "Spellskite", Zone::Battlefield, db);
+    sc.with_mana_pool(
+        P0,
+        pool(&[
+            (3, ManaType::Colorless),
+            (1, ManaType::Green),
+            (2, ManaType::Blue),
+        ]),
+    );
     let mut runner = build(sc);
-    runner.cast(creature).commit();
-    let mut trace = Trace::default();
-    for _ in 0..4 {
-        if runner.state().stack.len() == 3 {
-            break;
-        }
-        pass(&mut runner, &mut trace);
-        settle(&mut runner, &mut trace);
+    let card_id = runner.state().objects[&battlemage].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: battlemage,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Wastescape Battlemage");
+    for _ in 0..16 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::OptionalCostChoice { .. } => GameAction::DecideOptionalCost { index: 0 },
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                // Index 0 is placed first, so the return trigger is the lower one.
+                let returns = triggers
+                    .iter()
+                    .position(|trigger| trigger.description.contains("return target creature"))
+                    .expect("the return trigger is offered");
+                GameAction::OrderTriggers {
+                    order: vec![returns, 1 - returns],
+                }
+            }
+            WaitingFor::TriggerTargetSelection { target_slots, .. } => {
+                // Spellskite is a legal target of both triggers, Adrix and Nev
+                // only of the return trigger.
+                let adrix = TargetRef::Object(warded);
+                let target = if target_slots[0].legal_targets.contains(&adrix) {
+                    adrix
+                } else {
+                    TargetRef::Object(spellskite)
+                };
+                GameAction::ChooseTarget {
+                    target: Some(target),
+                }
+            }
+            _ => break,
+        };
+        runner.act(action).expect("answer a cast prompt");
     }
     let entries: Vec<_> = runner.state().stack.iter().cloned().collect();
-    let [ping, draw, ward] = entries.as_slice() else {
-        panic!("two enters triggers and a ward trigger: {entries:?}");
+    let [spell, returns, exiles, ward] = entries.as_slice() else {
+        panic!("Battlemage, two cast triggers and a ward trigger: {entries:?}");
     };
+    assert_eq!(spell.id, battlemage);
     assert_eq!(
-        ping.ability().map(|a| a.targets.clone()),
-        Some(vec![TargetRef::Object(warded)])
+        (returns.source_id, exiles.source_id),
+        (battlemage, battlemage)
     );
-    assert_eq!((ping.source_id, draw.source_id), (creature, creature));
     assert!(is_ward_trigger(&ward.kind));
-    TwoTriggers {
+    assert_eq!(
+        targets_of(&runner, returns.id),
+        vec![TargetRef::Object(warded)]
+    );
+    assert_eq!(
+        targets_of(&runner, exiles.id),
+        vec![TargetRef::Object(spellskite)]
+    );
+    BattlemageBoard {
         warded,
-        ping: ping.id,
-        draw: draw.id,
+        spellskite,
+        battlemage,
+        return_trigger: returns.id,
+        exile_trigger: exiles.id,
         stifle,
         runner,
     }
@@ -1468,56 +1602,455 @@ fn two_triggers_at_ward() -> TwoTriggers {
 /// source above it.
 #[test]
 fn ward_counters_the_targeting_ability_and_not_another_one_of_its_source() {
-    let TwoTriggers {
-        mut runner,
-        ping,
-        draw,
-        ..
-    } = two_triggers_at_ward();
-    let trace = resolve_top_entry(&mut runner);
-    assert_eq!(trace.countered(), vec![ping]);
-    assert!(on_stack(&runner, draw), "ward left the draw trigger");
+    let mut board = battlemage_at_ward();
+    let trace = decline_ward(&mut board.runner, P0);
+    assert!(!on_stack(&board.runner, board.return_trigger));
+    assert!(on_stack(&board.runner, board.exile_trigger));
+    assert!(on_stack(&board.runner, board.battlemage));
+    assert_eq!(trace.countered(), vec![board.return_trigger]);
 }
 
-/// Changing the targeting ability's targets does not save it from ward.
+/// CR 115.7a + CR 608.2k: Spellskite changes the target of the ability that
+/// targeted. Ward still counters that ability, and not the one of the same
+/// source that targeted Spellskite from the start.
 #[test]
-fn ward_counters_the_targeting_ability_after_its_targets_changed() {
-    let TwoTriggers {
-        mut runner,
-        warded,
-        draw,
-        ping,
-        ..
-    } = two_triggers_at_ward();
-    // Stand in for a retargeting effect, and leave one ability of the source so
-    // the choice does not depend on declared targets.
-    let state = runner.state_mut();
-    state.stack.retain(|entry| entry.id != draw);
-    let entry = state.stack.iter_mut().find(|e| e.id == ping).unwrap();
-    let targets = &mut entry.ability_mut().unwrap().targets;
-    assert_eq!(*targets, vec![TargetRef::Object(warded)]);
-    *targets = vec![TargetRef::Player(P1)];
+fn ward_counters_a_redirected_trigger_and_not_its_siblings() {
+    let mut board = battlemage_at_ward();
+    redirect_to_spellskite(&mut board.runner, board.spellskite, board.return_trigger);
 
-    let trace = resolve_top_entry(&mut runner);
-    assert_eq!(trace.countered(), vec![ping]);
+    let trace = decline_ward(&mut board.runner, P0);
+    assert!(!on_stack(&board.runner, board.return_trigger));
+    assert!(on_stack(&board.runner, board.exile_trigger));
+    assert!(on_stack(&board.runner, board.battlemage));
+    assert_eq!(trace.countered(), vec![board.return_trigger]);
+
+    board.runner.advance_until_stack_empty();
+    assert_eq!(zone_of(&board.runner, board.spellskite), Zone::Exile);
+    assert_eq!(zone_of(&board.runner, board.warded), Zone::Battlefield);
 }
 
 /// Once the targeting ability has left the stack, ward does not move on to
 /// another ability of the same source.
 #[test]
 fn ward_counters_nothing_once_the_targeting_ability_has_left_the_stack() {
-    let TwoTriggers {
-        mut runner,
-        ping,
-        draw,
-        stifle,
-        ..
-    } = two_triggers_at_ward();
-    runner.cast(stifle).target_object(ping).commit();
-    let stifled = resolve_top_entry(&mut runner);
-    assert_eq!(stifled.countered(), vec![ping]);
+    let mut board = battlemage_at_ward();
+    let runner = &mut board.runner;
+    runner
+        .cast(board.stifle)
+        .target_object(board.return_trigger)
+        .commit();
+    let stifled = resolve_top_entry(runner);
+    assert_eq!(stifled.countered(), vec![board.return_trigger]);
 
-    let ward = resolve_top_entry(&mut runner);
+    let ward = resolve_top_entry(runner);
     assert!(ward.countered().is_empty());
-    assert!(on_stack(&runner, draw), "ward left the draw trigger");
+    assert!(on_stack(runner, board.exile_trigger));
+    assert!(on_stack(runner, board.battlemage));
+}
+
+struct BallistaBoard {
+    runner: GameRunner,
+    ballista: ObjectId,
+    warded: ObjectId,
+    spellskite: ObjectId,
+}
+
+const P2: PlayerId = PlayerId(2);
+
+/// Three players: P0's Walking Ballista with three +1/+1 counters, P1's Adrix
+/// and Nev, P2's Spellskite.
+fn ballista_board() -> BallistaBoard {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut sc = GameScenario::new_n_player(3, 7);
+    sc.at_phase(Phase::PreCombatMain);
+    let ballista = sc.add_real_card(P0, "Walking Ballista", Zone::Battlefield, db);
+    sc.with_counter(ballista, CounterType::Plus1Plus1, 3);
+    let warded = warded(&mut sc);
+    let spellskite = sc.add_real_card(P2, "Spellskite", Zone::Battlefield, db);
+    BallistaBoard {
+        runner: build(sc),
+        ballista,
+        warded,
+        spellskite,
+    }
+}
+
+/// P0 removes a counter from Walking Ballista, targeting Adrix and Nev. The
+/// ability's stack entry, with ward waiting on top.
+fn shoot(board: &mut BallistaBoard) -> ObjectId {
+    let runner = &mut board.runner;
+    let before: Vec<ObjectId> = runner.state().stack.iter().map(|entry| entry.id).collect();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: board.ballista,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Walking Ballista");
+    choose_targets_until_settled(runner, board.warded);
+    let entries: Vec<_> = runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| !before.contains(&entry.id))
+        .cloned()
+        .collect();
+    let [shot, ward] = entries.as_slice() else {
+        panic!("Ballista's ability and a ward trigger: {entries:?}");
+    };
+    assert_eq!(shot.source_id, board.ballista);
+    assert!(is_ward_trigger(&ward.kind));
+    assert_eq!(
+        targets_of(runner, shot.id),
+        vec![TargetRef::Object(board.warded)]
+    );
+    shot.id
+}
+
+/// An earlier activation that ward countered this turn does not stand in for a
+/// later one that Spellskite redirected.
+#[test]
+fn ward_counters_a_redirected_activation_after_an_earlier_one_was_countered() {
+    let mut board = ballista_board();
+    let first = shoot(&mut board);
+    decline_ward(&mut board.runner, P0);
+    assert!(!on_stack(&board.runner, first));
+    assert!(board.runner.state().stack.is_empty());
+
+    let second = shoot(&mut board);
+    redirect_to_spellskite(&mut board.runner, board.spellskite, second);
+    let trace = decline_ward(&mut board.runner, P0);
+    assert!(!on_stack(&board.runner, second));
+    assert_eq!(trace.countered(), vec![second]);
+
+    board.runner.advance_until_stack_empty();
+    assert_eq!(
+        board.runner.state().objects[&board.spellskite].damage_marked(Reader::Outside),
+        0
+    );
+}
+
+/// With two activations on the stack, the later one's ward counters it after
+/// Spellskite redirected it, and the earlier one's own ward counters that one.
+#[test]
+fn each_ward_trigger_counters_its_own_activation_after_one_was_redirected() {
+    let mut board = ballista_board();
+    let first = shoot(&mut board);
+    let second = shoot(&mut board);
+    redirect_to_spellskite(&mut board.runner, board.spellskite, second);
+
+    let trace = decline_ward(&mut board.runner, P0);
+    assert!(!on_stack(&board.runner, second));
+    assert!(on_stack(&board.runner, first));
+    assert_eq!(trace.countered(), vec![second]);
+
+    let trace = decline_ward(&mut board.runner, P0);
+    assert!(board.runner.state().stack.is_empty());
+    assert_eq!(trace.countered(), vec![first]);
+}
+
+/// P0 has activated Goblin Bombardment targeting Adrix and Nev, and is choosing
+/// which creature to sacrifice. Ward has triggered, and the ability has no stack
+/// entry yet.
+fn bombardment_choosing_its_sacrifice() -> (GameRunner, ObjectId, ObjectId) {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut sc = scenario();
+    let bombardment = sc.add_real_card(P0, "Goblin Bombardment", Zone::Battlefield, db);
+    let lions = sc.add_real_card(P0, "Savannah Lions", Zone::Battlefield, db);
+    sc.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let warded = warded(&mut sc);
+    let mut runner = build(sc);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: bombardment,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Goblin Bombardment");
+    choose_targets_until_settled(&mut runner, warded);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }),
+        "the sacrifice is chosen after the target: {:?}",
+        runner.state().waiting_for
+    );
+    assert!(runner.state().stack.is_empty());
+    (runner, bombardment, lions)
+}
+
+/// Pay the sacrifice, then decline ward: the ability is countered.
+fn sacrifice_then_decline_ward(runner: &mut GameRunner, bombardment: ObjectId, lions: ObjectId) {
+    runner
+        .act(GameAction::SelectCards { cards: vec![lions] })
+        .expect("sacrifice Savannah Lions");
+    let shot = runner.state().stack.front().expect("the ability").clone();
+    assert_eq!(shot.source_id, bombardment);
+    let trace = decline_ward(runner, P0);
+    assert!(!on_stack(runner, shot.id));
+    assert_eq!(trace.countered(), vec![shot.id]);
+}
+
+/// The target is declared before the cost is paid, so the ward trigger exists
+/// before the ability's stack entry does.
+#[test]
+fn ward_counters_an_activation_that_paused_for_its_cost_after_targeting() {
+    let (mut runner, bombardment, lions) = bombardment_choosing_its_sacrifice();
+    sacrifice_then_decline_ward(&mut runner, bombardment, lions);
+}
+
+/// Ward counters a loyalty ability.
+#[test]
+fn ward_counters_a_loyalty_ability() {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut sc = scenario();
+    let jace = sc.add_real_card(P0, "Jace, the Mind Sculptor", Zone::Battlefield, db);
+    sc.with_counter(jace, CounterType::Loyalty, 3);
+    let warded = warded(&mut sc);
+    let mut runner = build(sc);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: jace,
+            ability_index: 2,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Jace's -1");
+    choose_targets_until_settled(&mut runner, warded);
+    let unsummon = runner.state().stack.front().expect("the ability").clone();
+    assert_eq!(unsummon.source_id, jace);
+    assert_eq!(
+        targets_of(&runner, unsummon.id),
+        vec![TargetRef::Object(warded)]
+    );
+    let trace = decline_ward(&mut runner, P0);
+    assert!(!on_stack(&runner, unsummon.id));
+    assert_eq!(trace.countered(), vec![unsummon.id]);
+    assert_eq!(zone_of(&runner, warded), Zone::Battlefield);
+}
+
+// ---------------------------------------------------------------------------
+// Saves from before the event named the stack entry that targeted.
+// ---------------------------------------------------------------------------
+
+/// How an older version wrote a `BecomesTarget` event's targeter.
+#[derive(Clone, Copy, Debug)]
+enum LegacyTargeter {
+    /// v0.104.0: no targeter.
+    Absent,
+    /// Later: a bare ability kind.
+    Kind,
+}
+
+/// Rewrites every `BecomesTarget` event in `value` to the older shape, and
+/// returns how many it rewrote.
+fn age_targeters(value: &mut serde_json::Value, shape: LegacyTargeter) -> usize {
+    let mut aged = 0;
+    if value["type"] == "BecomesTarget" {
+        if let Some(data) = value["data"].as_object_mut() {
+            match shape {
+                LegacyTargeter::Absent => {
+                    data.remove("targeter");
+                    aged += 1;
+                }
+                LegacyTargeter::Kind => {
+                    let targeter = data.get_mut("targeter").expect("a recorded targeter");
+                    if targeter["type"] == "Ability" {
+                        let kind = targeter["data"]["kind"].take();
+                        assert!(kind.is_string());
+                        targeter["data"] = kind;
+                        aged += 1;
+                    }
+                }
+            }
+        }
+    }
+    match value {
+        serde_json::Value::Array(items) => {
+            aged += items
+                .iter_mut()
+                .map(|item| age_targeters(item, shape))
+                .sum::<usize>();
+        }
+        serde_json::Value::Object(fields) => {
+            aged += fields
+                .values_mut()
+                .map(|field| age_targeters(field, shape))
+                .sum::<usize>();
+        }
+        _ => {}
+    }
+    aged
+}
+
+/// Save the game as an older version wrote its targeting events, and restore it.
+fn restore_aged(
+    runner: &GameRunner,
+    shape: LegacyTargeter,
+) -> Result<GameRunner, PersistedRestoreError> {
+    let mut wire = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the game saves");
+    assert!(
+        age_targeters(&mut wire, shape) > 0,
+        "a targeting event aged"
+    );
+    serde_json::from_value::<PersistedGameState>(wire)
+        .expect("the save decodes")
+        .into_game_state()
+        .map(GameRunner::from_state)
+}
+
+fn assert_refused_as_unnamed(result: Result<GameRunner, PersistedRestoreError>) {
+    let error = result.err().expect("the save is refused");
+    assert!(
+        matches!(&error, PersistedRestoreError::UnsupportedStackObject(reason)
+            if reason.contains("did not record which one it was")),
+        "{error:?}"
+    );
+}
+
+/// P0 has cast Ulamog, the Infinite Gyre, its cast trigger targeting Adrix and
+/// Nev, with ward on top.
+fn ulamog_at_ward() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut sc = scenario();
+    let ulamog = sc.add_real_card(P0, "Ulamog, the Infinite Gyre", Zone::Hand, db);
+    let stifle = sc.add_real_card(P0, "Stifle", Zone::Hand, db);
+    let warded = warded(&mut sc);
+    sc.with_mana_pool(P0, pool(&[(11, ManaType::Colorless), (1, ManaType::Blue)]));
+    let mut runner = build(sc);
+    runner.cast(ulamog).commit();
+    choose_targets_until_settled(&mut runner, warded);
+    let cast_trigger = trigger_of(&runner, ulamog);
+    (runner, ulamog, cast_trigger, stifle)
+}
+
+/// Ulamog declares no target, so the entry that targeted is its cast trigger.
+#[test]
+fn a_restored_older_save_counters_the_cast_trigger_that_targeted() {
+    for shape in [LegacyTargeter::Absent, LegacyTargeter::Kind] {
+        let (saved, ulamog, cast_trigger, _) = ulamog_at_ward();
+        let mut runner = restore_aged(&saved, shape).expect("the save restores");
+        let trace = decline_ward(&mut runner, P0);
+        assert!(!on_stack(&runner, cast_trigger), "{shape:?}");
+        assert!(on_stack(&runner, ulamog), "{shape:?}");
+        assert_eq!(trace.countered(), vec![cast_trigger], "{shape:?}");
+    }
+}
+
+/// Restored while the unless payment is being asked, the prompt's own copy of
+/// the event names the cast trigger too.
+#[test]
+fn an_older_save_paused_at_the_ward_payment_counters_the_cast_trigger() {
+    for shape in [LegacyTargeter::Absent, LegacyTargeter::Kind] {
+        let (mut saved, ulamog, cast_trigger, _) = ulamog_at_ward();
+        let mut trace = Trace::default();
+        pass(&mut saved, &mut trace);
+        pass(&mut saved, &mut trace);
+        assert!(matches!(
+            saved.state().waiting_for,
+            WaitingFor::UnlessPayment { player: P0, .. }
+        ));
+        let mut runner = restore_aged(&saved, shape).expect("the save restores");
+        settle(&mut runner, &mut trace);
+        assert!(!on_stack(&runner, cast_trigger), "{shape:?}");
+        assert!(on_stack(&runner, ulamog), "{shape:?}");
+    }
+}
+
+/// The cast trigger already left the stack: ward has nothing to counter, and
+/// Ulamog is not what targeted.
+#[test]
+fn an_older_save_whose_targeting_trigger_left_the_stack_counters_nothing() {
+    for shape in [LegacyTargeter::Absent, LegacyTargeter::Kind] {
+        let (mut saved, ulamog, cast_trigger, stifle) = ulamog_at_ward();
+        saved.cast(stifle).target_object(cast_trigger).commit();
+        resolve_top_entry(&mut saved);
+        assert!(!on_stack(&saved, cast_trigger));
+
+        let mut runner = restore_aged(&saved, shape).expect("the save restores");
+        let trace = resolve_top_entry(&mut runner);
+        assert!(trace.countered().is_empty(), "{shape:?}");
+        assert!(on_stack(&runner, ulamog), "{shape:?}");
+    }
+}
+
+/// The spell itself targeted, and its storm trigger declares no target.
+#[test]
+fn a_restored_older_save_counters_the_spell_that_targeted() {
+    let (saved, grapeshot, storm, _) = grapeshot_at_ward();
+    let mut runner = restore_aged(&saved, LegacyTargeter::Absent).expect("the save restores");
+    let trace = decline_ward(&mut runner, P0);
+    assert_eq!(trace.countered(), vec![grapeshot]);
+    assert_eq!(zone_of(&runner, grapeshot), Zone::Graveyard);
+    assert!(on_stack(&runner, storm));
+}
+
+/// Two triggers of Wastescape Battlemage declare targets, and either could have
+/// had its target changed since: the save does not say which one ward counters.
+#[test]
+fn an_older_save_with_two_possible_targeting_abilities_is_refused() {
+    for shape in [LegacyTargeter::Absent, LegacyTargeter::Kind] {
+        let board = battlemage_at_ward();
+        assert_refused_as_unnamed(restore_aged(&board.runner, shape));
+    }
+}
+
+/// Two activations of Walking Ballista: each has its own ward trigger, and the
+/// save does not say which trigger is whose.
+#[test]
+fn an_older_save_with_two_activations_of_one_source_is_refused() {
+    let mut board = ballista_board();
+    shoot(&mut board);
+    shoot(&mut board);
+    assert_refused_as_unnamed(restore_aged(&board.runner, LegacyTargeter::Kind));
+}
+
+/// The one entry that fits was activated after the ward trigger below it, whose
+/// own activation has left the stack.
+#[test]
+fn an_older_save_does_not_bind_ward_to_a_later_activation() {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut sc = scenario();
+    let ballista = sc.add_real_card(P0, "Walking Ballista", Zone::Battlefield, db);
+    sc.with_counter(ballista, CounterType::Plus1Plus1, 3);
+    let stifle = sc.add_real_card(P0, "Stifle", Zone::Hand, db);
+    let warded = warded(&mut sc);
+    sc.with_mana_pool(P0, mana(1, ManaType::Blue));
+    let mut board = BallistaBoard {
+        runner: build(sc),
+        ballista,
+        warded,
+        spellskite: ballista,
+    };
+    let first = shoot(&mut board);
+    let _second = shoot(&mut board);
+    board.runner.cast(stifle).target_object(first).commit();
+    resolve_top_entry(&mut board.runner);
+    assert!(!on_stack(&board.runner, first));
+    assert_refused_as_unnamed(restore_aged(&board.runner, LegacyTargeter::Absent));
+}
+
+/// The ability is placed after the restore, which is when its entry is named.
+#[test]
+fn an_older_save_paused_mid_activation_counters_the_placed_ability() {
+    for shape in [LegacyTargeter::Absent, LegacyTargeter::Kind] {
+        let (saved, bombardment, lions) = bombardment_choosing_its_sacrifice();
+        let mut runner = restore_aged(&saved, shape).expect("the save restores");
+        sacrifice_then_decline_ward(&mut runner, bombardment, lions);
+    }
+}
+
+/// A current save names the entry, so the board that an older save leaves
+/// ambiguous restores.
+#[test]
+fn a_current_save_restores_and_counters_the_targeting_ability() {
+    let board = battlemage_at_ward();
+    let wire = serde_json::to_value(PersistedGameState::capture(board.runner.state().clone()))
+        .expect("the game saves");
+    let state = serde_json::from_value::<PersistedGameState>(wire)
+        .expect("the save decodes")
+        .into_game_state()
+        .expect("the save restores");
+    let mut runner = GameRunner::from_state(state);
+    let trace = decline_ward(&mut runner, P0);
+    assert_eq!(trace.countered(), vec![board.return_trigger]);
+    assert!(on_stack(&runner, board.exile_trigger));
 }

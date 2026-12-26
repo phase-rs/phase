@@ -239,11 +239,10 @@ fn event_countered_referent(
         },
         // CR 702.21a: "that spell or ability" is the one that targeted.
         GameEvent::BecomesTarget {
-            target,
             source_id,
             targeter,
             ..
-        } => targeting_stack_entry(state, target, *source_id, *targeter),
+        } => targeting_stack_entry(state, *source_id, *targeter),
         // CR 113.7: the event names the object that moved.
         GameEvent::ZoneChanged { .. } => state
             .stack
@@ -255,59 +254,33 @@ fn event_countered_referent(
     }
 }
 
-/// CR 702.21a + CR 113.7a: the id of the stack entry that targeted `target`, as a
-/// `BecomesTarget` event records it. A spell is the entry carrying the recorded
-/// announcement. The event names an ability only by its source and kind, so it
-/// is the topmost such ability that declares `target`, or, once its targets were
-/// changed, the topmost such ability. `None` when it already left the stack.
+/// CR 702.21a + CR 608.2k: the id of the stack entry a `BecomesTarget` event
+/// records as the one that targeted. Changing that entry's targets does not
+/// change which entry it is. `None` once it has left the stack, even when
+/// another spell or ability of its source is still there (CR 113.7a).
 fn targeting_stack_entry(
     state: &GameState,
-    target: &TargetRef,
     source_id: ObjectId,
     targeter: Option<Targeter>,
 ) -> Option<ObjectId> {
-    let is_candidate =
-        |entry: &&StackEntry| targeting::is_targeting_entry(state, entry, source_id, targeter);
-    let kind = match targeter {
+    let names = |entry: &&StackEntry| match targeter {
         Some(Targeter::Spell(_)) => {
-            return state.stack.iter().find(is_candidate).map(|e| e.id);
+            targeting::is_targeting_entry(state, entry, source_id, targeter)
         }
-        Some(Targeter::Ability(kind)) => kind,
-        // A legacy event without a targeter: the object the event names, else
-        // the topmost entry it is the source of.
+        Some(Targeter::Ability(ability)) => ability.stack_entry == Some(entry.id),
+        // An event saved before the targeter was recorded. Restore names the
+        // entry when an ability targeted
+        // (`GameState::restore_or_refuse_legacy_targeting_events`), so what is
+        // left is a spell that declares targets.
         None => {
-            return state
-                .stack
-                .iter()
-                .find(|e| e.id == source_id)
-                .or_else(|| state.stack.iter().rev().find(is_candidate))
-                .map(|e| e.id);
+            entry.id == source_id
+                && matches!(entry.kind, StackEntryKind::Spell { .. })
+                && entry
+                    .ability()
+                    .is_some_and(|ability| !declared_targets_in_chain(ability).is_empty())
         }
     };
-    let is_ability = |entry: &&StackEntry| {
-        is_candidate(entry) && entry.kind.matches_stack_ability_kind(Some(&kind))
-    };
-    let declares_target = |entry: &&StackEntry| {
-        is_ability(entry)
-            && entry
-                .ability()
-                .is_some_and(|a| declared_targets_in_chain(a).contains(target))
-    };
-    let mut entries = state.stack.iter().rev();
-    if let Some(entry) = entries.find(declares_target) {
-        return Some(entry.id);
-    }
-    // CR 608.2h: a departed ability that declared `target` is the one that
-    // targeted; another ability of its source is not.
-    let departed = state
-        .departed_activated_abilities
-        .values()
-        .chain(state.departed_triggered_abilities.values())
-        .any(|entry| declares_target(&entry));
-    if departed {
-        return None;
-    }
-    state.stack.iter().rev().find(is_ability).map(|e| e.id)
+    state.stack.iter().find(names).map(|entry| entry.id)
 }
 
 /// CR 701.6 + CR 405.1: Mass counter — iterate every stack entry and counter

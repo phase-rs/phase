@@ -3381,11 +3381,13 @@ fn blocker_incarnation_from_event(event: &GameEvent) -> Option<(ObjectId, u64)> 
     }
 }
 
-/// CR 601.2c + CR 113.8: whether `entry` can be the stack object a
+/// CR 601.2c + CR 113.7a: whether `entry` can be the stack object a
 /// `BecomesTarget` event names by `source_id` and `targeter`. A spell is exactly
-/// the entry carrying that announcement; an ability targeter is never a spell,
-/// even when its source is a spell on the stack (Elder Deep-Fiend's cast
-/// trigger). A legacy event without a targeter matches by id or source.
+/// the entry carrying that announcement; an ability is exactly the recorded
+/// entry, or, while its activation is still being announced, an ability of that
+/// source. An ability targeter is never a spell, even when its source is a spell
+/// on the stack (Elder Deep-Fiend's cast trigger). A legacy event without a
+/// targeter matches by id or source.
 pub(crate) fn is_targeting_entry(
     state: &GameState,
     entry: &StackEntry,
@@ -3397,7 +3399,12 @@ pub(crate) fn is_targeting_entry(
     let is_spell = matches!(entry.kind, StackEntryKind::Spell { .. });
     match targeter {
         None => id_matches,
-        Some(Targeter::Ability(_)) => id_matches && !is_spell,
+        Some(Targeter::Ability(ability)) => {
+            !is_spell
+                && ability
+                    .stack_entry
+                    .map_or(id_matches, |placed| entry.id == placed)
+        }
         Some(Targeter::Spell(announcement)) => {
             is_spell
                 && entry.id == source_id
@@ -6250,7 +6257,7 @@ mod tests {
             event_referent_controller(
                 &state,
                 &event(Some(Targeter::Ability(
-                    crate::types::ability::StackAbilityKind::Activated
+                    crate::types::events::AbilityTargeter::announced_activation()
                 )))
             ),
             Some(PlayerId(1)),

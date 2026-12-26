@@ -13838,7 +13838,7 @@ pub(super) fn push_activated_ability_to_stack(
                     source_id,
                     player,
                     Some(crate::types::events::Targeter::Ability(
-                        crate::types::ability::StackAbilityKind::Activated,
+                        crate::types::events::AbilityTargeter::announced_activation(),
                     )),
                     events,
                 );
@@ -13866,7 +13866,7 @@ pub(super) fn push_activated_ability_to_stack(
                     source_id,
                     player,
                     Some(crate::types::events::Targeter::Ability(
-                        crate::types::ability::StackAbilityKind::Activated,
+                        crate::types::events::AbilityTargeter::announced_activation(),
                     )),
                     events,
                 );
@@ -13892,7 +13892,7 @@ pub(super) fn push_activated_ability_to_stack(
                     source_id,
                     player,
                     Some(crate::types::events::Targeter::Ability(
-                        crate::types::ability::StackAbilityKind::Activated,
+                        crate::types::events::AbilityTargeter::announced_activation(),
                     )),
                     events,
                 );
@@ -14352,7 +14352,9 @@ pub(super) fn push_ability_entry(
     ability_index: usize,
     mut resolved: ResolvedAbility,
     pending_loyalty_activation_player: Option<PlayerId>,
-    activation_trigger_collection: Option<Box<super::triggers::PendingActivationTriggerCollection>>,
+    mut activation_trigger_collection: Option<
+        Box<super::triggers::PendingActivationTriggerCollection>,
+    >,
     crime_candidate: bool,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
@@ -14434,6 +14436,13 @@ pub(super) fn push_ability_entry(
         ability_index,
         entry_id,
         record,
+        events,
+    );
+    super::announcement_triggers::bind_activation_targeting(
+        state,
+        activation_trigger_collection.as_deref_mut(),
+        source_id,
+        entry_id,
         events,
     );
     // CR 602.2b + CR 603.3b + CR 603.7b: the activation transaction owns its

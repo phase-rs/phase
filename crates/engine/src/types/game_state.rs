@@ -50,8 +50,9 @@ use super::display_only::{
 };
 use super::events::PreventedHit;
 use super::events::{
-    DamageResultSource, EventAttachmentSnapshot, EventCombatSnapshot, EventObjectHistorySnapshot,
-    EventObjectRelationSnapshot, EventObjectSnapshot, GameEvent, PlayerActionKind, Targeter,
+    AbilityTargeter, DamageResultSource, EventAttachmentSnapshot, EventCombatSnapshot,
+    EventObjectHistorySnapshot, EventObjectRelationSnapshot, EventObjectSnapshot, GameEvent,
+    PlayerActionKind, Targeter,
 };
 use super::format::{FormatConfig, GameFormat, SeatStartingLife, ZoneScope};
 pub use super::game_state_kinds::{
@@ -4046,7 +4047,7 @@ impl<'a> IntoIterator for &'a DeferredTriggerQueue {
 
 /// CR 603.2: a queued context's trigger event, its events and its cause record, a second copy
 /// of the firing's events.
-fn pending_trigger_context_events_mut(
+pub(crate) fn pending_trigger_context_events_mut(
     context: &mut crate::game::triggers::PendingTriggerContext,
     f: &mut impl FnMut(&mut GameEvent),
 ) {
@@ -27812,6 +27813,231 @@ impl GameState {
         Ok(())
     }
 
+    /// CR 702.21a + CR 113.7a: a save from before `BecomesTarget` recorded which
+    /// stack entry targeted names an ability only by its source. Name the entry
+    /// where the saved stack establishes it, and refuse the save when a trigger
+    /// that counters "that spell or ability" (ward) is left without one.
+    fn restore_or_refuse_legacy_targeting_events(&mut self) -> Result<(), PersistedRestoreError> {
+        let ambiguous = |ability: &ResolvedAbility, event: Option<&GameEvent>| {
+            counters_the_targeting_entry(ability)
+                && event.is_some_and(|event| {
+                    self.legacy_targeting_entry(event) == LegacyTargetingEntry::Ambiguous
+                })
+        };
+        let on_stack = self
+            .stack
+            .iter()
+            .chain(&self.resolving_stack_entry)
+            .filter_map(StackEntry::triggered_ability_and_event);
+        let pending = self
+            .pending_trigger
+            .iter()
+            .map(|trigger| (trigger.ability.as_ref(), trigger.trigger_event.as_ref()));
+        let queued = self
+            .deferred_triggers
+            .iter()
+            .chain(
+                self.pending_trigger_order
+                    .iter()
+                    .flat_map(|order| &order.groups)
+                    .flat_map(|group| &group.triggers),
+            )
+            .map(|trigger| {
+                (
+                    trigger.pending.ability.as_ref(),
+                    trigger.pending.trigger_event.as_ref(),
+                )
+            });
+        let mut refused = on_stack
+            .chain(pending)
+            .chain(queued)
+            .any(|(ability, event)| ambiguous(ability, event));
+        let current = self.current_trigger_event.as_ref();
+        let suspended = visit_suspended_chains(self, &mut |instruction, event| {
+            let event = match event {
+                SuspendedChainEvent::Ambient | SuspendedChainEvent::AmbientEventOnly => current,
+                SuspendedChainEvent::Bound(event) | SuspendedChainEvent::Captured(event, _) => {
+                    event
+                }
+                // CR 602.2b: an activation's own triggers wait for its placement,
+                // which names the entry (`bind_activation_targeting`).
+                SuspendedChainEvent::Unplaced(event, _) => {
+                    event.filter(|event| !self.names_an_announced_activation(event))
+                }
+                SuspendedChainEvent::Context(context) => context.event.as_ref(),
+                SuspendedChainEvent::Announcement => None,
+            };
+            refused |= ambiguous(instruction.ability(), event);
+            Ok(())
+        });
+        if refused || suspended.is_err() {
+            return Err(PersistedRestoreError::UnsupportedStackObject(
+                "a trigger that counters the spell or ability that targeted a permanent was saved by an older version that did not record which one it was",
+            ));
+        }
+
+        let mut unnamed = Vec::new();
+        let mut collect = |event: &GameEvent| {
+            if !unnamed.contains(event) && is_unnamed_targeting_event(event) {
+                unnamed.push(event.clone());
+            }
+        };
+        self.for_each_trigger_event_carrier(&mut collect);
+        let named: Vec<(GameEvent, Targeter)> = unnamed
+            .into_iter()
+            .filter_map(|event| match self.legacy_targeting_entry(&event) {
+                LegacyTargetingEntry::Ability(ability) => Some((event, Targeter::Ability(ability))),
+                LegacyTargetingEntry::AsRecorded | LegacyTargetingEntry::Ambiguous => None,
+            })
+            .collect();
+        if named.is_empty() {
+            return Ok(());
+        }
+        let mut name = |event: &mut GameEvent| {
+            let Some((_, found)) = named.iter().find(|(unnamed, _)| unnamed == event) else {
+                return;
+            };
+            if let GameEvent::BecomesTarget { targeter, .. } = event {
+                *targeter = Some(*found);
+            }
+        };
+        self.for_each_trigger_event_carrier_mut_with(&mut name, |queue, name| {
+            for context in queue.contexts_mut() {
+                pending_trigger_context_events_mut(context, name);
+            }
+        });
+        // A prompt holds its own copy of the resolving trigger's event.
+        let mut prompt = self.waiting_for.clone();
+        prompt.for_each_prompt_trigger_event_mut(&mut name);
+        self.set_waiting_for(prompt);
+        for parked in self
+            .pending_trigger_order
+            .as_mut()
+            .and_then(|order| order.resume_after_ordering.as_deref_mut())
+            .into_iter()
+            .chain(
+                self.payment_transaction
+                    .as_deref_mut()
+                    .map(|transaction| &mut transaction.base_waiting_for),
+            )
+        {
+            parked.for_each_prompt_trigger_event_mut(&mut name);
+        }
+        Ok(())
+    }
+
+    /// CR 602.2b: whether `event` is a target an activation declared that is
+    /// still being announced, so its ability has no stack entry yet.
+    fn names_an_announced_activation(&self, event: &GameEvent) -> bool {
+        let GameEvent::BecomesTarget { source_id, .. } = event else {
+            return false;
+        };
+        PendingCastOwner::ALL.into_iter().any(|owner| {
+            self.pending_cast_at(owner).is_some_and(|pending| {
+                pending.activation_ability_index.is_some() && pending.object_id == *source_id
+            })
+        })
+    }
+
+    /// What the saved stack says about the entry that targeted, for a
+    /// `BecomesTarget` event that does not name it. See
+    /// [`Self::restore_or_refuse_legacy_targeting_events`].
+    fn legacy_targeting_entry(&self, event: &GameEvent) -> LegacyTargetingEntry {
+        use crate::game::ability_utils::declared_targets_in_chain;
+        if !is_unnamed_targeting_event(event) {
+            return LegacyTargetingEntry::AsRecorded;
+        }
+        let GameEvent::BecomesTarget {
+            target,
+            source_id,
+            targeter,
+            ..
+        } = event
+        else {
+            return LegacyTargetingEntry::AsRecorded;
+        };
+        // CR 602.2b: the activation being announced is not on the stack yet, so
+        // an ability of the same source that is there is not what targeted.
+        if self.names_an_announced_activation(event) {
+            return LegacyTargetingEntry::Ambiguous;
+        }
+        let declared = |entry: &StackEntry| {
+            entry
+                .ability()
+                .map(declared_targets_in_chain)
+                .unwrap_or_default()
+        };
+        // CR 601.2c: only a spell or ability with targets can have targeted.
+        let is_candidate = |entry: &StackEntry| {
+            let kind_matches = match targeter {
+                Some(Targeter::Ability(ability)) => {
+                    entry.kind.matches_stack_ability_kind(Some(&ability.kind))
+                }
+                Some(Targeter::Spell(_)) | None => true,
+            };
+            kind_matches
+                && crate::game::targeting::is_targeting_entry(self, entry, *source_id, *targeter)
+                && !declared(entry).is_empty()
+        };
+        let mut candidates = self
+            .stack
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| is_candidate(entry));
+        let (position, entry) = match (candidates.next(), candidates.next()) {
+            // It already left the stack: the counter does nothing (CR 701.6a).
+            (None, _) => return LegacyTargetingEntry::AsRecorded,
+            (Some(only), None) => only,
+            (Some(_), Some(_)) => return LegacyTargetingEntry::Ambiguous,
+        };
+        // CR 603.3: a trigger is put on the stack above what caused it, so an
+        // entry above the trigger is a later one, and two triggers of one
+        // permanent can stand for two abilities, one of which has left.
+        let mut readers = Vec::new();
+        let mut contradicted = !declared(entry).contains(target)
+            || self
+                .departed_activated_abilities
+                .values()
+                .chain(self.departed_triggered_abilities.values())
+                .any(|departed| is_candidate(departed) && declared(departed).contains(target));
+        for (index, reader) in self
+            .stack
+            .iter()
+            .chain(&self.resolving_stack_entry)
+            .enumerate()
+        {
+            if reader
+                .triggered_ability_and_event()
+                .is_some_and(|(ability, cause)| {
+                    cause == Some(event) && counters_the_targeting_entry(ability)
+                })
+            {
+                contradicted |= index < position || readers.contains(&reader.source_id);
+                readers.push(reader.source_id);
+            }
+        }
+        match &entry.kind {
+            _ if contradicted => LegacyTargetingEntry::Ambiguous,
+            StackEntryKind::Spell { .. } => LegacyTargetingEntry::AsRecorded,
+            StackEntryKind::ActivatedAbility { .. } => {
+                LegacyTargetingEntry::Ability(AbilityTargeter {
+                    kind: super::ability::StackAbilityKind::Activated,
+                    stack_entry: Some(entry.id),
+                })
+            }
+            StackEntryKind::TriggeredAbility { .. } => {
+                LegacyTargetingEntry::Ability(AbilityTargeter {
+                    kind: super::ability::StackAbilityKind::Triggered,
+                    stack_entry: Some(entry.id),
+                })
+            }
+            // Neither holds an ability, so neither declares a target above.
+            StackEntryKind::KeywordAction { .. } | StackEntryKind::CombatDamage { .. } => {
+                LegacyTargetingEntry::Ambiguous
+            }
+        }
+    }
+
     /// CR 608.2b: v0.147.1 saved targeted TurnFaceUp nodes with no recorded
     /// target because that release exposed no target slot; at this head those
     /// nodes require a stack target. Walks every executable branch
@@ -29999,6 +30225,7 @@ impl PersistedGameState {
         state.refuse_unresolvable_persisted_stack()?;
         state.refuse_legacy_untagged_modular_trigger()?;
         state.refuse_unbound_crew_or_saddle_events()?;
+        state.restore_or_refuse_legacy_targeting_events()?;
         state.restore_or_refuse_legacy_give_control_recipients()?;
         state.refuse_unbound_announced_this_ability()?;
         state.refuse_unreadable_granted_ability_donor()?;
@@ -30017,6 +30244,9 @@ impl PersistedGameState {
                         "recovery checkpoint: {error}"
                     ))
                 })?;
+            checkpoint
+                .state
+                .restore_or_refuse_legacy_targeting_events()?;
             checkpoint
                 .state
                 .restore_or_refuse_legacy_give_control_recipients()?;
@@ -36705,6 +36935,21 @@ impl StackEntry {
             StackEntryKind::ActivatedAbility { ability, .. } => Some(ability),
             StackEntryKind::TriggeredAbility { ability, .. } => Some(ability),
             StackEntryKind::KeywordAction { .. } | StackEntryKind::CombatDamage { .. } => None,
+        }
+    }
+
+    /// The ability and trigger event of a triggered ability's entry.
+    fn triggered_ability_and_event(&self) -> Option<(&ResolvedAbility, Option<&GameEvent>)> {
+        match &self.kind {
+            StackEntryKind::TriggeredAbility {
+                ability,
+                trigger_event,
+                ..
+            } => Some((ability, trigger_event.as_ref())),
+            StackEntryKind::Spell { .. }
+            | StackEntryKind::ActivatedAbility { .. }
+            | StackEntryKind::KeywordAction { .. }
+            | StackEntryKind::CombatDamage { .. } => None,
         }
     }
 
@@ -44496,6 +44741,47 @@ fn validate_restored_attack_authority(
         }
     };
     visit_suspended_chains(state, &mut suspended)
+}
+
+/// What a save says about the stack entry an unnamed `BecomesTarget` event
+/// refers to (`GameState::legacy_targeting_entry`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LegacyTargetingEntry {
+    /// The event needs no name: it already has one, a spell targeted and the
+    /// event's `source_id` is that spell, or the entry has left the stack.
+    AsRecorded,
+    Ability(AbilityTargeter),
+    /// More than one entry fits, or the one that fits may be a later one.
+    Ambiguous,
+}
+
+/// A targeting event that names neither the spell nor the ability entry.
+fn is_unnamed_targeting_event(event: &GameEvent) -> bool {
+    matches!(
+        event,
+        GameEvent::BecomesTarget {
+            targeter: None
+                | Some(Targeter::Ability(AbilityTargeter {
+                    stack_entry: None,
+                    ..
+                })),
+            ..
+        }
+    )
+}
+
+/// CR 608.2k: whether `ability` counters the "that spell or ability" its
+/// trigger event names.
+fn counters_the_targeting_entry(ability: &ResolvedAbility) -> bool {
+    crate::game::ability_utils::chain_any(ability, &|node| {
+        matches!(
+            node.effect,
+            super::ability::Effect::Counter {
+                target: TargetFilter::TriggeringSource | TargetFilter::ParentTarget,
+                ..
+            }
+        )
+    })
 }
 
 fn refuse_incomplete_departed_copies(state: &GameState) -> Result<(), PersistedRestoreError> {
@@ -72693,7 +72979,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         state.next_spell_announcement = 12;
         for targeter in [
             Targeter::Spell(SpellAnnouncement(12)),
-            Targeter::Ability(crate::types::ability::StackAbilityKind::Triggered),
+            Targeter::Ability(crate::types::events::AbilityTargeter {
+                kind: crate::types::ability::StackAbilityKind::Triggered,
+                stack_entry: Some(ObjectId(701)),
+            }),
         ] {
             state.current_trigger_event = Some(GameEvent::BecomesTarget {
                 target: crate::types::ability::TargetRef::Object(ObjectId(1)),
