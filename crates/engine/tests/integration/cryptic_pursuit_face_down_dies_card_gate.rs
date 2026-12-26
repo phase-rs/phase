@@ -4,15 +4,18 @@
 //! it face up."
 //!
 //! CR 400.7e + CR 608.2h + CR 708.9: the gate reads the card the face-down creature became in the
-//! graveyard, never the nameless face-down 2/2 that left the battlefield.
+//! graveyard, never the nameless face-down 2/2 that left the battlefield. CR 730.3c: a merged
+//! face-down creature finds every card it became, and the gate is applied to each of them.
 
 use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
+use engine::game::effects::stack_reach::stack_entry_node_reach;
+use engine::game::merge::MergeSide;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{CastingPermission, Duration, PlayerScope};
-use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::ability::{CastingPermission, Duration, Effect, PlayerScope, TargetRef};
+use engine::types::actions::{AlternativeCastDecision, GameAction};
+use engine::types::game_state::{CastingVariant, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -198,4 +201,194 @@ fn yarus_returns_a_permanent_card_and_leaves_an_instant_card() {
     assert_eq!(card.zone, Zone::Battlefield);
     assert!(!card.face_down);
     assert_eq!(card.name, "Grizzly Bears");
+}
+
+/// Casts Porcuparrot for its mutate cost under the face-down `host`.
+fn mutate_under(runner: &mut GameRunner, parrot: ObjectId, host: ObjectId) {
+    runner
+        .cast(parrot)
+        .casting_variant(CastingVariant::Mutate)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(host)
+        .commit();
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::MutateMergeChoice { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Bottom,
+        })
+        .expect("Porcuparrot merges under the manifest");
+    runner.advance_until_stack_empty();
+    let merged = &runner.state().objects[&host];
+    assert_eq!(merged.merged_components, vec![host, parrot]);
+    assert!(merged.face_down);
+}
+
+#[test]
+fn merged_manifest_exiles_only_its_instant_card() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Cryptic Pursuit", Zone::Battlefield, db());
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db());
+    fill_libraries(&mut scenario);
+    let first_shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db());
+    let parrot = scenario.add_real_card(P0, "Porcuparrot", Zone::Hand, db());
+    let second_shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db());
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::Red,
+            ManaType::Red,
+            ManaType::Red,
+            ManaType::Red,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db());
+    runner.cast(first_shock).target_player(P1).resolve();
+    runner.advance_until_stack_empty();
+    assert_manifested(&runner, bolt);
+    mutate_under(&mut runner, parrot, bolt);
+    runner.cast(second_shock).target_object(bolt).commit();
+
+    let exile_entry = |runner: &GameRunner| {
+        runner.state().stack.iter().position(|entry| {
+            entry.ability().is_some_and(|ability| {
+                matches!(
+                    ability.effect,
+                    Effect::ChangeZone {
+                        destination: Zone::Exile,
+                        ..
+                    }
+                )
+            })
+        })
+    };
+    for _ in 0..8 {
+        if exile_entry(&runner).is_some() {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    let index = exile_entry(&runner).expect("Cryptic Pursuit's dies trigger is on the stack");
+    let entry = &runner.state().stack[index];
+    assert_eq!(
+        stack_entry_node_reach(runner.state(), entry)[0].acted_on,
+        vec![TargetRef::Object(bolt)]
+    );
+
+    runner.advance_until_stack_empty();
+    assert_drained(&runner);
+    let card = &runner.state().objects[&bolt];
+    assert_eq!(card.zone, Zone::Exile);
+    assert!(!card.face_down);
+    assert_single_next_turn_grant(&runner, bolt);
+    assert_eq!(runner.state().objects[&parrot].zone, Zone::Graveyard);
+    assert!(grants(&runner, parrot).is_empty());
+}
+
+#[test]
+fn yarus_returns_the_permanent_card_under_a_merged_instant_manifest() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Yarus, Roar of the Old Gods", Zone::Battlefield, db());
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db());
+    fill_libraries(&mut scenario);
+    let summons = scenario.add_real_card(P0, "Soul Summons", Zone::Hand, db());
+    let parrot = scenario.add_real_card(P0, "Porcuparrot", Zone::Hand, db());
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db());
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::White,
+            ManaType::Red,
+            ManaType::Red,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db());
+    runner.cast(summons).resolve();
+    assert_manifested(&runner, bolt);
+    mutate_under(&mut runner, parrot, bolt);
+    runner.cast(shock).target_object(bolt).resolve();
+    runner.advance_until_stack_empty();
+    assert_drained(&runner);
+
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
+    let card = &runner.state().objects[&parrot];
+    assert_eq!(card.zone, Zone::Battlefield);
+    assert!(!card.face_down);
+    assert_eq!(card.name, "Porcuparrot");
+}
+
+fn castable(runner: &GameRunner, id: ObjectId) -> bool {
+    legal_actions(runner.state())
+        .iter()
+        .any(|action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == id))
+}
+
+fn add_red_and_generic(runner: &mut GameRunner) {
+    for unit in mana(&[ManaType::Red, ManaType::Colorless]) {
+        runner.state_mut().players[0].mana_pool.add(unit);
+    }
+}
+
+/// Advances to P0's next turn's precombat main phase, declaring no attackers.
+fn advance_to_next_own_main(runner: &mut GameRunner) {
+    let target = runner.state().turn_number + 2;
+    for _ in 0..16 {
+        let state = runner.state();
+        if state.turn_number == target && state.phase == Phase::PreCombatMain {
+            break;
+        }
+        if matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. }) {
+            runner.declare_attackers(&[]).expect("declare no attackers");
+        } else if state.phase == Phase::PreCombatMain {
+            runner.advance_to_phase(Phase::End);
+        } else {
+            runner.advance_to_phase(Phase::PreCombatMain);
+        }
+    }
+    assert_eq!(runner.state().turn_number, target);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert_drained(runner);
+}
+
+/// A manifested Pyroclasm dies, is exiled, and is castable in P0's next turn with {1}{R} available.
+fn pyroclasm_castable_next_turn() -> (GameRunner, ObjectId) {
+    let (mut runner, pyroclasm) = manifest_and_kill("Pyroclasm");
+    assert_eq!(runner.state().objects[&pyroclasm].zone, Zone::Exile);
+    assert_single_next_turn_grant(&runner, pyroclasm);
+    advance_to_next_own_main(&mut runner);
+    add_red_and_generic(&mut runner);
+    assert!(castable(&runner, pyroclasm));
+    (runner, pyroclasm)
+}
+
+#[test]
+fn exiled_sorcery_is_cast_in_the_next_turn() {
+    let (mut runner, pyroclasm) = pyroclasm_castable_next_turn();
+    runner.cast(pyroclasm).resolve();
+    runner.advance_until_stack_empty();
+    assert_drained(&runner);
+    assert_eq!(runner.state().objects[&pyroclasm].zone, Zone::Graveyard);
+}
+
+#[test]
+fn uncast_sorcery_permission_ends_after_the_next_turn() {
+    let (mut runner, pyroclasm) = pyroclasm_castable_next_turn();
+    advance_to_next_own_main(&mut runner);
+    add_red_and_generic(&mut runner);
+    assert!(!castable(&runner, pyroclasm));
+    assert!(grants(&runner, pyroclasm).is_empty());
+    assert_eq!(runner.state().objects[&pyroclasm].zone, Zone::Exile);
 }
