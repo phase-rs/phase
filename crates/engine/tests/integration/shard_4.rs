@@ -406,6 +406,7 @@ mod mana_spent_independent_conjuncts;
 mod mana_target_recipient_and_count_source;
 mod mana_trigger_intervening_if_inline;
 mod mana_values_among_graveyard_condition;
+mod mandatory_pick_candidates;
 mod mandatory_reflexive_modal_parent;
 mod mandatory_single_pick_optionality;
 mod manifest_dread_that_creature_anaphor;

@@ -380,7 +380,8 @@ fn adopt_answer_after_departure(
 /// CR 800.4a + CR 400.7: after a player leaves, an open `DigChoice` whose
 /// looked-at cards left their library with their owner names new objects, not
 /// the cards that were looked at, so the prompt keeps only the cards still in a
-/// library and its keep count shrinks to match. When none remains, putting back
+/// library, drops a selectable card the departure made illegal to put onto the
+/// battlefield (CR 608.2d), and its keep count shrinks to match. When none remains, putting back
 /// or keeping zero cards does only what is possible (CR 609.3): the departure
 /// answers the emptied prompt and the resolution goes on (CR 608.2c). A prompt
 /// whose actor left is the generic dead-actor repoint's, except an explore's
@@ -395,6 +396,7 @@ pub(crate) fn settle_dig_choice_after_departure(
         player,
         cards,
         selectable_cards,
+        kept_destination,
         explore_completion,
         ..
     } = &state.waiting_for
@@ -415,17 +417,21 @@ pub(crate) fn settle_dig_choice_after_departure(
     // remains for a substitute (CR 800.4g, CR 800.4h): the prompt is answered
     // below as emptied (CR 609.3) and the explore completes (CR 701.44b).
     let resolving_explore = explore_completion.is_some();
-    if (!super::players::is_alive(state, chooser) && !resolving_explore)
-        || cards.iter().all(in_library)
-    {
+    if !super::players::is_alive(state, chooser) && !resolving_explore {
         return Ok(());
     }
-    let live_cards: Vec<ObjectId> = cards.iter().copied().filter(in_library).collect();
+    // CR 608.2d: the departure may have taken the only host of a selectable Aura.
+    let mut gate = (*kept_destination == Some(Zone::Battlefield))
+        .then(|| crate::game::zone_pipeline::BattlefieldPickGate::new(state, None, false, None));
     let live_selectable: Vec<ObjectId> = selectable_cards
         .iter()
         .copied()
-        .filter(in_library)
+        .filter(|&id| in_library(&id) && gate.as_mut().is_none_or(|gate| gate.admits(id)))
         .collect();
+    if cards.iter().all(in_library) && live_selectable.len() == selectable_cards.len() {
+        return Ok(());
+    }
+    let live_cards: Vec<ObjectId> = cards.iter().copied().filter(in_library).collect();
     let emptied = live_cards.is_empty();
     // CR 800.4a: the original pile no longer exists.
     if let Some(frame) = state.active_ability_continuation_frame_mut() {
@@ -1638,7 +1644,10 @@ fn zone_choice_departure_refresh(chain: &ResolvedAbility) -> Option<ZoneChoiceDe
 ///   single one gets the counters as with an untied bolster; with none, the
 ///   bolster does nothing.
 ///
-/// Every other prompt is left alone. A per-player iteration and an untargeted
+/// An open `ChangeZone` `EffectZoneChoice` is refreshed by
+/// [`settle_zone_pick_candidates_after_departure`].
+///
+/// Every other `ChooseFromZoneChoice` is left alone. A per-player iteration and an untargeted
 /// `TargetOnly` object choice have their own departure handling (see
 /// [`effects::choose_from_zone::reconcile_per_player_choice_after_departure`]
 /// and [`settle_resolution_object_choice_after_departure`]). A per-category
@@ -1656,6 +1665,14 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     departure_sweep: std::ops::Range<usize>,
     departure_triggers: DepartureTriggers,
 ) -> Result<DepartureSettlement, EngineError> {
+    if matches!(state.waiting_for, WaitingFor::EffectZoneChoice { .. }) {
+        return settle_zone_pick_candidates_after_departure(
+            state,
+            events,
+            departure_sweep,
+            departure_triggers,
+        );
+    }
     let WaitingFor::ChooseFromZoneChoice {
         player,
         cards,
@@ -1680,15 +1697,7 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     };
     let live: Vec<ObjectId> = match refresh {
         ZoneChoiceDepartureRefresh::StoredCandidates => {
-            // CR 400.7: an offered object this departure moved is a new object
-            // in its new zone, no longer one the choice can name.
-            let departed: HashSet<ObjectId> = events[departure_sweep]
-                .iter()
-                .filter_map(|event| match event {
-                    GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
-                    _ => None,
-                })
-                .collect();
+            let departed = moved_by_departure(&events[departure_sweep]);
             cards
                 .iter()
                 .copied()
@@ -1740,6 +1749,85 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     }
     adopt_departure_choice_outcome(state, events, outcome, event_start);
     Ok(DepartureSettlement::Settled)
+}
+
+/// CR 800.4a + CR 400.7: Object IDs in the departure sweep's zone-change records are stale for
+/// the pending choice.
+fn moved_by_departure(events: &[GameEvent]) -> HashSet<ObjectId> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 800.4a + CR 400.7 + CR 608.2d + CR 609.3: drop the candidates a departure moved, or made illegal to put onto the battlefield, from an open `ChangeZone` `EffectZoneChoice`, capping its count at what remains and answering it with nothing when none remain.
+fn settle_zone_pick_candidates_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    departure_sweep: std::ops::Range<usize>,
+    departure_triggers: DepartureTriggers,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        source_id,
+        destination,
+        enter_transformed,
+        enters_under_player,
+        effect_kind: EffectKind::ChangeZone,
+        is_cost_payment: false,
+        mass_library_order: None,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    let chooser = *player;
+    if !super::players::is_alive(state, chooser)
+        || state.active_per_player_zone_choice().is_some()
+        || state.active_per_category_zone_choice().is_some()
+    {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let departed = moved_by_departure(&events[departure_sweep]);
+    // CR 608.2d: the departure may have taken the only host of an offered Aura.
+    let mut gate = (*destination == Some(Zone::Battlefield)).then(|| {
+        crate::game::zone_pipeline::BattlefieldPickGate::new(
+            state,
+            *enters_under_player,
+            *enter_transformed,
+            effects::change_zone::paused_pick_attach_host(state, *source_id),
+        )
+    });
+    let live: Vec<ObjectId> = cards
+        .iter()
+        .copied()
+        .filter(|&id| !departed.contains(&id) && gate.as_mut().is_none_or(|gate| gate.admits(id)))
+        .collect();
+    if live.len() == cards.len() {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let emptied = live.is_empty();
+    state.edit_waiting_for(|waiting| {
+        if let WaitingFor::EffectZoneChoice {
+            cards,
+            count,
+            min_count,
+            ..
+        } = waiting
+        {
+            *count = (*count).min(live.len());
+            *min_count = (*min_count).min(live.len());
+            *cards = live;
+        }
+    });
+    if !emptied {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    answer_prompt_for_departure(state, events, departure_triggers, chooser, Vec::new())
 }
 
 /// CR 800.4a: run the instructions a departure's settlement resumed, and

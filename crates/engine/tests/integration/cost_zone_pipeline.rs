@@ -884,14 +884,15 @@ fn uninterrupted_dig_rest_and_mass_put_all_complete_synchronously() {
 /// carrier owns the kept-card delivery.
 #[test]
 fn dig_deferred_reveal_rest_pile_repauses_and_completes_once() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+
+    let db = crate::support::shared_card_db().expect("the committed card fixture loads");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let source = scenario
         .add_creature(P0, "Deferred Dig Rest-Pile Source", 1, 1)
         .id();
-    let kept = scenario
-        .add_spell_to_library_top(P0, "Deferred Dig Kept", true)
-        .id();
+    let kept = scenario.add_real_card(P0, "Plains", Zone::Library, db);
     let rest_a = scenario
         .add_spell_to_library_top(P0, "Deferred Dig Rest A", true)
         .id();

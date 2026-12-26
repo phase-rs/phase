@@ -216,17 +216,35 @@ pub(crate) fn take_paused_pick_attach_host(
     source_id: ObjectId,
 ) -> Option<AttachTarget> {
     let frame = state.ability_continuation_at_top_or_parent_mut()?;
-    let owns_frame = frame
+    if !owns_paused_pick_frame(frame, source_id) {
+        return None;
+    }
+    frame.pending.search_attach_host.take()
+}
+
+/// CR 303.4i: the host [`take_paused_pick_attach_host`] would take, left in place.
+pub(crate) fn paused_pick_attach_host(
+    state: &GameState,
+    source_id: ObjectId,
+) -> Option<AttachTarget> {
+    let frame = state.ability_continuation_at_top_or_parent()?;
+    if !owns_paused_pick_frame(frame, source_id) {
+        return None;
+    }
+    frame.pending.search_attach_host
+}
+
+fn owns_paused_pick_frame(
+    frame: &crate::types::resolution::AbilityContinuationFrame,
+    source_id: ObjectId,
+) -> bool {
+    frame
         .pending
         .chain
         .context
         .pending_forwarded_zone_result
         .as_ref()
-        .is_some_and(|marker| marker.producer == source_id);
-    if !owns_frame {
-        return None;
-    }
-    frame.pending.search_attach_host.take()
+        .is_some_and(|marker| marker.producer == source_id)
 }
 
 fn forward_result_attach_host_targets(ability: &ResolvedAbility) -> &[TargetRef] {
@@ -1424,9 +1442,87 @@ struct UntargetedZonePool {
 }
 
 /// CR 608.2c: the zones an untargeted resolution-time move chooses from, and its
-/// eligible objects. `resolve` and `optional_zone_pick_is_infeasible` both read
-/// it, so the offer and the move can't disagree.
+/// eligible objects. `resolve` reads it and `optional_zone_pick_is_infeasible`
+/// asks [`untargeted_zone_holds`] over the same candidates and gate, so the
+/// offer and the move can't disagree.
 fn untargeted_zone_pool(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_filter: &TargetFilter,
+    origin: Option<Zone>,
+    destination: Zone,
+    filter_controller: PlayerId,
+    exile_tracked_set_library_only: bool,
+) -> UntargetedZonePool {
+    let mut pool = untargeted_zone_candidates(
+        state,
+        ability,
+        target_filter,
+        origin,
+        destination,
+        filter_controller,
+        exile_tracked_set_library_only,
+    );
+    if let Some(mut gate) = battlefield_pick_gate(state, ability, destination) {
+        pool.eligible.retain(|&id| gate.admits(id));
+    }
+    pool
+}
+
+/// CR 608.2d: whether [`untargeted_zone_pool`] holds at least `min` objects, stopping at the `min`th.
+fn untargeted_zone_holds(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_filter: &TargetFilter,
+    origin: Option<Zone>,
+    destination: Zone,
+    filter_controller: PlayerId,
+    min: usize,
+) -> bool {
+    let candidates = untargeted_zone_candidates(
+        state,
+        ability,
+        target_filter,
+        origin,
+        destination,
+        filter_controller,
+        false,
+    )
+    .eligible;
+    match battlefield_pick_gate(state, ability, destination) {
+        Some(mut gate) => gate.admits_at_least(&candidates, min),
+        None => candidates.len() >= min,
+    }
+}
+
+/// CR 608.2d + CR 110.2a: the battlefield-entry gate of an untargeted pick onto the battlefield.
+fn battlefield_pick_gate<'a>(
+    state: &'a GameState,
+    ability: &ResolvedAbility,
+    destination: Zone,
+) -> Option<crate::game::zone_pipeline::BattlefieldPickGate<'a>> {
+    let Effect::ChangeZone {
+        enters_under,
+        enter_transformed,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    (destination == Zone::Battlefield).then(|| {
+        crate::game::zone_pipeline::BattlefieldPickGate::new(
+            state,
+            resolve_enters_under_player(state, ability, "ChangeZone", enters_under.as_ref())
+                .ok()
+                .flatten(),
+            *enter_transformed,
+            untargeted_pick_attach_host(state, ability),
+        )
+    })
+}
+
+/// The scan zones and candidates of [`untargeted_zone_pool`], before the battlefield-entry gate.
+fn untargeted_zone_candidates(
     state: &GameState,
     ability: &ResolvedAbility,
     target_filter: &TargetFilter,
@@ -1551,16 +1647,17 @@ pub(crate) fn optional_zone_pick_is_infeasible(
     }
     let filter_controller =
         crate::game::effects::controller_for_relative_filter(state, ability, &effective);
-    let pool = untargeted_zone_pool(
-        state,
-        ability,
-        &effective,
-        origin,
-        *destination,
-        filter_controller,
-        false,
-    );
-    resolution_pick_required_min(state, ability).is_some_and(|min| pool.eligible.len() < min)
+    resolution_pick_required_min(state, ability).is_some_and(|min| {
+        !untargeted_zone_holds(
+            state,
+            ability,
+            &effective,
+            origin,
+            *destination,
+            filter_controller,
+            min,
+        )
+    })
 }
 
 /// CR 400.7 + CR 608.2c: the bound members a referent move ("exile it",
@@ -11700,6 +11797,11 @@ mod tests {
             "Hand B".to_string(),
             Zone::Hand,
         );
+        // CR 712.14a: only a double-faced card can be put onto the battlefield transformed.
+        for id in [a, b] {
+            state.objects.get_mut(&id).unwrap().back_face =
+                Some(crate::game::game_object::BackFaceData::default());
+        }
         let ability = ResolvedAbility::new(
             Effect::ChangeZone {
                 actor: crate::types::ability::LibraryInstructionActor::Controller,
