@@ -677,7 +677,8 @@ describe("Watching a game from the lobby", () => {
 
   it.each(["Watch", "Join"] as const)("closes a pending %s lookup when the lobby unmounts", async (action) => {
     const user = userEvent.setup();
-    const prompt = vi.spyOn(window, "prompt").mockReturnValue(null);
+    const prompt = vi.fn(() => null);
+    vi.stubGlobal("prompt", prompt);
     try {
       const { unmount } = renderLobby();
       await publishWaitingRoom();
@@ -693,7 +694,7 @@ describe("Watching a game from the lobby", () => {
       expect(prompt).not.toHaveBeenCalled();
       expect(FakeSocket.instances.some((socket) => socket.sentTypes().includes("SpectatorJoin"))).toBe(false);
     } finally {
-      prompt.mockRestore();
+      vi.unstubAllGlobals();
     }
   });
 
