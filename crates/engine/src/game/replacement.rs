@@ -4075,6 +4075,7 @@ fn prevention_shield_route(
 
 /// CR 614.5 + CR 614.9: split an exact, validated share after marking the
 /// replacement. Both portions inherit the entire history of this occurrence.
+/// The child retains the parent's source incarnation and its recorded name for loss attribution.
 fn split_redirect(
     event: &mut ProposedEvent,
     destination: TargetRef,
@@ -7102,7 +7103,7 @@ fn lose_life_applier(
                     amount: new_amount,
                     applied: applied.clone(),
                     damage_source: *damage_source,
-                    dealer: dealer.clone(),
+                    dealer: *dealer,
                 });
             }
         }

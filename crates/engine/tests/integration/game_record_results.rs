@@ -5057,6 +5057,87 @@ fn a_copys_ability_names_nobody_once_the_copy_ends_between_its_hits() {
     }
 }
 
+/// Orcish Artillery's two damage clauses resolve on either side of the Lich's exile choice.
+/// The copy has the Artillery's name for the first clause. If its Aura leaves at the choice,
+/// the second clause can kill the controller after the creature has reverted to Grizzly Bears.
+#[test]
+fn a_copys_ability_names_nobody_once_the_copy_ends_between_damage_clauses() {
+    for aura_owner_leaves in [false, true] {
+        let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+        let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+        let artillery = on_board(&mut scenario, P2, "Orcish Artillery");
+        on_board(&mut scenario, P1, "Nefarious Lich");
+        let graveyard = ["Hill Giant", "Grizzly Bears", "Colossapede"]
+            .map(|name| scenario.add_real_card(P1, name, Zone::Graveyard, db()));
+        let alteration = in_hand(&mut scenario, P2, "Metamorphic Alteration");
+        let mut runner = scenario.build();
+        next_turn_of(&mut runner, P1);
+        next_turn_of(&mut runner, P2);
+        ready(&mut runner, P2, &[BLUE, ManaType::Colorless]);
+        runner
+            .cast(alteration)
+            .target_object(bears)
+            .copy_target(artillery)
+            .resolve();
+        next_turn_of(&mut runner, P0);
+        set_life(&mut runner, &[P0], 3);
+        assert_eq!(runner.state().objects[&bears].name, "Orcish Artillery");
+
+        ping(&mut runner, bears);
+        let lich_choice = |runner: &GameRunner| {
+            matches!(
+                &runner.state().waiting_for,
+                WaitingFor::EffectZoneChoice {
+                    player: P1,
+                    count: 2,
+                    min_count: 2,
+                    cards,
+                    ..
+                } if cards.len() == 3 && graveyard.iter().all(|card| cards.contains(card))
+            )
+        };
+        play_until(
+            &mut runner,
+            "P1 chooses two cards for Nefarious Lich",
+            lich_choice,
+        );
+        assert_eq!(runner.life(P0), 3, "reach guard: the self-hit still waits");
+        assert!(hit_amounts(runner.state(), bears, P1).is_empty());
+        if aura_owner_leaves {
+            concede(&mut runner, P2);
+            assert_eq!(runner.state().objects[&bears].name, "Grizzly Bears");
+            assert!(
+                lich_choice(&runner),
+                "reach guard: P1 still owns the exile choice"
+            );
+            assert_eq!(runner.life(P0), 3, "reach guard: the self-hit still waits");
+        }
+        runner
+            .act(GameAction::SelectCards {
+                cards: graveyard[..2].to_vec(),
+            })
+            .expect("exile two cards instead of taking damage");
+        play_until(&mut runner, "the Artillery's controller is out", |runner| {
+            runner.state().players[0].is_eliminated
+        });
+
+        let state = runner.state();
+        assert_eq!(state.objects[&graveyard[0]].zone, Zone::Exile);
+        assert_eq!(state.objects[&graveyard[1]].zone, Zone::Exile);
+        assert_eq!(state.objects[&graveyard[2]].zone, Zone::Graveyard);
+        assert!(hit_amounts(state, bears, P1).is_empty());
+        assert_eq!(hit_amounts(state, bears, P0), [3]);
+        let left = departed_player(state, P0);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(
+            final_blow(state, P0),
+            blow("Orcish Artillery", P0, BlowCause::Damage, 3, Some(P0))
+                .filter(|_| !aura_owner_leaves),
+        );
+    }
+}
+
 /// Fiery Confluence's two damage modes hit P1 and P2 twice. P1 goes out at its second damage-
 /// order prompt, while P2 has taken one hit and waits on the second; P2's final blow keeps both
 /// hits.

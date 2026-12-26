@@ -252,7 +252,7 @@ fn note_loss(
     let by = dealer.map_or(NotedSource::SeveralOrUnknown, |dealer| NotedSource::Alone {
         source: dealer.source,
         controller: dealer.controller,
-        card: card_shown_by(state, &dealer).map(Arc::new),
+        card: card_shown_by(state, dealer.source).map(Arc::new),
         cause,
         amount: dealer.damage,
         taken_by: Some(player),
@@ -302,7 +302,7 @@ fn joined(earlier: &NotedSource, later: NotedSource) -> NotedSource {
     }
 }
 
-/// CR 704.3: a check for losses is over, so what comes next is judged on its own.
+/// CR 704.3: discard both the loss notes and the source names after a completed loss check.
 pub(super) fn forget_loss_notes(state: &mut GameState) {
     let notes = state.loss_notes.get().as_ref();
     if notes.is_none_or(|kept| **kept != LossNotes::default()) {
@@ -310,32 +310,29 @@ pub(super) fn forget_loss_notes(state: &mut GameState) {
     }
 }
 
-/// Keeps the name of `source` while the rest of its damage waits on a choice.
-pub(super) fn keep_first_name(state: &mut GameState, source: ObjectId) {
-    let Some(first) = state.objects.get(&source).map(|object| FirstName {
-        source: ObjectIncarnationRef::of(source, object.incarnation),
-        name: object.name.clone(),
-    }) else {
+/// Keep the name when this incarnation's damage first enters delivery. Later proposals can
+/// read changed characteristics if the first damage paused for a choice.
+pub(super) fn record_damage_source_name(
+    state: &mut GameState,
+    source: ObjectIncarnationRef,
+    name: Option<&str>,
+) {
+    let Some(kept) = state.loss_notes.get_mut() else {
         return;
     };
-    let Some(mut kept) = std::mem::take(&mut state.loss_notes).into_inner() else {
+    if kept.first_names.iter().any(|known| known.source == source) {
         return;
-    };
-    if !kept
-        .first_names
-        .iter()
-        .any(|known| known.source == first.source)
-    {
-        Arc::make_mut(&mut kept).first_names.push(first);
     }
-    state.loss_notes = DisplayOnly::new(Some(kept));
+    Arc::make_mut(kept).first_names.push(FirstName {
+        source,
+        name: name.map(str::to_owned),
+    });
 }
 
-/// The source of the damage as every player sees it now, or as it was when it left. `None` if it
-/// no longer has the name it dealt the damage under: while the rest of the damage waits on a
-/// choice, a copy effect can end (CR 510.2 + CR 800.4a).
-fn card_shown_by(state: &GameState, dealer: &DamageDealer) -> Option<ShownCard> {
-    let source = dealer.source;
+/// The source as every player sees it now, or as it was when it left. The name must agree with
+/// the first damage proposal since the last loss check. A copy effect can end while a damage
+/// choice is paused (CR 510.2 + CR 800.4a).
+fn card_shown_by(state: &GameState, source: ObjectIncarnationRef) -> Option<ShownCard> {
     let live = state
         .objects
         .get(&source.object_id)
@@ -350,11 +347,9 @@ fn card_shown_by(state: &GameState, dealer: &DamageDealer) -> Option<ShownCard> 
         kept.first_names
             .iter()
             .find(|first| first.source == source)
-            .map(|first| first.name.as_str())
+            .and_then(|first| first.name.as_deref())
     });
-    if !name.is_empty()
-        && (dealer.name.as_deref() != Some(name) || first_name.is_some_and(|first| first != name))
-    {
+    if first_name != Some(name) {
         return None;
     }
     let public = public_source(state, source)?;

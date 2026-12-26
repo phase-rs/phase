@@ -422,6 +422,16 @@ fn no_damage_source_resolved(ability: &ResolvedAbility, events: &mut Vec<GameEve
 }
 
 impl DamageContext {
+    pub(crate) fn record_source_name(&self, state: &mut GameState) {
+        if let Some(incarnation) = self.source_incarnation {
+            crate::game::game_record::record_damage_source_name(
+                state,
+                ObjectIncarnationRef::of(self.source_id, incarnation),
+                self.source_name.as_deref(),
+            );
+        }
+    }
+
     fn named_source(&self) -> NamedDamageSource {
         NamedDamageSource {
             snapshot: DamageContextSnapshot::from(self),
@@ -788,6 +798,7 @@ pub(crate) fn apply_damage_to_target(
         DamageGateOutcome::Gated => return Ok(DamageResult::Applied(0)),
     };
 
+    ctx.record_source_name(state);
     match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(event) => Ok(apply_damage_after_replacement(
             state, ctx, event, is_combat, events,
@@ -986,7 +997,6 @@ pub(crate) fn apply_damage_after_replacement(
     let ProposedEvent::Damage {
         target: ref t,
         amount: actual_amount,
-        ref source_name,
         ..
     } = event
     else {
@@ -1254,7 +1264,6 @@ pub(crate) fn apply_damage_after_replacement(
                     DamageDealer::new(
                         ctx.source_id,
                         ctx.source_incarnation,
-                        source_name.as_deref(),
                         ctx.controller,
                         actual_amount,
                     ),
@@ -3146,7 +3155,6 @@ fn stash_remaining_damage_chain(
     remaining: impl IntoIterator<Item = (TargetRef, u32)>,
     dealt_before_pause: &[RecordedDamageDealt],
 ) {
-    crate::game::game_record::keep_first_name(state, damage_source_id);
     if ability.sub_ability.is_none() && crate::game::effects::is_damage_continuation_node(ability) {
         if let Some(owner) = current_damage_delivery_owner() {
             fold_snapshots_into_stack_awaiting_delivery(state, owner, dealt_before_pause);
@@ -3182,7 +3190,6 @@ fn park_recipients_behind_paused_rider(
     let nodes: Vec<ResolvedAbility> = remaining
         .into_iter()
         .filter_map(|(damage_source_id, target, amount)| {
-            crate::game::game_record::keep_first_name(state, damage_source_id);
             remaining_damage_chain(
                 state,
                 ability,
@@ -3288,6 +3295,22 @@ fn run_damage_batch(
     parked: ParkedDamageBatch,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
+    // Capture all sources of the opening batch before any leg can pause. A resumed batch
+    // uses those same names, including for redirected shares and excess from its original hits.
+    if !matches!(&*ability.effect, Effect::ResumeDamageBatch { .. }) {
+        for portion in &portions {
+            match portion {
+                BatchPortion::Gated {
+                    ctx,
+                    event: ProposedEvent::Damage { amount: 1.., .. },
+                }
+                | BatchPortion::Ungated {
+                    ctx, amount: 1.., ..
+                } => ctx.record_source_name(state),
+                _ => {}
+            }
+        }
+    }
     // CR 104.4a: this batch owns how an effect-stated loss settles while it runs; an enclosing
     // batch's answer is restored when it returns.
     let enclosing = state.damage_event_losses.replace(EventLosses::Immediate);
@@ -7451,7 +7474,6 @@ fn stash_remaining_distribution(
             );
         }
         RemainingDamageSplice::BeforeContinuation => {
-            crate::game::game_record::keep_first_name(state, damage_source_id);
             if ability.sub_ability.is_none()
                 && crate::game::effects::is_damage_continuation_node(ability)
             {

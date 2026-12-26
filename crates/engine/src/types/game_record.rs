@@ -225,12 +225,12 @@ pub struct LossNotes {
     pub first_names: Vec<FirstName>,
 }
 
-/// The name a source had when the first hit of its damage waited on a choice. The hits after it are
-/// only made once that is answered.
+/// A source's name when its first damage since the last completed loss check enters delivery.
+/// An unknown first name also occupies the entry so a later hit cannot supply it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FirstName {
     pub source: ObjectIncarnationRef,
-    pub name: String,
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,11 +279,9 @@ pub enum NotedSource {
 }
 
 /// The damage behind a life loss, carried by the proposed loss for [`LossNotes`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DamageDealer {
     pub source: ObjectIncarnationRef,
-    /// The name the damage event has for it. It can look different by the time its hit is noted.
-    pub name: Option<String>,
     pub controller: PlayerId,
     /// The damage dealt, before anything changed the life loss.
     pub damage: u32,
@@ -294,13 +292,11 @@ impl DamageDealer {
     pub fn new(
         source_id: ObjectId,
         incarnation: Option<u64>,
-        name: Option<&str>,
         controller: PlayerId,
         damage: u32,
     ) -> Option<Self> {
         Some(Self {
             source: ObjectIncarnationRef::of(source_id, incarnation?),
-            name: name.map(str::to_owned),
             controller,
             damage,
         })
