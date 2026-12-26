@@ -1,15 +1,20 @@
 //! Production-path tests for casting a spell from the cards just milled.
 
+use engine::ai_support::legal_actions;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{TargetRef, ThisWayCause};
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastOfferKind, WaitingFor};
+use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{
+    CastOfferKind, CastingVariant, PayCostKind, StackEntryKind, WaitingFor,
+};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::zones::Zone;
+use engine::types::zones::{ExileCostSourceZone, Zone};
 use engine::types::ObjectId;
 
 use crate::support::shared_card_db;
@@ -111,16 +116,18 @@ fn same_cards(actual: &[ObjectId], expected: &[ObjectId], context: &str) {
 
 // CR 608.2c: only pass while the stack is still resolving. A priority
 // window after cleanup is observable before the selected spell resolves.
-fn pass_until_prompt(runner: &mut GameRunner) {
+fn pass_until_prompt(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let mut events = vec![];
     for _ in 0..24 {
         if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
             || runner.state().stack.is_empty()
         {
-            return;
+            return events;
         }
-        runner
+        let result = runner
             .act(GameAction::PassPriority)
             .expect("pass during resolution");
+        events.extend(result.events);
     }
     panic!("resolution did not reach a prompt or finish");
 }
@@ -306,6 +313,189 @@ fn summons_offers_only_eligible_milled_spells_and_casts_one() {
 #[test]
 fn summons_can_decline_the_milled_spells() {
     summons_mills_and_offers_one_spell(false);
+}
+
+fn reload(runner: &GameRunner) -> GameRunner {
+    let save = serde_json::to_vec(runner.state()).expect("save the pending cast");
+    GameRunner::from_state(serde_json::from_slice(&save).expect("restore the pending cast"))
+}
+
+fn start_flashback(mut board: GameScenario, max_x: u32) -> (GameRunner, ObjectId) {
+    let db = shared_card_db().expect("printed Summons");
+    let summons = board.add_real_card(P0, "Summons of Saruman", Zone::Graveyard, db);
+    mana(
+        &mut board,
+        [ManaType::Blue, ManaType::Red]
+            .into_iter()
+            .chain([ManaType::Colorless; 3]),
+    );
+    let mut runner = board.build();
+    // CR 702.34a: the printed cost lets us cast Summons from the graveyard.
+    assert_eq!(runner.state().players[0].mana_pool.total(), 5);
+    let cast = legal_actions(runner.state())
+        .into_iter()
+        .find(|a| matches!(a, GameAction::CastSpell { object_id, .. } if *object_id == summons))
+        .expect("flashback offered with exactly {3}{U}{R}");
+    runner.act(cast).expect("start flashback");
+    let runner = reload(&runner);
+    // CR 107.3a: X is chosen for the exile part of the cost.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseXValue { player: P0, min: 0, max, .. } if max == max_x
+    ));
+    (runner, summons)
+}
+
+fn reject_payment(runner: &mut GameRunner, action: GameAction) {
+    // CR 601.2h: a failed choice cannot pay part of the cost.
+    let before = runner.state().graveyard_of(P0).clone();
+    assert!(runner.act(action).is_err());
+    assert_eq!(runner.state().graveyard_of(P0), &before);
+    assert!(runner.state().exile.is_empty());
+    assert_eq!(runner.state().players[0].mana_pool.total(), 5);
+}
+
+fn assert_flashback(runner: &GameRunner, summons: ObjectId, x: u32) {
+    // CR 107.3a + CR 702.34a: the spell keeps the announced X on the stack.
+    assert_priority(runner, 1);
+    assert_eq!(runner.state().objects[&summons].zone, Zone::Stack);
+    let paid = &runner.state().stack_paid_facts[&summons];
+    assert_eq!(paid.casting_variant, CastingVariant::Flashback);
+    assert_eq!((paid.x_value, paid.actual_mana_spent), (Some(x), 5));
+    assert!(runner.state().players[0].mana_pool.is_empty());
+}
+
+#[test]
+fn summons_flashback_uses_exile_count_for_amass_mill_and_free_cast() {
+    let mut board = scenario(2, 42);
+    let db = shared_card_db().expect("printed spells and lands");
+    let [older, island, forest, mountain] = ["Opt", "Island", "Forest", "Mountain"]
+        .map(|name| board.add_real_card(P0, name, Zone::Graveyard, db));
+    // The first card added is the top of the library.
+    let [explore, divination, _, _] = ["Explore", "Divination", "Forest", "Plains"]
+        .map(|name| board.add_real_card(P0, name, Zone::Library, db));
+    let (mut runner, summons) = start_flashback(board, 4);
+    let library = runner.state().library_of(P0).len();
+    reject_payment(&mut runner, GameAction::ChooseX { value: 5 });
+    runner
+        .act(GameAction::ChooseX { value: 2 })
+        .expect("choose X = 2");
+    let mut runner = reload(&runner);
+    // CR 601.2a: Summons itself is no longer available to exile.
+    let WaitingFor::PayCost {
+        player: P0,
+        kind:
+            PayCostKind::ExileFromZone {
+                zone: ExileCostSourceZone::Graveyard,
+            },
+        count: 2,
+        choices,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected to exile two graveyard cards");
+    };
+    same_cards(
+        choices,
+        &[older, island, forest, mountain],
+        "flashback choices",
+    );
+    for cards in [
+        vec![island],
+        vec![island, forest, mountain],
+        vec![island, island],
+        vec![island, summons],
+    ] {
+        reject_payment(&mut runner, GameAction::SelectCards { cards });
+    }
+    select(&mut runner, vec![mountain, island]);
+    assert_flashback(&runner, summons, 2);
+    assert_eq!(runner.state().exile.len(), 2);
+    for card in [mountain, island] {
+        assert_eq!(runner.state().objects[&card].zone, Zone::Exile);
+    }
+    for card in [older, forest] {
+        assert_eq!(runner.state().objects[&card].zone, Zone::Graveyard);
+    }
+
+    pass_until_prompt(&mut runner);
+    // CR 701.47a + CR 701.17a: both instructions use the same X.
+    let state = runner.state();
+    let army = state
+        .objects
+        .values()
+        .find(|obj| {
+            obj.zone == Zone::Battlefield
+                && obj.controller == P0
+                && obj.card_types.subtypes.iter().any(|s| s == "Army")
+        })
+        .expect("amassed Army");
+    assert_eq!(
+        army.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
+        Some(&2)
+    );
+    assert_eq!(state.library_of(P0).len(), library - 2);
+    for card in [explore, divination] {
+        assert_eq!(state.objects[&card].zone, Zone::Graveyard);
+    }
+    // CR 202.3 + CR 608.2g: only Explore qualifies, and we cast it now.
+    open_optional(&mut runner);
+    cast_offer(&runner, &[explore]);
+    choose_cast(&mut runner, Some(explore));
+    assert_priority(&runner, 1);
+    assert_eq!(runner.state().objects[&explore].zone, Zone::Stack);
+    assert!(matches!(
+        runner.state().stack[0].kind,
+        StackEntryKind::Spell {
+            actual_mana_spent: 0,
+            ..
+        }
+    ));
+    // CR 702.34a: flashback exiles Summons as it leaves the stack.
+    assert_eq!(runner.state().objects[&summons].zone, Zone::Exile);
+}
+
+#[test]
+fn summons_flashback_allows_zero_with_no_other_graveyard_cards() {
+    let mut board = scenario(2, 42);
+    let db = shared_card_db().expect("printed zero-mana-value spell");
+    board.add_real_card(P0, "Ancestral Vision", Zone::Library, db);
+    let (mut runner, summons) = start_flashback(board, 0);
+    let library = runner.state().library_of(P0).clone();
+    runner
+        .act(GameAction::ChooseX { value: 0 })
+        .expect("choose X = 0");
+    // The engine still asks for the empty exile payment.
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::PayCost { player: P0, count: 0, choices, .. } if choices.is_empty()
+    ));
+    select(&mut runner, vec![]);
+    assert_flashback(&runner, summons, 0);
+    assert!(runner.state().exile.is_empty());
+    let events = pass_until_prompt(&mut runner);
+    // CR 701.47a: amass 0 still creates an Army.
+    let army = events
+        .iter()
+        .find_map(|event| match event {
+            GameEvent::ArmyAmassed { object_id, .. } => Some(*object_id),
+            _ => None,
+        })
+        .expect("amassed Army");
+    // CR 704.5f: without counters the 0/0 Army dies.
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to: Zone::Graveyard, .. }
+            if *object_id == army
+    )));
+    open_optional(&mut runner);
+    // CR 701.17a: no cards were milled, so there is nothing to cast.
+    assert_priority(&runner, 0);
+    assert_eq!(runner.state().library_of(P0), &library);
+    assert!(runner.state().battlefield.is_empty());
+    // CR 702.34a: only Summons goes to exile.
+    assert_eq!(runner.state().objects[&summons].zone, Zone::Exile);
+    assert_eq!(runner.state().exile.len(), 1);
 }
 
 #[test]

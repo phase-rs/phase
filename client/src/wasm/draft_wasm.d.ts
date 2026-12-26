@@ -17,6 +17,14 @@ export function advance_draft_clock(owner: number, now_ms: bigint): any;
 export function all_picks_submitted(): boolean;
 
 /**
+ * The engine's projection and signed impact of committing candidate pack
+ * card(s) and any activated draft-effect card(s) onto a pool
+ * (`draft_core::workspace::analyze_pick_preview`), read against the installed
+ * card database. Stateless with respect to any draft session.
+ */
+export function analyze_pick_preview(request_json: string): any;
+
+/**
  * The engine's classification and statistics for a workspace's Deck
  * (`draft_core::workspace::analyze_workspace_deck`), read against the
  * installed card database. Stateless with respect to any draft session.
@@ -618,6 +626,7 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly advance_draft_clock: (a: number, b: bigint) => [number, number, number];
     readonly all_picks_submitted: () => [number, number, number];
+    readonly analyze_pick_preview: (a: number, b: number) => [number, number, number];
     readonly analyze_workspace_deck: (a: number, b: number) => [number, number, number];
     readonly apply_draft_action: (a: number, b: number) => [number, number, number];
     readonly apply_draft_action_at: (a: number, b: number, c: number, d: bigint) => [number, number, number];

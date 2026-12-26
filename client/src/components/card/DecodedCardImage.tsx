@@ -6,9 +6,9 @@ interface Decode {
   promise: Promise<boolean>;
 }
 const decodes = new WeakMap<HTMLImageElement, Decode>();
-const imageKey = (image: HTMLImageElement) => JSON.stringify([image.src, image.srcset, image.sizes, image.currentSrc]);
+export const imageKey = (image: HTMLImageElement) => JSON.stringify([image.src, image.srcset, image.sizes, image.currentSrc]);
 
-function decodeCardImage(image: HTMLImageElement): Decode {
+export function decodeCardImage(image: HTMLImageElement): Decode {
   const key = imageKey(image);
   const previous = decodes.get(image);
   if (previous?.key === key) return previous;
@@ -17,7 +17,11 @@ function decodeCardImage(image: HTMLImageElement): Decode {
       entry.ready = decodes.get(image) === entry && imageKey(image) === key;
       return entry.ready;
     },
-    () => false,
+    () => {
+      // Not kept: a retry at the same URL decodes again.
+      if (decodes.get(image) === entry) decodes.delete(image);
+      return false;
+    },
   );
   const entry: Decode = { key, ready: false, promise };
   decodes.set(image, entry);

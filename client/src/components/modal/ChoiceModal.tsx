@@ -12,14 +12,14 @@ import { DialogShell } from "./DialogShell.tsx";
 import { PEEK_OPTION_CLEARANCE } from "./peekTabGeometry.ts";
 
 export interface ChoiceStepView {
-  label: string;
+  label: ReactNode;
   state: "done" | "current" | "later";
 }
 
 export interface ChoiceOption {
   tone?: ChoiceOutcomeTone;
   id: string;
-  label: string;
+  label: ReactNode;
   /** Use the compact explanatory treatment when the label is the option's full content. */
   labelTone?: "primary" | "secondary";
   description?: string;
@@ -94,7 +94,7 @@ interface ChoiceModalProps {
   header?: { sourceName?: string; steps?: ChoiceStepView[] };
   /** Focus this enabled row on open and peek restore, falling back to the first enabled row. */
   defaultOptionId?: string;
-  title: string;
+  title: ReactNode;
   subtitle?: string;
   options: ChoiceOption[];
   onChoose: (id: string) => void;
@@ -264,7 +264,7 @@ export function ChoiceModal({
   const optionButtons = options.map((opt, index) => (
     <button
       key={opt.id}
-      aria-label={opt.separateDescription ? opt.label : undefined}
+      aria-label={opt.separateDescription && typeof opt.label === "string" ? opt.label : undefined}
       aria-describedby={opt.separateDescription && opt.description ? `${descriptionId}-${index}` : undefined}
       aria-disabled={opt.disabled || undefined}
       ref={index === landingIndex ? landingRef : undefined}
@@ -373,7 +373,9 @@ export function ChoiceModal({
         className={`flex items-center gap-2 ${opt.labelTone === "secondary" ? "text-xs font-normal text-slate-400" : "font-semibold text-white"}`}
       >
         {opt.icon && <span className="shrink-0">{opt.icon}</span>}
-        <RichLabel text={opt.label} size={opt.labelTone === "secondary" ? "xs" : "sm"} />
+        {typeof opt.label === "string"
+          ? <RichLabel text={opt.label} size={opt.labelTone === "secondary" ? "xs" : "sm"} />
+          : <span className="min-w-0">{opt.label}</span>}
       </span>
       {opt.description && (
         <p id={opt.separateDescription ? `${descriptionId}-${index}` : undefined} className="mt-1 text-xs text-slate-400">
@@ -388,7 +390,7 @@ export function ChoiceModal({
 
   return (
     <DialogShell
-      title={<RichLabel text={title} size="md" />}
+      title={typeof title === "string" ? <RichLabel text={title} size="md" /> : title}
       subtitle={subtitle ? <RichLabel text={subtitle} size="xs" /> : undefined}
       size={styles.dialogSize}
       onClose={onClose}
@@ -405,7 +407,7 @@ export function ChoiceModal({
               <li
                 key={index}
                 aria-current={state === "current" ? "step" : undefined}
-                className={state === "current" ? "font-semibold text-cyan-200" : "text-slate-400"}
+                className={`max-w-full ${state === "current" ? "font-semibold text-cyan-200" : "text-slate-400"}`}
               >
                 {state === "done" && <span aria-hidden="true">✓ </span>}
                 {label}
