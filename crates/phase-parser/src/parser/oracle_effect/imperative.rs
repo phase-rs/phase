@@ -1952,7 +1952,32 @@ pub(super) fn parse_discard_noun_filter(noun: &str) -> Option<Option<TargetFilte
     })
 }
 
-/// CR 701.9a + CR 608.2c: whether an "all <noun>" discard can carry this parsed
+/// CR 608.2c + CR 701.20a: the card filter of a whole-population discard ("all <noun>",
+/// "each <noun>"). A trailing "revealed this way" restricts the noun to the cards the
+/// preceding reveal of this resolution showed (Fall, Nebuchadnezzar): the chain's tracked
+/// set, which the reveal publishes for this reader. A reveal moves nothing (CR 701.20b),
+/// so the set carries no producer action. A plain "cards" with no restriction is not a
+/// filter, so it fails closed.
+fn parse_mass_discard_filter(noun: &str) -> Option<TargetFilter> {
+    match terminated(
+        take_until::<_, _, OracleError<'_>>(" revealed this way"),
+        all_consuming(tag(" revealed this way")),
+    )
+    .parse(noun)
+    {
+        Ok((_, base)) => Some(TargetFilter::TrackedSetFiltered {
+            id: crate::types::identifiers::TrackedSetId(0),
+            filter: Box::new(
+                parse_discard_noun_filter(base)?
+                    .unwrap_or_else(|| TargetFilter::Typed(TypedFilter::card())),
+            ),
+            caused_by: None,
+        }),
+        Err(_) => parse_discard_noun_filter(noun)?,
+    }
+}
+
+/// CR 701.9a + CR 608.2c: whether an "all/each <noun>" discard can carry this parsed
 /// noun filter. Two parsed shapes are refused (fail closed):
 /// - a noun that names a zone ("all cards from their hand", Khorvath's Fury): a
 ///   discard's pool is always the discarding player's hand (CR 701.9a), so the
@@ -2869,23 +2894,27 @@ pub(super) fn parse_targeted_action_ast(
                 min_count: 0,
             });
         }
-        // CR 701.9a + CR 608.2c: "discards all <filter> cards" discards every card in the
-        // discarding player's hand that matches the filter. The count is the census of
-        // those cards in that player's hand (`ZoneCardCount`, scoped to the discarding
-        // player by the resolver and read once when the discard is applied, CR 608.2h),
-        // so the forced branch moves exactly the matching cards
-        // and a hand with none requires zero. "all other …" is relative to cards chosen
-        // earlier in the resolution, not to the source, so it fails closed.
-        if let Ok((rest, _)) =
-            (tag::<_, _, OracleError<'_>>("all "), not(tag("other "))).parse(after_discard)
+        // CR 701.9a + CR 608.2c: "discards all <filter> cards" / "discards each <filter>
+        // card" discards every card in the discarding player's hand that matches the
+        // filter. The count is the census of those cards in that player's hand
+        // (`ZoneCardCount`, scoped to the discarding player by the resolver and read once
+        // when the discard is applied, CR 608.2h), so the forced branch moves exactly the
+        // matching cards and a hand with none requires zero. With "revealed this way" the
+        // census is the revealed cards still in that hand. "all/each other …" is relative
+        // to cards chosen earlier in the resolution, not to the source, so it fails closed.
+        if let Ok((rest, _)) = (
+            alt((tag::<_, _, OracleError<'_>>("all "), tag("each "))),
+            not(tag("other ")),
+        )
+            .parse(after_discard)
         {
             if random || up_to {
                 return None;
             }
             let original_rest = &text[text.len() - rest.len()..];
-            let filter = parse_discard_noun_filter(
+            let filter = parse_mass_discard_filter(
                 crate::parser::oracle_util::normalize_count_slot_text(original_rest),
-            )??;
+            )?;
             if !discard_all_filter_is_representable(&filter) {
                 return None;
             }

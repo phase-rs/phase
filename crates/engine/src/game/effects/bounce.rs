@@ -1,15 +1,19 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::zone_pipeline::{
-    self, BatchMoveResult, PausedMoveOwner, SimultaneousMoveResult, ZoneMoveRequest, ZoneMoveResult,
+    self, BatchMoveResult, MoveActors, PausedMoveOwner, SimultaneousMoveResult,
+    StagedChangeZoneOutcome, ZoneMoveRequest, ZoneMoveResult,
 };
 use crate::types::ability::{
-    BounceSelection, ControllerRef, Effect, EffectError, EffectKind, FilterProp, ResolvedAbility,
-    TargetChoiceTiming, TargetFilter, TargetRef, TypedFilter,
+    BounceSelection, ControllerRef, Effect, EffectError, EffectKind, EffectResolutionResult,
+    FilterProp, InstructionJoin, ResolvedAbility, TargetChoiceTiming, TargetFilter, TargetRef,
+    TypedFilter,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    BatchCompletion, CastingVariant, GameState, PausedZonePublication, PendingPlayerScopeChoice,
-    StackEntryKind, WaitingFor,
+    change_zone_settled_facts, BatchCompletion, CastingVariant, ChangeZoneArrangementPlan,
+    ChangeZoneBatchTail, ChangeZoneCountPolicy, GameState, OwnExileLinkSettlement,
+    PausedZonePublication, PendingPlayerScopeChoice, StackEntryKind, WaitingFor,
+    ZoneChangeAnnouncement,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -121,6 +125,270 @@ fn stack_spell_casting_variant(
                     _ => None,
                 })
         })
+}
+
+/// CR 400.3 + CR 112.1: the moves that return `targets` to `destination`. An object
+/// on the battlefield or in a graveyard moves there; a spell on the stack moves to
+/// a hand, or to exile when its casting variant says so. Anything else is skipped.
+fn return_requests(
+    state: &GameState,
+    source_id: ObjectId,
+    targets: Vec<ObjectId>,
+    destination: Zone,
+) -> Vec<ZoneMoveRequest> {
+    targets
+        .into_iter()
+        .filter_map(|obj_id| {
+            // CR 114.5: Emblems cannot be bounced
+            if state.objects.get(&obj_id).is_some_and(|o| o.is_emblem) {
+                return None;
+            }
+            let current_zone = state.objects.get(&obj_id).map(|o| o.zone);
+            let move_dest = if matches!(current_zone, Some(Zone::Battlefield | Zone::Graveyard)) {
+                Some(destination)
+            } else if current_zone == Some(Zone::Stack) && destination == Zone::Hand {
+                stack_spell_casting_variant(state, obj_id).map(|casting_variant| {
+                    if casting_variant.exiles_when_leaving_stack_for_any_reason() {
+                        Zone::Exile
+                    } else {
+                        destination
+                    }
+                })
+            } else {
+                None
+            };
+            move_dest.map(|move_dest| ZoneMoveRequest::effect(obj_id, move_dest, source_id))
+        })
+        .collect()
+}
+
+/// One "return" whose targets are listed separately ("return target A and target B
+/// to their owners' hands"), lowered as a head node and its `ListSlot` nodes.
+pub(super) struct JoinedReturnRun {
+    /// The last bound slot; the chain continues from its sub-ability.
+    pub(super) tail_anchor: Box<ResolvedAbility>,
+    pub(super) requests: Vec<ZoneMoveRequest>,
+}
+
+/// The node after `parent`, when it is a further slot of `parent`'s target list.
+fn next_list_slot(parent: &ResolvedAbility) -> Option<&ResolvedAbility> {
+    parent
+        .sub_ability
+        .as_deref()
+        .filter(|next| next.instruction_join == Some(InstructionJoin::ListSlot))
+}
+
+/// CR 608.2f + CR 101.4 + CR 616.1: "return target A and target B to their owners'
+/// hands" is one action on two objects. When both moves offer their owners a choice
+/// (CR 903.9b), the choices are made in APNAP order and then both objects move. So
+/// the slots are bound and their moves are collected here, before any of them
+/// happens, instead of resolving node by node.
+///
+/// `None` leaves the node-by-node path unchanged. The join is all or nothing: a
+/// list with a slot that is not admitted (`return_slot_requests`) is not joined in
+/// part, because that slot's owner would still be asked late. The same holds for a
+/// merged commander (`has_commander_component`). With fewer than two objects left to
+/// move there is nothing to join.
+#[inline(never)]
+pub(super) fn prepare_joined_return_run(
+    state: &GameState,
+    head: &ResolvedAbility,
+) -> Option<JoinedReturnRun> {
+    // A `ListSlot` head is the rest of a list that was not joined at its first slot.
+    if head.instruction_join == Some(InstructionJoin::ListSlot) {
+        return None;
+    }
+    next_list_slot(head)?;
+    let mut requests = return_slot_requests(state, head)?;
+    let mut tail_anchor: Option<Box<ResolvedAbility>> = None;
+    let mut missing_referent = state.last_parent_target_missing_reason;
+    loop {
+        let parent = tail_anchor.as_deref().unwrap_or(head);
+        let Some(next) = next_list_slot(parent) else {
+            break;
+        };
+        if next.condition.is_some()
+            || next.source_id != head.source_id
+            || next.controller != head.controller
+        {
+            return None;
+        }
+        let mut bound = Box::new(next.clone());
+        if super::should_propagate_parent_targets(parent, next) {
+            bound.replace_target_occurrences(super::inherited_parent_occurrences(parent, next));
+        }
+        // Only the first hand-off receives the pending relay, as in a joined damage run.
+        super::bind_parent_chain_context(&mut bound, parent, None, missing_referent, state);
+        missing_referent = None;
+        requests.extend(return_slot_requests(state, &bound)?);
+        tail_anchor = Some(bound);
+    }
+    let tail_anchor = tail_anchor?;
+    // CR 608.2c: whether an "instead" tail replaces the last slot is decided on
+    // entry to that slot, which a joined run does not enter.
+    if tail_anchor
+        .sub_ability
+        .as_deref()
+        .is_some_and(super::is_instead_override)
+    {
+        return None;
+    }
+    // CR 601.2c: two instances of "target" may name one object. It moves once.
+    let mut seen = std::collections::HashSet::new();
+    requests.retain(|request| seen.insert(request.object_id));
+    if requests.len() < 2
+        || requests
+            .iter()
+            .any(|request| has_commander_component(state, request.object_id))
+    {
+        return None;
+    }
+    Some(JoinedReturnRun {
+        tail_anchor,
+        requests,
+    })
+}
+
+/// CR 903.9c: whether `id` is a merged or melded permanent with a commander among
+/// its components (`merged_components` lists every card, the surviving object
+/// included). Its owner's choice (CR 903.9b) belongs to that component and is asked
+/// while the permanent is being delivered. In a joined run it would come after every
+/// other owner's choice, even when its owner is the active player (CR 101.4).
+fn has_commander_component(state: &GameState, id: ObjectId) -> bool {
+    state.format_config.command_zone
+        && state.objects.get(&id).is_some_and(|object| {
+            object.merged_components.iter().any(|component| {
+                state
+                    .objects
+                    .get(component)
+                    .is_some_and(|card| card.uses_command_zone_rules())
+            })
+        })
+}
+
+/// The moves of one slot of a joined return, or `None` when the slot is not a
+/// plain return to hand of an announced target or of the source itself. An
+/// announced slot without an object, declined (CR 115.6) or removed as illegal
+/// (CR 608.2b), and a source that became a new object (CR 400.7) move nothing.
+fn return_slot_requests(state: &GameState, slot: &ResolvedAbility) -> Option<Vec<ZoneMoveRequest>> {
+    let target = match &slot.effect {
+        Effect::Bounce {
+            target,
+            destination: None | Some(Zone::Hand),
+            selection: BounceSelection::Targeted,
+        }
+        | Effect::ChangeZone {
+            target,
+            destination: Zone::Hand,
+            ..
+        } => target,
+        _ => return None,
+    };
+    if !super::is_plain_instruction(slot)
+        || slot.optional_player.is_some()
+        || slot.declares_chosen_group.is_some()
+        || slot.duration.is_some()
+        || slot.else_ability.is_some()
+        || slot.declares_return_result.is_some()
+        || slot.reads_return_result.is_some()
+        || slot.target_choice_timing == TargetChoiceTiming::Resolution
+        || super::fails_shared_quality(state, slot)
+    {
+        return None;
+    }
+    if !matches!(target, TargetFilter::SelfRef) {
+        if !crate::game::ability_utils::node_has_stack_target_declaration(slot) {
+            return None;
+        }
+        if !slot
+            .targets
+            .iter()
+            .any(|target| matches!(target, TargetRef::Object(_)))
+        {
+            return Some(Vec::new());
+        }
+    }
+    let requests: Vec<ZoneMoveRequest> = if matches!(slot.effect, Effect::ChangeZone { .. }) {
+        super::change_zone::return_to_hand_slot_requests(state, slot)
+    } else {
+        let targets = crate::game::targeting::resolved_targets(slot, target, state)
+            .into_iter()
+            .filter_map(|target| match target {
+                TargetRef::Object(id) => Some(id),
+                TargetRef::Player(_) => None,
+            })
+            .collect();
+        return_requests(state, slot.source_id, targets, Zone::Hand)
+            .into_iter()
+            .map(|request| {
+                // CR 608.2c: the controller performs the return. A saved ChangeZone
+                // population must name the performer of every member. The ownership
+                // input stays unset, as in `resolve`.
+                request.actors(MoveActors {
+                    performed_by: Some(slot.controller),
+                    ownership_actor: None,
+                })
+            })
+            .collect()
+    };
+    requests
+        .iter()
+        .all(|request| request.to == Zone::Hand)
+        .then_some(requests)
+}
+
+/// CR 608.2f + CR 101.4 + CR 603.10a: deliver a joined return as one staged zone
+/// change. Every owner's choice is made before any object moves, and the
+/// departures are one event. `None` when the population paused for a choice; its
+/// completion then publishes the result.
+#[inline(never)]
+pub(super) fn resolve_joined_return_run(
+    state: &mut GameState,
+    head: &ResolvedAbility,
+    requests: Vec<ZoneMoveRequest>,
+    events: &mut Vec<GameEvent>,
+) -> Option<EffectResolutionResult> {
+    let announced: Vec<ZoneChangeAnnouncement> = requests
+        .iter()
+        .map(|request| ZoneChangeAnnouncement {
+            object_id: request.object_id,
+            to: request.to,
+        })
+        .collect();
+    let group = crate::game::triggers::allocate_logical_zone_change_group(state, &announced);
+    let count = ChangeZoneCountPolicy::TargetedArrivals {
+        selected: requests.iter().map(|request| request.object_id).collect(),
+    };
+    let tail = ChangeZoneBatchTail {
+        group_id: group.logical_group_id,
+        effect_kind: EffectKind::from(&head.effect),
+        source_id: head.source_id,
+        controller: head.controller,
+        destination: Zone::Hand,
+        arrangement: ChangeZoneArrangementPlan::OrdinaryDelivery,
+        count: count.clone(),
+        pending_return_result_producer: None,
+        own_exile_links: OwnExileLinkSettlement::Retain,
+        entry_collector: Default::default(),
+    };
+    match zone_pipeline::deliver_staged_change_zone_batch(
+        state, requests, group, tail, None, events,
+    ) {
+        StagedChangeZoneOutcome::Paused => None,
+        StagedChangeZoneOutcome::Settled { group, members } => {
+            let settled = change_zone_settled_facts(&group, &members, &count, Zone::Hand);
+            state.last_effect_count = Some(settled.policy_count);
+            events.push(GameEvent::EffectResolved {
+                kind: EffectKind::from(&head.effect),
+                source_id: head.source_id,
+                subject: None,
+            });
+            super::this_way_cause_for_zone(Zone::Hand).map(|cause| EffectResolutionResult {
+                cause,
+                count: settled.arrival_count,
+            })
+        }
+    }
 }
 
 /// CR 400.6: Zone change — return target object to the destination zone
@@ -425,34 +693,14 @@ pub fn resolve(
     // CR 614.6 + CR 903.9b: each move is proposed separately, so a replacement
     // can redirect it (for example a commander's owner choosing the command zone
     // over their hand). A choice on one target parks the batch, and the remaining
-    // targets are delivered after the answer. Moves to a hand are not approved as
-    // a group (`zone_pipeline::staged_batch_admission`), so choices are asked in
-    // target order and earlier targets have already moved by then. A batch that
-    // pauses returns before `EffectResolved`.
-    let reqs: Vec<ZoneMoveRequest> = targets
-        .into_iter()
-        .filter_map(|obj_id| {
-            // CR 114.5: Emblems cannot be bounced
-            if state.objects.get(&obj_id).is_some_and(|o| o.is_emblem) {
-                return None;
-            }
-            let current_zone = state.objects.get(&obj_id).map(|o| o.zone);
-            let move_dest = if matches!(current_zone, Some(Zone::Battlefield | Zone::Graveyard)) {
-                Some(destination)
-            } else if current_zone == Some(Zone::Stack) && destination == Zone::Hand {
-                stack_spell_casting_variant(state, obj_id).map(|casting_variant| {
-                    if casting_variant.exiles_when_leaving_stack_for_any_reason() {
-                        Zone::Exile
-                    } else {
-                        destination
-                    }
-                })
-            } else {
-                None
-            };
-            move_dest.map(|move_dest| ZoneMoveRequest::effect(obj_id, move_dest, ability.source_id))
-        })
-        .collect();
+    // targets are delivered after the answer. The moves of ONE node's targets to
+    // a hand are not approved as a group (`zone_pipeline::staged_batch_admission`),
+    // so choices are asked in target order and earlier targets have already moved
+    // by then. A list of separately announced targets is normally joined and
+    // approved as a group before it reaches this resolver
+    // (`prepare_joined_return_run`). A batch that pauses returns before
+    // `EffectResolved`.
+    let reqs = return_requests(state, ability.source_id, targets, destination);
 
     if !reqs.is_empty() {
         match zone_pipeline::move_objects_simultaneously(state, reqs, events) {
@@ -1204,6 +1452,374 @@ mod tests {
             assert!(
                 !should_collect_player_scope_choices(&ability),
                 "a `{modifier}` template must keep the generic per-seat route"
+            );
+        }
+    }
+
+    /// CR 608.2f + CR 101.4: which lists of single returns are joined, and what their
+    /// moves carry. The two printed lists are Rise ("Return target creature card from a
+    /// graveyard and target creature on the battlefield …") and Aether Tradewinds. The
+    /// other lists are synthetic: each refused row is one change to a printed list, and
+    /// most of the changed shapes have no printed card (Echoing Truth has the mass
+    /// second slot).
+    #[test]
+    fn joined_return_run_admits_only_plain_announced_slots() {
+        use crate::game::ability_utils::build_resolved_from_def_with_targets;
+        use crate::parser::oracle_effect::parse_effect_chain;
+        use crate::types::ability::{
+            AbilityCondition, AbilityCost, AbilityKind, ChosenGroupId, Duration,
+            InstructionResultDeclaration, InstructionResultRead, OpponentMayScope, PlayerFilter,
+            QuantityExpr, RepeatContinuation, ReturnResultId, SharedQuality, SharedQualityRelation,
+            UnlessPayModifier,
+        };
+
+        const RISE: &str = "Return target creature card from a graveyard and target creature on the battlefield to their owners' hands.";
+        const AETHER_TRADEWINDS: &str = "Return target permanent you control and target permanent you don't control to their owners' hands.";
+        const CONTROLLER: PlayerId = PlayerId(0);
+
+        fn sub(head: &mut ResolvedAbility) -> &mut ResolvedAbility {
+            head.sub_ability.as_deref_mut().expect("the second slot")
+        }
+        fn aim(slot: &mut ResolvedAbility, objects: &[ObjectId]) {
+            slot.replace_target_occurrences(
+                objects
+                    .iter()
+                    .map(|&id| (TargetRef::Object(id), None))
+                    .collect(),
+            );
+        }
+
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            CONTROLLER,
+            "Source".to_string(),
+            Zone::Battlefield,
+        );
+        let card = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Grizzly Bears".to_string(),
+            Zone::Graveyard,
+        );
+        let creature = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(1),
+            "Walking Corpse".to_string(),
+            Zone::Battlefield,
+        );
+        let list = |text: &str, first: ObjectId, second: ObjectId| {
+            let def = parse_effect_chain(text, AbilityKind::Spell);
+            let mut head = build_resolved_from_def_with_targets(&def, source, CONTROLLER, vec![]);
+            aim(&mut head, &[first]);
+            aim(sub(&mut head), &[second]);
+            assert_eq!(
+                sub(&mut head).instruction_join,
+                Some(InstructionJoin::ListSlot),
+                "reach-guard: {text}"
+            );
+            head
+        };
+        let rise = || list(RISE, card, creature);
+        let joined = |head: &ResolvedAbility| {
+            prepare_joined_return_run(&state, head).map(|run| {
+                for request in &run.requests {
+                    assert_eq!(request.to, Zone::Hand);
+                    assert_eq!(request.mods.performed_by, Some(CONTROLLER));
+                }
+                run.requests
+                    .iter()
+                    .map(|request| request.object_id)
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        // Admitted: ChangeZone + Bounce, Bounce + Bounce, Bounce + ChangeZone, and a
+        // slot that names the source ("return this creature and target creature").
+        assert!(matches!(rise().effect, Effect::ChangeZone { .. }));
+        assert_eq!(joined(&rise()), Some(vec![card, creature]));
+        let tradewinds = list(AETHER_TRADEWINDS, source, creature);
+        assert!(matches!(tradewinds.effect, Effect::Bounce { .. }));
+        assert_eq!(joined(&tradewinds), Some(vec![source, creature]));
+        let mut reversed = rise();
+        let mut second = reversed.sub_ability.take().expect("the second slot");
+        std::mem::swap(&mut reversed.effect, &mut second.effect);
+        reversed.sub_ability = Some(second);
+        aim(&mut reversed, &[creature]);
+        aim(sub(&mut reversed), &[card]);
+        assert_eq!(joined(&reversed), Some(vec![creature, card]));
+        let mut self_and_target = list(AETHER_TRADEWINDS, source, creature);
+        self_and_target.effect = Effect::Bounce {
+            target: TargetFilter::SelfRef,
+            destination: None,
+            selection: BounceSelection::Targeted,
+        };
+        aim(&mut self_and_target, &[]);
+        assert_eq!(joined(&self_and_target), Some(vec![source, creature]));
+
+        // The head's own condition was settled before dispatch.
+        let mut conditional_head = rise();
+        conditional_head.condition =
+            Some(AbilityCondition::TriggerEventTargetDamagedBySourceThisTurn);
+        assert_eq!(joined(&conditional_head), Some(vec![card, creature]));
+
+        // Refused on either slot.
+        type Change = Box<dyn Fn(&mut ResolvedAbility)>;
+        let slot_changes: Vec<(&str, Change)> = vec![
+            ("optional", Box::new(|a| a.optional = true)),
+            (
+                "optional_for",
+                Box::new(|a| a.optional_for = Some(OpponentMayScope::AnyOpponent)),
+            ),
+            (
+                "optional_player",
+                Box::new(|a| a.optional_player = Some(TargetFilter::Controller)),
+            ),
+            (
+                "unless_pay",
+                Box::new(|a| {
+                    a.unless_pay = Some(UnlessPayModifier {
+                        kind: Default::default(),
+                        cost: AbilityCost::PayLife {
+                            amount: QuantityExpr::Fixed { value: 2 },
+                        },
+                        payer: TargetFilter::Controller,
+                    })
+                }),
+            ),
+            (
+                "repeat_for",
+                Box::new(|a| a.repeat_for = Some(QuantityExpr::Fixed { value: 2 })),
+            ),
+            (
+                "repeat_until",
+                Box::new(|a| a.repeat_until = Some(RepeatContinuation::ControllerChoice)),
+            ),
+            (
+                "player_scope",
+                Box::new(|a| a.player_scope = Some(PlayerFilter::Opponent)),
+            ),
+            ("forward_result", Box::new(|a| a.forward_result = true)),
+            (
+                "modal_instruction_ordinal",
+                Box::new(|a| a.modal_instruction_ordinal = Some(0)),
+            ),
+            (
+                "reads_chosen_group",
+                Box::new(|a| a.reads_chosen_group = Some(ChosenGroupId(1))),
+            ),
+            (
+                "declares_chosen_group",
+                Box::new(|a| a.declares_chosen_group = Some(ChosenGroupId(1))),
+            ),
+            (
+                "duration",
+                Box::new(|a| a.duration = Some(Duration::UntilEndOfTurn)),
+            ),
+            (
+                "else_ability",
+                Box::new(|a| a.else_ability = Some(Box::new(scoped_return_template()))),
+            ),
+            (
+                "declares_return_result",
+                Box::new(|a| {
+                    a.declares_return_result =
+                        Some(InstructionResultDeclaration::ZoneChanges(ReturnResultId(1)))
+                }),
+            ),
+            (
+                "reads_return_result",
+                Box::new(|a| {
+                    a.reads_return_result = Some((ReturnResultId(1), InstructionResultRead::Amount))
+                }),
+            ),
+            (
+                "target_choice_timing",
+                Box::new(|a| a.target_choice_timing = TargetChoiceTiming::Resolution),
+            ),
+            (
+                "another destination",
+                Box::new(|a| {
+                    a.effect = Effect::Bounce {
+                        target: TargetFilter::Typed(TypedFilter::creature()),
+                        destination: Some(Zone::Library),
+                        selection: BounceSelection::Targeted,
+                    }
+                }),
+            ),
+            (
+                "a choice at resolution",
+                Box::new(|a| {
+                    a.effect = Effect::Bounce {
+                        target: TargetFilter::Typed(TypedFilter::creature()),
+                        destination: None,
+                        selection: BounceSelection::AtResolution,
+                    }
+                }),
+            ),
+            (
+                "a mass return",
+                Box::new(|a| {
+                    a.effect = Effect::BounceAll {
+                        target: TargetFilter::Typed(TypedFilter::creature()),
+                        destination: None,
+                        count: None,
+                    }
+                }),
+            ),
+            (
+                "a referent that was not announced",
+                Box::new(|a| {
+                    a.effect = Effect::Bounce {
+                        target: TargetFilter::ParentTarget,
+                        destination: None,
+                        selection: BounceSelection::Targeted,
+                    }
+                }),
+            ),
+        ];
+        for (change, apply) in &slot_changes {
+            let mut head = rise();
+            apply(&mut head);
+            assert_eq!(joined(&head), None, "first slot: {change}");
+            let mut head = rise();
+            apply(sub(&mut head));
+            assert_eq!(joined(&head), None, "second slot: {change}");
+        }
+
+        // Refused for the list as a whole.
+        let run_changes: Vec<(&str, Change)> = vec![
+            (
+                "a condition on the second slot",
+                Box::new(|a| {
+                    sub(a).condition =
+                        Some(AbilityCondition::TriggerEventTargetDamagedBySourceThisTurn)
+                }),
+            ),
+            (
+                "another source",
+                Box::new(move |a| sub(a).source_id = creature),
+            ),
+            (
+                "another controller",
+                Box::new(|a| sub(a).controller = PlayerId(1)),
+            ),
+            (
+                "a head that is itself a further slot",
+                Box::new(|a| a.instruction_join = Some(InstructionJoin::ListSlot)),
+            ),
+            ("one legal target left", Box::new(|a| aim(sub(a), &[]))),
+            (
+                "one object named twice",
+                Box::new(move |a| aim(sub(a), &[card])),
+            ),
+        ];
+        for (change, apply) in &run_changes {
+            let mut head = rise();
+            apply(&mut head);
+            assert_eq!(joined(&head), None, "{change}");
+        }
+
+        // CR 608.2c: an ordinary tail follows the list; an "instead" tail refuses it.
+        let mut with_tail = rise();
+        sub(&mut with_tail).sub_ability = Some(Box::new(scoped_return_template()));
+        let run = prepare_joined_return_run(&state, &with_tail).expect("an ordinary tail");
+        assert!(run.tail_anchor.sub_ability.is_some());
+        assert!(run.tail_anchor.effect == sub(&mut with_tail).effect);
+        sub(sub(&mut with_tail)).condition = Some(AbilityCondition::AdditionalCostPaidInstead);
+        assert_eq!(joined(&with_tail), None, "an \"instead\" tail");
+
+        // CR 608.2b: two targets of one slot that must (not) share a name.
+        for (relation, expected) in [
+            (
+                SharedQualityRelation::DoesNotShare,
+                Some(vec![source, creature, card]),
+            ),
+            (SharedQualityRelation::Shares, None),
+        ] {
+            let mut head = list(AETHER_TRADEWINDS, source, card);
+            head.effect = Effect::Bounce {
+                target: TargetFilter::Typed(TypedFilter {
+                    properties: vec![FilterProp::SharesQuality {
+                        quality: SharedQuality::Name,
+                        reference: None,
+                        relation,
+                    }],
+                    ..TypedFilter::permanent()
+                }),
+                destination: None,
+                selection: BounceSelection::Targeted,
+            };
+            aim(&mut head, &[source, creature]);
+            assert_eq!(joined(&head), expected, "{relation:?}");
+        }
+
+        // CR 903.9c: a merged permanent is joined unless one of its cards, here the one
+        // underneath, is a commander in a game with a command zone.
+        for (command_zone, commander, joins) in [
+            (true, false, true),
+            (true, true, false),
+            (false, true, true),
+        ] {
+            let mut state = state.clone();
+            state.format_config.command_zone = command_zone;
+            let underneath = create_object(
+                &mut state,
+                CardId(4),
+                PlayerId(1),
+                "Gemrazer".to_string(),
+                Zone::Battlefield,
+            );
+            crate::game::zones::absorb_component(&mut state, underneath, Some(Zone::Battlefield));
+            state
+                .objects
+                .get_mut(&underneath)
+                .expect("the component exists")
+                .is_commander = commander;
+            state
+                .objects
+                .get_mut(&creature)
+                .expect("the merged permanent exists")
+                .merged_components = vec![creature, underneath];
+            assert_eq!(
+                prepare_joined_return_run(&state, &rise()).is_some(),
+                joins,
+                "command zone: {command_zone}, commander: {commander}"
+            );
+        }
+
+        // CR 702.34a: a spell cast with flashback is exiled instead of returned.
+        for (casting_variant, joins) in [
+            (CastingVariant::Normal, true),
+            (CastingVariant::Flashback, false),
+        ] {
+            let mut state = state.clone();
+            let spell = create_object(
+                &mut state,
+                CardId(4),
+                PlayerId(1),
+                "Spell".to_string(),
+                Zone::Stack,
+            );
+            state.stack.push_back(StackEntry {
+                id: spell,
+                source_id: spell,
+                controller: PlayerId(1),
+                kind: StackEntryKind::Spell {
+                    card_id: CardId(4),
+                    ability: None,
+                    casting_variant,
+                    actual_mana_spent: 0,
+                },
+            });
+            let head = list(AETHER_TRADEWINDS, source, spell);
+            assert_eq!(
+                prepare_joined_return_run(&state, &head).is_some(),
+                joins,
+                "{casting_variant:?}"
             );
         }
     }

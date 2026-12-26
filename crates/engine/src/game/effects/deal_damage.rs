@@ -7120,15 +7120,7 @@ pub(super) fn prepare_joined_damage_run(
 fn can_collect_joined_damage(ability: &ResolvedAbility) -> bool {
     !super::is_damage_continuation_node(ability)
         && ability.context.parked_damage_batch.is_none()
-        && !ability.optional
-        && ability.optional_for.is_none()
-        && ability.unless_pay.is_none()
-        && ability.repeat_for.is_none()
-        && ability.repeat_until.is_none()
-        && ability.player_scope.is_none()
-        && !ability.forward_result
-        && ability.modal_instruction_ordinal.is_none()
-        && ability.reads_chosen_group.is_none()
+        && super::is_plain_instruction(ability)
         && !awaits_resolution_recipient_choice(ability)
         && (ability.distribution.is_some()
             || crate::game::ability_utils::resolution_time_division(ability).is_none())
