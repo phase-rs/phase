@@ -259,7 +259,8 @@ fn player_whose_teammate_is_poisoned_gets_a_poison_counter() {
         scenario.at_phase(Phase::PreCombatMain);
         let module = add_module(&mut scenario);
         let elf = scenario
-            .add_creature_from_oracle(P0, "Glistener Elf", 1, 1, GLISTENER_ELF)
+            .add_creature(P0, "Glistener Elf", 1, 1)
+            .from_oracle_text_with_keywords(&["Infect"], GLISTENER_ELF)
             .id();
         let mut runner = scenario.build();
         let index = module_ability(&runner, module);
