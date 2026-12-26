@@ -2416,7 +2416,7 @@ fn private_resolution_cast_request(
     let constraint = constraint.or_else(|| effective_cast_from_zone_constraint(ability));
     // A private pick stays a spell-only election (CR 601.2): the land face of a
     // picked spell//land card is out of this route's scope.
-    Some(resolution_cast_request_for_single_target(
+    let mut request = resolution_cast_request_for_single_target(
         state,
         ability,
         card,
@@ -2424,7 +2424,15 @@ fn private_resolution_cast_request(
         cast_transformed,
         cost,
         crate::types::ability::CardPlayMode::Cast,
-    ))
+    );
+    // CR 733.1 + CR 608.2c: a library pick whose cast is undone is part of "the
+    // rest", even when it was the only card looked at or revealed. A direct
+    // "cast that card" isn't a pick, and its card stays where it was.
+    if state.objects.get(&card)?.zone == Zone::Library {
+        request.cleanup.reject_action =
+            crate::types::ability::ResolutionMvRejectAction::BottomWithMisses;
+    }
+    Some(request)
 }
 
 /// CR 608.2h: Freeze the effective mana-value gate of a hand-pick `CastFromZone`
@@ -2916,8 +2924,9 @@ fn resolution_cast_request_for_single_target(
     play_mode: crate::types::ability::CardPlayMode,
 ) -> crate::game::casting::ResolutionCastRequest {
     // CR 702.62a's "if you don't, it remains exiled" disposition is `RemainExiled`
-    // for targeted single-card free casts. A library-peek pick instead bottoms
-    // its declined hit with all unchosen looked-at cards (CR 401.4).
+    // for targeted single-card free casts. A card with other looked-at cards
+    // instead goes to the bottom with them, and so does every library pick
+    // (`private_resolution_cast_request`).
     let exiled_misses = if state
         .objects
         .get(&card)

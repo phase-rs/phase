@@ -9,6 +9,7 @@ use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
     CardPlayMode, CastFromZoneDriver, CastPermissionConstraint, Comparator, Effect,
     LibraryPosition, ObjectScope, OriginConstraint, QuantityExpr, QuantityRef, TargetFilter,
+    ThisWayCause,
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -96,17 +97,18 @@ fn other_batch_wordings_keep_their_printed_parses() {
     }
 }
 
-// Synthetic: no printed card mills between the reveal and the cast. The nearest
-// is Sunbird's Invocation. CR 608.2c:
-// the old reveal can no longer supply the library choice.
+// Synthetic: no printed card reveals and then mills before the cast. The nearest
+// are Sunbird's Invocation and Summons of Saruman, which prints "from among them"
+// after its mill. CR 608.2c + CR 701.17c: "them" is the milled cards.
 #[test]
-fn nearer_batch_blocks_the_reveal() {
+fn from_among_them_tracks_the_mill_after_a_reveal() {
     let face = shared_card_db().unwrap().get_face_by_name(SUNBIRD).unwrap();
     let text = face
         .oracle_text
         .as_ref()
         .unwrap()
-        .replace("You may cast", "Mill two cards. You may cast");
+        .replace("You may cast", "Mill two cards. You may cast")
+        .replace("cards revealed this way", "them");
     let parsed = parse_oracle_text(&text, SUNBIRD, &[], &["Enchantment".into()], &[]);
     let reveal = parsed.triggers[0].execute.as_deref().unwrap();
     assert!(matches!(*reveal.effect, Effect::Dig { reveal: true, .. }));
@@ -115,6 +117,10 @@ fn nearer_batch_blocks_the_reveal() {
     assert!(matches!(
         *mill.sub_ability.as_ref().unwrap().effect,
         Effect::CastFromZone {
+            target: TargetFilter::TrackedSetFiltered {
+                caused_by: Some(ThisWayCause::Milled),
+                ..
+            },
             driver: CastFromZoneDriver::ResolutionWindow { .. },
             ..
         }
@@ -127,7 +133,7 @@ fn setup(seed: u64, players: u8, top: [&str; 4]) -> (GameScenario, [ObjectId; 4]
     s.at_phase(Phase::PreCombatMain);
     s.add_real_card(P0, SUNBIRD, Zone::Battlefield, db);
     let cards = top.map(|name| s.add_real_card(P0, name, Zone::Library, db));
-    let deeper = s.add_real_card(P0, "Island", Zone::Library, db);
+    let deeper = s.add_real_card(P0, "Llanowar Elves", Zone::Library, db);
     (s, cards, deeper)
 }
 
@@ -262,6 +268,57 @@ fn both_declines_randomize_the_whole_batch() {
         }
         assert!(orders.len() > 1);
     }
+}
+
+// CR 733.1 + CR 608.2c: the uncast Bolt is the entire rest of the reveal.
+#[test]
+fn cancelling_the_only_revealed_card_bottoms_it() {
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    s.add_real_card(P0, SUNBIRD, Zone::Battlefield, db);
+    let ring = s.add_real_card(P0, "Sol Ring", Zone::Hand, db);
+    let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let island = s.add_real_card(P0, "Island", Zone::Library, db);
+    fund(&mut s, P0, &[ManaType::Colorless]);
+    let mut r = s.build();
+    r.cast(ring).commit();
+    assert_eq!(r.state().stack.len(), 2);
+    r.resolve_top();
+    decide(&mut r, true);
+    offered(&r, &[bolt]);
+    r.act(GameAction::SelectCards { cards: vec![bolt] })
+        .unwrap();
+    assert!(matches!(&r.state().waiting_for,
+        WaitingFor::TargetSelection { player: P0, pending_cast, .. }
+            if pending_cast.object_id == bolt));
+    r.act(GameAction::CancelCast).unwrap();
+    stack(&r, &[ring]);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0, .. }
+    ));
+    assert!(r.state().resolving_stack_entry.is_none());
+    assert!(r.state().active_ability_continuation().is_none());
+    bottom(&r, island, &[bolt]);
+    assert_eq!(r.state().objects[&bolt].zone, Zone::Library);
+}
+
+// CR 701.20a + CR 608.2d: reveal all four even when none can be cast.
+#[test]
+fn no_eligible_spell_bottoms_the_reveal_without_a_card_choice() {
+    let top = ["Island", "Serra Angel", "Forest", "Serra Angel"];
+    let (mut s, cards, deeper) = setup(42, 2, top);
+    let original = s.add_real_card(P0, "Juggernaut", Zone::Hand, shared_card_db().unwrap());
+    fund(&mut s, P0, &[ManaType::Colorless; 4]);
+    let mut r = s.build();
+    let outcome = r.cast(original).commit().stop_at_optional().resolve();
+    assert!(outcome.events().iter().any(|event| matches!(event,
+        GameEvent::CardsRevealed { player: P0, card_ids, card_names, .. }
+            if card_ids.as_slice() == cards && card_names.as_slice() == top)));
+    decide(&mut r, true);
+    stack(&r, &[original]);
+    bottom(&r, deeper, &cards);
 }
 
 // CR 202.3e + CR 608.2h: the departed spell still had X = 4 on the stack.
