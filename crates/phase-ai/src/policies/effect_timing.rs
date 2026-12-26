@@ -5,11 +5,12 @@ use engine::game::combat::{
 };
 use engine::game::{players, turn_control};
 use engine::types::ability::{
-    ContinuousModification, Duration, Effect, StaticDefinition, TargetRef,
+    ContinuousModification, Duration, Effect, SpellStackToGraveyardReplacement, StaticDefinition,
+    TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{GameState, StackEntry, WaitingFor};
+use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -18,7 +19,7 @@ use crate::eval::StrategicIntent;
 use crate::features::DeckFeatures;
 
 use super::activation::turn_only;
-use super::context::{collect_ability_effects, PolicyContext};
+use super::context::{collect_ability_effects, PolicyContext, PolicySweep};
 use super::effect_classify::{
     effect_is_combat_trick_payload, extract_target_filter, precombat_main_is_last_trick_window,
     spell_resolution_effects, targets_creatures_only, CombatBinding, TimingSubject,
@@ -27,7 +28,7 @@ use super::registry::{
     DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy, STRONG_MAX,
 };
 use super::stack_awareness::{
-    assess_spell_impact, foreign_counter_target_of_ai, COUNTER_BREAK_EVEN_IMPACT,
+    CounterForecast, CounterWorth, StackForecast, COUNTER_BREAK_EVEN_IMPACT,
     COUNTER_IMPACT_THRESHOLD,
 };
 use super::strategy_helpers::{
@@ -39,14 +40,22 @@ use engine::types::game_state::CastPaymentMode;
 pub struct EffectTimingPolicy;
 
 impl EffectTimingPolicy {
+    #[cfg(test)]
     pub fn score(&self, ctx: &PolicyContext<'_>) -> f64 {
+        self.score_in_sweep(ctx, &mut StackForecast::new(ctx.state))
+    }
+
+    fn score_in_sweep(&self, ctx: &PolicyContext<'_>, stack: &mut StackForecast<'_>) -> f64 {
         let mut score = score_action_shape(ctx);
 
         for effect in ctx.effects() {
             score += match effect {
                 Effect::Destroy { .. } => removal_score(ctx),
                 Effect::DealDamage { .. } => burn_score(ctx),
-                Effect::Counter { .. } => counterspell_score(ctx),
+                Effect::Counter {
+                    countered_spell_zone,
+                    ..
+                } => counterspell_score(ctx, stack, countered_spell_zone.as_ref()),
                 _ => 0.0,
             };
         }
@@ -102,6 +111,14 @@ impl TacticalPolicy for EffectTimingPolicy {
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
+        self.verdict_in_sweep(ctx, &mut PolicySweep::new(ctx.state, ctx.decision))
+    }
+
+    fn verdict_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut PolicySweep<'_>,
+    ) -> PolicyVerdict {
         if matches!(
             ctx.decision.waiting_for,
             WaitingFor::TargetSelection { .. }
@@ -124,7 +141,7 @@ impl TacticalPolicy for EffectTimingPolicy {
         }
 
         PolicyVerdict::Score {
-            delta: self.score(ctx),
+            delta: self.score_in_sweep(ctx, &mut sweep.stack),
             reason: PolicyReason::new("effect_timing_score"),
         }
     }
@@ -468,7 +485,13 @@ fn burn_score(ctx: &PolicyContext<'_>) -> f64 {
     removal_score(ctx) + lethal_bias
 }
 
-fn counterspell_score(ctx: &PolicyContext<'_>) -> f64 {
+/// `redirect` is where this counter puts a spell it counters, if not into the
+/// graveyard.
+fn counterspell_score(
+    ctx: &PolicyContext<'_>,
+    stack: &mut StackForecast<'_>,
+    redirect: Option<&SpellStackToGraveyardReplacement>,
+) -> f64 {
     let is_own_turn = turn_control::turn_decision_maker(ctx.state) == ctx.ai_player;
     let patience = ctx.config.profile.interaction_patience;
     let intent_bonus = match ctx.strategic_intent() {
@@ -516,7 +539,8 @@ fn counterspell_score(ctx: &PolicyContext<'_>) -> f64 {
     // decision is the last point at which the AI can decline — scale the stack
     // bracket by what the counter would actually hit rather than by the mere
     // presence of a stack.
-    let best_impact = best_counter_impact(ctx);
+    let worths = CounterForecast::for_decision(stack, ctx).worths(redirect);
+    let best_impact = best_counter_impact(&worths);
     let stack_pressure = if best_impact < COUNTER_BREAK_EVEN_IMPACT {
         // Nothing on the stack is worth the card the counter itself costs.
         0.0
@@ -528,8 +552,8 @@ fn counterspell_score(ctx: &PolicyContext<'_>) -> f64 {
     };
 
     // Boost incentive to cast a counter when opponent is countering one of our spells
-    let protect_bonus = threatened_own_spell_value(ctx.state, ctx.ai_player)
-        * ctx.penalties().protect_spell_bonus_mult;
+    let protect_bonus =
+        threatened_own_spell_value(&worths) * ctx.penalties().protect_spell_bonus_mult;
 
     if matches!(ctx.decision.waiting_for, WaitingFor::Priority { .. }) {
         if !is_own_turn && stack_pressure > 0.0 {
@@ -545,16 +569,8 @@ fn counterspell_score(ctx: &PolicyContext<'_>) -> f64 {
     }
 }
 
-/// What countering `entry` is worth to the AI, on the [`assess_spell_impact`]
-/// scale. A foreign counter is worth only the AI spell it threatens (CR 701.6a —
-/// countering it un-cancels that spell); everything else is worth its own impact.
-fn counter_target_worth(ctx: &PolicyContext<'_>, entry: &StackEntry) -> f64 {
-    foreign_counter_target_of_ai(ctx.state, entry, ctx.ai_player)
-        .unwrap_or_else(|| assess_spell_impact(ctx.state, entry))
-}
-
-/// Best impact a counter cast right now could remove: the maximum worth over
-/// every stack entry the AI does not control.
+/// Best impact a counter cast right now could have: the maximum worth over every
+/// stack entry.
 ///
 /// Approximation: the counter's own target filter is not applied (the engine
 /// matcher is not reachable from here), so a counter that can only hit
@@ -563,23 +579,22 @@ fn counter_target_worth(ctx: &PolicyContext<'_>, entry: &StackEntry) -> f64 {
 /// picks legally, but "legally" can mean the AI's own spell when that is all
 /// the filter reaches; that cast is vetoed in `tactical_gate`
 /// (`counter_reaches_nothing_foreign`), not here.
-fn best_counter_impact(ctx: &PolicyContext<'_>) -> f64 {
-    ctx.state
-        .stack
+fn best_counter_impact(worths: &[CounterWorth]) -> f64 {
+    worths
         .iter()
-        .filter(|entry| entry.controller != ctx.ai_player)
-        .map(|entry| counter_target_worth(ctx, entry))
+        .map(|worth| worth.value())
         .fold(0.0_f64, f64::max)
 }
 
-/// Check if any opponent counter spell on the stack threatens one of the AI's spells.
-/// Returns the impact value of the most valuable threatened spell, or 0.0 if none.
-fn threatened_own_spell_value(state: &GameState, ai_player: PlayerId) -> f64 {
-    state
-        .stack
+/// The most a counter cast right now could save for the AI's side, or 0.0 if
+/// nothing of theirs is threatened.
+fn threatened_own_spell_value(worths: &[CounterWorth]) -> f64 {
+    worths
         .iter()
-        .filter(|entry| entry.controller != ai_player)
-        .filter_map(|entry| foreign_counter_target_of_ai(state, entry, ai_player))
+        .map(|worth| match worth {
+            CounterWorth::Protects(value) => *value,
+            CounterWorth::Nothing | CounterWorth::Stops(_) => 0.0,
+        })
         .fold(0.0_f64, f64::max)
 }
 
@@ -642,6 +657,7 @@ mod tests {
     use crate::policies::self_protection_classify::{
         effect_has_defensive_payload, is_self_protection_effect,
     };
+    use crate::policies::stack_awareness::assess_spell_impact;
     use engine::ai_support::{
         build_decision_context, validated_candidate_actions_for_semantic_owner, ActionMetadata,
         AiDecisionContext, CandidateAction, TacticalClass,
@@ -662,7 +678,7 @@ mod tests {
     };
     use engine::types::format::FormatConfig;
     use engine::types::game_state::{
-        ExtraPhase, GameState, PendingCast, StackEntryKind, TargetEffectDetail,
+        ExtraPhase, GameState, PendingCast, StackEntry, StackEntryKind, TargetEffectDetail,
         TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
     };
     use engine::types::identifiers::{CardId, ExtraPhaseId, ObjectId};
@@ -2374,7 +2390,7 @@ Wilson, Subtle Bear can't be blocked.
                 cast_facts: None,
                 search_depth: crate::policies::context::SearchDepth::Root,
             };
-            counterspell_score(&ctx)
+            counterspell_score(&ctx, &mut StackForecast::new(&state), None)
         };
 
         // Birds of Paradise: 0.3 (mana value) + 0.3 (0/1 body) = 0.6 impact, under
@@ -2415,31 +2431,19 @@ Wilson, Subtle Bear can't be blocked.
             vec![TargetRef::Object(c_spell)],
         );
 
-        let (config, decision, candidate) = priority_fixture();
-        let ctx = PolicyContext {
-            state: &state,
-            decision: &decision,
-            candidate: &candidate,
-            ai_player: AI,
-            config: &config,
-            context: &crate::context::AiContext::empty(&config.weights),
-            cast_facts: None,
-            search_depth: crate::policies::context::SearchDepth::Root,
-        };
-
-        let b_worth = counter_target_worth(&ctx, entry(&state, b_counter));
-        assert!(
-            b_worth.abs() < 1e-9,
-            "A rival counter aimed at a third player's spell is worth nothing, got {b_worth}"
+        let mut stack = StackForecast::new(&state);
+        let forecast = CounterForecast::new(&mut stack, AI, None);
+        assert_eq!(
+            forecast.worth(b_counter, None),
+            CounterWorth::Nothing,
+            "A rival counter aimed at a third player's spell is worth nothing"
         );
-        // Without that rule B's counter would price at 2.1 via Effect::Counter and
-        // outrank C's spell (1.2), so this pins the max onto C's spell.
-        let best = best_counter_impact(&ctx);
-        let c_impact = assess_spell_impact(&state, entry(&state, c_spell));
-        assert!(
-            (best - c_impact).abs() < 1e-9,
-            "Best counter impact must come from C's spell ({c_impact}), got {best}"
+        assert_eq!(
+            forecast.worth(c_spell, None),
+            CounterWorth::Nothing,
+            "C's spell is countered already"
         );
+        assert_eq!(best_counter_impact(&forecast.worths(None)), 0.0);
     }
 
     #[test]
@@ -2473,7 +2477,7 @@ Wilson, Subtle Bear can't be blocked.
 
         let expected = assess_spell_impact(&state, entry(&state, own_spell))
             * ctx.penalties().protect_spell_bonus_mult;
-        let score = counterspell_score(&ctx);
+        let score = counterspell_score(&ctx, &mut StackForecast::new(&state), None);
         assert!(
             expected > 0.0,
             "Fixture must actually threaten a spell, got {expected}"

@@ -7,6 +7,10 @@
 // The auto-trait (`Send`) proof for the im-backed `GameState` exceeds the default
 // recursion limit of 128 (a future-incompatibility error on newer toolchains).
 #![recursion_limit = "512"]
+// Debug builds of these tests allocate stack frames above clippy's 512 KB
+// `large_unopt_stack_frames` default. Test threads run with RUST_MIN_STACK = 16 MiB
+// (.cargo/config.toml).
+#![allow(clippy::large_unopt_stack_frames)]
 
 pub mod support;
 
@@ -32,6 +36,7 @@ mod activation_cost_committed_cancel;
 mod activation_cost_reduction_election;
 mod activation_cost_target_settlement;
 mod activation_manual_mana_payment;
+mod activation_prohibition_other_zones;
 mod activation_tally_announced_carrier;
 mod ad_nauseam_repeat;
 mod adamant_enters_with_leading_if_gate;
@@ -82,6 +87,7 @@ mod angels_grace;
 mod angels_grace_2hg;
 mod anger_milled_into_graveyard;
 mod anger_of_the_gods_die_exile;
+mod animation_module_counter;
 mod announce_locked_x_runtime;
 mod announced_counter_recipient_set;
 mod announced_target_set_placement;
@@ -96,6 +102,7 @@ mod appended_token_batch_replacement_order;
 mod april_oneil_card_types_among_spells_cast;
 mod arashin_sovereign_self_tuck;
 mod arbalest_engineers_modal_pump_anaphor;
+mod arcbound_overseer_modular_upkeep;
 mod arcbound_tracker_nonfirst_spell;
 mod archdruids_charm_search_destination;
 mod archenemy_hero_teammate_priority;
@@ -125,6 +132,7 @@ mod athreos_god_of_passage_targeted_opponent_unless_pay;
 mod atomic_mana_payment;
 mod attach_plural_anaphor_coverage_honesty;
 mod attach_role_selection_timing;
+mod attached_counter_condition_holder;
 mod attached_creature_end_step;
 mod attached_set_qualifier;
 mod attached_to_declared_target;
@@ -148,6 +156,7 @@ mod aurification_gold_counter_defender_cant_attack;
 mod aurora_awakener_reveal_until_n_permanents;
 mod auto_pass_turn_expiry;
 mod avalanche_of_sector_7_activation_trigger;
+mod avatar_roku_combat_mana_retention;
 mod aveline_that_many_counters_705;
 mod awaken_runtime;
 mod azog_morias_ruin_amass_lki;
@@ -436,6 +445,7 @@ mod council_of_four_nth_per_turn;
 mod count_form_draw_replacement;
 mod count_slot_fail_closed_runtime;
 mod counted_return_to_hand_cost;
+mod counter_added_ledger_repeats;
 mod counter_anaphor_binds_to_recipient;
 mod counter_anaphor_created_token_binding;
 mod counter_double_redirect_choice;
