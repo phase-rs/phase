@@ -1981,7 +1981,7 @@ describe("CardVfxLayer landing dust", () => {
       usePreferencesStore.setState({ battlefieldCardDisplay: display });
       try {
         const startTravel = "wait" in row ? stubGrowPicture("wait") : undefined;
-        const from = "from" in row ? row.from : "Stack";
+        const from = ("from" in row ? row.from : undefined) ?? "Stack";
         const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
         audioManager.playSfxForStep([{
           duration: 0,
