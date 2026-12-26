@@ -11,6 +11,7 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::{CardId, ObjectId};
 use crate::types::player::PlayerId;
+use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 use std::sync::Arc;
 
@@ -194,8 +195,13 @@ pub fn resolve(
     emblem.emblem_source = emblem_source;
     emblem.linked_ability_source = linked_ability_source;
 
+    // Old saves and card exports omitted kind on this exact hand-size carrier.
+    // Printed hand-size emblems have an affected-player filter.
+    let legacy_hand_size_carrier = triggers.is_empty()
+        && matches!(statics.as_slice(), [static_def]
+            if static_def.mode == StaticMode::NoMaximumHandSize && static_def.affected.is_none());
     // CR 114.2: only a rules emblem has an emblem grant to announce.
-    if *kind == EmblemCreationKind::RulesEmblem {
+    if *kind == EmblemCreationKind::RulesEmblem && !legacy_hand_size_carrier {
         events.push(GameEvent::EmblemCreated {
             player_id: emblem.owner,
             object_id: emblem_id,
