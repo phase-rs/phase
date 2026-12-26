@@ -471,11 +471,20 @@ let pwaServiceWorkerProfileActive = false;
 // The app loads its pages lazily. The first load is slow (several seconds for
 // the three together, more on a busy machine: more than the 1 s a findByRole
 // waits or a test's own limit allows for), so pay it here, outside any test.
+// Loading them must not reach for anything remote either: the tests reset the
+// ledger before they read it, so that is checked here.
 beforeAll(async () => {
+  const before = ledgerSnapshot();
+  vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+    test.ledger.unexpectedFetches.push(String(input));
+    return Promise.reject(new Error(`unexpected remote fetch: ${String(input)}`));
+  }));
   await import("../pages/GameSetupPage");
   await import("../pages/DeckBuilderPage");
   await import("../pages/GamePage");
   await import("../components/menu/PreconDeckModal");
+  expect(ledgerSnapshot()).toEqual(before);
+  vi.unstubAllGlobals();
 }, 120_000);
 
 beforeEach(async () => {
