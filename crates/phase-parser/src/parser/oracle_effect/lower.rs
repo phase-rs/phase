@@ -295,6 +295,23 @@ enum Antecedent {
     Other,
 }
 
+/// "It", alone or beside its possessor as the acting player ("Its controller
+/// sacrifices it").
+fn names_parent_object(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::ParentTarget => true,
+        TargetFilter::And { filters } => {
+            filters.contains(&TargetFilter::ParentTarget)
+                && filters.iter().all(|leg| {
+                    *leg == TargetFilter::ParentTarget
+                        || matches!(leg, TargetFilter::Typed(typed)
+                            if typed.controller == Some(ControllerRef::ParentTargetController))
+                })
+        }
+        _ => false,
+    }
+}
+
 /// CR 608.2c + CR 603.7c: "This creature gets +1/+1 ... Sacrifice it at the
 /// beginning of the next end step." When every earlier instruction names only
 /// the source, the delayed payload's `ParentTarget` is the source. A delayed
@@ -318,9 +335,10 @@ pub(super) fn bind_source_antecedent_in_delayed_payload(def: &mut AbilityDefinit
                 effect,
                 uses_tracked_set: false,
             } if antecedent == Antecedent::Source => {
-                if let Some(target @ TargetFilter::ParentTarget) = effect.effect.target_filter_mut()
-                {
-                    *target = TargetFilter::SelfRef;
+                if let Some(target) = effect.effect.target_filter_mut() {
+                    if names_parent_object(target) {
+                        *target = TargetFilter::SelfRef;
+                    }
                 }
             }
             Effect::CreateDelayedTrigger { .. } => {}
@@ -913,10 +931,14 @@ mod self_ref_tap_anaphor_tests {
     /// Run the delayed-payload patch over `head` followed by "sacrifice it at
     /// the beginning of the next end step" and return the sacrifice's target.
     fn patched_delayed_target(head: Vec<Effect>) -> TargetFilter {
+        patched_payload_target(head, TargetFilter::ParentTarget)
+    }
+
+    fn patched_payload_target(head: Vec<Effect>, sacrificed: TargetFilter) -> TargetFilter {
         let payload = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Sacrifice {
-                target: TargetFilter::ParentTarget,
+                target: sacrificed,
                 count: Default::default(),
                 min_count: 0,
             },
@@ -947,6 +969,30 @@ mod self_ref_tap_anaphor_tests {
             .target_filter()
             .expect("sacrifice has a target")
             .clone()
+    }
+
+    // CR 608.2c: "Its controller sacrifices it" names the source through both legs;
+    // a leg that narrows by anything else is another object.
+    #[test]
+    fn delayed_payload_binds_a_possessor_who_acts_on_the_source() {
+        let sacrificed = |actor: ControllerRef| TargetFilter::And {
+            filters: vec![
+                TargetFilter::ParentTarget,
+                TargetFilter::Typed(TypedFilter::permanent().controller(actor)),
+            ],
+        };
+        assert_eq!(
+            patched_payload_target(
+                vec![source_pump()],
+                sacrificed(ControllerRef::ParentTargetController)
+            ),
+            TargetFilter::SelfRef
+        );
+        let other = sacrificed(ControllerRef::Opponent);
+        assert_eq!(
+            patched_payload_target(vec![source_pump()], other.clone()),
+            other
+        );
     }
 
     // CR 608.2c + CR 603.7c: only a source-only head binds the payload's "it".
