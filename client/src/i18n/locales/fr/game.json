@@ -2911,9 +2911,12 @@
     "title": "Changer de cible",
     "scopeSingle": "Choisissez une nouvelle cible pour le sort",
     "scopeMulti": "Choisissez de nouvelles cibles pour le sort",
+    "scopeNamed": "Choisissez une cible à changer en {{target}}",
     "subtitle": "{{scope}}. Actuelle : {{current}}",
     "confirm": "Confirmer",
     "badgeNewTarget": "Nouvelle cible",
+    "badgeReplaced": "Devient {{target}}",
+    "positionLabel": "Cible {{index}}",
     "slotLabel": "Cible {{index}} : {{current}} → {{chosen}}",
     "unselected": "inchangée",
     "keep": "Conserver"

@@ -3791,7 +3791,7 @@ pub fn is_lethal_attack_available(state: &GameState, ai_player: PlayerId) -> boo
     let WaitingFor::DeclareAttackers {
         valid_attack_targets_by_attacker: Some(targets_by_attacker),
         ..
-    } = build_declare_attackers_waiting_for(state)
+    } = build_declare_attackers_waiting_for(state, ai_player)
     else {
         return false;
     };
@@ -4546,7 +4546,8 @@ mod tests {
         target: AttackTarget,
     ) {
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(state, state.active_player);
         let WaitingFor::DeclareAttackers {
             valid_attack_targets,
             valid_attack_targets_by_attacker,
@@ -4644,7 +4645,8 @@ mod tests {
         let attacker = add_creature(&mut state, PlayerId(0), "Attacker", 4, 4, vec![]);
         let blocker = add_creature(&mut state, PlayerId(3), "Teammate wall", 0, 5, vec![]);
         state.players[2].life = 1;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         reset_expanded_comparison_counters();
         let legacy = choose_attackers_with_targets(&state, PlayerId(0));
         assert_eq!(expanded_comparison_counters().0, 0);
@@ -4666,6 +4668,292 @@ mod tests {
         assert_eq!(
             state.combat.as_ref().unwrap().blocker_assignments[&attacker],
             vec![blocker]
+        );
+    }
+
+    /// CR 805.10b + CR 508.1d: the AI teammate of a staged must-attack
+    /// share finishes combat instead of stalling. P0 stages Juggernaut; the
+    /// AI (P1) must be offered a stageable share — its Bears or empty —
+    /// never Juggernaut again (a duplicate the engine refuses) and never
+    /// nothing at all. Applying the AI's choice commits the combined
+    /// declaration with Juggernaut attacking exactly once.
+    #[test]
+    fn ai_teammate_completes_a_staged_must_attack_share() {
+        let mut state = GameState::new(
+            engine::types::format::FormatConfig::two_headed_giant(),
+            4,
+            42,
+        );
+        state.turn_number = 2;
+        state.phase = engine::types::phase::Phase::DeclareAttackers;
+        state.active_player = PlayerId(0);
+        let juggernaut = add_creature(&mut state, PlayerId(0), "Juggernaut", 5, 3, vec![]);
+        state
+            .objects
+            .get_mut(&juggernaut)
+            .unwrap()
+            .static_definitions
+            .push(
+                engine::types::ability::StaticDefinition::new(
+                    engine::types::statics::StaticMode::MustAttack,
+                )
+                .affected(engine::types::ability::TargetFilter::SelfRef),
+            );
+        let _bears = add_creature(&mut state, PlayerId(1), "Grizzly Bears", 2, 2, vec![]);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        // P0 stages Juggernaut; the declaration stays open for the ally.
+        let waiting = engine::game::engine::apply_as_current(
+            &mut state,
+            engine::types::actions::GameAction::DeclareAttackers {
+                attacks: vec![(juggernaut, AttackTarget::Player(PlayerId(2)))],
+                bands: vec![],
+            },
+        )
+        .expect("P0 stages Juggernaut")
+        .waiting_for;
+        assert!(
+            matches!(
+                waiting,
+                engine::types::game_state::WaitingFor::DeclareAttackers { player, .. }
+                    if player == PlayerId(1)
+            ),
+            "the ally must be prompted next, got {waiting:?}"
+        );
+        // The AI teammate must produce an action the engine accepts.
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        let mut rng = SmallRng::seed_from_u64(42);
+        let action = crate::search::choose_action(&state, PlayerId(1), &config, &mut rng)
+            .expect("the AI teammate must have a legal share");
+        if let engine::types::actions::GameAction::DeclareAttackers { ref attacks, .. } = action {
+            assert!(
+                !attacks.iter().any(|(id, _)| *id == juggernaut),
+                "the AI must not re-propose the staged Juggernaut: {attacks:?}"
+            );
+        } else {
+            panic!("the AI must answer with a DeclareAttackers share, got {action:?}");
+        }
+        engine::game::engine::apply_as_current(&mut state, action)
+            .expect("the AI share must stage and commit");
+        let attackers: Vec<(ObjectId, AttackTarget)> = state
+            .combat
+            .as_ref()
+            .expect("combat state present after the declaration")
+            .attackers
+            .iter()
+            .map(|info| (info.object_id, info.attack_target))
+            .collect();
+        assert_eq!(
+            attackers.iter().filter(|(id, _)| *id == juggernaut).count(),
+            1,
+            "Juggernaut attacks exactly once: {attackers:?}"
+        );
+        assert!(
+            matches!(
+                state.waiting_for,
+                engine::types::game_state::WaitingFor::Priority { .. }
+            ),
+            "the merged declaration completes to priority, got {:?}",
+            state.waiting_for
+        );
+    }
+
+    /// CR 805.10b + CR 508.1c: the combat fast-path gates its emission
+    /// through the staged gate instead of stalling. Printed Caverns of
+    /// Despair caps the whole combat at two attackers, the teammate stages
+    /// two Bears into the cap, and the AI holds only Juggernaut (must
+    /// attack): declaring it would break the merged cap, so the AI falls
+    /// back to the empty share. The empty share stages (no ApplyFailed
+    /// stall); completion then fails the requirement and reopens the whole
+    /// declaration so the teammate can rebuild with room for Juggernaut.
+    #[test]
+    fn ai_teammate_falls_back_to_empty_over_a_filled_cap() {
+        let mut scenario = engine::game::scenario::GameScenario::new_with_format(
+            engine::types::format::FormatConfig::two_headed_giant(),
+            4,
+            42,
+        );
+        let bear_one = scenario
+            .add_creature(PlayerId(0), "Grizzly Bears", 2, 2)
+            .id();
+        let bear_two = scenario
+            .add_creature(PlayerId(0), "Grizzly Bears", 2, 2)
+            .id();
+        let juggernaut = scenario
+            .add_creature_from_oracle(
+                PlayerId(1),
+                "Juggernaut",
+                5,
+                3,
+                "This creature attacks each combat if able.\nThis creature can't be blocked by Walls.",
+            )
+            .id();
+        scenario.add_enchantment_from_oracle(
+            PlayerId(2),
+            "Caverns of Despair",
+            "No more than two creatures can attack each combat.\nNo more than two creatures can block each combat.",
+        );
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.turn_number = 2;
+        state.phase = engine::types::phase::Phase::DeclareAttackers;
+        state.active_player = PlayerId(0);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(state, state.active_player);
+        // The teammate fills the cap; the declaration stays open for the AI.
+        engine::game::engine::apply_as_current(
+            state,
+            engine::types::actions::GameAction::DeclareAttackers {
+                attacks: vec![
+                    (bear_one, AttackTarget::Player(PlayerId(2))),
+                    (bear_two, AttackTarget::Player(PlayerId(2))),
+                ],
+                bands: vec![],
+            },
+        )
+        .expect("the teammate stages into the cap");
+        // The AI's only creature would break the merged cap, so it falls
+        // back to the empty share — which stages instead of stalling.
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        let mut rng = SmallRng::seed_from_u64(42);
+        let action = crate::search::choose_action(state, PlayerId(1), &config, &mut rng)
+            .expect("the AI teammate must have a legal share");
+        match &action {
+            engine::types::actions::GameAction::DeclareAttackers { attacks, .. } => {
+                assert!(
+                    attacks.is_empty(),
+                    "the AI must fall back to the empty share, got {attacks:?}"
+                );
+            }
+            other => panic!("the AI must answer with a DeclareAttackers share, got {other:?}"),
+        }
+        engine::game::engine::apply_as_current(state, action)
+            .expect("the fallback share must stage, not stall");
+        // Completion fails the must-attack requirement with other shares
+        // staged, so the whole declaration reopens for a rebuild.
+        assert!(
+            matches!(
+                state.waiting_for,
+                engine::types::game_state::WaitingFor::DeclareAttackers { player, .. }
+                    if player == PlayerId(0)
+            ),
+            "the failed completion must re-park on the first declarer, got {:?}",
+            state.waiting_for
+        );
+        assert!(
+            state.staged_attack_declarations.is_empty(),
+            "the failed completion must clear every staged share"
+        );
+        // Rebuild with room: one Bear plus Juggernaut commits.
+        engine::game::engine::apply_as_current(
+            state,
+            engine::types::actions::GameAction::DeclareAttackers {
+                attacks: vec![(bear_one, AttackTarget::Player(PlayerId(2)))],
+                bands: vec![],
+            },
+        )
+        .expect("the rebuilt share must stage");
+        engine::game::engine::apply_as_current(
+            state,
+            engine::types::actions::GameAction::DeclareAttackers {
+                attacks: vec![(juggernaut, AttackTarget::Player(PlayerId(2)))],
+                bands: vec![],
+            },
+        )
+        .expect("Juggernaut must complete the rebuilt declaration");
+        let attackers: Vec<(ObjectId, AttackTarget)> = state
+            .combat
+            .as_ref()
+            .expect("combat state present after the declaration")
+            .attackers
+            .iter()
+            .map(|info| (info.object_id, info.attack_target))
+            .collect();
+        assert_eq!(
+            attackers.len(),
+            2,
+            "exactly the rebuilt pair attacks: {attackers:?}"
+        );
+    }
+
+    /// CR 805.10b + CR 506.5: the AI completes a companion it holds alone.
+    /// Two Mogg Flunkies ("can't attack or block alone") are staged across
+    /// separate shares: the human stages one, and the AI must submit its
+    /// own — judged against the merged declaration, where the pair is
+    /// legal — instead of falling back to empty. Both attack exactly once.
+    #[test]
+    fn ai_teammate_completes_a_companion_it_holds_alone() {
+        let mut scenario = engine::game::scenario::GameScenario::new_with_format(
+            engine::types::format::FormatConfig::two_headed_giant(),
+            4,
+            42,
+        );
+        let host_flunkies = scenario
+            .add_creature_from_oracle(
+                PlayerId(0),
+                "Mogg Flunkies",
+                3,
+                3,
+                "This creature can't attack or block alone.",
+            )
+            .id();
+        let ally_flunkies = scenario
+            .add_creature_from_oracle(
+                PlayerId(1),
+                "Mogg Flunkies",
+                3,
+                3,
+                "This creature can't attack or block alone.",
+            )
+            .id();
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.turn_number = 2;
+        state.phase = engine::types::phase::Phase::DeclareAttackers;
+        state.active_player = PlayerId(0);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(state, state.active_player);
+        // The human stages one Flunkies; the declaration stays open for the AI.
+        engine::game::engine::apply_as_current(
+            state,
+            engine::types::actions::GameAction::DeclareAttackers {
+                attacks: vec![(host_flunkies, AttackTarget::Player(PlayerId(2)))],
+                bands: vec![],
+            },
+        )
+        .expect("the human stages one companion");
+        // The AI must submit its own Flunkies — never an empty fallback —
+        // and the pair must commit together.
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        let mut rng = SmallRng::seed_from_u64(42);
+        let action = crate::search::choose_action(state, PlayerId(1), &config, &mut rng)
+            .expect("the AI teammate must have a legal share");
+        match &action {
+            engine::types::actions::GameAction::DeclareAttackers { attacks, .. } => {
+                assert!(
+                    attacks.iter().any(|(id, _)| *id == ally_flunkies),
+                    "the AI must submit its Flunkies, got {attacks:?}"
+                );
+            }
+            other => panic!("the AI must answer with a DeclareAttackers share, got {other:?}"),
+        }
+        engine::game::engine::apply_as_current(state, action)
+            .expect("the companion share must stage and commit");
+        let attackers: Vec<(ObjectId, AttackTarget)> = state
+            .combat
+            .as_ref()
+            .expect("combat state present after the declaration")
+            .attackers
+            .iter()
+            .map(|info| (info.object_id, info.attack_target))
+            .collect();
+        assert_eq!(
+            attackers
+                .iter()
+                .filter(|(id, _)| *id == host_flunkies || *id == ally_flunkies)
+                .count(),
+            2,
+            "both companions attack exactly once: {attackers:?}"
         );
     }
 
@@ -5001,7 +5289,8 @@ mod tests {
         state.priority_player = PlayerId(0);
         state.phase = engine::types::phase::Phase::DeclareAttackers;
         state.combat = Some(engine::game::combat::CombatState::default());
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         assert!(matches!(
             state.waiting_for,
             WaitingFor::DeclareAttackers { .. }
@@ -5854,7 +6143,8 @@ mod tests {
         );
         let blocker = add_creature(&mut state, PlayerId(1), "Lone 5/5", 5, 5, vec![]);
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let slices = BlockLegalitySlices::collect(&state);
         let WaitingFor::DeclareAttackers {
             valid_attacker_ids,
@@ -5947,7 +6237,8 @@ mod tests {
             .expect("the real three-player declaration is engine legal");
 
         let second = add_creature(&mut state, PlayerId(1), "Second 5/5", 5, 5, vec![]);
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let refreshed_slices = BlockLegalitySlices::collect(&state);
         let WaitingFor::DeclareAttackers {
             valid_attacker_ids,
@@ -6103,8 +6394,10 @@ mod tests {
                 .affected(engine::types::ability::TargetFilter::SelfRef),
             );
         mandatory_state.phase = engine::types::phase::Phase::DeclareAttackers;
-        mandatory_state.waiting_for =
-            engine::game::combat::build_declare_attackers_waiting_for(&mandatory_state);
+        mandatory_state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(
+            &mandatory_state,
+            mandatory_state.active_player,
+        );
         reset_expanded_comparison_counters();
         let config = create_config(AiDifficulty::Hard, Platform::Native);
         let mut rng = SmallRng::seed_from_u64(42);
@@ -6217,7 +6510,8 @@ mod tests {
         assert_eq!(choice.attackers.as_deref(), Some(attackers.as_slice()));
 
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         reset_expanded_comparison_counters();
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(42);
         let mut rng = SmallRng::seed_from_u64(42);
@@ -6322,7 +6616,8 @@ mod tests {
         let blocker = add_creature(&mut state, PlayerId(1), "Blocker", 2, 3, vec![]);
         add_creature(&mut state, PlayerId(2), "Wall", 8, 8, vec![]);
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(42);
         let mut rng = SmallRng::seed_from_u64(42);
         reset_expanded_comparison_counters();
@@ -6402,7 +6697,8 @@ mod tests {
             .keywords
             .push(Keyword::Defender);
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let p1 = AttackTarget::Player(PlayerId(1));
         let p2 = AttackTarget::Player(PlayerId(2));
         let engine::types::game_state::WaitingFor::DeclareAttackers {
@@ -6572,7 +6868,8 @@ mod tests {
         open.players[1].life = 3;
         let attacker = add_creature(&mut open, PlayerId(0), "Attacker", 3, 3, vec![]);
         open.phase = engine::types::phase::Phase::DeclareAttackers;
-        open.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&open);
+        open.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&open, open.active_player);
         reset_expanded_comparison_counters();
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(42);
         let mut rng = SmallRng::seed_from_u64(42);
@@ -6603,7 +6900,10 @@ mod tests {
             vec![],
         );
         blocked.phase = engine::types::phase::Phase::DeclareAttackers;
-        blocked.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&blocked);
+        blocked.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(
+            &blocked,
+            blocked.active_player,
+        );
         reset_expanded_comparison_counters();
         let mut rng = SmallRng::seed_from_u64(42);
         let blocked_action = crate::search::choose_action(&blocked, PlayerId(0), &config, &mut rng)
@@ -6629,7 +6929,8 @@ mod tests {
         let attacker = add_creature(&mut state, PlayerId(0), "Attacker", 3, 3, vec![]);
         install_combat_prevention_shield(&mut state, PlayerId(1));
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(42);
         let mut rng = SmallRng::seed_from_u64(42);
         reset_expanded_comparison_counters();
@@ -6727,7 +7028,8 @@ mod tests {
         let threat = add_creature(&mut state, PlayerId(2), "Tapped threat", 5, 5, vec![]);
         state.objects.get_mut(&threat).unwrap().tapped = true;
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let engine::types::game_state::WaitingFor::DeclareAttackers {
             valid_attacker_ids,
             valid_attack_targets,
@@ -7182,6 +7484,9 @@ mod tests {
         above_state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: above_attackers,
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
                 AttackTarget::Player(PlayerId(2)),
@@ -7209,7 +7514,8 @@ mod tests {
             add_creature(&mut state, PlayerId(2), "Wide blocker", 1, 1, vec![]);
         }
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         reset_expanded_comparison_counters();
         let attacks = choose_attackers_with_targets(&state, PlayerId(0));
         assert!(attacks.is_empty());
@@ -7246,7 +7552,8 @@ mod tests {
             }
         }
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         state
     }
 
@@ -8409,7 +8716,8 @@ mod tests {
         add_creature(&mut state, PlayerId(1), "Wall", 0, 4, vec![]);
         state.players[PlayerId(1).0 as usize].life = 10;
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
 
         let attacks = choose_attackers_with_targets(&state, PlayerId(0));
         assert!(
@@ -11242,7 +11550,8 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
         comparison_deadline: Option<Deadline>,
     ) -> Vec<(ObjectId, AttackTarget)> {
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(state, state.active_player);
         let WaitingFor::DeclareAttackers {
             valid_attacker_ids,
             valid_attack_targets,
@@ -13111,7 +13420,8 @@ Whenever this creature attacks while you have the most life or are tied for most
     /// The attackers P0's `choose_action` declares from the engine's own prompt.
     fn declared_attackers(state: &mut GameState) -> Vec<ObjectId> {
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(state, state.active_player);
         let action = stable_combat_choice(state, PlayerId(0));
         let GameAction::DeclareAttackers { attacks, .. } = action else {
             panic!("expected an attack declaration, got {action:?}");
@@ -13926,7 +14236,8 @@ Whenever this creature attacks while you have the most life or are tied for most
                 }
             }
             state.phase = engine::types::phase::Phase::DeclareAttackers;
-            state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+            state.waiting_for =
+                engine::game::combat::build_declare_attackers_waiting_for(&state, PlayerId(0));
             let config = create_config(AiDifficulty::CEDH, Platform::Native).into_measurement(1);
             let action =
                 crate::search::deterministic_choice(&state, PlayerId(0), &config, &[], None);

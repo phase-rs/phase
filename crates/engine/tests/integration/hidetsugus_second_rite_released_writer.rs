@@ -32,12 +32,16 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::{AlternativeCastDecision, CastChoice, GameAction};
 use engine::types::format::GameFormat;
 use engine::types::game_state::{
-    AutoPassRequest, CastOfferKind, CastPaymentMode, GameState, PriorityPassingMode, WaitingFor,
+    AutoPassRequest, CastOfferKind, CastPaymentMode, GameState, PriorityPassingMode,
+    StoredFaceCleanupRules, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::replay::{ReplayLog, REPLAY_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION};
+use engine::types::replay::{
+    ReplayLog, REPLAY_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
+    TARGET_LIFE_CHECK_FORMAT_VERSION,
+};
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
@@ -98,7 +102,7 @@ fn assert_refused(player: &mut ReplayPlayer, step: u32) {
     assert_refused_for(player, step, "needed no target");
 }
 
-/// The changes of version 19 are told apart by `reason`.
+/// The changes of version 20 are told apart by `reason`.
 fn assert_refused_for(player: &mut ReplayPlayer, step: u32, reason: &str) {
     let error = player
         .seek(step + 1)
@@ -144,6 +148,34 @@ fn a_cast_without_a_target_is_refused_at_the_cast() {
         "{:?}",
         prompt.waiting_for
     );
+}
+
+/// The format just before this one already cleans up a stored face. Both are refused at the cast,
+/// and each plays with its own rule up to there.
+#[test]
+fn the_formats_before_and_after_the_stored_face_rule_are_refused_at_the_cast() {
+    assert_eq!(
+        STORED_FACE_CLEANUP_FORMAT_VERSION,
+        TARGET_LIFE_CHECK_FORMAT_VERSION - 1
+    );
+    let (log, cast) = released(CAST);
+    for (version, rule) in [
+        (
+            STORED_FACE_CLEANUP_FORMAT_VERSION - 1,
+            StoredFaceCleanupRules::StaysInStoredFace,
+        ),
+        (
+            STORED_FACE_CLEANUP_FORMAT_VERSION,
+            StoredFaceCleanupRules::EndsWithObject,
+        ),
+    ] {
+        let mut log = log.clone();
+        log.format_version = Some(version);
+        let mut player = play(log);
+        let state = player.seek(cast).expect("the prefix replays");
+        assert_eq!(state.stored_face_cleanup_rules, rule);
+        assert_refused(&mut player, cast);
+    }
 }
 
 /// Aegis of the Gods ("You have hexproof.") leaves P0 as the only legal target. The engine

@@ -597,13 +597,13 @@ pub fn authorized_submitter(state: &GameState) -> Option<PlayerId> {
 ///
 /// CR 805.10b: the same holds for the combined attack declaration — the active
 /// team declares attackers as one combined attack, so any living member of the
-/// attacking team may submit the `DeclareAttackers` decision parked on the
-/// representative. Every other combat prompt stays single-seat: the attack tax
-/// names its payer, and each exert/enlist/damage prompt names its decider.
+/// attacking team that has not yet staged may submit the `DeclareAttackers`
+/// decision. A staged teammate's share is locked; only unstaged members (and
+/// their controllers) may submit. Every other combat prompt stays single-seat:
+/// the attack tax names its payer, and each exert/enlist/damage prompt names
+/// its decider.
 pub fn authorized_submitters(state: &GameState) -> Vec<PlayerId> {
-    if let WaitingFor::Priority { player } | WaitingFor::DeclareAttackers { player, .. } =
-        &state.waiting_for
-    {
+    if let WaitingFor::Priority { player } = &state.waiting_for {
         if super::topology::side_takes_shared_turn(state, *player) {
             let mut submitters: Vec<PlayerId> = super::topology::team_members(state, *player)
                 .into_iter()
@@ -611,6 +611,18 @@ pub fn authorized_submitters(state: &GameState) -> Vec<PlayerId> {
                 .collect();
             // A team-wide controller (CR 805.8) maps every member to the same
             // submitter; dedup so the set stays a set.
+            submitters.sort();
+            submitters.dedup();
+            return submitters;
+        }
+    }
+    if let WaitingFor::DeclareAttackers { player, .. } = &state.waiting_for {
+        if super::topology::side_takes_shared_turn(state, *player) {
+            let mut submitters: Vec<PlayerId> =
+                super::combat::unstaged_attacking_team_members(state)
+                    .into_iter()
+                    .map(|member| authorized_submitter_for_player(state, member))
+                    .collect();
             submitters.sort();
             submitters.dedup();
             return submitters;
@@ -637,15 +649,20 @@ pub fn is_authorized_submitter(state: &GameState, actor: PlayerId) -> bool {
 /// so an AI teammate is eligible while the window sits on its representative.
 ///
 /// CR 805.10b: the combined attack declaration is likewise team-owned — every
-/// living member of the attacking team owns the `DeclareAttackers` decision
-/// parked on the representative. The follow-up prompts (tax, exert, enlist)
-/// each name their own single decider and are not expanded here.
+/// living member of the attacking team that has not yet staged their share
+/// owns the `DeclareAttackers` decision. A teammate who already staged owes
+/// nothing further: the prompt, the bindings, and the drivers all move on to
+/// the unstaged members. The follow-up prompts (tax, exert, enlist) each name
+/// their own single decider and are not expanded here.
 pub fn decision_owners(state: &GameState) -> Vec<PlayerId> {
-    if let WaitingFor::Priority { player } | WaitingFor::DeclareAttackers { player, .. } =
-        &state.waiting_for
-    {
+    if let WaitingFor::Priority { player } = &state.waiting_for {
         if super::topology::side_takes_shared_turn(state, *player) {
             return super::topology::team_members(state, *player);
+        }
+    }
+    if let WaitingFor::DeclareAttackers { player, .. } = &state.waiting_for {
+        if super::topology::side_takes_shared_turn(state, *player) {
+            return super::combat::unstaged_attacking_team_members(state);
         }
     }
     state.waiting_for.acting_players()
@@ -804,6 +821,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: Vec::new(),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: Vec::new(),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -828,6 +848,45 @@ mod tests {
         );
     }
 
+    /// CR 805.10b: a staged share locks its teammate out — owners, submitters,
+    /// and pending bindings all move on to the unstaged members, so every
+    /// driver (headless, browser, AI) prompts the teammate who still owes a
+    /// declaration instead of re-driving the one who already staged.
+    #[test]
+    fn declare_attackers_window_narrows_to_unstaged_teammates() {
+        use crate::types::game_state::StagedAttackDeclaration;
+
+        let mut state = two_hg_priority_state();
+        state.waiting_for = WaitingFor::DeclareAttackers {
+            player: P0,
+            valid_attacker_ids: Vec::new(),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
+            valid_attack_targets: Vec::new(),
+            valid_attack_targets_by_attacker: None,
+            attacker_constraints: Default::default(),
+        };
+        state.staged_attack_declarations.insert(
+            P0,
+            StagedAttackDeclaration {
+                attacks: Vec::new(),
+                bands: Vec::new(),
+            },
+        );
+        assert_eq!(decision_owners(&state), vec![P1]);
+        assert_eq!(authorized_submitters(&state), vec![P1]);
+        assert!(is_authorized_submitter(&state, P1));
+        assert!(!is_authorized_submitter(&state, P0));
+        assert_eq!(
+            pending_decision_bindings(&state),
+            vec![DecisionBinding {
+                semantic_owner: P1,
+                authorized_actor: P1,
+            }]
+        );
+    }
+
     /// The team expansion is shared-turns-only: an individual-turn
     /// `DeclareAttackers` window keeps its single acting player.
     #[test]
@@ -838,6 +897,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: Vec::new(),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: Vec::new(),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -948,6 +1010,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: Vec::new(),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: Vec::new(),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

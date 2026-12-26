@@ -2952,9 +2952,12 @@
     "title": "対象を変更",
     "scopeSingle": "呪文の新しい対象を1つ選択",
     "scopeMulti": "呪文の新しい対象を選択",
+    "scopeNamed": "{{target}}に変更する対象を1つ選択",
     "subtitle": "{{scope}}。現在：{{current}}",
     "confirm": "確認",
     "badgeNewTarget": "新しい対象",
+    "badgeReplaced": "{{target}}に変更",
+    "positionLabel": "対象{{index}}",
     "slotLabel": "対象{{index}}：{{current}} → {{chosen}}",
     "unselected": "変更なし",
     "keep": "維持"

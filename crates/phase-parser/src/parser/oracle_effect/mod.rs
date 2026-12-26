@@ -50396,6 +50396,56 @@ pub(crate) fn rebind_attack_anaphor_placeholders_to_attacked_player(def: &mut Ab
     }
 }
 
+/// CR 608.2c: "that player" / "their" is read by the rules of English, so a
+/// player-possessive scalar or anaphoric zone count that names no announced
+/// player binds to the scoped player. CR 115.1 + CR 601.2c: an explicit
+/// "target player's" count keeps its own announcement.
+pub(super) fn rebind_anaphoric_player_ref_to_scoped(qty: &mut QuantityRef) {
+    use crate::types::ability::{CountBinding, CountScope, PlayerScope, QuantityRef, ZoneRef};
+
+    match qty {
+        QuantityRef::LifeTotal { player }
+        | QuantityRef::HandSize { player }
+        | QuantityRef::GraveyardSize { player }
+        | QuantityRef::StartingLifeTotal { player }
+        | QuantityRef::LifeLost { player, .. }
+        | QuantityRef::LifeGained {
+            basis: LifeGainBasis::ThisTurn(player),
+        }
+        | QuantityRef::PartySize { player }
+            if *player == PlayerScope::Target =>
+        {
+            *player = PlayerScope::ScopedPlayer;
+        }
+        // CR 115.1 + CR 601.2c: rebind only anaphoric counts ("their …").
+        // An explicit "target player's/opponent's …" count declares its
+        // own announcement and must survive for the slot machinery —
+        // scope alone cannot tell them apart (both use `TargetPlayer`).
+        QuantityRef::TargetZoneCardCount { zone, binding, .. }
+            if *binding == CountBinding::Anaphoric =>
+        {
+            match zone {
+                ZoneRef::Hand => {
+                    *qty = QuantityRef::HandSize {
+                        player: PlayerScope::ScopedPlayer,
+                    }
+                }
+                ZoneRef::Library | ZoneRef::Graveyard => {
+                    *qty = QuantityRef::ZoneCardCount {
+                        zone: zone.clone(),
+                        card_types: Vec::new(),
+                        scope: CountScope::ScopedPlayer,
+                        filter: None,
+                    };
+                }
+                // No scoped-player equivalent for exile counts; leave as-is.
+                ZoneRef::Exile => {}
+            }
+        }
+        _ => {}
+    }
+}
+
 /// CR 603.2 + CR 608.2c + CR 115.1: Lower an event-anchored anaphoric zone
 /// count to a scoped-player read. In a damage-done trigger whose recipient is
 /// the event player ("... deals damage to that player equal to the number of
@@ -50412,56 +50462,10 @@ pub(crate) fn rebind_attack_anaphor_placeholders_to_attacked_player(def: &mut Ab
 /// `rewrite_event_player_quantity_refs_to_scoped` (exile has no scoped
 /// equivalent and is left as-is).
 pub(crate) fn rewrite_event_anchored_zone_counts_to_scoped(def: &mut AbilityDefinition) {
-    use crate::types::ability::{CountBinding, CountScope, PlayerScope, QuantityRef, ZoneRef};
-
-    fn rewrite_ref(qty: &mut QuantityRef) {
-        match qty {
-            QuantityRef::LifeTotal { player }
-            | QuantityRef::HandSize { player }
-            | QuantityRef::GraveyardSize { player }
-            | QuantityRef::StartingLifeTotal { player }
-            | QuantityRef::LifeLost { player, .. }
-            | QuantityRef::LifeGained {
-                basis: LifeGainBasis::ThisTurn(player),
-            }
-            | QuantityRef::PartySize { player }
-                if *player == PlayerScope::Target =>
-            {
-                *player = PlayerScope::ScopedPlayer;
-            }
-            // CR 115.1 + CR 601.2c: rebind only anaphoric counts ("their …").
-            // An explicit "target player's/opponent's …" count declares its
-            // own announcement and must survive for the slot machinery —
-            // scope alone cannot tell them apart (both use `TargetPlayer`).
-            QuantityRef::TargetZoneCardCount { zone, binding, .. }
-                if *binding == CountBinding::Anaphoric =>
-            {
-                match zone {
-                    ZoneRef::Hand => {
-                        *qty = QuantityRef::HandSize {
-                            player: PlayerScope::ScopedPlayer,
-                        }
-                    }
-                    ZoneRef::Library | ZoneRef::Graveyard => {
-                        *qty = QuantityRef::ZoneCardCount {
-                            zone: zone.clone(),
-                            card_types: Vec::new(),
-                            scope: CountScope::ScopedPlayer,
-                            filter: None,
-                        };
-                    }
-                    // No scoped-player equivalent for exile counts; leave as-is.
-                    ZoneRef::Exile => {}
-                }
-            }
-            _ => {}
-        }
-    }
-
     fn rewrite_effect(effect: &mut Effect) {
         if matches!(effect.target_filter(), Some(TargetFilter::TriggeringPlayer)) {
             each_quantity_expr_mut(effect, &mut |expr| {
-                each_quantity_ref_mut(expr, &mut rewrite_ref)
+                each_quantity_ref_mut(expr, &mut rebind_anaphoric_player_ref_to_scoped)
             });
         }
     }
@@ -55559,14 +55563,7 @@ fn named_hand_reveal(clauses: &[ClauseIr]) -> bool {
         || !choice.disposition.is_plain_emit()
         || !is_plain_clause_head(reveal)
         || !reveal.disposition.is_plain_emit()
-        || !matches!(
-            choice.parsed.effect,
-            Effect::Choose {
-                choice_type: ChoiceType::CardName { .. },
-                persist: true,
-                ..
-            }
-        )
+        || !names_a_card(&choice.parsed.effect)
     {
         return false;
     }
@@ -55589,6 +55586,46 @@ fn named_hand_reveal(clauses: &[ClauseIr]) -> bool {
         (effect, None) => whole_hand_reveal_target(effect) == Some(&TargetFilter::TriggeringPlayer),
         _ => false,
     }
+}
+
+/// CR 201.4: an instruction that has its controller or a player name a card.
+fn names_a_card(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::Choose {
+            choice_type: ChoiceType::CardName { .. },
+            persist: true,
+            ..
+        }
+    )
+}
+
+/// CR 608.2c + CR 701.20a: whether the last two instructions name a card and then
+/// publicly reveal exactly one: the top of a library, or one at random from a hand.
+fn follows_named_single_reveal(clauses: &[ClauseIr]) -> bool {
+    let [.., choice, reveal] = clauses else {
+        return false;
+    };
+    if ![choice, reveal]
+        .iter()
+        .all(|c| c.disposition.is_plain_emit() && is_plain_effect_clause(c))
+        || !names_a_card(&choice.parsed.effect)
+    {
+        return false;
+    }
+    single_top_reveal_player(&reveal.parsed.effect).is_some()
+        || matches!(
+            reveal.parsed.effect,
+            Effect::RevealHand {
+                card_filter: TargetFilter::None,
+                count: Some(QuantityExpr::Fixed { value: 1 }),
+                selection: crate::types::ability::CardSelectionMode::Random,
+                choice_optional: false,
+                reveal: true,
+                choice_count: None,
+                ..
+            }
+        )
 }
 
 // CR 701.20a: whose library a one-card public reveal shows. Assembly demotes
@@ -56084,6 +56121,7 @@ fn strip_chain_leading_conditional(
     clauses: &[ClauseIr],
     ctx: &mut ParseContext,
     printed_activation_body: Option<PrintedActivationBody>,
+    next_sentence: Option<&str>,
 ) -> (Option<LeadingCondition>, String) {
     if let Some(activation) = printed_activation_body {
         let scoped_guard = disjunctive_target_type_guard(text, clauses, ctx).or_else(|| {
@@ -56103,7 +56141,9 @@ fn strip_chain_leading_conditional(
             );
         }
     }
-    if let Some((condition, body)) = strip_scoped_discard_rider(text, clauses) {
+    if let Some((condition, body)) = strip_scoped_discard_rider(text, clauses)
+        .or_else(|| strip_chosen_name_reveal_gate(text, clauses, next_sentence))
+    {
         return (
             Some(LeadingCondition::Ordinary(
                 condition,
@@ -56201,6 +56241,60 @@ fn strip_scoped_discard_rider(
         },
         body,
     ))
+}
+
+/// CR 201.2a + CR 608.2c: "If that card has the chosen name, ..." reads the one
+/// card revealed by the instruction just after the name was chosen; "If it
+/// doesn't, ..." directly after is the opposite check.
+fn strip_chosen_name_reveal_gate(
+    text: &str,
+    clauses: &[ClauseIr],
+    next_sentence: Option<&str>,
+) -> Option<(AbilityCondition, String)> {
+    use super::oracle_nom::condition::{parse_doesnt, parse_otherwise_branch_connector};
+    use conditions::ReferentPolarity;
+    let (head, body) = conditions::split_leading_conditional(text)?;
+    let lower = head.to_lowercase();
+    let phrase = conditions::parse_leading_conditional_prefix(&lower)?;
+    let (_, polarity) = all_consuming(alt((
+        value(
+            ReferentPolarity::Affirmative,
+            (
+                tag::<_, _, OracleError<'_>>("that card "),
+                tag("has the chosen name"),
+            ),
+        ),
+        value(
+            ReferentPolarity::Negative,
+            (tag::<_, _, OracleError<'_>>("it "), parse_doesnt),
+        ),
+    )))
+    .parse(phrase.trim())
+    .ok()?;
+    let gate = AbilityCondition::RevealedHasCardType {
+        card_types: Vec::new(),
+        additional_filter: None,
+        subtype_filter: Some(Box::new(TargetFilter::HasChosenName)),
+    };
+    match polarity {
+        ReferentPolarity::Affirmative => {
+            // An "Otherwise" branch would become an unconditional else, which
+            // would also run when nothing was revealed.
+            let otherwise_follows = next_sentence
+                .is_some_and(|next| parse_otherwise_branch_connector(&next.to_lowercase()).is_ok());
+            (!otherwise_follows && follows_named_single_reveal(clauses)).then_some((gate, body))
+        }
+        ReferentPolarity::Negative => {
+            (clauses.last()?.condition.as_ref() == Some(&gate)).then(|| {
+                (
+                    AbilityCondition::Not {
+                        condition: Box::new(gate),
+                    },
+                    body,
+                )
+            })
+        }
+    }
 }
 
 fn parse_cast_window_owner_life_loss(
@@ -58522,7 +58616,15 @@ fn parse_effect_chain_ir_body(
         // Runs only when no dedicated leading stripper matched. Handles patterns like
         // "if you control 3 or more creatures, draw a card".
         let (leading_cond, text) = if condition.is_none() {
-            strip_chain_leading_conditional(&text, builder.clauses(), ctx, printed_activation_body)
+            strip_chain_leading_conditional(
+                &text,
+                builder.clauses(),
+                ctx,
+                printed_activation_body,
+                chunks
+                    .get(chunk_idx + 1)
+                    .map(|next| strip_leading_sequence_connector(&next.text).trim()),
+            )
         } else {
             (None, text)
         };
@@ -66833,7 +66935,7 @@ fn constrain_filter_to_stack(filter: TargetFilter) -> TargetFilter {
 ///
 /// Covers Oracle text patterns:
 /// - "change the target of [spell phrase]" → scope: `Single` (CR 115.7a)
-/// - "change a target of [spell phrase]" → scope: `Single` (CR 115.7b — Spellskite, Phyresis)
+/// - "change a target of [spell phrase]" → scope: `OneOf` (CR 115.7b — Spellskite, Mizzium Meddler)
 /// - "you may choose new targets for [spell phrase]" → scope: `All` (CR 115.7d)
 ///
 /// An optional trailing "to [target phrase]" sets `forced_to`.
@@ -66863,7 +66965,7 @@ fn try_parse_change_targets(lower: &str, ctx: &mut ParseContext) -> Option<Effec
             RetargetScope::Single,
             tag::<_, _, E>("change the target of "),
         ),
-        value(RetargetScope::Single, tag("change a target of ")),
+        value(RetargetScope::OneOf, tag("change a target of ")),
         value(RetargetScope::All, tag("you may choose new targets for ")),
         // Peeled form for call sites that have already recorded the governing
         // "you may" modal before dispatching the retarget body.

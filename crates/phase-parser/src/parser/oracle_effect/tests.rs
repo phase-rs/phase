@@ -42211,8 +42211,44 @@ fn change_targets_change_a_target_of_forced_to_self() {
     else {
         panic!("Expected ChangeTargets, got {e:?}");
     };
-    assert!(matches!(scope, RetargetScope::Single));
+    assert!(matches!(scope, RetargetScope::OneOf));
     assert_eq!(forced_to, Some(TargetFilter::SelfRef));
+}
+
+/// CR 115.7a + CR 115.7b: the instruction's wording determines how many targets change.
+/// Spellskite and Mizzium Meddler print "a target" with the spell-or-ability selection.
+/// Hydroelectric Specimen and Muck Drubb print "the target" with their respective restrictions.
+/// The other combinations are synthetic. Ricochet is the nearest printed card for the
+/// "that spell" rows and says "Change the target of that spell to the player with the lowest result."
+#[test]
+fn change_targets_operation_follows_the_wording_not_the_selection() {
+    for (wording, scope) in [
+        ("the target", RetargetScope::Single),
+        ("a target", RetargetScope::OneOf),
+    ] {
+        for selection in [
+            // Spellskite, Mizzium Meddler.
+            "target spell or ability",
+            // Hydroelectric Specimen.
+            "target instant or sorcery spell with a single target",
+            // Muck Drubb.
+            "target spell that targets only a single creature",
+            // Ricochet.
+            "that spell",
+        ] {
+            let text = format!("change {wording} of {selection} to ~");
+            let Effect::ChangeTargets {
+                scope: parsed,
+                forced_to,
+                ..
+            } = parse_effect(&text)
+            else {
+                panic!("{text}");
+            };
+            assert_eq!(parsed, scope, "{text}");
+            assert_eq!(forced_to, Some(TargetFilter::SelfRef), "{text}");
+        }
+    }
 }
 
 #[test]
@@ -130058,6 +130094,63 @@ fn counter_pronoun_after_targeted_exile_keeps_the_target() {
     let (exile, counter) = exile_then_counter_nodes(&parsed);
     assert_eq!(exile.target_choice_timing, TargetChoiceTiming::Stack);
     assert_eq!(put_counter_target(counter), &TargetFilter::ParentTarget);
+}
+
+/// CR 608.2c + CR 115.10a (#8119): in "damage to each <player> equal to …", a
+/// possessive "that player's" binds to each damaged player, while an explicit
+/// "target player's" count (CR 115.1) keeps its own announcement.
+#[test]
+fn each_player_damage_binds_that_player_possessive_to_scoped_player() {
+    use crate::types::ability::{PlayerScope, RoundingMode, ZoneRef};
+
+    let each_player_amount = |text: &str| {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        let Effect::DamageEachPlayer { amount, .. } = &*def.effect else {
+            panic!("expected DamageEachPlayer, got {:?}", def.effect);
+        };
+        amount.clone()
+    };
+    assert_eq!(
+        each_player_amount(
+            "~ deals damage to each opponent equal to the number of cards in that player's hand."
+        ),
+        QuantityExpr::Ref {
+            qty: QuantityRef::HandSize {
+                player: PlayerScope::ScopedPlayer,
+            },
+        },
+    );
+    assert_eq!(
+        each_player_amount(
+            "~ deals damage to each player equal to half that player's life total, rounded down."
+        ),
+        QuantityExpr::DivideRounded {
+            inner: Box::new(QuantityExpr::Ref {
+                qty: QuantityRef::LifeTotal {
+                    player: PlayerScope::ScopedPlayer,
+                },
+            }),
+            divisor: 2,
+            rounding: RoundingMode::Down,
+        },
+    );
+
+    let hand_count = |binding| QuantityRef::TargetZoneCardCount {
+        zone: ZoneRef::Hand,
+        scope: ControllerRef::TargetPlayer,
+        binding,
+    };
+    let mut explicit = hand_count(CountBinding::Explicit);
+    rebind_anaphoric_player_ref_to_scoped(&mut explicit);
+    assert_eq!(explicit, hand_count(CountBinding::Explicit));
+    let mut anaphoric = hand_count(CountBinding::Anaphoric);
+    rebind_anaphoric_player_ref_to_scoped(&mut anaphoric);
+    assert_eq!(
+        anaphoric,
+        QuantityRef::HandSize {
+            player: PlayerScope::ScopedPlayer,
+        },
+    );
 }
 
 const MANABOND_ORACLE: &str = "At the beginning of your end step, you may reveal your hand and put all land cards from it onto the battlefield. If you do, discard your hand.";

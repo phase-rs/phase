@@ -10,6 +10,7 @@ use crate::set_pool::{
     LimitedSetPool, PackSlot, PackVariant, SheetCard, SheetDefinition, WeightedSheetChoice,
 };
 use crate::types::{entry_for_pack, DraftCardInstance, DraftError, DraftPack};
+use crate::workspace::land_kind_for_type_line;
 
 /// Generates draft packs from `LimitedSetPool`s using weighted random selection.
 /// Set-specific exceptions (bonus sheets, Mystical Archive, etc.) are expressed
@@ -508,6 +509,9 @@ impl PackSource for PackGenerator {
                 colors: card.colors.clone(),
                 cmc: card.cmc,
                 type_line: card.type_line.clone(),
+                // CR 205.4c: from the card's own type line, never from the set's
+                // `basic_lands` names, which a cached older export gets wrong.
+                land_kind: land_kind_for_type_line(&card.type_line),
                 draft_effect: card.draft_effect,
             })
             .collect();
@@ -630,6 +634,8 @@ mod tests {
 
     use super::*;
     use crate::set_pool::{PackSlot, Rarity, SheetCard};
+    use crate::types::DraftWorkspaceLandKind;
+    use crate::workspace::{resolve_workspace_policy, DraftWorkspacePolicyRequest};
 
     fn make_sheet_cards(
         prefix: &str,
@@ -1503,6 +1509,160 @@ mod tests {
                     "every Unglued pack must contain 2 uncommons"
                 );
             }
+        }
+    }
+
+    /// The land's copy opened from a one-sheet booster of `pool`, and what a
+    /// guest's workspace policy says about it with no card database installed.
+    fn opened_land_and_guest_policy(
+        pool: LimitedSetPool,
+    ) -> (
+        Option<DraftWorkspaceLandKind>,
+        Option<DraftWorkspaceLandKind>,
+    ) {
+        let mut rng = ChaCha8Rng::seed_from_u64(1);
+        let pack = PackGenerator::new(pool).generate_pack(&mut rng, 0, 0);
+        let [land] = pack.0.as_slice() else {
+            panic!("the booster holds one land: {pack:?}");
+        };
+        let policy = resolve_workspace_policy(&DraftWorkspacePolicyRequest {
+            addable_cards: vec!["Island".into()],
+            drafted_deck: vec![land.name.clone()],
+            deck_basic_lands: pack
+                .0
+                .iter()
+                .filter(|card| card.land_kind == Some(DraftWorkspaceLandKind::Basic))
+                .map(|card| card.name.clone())
+                .collect(),
+            ..Default::default()
+        });
+        assert_eq!(policy.deck_counts.len(), 1);
+        (land.land_kind, policy.deck_counts[0].land_kind)
+    }
+
+    /// An exported one-sheet pool, read as a client reads `draft-pools.json`.
+    fn exported_pool(code: &str, card: serde_json::Value, basic_lands: &[&str]) -> LimitedSetPool {
+        serde_json::from_value(serde_json::json!({
+            "code": code,
+            "name": code,
+            "release_date": null,
+            "pack_variants": [{
+                "contents": [{
+                    "slot": "land",
+                    "count": 1,
+                    "choices": [{ "sheet": "land", "weight": 1 }],
+                }],
+                "weight": 1,
+            }],
+            "pack_variants_total_weight": 1,
+            "sheets": {
+                "land": {
+                    "cards": [card],
+                    "total_weight": 1,
+                    "foil": false,
+                    "balance_colors": false,
+                },
+            },
+            "prints": [],
+            "basic_lands": basic_lands,
+        }))
+        .expect("exported pool reads")
+    }
+
+    /// The pool the current extraction makes from a set file holding `card`.
+    fn regenerated_pool(code: &str, card: serde_json::Value) -> LimitedSetPool {
+        let file = serde_json::json!({
+            "data": {
+                "code": code,
+                "name": code,
+                "booster": {
+                    "draft": {
+                        "sheets": {
+                            "land": { "cards": { "land-1": 1 }, "totalWeight": 1 },
+                        },
+                        "boosters": [{ "contents": { "land": 1 }, "weight": 1 }],
+                        "boostersTotalWeight": 1,
+                    },
+                },
+                "cards": [card],
+            },
+        });
+        crate::extraction::extract_set_pool(&file.to_string())
+            .expect("set file extracts")
+            .expect("the set has a booster")
+    }
+
+    /// CR 205.4c: a drafted copy carries its own card's land classification, so
+    /// a guest without card data never takes a Dragon's Maze Guildgate for a
+    /// basic land, from a cached export that lists it in `basic_lands` or from a
+    /// regenerated one, and still recognizes a drafted basic, whether or not the
+    /// set lists it.
+    #[test]
+    fn drafted_land_kind_comes_from_the_card_not_the_pool_basic_land_list() {
+        let guildgate = |type_line: &str| {
+            serde_json::json!({
+                "name": "Dimir Guildgate", "set_code": "DGM", "collector_number": "148",
+                "rarity": "common", "weight": 23, "colors": [], "cmc": 0, "type_line": type_line,
+            })
+        };
+        let legacy_dgm_basics = ["Azorius Guildgate", "Dimir Guildgate", "Simic Guildgate"];
+        let nonbasic = (Some(DraftWorkspaceLandKind::Nonbasic), None);
+        let basic = (
+            Some(DraftWorkspaceLandKind::Basic),
+            Some(DraftWorkspaceLandKind::Basic),
+        );
+        for (case, pool, expected) in [
+            (
+                "Guildgate from a legacy Dragon's Maze export",
+                exported_pool("DGM", guildgate("Land — Gate"), &legacy_dgm_basics),
+                nonbasic,
+            ),
+            (
+                "Guildgate from a regenerated Dragon's Maze export",
+                regenerated_pool(
+                    "DGM",
+                    serde_json::json!({
+                        "uuid": "land-1", "name": "Dimir Guildgate", "setCode": "DGM",
+                        "number": "148", "rarity": "common", "type": "Land — Gate",
+                        "supertypes": [],
+                    }),
+                ),
+                nonbasic,
+            ),
+            (
+                "Guildgate from an export without type lines",
+                exported_pool("DGM", guildgate(""), &legacy_dgm_basics),
+                (None, None),
+            ),
+            (
+                // Gatecrash boosters open Return to Ravnica's basics, so the
+                // set's own list is empty.
+                "Forest from a legacy Gatecrash export",
+                exported_pool(
+                    "GTC",
+                    serde_json::json!({
+                        "name": "Forest", "set_code": "RTR", "collector_number": "272",
+                        "rarity": "common", "weight": 1, "colors": [], "cmc": 0,
+                        "type_line": "Basic Land — Forest",
+                    }),
+                    &[],
+                ),
+                basic,
+            ),
+            (
+                "Snow-Covered Forest from a regenerated Kaldheim export",
+                regenerated_pool(
+                    "KHM",
+                    serde_json::json!({
+                        "uuid": "land-1", "name": "Snow-Covered Forest", "setCode": "KHM",
+                        "number": "284", "rarity": "common", "type": "Basic Snow Land — Forest",
+                        "supertypes": ["Basic", "Snow"],
+                    }),
+                ),
+                basic,
+            ),
+        ] {
+            assert_eq!(opened_land_and_guest_policy(pool), expected, "{case}");
         }
     }
 }

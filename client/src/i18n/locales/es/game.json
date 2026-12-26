@@ -2911,9 +2911,12 @@
     "title": "Cambiar objetivo",
     "scopeSingle": "Elige un nuevo objetivo para el hechizo",
     "scopeMulti": "Elige nuevos objetivos para el hechizo",
+    "scopeNamed": "Elige un objetivo para cambiarlo a {{target}}",
     "subtitle": "{{scope}}. Actual: {{current}}",
     "confirm": "Confirmar",
     "badgeNewTarget": "Nuevo objetivo",
+    "badgeReplaced": "Cambia a {{target}}",
+    "positionLabel": "Objetivo {{index}}",
     "slotLabel": "Objetivo {{index}}: {{current}} → {{chosen}}",
     "unselected": "sin cambios",
     "keep": "Conservar"

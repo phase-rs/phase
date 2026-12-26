@@ -29,7 +29,7 @@ use crate::types::actions::GameAction;
 use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
 use crate::types::game_state::{
     ActionResult, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
-    PendingCounterPostAction, PriorityPassingMode, WaitingFor,
+    PendingCounterPostAction, PriorityPassingMode, StoredFaceCleanupRules, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
@@ -42,8 +42,8 @@ use crate::types::replay::{
     EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXILE_CARD_COPY_FORMAT_VERSION,
     EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
     OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
-    STICKER_SELECTION_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
-    TARGET_LIFE_CHECK_FORMAT_VERSION,
+    STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
+    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION,
 };
 use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
 use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
@@ -153,6 +153,9 @@ fn reconstruct_initial_state_for_version(
     }
     if format_version < COPIED_CARD_DATA_FORMAT_VERSION {
         state.copied_card_data = CopiedCardData::HeldByPermanent;
+    }
+    if format_version < STORED_FACE_CLEANUP_FORMAT_VERSION {
+        state.stored_face_cleanup_rules = StoredFaceCleanupRules::StaysInStoredFace;
     }
     if format_version < EXACT_TEAM_DEAL_VERSION {
         if let crate::types::format::FormatTopology::FixedTeams { .. } =
@@ -4552,6 +4555,27 @@ mod tests {
             &mut player_from(&initial, log),
             TARGET_LIFE_CHECK_FORMAT_VERSION,
         );
+    }
+
+    /// The second run of a step, submitted or inside a Resolve All boundary, starts from a copy
+    /// of the state and keeps the stored-face rule of the recording.
+    #[test]
+    fn the_second_run_keeps_the_stored_face_rule_of_the_recording() {
+        let db = shared_card_db();
+        let mut scenario = GameScenario::new();
+        let name = "Hidetsugu's Second Rite";
+        scenario.add_real_card(PlayerId(0), name, Zone::Hand, db);
+        let mut state = scenario.build().state().clone();
+        for rule in [
+            StoredFaceCleanupRules::StaysInStoredFace,
+            StoredFaceCleanupRules::EndsWithObject,
+        ] {
+            state.stored_face_cleanup_rules = rule;
+            let rerun =
+                TargetlessRerun::capture(Some(TARGET_LIFE_CHECK_FORMAT_VERSION - 1), &state)
+                    .expect("Second Rite is in the game");
+            assert_eq!(rerun.before.stored_face_cleanup_rules, rule);
+        }
     }
 
     /// CR 707.12: Elite Arcanist ("{X}, {T}: Copy the exiled card. You may cast the copy without
