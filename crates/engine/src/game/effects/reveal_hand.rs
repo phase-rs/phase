@@ -106,7 +106,13 @@ pub fn resolve(
     // CR 707.10c + CR 608.2b: a numbered reference reads the copy's decided
     // target before any inherited companion player. An unavailable or object-
     // valued slot supplies no player information; it must not fall back.
-    let declared_player = if matches!(target, TargetFilter::ParentTargetSlot { .. })
+    // CR 109.5: "your hand" is the ability's controller's. A damage or phase
+    // trigger binds `scoped_player` without rebinding `controller`, and a chain can
+    // carry another player's target, so neither may answer for "you". A player-scope
+    // seat rebinds `controller`, so "each player reveals their hand" reads its seat.
+    let declared_player = if matches!(target, TargetFilter::Controller) {
+        crate::game::targeting::resolve_effect_player_ref(state, ability, &target)
+    } else if matches!(target, TargetFilter::ParentTargetSlot { .. })
         || target.names_one_player()
         || super::declared_player_slot_is_empty(state, ability, &target)
     {
@@ -157,7 +163,7 @@ pub fn resolve(
         // that filter to exactly the single chosen opponent — a 1-element vec — and
         // `.first()` is EXACT, not a multiplayer simplification (CR 608.2d
         // satisfied by the fronted choice, not by picking the first opponent here).
-        // Any residual non-fronted `Typed`/`Controller` opponent filter that still
+        // Any residual non-fronted `Typed` opponent filter that still
         // reaches this arm (a hand-look shape outside the as-enters seam) falls
         // back to the first opponent, exact in two-player. `TargetFilter::Any`
         // (RevealAll/RevealPartial) hits `collect_player_targets`' empty arm → still
@@ -1129,6 +1135,76 @@ mod tests {
             vec![controller_card],
             "explicit player target must win over the filter fallback"
         );
+    }
+
+    /// CR 109.5: a `Controller` reveal is the controller's hand, even when a
+    /// trigger bound another `scoped_player` or the chain carries another
+    /// player's target. A player-scope seat rebinds `controller`, so it reads
+    /// the seat.
+    #[test]
+    fn controller_reveal_ignores_scoped_player_and_player_target() {
+        use crate::game::scenario::{P0, P1};
+
+        for public in [true, false] {
+            let mut state = GameState::new_two_player(42);
+            let controller_card = create_object(
+                &mut state,
+                CardId(1),
+                P0,
+                "Controller Card".to_string(),
+                Zone::Hand,
+            );
+            let other_card = create_object(
+                &mut state,
+                CardId(2),
+                P1,
+                "Other Card".to_string(),
+                Zone::Hand,
+            );
+            let mut bound = ResolvedAbility::new(
+                Effect::RevealHand {
+                    choice_count: None,
+                    target: TargetFilter::Controller,
+                    card_filter: TargetFilter::None,
+                    count: None,
+                    selection: crate::types::ability::CardSelectionMode::Chosen,
+                    choice_optional: false,
+                    reveal: public,
+                    cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
+                },
+                vec![],
+                ObjectId(100),
+                P0,
+            );
+            bound.scoped_player = Some(P1);
+            let mut targeted = bound.clone();
+            targeted.targets = vec![TargetRef::Player(P1)];
+            let seat = crate::game::effects::bind_scoped_seat(&bound, P0, P1);
+
+            for (ability, expected_player, expected_card) in [
+                (&bound, P0, controller_card),
+                (&targeted, P0, controller_card),
+                (&seat, P1, other_card),
+            ] {
+                let mut run = state.clone();
+                let mut events = Vec::new();
+                resolve(&mut run, ability, &mut events).expect("the reveal resolves");
+                if public {
+                    let revealed: Vec<_> = events
+                        .iter()
+                        .filter_map(|event| match event {
+                            GameEvent::CardsRevealed {
+                                player, card_ids, ..
+                            } => Some((*player, card_ids.clone())),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(revealed, vec![(expected_player, vec![expected_card])]);
+                } else {
+                    assert_eq!(run.private_look_ids, vec![expected_card]);
+                }
+            }
+        }
     }
 
     /// R2: `TargetFilter::Any` (RevealAll/RevealPartial shapes) with no explicit

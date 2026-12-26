@@ -443,7 +443,8 @@ pub(crate) fn settle_event_outcomes(
     } = outcomes;
     // CR 810.8a: "If either player on a team loses the game, the team loses the game": a
     // shared-life teammate of a loser loses too, before any win is weighed against the losses.
-    for loser in losers.clone() {
+    let effect_losers = losers.clone();
+    for &loser in &effect_losers {
         if super::topology::has_shared_life(state, loser) {
             for teammate in players::teammates(state, loser) {
                 if players::is_alive(state, teammate) && !losers.contains(&teammate) {
@@ -452,10 +453,20 @@ pub(crate) fn settle_event_outcomes(
             }
         }
     }
-    // CR 104.3e: each effect loser loses because an effect states it.
+    // CR 104.3e: each effect loser loses because an effect states it. A teammate added for one
+    // has no reason of their own: `eliminate_players` gives them the loser's.
     let mut losses: BTreeMap<PlayerId, BTreeSet<LossReason>> = losers
         .iter()
-        .map(|&player| (player, BTreeSet::from([LossReason::EffectStatedLoss])))
+        .map(|&player| {
+            let stated = effect_losers.contains(&player);
+            (
+                player,
+                stated
+                    .then_some(LossReason::EffectStatedLoss)
+                    .into_iter()
+                    .collect(),
+            )
+        })
         .collect();
     // CR 104.3f: a winner who also lost to an effect in the event loses instead of winning.
     // CR 104.2b: every other winner's living opponents lose, an effect loser among them for both
@@ -874,6 +885,7 @@ pub(crate) fn eliminate_players(
     let fanout_labels = (!leaving_set.is_empty())
         .then(|| fanout_mode_labels(state))
         .flatten();
+    super::game_record::record_departure(state, &leaving, losses);
     // CR 104.3: every leaving player loses the game. Emitted inside
     // `events[first_event..]`, which a concession's own trigger collection
     // scans (CR 603.2).
@@ -1500,6 +1512,27 @@ pub(crate) fn eliminate_players(
                 }
             };
 
+        // CR 800.4a + CR 701.38a + CR 800.4g: an open vote carries its whole
+        // unresolved tally, ballot ledger and voter queue on its prompt. A
+        // departed voter casts no ballot; a departed controller's spell goes on
+        // under its controller now, and choices left without a "you" go to a
+        // substitute; permanents that left can no longer be voted for. Placed
+        // before the zone-choice settlement below, which prunes the candidates of
+        // a ballot this reseats, and before the generic dead-actor repoint, which
+        // would otherwise discard that state.
+        let vote_choice = match super::engine_resolution_choices::settle_vote_choice_after_departure(
+            state,
+            events,
+            departure_triggers,
+        ) {
+            Ok(settlement) => settlement,
+            Err(error) => {
+                tracing::error!(%error, "vote was not reconciled after a departure");
+                debug_assert!(false, "vote was not reconciled after a departure: {error}");
+                super::engine_resolution_choices::DepartureSettlement::NotSettled
+            }
+        };
+
         // CR 800.4a: The departed holders' libraries no longer take part.
         if let WaitingFor::LibraryTopArrangement { chooser, mut sets } = state.waiting_for.clone() {
             sets.retain(|set| !leaving_set.contains(&set.holder));
@@ -1990,6 +2023,10 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    vote_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     private_pile_settlement,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -2068,6 +2105,7 @@ pub(crate) fn eliminate_players(
                 entry_attack_choice,
                 entry_blocking_choice,
                 resolution_player_choice,
+                vote_choice,
                 private_pile_settlement,
                 departed_seat_zone_choice,
                 departed_seat_optional_offer,
@@ -4922,6 +4960,7 @@ pub(super) fn end_game(
     events: &mut Vec<GameEvent>,
 ) {
     state.game_end = Some(GameEnd { winner });
+    super::game_record::record_result(state, winner);
     // CR 702.106e: at the end of the game, every face-down conspiracy card is
     // revealed to all players.
     super::conspiracy::reveal_face_down_conspiracies_at_game_end(state, events);
