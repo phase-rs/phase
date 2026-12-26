@@ -2603,6 +2603,11 @@ pub fn chulane_selvala_bell_ringer_upkeep_offer(db: &CardDatabase) -> Option<Gam
     offer_frame(db, UPKEEP, drive_chulane_selvala_bell_ringer)
 }
 
+/// The Archaeomancer, Mnemonic Wall, Time Warp and Ghostly Flicker row's offer frame.
+pub fn archaeomancer_time_warp_offer(db: &CardDatabase) -> Option<GameState> {
+    offer_frame(db, MAIN, drive_archaeomancer_time_warp_offer)
+}
+
 /// The Chulane, Teller of Tales row's board played after P0 skips its next two turns through
 /// Chronosavant; the offer frame of its reading.
 pub fn chulane_selvala_bell_ringer_skipping_offer(db: &CardDatabase) -> Option<GameState> {

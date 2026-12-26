@@ -105,31 +105,31 @@ fn declare(state: &GameState, count: u32) -> GameAction {
     }
 }
 
-/// The proposer's answer on every difficulty and seeds 0, 1 and 2.
-fn every_answer(state: &GameState) -> Vec<(AiDifficulty, u64, Option<GameAction>)> {
+/// The proposer answers `state` with `expected` on each of `difficulties` and seeds 0, 1 and 2.
+fn assert_answers(
+    state: &GameState,
+    difficulties: &[AiDifficulty],
+    expected: &GameAction,
+    row: &str,
+) {
     let proposer = offer(state).proposer;
-    EVERY_DIFFICULTY
-        .into_iter()
-        .flat_map(|difficulty| {
-            let config = create_config(difficulty, Platform::Native);
-            (0..3u64).map(move |seed| {
-                let action =
-                    choose_action(state, proposer, &config, &mut SmallRng::seed_from_u64(seed));
-                (difficulty, seed, action)
-            })
-        })
-        .collect()
+    for &difficulty in difficulties {
+        let config = create_config(difficulty, Platform::Native);
+        for seed in 0..3u64 {
+            let action =
+                choose_action(state, proposer, &config, &mut SmallRng::seed_from_u64(seed));
+            assert_eq!(
+                action.as_ref(),
+                Some(expected),
+                "{row}: {difficulty:?} seed {seed}"
+            );
+        }
+    }
 }
 
 /// Every difficulty and seed answers `state` with `expected`.
 fn assert_every_answer(state: &GameState, expected: &GameAction, row: &str) {
-    for (difficulty, seed, action) in every_answer(state) {
-        assert_eq!(
-            action.as_ref(),
-            Some(expected),
-            "{row}: {difficulty:?} seed {seed}"
-        );
-    }
+    assert_answers(state, &EVERY_DIFFICULTY, expected, row);
 }
 
 /// CR 732.2a + CR 732.2b: the proposer's library after it declares `count` and every other
@@ -222,13 +222,9 @@ fn shape(state: &GameState) -> Shape {
     }
 }
 
-/// CR 732.2a: each corpus offer is answered by its shape on every difficulty: an offer stating
-/// no take of its own and naming no winner is declared at its suggestion, a period of mana
-/// abilities alone is declined (CR 605.3a), a bounded offer naming its proposer is declared at
-/// its winning count (CR 104.2a), and a bounded draw loop is declared at the most repetitions
-/// that leave the proposer a card for its next draw step (CR 504.1 + CR 704.5b).
-#[test]
-fn corpus_offers_are_answered_by_their_shape() {
+/// Each corpus offer of one of `shapes` is shown its count and answered by its shape on each of
+/// `difficulties`, and each of `shapes` holds a row.
+fn assert_corpus_offers_answered(shapes: &[Shape], difficulties: &[AiDifficulty]) {
     let db = db();
     let offers = corpus::driven_offers(&db);
     let mut reached = std::collections::BTreeMap::<Shape, usize>::new();
@@ -237,6 +233,9 @@ fn corpus_offers_are_answered_by_their_shape() {
             continue;
         };
         let shape = shape(state);
+        if !shapes.contains(&shape) {
+            continue;
+        }
         // The count the proposer is shown, and its answer.
         let (shown, answer) = match shape {
             Shape::Unstated | Shape::WinsForProposer => (suggestion, declare(state, suggestion)),
@@ -272,27 +271,49 @@ fn corpus_offers_are_answered_by_their_shape() {
             vec![declare(state, shown), GameAction::DeclineShortcut],
             "{row}"
         );
-        assert_every_answer(state, &answer, row);
+        assert_answers(state, difficulties, &answer, row);
     }
-    for branch in [
-        Shape::Unstated,
-        Shape::ManaOnly,
-        Shape::WinsForProposer,
-        Shape::DrawsFromProposer,
-    ] {
+    for branch in shapes {
         assert!(
-            reached.get(&branch).is_some_and(|rows| *rows > 0),
+            reached.get(branch).is_some_and(|rows| *rows > 0),
             "REACH-GUARD: no corpus row reached {branch:?}: {reached:?}"
         );
     }
 }
 
+/// CR 732.2a: a corpus offer stating no take of its own and naming no winner is declared at its
+/// suggestion on VeryEasy, Easy and Medium.
+#[test]
+fn corpus_offers_stating_no_take_are_declared_at_their_suggestion_on_the_lower_difficulties() {
+    assert_corpus_offers_answered(&[Shape::Unstated], &EVERY_DIFFICULTY[..3]);
+}
+
+/// CR 732.2a: a corpus offer stating no take of its own and naming no winner is declared at its
+/// suggestion on Hard, VeryHard and CEDH.
+#[test]
+fn corpus_offers_stating_no_take_are_declared_at_their_suggestion_on_the_higher_difficulties() {
+    assert_corpus_offers_answered(&[Shape::Unstated], &EVERY_DIFFICULTY[3..]);
+}
+
+/// CR 732.2a: on every difficulty a corpus period of mana abilities alone is declined
+/// (CR 605.3a), a bounded offer naming its proposer is declared at its winning count
+/// (CR 104.2a), and a bounded draw loop is declared at the most repetitions that leave the
+/// proposer a card for its next draw step (CR 504.1 + CR 704.5b).
+#[test]
+fn corpus_mana_winning_and_draw_offers_are_answered_by_their_shape() {
+    assert_corpus_offers_answered(
+        &[
+            Shape::ManaOnly,
+            Shape::WinsForProposer,
+            Shape::DrawsFromProposer,
+        ],
+        &EVERY_DIFFICULTY,
+    );
+}
+
 /// The Archaeomancer, Mnemonic Wall, Ghostly Flicker and Time Warp row's offer frame.
 fn archaeomancer_offer(db: &CardDatabase) -> GameState {
-    corpus::driven_offers(db)
-        .into_iter()
-        .find_map(|(row, state)| row.starts_with("Archaeomancer").then_some(state))
-        .expect("the Archaeomancer row is offered")
+    corpus::archaeomancer_time_warp_offer(db).expect("the Archaeomancer row is offered")
 }
 
 /// Teferi, Who Slows the Sunset's −7 emblem ("You draw a card during each opponent's draw
