@@ -354,7 +354,11 @@ for (const [width, height, phase] of [[1920, 1080, 0], [1920, 1080, 8], [1366, 7
         const inputAt = path.length;
         expect(inputAt, "frames the flight painted before the input").toBe(2);
         if (toggle) {
-          expect(path[inputAt - 1].cards, "the flight is visible and uncommitted at input").toBe(7);
+          expect(await page.evaluate(() => {
+            const flight = document.querySelector("[data-hand-draw-flight]");
+            return flight !== null && getComputedStyle(flight).visibility === "visible"
+              && document.querySelectorAll("[data-hand-card]").length === 7;
+          }), "the flight is visible and uncommitted at input").toBe(true);
           if (change === "raised") await raise();
           else await page.mouse.move(10, 10);
         }
@@ -369,20 +373,18 @@ for (const [width, height, phase] of [[1920, 1080, 0], [1920, 1080, 8], [1366, 7
       };
       const { path: control } = await fly(false);
       const { slot, path, inputAt } = await fly(true);
-      const afterInput = path.slice(inputAt);
-      const changed = (point: PathPoint) => point.raised === (change === "raised");
-      expect(path.slice(0, inputAt).some(changed), "the hand was in its initial pose at input").toBe(false);
-      expect(afterInput.some(changed), "the hand changed while the flight was in the air").toBe(true);
+      const toggled = path.findIndex((point) => point.raised === (change === "raised"));
+      expect(toggled, "the hand changed while the flight was in the air").toBeGreaterThan(1);
 
-      // Input follows sample N. Allow six frames for the follower, then require a bend before commit.
-      const bend = afterInput.slice(6).filter((point) => changed(point) && point.cards === 7)
-        .map((point) => (path[inputAt - 1].aimTop - point.aimTop) * (change === "raised" ? 1 : -1));
+      // Before the hand commits the card, the aim already bends to the new pose.
+      const bend = path.slice(toggled + 6).filter((point) => point.cards === 7)
+        .map((point) => (path[toggled - 1].aimTop - point.aimTop) * (change === "raised" ? 1 : -1));
       expect(bend.length, "the flight was still uncommitted some frames after the hand changed").toBeGreaterThan(0);
       expect(Math.max(...bend), "px by which the aim has moved toward the new pose").toBeGreaterThan(25);
 
       // A 16 ms frame moves the aim by at most about 9 px of the 50 px raise (90 ms follower).
       // Allow 20 px for sampling slack while catching a full 50 px snap hidden by the flight easing.
-      const aimSteps = afterInput.flatMap((point, i) => {
+      const aimSteps = path.slice(inputAt).flatMap((point, i) => {
         const previous = path[inputAt + i - 1];
         if (previous.cards !== 7 || point.cards !== 7) return [];
         return [Math.abs(point.aimTop - previous.aimTop)];
@@ -403,7 +405,7 @@ for (const [width, height, phase] of [[1920, 1080, 0], [1920, 1080, 8], [1366, 7
 
       // Match the untoggled flight by horizontal position within the first ten frames after input.
       const uncommitted = control.filter((point) => point.cards === 7);
-      const paintedTurn = afterInput.slice(0, 10).filter((point) => changed(point) && point.cards === 7).flatMap((point) => {
+      const paintedTurn = path.slice(toggled, inputAt + 10).filter((point) => point.cards === 7).flatMap((point) => {
         const next = uncommitted.findIndex((sample) => toward * (sample.left - point.left) >= 0);
         if (next < 1) return [];
         const [start, end] = [uncommitted[next - 1], uncommitted[next]];

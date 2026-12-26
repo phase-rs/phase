@@ -554,25 +554,41 @@ for (const seats of [2, 4]) {
   }
 }
 
-/** Record each hand face relative to the hand, after advancing the paused clock. */
+/** Record each hand face relative to the hand, during clock steps and after resuming. */
 async function recordHandPaths(page: Page) {
-  await page.evaluate(() => {
-    Object.assign(window, { handPaths: {}, handPreviews: [] });
-  });
-  return async () => {
-    await page.clock.runFor(16);
-    await page.evaluate(() => {
-      const { handPaths, handPreviews } = window as unknown as {
-        handPaths: Record<string, { x: number; y: number }[]>;
-        handPreviews: boolean[];
-      };
+  const recorder = await page.evaluateHandle(() => {
+    const handPaths: Record<string, { x: number; y: number }[]> = {};
+    const handPreviews: boolean[] = [];
+    Object.assign(window, { handPaths, handPreviews });
+    const read = () => {
       handPreviews.push(document.querySelector("[data-card-preview]") !== null);
       const hand = document.querySelector("[data-player-hand]")!.getBoundingClientRect();
       document.querySelectorAll("[data-hand-card]").forEach((card) => {
         const face = card.querySelector("[data-hand-card-face]")!.getBoundingClientRect();
         (handPaths[card.getAttribute("data-object-id")!] ??= []).push({ x: face.left + face.width / 2 - hand.left, y: face.top + face.height / 2 });
       });
-    });
+    };
+    let frame: number;
+    const sample = () => {
+      read();
+      frame = requestAnimationFrame(sample);
+    };
+    return {
+      read,
+      start: () => { frame = requestAnimationFrame(sample); },
+      stop: () => cancelAnimationFrame(frame),
+    };
+  });
+  return {
+    step: async () => {
+      await page.clock.runFor(16);
+      await recorder.evaluate(({ read }) => read());
+    },
+    start: () => recorder.evaluate(({ start }) => start()),
+    stop: async () => {
+      await recorder.evaluate(({ stop }) => stop());
+      await recorder.dispose();
+    },
   };
 }
 
@@ -698,8 +714,8 @@ for (const [name, width, height, hasTouch] of [
           return time + Math.min(++calls * 0.001, 8);
         };
       });
-      const frame = await recordHandPaths(page);
-      const frames = async (count: number) => { for (let i = 0; i < count; i++) await frame(); };
+      const recorder = await recordHandPaths(page);
+      const frames = async (count: number) => { for (let i = 0; i < count; i++) await recorder.step(); };
       // A few frames of the hand as it stands before the drop.
       await frames(3);
       await pointer.up();
@@ -713,6 +729,7 @@ for (const [name, width, height, hasTouch] of [
       expect(current, "the reordered hand appeared").toEqual(expected);
       // Outlasts every movement: a card that turns round late has to be on the record too.
       await frames(90);
+      await recorder.start();
       await page.clock.resume();
       await restingHand(page);
       expect(await shownHand(page)).toEqual(expected);
@@ -723,6 +740,7 @@ for (const [name, width, height, hasTouch] of [
       // The arc and the turning take up to 1.4% of a card's width. A shift applied along a card's own tilt takes over 3.5%.
       for (const id of [second, third, fourth, last]) expect(extra[id].off, `card ${id} hopped`).toBeLessThan(cardWidth / 40);
       expect(await previewedOnItsWay(page, first), "the large preview flashed over the table").toBe(false);
+      await recorder.stop();
 
       if (name !== "desktop") return;
       await test.step("a card on the board hovered before the dropped one has landed still shows its preview", async () => {
