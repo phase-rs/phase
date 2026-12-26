@@ -2731,6 +2731,12 @@
     "keep": "Non scartare una terra"
   },
   "choicePrompt": {
+    "payQuestion": "Pagare {{cost}}?",
+    "payPlayerQuestion": "Far pagare {{cost}} a {{player}}?",
+    "pay": "Paga {{cost}}",
+    "dontPay": "Non pagare",
+    "payPlayer": "Fai pagare {{cost}} a {{player}}",
+    "declinePlayer": "Fai rifiutare il pagamento a {{player}}",
     "step": {
       "lookAtTop_one": "Guarda {{count}} carta",
       "lookAtTop_few": "Guarda {{count}} carte",
