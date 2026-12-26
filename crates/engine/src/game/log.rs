@@ -2084,6 +2084,8 @@ fn format_segments_inner(
             source_id,
             target,
             amount,
+            hits: _,
+            is_combat: _,
         } => {
             let target_seg = match target {
                 TargetRef::Player(pid) => player_seg(state, *pid),
@@ -3295,6 +3297,8 @@ mod tests {
             source_id: ObjectId(7),
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
+            hits: Default::default(),
+            is_combat: Default::default(),
         };
 
         assert_eq!(importance(&countered), LogImportance::Context);
@@ -5979,6 +5983,8 @@ mod counter_count_log_tests {
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount,
+            hits: Default::default(),
+            is_combat: Default::default(),
         };
         let combat_total = |total_damage: u32| GameEvent::CombatDamageDealtToPlayer {
             player_id: PlayerId(1),

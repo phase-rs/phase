@@ -1056,6 +1056,15 @@ mod tests {
     #[test]
     fn with_every_other_human_out_the_humans_in_the_game_at_the_target_decide() {
         let (mut table, target) = quake_5();
+        assert_eq!(
+            recorded_departures(&table.state),
+            [vec![(P2, Some(5))], vec![(P0, Some(3)), (P1, Some(3))]],
+            "the Bolt, then the Earthquake"
+        );
+        assert_eq!(
+            damage_rows(&table.state),
+            [(P1, "Lightning Bolt", 3), (P1, "Earthquake", 9)]
+        );
         assert_eq!(table.request(P0), Ok(TakebackOutcome::Pending));
         assert_eq!(
             table.ledger.pending_vote(&table.state, &table.ai),
@@ -1077,6 +1086,36 @@ mod tests {
         assert_eq!(table.state.stack, target.stack);
         assert_eq!((table.life(P0), table.life(P1)), (3, 3));
         assert_eq!(table.state.eliminated_players, vec![P2]);
+        assert_eq!(recorded_departures(&table.state), [vec![(P2, Some(5))]]);
+        assert_eq!(damage_rows(&table.state), [(P1, "Lightning Bolt", 3)]);
+    }
+
+    /// The running count of damage: who, with which card, how much.
+    fn damage_rows(state: &GameState) -> Vec<(PlayerId, &str, u32)> {
+        let tally = state.damage_tally.get().as_ref().expect("a running count");
+        let rows = tally.cards.iter();
+        rows.map(|row| (row.player, row.card.name.as_str(), row.damage))
+            .collect()
+    }
+
+    /// Who left at each recorded moment, with their place.
+    fn recorded_departures(state: &GameState) -> Vec<Vec<(PlayerId, Option<usize>)>> {
+        let record = state
+            .game_record
+            .get()
+            .as_ref()
+            .expect("a departure is recorded");
+        record
+            .departures
+            .iter()
+            .map(|departure| {
+                departure
+                    .players
+                    .iter()
+                    .map(|departed| (departed.player, departed.place))
+                    .collect()
+            })
+            .collect()
     }
 
     /// L3. No takeback after the game has ended; the identical request before

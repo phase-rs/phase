@@ -48,18 +48,18 @@ use crate::types::ability::{
     damage_replacement_source_slot_filter, effect_references_target_player,
     effect_stack_target_declaration_matching, payer_is_declared_target, AbilityCondition,
     AbilityDefinition, AbilityKind, AbilityUseTally, AdditionalCostOrigin, AttachCardinality,
-    AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, CoinFlipResult,
-    Comparator, ControllerRef, CostCategory, CountScope, DamageChannel, DieResultFilter, DigSource,
-    Duration, Effect, EffectOutcomeSignal, FilterProp, GuessOutcome, LibraryPosition, ObjectScope,
-    ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr, QuantityRef, SharedQuality,
-    SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter, TargetSelectionMode, TypeFilter,
-    TypedFilter,
+    AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, CoinFlipFilter,
+    CoinFlipResult, Comparator, ControllerRef, CostCategory, CountScope, DamageChannel,
+    DieResultFilter, DigSource, Duration, Effect, EffectOutcomeSignal, FilterProp, GuessOutcome,
+    LibraryPosition, ObjectScope, ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr,
+    QuantityRef, SharedQuality, SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter,
+    TargetSelectionMode, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost};
-use crate::types::phase::Phase;
+use crate::types::phase::{Phase, PhaseGroup};
 use crate::types::zones::Zone;
 
 /// CR 608.2c + CR 400.7 + CR 603.2: THE writer of a referent predicate — the only place in
@@ -2102,18 +2102,44 @@ pub(super) fn single_reveal_guard(
 }
 
 fn passive_reveal_description(guard: &str) -> Option<String> {
+    let (polarity, description) = passive_reveal_guard(guard)?;
+    matches!(polarity, ReferentPolarity::Affirmative).then_some(description)
+}
+
+pub(super) fn plural_reveal_guard(text: &str) -> Option<(TargetFilter, String)> {
+    let (guard, body) = split_leading_conditional(text)?;
+    let (ReferentPolarity::Negative, description) = passive_reveal_guard(&guard)? else {
+        return None;
+    };
+    Some((revealed_description_filter(&description)?, body))
+}
+
+fn passive_reveal_guard(guard: &str) -> Option<(ReferentPolarity, String)> {
+    use ReferentPolarity::{Affirmative, Negative};
     let lower = guard.to_lowercase();
     let rest = parse_leading_conditional_prefix(&lower)?;
-    let (desc, _) = nom_primitives::parse_article(rest).ok()?;
+    let (desc, polarity) = alt((
+        value(Affirmative, nom_primitives::parse_article),
+        value(Negative, tag("no ")),
+    ))
+    .parse(rest)
+    .ok()?;
     let tail = nom_primitives::scan_at_word_boundaries(desc, |i| {
+        let agreement = |input| match polarity {
+            Affirmative => alt((tag("is "), tag("was "))).parse(input),
+            Negative => recognize((tag("cards "), tag("were "))).parse(input),
+        };
         all_consuming(recognize((
-            alt((tag("is "), tag("was "))),
+            agreement,
             tag("revealed this way"),
             opt(tag(".")),
         )))
         .parse(i)
     })?;
-    Some(revealed_description(TextPair::new(guard, &lower), desc, tail)?.to_owned())
+    Some((
+        polarity,
+        revealed_description(TextPair::new(guard, &lower), desc, tail)?.to_owned(),
+    ))
 }
 
 pub(super) fn single_reveal_object_condition(description: &str) -> Option<AbilityCondition> {
@@ -2190,7 +2216,7 @@ pub(super) fn named_reveal_condition(description: &str) -> Option<AbilityConditi
     let filter = revealed_description_filter(description)?;
     (crate::types::ability::is_card_with_chosen_name(&filter)
         || crate::types::ability::is_card_with_literal_name(&filter))
-    .then(|| super::revealed_set_contains(filter))
+    .then(|| super::revealed_set_contains(filter, ReferentPolarity::Affirmative))
 }
 
 fn revealed_description_filter(description: &str) -> Option<TargetFilter> {
@@ -3232,7 +3258,7 @@ fn parse_target_anaphoric_subject(
 }
 
 #[derive(Clone, Copy)]
-enum ReferentPolarity {
+pub(super) enum ReferentPolarity {
     Affirmative,
     Negative,
 }
@@ -7162,7 +7188,7 @@ fn parse_cast_during_phase_condition(
 /// `alt` ordering is load-bearing: the grouped "main phase" (both main phases,
 /// CR 505.1/505.1a) is tried before the "precombat"/"postcombat" refinements,
 /// and "end of combat step" before "end step", so the longest/grouped phrase
-/// wins; likewise "upkeep step" is tried before the bare "upkeep" spelling.
+/// wins; the grouped "combat phase" is all five combat steps (CR 506.1); likewise "upkeep step" is tried before the bare "upkeep" spelling.
 pub(crate) fn parse_phase_name_set(
     input: &str,
 ) -> super::super::oracle_nom::error::OracleResult<'_, Vec<Phase>> {
@@ -7173,6 +7199,8 @@ pub(crate) fn parse_phase_name_set(
         ),
         value(vec![Phase::PreCombatMain], tag("precombat main phase")),
         value(vec![Phase::PostCombatMain], tag("postcombat main phase")),
+        // CR 506.1: the combat phase is all five of its steps.
+        value(PhaseGroup::Combat.steps().to_vec(), tag("combat phase")),
         value(vec![Phase::Untap], tag("untap step")),
         value(
             vec![Phase::Upkeep],
@@ -7435,7 +7463,11 @@ fn split_forward_instead_clause(text: &str) -> Option<(String, String, InsteadCl
             InsteadClauseOrder::ForwardTrailingInstead,
         )
     } else if let Some((_, rest)) = nom_on_lower(trimmed_body, &trimmed_lower, |i| {
-        value((), tag("instead ")).parse(i)
+        // CR 608.2c + CR 614.15: "instead only you draw a card" (Kumena's Awakening) and
+        // "instead only creatures your opponents control get -2/-2" (Golden Demise). The
+        // override already replaces the whole instruction (CR 614.6), so "only" restates
+        // that and is part of the marker.
+        value((), (tag("instead "), opt(tag("only ")))).parse(i)
     }) {
         (
             rest.trim().to_string(),
@@ -9505,11 +9537,11 @@ fn try_routed_nom_condition_in_scope(
         return None;
     }
 
-    // CR 505.1 + CR 102.1 + CR 608.2c: resolution-time "it is[n't] your [phase]"
+    // CR 505.1 + CR 102.1 + CR 608.2c: resolution-time "it is[n't] your/a [phase]"
     // current-phase gate (Dose of Dawnglow: "if it isn't your main phase").
     // Placed before every anaphoric arm: the subject "it" here is an expletive
     // (it never anaphors to a target), and the `all_consuming` wrap over the
-    // unique "it … your <phase>" shape forbids any partial / mis-bound match.
+    // unique "it … your/a <phase>" shape forbids any partial / mis-bound match.
     if let Ok((_, condition)) = all_consuming(preceded(
         peek(tag("it")),
         nom_condition::parse_current_phase_condition,
@@ -9802,6 +9834,12 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
         }
     }
 
+    // CR 705.2 + CR 608.2c: "If you won five flips this way" (Yusri). First,
+    // because the bare "you won" arm below would claim it as an event outcome.
+    if let Some(condition) = parse_coin_flip_count_condition(lower.as_str()) {
+        return Some(condition);
+    }
+
     if tag::<_, _, OracleError<'_>>("you win the clash")
         .parse(lower.as_str())
         .is_ok()
@@ -9851,9 +9889,11 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
     // is repopulated per-effect, so after the preceding effect resolves it holds
     // exactly that effect's zone changes; `Not { ZoneChangedThisWay { Any } }` is
     // true iff that effect moved nothing — i.e. "you can't".
-    // The instruction's actor may be named in the third person ("if they can't,
-    // you draw a card" — Brain Pry); that reads the same outcome. The third-person
-    // form must be the whole condition so "they can't block" is not swallowed.
+    // CR 101.3 + CR 118.12: the instruction's actor may be named in the third
+    // person ("if they can't, you draw a card" — Brain Pry; "if the player
+    // can't, you create ..." — Wasitora, Nekoru Queen); that reads the same
+    // outcome. The third-person form must be the whole condition so "they can't
+    // block" is not swallowed.
     if alt((
         value(
             (),
@@ -9862,7 +9902,10 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
         value(
             (),
             all_consuming(terminated(
-                alt((tag("they can't"), tag("they cannot"))),
+                (
+                    alt((tag("they"), tag("the player"))),
+                    alt((tag(" can't"), tag(" cannot"))),
+                ),
                 (multispace0, opt(char('.'))),
             )),
         ),
@@ -11100,6 +11143,27 @@ fn parse_objects_share_quality_reference<'a>(
     Some((filter, rest))
 }
 
+/// CR 705.2 + CR 608.2c: "you won N flips this way" counts the flips won in the
+/// coin-flip instruction this resolution just followed.
+fn parse_coin_flip_count_condition(lower: &str) -> Option<AbilityCondition> {
+    let (_, wins) = all_consuming(delimited(
+        tag::<_, _, OracleError<'_>>("you won "),
+        map_opt(nom_primitives::parse_number, |n| i32::try_from(n).ok()),
+        (alt((tag(" flips"), tag(" flip"))), tag(" this way")),
+    ))
+    .parse(lower)
+    .ok()?;
+    Some(AbilityCondition::QuantityCheck {
+        lhs: QuantityExpr::Ref {
+            qty: QuantityRef::CoinFlipCount {
+                filter: CoinFlipFilter::Result(CoinFlipResult::Won),
+            },
+        },
+        comparator: Comparator::EQ,
+        rhs: QuantityExpr::Fixed { value: wins },
+    })
+}
+
 fn parse_die_result_condition(lower: &str) -> Option<AbilityCondition> {
     // CR 706.4: "If you rolled N exactly K times" (Luck Bobblehead) counts the
     // individual results of the roll instruction this ability just resolved
@@ -11981,6 +12045,7 @@ mod tests {
         SharedQuality, SharedQualityRelation,
     };
     use crate::types::counter::{CounterMatch, CounterType};
+    use crate::types::mana::ManaType;
     use crate::types::player::PlayerCounterKind;
 
     /// CR 205.4a: a cost-paid supertype predicate consumes the whole property.
@@ -12999,6 +13064,38 @@ mod tests {
             Some(main()),
             "bare 'your turn' (no phase name) must not match the current-phase arm",
         );
+
+        // CR 506.1: "combat phase" is all five combat steps.
+        let combat = || {
+            vec![
+                Phase::BeginCombat,
+                Phase::DeclareAttackers,
+                Phase::DeclareBlockers,
+                Phase::CombatDamage,
+                Phase::EndCombat,
+            ]
+        };
+        assert_eq!(parse("it's your combat phase"), Some(your_phase(combat())));
+
+        // "a" / "an" names no player, so no turn conjunct is composed.
+        let bare = |phases: Vec<Phase>| AbilityCondition::CurrentPhaseIs { phases };
+        let mains = || bare(vec![Phase::PreCombatMain, Phase::PostCombatMain]);
+        assert_eq!(parse("it's a main phase"), Some(mains()));
+        assert_eq!(parse("it is a main phase"), Some(mains()));
+        assert_eq!(
+            parse("it isn't a main phase"),
+            Some(AbilityCondition::Not {
+                condition: Box::new(mains()),
+            }),
+        );
+        assert_eq!(parse("it's a combat phase"), Some(bare(combat())));
+        assert_eq!(parse("it's an end step"), Some(bare(vec![Phase::End])));
+
+        // Neighbouring "it's a ..." wording is not a phase check.
+        assert!(!matches!(
+            parse("it's a creature card"),
+            Some(AbilityCondition::CurrentPhaseIs { .. })
+        ));
     }
 
     /// CR 120.10: both voices of the excess-damage condition route through the
@@ -16025,17 +16122,32 @@ mod tests {
     fn if_they_cant_matches_only_the_whole_condition() {
         // CR 608.2c: third-person "they can't" reads the preceding instruction's
         // outcome like "you can't" — but only as the whole condition.
-        assert!(
-            try_nom_condition_as_ability_condition("they can't", &mut ParseContext::default())
-                .is_some()
-        );
-        assert_eq!(
-            try_nom_condition_as_ability_condition(
-                "they can't block",
-                &mut ParseContext::default()
-            ),
-            None
-        );
+        let nothing_moved = AbilityCondition::Not {
+            condition: Box::new(AbilityCondition::ZoneChangedThisWay {
+                filter: TargetFilter::Any,
+                destination: None,
+                arrival_controller: None,
+            }),
+        };
+        for text in [
+            "they can't",
+            "they cannot",
+            "the player can't",
+            "the player cannot",
+        ] {
+            assert_eq!(
+                try_nom_condition_as_ability_condition(text, &mut ParseContext::default()).as_ref(),
+                Some(&nothing_moved),
+                "{text}"
+            );
+        }
+        for text in ["they can't block", "the player can't block"] {
+            assert_eq!(
+                try_nom_condition_as_ability_condition(text, &mut ParseContext::default()),
+                None,
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -17222,7 +17334,7 @@ mod tests {
                     qty: QuantityRef::ManaSpentToCast {
                         scope: CastManaObjectScope::SelfObject,
                         metric: CastManaSpentMetric::OfColor {
-                            color: ManaColor::Red
+                            color: ManaType::Red
                         },
                     },
                 },
@@ -17265,7 +17377,7 @@ mod tests {
                     qty: QuantityRef::ManaSpentToCast {
                         scope: CastManaObjectScope::TriggeringSpell,
                         metric: CastManaSpentMetric::OfColor {
-                            color: ManaColor::White
+                            color: ManaType::White
                         },
                     },
                 },
@@ -19687,6 +19799,72 @@ mod tests {
             inner.as_ref(),
             AbilityCondition::Or { conditions } if conditions.len() == 2
         ));
+    }
+
+    /// CR 608.2c + CR 614.15: "instead only <subject>" keeps the override's subject
+    /// (Kumena's Awakening, Golden Demise); Vona's Hunger is the sibling without "only".
+    #[test]
+    fn leading_instead_only_keeps_the_override_subject() {
+        let parse = |text: &str| {
+            let InsteadLowering::Branch(def) = try_parse_generic_instead_clause(
+                text,
+                AbilityKind::Spell,
+                &mut ParseContext::default(),
+                false,
+                None,
+            ) else {
+                panic!("instead clause must lower to a conditional branch: {text}");
+            };
+            assert!(
+                matches!(
+                    &def.condition,
+                    Some(AbilityCondition::ConditionInstead { inner })
+                        if matches!(**inner, AbilityCondition::HasCityBlessing)
+                ),
+                "got {:?}",
+                def.condition
+            );
+            def
+        };
+
+        let kumena = parse("If you have the city's blessing, instead only you draw a card.");
+        assert!(
+            matches!(
+                &*kumena.effect,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                }
+            ),
+            "got {:?}",
+            kumena.effect
+        );
+        assert_eq!(kumena.player_scope, None);
+
+        let demise = parse(
+            "If you have the city's blessing, instead only creatures your opponents control get -2/-2 until end of turn.",
+        );
+        let Effect::PumpAll {
+            power: crate::types::ability::PtValue::Fixed(-2),
+            toughness: crate::types::ability::PtValue::Fixed(-2),
+            target: TargetFilter::Typed(filter),
+        } = &*demise.effect
+        else {
+            panic!("expected a -2/-2 PumpAll, got {:?}", demise.effect);
+        };
+        assert!(filter.type_filters.contains(&TypeFilter::Creature));
+        assert_eq!(filter.controller, Some(ControllerRef::Opponent));
+        assert_eq!(demise.duration, Some(Duration::UntilEndOfTurn));
+
+        let vona = parse(
+            "If you have the city's blessing, instead each opponent sacrifices half the creatures they control of their choice, rounded up.",
+        );
+        assert!(
+            matches!(&*vona.effect, Effect::Sacrifice { .. }),
+            "got {:?}",
+            vona.effect
+        );
+        assert_eq!(vona.player_scope, Some(PlayerFilter::Opponent));
     }
 
     /// CR 201.5 + CR 608.2c: `body_pronoun_override` applies strictly to the
