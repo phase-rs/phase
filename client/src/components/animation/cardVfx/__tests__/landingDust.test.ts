@@ -84,11 +84,9 @@ describe("landing dust", () => {
     ];
     // Per speck: perimeter position, speed, spread, life, size.
     const random = samples.flatMap(({ s, spread }) => [s / perimeter, 0.5, spread, 0.5, 0.5]);
-    vi.spyOn(Math, "random").mockImplementation(() => {
-      const value = random.shift();
-      if (value === undefined) throw new Error("more random values drawn than sampled");
-      return value;
-    });
+    // Only the dust's own draws are fixed; three draws more for the geometry's id.
+    const spy = vi.spyOn(Math, "random");
+    random.forEach((value) => spy.mockReturnValueOnce(value));
     createLandingDust(effectHost, pose, null, 1, 1, samples.length);
     const points = effectHost.scene.getObjectByName("landing-dust") as Points;
     const positions = points.geometry.getAttribute("position");
