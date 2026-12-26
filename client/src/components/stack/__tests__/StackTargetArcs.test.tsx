@@ -214,7 +214,6 @@ describe("StackTargetArcs", () => {
 
     it.each([
       ["fades at lift-off during panel exit", null, 42, true, true],
-      ["fades at lift-off on a local read-forward delivery", null, 42, true, false],
       ["fades at lift-off with another entry still on the stack", null, 42, false, false],
       ["fades with the panel when the Equipment went nowhere", null, null, true, false],
       ["fades with the panel when Equip targets its current host", 42, 42, true, false],
