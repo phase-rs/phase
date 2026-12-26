@@ -85,6 +85,7 @@ pub mod filter;
 pub mod flip;
 pub mod functioning_abilities;
 pub mod game_object;
+mod game_record;
 pub mod gap_analysis;
 pub mod haunt;
 pub mod interaction;

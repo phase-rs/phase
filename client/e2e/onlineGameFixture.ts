@@ -1,5 +1,5 @@
 import { expect, type Page, type WebSocketRoute } from "@playwright/test";
-import type { GameAction, GameEvent, GameLogEntry, ViewerInteraction } from "../src/adapter/types";
+import type { GameAction, GameEvent, GameLogEntry, LegalActionsResult, ViewerInteraction } from "../src/adapter/types";
 import { PROTOCOL_VERSION } from "../src/generated/protocol-versions";
 
 // The browser joins through its real adapter. Playwright supplies the server frames.
@@ -21,6 +21,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   passTurnInteractions,
   loseFirstPassReply,
   afterStop,
+  viewerInteraction,
 }: {
   database: Record<string, unknown>;
   playerCount: number;
@@ -43,8 +44,13 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   loseFirstPassReply?: Promise<void>;
   /** Authoritative response to Stop passing after the first pass. */
   afterStop?: { state: Record<string, unknown>; viewerInteraction: ViewerInteraction };
+  viewerInteraction?: LegalActionsResult["viewerInteraction"];
 }) {
-  const offered = { ...(legalActions ? { legal_actions: legalActions } : {}), ...(legalActionsByObject ? { legal_actions_by_object: legalActionsByObject } : {}) };
+  const offered = {
+    ...(legalActions ? { legal_actions: legalActions } : {}),
+    ...(legalActionsByObject ? { legal_actions_by_object: legalActionsByObject } : {}),
+    ...(viewerInteraction ? { viewer_interaction: viewerInteraction } : {}),
+  };
   let state = initialState;
   const fullKey = { game_code: "GAME01", generation: 1 };
   const playerToken = "e2e-player-token";

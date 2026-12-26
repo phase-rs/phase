@@ -25,8 +25,8 @@ use engine::types::game_state::{
     LandPlayRecord, LiminalEntrant, LiminalEntry, LinkedExileLki, LinkedExileSnapshot,
     PendingConniveReentry, PersistedGameState, PriorityPassingMode, SpellCastRecord, StackEntry,
     StackEntryKind, StackPaidSnapshot, StackResolutionAutoPassOverlay, StackResolutionBudget,
-    StackResolutionEntryFence, StackResolutionPolicy, StackResolutionSession, TokenProjection,
-    TrackedMemberOrigin, WaitingFor,
+    StackResolutionEntryFence, StackResolutionPolicy, StackResolutionSession,
+    StagedAttackDeclaration, TokenProjection, TrackedMemberOrigin, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TrackedSetId};
 use engine::types::keywords::ProtectionTarget;
@@ -107,6 +107,7 @@ const NUMERIC_MAP_ROUND_TRIP_OWNERS: &[NumericRoundTripOwner] = &[
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::commander_cast_count", map_key_types: &["ObjectId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::commander_cast_owners", map_key_types: &["ObjectId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::auto_pass", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
+    NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::staged_attack_declarations", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::phase_stops", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::priority_passing_modes", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::lands_tapped_for_mana", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
@@ -156,6 +157,7 @@ const NUMERIC_MAP_ROUND_TRIP_OWNERS: &[NumericRoundTripOwner] = &[
     NumericRoundTripOwner { id: "src/game/combat.rs::CombatState::damage_assignments", map_key_types: &["ObjectId"], group: RoundTripGroup::CombatState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::WaitingFor::DeclareAttackers::valid_attack_targets_by_attacker", map_key_types: &["ObjectId"], group: RoundTripGroup::DeclareAttackers, numeric_deserializer: Some(OPTION_NUMERIC_HASH_MAP_DESERIALIZER) },
     NumericRoundTripOwner { id: "src/types/game_state.rs::WaitingFor::DeclareAttackers::attacker_constraints", map_key_types: &["ObjectId"], group: RoundTripGroup::DeclareAttackers, numeric_deserializer: Some(NUMERIC_HASH_MAP_DESERIALIZER) },
+    NumericRoundTripOwner { id: "src/types/game_state.rs::WaitingFor::DeclareAttackers::valid_attacker_ids_by_owner", map_key_types: &["PlayerId"], group: RoundTripGroup::DeclareAttackers, numeric_deserializer: Some(NUMERIC_HASH_MAP_DESERIALIZER) },
     NumericRoundTripOwner { id: "src/types/game_state.rs::WaitingFor::DeclareBlockers::valid_block_targets", map_key_types: &["ObjectId"], group: RoundTripGroup::DeclareBlockers, numeric_deserializer: Some(NUMERIC_HASH_MAP_DESERIALIZER) },
     NumericRoundTripOwner { id: "src/types/game_state.rs::WaitingFor::DeclareBlockers::block_requirements", map_key_types: &["ObjectId"], group: RoundTripGroup::DeclareBlockers, numeric_deserializer: Some(NUMERIC_HASH_MAP_DESERIALIZER) },
     NumericRoundTripOwner { id: "src/types/game_state.rs::WaitingFor::DeclareBlockers::blocker_constraints", map_key_types: &["ObjectId"], group: RoundTripGroup::DeclareBlockers, numeric_deserializer: Some(NUMERIC_HASH_MAP_DESERIALIZER) },
@@ -343,6 +345,17 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             Classification::Canonical(HASH_MAP),
         );
     }
+    // Boxed since the stack-budget fix: the map rides in every GameState by
+    // value but is populated only mid-declaration.
+    add_spec(
+        &mut specs,
+        game_state,
+        "GameState",
+        None,
+        "staged_attack_declarations",
+        "Box<HashMap>",
+        Classification::Canonical(HASH_MAP),
+    );
     add_spec(
         &mut specs,
         game_state,
@@ -519,13 +532,14 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
     for field in [
         "static_gate_truth",
         "remote_type_layer_recipients",
+        "started_static_effects",
         "card_face_registry",
         "meld_pair_registry",
         "pending_taps_for_mana_overrides",
         "combat_prevention_tally",
     ] {
         let shape = match field {
-            "remote_type_layer_recipients" => "im::HashSet",
+            "remote_type_layer_recipients" | "started_static_effects" => "im::HashSet",
             "card_face_registry" | "meld_pair_registry" => "Arc<HashMap>",
             "combat_prevention_tally" => "Option<HashMap>",
             "static_gate_truth" => "im::HashMap",
@@ -549,6 +563,16 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         None,
         "destruction_member_index",
         "Option<HashMap>",
+        Classification::SerdeSkip,
+    );
+
+    add_spec(
+        &mut specs,
+        game_state,
+        "CounterAddedLedger",
+        None,
+        "index",
+        "Option<im::HashMap>",
         Classification::SerdeSkip,
     );
 
@@ -583,6 +607,13 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             "WaitingFor",
             Some("DeclareAttackers"),
             "attacker_constraints",
+            "HashMap",
+            HASH_MAP,
+        ),
+        (
+            "WaitingFor",
+            Some("DeclareAttackers"),
+            "valid_attacker_ids_by_owner",
             "HashMap",
             HASH_MAP,
         ),
@@ -899,6 +930,22 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             "first_strike_participants",
             "Option<HashSet>",
             Classification::Canonical(OPTION_HASH_SET),
+        ),
+        (
+            "src/types/game_state.rs",
+            "CachedAttackTargetSupport",
+            None,
+            "valid_attack_targets_by_attacker",
+            "HashMap",
+            Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
+            "src/types/game_state.rs",
+            "CachedAttackTargetSupport",
+            None,
+            "attacker_constraints",
+            "HashMap",
+            Classification::DeserializeOnlyOrRuntime,
         ),
         (
             "src/game/combat.rs",
@@ -1509,7 +1556,7 @@ fn serde_hash_owner_census_is_exhaustive_and_every_canonical_owner_names_its_ada
 
     assert_eq!(
         NUMERIC_MAP_ROUND_TRIP_OWNERS.len(),
-        66,
+        68,
         "the reviewed numeric-map owner matrix must remain exact"
     );
     for group in [
@@ -1777,6 +1824,9 @@ fn build_populated_state(reverse: bool) -> GameState {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![ObjectId(2), ObjectId(1)],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: Vec::new(),
         valid_attack_targets_by_attacker: None,
         attacker_constraints: if reverse {
@@ -2472,6 +2522,25 @@ fn build_all_direct_numeric_maps_state() -> GameState {
         ),
     ]);
     state.planar_die_actions_this_turn = HashMap::from([(PlayerId(0), 1), (PlayerId(1), 2)]);
+    // CR 805.10b: two populated staged shares, one carrying a band — an
+    // empty staged map is not serialized at all, so only populated shares
+    // prove the field round-trips.
+    state.staged_attack_declarations = Box::new(HashMap::from([
+        (
+            PlayerId(0),
+            StagedAttackDeclaration {
+                attacks: vec![(ObjectId(1), AttackTarget::Player(PlayerId(2)))],
+                bands: vec![vec![ObjectId(1), ObjectId(2)]],
+            },
+        ),
+        (
+            PlayerId(1),
+            StagedAttackDeclaration {
+                attacks: vec![(ObjectId(2), AttackTarget::Player(PlayerId(3)))],
+                bands: vec![],
+            },
+        ),
+    ]));
 
     state
 }
@@ -2539,10 +2608,11 @@ fn every_direct_numeric_key_game_state_map_round_trips_populated() {
         "ring_bearer",
         "dungeon_progress",
         "planar_die_actions_this_turn",
+        "staged_attack_declarations",
     ];
     assert_eq!(
         direct_fields.len(),
-        50,
+        51,
         "private stack_trigger_firings and scoped_reveal_sets have their own unit tests"
     );
     for field in direct_fields {
@@ -2749,6 +2819,9 @@ fn declare_attackers_numeric_maps_round_trip_through_value_bare_raw_and_trusted(
     let waiting = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![ObjectId(3), ObjectId(2), ObjectId(1)],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: HashMap::from([(PlayerId(0), vec![ObjectId(1)])]),
+        reopened_reason: None,
         valid_attack_targets: vec![
             AttackTarget::Player(PlayerId(1)),
             AttackTarget::Planeswalker(ObjectId(9)),
@@ -2796,6 +2869,10 @@ fn declare_attackers_numeric_maps_round_trip_through_value_bare_raw_and_trusted(
         value["data"]["valid_attacker_ids"],
         serde_json::json!([3, 2, 1])
     );
+    assert_eq!(
+        value["data"]["valid_attacker_ids_by_owner"],
+        serde_json::json!({ "0": [1] })
+    );
     let restored: WaitingFor = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(waiting_value(&restored), value);
 
@@ -2803,6 +2880,9 @@ fn declare_attackers_numeric_maps_round_trip_through_value_bare_raw_and_trusted(
         let boundary = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![ObjectId(2), ObjectId(1)],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: Vec::new(),
             valid_attack_targets_by_attacker: optional,
             attacker_constraints: HashMap::new(),

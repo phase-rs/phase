@@ -1,15 +1,26 @@
+use engine::game::casting::spell_has_effective_keywords;
 use engine::game::effects::deal_damage::CombatDamageForecast;
 use engine::game::effects::stack_reach::{stack_entry_node_reach, NodeReach};
 use engine::game::effects::{bound_object_move_destination, is_selected_object_library_move};
+use engine::game::functioning_abilities::static_kind_present;
 use engine::game::game_object::GameObject;
 use engine::game::object_reads::Reader;
-use engine::types::ability::{Effect, QuantityExpr, TargetRef};
+use engine::game::players;
+use engine::game::restrictions::spell_confined_to_sorcery_timing;
+use engine::game::stack::stack_object_controller;
+use engine::types::ability::{
+    is_mana_ability, AbilityDefinition, Effect, QuantityExpr, ResolvedAbility,
+    SpellStackToGraveyardReplacement, TargetRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{GameState, StackEntry, StackEntryKind};
+use engine::types::game_state::{CastingVariant, GameState, StackEntry, StackEntryKind};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
+use engine::types::mana::ManaCost;
+use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::statics::StaticModeKind;
 use engine::types::zones::Zone;
 use std::collections::HashMap;
 
@@ -20,6 +31,7 @@ use super::activation::turn_only;
 use super::chalice_avoidance::spell_can_be_countered;
 use super::context::{collect_resolved_abilities, PolicyContext, PolicySweep};
 use super::effect_classify::{effect_polarity, is_spell_beneficial, EffectPolarity};
+use super::effect_legs::{slot_reading, SlotReading};
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use super::removal_lethality::{outcome_is_lethal, DamageOutcome};
 
@@ -82,11 +94,12 @@ impl StackAwarenessPolicy {
         match &ctx.candidate.action {
             GameAction::ChooseTarget {
                 target: Some(TargetRef::Object(id)),
-            } => score_target(ctx, *id, stack),
+            } => score_target(ctx, 0, *id, stack),
             GameAction::SelectTargets { targets } => targets
                 .iter()
-                .map(|t| match t {
-                    TargetRef::Object(id) => score_target(ctx, *id, stack),
+                .enumerate()
+                .map(|(position, t)| match t {
+                    TargetRef::Object(id) => score_target(ctx, position, *id, stack),
                     _ => 0.0,
                 })
                 .sum(),
@@ -131,20 +144,34 @@ impl TacticalPolicy for StackAwarenessPolicy {
 
 fn score_target(
     ctx: &PolicyContext<'_>,
+    position: usize,
     target_id: ObjectId,
     stack: &mut StackForecast<'_>,
 ) -> f64 {
-    score_target_redundancy(ctx, target_id, stack)
-        + score_counter_target_value(ctx, target_id)
-        + score_pump_response(ctx, target_id, stack)
+    score_target_redundancy(ctx, position, target_id, stack)
+        + score_counter_target_value(ctx, target_id, stack)
+        + score_pump_response(ctx, position, target_id, stack)
+}
+
+/// Whether the pending spell helps the object that fills the slot at `position`
+/// of the submission, by the slot's own reading where it has one.
+fn helps_target(ctx: &PolicyContext<'_>, position: usize, target_id: ObjectId) -> bool {
+    match slot_reading(ctx, position, &TargetRef::Object(target_id)) {
+        SlotReading::Helps => true,
+        SlotReading::Hurts => false,
+        SlotReading::Survives | SlotReading::Takes(_) | SlotReading::NoOp | SlotReading::Unread => {
+            is_spell_beneficial(ctx)
+        }
+    }
 }
 
 fn score_target_redundancy(
     ctx: &PolicyContext<'_>,
+    position: usize,
     target_id: ObjectId,
     stack: &mut StackForecast<'_>,
 ) -> f64 {
-    if is_spell_beneficial(ctx) {
+    if helps_target(ctx, position, target_id) {
         return 0.0;
     }
 
@@ -177,72 +204,525 @@ pub(crate) const COUNTER_IMPACT_THRESHOLD: f64 = 3.0;
 /// [`assess_spell_impact`], not in this constant.
 pub(crate) const COUNTER_BREAK_EVEN_IMPACT: f64 = 1.0;
 
-/// CR 701.6a: countering removes a spell from the stack. If `entry` is itself a
-/// counter, report what countering *it* is worth to `ai_player`: the impact of
-/// the most valuable AI-controlled stack object one of its `Counter` nodes acts
-/// on ([`stack_entry_node_reach`]) and can counter, or `0.0` when there is none
-/// (a rival counter aimed at a third player's spell is someone else's fight —
-/// countering it buys the AI nothing).
-///
-/// Returns `None` when no node of `entry` is a counter, so callers can fall back
-/// to [`assess_spell_impact`]. Single authority for the "which spell does this
-/// foreign counter threaten" walk, shared with `effect_timing`.
-pub(crate) fn foreign_counter_target_of_ai(
-    state: &GameState,
-    entry: &StackEntry,
-    ai_player: PlayerId,
-) -> Option<f64> {
-    let counters = judged_reaches(state, entry, is_counter);
-    if counters.is_empty() {
-        return None;
-    }
+/// The most one stack object can be worth, on the [`assess_spell_impact`] scale.
+const MAX_SPELL_IMPACT: f64 = 8.0;
 
-    let mut worth = 0.0_f64;
-    for target in counters.iter().flat_map(|reach| &reach.acted_on) {
-        let TargetRef::Object(target_id) = target else {
-            continue;
-        };
-        if let Some(threatened) = state.stack.iter().find(|e| e.id == *target_id) {
-            // CR 101.2: a spell that can't be countered is not threatened.
-            if threatened.controller == ai_player && spell_can_be_countered(state, *target_id) {
-                worth = worth.max(assess_spell_impact(state, threatened));
-            }
-        }
-    }
-    Some(worth)
+/// What countering one stack object does for the AI's side. The values are on
+/// the [`assess_spell_impact`] scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum CounterWorth {
+    /// Appears to gain the AI's side nothing. A judgment, not a proof.
+    NoGain,
+    /// No gain found, but one is possible.
+    Nothing,
+    /// Stops an opposing stack object that would have resolved.
+    Stops(f64),
+    /// Lets a stack object of the AI's side survive.
+    Protects(f64),
 }
 
-/// When the AI is casting a counter spell, score the target stack entry by its
-/// impact. Higher-value spells (by mana value, creature stats, effects) should be
-/// preferred counter targets. Returns 0.0 if the pending spell is not a counter.
-fn score_counter_target_value(ctx: &PolicyContext<'_>, target_id: ObjectId) -> f64 {
-    // Only applies when the AI's pending spell has a Counter effect
-    let is_counter = ctx
-        .effects()
-        .iter()
-        .any(|e| matches!(e, Effect::Counter { .. }));
-    if !is_counter {
-        return 0.0;
+impl CounterWorth {
+    pub(crate) fn value(self) -> f64 {
+        match self {
+            CounterWorth::NoGain | CounterWorth::Nothing => 0.0,
+            CounterWorth::Stops(value) | CounterWorth::Protects(value) => value,
+        }
     }
+}
+
+/// A stack entry and the stack objects it counters if it resolves.
+struct StackLink<'a> {
+    entry: &'a StackEntry,
+    /// `None` for an entry that is no counter, and for a counter whose targets
+    /// the reach authority does not answer.
+    aims: Option<Vec<ObjectId>>,
+}
+
+impl StackLink<'_> {
+    fn is_aimed_at(&self, object: ObjectId) -> bool {
+        self.aims
+            .as_ref()
+            .is_some_and(|aims| aims.contains(&object))
+    }
+
+    /// CR 118.12a: whether the controller of what this counters can pay to keep
+    /// it, as with Mana Leak and ward.
+    fn is_payable_counter(&self) -> bool {
+        self.entry.ability().is_some_and(|root| {
+            collect_resolved_abilities(root)
+                .into_iter()
+                .filter(|node| is_counter(&node.effect))
+                .all(|node| node.unless_pay.is_some())
+        })
+    }
+
+    /// Whether this counter leaves the card it counters out of the graveyard.
+    fn redirects(&self) -> bool {
+        chain_has_effect(self.entry, |effect| {
+            matches!(
+                effect,
+                Effect::Counter {
+                    countered_spell_zone: Some(_),
+                    ..
+                }
+            )
+        })
+    }
+
+    /// Whether this does nothing but counter, so that nobody gains anything if
+    /// it loses its target.
+    fn is_plain_counter(&self) -> bool {
+        self.entry.ability().is_some_and(|root| {
+            collect_resolved_abilities(root).into_iter().all(|node| {
+                matches!(
+                    node.effect,
+                    Effect::Counter {
+                        source_rider: None,
+                        countered_spell_zone: None,
+                        ..
+                    }
+                )
+            })
+        })
+    }
+}
+
+/// How the AI's counter changes what becomes of one stack object.
+#[derive(Clone, Copy)]
+enum Fate {
+    Resolves,
+    Leaves,
+}
+
+/// CR 405.5 + CR 701.6a: which stack objects resolve, read from the top of the
+/// stack down: an entry resolves unless a counter above it that resolves is
+/// aimed at it. Countering one object is worth the difference between the stack
+/// as it stands and the stack without that object, so a spell that is countered
+/// anyway is worth nothing, and a counter is worth whatever it was going to
+/// stop. The single authority for that question, shared with `effect_timing`.
+pub(crate) struct CounterForecast<'a> {
+    state: &'a GameState,
+    ai: PlayerId,
+    /// Top of the stack first.
+    links: Vec<StackLink<'a>>,
+    /// Whether each of `links` resolves as the stack stands.
+    resolves: Vec<bool>,
+    waiting_is_free: bool,
+}
+
+impl<'a> CounterForecast<'a> {
+    /// The forecast for the decision in `ctx`, whose pending spell, if any, is
+    /// the counter being priced.
+    pub(crate) fn for_decision(stack: &mut StackForecast<'a>, ctx: &PolicyContext<'_>) -> Self {
+        let casting = ctx
+            .decision
+            .waiting_for
+            .pending_cast_ref()
+            .map(|pending| pending.object_id);
+        Self::new(stack, ctx.ai_player, casting)
+    }
+
+    /// `casting` is the spell the AI is announcing: its entry is already on the
+    /// stack (CR 601.2a), and it is not part of what the counter would change.
+    pub(crate) fn new(
+        stack: &mut StackForecast<'a>,
+        ai: PlayerId,
+        casting: Option<ObjectId>,
+    ) -> Self {
+        let state = stack.state();
+        let links: Vec<_> = state
+            .stack
+            .iter()
+            .rev()
+            .filter(|entry| Some(entry.id) != casting)
+            .map(|entry| {
+                let targets: Vec<_> = stack
+                    .reaches(entry, is_counter)
+                    .into_iter()
+                    .flat_map(|reach| reach.acted_on)
+                    .collect();
+                let aims = (!targets.is_empty()).then(|| {
+                    targets
+                        .into_iter()
+                        .filter_map(|target| match target {
+                            // CR 101.2: a spell that can't be countered is not
+                            // threatened.
+                            TargetRef::Object(id)
+                                if state.stack.iter().any(|below| below.id == id)
+                                    && spell_can_be_countered(state, id) =>
+                            {
+                                Some(id)
+                            }
+                            TargetRef::Object(_) | TargetRef::Player(_) => None,
+                        })
+                        .collect()
+                });
+                StackLink { entry, aims }
+            })
+            .collect();
+        Self {
+            state,
+            ai,
+            resolves: resolving(&links, |_, counters| counters.is_empty()),
+            waiting_is_free: links
+                .first()
+                .is_some_and(|top| leaves_later_counters_castable(top.entry)),
+            links,
+        }
+    }
+
+    /// What countering `target` is worth. `redirect` is where the AI's counter
+    /// puts a spell it counters, if not into the graveyard.
+    pub(crate) fn worth(
+        &self,
+        target: ObjectId,
+        redirect: Option<&SpellStackToGraveyardReplacement>,
+    ) -> CounterWorth {
+        self.links
+            .iter()
+            .position(|link| link.entry.id == target)
+            .map_or(CounterWorth::Nothing, |index| {
+                self.worth_at(index, redirect)
+            })
+    }
+
+    /// [`Self::worth`] of every stack object.
+    pub(crate) fn worths(
+        &self,
+        redirect: Option<&SpellStackToGraveyardReplacement>,
+    ) -> Vec<CounterWorth> {
+        (0..self.links.len())
+            .map(|index| self.worth_at(index, redirect))
+            .collect()
+    }
+
+    fn worth_at(
+        &self,
+        index: usize,
+        redirect: Option<&SpellStackToGraveyardReplacement>,
+    ) -> CounterWorth {
+        let link = &self.links[index];
+        let target = link.entry.id;
+        let doomed = !self.resolves[index];
+        if self.is_ours(link.entry) {
+            return if doomed
+                && matches!(redirect, Some(SpellStackToGraveyardReplacement::Hand))
+                && self.returns_to_our_hand(link.entry)
+            {
+                CounterWorth::Protects(COUNTER_BREAK_EVEN_IMPACT)
+            } else {
+                CounterWorth::Nothing
+            };
+        }
+        if doomed && self.waiting_is_free {
+            match self.first_counter(target) {
+                Some(first) if first.is_plain_counter() => return CounterWorth::NoGain,
+                // CR 608.2b: without its target, that counter would not draw its
+                // card either.
+                Some(first) if !first.redirects() => return CounterWorth::Nothing,
+                Some(_) | None => {}
+            }
+        }
+        if matches!(redirect, Some(SpellStackToGraveyardReplacement::Hand))
+            && self.recast_looks_free(link.entry)
+        {
+            return CounterWorth::NoGain;
+        }
+
+        // From here a doomed target is priced as if it would resolve: the
+        // counter already aimed at it may fail, or leaves its owner the card.
+        let changes: Vec<(&StackLink<'_>, Fate)> =
+            if link.aims.as_ref().is_some_and(|aims| !aims.is_empty()) {
+                let standing = resolving(&self.links, |at, counters| {
+                    at == index || counters.is_empty()
+                });
+                let without = resolving(&self.links, |at, counters| {
+                    at != index
+                        && (counters.is_empty()
+                            || self.only_payment_is_left(at, counters, &standing))
+                });
+                self.links
+                    .iter()
+                    .zip(standing.into_iter().zip(without))
+                    .filter_map(|(link, resolves)| match resolves {
+                        (true, false) => Some((link, Fate::Leaves)),
+                        (false, true) => Some((link, Fate::Resolves)),
+                        (true, true) | (false, false) => None,
+                    })
+                    .collect()
+            } else {
+                vec![(link, Fate::Leaves)]
+            };
+
+        let mut net = 0.0;
+        let mut stops = false;
+        let mut protects = false;
+        for (changed, fate) in changes {
+            let ours = self.is_ours(changed.entry);
+            let value = self.link_value(changed, ours);
+            match (ours, fate) {
+                (true, Fate::Resolves) => {
+                    protects = true;
+                    net += value;
+                }
+                (true, Fate::Leaves) => net -= value,
+                (false, Fate::Resolves) => net -= value,
+                (false, Fate::Leaves) => {
+                    // A counter is worth stopping only for what it stops, which
+                    // the other changes hold: the card it draws is no reason.
+                    stops |= !chain_has_effect(changed.entry, is_counter);
+                    net += value;
+                }
+            }
+        }
+        if net >= 0.0 && protects {
+            CounterWorth::Protects(net.min(MAX_SPELL_IMPACT))
+        } else if net >= 0.0 && stops {
+            CounterWorth::Stops(net.min(MAX_SPELL_IMPACT))
+        } else if self.only_answers_gifts(link) {
+            CounterWorth::NoGain
+        } else {
+            CounterWorth::Nothing
+        }
+    }
+
+    /// Whether `link` does nothing but counter spells whose resolving would do
+    /// nothing to or for the AI's side.
+    fn only_answers_gifts(&self, link: &StackLink<'_>) -> bool {
+        let lone_counter =
+            link.entry
+                .ability()
+                .is_some_and(|root| match collect_resolved_abilities(root)[..] {
+                    [node] => is_counter(&node.effect),
+                    _ => false,
+                });
+        lone_counter
+            && link.aims.as_ref().is_some_and(|aims| {
+                !aims.is_empty()
+                    && aims.iter().all(|&aim| {
+                        self.links
+                            .iter()
+                            .any(|below| below.entry.id == aim && self.is_gift(below.entry))
+                    })
+            })
+    }
+
+    /// An opponent's permanent spell that, once in play, only makes mana for its
+    /// controller or has no text at all, such as Llanowar Elves.
+    fn is_gift(&self, entry: &StackEntry) -> bool {
+        !self.is_ours(entry)
+            && matches!(entry.kind, StackEntryKind::Spell { ability: None, .. })
+            && self.state.objects.get(&entry.id).is_some_and(|spell| {
+                spell
+                    .card_types
+                    .core_types
+                    .iter()
+                    .any(|core_type| core_type.is_permanent_type())
+                    && spell.parse_warnings.is_empty()
+                    && spell.trigger_definitions.is_empty()
+                    && spell.static_definitions.is_empty()
+                    && spell.replacement_definitions.is_empty()
+                    && spell.abilities.iter().all(only_makes_mana)
+                    && !spell_has_effective_keywords(self.state, entry.id)
+            })
+    }
+
+    /// Whether a counter that returns `entry`'s spell to its owner's hand lets
+    /// that opponent cast it again now for nothing, as with Remand on a Mox. The
+    /// restrictions read here are not all there are, so this may weigh a
+    /// candidate but not forbid it.
+    fn recast_looks_free(&self, entry: &StackEntry) -> bool {
+        let StackEntryKind::Spell {
+            casting_variant: CastingVariant::Normal,
+            actual_mana_spent: 0,
+            ..
+        } = &entry.kind
+        else {
+            return false;
+        };
+        let Some(spell) = self.state.objects.get(&entry.id) else {
+            return false;
+        };
+        let owner = spell.owner;
+        spell.cast_from_zone == Some(Zone::Hand)
+            && matches!(&spell.mana_cost, ManaCost::Cost { shards, generic: 0 } if shards.is_empty())
+            // CR 118.8d: a kicker leaves the mana cost at {0}, and the stack entry
+            // of a permanent spell does not record it.
+            && spell.additional_cost.is_none()
+            && spell.casting_restrictions.is_empty()
+            && spell.is_represented_by_a_card()
+            && owner == stack_object_controller(self.state, entry)
+            && players::is_opponent(self.state, self.ai, owner)
+            && self.state.restrictions.is_empty()
+            && ![
+                StaticModeKind::CantCastFrom,
+                StaticModeKind::CantBeCast,
+                StaticModeKind::CantCastDuring,
+                StaticModeKind::PerTurnCastLimit,
+                StaticModeKind::ImposeAdditionalCost,
+                StaticModeKind::ModifyCost,
+            ]
+            .into_iter()
+            .any(|kind| static_kind_present(self.state, kind))
+            && ((matches!(
+                self.state.phase,
+                Phase::PreCombatMain | Phase::PostCombatMain
+            ) && players::is_turn_player(self.state, owner))
+                || !spell_confined_to_sorcery_timing(self.state, owner, entry.id))
+            && spell_can_be_countered(self.state, entry.id)
+    }
+
+    /// Whether the AI's counter leaves the entry at `at`, one of ours, under
+    /// nothing but counters its controller can pay for. `counters` are the ones
+    /// still aimed at it, and one that would have resolved in `standing` must be
+    /// gone: paying alone is no gain from the AI's counter.
+    fn only_payment_is_left(&self, at: usize, counters: &[usize], standing: &[bool]) -> bool {
+        let entry = self.links[at].entry;
+        self.is_ours(entry)
+            && counters
+                .iter()
+                .all(|&counter| self.links[counter].is_payable_counter())
+            && (0..at).any(|above| {
+                standing[above]
+                    && self.links[above].is_aimed_at(entry.id)
+                    && !counters.contains(&above)
+            })
+    }
+
+    /// CR 102.3 + CR 112.2: teammates' stack objects and spells the AI's side
+    /// took control of are ours.
+    fn is_ours(&self, entry: &StackEntry) -> bool {
+        !players::is_opponent(
+            self.state,
+            self.ai,
+            stack_object_controller(self.state, entry),
+        )
+    }
+
+    /// Whether a counter that puts `entry`'s spell into its owner's hand gives
+    /// the AI's side the card. CR 707.10a: a copy ceases to exist there.
+    fn returns_to_our_hand(&self, entry: &StackEntry) -> bool {
+        let StackEntryKind::Spell {
+            casting_variant, ..
+        } = &entry.kind
+        else {
+            return false;
+        };
+        !casting_variant.exiles_when_leaving_stack_for_any_reason()
+            && self.state.objects.get(&entry.id).is_some_and(|spell| {
+                spell.is_represented_by_a_card()
+                    && !players::is_opponent(self.state, self.ai, spell.owner)
+            })
+    }
+
+    /// The counter that will counter `target`: the topmost one that resolves and
+    /// is aimed at it.
+    fn first_counter(&self, target: ObjectId) -> Option<&StackLink<'a>> {
+        self.links
+            .iter()
+            .zip(&self.resolves)
+            .find(|(link, resolves)| **resolves && link.is_aimed_at(target))
+            .map(|(first, _)| first)
+    }
+
+    /// What `link` resolving is worth to its side. What a counter stops is in
+    /// the walk, so the counter itself is worth only its other nodes. With its
+    /// targets unknown, ours is priced as any spell and a rival's as no threat.
+    fn link_value(&self, link: &StackLink<'_>, ours: bool) -> f64 {
+        match link.aims {
+            Some(_) => link
+                .entry
+                .ability()
+                .map(collect_resolved_abilities)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|node| !is_counter(&node.effect))
+                .map(|node| effect_impact(self.state, node))
+                .sum(),
+            None if !ours && chain_has_effect(link.entry, is_counter) => 0.0,
+            None => assess_spell_impact(self.state, link.entry),
+        }
+    }
+}
+
+/// A mana ability with nothing beside the mana.
+fn only_makes_mana(ability: &AbilityDefinition) -> bool {
+    is_mana_ability(ability)
+        && matches!(*ability.effect, Effect::Mana { target: None, .. })
+        && ability.sub_ability.is_none()
+        && ability.else_ability.is_none()
+}
+
+/// Whether each of `links`, top of the stack first, resolves. `judge` answers
+/// for one entry, given its index and those of the resolving counters aimed at
+/// it.
+fn resolving(links: &[StackLink<'_>], judge: impl Fn(usize, &[usize]) -> bool) -> Vec<bool> {
+    let mut counters: HashMap<ObjectId, Vec<usize>> = HashMap::new();
+    links
+        .iter()
+        .enumerate()
+        .map(|(at, link)| {
+            let aimed_here = counters.get(&link.entry.id).map_or(&[][..], Vec::as_slice);
+            let resolves = judge(at, aimed_here);
+            if resolves {
+                for &aim in link.aims.iter().flatten() {
+                    counters.entry(aim).or_default().push(at);
+                }
+            }
+            resolves
+        })
+        .collect()
+}
+
+/// CR 117.3b + CR 117.4: only the top of the stack resolves before the AI next
+/// has priority. Whether `top` is sure to leave the AI able to counter then: a
+/// closed list, so an entry with no ability or any other effect answers no.
+fn leaves_later_counters_castable(top: &StackEntry) -> bool {
+    top.ability().is_some_and(|root| {
+        collect_resolved_abilities(root).into_iter().all(|node| {
+            matches!(
+                node.effect,
+                Effect::Counter {
+                    source_rider: None,
+                    ..
+                } | Effect::Draw { .. }
+                    | Effect::Scry { .. }
+                    | Effect::GainLife { .. }
+            )
+        })
+    })
+}
+
+/// When the AI is casting a counter spell, score the target stack entry by what
+/// countering it changes ([`CounterForecast`]). Returns 0.0 if the pending spell
+/// is not a counter.
+fn score_counter_target_value(
+    ctx: &PolicyContext<'_>,
+    target_id: ObjectId,
+    stack: &mut StackForecast<'_>,
+) -> f64 {
+    // Only applies when the AI's pending spell has a Counter effect
+    let Some(redirect) = ctx.effects().into_iter().find_map(|effect| match effect {
+        Effect::Counter {
+            countered_spell_zone,
+            ..
+        } => Some(countered_spell_zone.as_ref()),
+        _ => None,
+    }) else {
+        return 0.0;
+    };
 
     // Find the stack entry being targeted
     let Some(entry) = ctx.state.stack.iter().find(|e| e.id == target_id) else {
         return 0.0;
     };
 
-    // Not a legitimate counter target: countering your own spell is almost always
-    // wrong, and so is countering a rival's counter that is aimed at a third
-    // player's spell — that resolves someone else's fight at the AI's expense.
-    if entry.controller == ctx.ai_player
-        || matches!(
-            foreign_counter_target_of_ai(ctx.state, entry, ctx.ai_player),
-            Some(worth) if worth <= 0.0
-        )
-    {
-        return -10.0;
-    }
-
-    let mut score = assess_spell_impact(ctx.state, entry);
+    let mut score = match CounterForecast::for_decision(stack, ctx).worth(target_id, redirect) {
+        CounterWorth::NoGain | CounterWorth::Nothing => return -10.0,
+        // Saving a counter for a better threat is no reason to lose the spell.
+        CounterWorth::Protects(value) => return value,
+        CounterWorth::Stops(value) => value,
+    };
 
     // Last-counter reservation: if this is the AI's only counterspell, penalize
     // spending it on low-impact targets. Save it for something that matters.
@@ -283,10 +763,11 @@ fn score_counter_target_value(ctx: &PolicyContext<'_>, target_id: ObjectId) -> f
 /// creature and the pump spell (2-for-1).
 fn score_pump_response(
     ctx: &PolicyContext<'_>,
+    position: usize,
     target_id: ObjectId,
     stack: &mut StackForecast<'_>,
 ) -> f64 {
-    if is_spell_beneficial(ctx) {
+    if helps_target(ctx, position, target_id) {
         return 0.0;
     }
 
@@ -328,30 +809,7 @@ pub(crate) fn assess_spell_impact(state: &GameState, entry: &StackEntry) -> f64 
                 .map(collect_resolved_abilities)
                 .unwrap_or_default();
             for ability in abilities {
-                score += match &ability.effect {
-                    Effect::ExtraTurn { count, .. } => {
-                        engine::game::quantity::resolve_quantity_with_targets(state, count, ability)
-                            .max(0) as f64
-                            * 5.0
-                    }
-                    // CR 608.2c: a selected-object library move (Chaos Warp)
-                    // moves its declared target, not a population.
-                    effect if is_selected_object_library_move(effect) => 0.0,
-                    Effect::DestroyAll { .. }
-                    | Effect::DamageAll { .. }
-                    | Effect::ChangeZoneAll { .. } => 4.0,
-                    Effect::GainControl { .. } | Effect::GainControlAll { .. } => 2.5,
-                    Effect::Destroy { .. } | Effect::Fight { .. } => 1.5,
-                    Effect::Counter { .. } => 1.5,
-                    Effect::Draw {
-                        count: QuantityExpr::Fixed { value },
-                        ..
-                    } => *value as f64 * 1.5,
-                    Effect::DealDamage { .. } => 1.0,
-                    Effect::SearchLibrary { .. } => 1.0,
-                    Effect::Token { .. } => 0.5,
-                    _ => 0.0,
-                };
+                score += effect_impact(state, ability);
             }
 
             // Creature spells: factor in the creature's board value
@@ -360,7 +818,7 @@ pub(crate) fn assess_spell_impact(state: &GameState, entry: &StackEntry) -> f64 
                 score += creature_value * 0.3;
             }
 
-            score.min(8.0)
+            score.min(MAX_SPELL_IMPACT)
         }
         // Activated/triggered abilities: moderate value — they're free to re-trigger.
         // KeywordAction (Crew/Equip/Saddle/Station) is similarly low-value to counter:
@@ -373,6 +831,31 @@ pub(crate) fn assess_spell_impact(state: &GameState, entry: &StackEntry) -> f64 
         // incentive applies. This function values COUNTER TARGETS, so an entry
         // that can never be one is worth nothing to it.
         StackEntryKind::CombatDamage { .. } => 0.0,
+    }
+}
+
+/// What one node of a spell adds to its [`assess_spell_impact`].
+fn effect_impact(state: &GameState, node: &ResolvedAbility) -> f64 {
+    match &node.effect {
+        Effect::ExtraTurn { count, .. } => {
+            engine::game::quantity::resolve_quantity_with_targets(state, count, node).max(0) as f64
+                * 5.0
+        }
+        // CR 608.2c: a selected-object library move (Chaos Warp)
+        // moves its declared target, not a population.
+        effect if is_selected_object_library_move(effect) => 0.0,
+        Effect::DestroyAll { .. } | Effect::DamageAll { .. } | Effect::ChangeZoneAll { .. } => 4.0,
+        Effect::GainControl { .. } | Effect::GainControlAll { .. } => 2.5,
+        Effect::Destroy { .. } | Effect::Fight { .. } => 1.5,
+        Effect::Counter { .. } => 1.5,
+        Effect::Draw {
+            count: QuantityExpr::Fixed { value },
+            ..
+        } => *value as f64 * 1.5,
+        Effect::DealDamage { .. } => 1.0,
+        Effect::SearchLibrary { .. } => 1.0,
+        Effect::Token { .. } => 0.5,
+        _ => 0.0,
     }
 }
 
@@ -500,7 +983,7 @@ fn is_pump(effect: &Effect) -> bool {
     matches!(effect, Effect::Pump { .. } | Effect::DoublePT { .. })
 }
 
-/// The effect [`foreign_counter_target_of_ai`] reads.
+/// The effect [`CounterForecast`] walks.
 fn is_counter(effect: &Effect) -> bool {
     matches!(effect, Effect::Counter { .. })
 }
@@ -679,7 +1162,9 @@ mod tests {
         super::will_target_die_from_stack(&mut StackForecast::new(state), target)
     }
 
-    use crate::config::AiConfig;
+    use crate::config::{create_config_for_players, AiConfig, AiDifficulty, Platform};
+    use crate::search::{choose_action, score_candidates};
+    use crate::tactical_gate::{gate_candidates, NO_GAIN_COUNTER_PENALTY};
     use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
     use engine::game::scenario::{GameScenario, P0, P1};
     use engine::game::zones::create_object;
@@ -692,9 +1177,20 @@ mod tests {
         TargetSelectionSlot, WaitingFor,
     };
     use engine::types::identifiers::{CardId, ObjectId};
-    use engine::types::mana::ManaCost;
+    use engine::types::mana::{ManaColor, ManaCost};
     use engine::types::player::PlayerId;
     use engine::types::zones::Zone;
+    use rand::rngs::SmallRng;
+    use rand::SeedableRng;
+
+    /// What a plain counter of `target` is worth to `ai`.
+    fn counter_worth(state: &GameState, target: ObjectId, ai: PlayerId) -> CounterWorth {
+        CounterForecast::new(&mut StackForecast::new(state), ai, None).worth(target, None)
+    }
+
+    fn protects(worth: CounterWorth) -> bool {
+        matches!(worth, CounterWorth::Protects(value) if value > 0.0)
+    }
 
     fn make_state() -> GameState {
         let mut state = GameState::new_two_player(42);
@@ -1521,7 +2017,7 @@ mod tests {
         );
         assert!(has_pending_removal(state, bear_spell));
         assert!(will_target_die_from_stack(state, bear_spell));
-        assert!(foreign_counter_target_of_ai(state, &entry, P0).is_some_and(|worth| worth > 0.0));
+        assert!(protects(counter_worth(state, entry.id, P0)));
     }
 
     #[test]
@@ -1816,16 +2312,15 @@ mod tests {
                 PlayerId(0),
             )));
             let id = push_chain(state, PlayerId(0), root);
-            let entry = state.stack.iter().find(|e| e.id == id).cloned().unwrap();
-            let worth = foreign_counter_target_of_ai(state, &entry, PlayerId(1));
+            let worth = counter_worth(state, id, PlayerId(1));
             state.stack.pop_back();
             worth
         };
         assert!(
-            worth(&mut state, ai_spell).is_some_and(|worth| worth > 0.0),
+            protects(worth(&mut state, ai_spell)),
             "reach guard: a counter node aimed at the AI's spell is read"
         );
-        assert_eq!(worth(&mut state, rival_spell), Some(0.0));
+        assert_eq!(worth(&mut state, rival_spell), CounterWorth::Nothing);
     }
 
     #[test]
@@ -1848,14 +2343,6 @@ mod tests {
                 PlayerId(0),
             ),
         );
-        let counter_entry = |state: &GameState| {
-            state
-                .stack
-                .iter()
-                .find(|e| e.id == counter)
-                .cloned()
-                .unwrap()
-        };
         assert!(
             has_pending_removal(&state, spell),
             "control: above the spell"
@@ -1865,8 +2352,7 @@ mod tests {
             "control: above the spell"
         );
         assert!(
-            foreign_counter_target_of_ai(&state, &counter_entry(&state), PlayerId(1))
-                .is_some_and(|worth| worth > 0.0),
+            protects(counter_worth(&state, counter, PlayerId(1))),
             "control: above the spell"
         );
         state.stack.swap(0, 1);
@@ -1878,8 +2364,8 @@ mod tests {
         assert!(!has_pending_removal(&state, spell));
         assert!(!will_target_die_from_stack(&state, spell));
         assert_eq!(
-            foreign_counter_target_of_ai(&state, &counter_entry(&state), PlayerId(1)),
-            Some(0.0)
+            counter_worth(&state, counter, PlayerId(1)),
+            CounterWorth::Nothing
         );
     }
 
@@ -1965,7 +2451,7 @@ mod tests {
             entry.ability().is_some_and(|root| root.targets.is_empty()),
             "reach guard: the trigger declares no target"
         );
-        assert!(foreign_counter_target_of_ai(state, entry, P1).is_some_and(|worth| worth > 0.0));
+        assert!(protects(counter_worth(state, entry.id, P1)));
         assert!(has_pending_removal(state, bear));
     }
 
@@ -2193,9 +2679,12 @@ mod tests {
             state.objects[&bears].zone == Zone::Graveyard,
             predicted_death
         );
-        assert!(!state.counter_added_this_turn.iter().any(|record| {
-            record.object_id == bears && record.counter_type == CounterType::Minus1Minus1
-        }));
+        assert!(
+            !state.counter_added_this_turn.entries().iter().any(|entry| {
+                entry.record.object_id == bears
+                    && entry.record.counter_type == CounterType::Minus1Minus1
+            })
+        );
     }
 
     fn darksteel_myr(scenario: &mut GameScenario) -> ObjectId {
@@ -2273,10 +2762,11 @@ mod tests {
                 assert_eq!(state.objects[&myr].zone, Zone::Graveyard);
                 assert!(state
                     .counter_added_this_turn
+                    .entries()
                     .iter()
-                    .any(|record| record.object_id == myr
-                        && record.counter_type == CounterType::Minus1Minus1
-                        && record.count == 2));
+                    .any(|entry| entry.record.object_id == myr
+                        && entry.record.counter_type == CounterType::Minus1Minus1
+                        && entry.record.count == 2));
             } else {
                 assert_eq!(state.objects[&myr].zone, Zone::Battlefield);
                 assert_eq!(state.objects[&myr].damage_marked(Reader::Outside), 2);
@@ -2375,10 +2865,11 @@ mod tests {
             assert_eq!(
                 state
                     .counter_added_this_turn
+                    .entries()
                     .iter()
-                    .any(|record| record.object_id == myr
-                        && record.counter_type == CounterType::Minus1Minus1
-                        && record.count == 1),
+                    .any(|entry| entry.record.object_id == myr
+                        && entry.record.counter_type == CounterType::Minus1Minus1
+                        && entry.record.count == 1),
                 infect
             );
             if !infect {
@@ -2600,11 +3091,13 @@ mod tests {
             assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
             let counters: u32 = state
                 .counter_added_this_turn
+                .entries()
                 .iter()
-                .filter(|record| {
-                    record.object_id == myr && record.counter_type == CounterType::Minus1Minus1
+                .filter(|entry| {
+                    entry.record.object_id == myr
+                        && entry.record.counter_type == CounterType::Minus1Minus1
                 })
-                .map(|record| record.count)
+                .map(|entry| entry.counters_placed())
                 .sum();
             let expected_death = expected_counters > 0;
             let died = state.objects[&myr].zone == Zone::Graveyard;
@@ -2691,13 +3184,13 @@ mod tests {
                     .any(|reach| acts_on(reach, spell)),
                 "reach guard: the counter acts on the spell"
             );
-            let worth = foreign_counter_target_of_ai(state, entry, P0);
+            let worth = counter_worth(state, entry.id, P0);
             if uncounterable {
                 assert!(!will_target_die_from_stack(state, spell));
-                assert_eq!(worth, Some(0.0));
+                assert_eq!(worth, CounterWorth::Nothing);
             } else {
                 assert!(will_target_die_from_stack(state, spell), "control");
-                assert!(worth.is_some_and(|worth| worth > 0.0), "control");
+                assert!(protects(worth), "control");
             }
         }
     }
@@ -2724,7 +3217,7 @@ mod tests {
             cast_facts: None,
             search_depth: crate::policies::context::SearchDepth::Root,
         };
-        score_pump_response(&ctx, target, &mut StackForecast::new(state))
+        score_pump_response(&ctx, 0, target, &mut StackForecast::new(state))
     }
 
     #[test]
@@ -3034,49 +3527,27 @@ mod tests {
             ),
         );
         let landfall = with_landfall_triggers(&state, PlayerId(0));
-        let entry_in = |state: &GameState| {
-            state
-                .stack
-                .iter()
-                .find(|e| e.id == counter)
-                .cloned()
-                .expect("the counter")
-        };
-        let entry = entry_in(&state);
         let (worth, builds) =
-            reading_with_reach_count(|| foreign_counter_target_of_ai(&state, &entry, PlayerId(1)));
+            reading_with_reach_count(|| counter_worth(&state, counter, PlayerId(1)));
         assert!(
-            worth.is_some_and(|worth| worth > 0.0),
+            protects(worth),
             "reach guard: the counter is aimed at the AI's spell"
         );
         assert_eq!(builds, 1);
-        let entry = entry_in(&landfall);
         assert_eq!(
-            reading_with_reach_count(|| foreign_counter_target_of_ai(
-                &landfall,
-                &entry,
-                PlayerId(1)
-            )),
-            (worth, 1)
+            reading_with_reach_count(|| counter_worth(&landfall, counter, PlayerId(1))),
+            (worth, 1),
+            "one build for the counter and none for the triggers"
         );
-        let triggers: Vec<StackEntry> = landfall
-            .stack
-            .iter()
-            .filter(|e| matches!(e.kind, StackEntryKind::TriggeredAbility { .. }))
-            .cloned()
-            .collect();
-        assert_eq!(triggers.len(), 3, "reach guard: three landfall triggers");
-        for trigger in &triggers {
-            assert_eq!(
-                reading_with_reach_count(|| foreign_counter_target_of_ai(
-                    &landfall,
-                    trigger,
-                    PlayerId(1)
-                )),
-                (None, 0),
-                "a trigger without a counter is no counter, and its reach is not read"
-            );
-        }
+        assert_eq!(
+            landfall
+                .stack
+                .iter()
+                .filter(|e| matches!(e.kind, StackEntryKind::TriggeredAbility { .. }))
+                .count(),
+            3,
+            "reach guard: three landfall triggers"
+        );
     }
 
     /// P1 casts a pump with damage below it, both aimed at P0's 2/2 creature.
@@ -3201,5 +3672,1386 @@ mod tests {
             assert_eq!(removal_step(effect), step, "{name}");
             assert_eq!(removes_or_damages(effect), step.is_some(), "{name}");
         }
+    }
+
+    const COUNTERSPELL: &str = CANCEL;
+    const REMAND: &str = "Counter target spell. If that spell is countered this way, put it into its owner's hand instead of into that player's graveyard.\nDraw a card.";
+    const DISMISS: &str = "Counter target spell.\nDraw a card.";
+    const NEGATE: &str = "Counter target noncreature spell.";
+    const ESSENCE_SCATTER: &str = "Counter target creature spell.";
+    const MANA_LEAK: &str = "Counter target spell unless its controller pays {3}.";
+    const TOLARIAN_TERROR: &str = "This spell costs {1} less to cast for each instant and sorcery card in your graveyard.\nWard {2} (Whenever this creature becomes the target of a spell or ability an opponent controls, counter it unless that player pays {2}.)";
+    const MENTAL_MISSTEP: &str =
+        "({U/P} can be paid with either {U} or 2 life.)\nCounter target spell with mana value 1.";
+    const FORCE_OF_WILL: &str = "You may pay 1 life and exile a blue card from your hand rather than pay this spell's mana cost.\nCounter target spell.";
+    const VEIL_OF_SUMMER: &str = "Draw a card if an opponent has cast a blue or black spell this turn. Spells you control can't be countered this turn. You and permanents you control gain hexproof from blue and from black until end of turn. (You and they can't be the targets of blue or black spells or abilities your opponents control.)";
+    const MURDER: &str = "Destroy target creature.";
+    const CRATERHOOF_BEHEMOTH: &str = "Haste\nWhen this creature enters, creatures you control gain trample and get +X/+X until end of turn, where X is the number of creatures you control.";
+    const BRIARPACK_ALPHA: &str = "Flash (You may cast this spell any time you could cast an instant.)\nWhen this creature enters, target creature gets +2/+2 until end of turn.";
+    const LLANOWAR_ELVES: &str = "{T}: Add {G}.";
+    const LEYLINE_OF_THE_VOID: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nIf a card would be put into an opponent's graveyard from anywhere, exile it instead.";
+
+    const P2: PlayerId = PlayerId(2);
+    const P3: PlayerId = PlayerId(3);
+
+    /// P0's main phase, with lands for every seat to cast whatever it holds.
+    fn stack_fight(
+        format: engine::types::format::FormatConfig,
+        seats: u8,
+    ) -> engine::game::scenario::GameScenario {
+        let lands: Vec<_> = (0..seats)
+            .flat_map(|seat| {
+                [
+                    (PlayerId(seat), ManaColor::Blue, 12),
+                    (PlayerId(seat), ManaColor::Black, 3),
+                    (PlayerId(seat), ManaColor::Green, 6),
+                ]
+            })
+            .collect();
+        lean_fight(format, seats, &lands)
+    }
+
+    /// P0's main phase, with only the basic lands listed.
+    fn lean_fight(
+        format: engine::types::format::FormatConfig,
+        seats: u8,
+        lands: &[(PlayerId, ManaColor, usize)],
+    ) -> engine::game::scenario::GameScenario {
+        let mut scenario = GameScenario::new_with_format(format, seats, 42);
+        scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+        for &(seat, color, count) in lands {
+            for _ in 0..count {
+                scenario.add_basic_land(seat, color);
+            }
+        }
+        for seat in 0..seats {
+            scenario.with_library_top(PlayerId(seat), &["Plains"; 5]);
+        }
+        scenario
+    }
+
+    fn free_for_all(seats: u8) -> engine::game::scenario::GameScenario {
+        stack_fight(engine::types::format::FormatConfig::free_for_all(), seats)
+    }
+
+    fn instant(
+        scenario: &mut GameScenario,
+        player: PlayerId,
+        name: &str,
+        cost: &str,
+        text: &str,
+    ) -> ObjectId {
+        scenario
+            .add_spell_to_hand_from_oracle(player, name, true, text)
+            .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost(cost))
+            .id()
+    }
+
+    fn creature_card(
+        scenario: &mut GameScenario,
+        player: PlayerId,
+        (name, cost, power, toughness, text): (&str, &str, i32, i32, &str),
+    ) -> ObjectId {
+        scenario
+            .add_creature_to_hand_from_oracle(player, name, power, toughness, text)
+            .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost(cost))
+            .id()
+    }
+
+    const CRATERHOOF: (&str, &str, i32, i32, &str) = (
+        "Craterhoof Behemoth",
+        "{5}{G}{G}{G}",
+        5,
+        5,
+        CRATERHOOF_BEHEMOTH,
+    );
+    const CRAW_WURM: (&str, &str, i32, i32, &str) = ("Craw Wurm", "{4}{G}{G}", 6, 4, "");
+    const ELVES: (&str, &str, i32, i32, &str) = ("Llanowar Elves", "{G}", 1, 1, LLANOWAR_ELVES);
+
+    /// A runner on turn 5, where the turn-phase activation is 1.0.
+    fn fight_runner(scenario: GameScenario) -> engine::game::scenario::GameRunner {
+        let mut runner = scenario.build();
+        runner.state_mut().turn_number = 5;
+        runner
+    }
+
+    fn pass_to(runner: &mut engine::game::scenario::GameRunner, player: PlayerId) {
+        let depth = runner.state().stack.len();
+        for _ in 0..8 {
+            if runner.state().waiting_for == (WaitingFor::Priority { player }) {
+                break;
+            }
+            runner.act(GameAction::PassPriority).expect("pass priority");
+        }
+        assert_eq!(
+            (
+                runner.state().waiting_for.clone(),
+                runner.state().stack.len()
+            ),
+            (WaitingFor::Priority { player }, depth),
+            "reach guard: {player:?} has priority over the same stack"
+        );
+    }
+
+    /// `player` gets priority by the other seats passing and casts `spell`.
+    fn cast_onto(
+        runner: &mut engine::game::scenario::GameRunner,
+        player: PlayerId,
+        spell: ObjectId,
+        target: Option<ObjectId>,
+    ) {
+        pass_to(runner, player);
+        let cast = runner.cast(spell).decline_optional();
+        match target {
+            Some(target) => cast.target_object(target).commit(),
+            None => cast.commit(),
+        };
+        assert_eq!(
+            top_spell(runner).id,
+            spell,
+            "reach guard: no other spell is above it"
+        );
+    }
+
+    /// The topmost spell. Triggers of its cast may be above it.
+    fn top_spell(runner: &engine::game::scenario::GameRunner) -> &StackEntry {
+        runner
+            .state()
+            .stack
+            .iter()
+            .rev()
+            .find(|entry| matches!(entry.kind, StackEntryKind::Spell { .. }))
+            .expect("a spell is on the stack")
+    }
+
+    /// [`cast_onto`] for Mental Misstep, whose Phyrexian mana the cast driver
+    /// does not pay.
+    fn cast_misstep(
+        runner: &mut engine::game::scenario::GameRunner,
+        player: PlayerId,
+        misstep: ObjectId,
+        target: ObjectId,
+    ) {
+        pass_to(runner, player);
+        let card_id = runner.state().objects[&misstep].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: misstep,
+                card_id,
+                targets: Vec::new(),
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            })
+            .expect("announce Mental Misstep");
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ) {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(target)),
+                })
+                .expect("target the spell");
+        }
+        runner
+            .act(GameAction::SubmitPhyrexianChoices {
+                choices: vec![engine::types::game_state::ShardChoice::PayMana],
+            })
+            .expect("pay {U}");
+        let top = top_spell(runner);
+        assert_eq!(top.id, misstep, "reach guard: no other spell is above it");
+        assert_eq!(
+            top.ability().map(|root| root.targets.clone()),
+            Some(vec![TargetRef::Object(target)]),
+            "reach guard: it is aimed at the spell"
+        );
+    }
+
+    /// The registry's `policy` delta for `candidate`.
+    fn registry_delta(
+        state: &GameState,
+        ai: PlayerId,
+        decision: &AiDecisionContext,
+        candidate: &CandidateAction,
+        policy: PolicyId,
+    ) -> f64 {
+        let config = AiConfig::default();
+        let verdict = crate::policies::registry::PolicyRegistry::shared()
+            .verdicts(&PolicyContext {
+                state,
+                decision,
+                candidate,
+                ai_player: ai,
+                config: &config,
+                context: &crate::context::AiContext::empty(&config.weights),
+                cast_facts: None,
+                search_depth: crate::policies::context::SearchDepth::Root,
+            })
+            .into_iter()
+            .find_map(|(id, verdict)| (id == policy).then_some(verdict));
+        match verdict {
+            Some(PolicyVerdict::Score { delta, .. }) => delta,
+            _ => panic!("{policy:?} must score {:?}", candidate.action),
+        }
+    }
+
+    /// The timing score of `ai` casting `counter` now, from the engine's own
+    /// candidate.
+    fn counter_cast_score(
+        runner: &mut engine::game::scenario::GameRunner,
+        ai: PlayerId,
+        counter: ObjectId,
+    ) -> f64 {
+        pass_to(runner, ai);
+        let state = runner.state();
+        let decision = engine::ai_support::build_decision_context(state);
+        let candidate = decision
+            .candidates
+            .iter()
+            .find(|c| {
+                matches!(c.action, GameAction::CastSpell { object_id, .. } if object_id == counter)
+            })
+            .expect("reach guard: the engine offers the counter");
+        registry_delta(state, ai, &decision, candidate, PolicyId::EffectTiming)
+    }
+
+    /// [`counter_cast_score`] on a copy of the game, which leaves priority where
+    /// it is.
+    fn score_if_cast_now(
+        runner: &engine::game::scenario::GameRunner,
+        ai: PlayerId,
+        counter: ObjectId,
+    ) -> f64 {
+        let mut copy = engine::game::scenario::GameRunner::from_state(runner.state().clone());
+        counter_cast_score(&mut copy, ai, counter)
+    }
+
+    /// The stack score of each target the engine offers `ai` for `counter`.
+    fn counter_target_scores(
+        runner: &mut engine::game::scenario::GameRunner,
+        ai: PlayerId,
+        counter: ObjectId,
+    ) -> HashMap<ObjectId, f64> {
+        pass_to(runner, ai);
+        let card_id = runner.state().objects[&counter].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: counter,
+                card_id,
+                targets: Vec::new(),
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            })
+            .expect("announce the counter");
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::TargetSelection { player, .. } if player == ai),
+            "reach guard: the counter chooses its target"
+        );
+        let decision = engine::ai_support::build_decision_context(state);
+        decision
+            .candidates
+            .iter()
+            .filter_map(|candidate| match candidate.action {
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(id)),
+                } => Some((
+                    id,
+                    registry_delta(state, ai, &decision, candidate, PolicyId::StackAwareness),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The timing score of holding a counter that has nothing worth hitting.
+    fn hold_value() -> f64 {
+        -0.6 * AiConfig::default().profile.interaction_patience
+    }
+
+    #[test]
+    fn a_doomed_spell_draws_no_second_counter() {
+        for answered in [true, false] {
+            let mut scenario = free_for_all(4);
+            let elves = creature_card(&mut scenario, P0, ELVES);
+            let misstep = instant(&mut scenario, P1, "Mental Misstep", "{U/P}", MENTAL_MISSTEP);
+            let counter = instant(&mut scenario, P2, "Counterspell", "{U}{U}", COUNTERSPELL);
+            let mut runner = fight_runner(scenario);
+            cast_onto(&mut runner, P0, elves, None);
+            if answered {
+                cast_misstep(&mut runner, P1, misstep, elves);
+            }
+            let score = counter_cast_score(&mut runner, P2, counter);
+            if answered {
+                assert_eq!(score, hold_value());
+                let targets = counter_target_scores(&mut runner, P2, counter);
+                assert_eq!(targets, HashMap::from([(elves, -10.0), (misstep, -10.0)]));
+            } else {
+                assert!(score > 0.0, "control: uncontested Elves, got {score}");
+                assert!(
+                    (assess_spell_impact(runner.state(), &runner.state().stack[0]) - 1.05).abs()
+                        < 1e-9,
+                    "0.3 mana value and 0.75 body"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn countering_the_counter_that_saves_a_threat_is_worth_the_threat() {
+        let mut scenario = free_for_all(4);
+        let craterhoof = creature_card(&mut scenario, P0, CRATERHOOF);
+        let counterspell = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let force = instant(
+            &mut scenario,
+            P0,
+            "Force of Will",
+            "{3}{U}{U}",
+            FORCE_OF_WILL,
+        );
+        let negate = instant(&mut scenario, P2, "Negate", "{1}{U}", NEGATE);
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, craterhoof, None);
+        cast_onto(&mut runner, P1, counterspell, Some(craterhoof));
+        cast_onto(&mut runner, P0, force, Some(counterspell));
+        let score = counter_cast_score(&mut runner, P2, negate);
+        assert!(score > 0.0, "got {score}");
+        assert_eq!(gate_penalty(&mut runner, P2, negate), 0.0);
+        assert_casts(&mut runner, P2, negate);
+        let targets = counter_target_scores(&mut runner, P2, negate);
+        assert_eq!(targets.len(), 2, "reach guard: both counters are offered");
+        assert!(targets[&force] > 0.0, "{targets:?}");
+        assert_eq!(targets[&counterspell], -10.0);
+    }
+
+    #[test]
+    fn a_teammates_threatened_spell_is_protected() {
+        let mut scenario = stack_fight(engine::types::format::FormatConfig::two_headed_giant(), 4);
+        let craterhoof = creature_card(&mut scenario, P0, CRATERHOOF);
+        let rival = instant(&mut scenario, P2, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let counter = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, craterhoof, None);
+        cast_onto(&mut runner, P2, rival, Some(craterhoof));
+        assert_eq!(gate_penalty(&mut runner, P1, counter), 0.0);
+        let targets = counter_target_scores(&mut runner, P1, counter);
+        assert_eq!(targets.len(), 2, "reach guard: both spells are offered");
+        assert!(targets[&rival] > 0.0, "{targets:?}");
+        assert_eq!(targets[&craterhoof], -10.0);
+    }
+
+    #[test]
+    fn neither_side_of_two_rivals_fight_draws_a_counter() {
+        let mut scenario = free_for_all(3);
+        // Before combat the timing score also adds a flat bonus for clearing a
+        // blocker, which is not the counter's price.
+        scenario.at_phase(engine::types::phase::Phase::PostCombatMain);
+        let bears = scenario.add_creature(P2, "Grizzly Bears", 2, 2).id();
+        let murder = instant(&mut scenario, P0, "Murder", "{1}{B}{B}", MURDER);
+        let counterspell = instant(&mut scenario, P2, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let negate = instant(&mut scenario, P1, "Negate", "{1}{U}", NEGATE);
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, murder, Some(bears));
+        cast_onto(&mut runner, P2, counterspell, Some(murder));
+        assert_eq!(counter_cast_score(&mut runner, P1, negate), hold_value());
+        assert_eq!(gate_penalty(&mut runner, P1, negate), 0.0);
+        assert_eq!(
+            (
+                counter_worth(runner.state(), murder, P1),
+                counter_worth(runner.state(), counterspell, P1)
+            ),
+            (CounterWorth::NoGain, CounterWorth::Nothing),
+            "Murder is answered; letting it kill a rival's creature may help"
+        );
+        assert_eq!(
+            counter_target_scores(&mut runner, P1, negate),
+            HashMap::from([(murder, -10.0), (counterspell, -10.0)])
+        );
+    }
+
+    #[test]
+    fn the_unanswered_spell_is_the_one_countered() {
+        let mut scenario = free_for_all(4);
+        let elves = creature_card(&mut scenario, P0, ELVES);
+        let alpha = scenario
+            .add_creature_to_hand_from_oracle(P3, "Briarpack Alpha", 3, 3, BRIARPACK_ALPHA)
+            .flash()
+            .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{3}{G}"))
+            .id();
+        let misstep = instant(&mut scenario, P1, "Mental Misstep", "{U/P}", MENTAL_MISSTEP);
+        let counter = instant(&mut scenario, P2, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, elves, None);
+        cast_onto(&mut runner, P3, alpha, None);
+        cast_misstep(&mut runner, P1, misstep, elves);
+        assert_eq!(gate_penalty(&mut runner, P2, counter), 0.0);
+        let targets = counter_target_scores(&mut runner, P2, counter);
+        assert_eq!(targets.len(), 3, "reach guard: every spell is offered");
+        assert!(targets[&alpha] > 0.0, "{targets:?}");
+        assert_eq!(targets[&elves], -10.0);
+        assert_eq!(targets[&misstep], -10.0);
+    }
+
+    #[test]
+    fn remand_can_take_back_the_ais_own_doomed_spell() {
+        let mut scenario = free_for_all(2);
+        let wurm = creature_card(&mut scenario, P0, CRAW_WURM);
+        let rival = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let remand = instant(&mut scenario, P0, "Remand", "{1}{U}", REMAND);
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, wurm, None);
+        cast_onto(&mut runner, P1, rival, Some(wurm));
+        assert_eq!(gate_penalty(&mut runner, P0, remand), 0.0);
+        let targets = counter_target_scores(&mut runner, P0, remand);
+        assert!(targets[&wurm] > 0.0, "{targets:?}");
+        assert!(
+            targets[&rival] > targets[&wurm],
+            "resolving the Wurm beats taking it back: {targets:?}"
+        );
+    }
+
+    #[test]
+    fn the_ais_own_counter_already_answers_a_threat() {
+        for answered_back in [false, true] {
+            let mut scenario = free_for_all(2);
+            let wurm = creature_card(&mut scenario, P0, CRAW_WURM);
+            let force = instant(
+                &mut scenario,
+                P0,
+                "Force of Will",
+                "{3}{U}{U}",
+                FORCE_OF_WILL,
+            );
+            let first = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+            let second = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+            let mut runner = fight_runner(scenario);
+            cast_onto(&mut runner, P0, wurm, None);
+            cast_onto(&mut runner, P1, first, Some(wurm));
+            if answered_back {
+                cast_onto(&mut runner, P0, force, Some(first));
+            }
+            let score = counter_cast_score(&mut runner, P1, second);
+            assert_eq!(
+                gate_penalty(&mut runner, P1, second),
+                if answered_back {
+                    0.0
+                } else {
+                    NO_GAIN_COUNTER_PENALTY
+                }
+            );
+            if answered_back {
+                assert!(score > 0.0, "control: the Wurm resolves, got {score}");
+            } else {
+                assert_eq!(score, hold_value());
+            }
+        }
+    }
+
+    #[test]
+    fn one_counter_cannot_save_a_spell_from_two() {
+        for rivals in [1, 2] {
+            let mut scenario = free_for_all(2);
+            let wurm = creature_card(&mut scenario, P0, CRAW_WURM);
+            let hostile: Vec<_> = (0..rivals)
+                .map(|_| instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL))
+                .collect();
+            let counter = instant(&mut scenario, P0, "Counterspell", "{U}{U}", COUNTERSPELL);
+            let mut runner = fight_runner(scenario);
+            cast_onto(&mut runner, P0, wurm, None);
+            for rival in hostile {
+                cast_onto(&mut runner, P1, rival, Some(wurm));
+            }
+            let score = counter_cast_score(&mut runner, P0, counter);
+            assert_eq!(gate_penalty(&mut runner, P0, counter), 0.0);
+            if rivals == 1 {
+                assert!(score > 0.0, "control: one counter saves it, got {score}");
+            } else {
+                assert_eq!(score, hold_value());
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_later_counter_adds_depends_on_the_first_one() {
+        // (counters on the Craterhoof in cast order, whether another is worth it)
+        let counterspell = ("Counterspell", "{U}{U}", COUNTERSPELL);
+        let remand = ("Remand", "{1}{U}", REMAND);
+        let dismiss = ("Dismiss", "{2}{U}{U}", DISMISS);
+        for (first_counters, worth_it) in [
+            (vec![dismiss], false),
+            (vec![remand], true),
+            (vec![counterspell, remand], true),
+        ] {
+            let mut scenario = free_for_all(3);
+            let craterhoof = creature_card(&mut scenario, P0, CRATERHOOF);
+            let hostile: Vec<_> = first_counters
+                .iter()
+                .map(|(name, cost, text)| instant(&mut scenario, P1, name, cost, text))
+                .collect();
+            let scatter = instant(
+                &mut scenario,
+                P2,
+                "Essence Scatter",
+                "{1}{U}",
+                ESSENCE_SCATTER,
+            );
+            let mut runner = fight_runner(scenario);
+            cast_onto(&mut runner, P0, craterhoof, None);
+            let unanswered = score_if_cast_now(&runner, P2, scatter);
+            assert!(unanswered > 0.0, "reach guard: a threat, got {unanswered}");
+            for counter in hostile {
+                cast_onto(&mut runner, P1, counter, Some(craterhoof));
+            }
+            let state = runner.state();
+            let top = state.stack.back().expect("the topmost counter");
+            assert!(
+                judged_reaches(state, top, is_counter)
+                    .iter()
+                    .any(|reach| acts_on(reach, craterhoof)),
+                "reach guard: the engine answers what the counter is aimed at"
+            );
+            let score = counter_cast_score(&mut runner, P2, scatter);
+            assert_eq!(gate_penalty(&mut runner, P2, scatter), 0.0);
+            if worth_it {
+                assert_eq!(score, unanswered, "{first_counters:?}");
+            } else {
+                assert_eq!(score, hold_value(), "{first_counters:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_doomed_spell_is_still_a_target_when_the_answer_may_fail() {
+        let mut scenario = free_for_all(2);
+        let craterhoof = creature_card(&mut scenario, P0, CRATERHOOF);
+        let veil = instant(&mut scenario, P0, "Veil of Summer", "{G}", VEIL_OF_SUMMER);
+        let first = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let scatter = instant(
+            &mut scenario,
+            P1,
+            "Essence Scatter",
+            "{1}{U}",
+            ESSENCE_SCATTER,
+        );
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, craterhoof, None);
+        let unanswered = score_if_cast_now(&runner, P1, scatter);
+        assert!(unanswered > 0.0, "reach guard: a threat, got {unanswered}");
+        cast_onto(&mut runner, P1, first, Some(craterhoof));
+        cast_onto(&mut runner, P0, veil, None);
+        assert_eq!(counter_cast_score(&mut runner, P1, scatter), unanswered);
+        assert_eq!(gate_penalty(&mut runner, P1, scatter), 0.0);
+    }
+
+    #[test]
+    fn a_cantrip_counter_is_not_stopped_when_that_frees_a_bigger_threat() {
+        let mut scenario = free_for_all(3);
+        let craterhoof = creature_card(&mut scenario, P0, CRATERHOOF);
+        let dismiss = instant(&mut scenario, P1, "Dismiss", "{2}{U}{U}", DISMISS);
+        let counter = instant(&mut scenario, P2, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, craterhoof, None);
+        cast_onto(&mut runner, P1, dismiss, Some(craterhoof));
+        let targets = counter_target_scores(&mut runner, P2, counter);
+        assert_eq!(targets[&dismiss], -10.0);
+    }
+
+    #[test]
+    fn a_ward_the_ai_can_pay_does_not_doom_its_spell() {
+        let mut scenario = free_for_all(2);
+        scenario.at_phase(engine::types::phase::Phase::PostCombatMain);
+        let terror = scenario
+            .add_creature_from_oracle(P1, "Tolarian Terror", 5, 5, TOLARIAN_TERROR)
+            .id();
+        let murder = instant(&mut scenario, P0, "Murder", "{1}{B}{B}", MURDER);
+        let rival = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let counter = instant(&mut scenario, P0, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let mut runner = fight_runner(scenario);
+        runner.cast(murder).target_object(terror).commit();
+        let ward = runner.state().stack.back().expect("the ward trigger").id;
+        assert!(
+            ward != murder
+                && judged_reaches(
+                    runner.state(),
+                    runner.state().stack.back().expect("the ward trigger"),
+                    is_counter
+                )
+                .iter()
+                .any(|reach| acts_on(reach, murder)),
+            "reach guard: ward is above Murder and aimed at it"
+        );
+        cast_onto(&mut runner, P1, rival, Some(murder));
+        assert_eq!(runner.state().stack.len(), 3, "reach guard");
+        let score = counter_cast_score(&mut runner, P0, counter);
+        let targets = counter_target_scores(&mut runner, P0, counter);
+        assert!(
+            score > 0.0 && targets[&rival] > 0.0,
+            "cast {score}, targets {targets:?}"
+        );
+    }
+
+    #[test]
+    fn a_payable_counter_beside_a_hard_one_does_not_doom_the_ais_spell() {
+        for leak_first in [true, false] {
+            let mut scenario = free_for_all(2);
+            let wurm = creature_card(&mut scenario, P0, CRAW_WURM);
+            let leak = instant(&mut scenario, P1, "Mana Leak", "{1}{U}", MANA_LEAK);
+            let hard = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+            let counter = instant(&mut scenario, P0, "Counterspell", "{U}{U}", COUNTERSPELL);
+            let mut runner = fight_runner(scenario);
+            cast_onto(&mut runner, P0, wurm, None);
+            for rival in if leak_first {
+                [leak, hard]
+            } else {
+                [hard, leak]
+            } {
+                cast_onto(&mut runner, P1, rival, Some(wurm));
+            }
+            let score = counter_cast_score(&mut runner, P0, counter);
+            let targets = counter_target_scores(&mut runner, P0, counter);
+            assert!(
+                score > 0.0 && targets[&hard] > 0.0,
+                "leak first {leak_first}: cast {score}, targets {targets:?}"
+            );
+            assert_eq!(targets[&leak], -10.0, "the hard counter remains");
+        }
+    }
+
+    /// Paying for Mana Leak saves the Wurm whatever becomes of the rivals' fight.
+    #[test]
+    fn a_payable_counter_gives_no_credit_to_an_unrelated_one() {
+        let mut scenario = free_for_all(3);
+        let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let wurm = creature_card(&mut scenario, P0, CRAW_WURM);
+        let leak = instant(&mut scenario, P1, "Mana Leak", "{1}{U}", MANA_LEAK);
+        let murder = instant(&mut scenario, P2, "Murder", "{1}{B}{B}", MURDER);
+        let rival = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let counter = instant(&mut scenario, P0, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, wurm, None);
+        cast_onto(&mut runner, P1, leak, Some(wurm));
+        cast_onto(&mut runner, P2, murder, Some(bears));
+        cast_onto(&mut runner, P1, rival, Some(murder));
+        let targets = counter_target_scores(&mut runner, P0, counter);
+        assert_eq!(targets[&rival], -10.0, "{targets:?}");
+        assert!(targets[&leak] > 0.0, "{targets:?}");
+    }
+
+    #[test]
+    fn a_rival_counters_card_is_no_reason_to_counter_it() {
+        // Sol Ring under Dismiss.
+        let mut scenario = free_for_all(3);
+        let ring = scenario
+            .add_artifact_to_hand_from_oracle(P0, "Sol Ring", "{T}: Add {C}{C}.")
+            .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{1}"))
+            .id();
+        let dismiss = instant(&mut scenario, P1, "Dismiss", "{2}{U}{U}", DISMISS);
+        let counter = instant(&mut scenario, P2, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, ring, None);
+        cast_onto(&mut runner, P1, dismiss, Some(ring));
+        assert_eq!(counter_cast_score(&mut runner, P2, counter), hold_value());
+        assert_eq!(
+            counter_target_scores(&mut runner, P2, counter),
+            HashMap::from([(ring, -10.0), (dismiss, -10.0)])
+        );
+    }
+
+    #[test]
+    fn a_rival_counters_card_does_not_price_a_counter_that_cannot_reach_it() {
+        let mut scenario = free_for_all(3);
+        let birds = creature_card(
+            &mut scenario,
+            P0,
+            (
+                "Birds of Paradise",
+                "{G}",
+                0,
+                1,
+                "Flying\n{T}: Add one mana of any color.",
+            ),
+        );
+        let first = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let dismiss = instant(&mut scenario, P1, "Dismiss", "{2}{U}{U}", DISMISS);
+        let scatter = instant(
+            &mut scenario,
+            P2,
+            "Essence Scatter",
+            "{1}{U}",
+            ESSENCE_SCATTER,
+        );
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, birds, None);
+        cast_onto(&mut runner, P1, first, Some(birds));
+        cast_onto(&mut runner, P1, dismiss, Some(birds));
+        assert_eq!(counter_cast_score(&mut runner, P2, scatter), hold_value());
+    }
+
+    /// Leyline of the Void replaces where the Wurm would go, so the engine does
+    /// not answer what the AI's first counter acts on.
+    #[test]
+    fn an_own_counter_with_unread_aims_keeps_its_own_price() {
+        let mut scenario = free_for_all(2);
+        scenario.add_enchantment_from_oracle(P1, "Leyline of the Void", LEYLINE_OF_THE_VOID);
+        let wurm = creature_card(&mut scenario, P0, CRAW_WURM);
+        let rival = instant(&mut scenario, P0, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let first = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let second = instant(&mut scenario, P1, "Negate", "{1}{U}", NEGATE);
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, wurm, None);
+        cast_onto(&mut runner, P1, first, Some(wurm));
+        cast_onto(&mut runner, P0, rival, Some(first));
+        let state = runner.state();
+        let aims = |id: ObjectId| {
+            let entry = state.stack.iter().find(|e| e.id == id).expect("a counter");
+            judged_reaches(state, entry, is_counter)
+                .into_iter()
+                .flat_map(|reach| reach.acted_on)
+                .count()
+        };
+        assert_eq!(
+            (aims(first), aims(rival)),
+            (0, 1),
+            "reach guard: only the AI's own counter is unread"
+        );
+        let targets = counter_target_scores(&mut runner, P1, second);
+        assert!(targets[&rival] > 0.0, "{targets:?}");
+    }
+
+    const MOX_POISON: &str = "{T}: Add one mana of any color. You get two poison counters.";
+    const EVERFLOWING_CHALICE: &str = "Multikicker {2} (You may pay an additional {2} any number of times as you cast this spell.)\nThis artifact enters with a charge counter on it for each time it was kicked.\n{T}: Add {C} for each charge counter on this artifact.";
+    const RHYSTIC_STUDY: &str =
+        "Whenever an opponent casts a spell, you may draw a card unless that player pays {1}.";
+    const YOUNG_PYROMANCER: &str =
+        "Whenever you cast an instant or sorcery spell, create a 1/1 red Elemental creature token.";
+    const LEDGER_SHREDDER: &str = "Flying\nWhenever a player casts their second spell each turn, this creature connives. (Draw a card, then discard a card. If you discarded a nonland card, put a +1/+1 counter on this creature.)";
+    const REACH_THROUGH_MISTS: &str = "Draw a card.";
+    const AERIAL_EXTORTIONIST: &str = "Flying\nWhenever this creature enters or deals combat damage to a player, exile up to one target nonland permanent. For as long as that card remains exiled, its owner may cast it.\nWhenever another player casts a spell from anywhere other than their hand, draw a card.";
+    const ULAMOG: &str = "When you cast this spell, exile two target permanents.\nIndestructible\nWhenever Ulamog attacks, defending player exiles the top twenty cards of their library.";
+    const GLADEMUSE: &str =
+        "Whenever a player casts a spell, if it's not their turn, that player draws a card.";
+    const BARAL: &str = "Instant and sorcery spells you cast cost {1} less to cast.\nWhenever a spell or ability you control counters a spell, you may draw a card. If you do, discard a card.";
+    const BLOOD_HUSTLER: &str = "Whenever you commit a crime, put a +1/+1 counter on this creature. This ability triggers only once each turn. (Targeting opponents, anything they control, and/or cards in their graveyards is a crime.)\n{3}{B}: Target opponent loses 1 life and you gain 1 life.";
+    const RECYCLE: &str = "Skip your draw step.\nWhenever you play a card, draw a card.\nYour maximum hand size is two.";
+    const PSYCHOSIS_CRAWLER: &str = "Psychosis Crawler's power and toughness are each equal to the number of cards in your hand.\nWhenever you draw a card, each opponent loses 1 life.";
+    const RULE_OF_LAW: &str = "Each player can't cast more than one spell each turn.";
+    const DAMPING_SPHERE: &str = "If a land is tapped for two or more mana, it produces {C} instead of any other type and amount.\nEach spell a player casts costs {1} more to cast for each other spell that player has cast this turn.";
+    const LIER: &str = "Spells can't be countered.\nEach instant and sorcery card in your graveyard has flashback. The flashback cost is equal to that card's mana cost.";
+    const EXPERIMENTAL_FRENZY: &str = "You may look at the top card of your library any time.\nYou may play lands and cast spells from the top of your library.\nYou can't play lands or cast spells from your hand.\n{3}{R}: Destroy this enchantment.";
+    const SILENCE: &str = "Your opponents can't cast spells this turn.";
+    const STORM_SEEKER: &str =
+        "Storm Seeker deals damage to target player equal to the number of cards in that player's hand.";
+
+    fn casts(action: &GameAction, spell: ObjectId) -> bool {
+        matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == spell)
+    }
+
+    /// The gate's penalty on `ai` casting `counter` now, which the engine offers
+    /// and the gate keeps.
+    fn gate_penalty(
+        runner: &mut engine::game::scenario::GameRunner,
+        ai: PlayerId,
+        counter: ObjectId,
+    ) -> f64 {
+        pass_to(runner, ai);
+        let state = runner.state();
+        let decision = engine::ai_support::build_decision_context(state);
+        assert!(
+            decision
+                .candidates
+                .iter()
+                .any(|c| casts(&c.action, counter)),
+            "reach guard: the engine offers the counter"
+        );
+        let config = AiConfig::default();
+        gate_candidates(
+            state,
+            &decision,
+            decision.candidates.clone(),
+            ai,
+            &config,
+            &crate::context::AiContext::empty(&config.weights),
+        )
+        .iter()
+        .find(|gated| casts(&gated.candidate.action, counter))
+        .expect("the cast stays legal")
+        .penalty
+    }
+
+    /// How many of the first `seeds` measured decisions cast `counter`.
+    fn cast_count(
+        state: &GameState,
+        ai: PlayerId,
+        counter: ObjectId,
+        difficulty: AiDifficulty,
+        seeds: u64,
+    ) -> usize {
+        (0..seeds)
+            .filter(|&seed| {
+                let config = measured(state, difficulty, seed);
+                choose_action(state, ai, &config, &mut SmallRng::seed_from_u64(seed))
+                    .is_some_and(|action| casts(&action, counter))
+            })
+            .count()
+    }
+
+    fn measured(state: &GameState, difficulty: AiDifficulty, seed: u64) -> AiConfig {
+        create_config_for_players(difficulty, Platform::Native, state.players.len() as u8)
+            .into_measurement(seed)
+    }
+
+    /// The softmax share of casting `counter`, which no draw decides.
+    fn cast_share(
+        state: &GameState,
+        ai: PlayerId,
+        counter: ObjectId,
+        difficulty: AiDifficulty,
+    ) -> f64 {
+        let config = measured(state, difficulty, 0);
+        let scored = score_candidates(state, ai, &config);
+        let best = scored
+            .iter()
+            .map(|row| row.1)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let weight = |score: f64| ((score - best) / config.temperature).exp();
+        let total: f64 = scored.iter().map(|row| weight(row.1)).sum();
+        let cast: f64 = scored
+            .iter()
+            .filter(|row| casts(&row.0, counter))
+            .map(|row| weight(row.1))
+            .sum();
+        cast / total
+    }
+
+    /// `ai` holds a counter that gains it nothing: the gate says so, and the AI
+    /// passes.
+    fn assert_declines(
+        runner: &mut engine::game::scenario::GameRunner,
+        ai: PlayerId,
+        counter: ObjectId,
+    ) {
+        let penalty = gate_penalty(runner, ai, counter);
+        let state = runner.state();
+        let results: Vec<_> = [
+            (AiDifficulty::Medium, 40, 1),
+            (AiDifficulty::Hard, 40, 1),
+            (AiDifficulty::VeryHard, 8, 0),
+            (AiDifficulty::CEDH, 8, 0),
+        ]
+        .into_iter()
+        .map(|(difficulty, seeds, allowed)| {
+            (
+                difficulty,
+                cast_share(state, ai, counter, difficulty),
+                cast_count(state, ai, counter, difficulty, seeds),
+                allowed,
+            )
+        })
+        .collect();
+        assert!(
+            penalty == NO_GAIN_COUNTER_PENALTY
+                && results
+                    .iter()
+                    .all(|(_, share, count, allowed)| *share <= 0.02 && count <= allowed),
+            "penalty {penalty}; (difficulty, share, casts, allowed): {results:?}"
+        );
+    }
+
+    /// The good play is still made, whatever the seed.
+    fn assert_casts(
+        runner: &mut engine::game::scenario::GameRunner,
+        ai: PlayerId,
+        counter: ObjectId,
+    ) {
+        pass_to(runner, ai);
+        for difficulty in [AiDifficulty::Medium, AiDifficulty::VeryHard] {
+            assert_eq!(
+                cast_count(runner.state(), ai, counter, difficulty, 8),
+                8,
+                "{difficulty:?}"
+            );
+        }
+    }
+
+    /// P0's Llanowar Elves under P1's Mental Misstep, with `counter` in P2's hand
+    /// and `islands` to pay for it. `add` puts permanents into play.
+    fn elves_under_misstep(
+        islands: usize,
+        (name, cost, text): (&str, &str, &str),
+        add: impl FnOnce(&mut GameScenario),
+    ) -> (engine::game::scenario::GameRunner, ObjectId, [ObjectId; 2]) {
+        let mut scenario = lean_fight(
+            engine::types::format::FormatConfig::free_for_all(),
+            4,
+            &[
+                (P0, ManaColor::Green, 1),
+                (P1, ManaColor::Blue, 1),
+                (P2, ManaColor::Blue, islands),
+            ],
+        );
+        add(&mut scenario);
+        let elves = creature_card(&mut scenario, P0, ELVES);
+        let misstep = instant(&mut scenario, P1, "Mental Misstep", "{U/P}", MENTAL_MISSTEP);
+        let counter = instant(&mut scenario, P2, name, cost, text);
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, elves, None);
+        cast_misstep(&mut runner, P1, misstep, elves);
+        (runner, counter, [elves, misstep])
+    }
+
+    /// P0's Mox Poison, with Remand and two Islands for P1. `add` puts permanents
+    /// into play.
+    fn mox_and_remand(
+        add: impl FnOnce(&mut GameScenario),
+    ) -> (engine::game::scenario::GameRunner, ObjectId, ObjectId) {
+        let mut scenario = lean_fight(
+            engine::types::format::FormatConfig::free_for_all(),
+            2,
+            &[(P1, ManaColor::Blue, 2)],
+        );
+        add(&mut scenario);
+        let mox = zero_cost_artifact(&mut scenario, "Mox Poison", MOX_POISON);
+        let remand = instant(&mut scenario, P1, "Remand", "{1}{U}", REMAND);
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, mox, None);
+        (runner, remand, mox)
+    }
+
+    fn zero_cost_artifact(scenario: &mut GameScenario, name: &str, text: &str) -> ObjectId {
+        scenario
+            .add_artifact_to_hand_from_oracle(P0, name, text)
+            .with_mana_cost(ManaCost::zero())
+            .id()
+    }
+
+    const COUNTERSPELL_CARD: (&str, &str, &str) = ("Counterspell", "{U}{U}", COUNTERSPELL);
+    const DISMISS_CARD: (&str, &str, &str) = ("Dismiss", "{2}{U}{U}", DISMISS);
+
+    #[test]
+    fn a_rivals_mana_creature_under_a_counter_is_worth_no_counter() {
+        let (mut runner, counter, [elves, misstep]) =
+            elves_under_misstep(2, COUNTERSPELL_CARD, |_| {});
+        assert_declines(&mut runner, P2, counter);
+        assert_eq!(
+            counter_worth(runner.state(), elves, P2),
+            CounterWorth::NoGain
+        );
+        assert_eq!(
+            counter_worth(runner.state(), misstep, P2),
+            CounterWorth::NoGain,
+            "it only saves a rival's Elves"
+        );
+    }
+
+    #[test]
+    fn a_counter_that_draws_is_no_better_on_an_answered_mana_creature() {
+        let (mut runner, dismiss, _) = elves_under_misstep(4, DISMISS_CARD, |_| {});
+        assert_declines(&mut runner, P2, dismiss);
+    }
+
+    #[test]
+    fn a_draw_trigger_on_top_leaves_the_answered_spell_answered() {
+        let (mut runner, counter, [elves, misstep]) =
+            elves_under_misstep(2, COUNTERSPELL_CARD, |scenario| {
+                scenario.add_enchantment_from_oracle(P0, "Rhystic Study", RHYSTIC_STUDY);
+            });
+        let top = runner.state().stack.back().expect("the Study trigger").id;
+        assert!(
+            top != misstep && runner.state().stack.len() == 3,
+            "reach guard: P0's trigger from the Misstep is on top"
+        );
+        assert_declines(&mut runner, P2, counter);
+        assert_eq!(
+            counter_worth(runner.state(), elves, P2),
+            CounterWorth::NoGain
+        );
+    }
+
+    #[test]
+    fn an_opponents_cast_trigger_is_no_payoff_for_the_ais_cast() {
+        let (mut runner, counter, _) = elves_under_misstep(2, COUNTERSPELL_CARD, |scenario| {
+            scenario.add_enchantment_from_oracle(P2, "Rhystic Study", RHYSTIC_STUDY);
+        });
+        assert_eq!(
+            runner.state().stack.len(),
+            4,
+            "reach guard: the Elves, a trigger, the Misstep, a trigger"
+        );
+        assert_declines(&mut runner, P2, counter);
+    }
+
+    #[test]
+    fn a_spell_its_owner_recasts_for_free_is_worth_no_remand() {
+        let (mut runner, remand, mox) = mox_and_remand(|_| {});
+        assert_declines(&mut runner, P1, remand);
+        let forecast = |redirect| {
+            CounterForecast::new(&mut StackForecast::new(runner.state()), P1, None)
+                .worth(mox, redirect)
+        };
+        assert_eq!(
+            forecast(Some(&SpellStackToGraveyardReplacement::Hand)),
+            CounterWorth::NoGain
+        );
+        assert_eq!(
+            forecast(None),
+            CounterWorth::Stops(0.0),
+            "a plain counter does stop it"
+        );
+    }
+
+    #[test]
+    fn a_second_counter_on_an_answered_threat_is_declined() {
+        let mut scenario = lean_fight(
+            engine::types::format::FormatConfig::free_for_all(),
+            2,
+            &[(P0, ManaColor::Green, 6), (P1, ManaColor::Blue, 4)],
+        );
+        let wurm = creature_card(&mut scenario, P0, CRAW_WURM);
+        let [first, second] =
+            [(); 2].map(|()| instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL));
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, wurm, None);
+        cast_onto(&mut runner, P1, first, Some(wurm));
+        assert_declines(&mut runner, P1, second);
+    }
+
+    #[test]
+    fn a_threat_the_owner_must_pay_for_again_is_remanded() {
+        let mut scenario = lean_fight(
+            engine::types::format::FormatConfig::free_for_all(),
+            2,
+            &[(P0, ManaColor::Green, 6), (P1, ManaColor::Blue, 2)],
+        );
+        let wurm = creature_card(&mut scenario, P0, CRAW_WURM);
+        let remand = instant(&mut scenario, P1, "Remand", "{1}{U}", REMAND);
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, wurm, None);
+        assert_eq!(gate_penalty(&mut runner, P1, remand), 0.0);
+        assert_casts(&mut runner, P1, remand);
+    }
+
+    #[test]
+    fn the_ais_own_or_unanswered_mana_creature_draws_no_penalty() {
+        // The AI's own Elves under the Misstep, then a rival's uncontested ones.
+        for ai in [P0, P2] {
+            let mut scenario = free_for_all(4);
+            let elves = creature_card(&mut scenario, P0, ELVES);
+            let misstep = instant(&mut scenario, P1, "Mental Misstep", "{U/P}", MENTAL_MISSTEP);
+            let counter = instant(&mut scenario, ai, "Counterspell", "{U}{U}", COUNTERSPELL);
+            let mut runner = fight_runner(scenario);
+            cast_onto(&mut runner, P0, elves, None);
+            if ai == P0 {
+                cast_misstep(&mut runner, P1, misstep, elves);
+            }
+            assert_eq!(gate_penalty(&mut runner, ai, counter), 0.0, "{ai:?}");
+        }
+    }
+
+    #[test]
+    fn a_zero_cost_spell_with_a_kicker_is_not_a_free_recast() {
+        for kicks in [3, 0] {
+            let mut scenario = lean_fight(
+                engine::types::format::FormatConfig::free_for_all(),
+                2,
+                &[(P0, ManaColor::Green, 6), (P1, ManaColor::Blue, 2)],
+            );
+            let chalice =
+                zero_cost_artifact(&mut scenario, "Everflowing Chalice", EVERFLOWING_CHALICE);
+            let remand = instant(&mut scenario, P1, "Remand", "{1}{U}", REMAND);
+            let mut runner = fight_runner(scenario);
+            let cast = runner.cast(chalice);
+            if kicks == 0 {
+                cast.decline_optional().commit();
+            } else {
+                cast.accept_optional().commit();
+            }
+            assert!(
+                matches!(
+                    top_spell(&runner).kind,
+                    StackEntryKind::Spell { actual_mana_spent, .. } if actual_mana_spent == 2 * kicks
+                ),
+                "reach guard: kicked {kicks} times"
+            );
+            assert_eq!(gate_penalty(&mut runner, P1, remand), 0.0, "{kicks} kicks");
+        }
+    }
+
+    #[test]
+    fn a_free_recast_that_is_restricted_draws_no_penalty() {
+        type Board = (&'static str, fn(&mut GameScenario));
+        let boards: [Board; 3] = [
+            ("Rule of Law", |scenario| {
+                scenario.add_enchantment_from_oracle(P1, "Rule of Law", RULE_OF_LAW);
+            }),
+            ("Damping Sphere", |scenario| {
+                scenario.add_artifact_from_oracle(P1, "Damping Sphere", DAMPING_SPHERE);
+            }),
+            ("Lier, Disciple of the Drowned", |scenario| {
+                scenario.add_creature_from_oracle(P0, "Lier, Disciple of the Drowned", 3, 4, LIER);
+            }),
+        ];
+        for (name, add) in boards {
+            let (mut runner, remand, _) = mox_and_remand(add);
+            assert!(
+                matches!(
+                    top_spell(&runner).kind,
+                    StackEntryKind::Spell {
+                        actual_mana_spent: 0,
+                        ..
+                    }
+                ),
+                "reach guard: the Mox was free under {name}"
+            );
+            assert_eq!(gate_penalty(&mut runner, P1, remand), 0.0, "{name}");
+        }
+        let (mut runner, remand, mox) = mox_and_remand(|_| {});
+        // The card would return to the AI's hand, not to its caster's.
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&mox)
+            .expect("the Mox")
+            .owner = P1;
+        assert_eq!(gate_penalty(&mut runner, P1, remand), 0.0, "the AI's card");
+    }
+
+    #[test]
+    fn a_free_spell_cast_from_the_library_is_not_a_free_recast() {
+        let mut scenario = lean_fight(
+            engine::types::format::FormatConfig::free_for_all(),
+            2,
+            &[(P1, ManaColor::Blue, 2)],
+        );
+        scenario.add_enchantment_from_oracle(P0, "Experimental Frenzy", EXPERIMENTAL_FRENZY);
+        let mox = scenario
+            .add_creature_to_library_top(P0, "Mox Poison", 0, 0)
+            .as_artifact()
+            .from_oracle_text(MOX_POISON)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let remand = instant(&mut scenario, P1, "Remand", "{1}{U}", REMAND);
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, mox, None);
+        assert_eq!(
+            runner.state().objects[&mox].cast_from_zone,
+            Some(Zone::Library),
+            "reach guard"
+        );
+        assert_eq!(gate_penalty(&mut runner, P1, remand), 0.0);
+    }
+
+    #[test]
+    fn a_counter_whose_cast_pays_the_ai_draws_no_penalty() {
+        type Board = (&'static str, f64, fn(&mut GameScenario));
+        let on_the_mox: [Board; 4] = [
+            ("Young Pyromancer", 0.0, |scenario| {
+                scenario.add_creature_from_oracle(P1, "Young Pyromancer", 2, 1, YOUNG_PYROMANCER);
+            }),
+            // Draws for whoever casts on another player's turn.
+            ("Glademuse", 0.0, |scenario| {
+                scenario.add_enchantment_from_oracle(P0, "Glademuse", GLADEMUSE);
+            }),
+            // "Another player", and only from outside the hand.
+            ("Aerial Extortionist", NO_GAIN_COUNTER_PENALTY, |scenario| {
+                scenario.add_creature_from_oracle(
+                    P1,
+                    "Aerial Extortionist",
+                    4,
+                    3,
+                    AERIAL_EXTORTIONIST,
+                );
+            }),
+            // Its cast trigger works only while it is on the stack.
+            (
+                "Ulamog, the Ceaseless Hunger",
+                NO_GAIN_COUNTER_PENALTY,
+                |scenario| {
+                    scenario.add_creature_from_oracle(
+                        P1,
+                        "Ulamog, the Ceaseless Hunger",
+                        10,
+                        10,
+                        ULAMOG,
+                    );
+                },
+            ),
+        ];
+        for (name, penalty, add) in on_the_mox {
+            let (mut runner, remand, _) = mox_and_remand(add);
+            assert_eq!(gate_penalty(&mut runner, P1, remand), penalty, "{name}");
+        }
+        let on_the_elves: [(Board, (&str, &str, &str)); 5] = [
+            (
+                ("Baral, Chief of Compliance", 0.0, |scenario| {
+                    scenario.add_creature_from_oracle(
+                        P2,
+                        "Baral, Chief of Compliance",
+                        1,
+                        3,
+                        BARAL,
+                    );
+                }),
+                COUNTERSPELL_CARD,
+            ),
+            (
+                ("Blood Hustler", 0.0, |scenario| {
+                    scenario.add_creature_from_oracle(P2, "Blood Hustler", 3, 1, BLOOD_HUSTLER);
+                }),
+                COUNTERSPELL_CARD,
+            ),
+            (
+                ("Recycle", 0.0, |scenario| {
+                    scenario.add_enchantment_from_oracle(P2, "Recycle", RECYCLE);
+                }),
+                COUNTERSPELL_CARD,
+            ),
+            (
+                ("Psychosis Crawler, drawing", 0.0, |scenario| {
+                    scenario
+                        .add_creature_from_oracle(P2, "Psychosis Crawler", 0, 0, PSYCHOSIS_CRAWLER)
+                        .as_artifact_creature();
+                }),
+                DISMISS_CARD,
+            ),
+            (
+                (
+                    "Psychosis Crawler, not drawing",
+                    NO_GAIN_COUNTER_PENALTY,
+                    |scenario| {
+                        scenario
+                            .add_creature_from_oracle(
+                                P2,
+                                "Psychosis Crawler",
+                                0,
+                                0,
+                                PSYCHOSIS_CRAWLER,
+                            )
+                            .as_artifact_creature();
+                    },
+                ),
+                COUNTERSPELL_CARD,
+            ),
+        ];
+        for ((name, penalty, add), counter) in on_the_elves {
+            let (mut runner, counter, _) = elves_under_misstep(4, counter, add);
+            assert_eq!(gate_penalty(&mut runner, P2, counter), penalty, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_ordinal_cast_trigger_counts_only_for_that_spell() {
+        for cast_before in [0, 1] {
+            let mut scenario = lean_fight(
+                engine::types::format::FormatConfig::free_for_all(),
+                2,
+                &[(P1, ManaColor::Blue, 3)],
+            );
+            scenario.add_creature_from_oracle(P1, "Ledger Shredder", 1, 3, LEDGER_SHREDDER);
+            let mists = instant(
+                &mut scenario,
+                P1,
+                "Reach Through Mists",
+                "{U}",
+                REACH_THROUGH_MISTS,
+            );
+            let mox = zero_cost_artifact(&mut scenario, "Mox Poison", MOX_POISON);
+            let remand = instant(&mut scenario, P1, "Remand", "{1}{U}", REMAND);
+            let mut runner = fight_runner(scenario);
+            if cast_before == 1 {
+                cast_onto(&mut runner, P1, mists, None);
+                runner.resolve_top();
+            }
+            cast_onto(&mut runner, P0, mox, None);
+            let penalty = gate_penalty(&mut runner, P1, remand);
+            let recorded = runner
+                .state()
+                .spells_cast_this_turn_by_player
+                .get(&P1)
+                .map_or(0, |spells| spells.len());
+            assert_eq!(recorded, cast_before, "reach guard");
+            assert_eq!(
+                penalty,
+                if cast_before == 1 {
+                    0.0
+                } else {
+                    NO_GAIN_COUNTER_PENALTY
+                },
+                "{cast_before} cast before"
+            );
+        }
+    }
+
+    #[test]
+    fn a_teammates_cast_trigger_is_no_payoff_for_the_ais_cast() {
+        let mut scenario = lean_fight(
+            engine::types::format::FormatConfig::two_headed_giant(),
+            4,
+            &[(P2, ManaColor::Blue, 2)],
+        );
+        scenario.add_creature_from_oracle(P3, "Young Pyromancer", 2, 1, YOUNG_PYROMANCER);
+        let mox = zero_cost_artifact(&mut scenario, "Mox Poison", MOX_POISON);
+        let remand = instant(&mut scenario, P2, "Remand", "{1}{U}", REMAND);
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, mox, None);
+        assert_eq!(
+            gate_penalty(&mut runner, P2, remand),
+            NO_GAIN_COUNTER_PENALTY
+        );
+    }
+
+    #[test]
+    fn an_answered_threat_draws_no_penalty_when_the_ai_may_not_counter_later() {
+        // Silence would stop the AI, P1, from answering once its Mana Leak fails.
+        let mut scenario = free_for_all(3);
+        scenario.add_basic_land(P2, ManaColor::White);
+        let craterhoof = creature_card(&mut scenario, P0, CRATERHOOF);
+        let leak = instant(&mut scenario, P1, "Mana Leak", "{1}{U}", MANA_LEAK);
+        let silence = instant(&mut scenario, P2, "Silence", "{W}", SILENCE);
+        let scatter = instant(
+            &mut scenario,
+            P1,
+            "Essence Scatter",
+            "{1}{U}",
+            ESSENCE_SCATTER,
+        );
+        let mut runner = fight_runner(scenario);
+        cast_onto(&mut runner, P0, craterhoof, None);
+        cast_onto(&mut runner, P1, leak, Some(craterhoof));
+        cast_onto(&mut runner, P2, silence, None);
+        assert_eq!(gate_penalty(&mut runner, P1, scatter), 0.0);
+    }
+
+    /// Storm Seeker kills the AI, at 1 life, unless its hand is empty.
+    #[test]
+    fn a_wasted_counter_is_still_cast_when_emptying_the_hand_saves_the_game() {
+        let mut scenario = lean_fight(
+            engine::types::format::FormatConfig::free_for_all(),
+            3,
+            &[
+                (P0, ManaColor::Green, 8),
+                (P1, ManaColor::Blue, 2),
+                (P2, ManaColor::Blue, 2),
+            ],
+        );
+        scenario.with_life(P2, 1);
+        let seeker = instant(&mut scenario, P0, "Storm Seeker", "{3}{G}", STORM_SEEKER);
+        let alpha = scenario
+            .add_creature_to_hand_from_oracle(P0, "Briarpack Alpha", 3, 3, BRIARPACK_ALPHA)
+            .flash()
+            .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{3}{G}"))
+            .id();
+        let rival = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+        let scatter = instant(
+            &mut scenario,
+            P2,
+            "Essence Scatter",
+            "{1}{U}",
+            ESSENCE_SCATTER,
+        );
+        let mut runner = fight_runner(scenario);
+        runner.cast(seeker).target_player(P2).commit();
+        cast_onto(&mut runner, P0, alpha, None);
+        cast_onto(&mut runner, P1, rival, Some(alpha));
+        // Not the penalty: a later improvement may remove it.
+        let _ = gate_penalty(&mut runner, P2, scatter);
+        assert_casts(&mut runner, P2, scatter);
     }
 }

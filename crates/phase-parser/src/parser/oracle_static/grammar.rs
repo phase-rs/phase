@@ -30,6 +30,28 @@ pub(crate) fn cant_block_object_mode(object: TargetFilter) -> StaticMode {
     }
 }
 
+/// CR 509.1b + CR 611.2c: "<population> can't block <source>" restricts one
+/// attacker, so it is carried by the source as "can't be blocked by
+/// <population>". Combat matches the population against each blocker as
+/// blocks are declared, which also reaches creatures that enter later
+/// (Sabertooth Alley Cat). `None` for any other mode, and for a subject that
+/// names particular objects ("target creature").
+pub(crate) fn source_cant_be_blocked_by_population(
+    mode: &StaticMode,
+    subject: &TargetFilter,
+) -> Option<StaticMode> {
+    let StaticMode::BlockRestriction {
+        filter: TargetFilter::Not { filter: object },
+    } = mode
+    else {
+        return None;
+    };
+    (matches!(object.as_ref(), TargetFilter::SelfRef) && subject.names_enumerable_population())
+        .then(|| StaticMode::CantBeBlockedBy {
+            filter: subject.clone(),
+        })
+}
+
 /// Lower a parsed rule-static predicate into the runtime static mode.
 ///
 /// `block_object` is the CR 509.1b OBJECT axis of a blocking prohibition —
@@ -901,7 +923,12 @@ pub(crate) fn parse_enchanted_equipped_predicate(
                             }),
                     );
                 } else if let Some(condition) = extract_cant_untap_condition(&pred_lower) {
-                    def.condition = Some(condition);
+                    // CR 502.3 + CR 611.3a: "it" is the enchanted creature
+                    // (Venarian Gold).
+                    def.condition = Some(rebind_source_object_quantities_to_recipient(
+                        condition,
+                        &pred_lower,
+                    ));
                 }
             }
             return vec![def];
@@ -955,8 +982,11 @@ pub(crate) fn parse_enchanted_equipped_predicate(
     {
         (
             body_tp,
-            super::shared::parse_unless_static_condition(&pred_tp, Some(&affected))
-                .map(rebind_source_object_quantities_to_recipient),
+            super::shared::parse_unless_static_condition(&pred_tp, Some(&affected)).map(
+                |condition| {
+                    rebind_source_object_quantities_to_recipient(condition, condition_tp.original)
+                },
+            ),
             condition_tp
                 .original
                 .trim()
@@ -2826,44 +2856,91 @@ pub(crate) fn parse_self_spell_target_cost_filter(lower: &str) -> Option<TargetF
     ])))
 }
 
-pub(crate) fn parse_cost_modifier_target_filter(lower: &str) -> Option<TargetFilter> {
+/// CR 115.9b + CR 601.2f: the "that target[s] <X>" clause in the subject of a
+/// spell cost modifier.
+pub(crate) enum CostModifierTargetClause {
+    /// The subject has no target clause.
+    Absent,
+    /// The spells the clause restricts the modifier to.
+    Restricts(TargetFilter),
+    /// A clause the typed surface cannot carry; the caller fails closed.
+    Unparsed,
+}
+
+/// CR 115.9b + CR 601.2f: read the target clause before the cost verb. A clause
+/// that is not read whole is `Unparsed`: dropping it would change the cost of
+/// every spell in the modifier's scope.
+pub(crate) fn parse_cost_modifier_target_clause(lower: &str) -> CostModifierTargetClause {
+    let Ok((_, subject)) = take_until::<_, _, OracleError<'_>>(" cost").parse(lower) else {
+        return CostModifierTargetClause::Absent;
+    };
+    let Ok((clause, _)) = take_until::<_, _, OracleError<'_>>(" that target").parse(subject) else {
+        return CostModifierTargetClause::Absent;
+    };
+    match parse_cost_modifier_target_property(clause) {
+        Some(property) => CostModifierTargetClause::Restricts(TargetFilter::Typed(
+            TypedFilter::card().properties(vec![property]),
+        )),
+        None => CostModifierTargetClause::Unparsed,
+    }
+}
+
+/// CR 115.9b: the target property of a whole " that target[s] <X>" clause.
+fn parse_cost_modifier_target_property(clause: &str) -> Option<FilterProp> {
+    if let Some(filter) = parse_cost_modifier_targeted_filter(clause) {
+        return Some(FilterProp::Targets {
+            filter: Box::new(filter),
+        });
+    }
+    // The shared relative-clause grammar, accepted only for one target property
+    // that consumes the whole clause.
+    let (properties, consumed) = parse_that_clause_suffix(clause, None)?;
+    if consumed != clause.len() {
+        return None;
+    }
+    let [property] = <[FilterProp; 1]>::try_from(properties).ok()?;
+    let restricts = matches!(
+        &property,
+        FilterProp::Targets { filter } | FilterProp::TargetsOnly { filter }
+            if **filter != TargetFilter::Any
+    );
+    restricts.then_some(property)
+}
+
+/// CR 115.9b: the single thing a " that target[s] <X>" clause names.
+fn parse_cost_modifier_targeted_filter(clause: &str) -> Option<TargetFilter> {
     type VE<'a> = OracleError<'a>;
 
-    let (input, _) = take_until::<_, _, VE>(" that target").parse(lower).ok()?;
-    let (input, _) = tag::<_, _, VE>(" that target").parse(input).ok()?;
+    let (input, _) = tag::<_, _, VE>(" that target").parse(clause).ok()?;
     let (input, _) = opt(tag::<_, _, VE>("s")).parse(input).ok()?;
     let (input, _) = tag::<_, _, VE>(" ").parse(input).ok()?;
-    let (input, _) = opt(alt((
+    let (target_text, _) = opt(alt((
         tag::<_, _, VE>("one or more "),
         tag("a "),
         tag("an "),
     )))
     .parse(input)
     .ok()?;
-    let (_, target_text) = take_until::<_, _, VE>(" cost").parse(input).ok()?;
 
     let target_text = target_text.trim();
-    let target_filter = if matches!(
+    if matches!(
         target_text,
         "this creature" | "this permanent" | "this card" | "~" | "itself"
     ) {
-        Some(TargetFilter::SelfRef)
-    } else {
-        parse_commander_subject_filter(target_text).or_else(|| {
+        return Some(TargetFilter::SelfRef);
+    }
+    parse_commander_subject_filter(target_text)
+        .or_else(|| {
             let (filter, remainder) = parse_type_phrase_folding(target_text);
-            if remainder.trim().is_empty() && !matches!(filter, TargetFilter::Any) {
-                Some(filter)
-            } else {
-                None
-            }
+            (remainder.trim().is_empty() && !matches!(filter, TargetFilter::Any)).then_some(filter)
         })
-    }?;
-
-    Some(TargetFilter::Typed(TypedFilter::card().properties(vec![
-        FilterProp::Targets {
-            filter: Box::new(target_filter),
-        },
-    ])))
+        .or_else(|| {
+            // CR 303.4b + CR 303.4m: the player the source is attached to.
+            all_consuming(tag::<_, _, VE>("enchanted player"))
+                .parse(target_text)
+                .ok()
+                .map(|_| TargetFilter::AttachedTo)
+        })
 }
 
 pub(crate) fn strip_cost_modifier_target_clause(prefix: &str) -> &str {

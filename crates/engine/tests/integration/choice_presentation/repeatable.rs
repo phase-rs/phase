@@ -1013,6 +1013,7 @@ fn history() {
                     instance: None,
                     payment_start: None,
                     origin: Origin::Other,
+                    completed_action: None,
                 })
         });
         edit(|p| p.deferred_hand_discard_cost = Some(DeferredHandDiscardCost::Random { count: 1 }));
@@ -1539,7 +1540,7 @@ fn reject_h7() {
     }
 }
 
-mod transport;
+pub(super) mod transport;
 #[test]
 fn repeatable_transport() {
     use engine::types::actions::GameAction;

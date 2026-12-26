@@ -4202,7 +4202,7 @@ export class P2PHostAdapter implements EngineAdapter {
    * view through the native revision barrier (`handleNativeRevision`), which
    * presents its events and log to the host and fans the revision out to the
    * guests. That barrier is the saying's one presenter: returning the same
-   * events here would commit them to the host's history twice, while carrying
+   * events here would hand the store the same events twice, while carrying
    * the sidecar's delivery disposition tells dispatch whether the board was
    * delivered, withheld, overtaken, or a no-op.
    */

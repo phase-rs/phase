@@ -1,4 +1,5 @@
 use std::str::FromStr;
+use std::sync::Arc;
 
 use crate::database::mtgjson::{parse_mtgjson_mana_cost, AtomicCard};
 use crate::game::printed_cards::derive_colors_from_mana_cost;
@@ -617,6 +618,36 @@ pub(crate) fn equip_ability_for_keyword(keyword: &Keyword) -> Option<AbilityDefi
     // the parser's `try_parse_equip` path).
     def.ability_tag = Some(AbilityTag::Equip);
     Some(def)
+}
+
+/// CR 707.9a + CR 702.6a: the equip ability that goes with an equip keyword a
+/// copy exception adds (The Miniaturizer: "Its equip cost is equal to its mana
+/// cost"). Card load synthesizes the ability for every printed equip keyword, so
+/// a copy exception must do the same: both are then copiable values, and a
+/// characteristic equip keyword always has its ability in the same set.
+///
+/// The mana cost is a copiable value set by the same copy, so the ability's cost
+/// is written out here rather than left as a `SelfManaCost` placeholder. CR
+/// 118.6: with no mana cost the equip cost is unpayable, so no ability is
+/// installed; a `ManaCost::NoCost` cost would be read as free.
+pub(crate) fn install_copy_exception_equip_ability(
+    keyword: &Keyword,
+    mana_cost: &ManaCost,
+    abilities: &mut Arc<Vec<AbilityDefinition>>,
+) {
+    let Keyword::Equip(cost) = keyword else {
+        return;
+    };
+    let cost = match (cost, mana_cost) {
+        (ManaCost::SelfManaCost, ManaCost::NoCost) => return,
+        (ManaCost::SelfManaCost, mana_cost) => mana_cost.clone(),
+        (cost, _) => cost.clone(),
+    };
+    if let Some(ability) = equip_ability_for_keyword(&Keyword::Equip(cost)) {
+        if !abilities.contains(&ability) {
+            Arc::make_mut(abilities).push(ability);
+        }
+    }
 }
 
 pub fn synthesize_equip(face: &mut CardFace) {
@@ -5797,7 +5828,7 @@ fn build_echo_trigger(cost: EchoCost) -> TriggerDefinition {
             EchoCost::Mana(c) => AbilityCost::Mana { cost: c },
             EchoCost::NonMana(c) => c,
         },
-        payer: TargetFilter::Controller,
+        payer: TargetFilter::OriginalController,
     });
     trigger
 }
@@ -5893,7 +5924,7 @@ pub(crate) fn build_cumulative_upkeep_trigger(base_cost: AbilityCost) -> Trigger
             target: TargetFilter::SelfRef,
             base: Box::new(base_cost),
         },
-        payer: TargetFilter::Controller,
+        payer: TargetFilter::OriginalController,
     });
 
     // Outer execute: "put an age counter on ~", then the sacrifice-or-pay
@@ -7130,8 +7161,8 @@ fn build_recover_self_change_zone(destination: Zone) -> Effect {
 /// `engine_payment_choices.rs`):
 ///   * The PRIMARY effect is the "otherwise exile this card" branch — it runs
 ///     when the controller declines or cannot pay (the unless-pay decline path).
-///   * The `unless_pay` modifier carries the Recover {cost}; the payer is the
-///     controller of the Recover card (`TargetFilter::Controller`).
+///   * The `unless_pay` modifier carries the Recover {cost} and asks the
+///     controller of the Recover trigger (`TargetFilter::OriginalController`).
 ///   * The pay-success ALTERNATIVE is a `sub_ability` gated on
 ///     `AbilityCondition::effect_performed()` (CR 608.2c "if you do"), which
 ///     returns this card from the graveyard to its owner's hand. On payment
@@ -7166,8 +7197,8 @@ fn build_recover_trigger(cost: ManaCost) -> TriggerDefinition {
     .unless_pay(UnlessPayModifier {
         kind: Default::default(),
         cost: AbilityCost::Mana { cost },
-        // CR 702.59a: "you may pay" — the controller of the Recover card pays.
-        payer: TargetFilter::Controller,
+        // CR 702.59a: "you may pay" asks the controller of the trigger.
+        payer: TargetFilter::OriginalController,
     })
     .sub_ability(return_to_hand)
     .description("Otherwise, exile this card".to_string());
@@ -18805,6 +18836,9 @@ mod myriad_runtime_tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -19255,7 +19289,7 @@ mod echo_synthesis_tests {
                 cost: AbilityCost::Mana {
                     cost: ManaCost::Cost { generic: 3, .. },
                 },
-                payer: TargetFilter::Controller,
+                payer: TargetFilter::OriginalController,
             })
         ));
     }
@@ -19346,7 +19380,7 @@ mod cumulative_upkeep_synthesis_tests {
         ));
 
         let unless = sub.unless_pay.as_ref().expect("unless_pay on sub");
-        assert!(matches!(unless.payer, TargetFilter::Controller));
+        assert!(matches!(unless.payer, TargetFilter::OriginalController));
         match &unless.cost {
             AbilityCost::PerCounter {
                 counter,
@@ -22224,7 +22258,7 @@ mod recover_synthesis_tests {
                 cost: recover_cost()
             }
         );
-        assert_eq!(unless_pay.payer, TargetFilter::Controller);
+        assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
 
         // Pay-success alternative: return SelfRef to hand, gated on
         // effect-performed ("if you do").

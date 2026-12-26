@@ -2346,13 +2346,17 @@ fn matching_batched_attack_events_by_destination(
 /// "attack one or more players", the Curse cycle's "enchanted player") is not
 /// this gate either: those scopes were never split and keep their existing
 /// firing shape.
+/// A player-led opponent-set head (Jolene, the Plunder Queen) also collects by
+/// group, one group per attacking player, because one declaration can hold
+/// several attacking players' creatures (CR 805.10b).
 fn attack_fires_per_destination(trig_def: &TriggerDefinition) -> bool {
     trig_def.batched
         && matches!(trig_def.mode, TriggerMode::Attacks)
-        && trig_def
+        && (trig_def
             .valid_target
             .as_ref()
             .is_some_and(|filter| filter.is_player_scope())
+            || super::trigger_matchers::player_led_attack_names_opponent_set(trig_def))
 }
 
 /// CR 603.2c: Whether a `CounterAdded` / `CounterRemoved` trigger fires once
@@ -5102,6 +5106,18 @@ fn collect_matching_triggers_inner(
                     state,
                     linked_play_reader(definition_ref.as_ref()),
                 )
+            } else if trig_def.mode == TriggerMode::SpellCast
+                && matches!(event, GameEvent::SpellCast { .. })
+                && reads_linked_color(trig_def)
+            {
+                match_linked_color_cast(
+                    event,
+                    trig_def,
+                    &match_context,
+                    state,
+                    obj_id,
+                    definition_ref.as_ref(),
+                )
             } else {
                 matcher(event, trig_def, &match_context, state)
             };
@@ -5167,13 +5183,12 @@ fn collect_matching_triggers_inner(
             // no `event` parameter and so re-derives its own controller from
             // `source_context.lki.controller` — the same value `controller`
             // held before the `ChangesController` side override above. Rebind
-            // the ability (and every sub/else branch, via the existing
-            // `player_scope` rebinding authority) to the possibly-overridden
-            // `controller` so the ability's controller and its
+            // the ability (and every sub/else branch) to the possibly-overridden
+            // `controller` so the ability's controller, "you" (CR 109.5), and its
             // `PendingTrigger.controller` agree by construction. A no-op for
             // every trigger mode other than the self-ref `ChangesController`
             // case above.
-            ability.set_controller_recursive(controller);
+            ability.set_ability_controller_recursive(controller);
             // CR 603.4: Stamp the printed-trigger index so per-turn resolution
             // tracking (`AbilityCondition::AbilityUseCountThisTurn`) can identify
             // "this ability" at resolution time.
@@ -6611,7 +6626,7 @@ pub(super) fn mana_production_retriggers_itself_mandatorily(
         return false;
     };
     super::trigger_index::ensure_ready(state);
-    let candidates = super::trigger_index::candidates_for_event(state, event);
+    let candidates = mana_trigger_candidates(state, event);
     let state = &*state;
     inline_tap_mana_trigger_abilities(state, event, candidates)
         .into_iter()
@@ -6634,6 +6649,16 @@ pub(super) fn mana_production_retriggers_itself_mandatorily(
         })
 }
 
+/// CR 605.4a: the objects whose mana triggers `event` can set off. The trigger index holds
+/// permanents. A plane's mana trigger (Eloren Wilds) functions in the command zone (CR 901.7),
+/// where `active_trigger_definitions` decides per definition.
+pub(super) fn mana_trigger_candidates(state: &GameState, event: &GameEvent) -> Vec<ObjectId> {
+    super::trigger_index::candidates_for_event(state, event)
+        .into_iter()
+        .chain(state.command_zone.iter().copied())
+        .collect()
+}
+
 pub(super) fn inline_tap_mana_trigger_abilities(
     state: &GameState,
     tap_event: &GameEvent,
@@ -6644,7 +6669,7 @@ pub(super) fn inline_tap_mana_trigger_abilities(
         let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
-        if object.zone != Zone::Battlefield {
+        if !matches!(object.zone, Zone::Battlefield | Zone::Command) {
             continue;
         }
         let source_context = trigger_source_context_for_latch(state, object);
@@ -6883,7 +6908,7 @@ pub(super) fn tap_mana_frame_left_occurrence(
             )
         })
         .any(|event| {
-            let candidates = super::trigger_index::candidates_for_event(state, event);
+            let candidates = mana_trigger_candidates(state, event);
             inline_tap_mana_trigger_abilities(state, event, candidates)
                 .iter()
                 .any(|(_, ability)| !inline_mana_trigger_already_resolved(state, ability, event))
@@ -6948,7 +6973,7 @@ pub(super) fn resolve_tap_mana_triggers_inline(
         // `is_triggered_mana_ability` the single CR 605.1b classifier — the same
         // predicate the post-action scan's skip guard uses, so "resolved here"
         // and "skipped there" cannot diverge.
-        let candidates = super::trigger_index::candidates_for_event(state, &tap_event);
+        let candidates = mana_trigger_candidates(state, &tap_event);
         let coupled =
             inline_tap_mana_trigger_abilities(state, &tap_event, candidates.iter().copied());
 
@@ -6968,7 +6993,8 @@ pub(super) fn resolve_tap_mana_triggers_inline(
                     .objects
                     .iter()
                     .filter(|(_, object)| object.zone == Zone::Battlefield)
-                    .map(|(object_id, _)| *object_id),
+                    .map(|(object_id, _)| *object_id)
+                    .chain(state.command_zone.iter().copied()),
             );
             let shadow_matches: HashSet<_> = shadow
                 .iter()
@@ -6988,7 +7014,19 @@ pub(super) fn resolve_tap_mana_triggers_inline(
                 indexed_matches.len(),
             );
         }
-        for (_, ability) in coupled {
+        for (definition, ability) in coupled {
+            // CR 901.7 + CR 605.4a: an undo of the tap wouldn't return a plane's mana. A tap
+            // that asked for a color (Birds of Paradise) was recorded before it produced any.
+            if state.command_zone.contains(&definition.source.object_id) {
+                if let GameEvent::TappedForMana {
+                    player_id,
+                    source_id,
+                    ..
+                } = &tap_event
+                {
+                    super::mana_sources::revoke_undoable_mana_tap(state, *player_id, *source_id);
+                }
+            }
             // CR 605.1b + CR 605.4a: a triggered mana ability whose chain does
             // more than add mana (Overabundance's damage) can raise a
             // replacement question (CR 616.1) or another interaction. Leave
@@ -22419,6 +22457,7 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
         // CR 706.4 + CR 608.2c: the die-results ledger is published by the
         // resolution that rolled the dice.
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         // CR 106.4: a mana pool the resolution's own costs and mana abilities
         // fill and empty; the fire-time reading is a different moment's pool.
         | QuantityRef::UnspentMana { .. }
@@ -26831,7 +26870,13 @@ fn evaluate_trigger_condition_with_source(
         // (e.g. the discarded card). The object may already have left the hand,
         // so fall back to LKI when the live object no longer matches.
         TriggerCondition::EventObjectMatchesFilter { filter } => trigger_event
-            .and_then(crate::game::targeting::extract_source_from_event)
+            // CR 305.1 + CR 603.4: a land play names the land played. The shared
+            // extractor is not widened: it also resolves `TriggeringSource`,
+            // which would change what other land-play effects refer to.
+            .and_then(|event| match event {
+                GameEvent::LandPlayed { object_id, .. } => Some(*object_id),
+                other => crate::game::targeting::extract_source_from_event(other),
+            })
             .is_some_and(|object_id| {
                 let ctx = source_context.map_or_else(FilterContext::neutral, |source| {
                     FilterContext::from_trigger_source_with_controller(source, controller)
@@ -27095,8 +27140,9 @@ fn evaluate_trigger_condition_with_source(
         // CR 122.1: "if you put a counter on a permanent this turn"
         TriggerCondition::CounterAddedThisTurn => state
             .counter_added_this_turn
+            .entries()
             .iter()
-            .any(|record| record.actor == controller),
+            .any(|entry| entry.record.actor == controller),
         // CR 603.4: "if an opponent lost life during their last turn" — check the opponent's
         // snapshotted life_lost_last_turn. True if any opponent lost life during the previous turn.
         TriggerCondition::LostLifeLastTurn => state
@@ -28574,6 +28620,85 @@ fn record_trigger_fired(
         Some(&definition_ref),
         event,
     );
+}
+
+/// CR 607.2d: whether a cast trigger names the color of its linked choice ("a
+/// spell of the chosen color").
+fn reads_linked_color(trig_def: &TriggerDefinition) -> bool {
+    use crate::types::ability::ChosenColorBy;
+
+    trig_def.valid_card.as_ref().is_some_and(|filter| {
+        crate::types::ability::filter_contains_filter_prop(filter, &|prop| {
+            matches!(
+                prop,
+                FilterProp::IsChosenColor {
+                    chosen_by: ChosenColorBy::SourceLinked
+                }
+            )
+        })
+    })
+}
+
+/// CR 607.2d: whether `object` has a trigger that reads its linked color, or may
+/// have one that is suppressed now: in its base abilities (Dress Down), on the
+/// face it has while face down (CR 708.2a), or under a copy effect, which hides
+/// the abilities it overrides (CR 707.2).
+pub(crate) fn may_read_linked_color(object: &GameObject) -> bool {
+    object.layer1_copy_effect.is_some()
+        || object
+            .trigger_definitions
+            .iter_all()
+            .map(|entry| entry.definition())
+            .chain(object.base_trigger_definitions.iter())
+            .chain(
+                object
+                    .back_face
+                    .iter()
+                    .flat_map(|face| face.trigger_definitions.iter_all()),
+            )
+            .any(reads_linked_color)
+}
+
+/// CR 607.2d + CR 607.5a: match a cast trigger that names its linked color. Only
+/// the answer recorded for the ability set that supplies this occurrence counts.
+/// With no such answer (none was made, it belongs to another set, or the trigger
+/// was gained from another object) the color is undefined and nothing matches.
+/// Only the matcher sees the changed values; the ability is built from the
+/// original definition and context.
+fn match_linked_color_cast(
+    event: &GameEvent,
+    trig_def: &TriggerDefinition,
+    context: &TriggerSourceContext,
+    state: &GameState,
+    source: ObjectId,
+    definition_ref: Option<&TriggerDefinitionRef>,
+) -> bool {
+    use super::game_object::LinkedColor;
+    use super::trigger_matchers::match_spell_cast;
+
+    let Some(source) = state.objects.get(&source) else {
+        return false;
+    };
+    match source.linked_color {
+        LinkedColor::Undefined => false,
+        LinkedColor::Chosen { color, set } => {
+            if linked_play_reader(definition_ref).map(|reader| reader.characteristic_set)
+                != Some(set)
+            {
+                return false;
+            }
+            let mut context = context.clone();
+            let choices = &mut context.lki.chosen_attributes;
+            choices.retain(|choice| !matches!(choice, ChosenAttribute::Color(_)));
+            choices.push(ChosenAttribute::Color(color));
+            match_spell_cast(event, trig_def, &context, state)
+        }
+        LinkedColor::Legacy => {
+            let mut any_color = trig_def.clone();
+            any_color.valid_card = None;
+            match_spell_cast(event, &any_color, context, state)
+        }
+    }
 }
 
 /// CR 607.2a: Bind the reader to the occurrence of the characteristic
@@ -37474,6 +37599,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: Vec::new(),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(P1)],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -57875,6 +58003,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -61547,6 +61678,9 @@ pub mod tests {
             state.waiting_for = WaitingFor::DeclareAttackers {
                 player: PlayerId(0),
                 valid_attacker_ids: vec![],
+                declarer_valid_attacker_ids: vec![],
+                valid_attacker_ids_by_owner: Default::default(),
+                reopened_reason: None,
                 valid_attack_targets: vec![],
                 valid_attack_targets_by_attacker: None,
                 attacker_constraints: Default::default(),
@@ -61636,6 +61770,9 @@ pub mod tests {
             state.waiting_for = WaitingFor::DeclareAttackers {
                 player: PlayerId(0),
                 valid_attacker_ids: vec![],
+                declarer_valid_attacker_ids: vec![],
+                valid_attacker_ids_by_owner: Default::default(),
+                reopened_reason: None,
                 valid_attack_targets: vec![],
                 valid_attack_targets_by_attacker: None,
                 attacker_constraints: Default::default(),
@@ -61926,6 +62063,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -62173,6 +62313,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -63637,6 +63780,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

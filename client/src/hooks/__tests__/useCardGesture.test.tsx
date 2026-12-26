@@ -23,6 +23,7 @@ vi.mock("../../animation/unplayableCard.ts", async (importOriginal) => {
 });
 
 import { RETURN_SETTLE_FALLBACK_MS, useCardGesture } from "../useCardGesture";
+import { afterReorderFlight } from "../useRestingHover.ts";
 import type { CardCarry } from "../../animation/cardCarry.ts";
 import { fadeUnplayableRose, UNPLAYABLE_GLIDE_MS, UNPLAYABLE_ROSE_SHADOW, UNPLAYABLE_SHAKE_MS } from "../../animation/unplayableCard.ts";
 import { decideCardRelease } from "../../game/cardGesture/release";
@@ -72,13 +73,17 @@ function setup(overrides: {
   eligible?: boolean;
   carry?: Pick<CardCarry, "begin" | "sample" | "holdForReturn" | "release">;
   outcome?: (call: number) => Promise<DispatchOutcome>;
+  insideHand?: boolean;
+  restY?: () => number;
+  /** Whether a drop inside the hand changes the order. */
+  reorders?: boolean;
 } = {}) {
   let call = 0;
   const commitPlay = vi.fn(async (): Promise<DispatchOutcome | null> => {
     call += 1;
     return overrides.outcome ? overrides.outcome(call) : { status: "applied" };
   });
-  const commitReorder = vi.fn();
+  const commitReorder = vi.fn(() => overrides.reorders ?? true);
   const onCancel = vi.fn();
   const onRelease = vi.fn();
   const { result, rerender, unmount } = renderHook(
@@ -88,11 +93,11 @@ function setup(overrides: {
       draggable: true,
       playable: true,
       disabled,
-      restY: () => 0,
+      restY: overrides.restY ?? (() => 0),
       decide: ({ offset }) => decideCardRelease({
         source: "hand",
         offset,
-        insideHand: false,
+        insideHand: overrides.insideHand ?? false,
         reorderAllowed: true,
         eligible: overrides.eligible ?? true,
         disabled,
@@ -151,6 +156,158 @@ describe("useCardGesture", () => {
     act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 90, y: -10 })));
     expect(commitPlay).not.toHaveBeenCalled();
     expect(useUiStore.getState().isDragging).toBe(false);
+  });
+
+  it("turns a reordered card on its way home towards the height of the slot a refused order gives it back", async () => {
+    let y = 12;
+    animation.animate.mockImplementation(() => new Promise(() => {}));
+    const { result, rerender, commitReorder } = setup({ insideHand: true, restY: () => y });
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 90, y: -10 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 90, y: -10 })));
+    expect(commitReorder).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(animation.animate).toHaveBeenCalledOnce());
+    expect(animation.animate).toHaveBeenLastCalledWith(expect.anything(), { x: 0, y: 12 }, expect.anything());
+    rerender({ disabled: false });
+    expect(animation.animate).toHaveBeenCalledOnce();
+
+    y = 40;
+    rerender({ disabled: false });
+    expect(animation.animate).toHaveBeenCalledTimes(2);
+    expect(animation.animate).toHaveBeenLastCalledWith(expect.anything(), { x: 0, y: 40 }, expect.anything());
+  });
+
+  it("keeps the preview a card was picked up from hidden until a dropped card starts home", async () => {
+    // The clear a drag asks for takes 50 ms, so the preview is still open at the drop.
+    act(() => useUiStore.getState().inspectObject(7, undefined, "immediate"));
+    const settle = () => useUiStore.getState().setCardCarrySettling(owner, true);
+    const owner = Symbol("carry");
+    animation.animate.mockImplementation(() => new Promise(() => {}));
+    const { result } = setup({ insideHand: true, carry: { begin: vi.fn(), sample: vi.fn(), holdForReturn: settle, release: settle } });
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 90, y: -10 })));
+    let shown = 0;
+    const stop = useUiStore.subscribe((s) => {
+      if (s.inspectedObjectId !== null && !s.isDragging && s.cardCarrySettleOwners.size === 0) shown += 1;
+    });
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 90, y: -10 })));
+    expect(useUiStore.getState().inspectedObjectId).toBe(7);
+    await vi.waitFor(() => expect(animation.animate).toHaveBeenCalledOnce());
+    stop();
+    expect(shown).toBe(0);
+    act(() => useUiStore.getState().dismissPreview());
+  });
+
+  it("holds back only the hand's own hover while a reordered card is on its way", async () => {
+    let arrive: (value: undefined) => void = () => {};
+    animation.animate.mockImplementation(() => new Promise<undefined>((resolve) => { arrive = resolve; }));
+    const { result } = setup({ insideHand: true });
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 90, y: -10 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 90, y: -10 })));
+    await vi.waitFor(() => expect(animation.animate).toHaveBeenCalledOnce());
+    const hovered = vi.fn();
+    expect(afterReorderFlight(hovered)).not.toBeNull();
+    const calledOff = vi.fn();
+    afterReorderFlight(calledOff)?.();
+    // A board inspection request is accepted while hand hover waits.
+    act(() => useUiStore.getState().inspectObject(77));
+    expect(useUiStore.getState().inspectedObjectId).toBe(77);
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
+    expect(hovered).not.toHaveBeenCalled();
+    await act(async () => { arrive(undefined); });
+    await vi.waitFor(() => expect(hovered).toHaveBeenCalledOnce());
+    expect(calledOff).not.toHaveBeenCalled();
+    expect(useUiStore.getState().inspectedObjectId).toBe(77);
+    act(() => useUiStore.getState().inspectObject(null));
+  });
+
+  it("sends a card dropped back in its own slot home without holding back the hand's hover", () => {
+    animation.animate.mockImplementation(() => new Promise(() => {}));
+    const { result, commitReorder } = setup({ insideHand: true, reorders: false });
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 20, y: -10 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 20, y: -10 })));
+    expect(commitReorder).toHaveBeenCalledOnce();
+    expect(animation.animate).toHaveBeenCalledOnce();
+    expect(result.current.phase).toBe("Cancelled");
+    expect(afterReorderFlight(() => {})).toBeNull();
+  });
+
+  it.each(["flying", "caught"] as const)("puts a reordered card in its place when another game starts: %s", async (how) => {
+    animation.animate.mockImplementation(() => new Promise(() => {}));
+    const { result } = setup({ insideHand: true, restY: () => 12 });
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 90, y: -10 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 90, y: -10 })));
+    await vi.waitFor(() => expect(animation.animate).toHaveBeenCalledOnce());
+    if (how === "caught") act(() => result.current.surface.onPointerDownCapture(press(2)));
+    const { gameSessionGeneration } = useGameStore.getState();
+    try {
+      act(() => useGameStore.setState({ gameSessionGeneration: gameSessionGeneration + 1 }));
+      expect(result.current.phase).toBe("Idle");
+      expect(animation.animate).toHaveBeenLastCalledWith(expect.anything(), { x: 0, y: 12 }, { duration: 0 });
+      expect(afterReorderFlight(() => {})).toBeNull();
+    } finally {
+      useGameStore.setState({ gameSessionGeneration });
+    }
+  });
+
+  it("counts a reordered card as home when the pointer leaving it has replaced the height of its way", async () => {
+    // Motion never settles an animation of which a part was replaced.
+    animation.animate.mockImplementation(() => new Promise(() => {}));
+    const { result } = setup({ insideHand: true });
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 90, y: -10 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 90, y: -10 })));
+    await vi.waitFor(() => expect(animation.animate).toHaveBeenCalledOnce());
+    const parts = (animation.animate.mock.calls as unknown[][])[0][2] as { x: { onComplete(): void } };
+    const hovered = vi.fn();
+    expect(afterReorderFlight(hovered)).not.toBeNull();
+    act(() => parts.x.onComplete());
+    expect(result.current.phase).not.toBe("Idle");
+    await vi.waitFor(() => expect(hovered).toHaveBeenCalledOnce(), { timeout: RETURN_SETTLE_FALLBACK_MS / 3 });
+    expect(result.current.phase).toBe("Idle");
+  });
+
+  it("lets the hand's hover go on while a reordered card is caught, and holds it back when it flies on", async () => {
+    animation.animate.mockImplementation(() => new Promise(() => {}));
+    const { result, unmount } = setup({ insideHand: true });
+    const free = () => {
+      const callOff = afterReorderFlight(() => {});
+      callOff?.();
+      return callOff === null;
+    };
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 90, y: -10 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 90, y: -10 })));
+    await vi.waitFor(() => expect(animation.animate).toHaveBeenCalledOnce());
+    expect(free()).toBe(false);
+    // Its release can go missing outside the window.
+    act(() => result.current.surface.onPointerDownCapture(press(2)));
+    await vi.waitFor(() => expect(free()).toBe(true));
+    act(() => { window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2 })); });
+    expect(free()).toBe(false);
+    unmount();
+    await vi.waitFor(() => expect(free()).toBe(true));
+  });
+
+  it("follows a refused order's height also when a tap stopped the way home before it began", async () => {
+    let y = 12;
+    animation.animate.mockImplementation(() => new Promise(() => {}));
+    const { result, rerender } = setup({ insideHand: true, restY: () => y });
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 90, y: -10 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 90, y: -10 })));
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(2));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2 }));
+    });
+    await vi.waitFor(() => expect(animation.animate).toHaveBeenCalledOnce());
+
+    y = 40;
+    rerender({ disabled: false });
+    expect(animation.animate).toHaveBeenLastCalledWith(expect.anything(), { x: 0, y: 40 }, expect.anything());
   });
 
   it("ignores the previous press's deferred end without leaking its hold", async () => {

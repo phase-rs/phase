@@ -95,7 +95,26 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// formats dropped them; an older recording is rejected at such a departure unless it ends
 /// the game. Every other recording replays: within a turn, a single flip, several flips
 /// with no branch to follow, and any other flip-until-you-lose run are unchanged.
-pub const REPLAY_FORMAT_VERSION: u32 = SIMULTANEOUS_FLIP_FORMAT_VERSION;
+/// Version 18 reads "that many" after a lone "choose a number" as the chosen number
+/// (CR 608.2c), and counts the flips of a finished run for the instructions after it
+/// (Yusri, Fortune's Flame). Earlier formats read another amount; `ReplayPlayer` rejects
+/// such a recording at the answer to that number choice.
+/// Version 19 removes an old object's effects from the stored face as well as from the face
+/// that is up when a permanent leaves the battlefield, and the can't-untap lock also when
+/// control of its source is lost (CR 400.7, CR 611.2b). The engine restores the
+/// destination-zone characteristics before it sweeps the departing object's effects. That can
+/// move the old battlefield face into storage before the sweep, so an effect put on it, such as
+/// the can't-untap lock or the exile clause, came back when the next object turned that face
+/// over. CR 712.8a and CR 710.4 describe the card after departure. Earlier formats kept it; they replay with the rules they were made with
+/// (see `StoredFaceCleanupRules`).
+pub const REPLAY_FORMAT_VERSION: u32 = STORED_FACE_CLEANUP_FORMAT_VERSION;
+
+/// First format version whose departure clean-up also removes an effect from the stored face
+/// of a permanent that leaves the battlefield.
+pub const STORED_FACE_CLEANUP_FORMAT_VERSION: u32 = 19;
+
+/// First format version in which "that many" after a lone number choice is that number.
+pub const CHOSEN_NUMBER_COUNT_FORMAT_VERSION: u32 = 18;
 
 /// First format version whose multi-coin instructions flip every coin at once.
 pub const SIMULTANEOUS_FLIP_FORMAT_VERSION: u32 = 17;

@@ -91,6 +91,7 @@ fn restored_automation_log_entry(seq: u32) -> GameLogEntry {
         category: LogCategory::Stack,
         segments: vec![LogSegment::Text("automated stack resolution".to_string())],
         presentation: Default::default(),
+        token_image_ref: None,
     }
 }
 
@@ -1751,6 +1752,9 @@ fn broadside_bombardiers_boast_activates_after_attacking_and_requires_sacrifice(
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![bombardiers],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -4575,6 +4579,9 @@ fn concede_owner_of_waiting_for_advances_state() {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(1),
         valid_attacker_ids: vec![],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -8585,6 +8592,9 @@ fn setup_tempest_hawk_attack(library_hawk_ids: &[u64]) -> (GameState, ObjectId, 
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -9459,6 +9469,7 @@ fn test_mana_ability_during_mana_payment_stays_in_mana_payment() {
         convoked_creatures: Vec::new(),
         delved_cards: Vec::new(),
         deferred_sacrificed_permanents: Vec::new(),
+        deferred_exiled_objects: Default::default(),
         deferred_tapped_permanents: Vec::new(),
         unpaid_replicate_energy: 0,
         pinned_pool_units: Vec::new(),
@@ -9922,6 +9933,7 @@ fn taps_for_mana_multiplier_fires_once_on_color_choice_mana_payment_resume() {
         convoked_creatures: Vec::new(),
         delved_cards: Vec::new(),
         deferred_sacrificed_permanents: Vec::new(),
+        deferred_exiled_objects: Default::default(),
         deferred_tapped_permanents: Vec::new(),
         unpaid_replicate_energy: 0,
         pinned_pool_units: Vec::new(),

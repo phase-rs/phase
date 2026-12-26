@@ -22,11 +22,12 @@ use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{DamageRecipientBinding, DeclaredSlotRegistry};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
-    AbilityDefinition, AbilityKind, ChooseOneOfKind, ChosenSubtypeKind, ColorChangeMode,
-    ContinuousEffectOnset, ContinuousModification, ControllerRef, CopyRecipient, DamageSource,
-    Duration, EachDamageRecipient, Effect, EffectScope, FilterProp, MultiTargetSpec, ObjectScope,
-    PlayerFilter, PlayerRelation, PlayerScope, PtValue, QuantityExpr, SharedQuality,
-    StaticCondition, StaticDefinition, TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
+    filter_references_target_player, AbilityDefinition, AbilityKind, ChooseOneOfKind,
+    ChosenSubtypeKind, ColorChangeMode, ContinuousEffectOnset, ContinuousModification,
+    ControllerRef, CopyRecipient, DamageSource, Duration, EachDamageRecipient, Effect, EffectScope,
+    FilterProp, MultiTargetSpec, ObjectScope, PlayerFilter, PlayerRelation, PlayerScope, PtValue,
+    QuantityExpr, SharedQuality, StaticCondition, StaticDefinition, TargetFilter, ThisWayCause,
+    TypeFilter, TypedFilter,
 };
 use crate::types::game_state_kinds::DayNight;
 use crate::types::identifiers::TrackedSetId;
@@ -54,6 +55,7 @@ use super::super::oracle_static::{
     parse_continuous_modifications, parse_continuous_subject_filter,
     parse_replacement_type_with_quoted_ability, parse_static_line, parse_static_line_multi,
     parse_targeting_bypass_tail, peel_compound_all_quantified_conjuncts,
+    source_cant_be_blocked_by_population,
 };
 use super::super::oracle_target::{
     bare_pronoun_names_ability_source, exclude_parent_target_from_others,
@@ -4090,7 +4092,18 @@ fn parse_subject_application_for(
         {
             return None;
         }
+        // CR 608.2c: "each creature you control other than the chosen creature"
+        // (Loki, Lord of Misrule) leaves out the object the chain already chose.
+        let excludes_chosen = ctx.chain_declared_object_target.is_some()
+            && parse_other_than_the_chosen_object(&rest.to_lowercase()).is_ok();
         let mut filter = merge_partial_type_phrase_filter(filter, rest);
+        if excludes_chosen {
+            if let TargetFilter::Typed(typed) = &mut filter {
+                typed.properties.push(FilterProp::DistinctFrom {
+                    reference: Box::new(TargetFilter::ParentTarget),
+                });
+            }
+        }
         // CR 608.2c: an instant or sorcery is never a member of a population of
         // permanents, so its "each other <X>" excludes the object the chain
         // already targeted, not the spell ("Target creature you control gets
@@ -5730,8 +5743,8 @@ fn resolve_they_pronoun(ctx: &mut ParseContext, consumer: AnaphorConsumer) -> Ta
 /// declines every form the existing single-referent `parse_other_than_exclusion`
 /// path already consumes (P1–P7: "other than ~", "other than enchanted
 /// creature") and the target/all/each bases with their own grammar (Loki's
-/// "each creature you control other than the chosen creature" keeps its
-/// existing path), because the list `all_consuming` parse refuses any item that
+/// "each creature you control other than the chosen creature" is read by the
+/// "all "/"each " arm, [`parse_other_than_the_chosen_object`]), because the list `all_consuming` parse refuses any item that
 /// is not a self-reference or a chosen-object reader.
 fn try_parse_exclusion_list_subject(
     lower: &str,
@@ -5973,6 +5986,19 @@ fn copy_recipient_for_application(
 /// recipient would again shift the copy source onto a slot that does not exist.
 fn copy_source_claims_a_declared_slot(copy_source: &TargetFilter) -> bool {
     !matches!(copy_source, TargetFilter::Any) && !copy_source.is_context_ref()
+}
+
+/// CR 608.2c: the whole suffix "other than the chosen <object>", which names the
+/// object an earlier instruction of the chain chose.
+fn parse_other_than_the_chosen_object(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        all_consuming((
+            tag("other than the chosen "),
+            alt((tag("creature"), tag("permanent"), tag("token"))),
+        )),
+    )
+    .parse(input)
 }
 
 fn merge_partial_type_phrase_filter(filter: TargetFilter, remainder: &str) -> TargetFilter {
@@ -6242,6 +6268,28 @@ fn clause_names_deferred_parser(clause: &str) -> bool {
     let masked = nom_primitives::mask_double_quoted_spans_preserving_len(clause);
     nom_primitives::scan_contains(&masked, "perpetual")
         || nom_primitives::scan_contains(&masked, "emblem")
+}
+
+/// CR 611.2a: true when a resolving clause sets characteristics: it removes all abilities,
+/// replaces card types, sets base power or toughness, or grants every creature type. With no
+/// stated duration such an effect lasts until the end of the game.
+///
+/// Keyword and rule-restriction grants are left out on purpose. Some of those clauses still
+/// reach here with a printed window the parser dropped (Lockjaw, Slobbering Teleporter:
+/// "can't be blocked this turn"), and the resolver's end-of-turn fallback is what ends them.
+fn modifications_set_characteristics(modifications: &[ContinuousModification]) -> bool {
+    modifications.iter().any(|m| {
+        matches!(
+            m,
+            ContinuousModification::RemoveAllAbilities
+                | ContinuousModification::SetCardTypes { .. }
+                | ContinuousModification::AddAllCreatureTypes
+                | ContinuousModification::SetPower { .. }
+                | ContinuousModification::SetToughness { .. }
+                | ContinuousModification::SetPowerDynamic { .. }
+                | ContinuousModification::SetToughnessDynamic { .. }
+        )
+    })
 }
 
 /// CR 611.2a precedence for keyword/protection-choice grants: an inline
@@ -6629,9 +6677,10 @@ fn build_pt_choice_clause(
     })
 }
 
-/// Continuous-clause builder. Unstated durations default to Permanent at four
-/// keyword-driven arms: Suspend, in-addition-to-types, Licid attachable
-/// subtypes, and pure `GrantTrigger` grants (CR 611.2a).
+/// Continuous-clause builder. Unstated durations default to Permanent for
+/// Suspend grants, in-addition-to-types grants, Licid attachable subtypes,
+/// clauses that set characteristics (`modifications_set_characteristics`), and
+/// pure `GrantTrigger` grants (CR 611.2a).
 fn build_continuous_clause(
     application: SubjectApplication,
     predicate: &str,
@@ -6829,13 +6878,18 @@ fn build_continuous_clause(
     // whose `Some(Permanent)` sentinel treatment is documented in `ast.rs` —
     // and the flag preserves the emblem/perpetual-fallback shapes
     // byte-identically until their follow-up lands.
+    //
+    // A clause that sets characteristics (Oko, Thief of Crowns) is permanent as a
+    // whole, under the same guards: its conjuncts share one sentence and one
+    // (absent) duration.
     let duration = if duration.is_none()
         && ctx.stated_clause_duration.is_none()
         && !names_deferred
-        && !modifications.is_empty()
-        && modifications
-            .iter()
-            .all(|m| matches!(m, ContinuousModification::GrantTrigger { .. }))
+        && (modifications_set_characteristics(&modifications)
+            || (!modifications.is_empty()
+                && modifications
+                    .iter()
+                    .all(|m| matches!(m, ContinuousModification::GrantTrigger { .. }))))
     {
         Some(Duration::Permanent)
     } else {
@@ -8641,10 +8695,19 @@ fn build_restriction_clause(
     // the transient continuous effect system can enforce it.
     let has_next_untap = normalized.to_lowercase().contains("next untap step")
         || predicate.to_lowercase().contains("next untap step");
+    let affected = static_affected_for_application(&application);
     let duration = if has_next_untap && modes.iter().any(|m| matches!(m, StaticMode::CantUntap)) {
+        // CR 502.3 + CR 611.2a: over a population the declared player controls
+        // ("creatures and lands target opponent controls"), "their" / "that
+        // player's" names that player, so the untap step is theirs.
+        let player = if filter_references_target_player(&affected) {
+            PlayerScope::Target
+        } else {
+            PlayerScope::Controller
+        };
         Some(Duration::UntilNextStepOf {
             step: Phase::Untap,
-            player: PlayerScope::Controller,
+            player,
         })
     } else {
         duration
@@ -8673,7 +8736,6 @@ fn build_restriction_clause(
             return None;
         }
     }
-    let affected = static_affected_for_application(&application);
     // CR 119.7 + CR 119.8 + CR 104.2b + CR 104.3b + CR 305.1: Player-scoped
     // life, game-state, and land-play restriction modes (Everybody Lives!:
     // "Players can't lose life this turn and players can't lose the game or
@@ -8711,8 +8773,14 @@ fn build_restriction_clause(
     let static_abilities = modes
         .into_iter()
         .map(|mode| {
+            // CR 509.1b + CR 611.2c: a population that can't block the source is
+            // carried by the source, so later creatures are covered.
+            let (mode, affected) = match source_cant_be_blocked_by_population(&mode, &affected) {
+                Some(dual) => (dual, TargetFilter::SelfRef),
+                None => (mode, affected.clone()),
+            };
             let mut def = StaticDefinition::new(mode.clone())
-                .affected(affected.clone())
+                .affected(affected)
                 .description(predicate.to_string());
             // CR 613.2 layer 6 + CR 509.1b (issue #327): Combat/untap restriction
             // modes granted to a target need AddStaticMode so the layer system
@@ -8975,12 +9043,12 @@ fn parse_restriction_list_atom(input: &str) -> OracleResult<'_, Vec<StaticMode>>
     alt((
         // CR 508.1d: attack restriction.
         value(vec![StaticMode::CantAttack], tag("attack")),
-        // CR 509.1a: "block this creature" / "block ~" / "block it" —
-        // source-referential variant used by activated abilities; the mode
-        // applies to the subject (the would-be blocker), so the object is
-        // not encoded. Must precede the bare "block" atom.
+        // CR 509.1b: "block this creature" / "block ~" / "block it" restricts
+        // the subject against one attacker, the source. `SelfRef` is the source
+        // of the ability; `snapshot_transient_modifications` pins it at
+        // resolution. Must precede the bare "block" atom.
         value(
-            vec![StaticMode::CantBlock],
+            vec![cant_block_object_mode(TargetFilter::SelfRef)],
             (
                 tag("block "),
                 alt((tag("this creature"), tag("~"), tag("it"))),
@@ -9045,10 +9113,10 @@ fn parse_restriction_list_atom(input: &str) -> OracleResult<'_, Vec<StaticMode>>
 /// CR 509.1b: the "can't block <object>" predicate — negation, then the object
 /// read by the single block-object authority. Self-object forms ("block
 /// ~/this creature/it") are owned by [`parse_restriction_list_atom`], which
-/// runs first; the object authority leaves self-object rejection to its
-/// callers and currently returns `Err` for each of these forms, which
-/// `parse_restriction_modes_cant_block_object_declines` pins. A trailing
-/// rider is left for the caller's all_consuming.
+/// runs first and lowers them to `Not(SelfRef)`; the object authority leaves
+/// self-object rejection to its callers and currently returns `Err` for each of
+/// these forms, which `parse_restriction_modes_cant_block_object_declines` pins.
+/// A trailing rider is left for the caller's all_consuming.
 fn parse_cant_block_object_predicate(input: &str) -> OracleResult<'_, TargetFilter> {
     preceded(
         alt((tag("can't block "), tag("cannot block "))),
@@ -13249,6 +13317,65 @@ mod tests {
         ));
     }
 
+    /// CR 502.3 + CR 611.2a: whose next untap step ends the restriction. A
+    /// population the declared player controls names that player; every other
+    /// subject keeps the controller-relative deadline.
+    #[test]
+    fn next_untap_step_duration_names_the_player_whose_permanents_are_held() {
+        for (text, player) in [
+            // Exhaustion
+            (
+                "Creatures and lands target opponent controls don't untap during their next untap step.",
+                PlayerScope::Target,
+            ),
+            // Mana Vapors
+            (
+                "Lands target player controls don't untap during their next untap step.",
+                PlayerScope::Target,
+            ),
+            // Misstep
+            (
+                "Creatures target player controls don't untap during that player's next untap step.",
+                PlayerScope::Target,
+            ),
+            // Icebreaker Kraken
+            (
+                "artifacts and creatures target opponent controls don't untap during that player's next untap step.",
+                PlayerScope::Target,
+            ),
+            // Bontu's Last Reckoning
+            (
+                "Lands you control don't untap during your next untap step.",
+                PlayerScope::Controller,
+            ),
+            // Chandra's Revolution
+            (
+                "That land doesn't untap during its controller's next untap step.",
+                PlayerScope::Controller,
+            ),
+        ] {
+            let clause =
+                try_parse_subject_restriction_clause(text, &mut ParseContext::default())
+                    .unwrap_or_else(|| panic!("should parse: {text}"));
+            let expected = Some(Duration::UntilNextStepOf {
+                step: Phase::Untap,
+                player,
+            });
+            assert_eq!(clause.duration, expected, "{text}");
+            let Effect::GenericEffect {
+                static_abilities,
+                duration,
+                ..
+            } = clause.effect
+            else {
+                panic!("expected GenericEffect for {text}, got {:?}", clause.effect);
+            };
+            assert_eq!(duration, expected, "{text}");
+            assert_eq!(static_abilities.len(), 1, "{text}");
+            assert_eq!(static_abilities[0].mode, StaticMode::CantUntap, "{text}");
+        }
+    }
+
     #[test]
     fn chosen_creature_doesnt_untap_builds_cant_untap_restriction() {
         let mut ctx = ParseContext::default();
@@ -14621,23 +14748,15 @@ mod tests {
     /// decline comes from the asserted cause, not a dead arm.
     #[test]
     fn parse_restriction_modes_cant_block_object_declines() {
-        let has_block_restriction = |modes: &Option<Vec<StaticMode>>| {
-            modes.as_ref().is_some_and(|modes| {
-                modes
-                    .iter()
-                    .any(|mode| matches!(mode, StaticMode::BlockRestriction { .. }))
-            })
-        };
-
         // (a) Self-object. "can't block this creature" is printed (Screeching
         // Griffin, Kozilek's Pathfinder: "Target creature can't block this
         // creature this turn."). "can't block it" is printed too (Battering
         // Wurm: "Creatures with power less than this creature's power can't
         // block it."). "can't block ~" is not printed anywhere (nearest printed
         // card: Screeching Griffin); kept because `parse_restriction_list_atom`
-        // already owns these forms, and this pins that the new arm does not
-        // take them. Their existing `CantBlock`
-        // lowering is NOT asserted correct here.
+        // already owns these forms, and this pins that the object arm does not
+        // take them. CR 509.1b: the atom restricts the subject against the
+        // source alone, never against every attacker.
         assert!(
             parse_cant_block_object_predicate("can't block detectives").is_ok(),
             "reach guard: the combinator is live"
@@ -14651,11 +14770,17 @@ mod tests {
                 parse_cant_block_object_predicate(self_object).is_err(),
                 "{self_object:?}: a self-object is not a block object"
             );
-            assert!(
-                !has_block_restriction(&parse_restriction_modes(self_object)),
-                "{self_object:?}: the new arm must not reach a self-object"
+            assert_eq!(
+                parse_restriction_modes(self_object),
+                cant_block(TargetFilter::SelfRef),
+                "{self_object:?}: only the source is excluded"
             );
         }
+        // Control: with no object the prohibition is still unqualified.
+        assert_eq!(
+            parse_restriction_modes("can't block"),
+            Some(vec![StaticMode::CantBlock])
+        );
 
         // (b) Rider, Heat Wave's verbatim rider lowercased ("Nonblue creatures
         // can't block creatures you control unless their controller pays 1 life
@@ -14687,6 +14812,107 @@ mod tests {
             cant_block(TargetFilter::Typed(TypedFilter::creature().with_type(
                 TypeFilter::Non(Box::new(TypeFilter::Subtype("Spirit".to_string())))
             )))
+        );
+    }
+
+    /// The one `GenericEffect` of a creature's only activated ability.
+    fn activated_restriction(
+        oracle: &str,
+        name: &str,
+    ) -> (StaticDefinition, Option<TargetFilter>, Option<Duration>) {
+        let parsed =
+            crate::parser::oracle::parse_oracle_text(oracle, name, &[], &["Creature".into()], &[]);
+        let [ability] = parsed.abilities.as_slice() else {
+            panic!("{name}: expected one ability, got {:?}", parsed.abilities);
+        };
+        let Effect::GenericEffect {
+            static_abilities,
+            duration,
+            target,
+            ..
+        } = ability.effect.as_ref()
+        else {
+            panic!(
+                "{name}: expected a granted static, got {:?}",
+                ability.effect
+            );
+        };
+        let [definition] = static_abilities.as_slice() else {
+            panic!("{name}: expected one static, got {static_abilities:?}");
+        };
+        (definition.clone(), target.clone(), duration.clone())
+    }
+
+    /// CR 509.1b (SHAPE): Spin Engine's target carries a restriction against the
+    /// source alone.
+    #[test]
+    fn targeted_cant_block_this_creature_restricts_the_target_against_the_source() {
+        let (definition, target, duration) = activated_restriction(
+            "{R}: Target creature can't block this creature this turn.",
+            "Spin Engine",
+        );
+        let mode = cant_block_object_mode(TargetFilter::SelfRef);
+        assert_eq!(definition.mode, mode);
+        assert_eq!(definition.affected, Some(TargetFilter::ParentTarget));
+        assert_eq!(
+            definition.modifications,
+            vec![ContinuousModification::AddStaticMode { mode }]
+        );
+        assert_eq!(target, Some(TargetFilter::Typed(TypedFilter::creature())));
+        assert_eq!(duration, Some(Duration::UntilEndOfTurn));
+    }
+
+    /// CR 509.1b + CR 611.2c (SHAPE): Sabertooth Alley Cat's population is read
+    /// from the source, so nothing is chosen or enumerated at resolution.
+    #[test]
+    fn population_cant_block_this_creature_is_carried_by_the_source() {
+        let (definition, target, duration) = activated_restriction(
+            "This creature attacks each combat if able.\n{1}{R}: Creatures without defender can't block this creature this turn.",
+            "Sabertooth Alley Cat",
+        );
+        let mode = StaticMode::CantBeBlockedBy {
+            filter: TargetFilter::Typed(TypedFilter::creature().properties(vec![
+                FilterProp::WithoutKeyword {
+                    value: Keyword::Defender,
+                },
+            ])),
+        };
+        assert_eq!(definition.mode, mode);
+        assert_eq!(definition.affected, Some(TargetFilter::SelfRef));
+        assert_eq!(
+            definition.modifications,
+            vec![ContinuousModification::AddStaticMode { mode }]
+        );
+        assert_eq!(target, None);
+        assert_eq!(duration, Some(Duration::UntilEndOfTurn));
+    }
+
+    /// CR 509.1b: only a population restricted against the source has the
+    /// attacker-side reading.
+    #[test]
+    fn source_cant_be_blocked_by_population_needs_a_population_and_the_source() {
+        let population = TargetFilter::Typed(TypedFilter::creature());
+        let against_source = cant_block_object_mode(TargetFilter::SelfRef);
+        assert_eq!(
+            source_cant_be_blocked_by_population(&against_source, &population),
+            Some(StaticMode::CantBeBlockedBy {
+                filter: population.clone()
+            })
+        );
+        assert_eq!(
+            source_cant_be_blocked_by_population(&against_source, &TargetFilter::ParentTarget),
+            None
+        );
+        assert_eq!(
+            source_cant_be_blocked_by_population(
+                &cant_block_object_mode(detective_filter()),
+                &population
+            ),
+            None
+        );
+        assert_eq!(
+            source_cant_be_blocked_by_population(&StaticMode::CantBlock, &population),
+            None
         );
     }
 

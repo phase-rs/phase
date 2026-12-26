@@ -75,14 +75,22 @@ vi.mock("framer-motion", async (original) => ({
 }));
 // Only the upload/graphics boundary is doubled. The GL controller, real scene,
 // faceReady/decode/takeFace, and resolver retirement all execute unchanged.
+// The board counts as quiet throughout, so the layer's warm-up needs no wait.
+vi.mock("../../animation/cardVfx/quietTurns.ts", async () => {
+  const { instantQuietTurns } = await import("../../../test/helpers/cardVfxWarmUp.ts");
+  return { createQuietTurns: instantQuietTurns };
+});
 vi.mock("three", async (original) => {
   const three = await original<typeof Three>();
+  const { fakeWarmUpGl } = await import("../../../test/helpers/cardVfxWarmUp.ts");
   class RecordingRenderer {
     setClearColor() {}
     setSize() {}
     setPixelRatio() {}
     initTexture(texture: Three.Texture) { observation.textures.push(texture); }
-    compileAsync() { return Promise.resolve(); }
+    readonly info = { programs: null };
+    getContext() { return fakeWarmUpGl(); }
+    compile() {}
     render() {}
     dispose() {}
     forceContextLoss() {}
@@ -1142,7 +1150,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/zone/CommandZone.tsx": 1, "components/zone/CommanderCardZone.tsx": 3,
       "components/zone/GraveyardPile.tsx": 1, "components/zone/LibraryPile.tsx": 1,
       "components/animation/ResolvedAnimationImage.tsx": 1, "components/animation/RevealOverlay.tsx": 1,
-      "components/hand/CompanionFanCard.tsx": 1,
+      "components/hand/CompanionFanCard.tsx": 1, "components/animation/TilePictureProbe.tsx": 1,
     };
     const excludedHooks: Record<string, number> = {
       "components/card/CardReportDialog.tsx": 1,
@@ -1154,6 +1162,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     };
     const draftHooks = { "components/draft/DraftCardFace.tsx": 1 };
     const expectedDraftCarriers = {
+      "components/draft/DraftLogModal.tsx": 1,
       "components/draft/PackDisplay.tsx": 1,
       "components/draft/SealedPackOpening.tsx": 1,
       "components/draft/WinstonPileTable.tsx": 1,
@@ -1174,7 +1183,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/modal/ReplacementDecisionOrderModal.tsx": 1, "pages/GamePage.tsx": 2,
     };
     const expectedHelpers: Record<string, number> = {
-      "components/animation/ResolvedAnimationImage.tsx": 1, "components/stack/StackEntry.tsx": 1,
+      "components/animation/ResolvedAnimationImage.tsx": 1, "components/stack/stackEntryPicture.ts": 1,
       "components/zone/CommandDock.tsx": 1, "components/zone/CommanderCardZone.tsx": 3,
       "components/zone/GraveyardPile.tsx": 1, "components/zone/LibraryPile.tsx": 1,
       "components/zone/ZoneViewer.tsx": 1, "components/modal/CardChoiceModal.tsx": 20,
@@ -1306,9 +1315,9 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     scan(src);
     expect(failures, failures.join("\n")).toEqual([]);
     expect(hooks).toEqual({ ...objectHooks, ...excludedHooks, ...draftHooks });
-    expect(Object.values(hooks).reduce((sum, count) => sum + count, 0)).toBe(29);
+    expect(Object.values(hooks).reduce((sum, count) => sum + count, 0)).toBe(30);
     expect(draftCarriers).toEqual(expectedDraftCarriers);
-    expect(Object.values(objectHooks).reduce((sum, count) => sum + count, 0)).toBe(19);
+    expect(Object.values(objectHooks).reduce((sum, count) => sum + count, 0)).toBe(20);
     expect(images).toEqual(expectedImages);
     expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(52);
     expect(helpers).toEqual(expectedHelpers);

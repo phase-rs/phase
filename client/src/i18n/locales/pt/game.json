@@ -6,7 +6,8 @@
     "mulliganBottom": "A carta na posição 1 fica no topo desta pilha. A última carta fica no fundo do seu grimório."
   },
   "animation": {
-    "hiddenCard": "Card oculto"
+    "hiddenCard": "Card oculto",
+    "regenerated": "Regenerada"
   },
   "priorZoneChoices": {
     "heading": "Escolhas anteriores",
@@ -44,6 +45,10 @@
     "confirm": "Take the shortcut",
     "accept": "Accept",
     "shorten": "Shorten it",
+    "shortenExplain": "Se você o encurtar, o ponto que indicar se torna o novo ponto final. Se o atalho terminar ali, você deverá fazer uma escolha de jogo diferente da proposta; não precisa escolhê-la agora.",
+    "watchSubtitle": "{{proposer}} propôs um atalho de loop. Aguardando {{responder}} aceitá-lo ou encurtá-lo.",
+    "shortenedBy": "Encurtado por {{player}}.",
+    "inFlight": "Atualizando a partida…",
     "decline": "Decline the shortcut",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
@@ -2323,6 +2328,18 @@
       "more": "Pagar mais uma vez ({{total}} no total)",
       "stop": "Parar em {{declared}}"
     },
+    "teamwork": {
+      "question": "Usar trabalho em equipe {{power}}?",
+      "pay": "Usar trabalho em equipe {{power}}",
+      "description": "Vire qualquer número de criaturas que você controla com poder total igual ou superior a {{power}}",
+      "without": "Continuar sem trabalho em equipe"
+    },
+    "conspire": {
+      "question": "Conspirar?",
+      "pay": "Conspirar",
+      "description": "Vire duas criaturas desviradas que você controla e que tenham, cada uma, uma cor em comum com esta mágica",
+      "without": "Continuar sem conspirar"
+    },
     "casualty": {
       "question": "Pagar baixa {{power}}?",
       "pay": "Pagar baixa {{power}}",
@@ -2715,6 +2732,12 @@
     "keep": "Não descartar um terreno"
   },
   "choicePrompt": {
+    "payQuestion": "Pagar {{cost}}?",
+    "payPlayerQuestion": "Fazer {{player}} pagar {{cost}}?",
+    "pay": "Pagar {{cost}}",
+    "dontPay": "Não pagar",
+    "payPlayer": "Fazer {{player}} pagar {{cost}}",
+    "declinePlayer": "Fazer {{player}} recusar",
     "step": {
       "lookAtTop_one": "Olhar {{count}} card",
       "lookAtTop_few": "Olhar {{count}} cards",
@@ -2895,9 +2918,12 @@
     "title": "Mudar Alvo",
     "scopeSingle": "Escolha um novo alvo para a mágica",
     "scopeMulti": "Escolha novos alvos para a mágica",
+    "scopeNamed": "Escolha um alvo para mudar para {{target}}",
     "subtitle": "{{scope}}. Atual: {{current}}",
     "confirm": "Confirmar",
     "badgeNewTarget": "Novo alvo",
+    "badgeReplaced": "Muda para {{target}}",
+    "positionLabel": "Alvo {{index}}",
     "slotLabel": "Alvo {{index}}: {{current}} → {{chosen}}",
     "unselected": "inalterado",
     "keep": "Manter"

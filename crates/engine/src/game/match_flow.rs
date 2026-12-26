@@ -623,6 +623,7 @@ fn restart_between_games_with_starting_player(
     next_state.set_match_config(state.match_config);
     next_state.match_phase = MatchPhase::InGame;
     next_state.match_score = state.match_score;
+    next_state.game_record = super::game_record::carried_to_next_game(state);
     next_state.game_number = state.game_number;
     next_state.current_starting_player = starting_player;
     // If the game is drawn, this chooser gets to choose again. Archenemy fixes
@@ -668,6 +669,7 @@ fn restart_between_games_with_starting_player(
     next_state.card_db = state.card_db.clone();
     next_state.card_identity_rules = state.card_identity_rules;
     next_state.copied_card_data = state.copied_card_data;
+    next_state.stored_face_cleanup_rules = state.stored_face_cleanup_rules;
 
     load_next_game_decks(&mut next_state, &payload, &state.deck_pools);
     for (next, current) in next_state.players.iter_mut().zip(&state.players) {
@@ -1570,6 +1572,9 @@ mod tests {
         state.game_number = 2;
         state.next_game_chooser = Some(PlayerId(1));
         state.sideboard_submitted.clear();
+        // A replayed older match keeps its clean-up rule in the rebuilt game (CR 400.7).
+        state.stored_face_cleanup_rules =
+            crate::types::game_state::StoredFaceCleanupRules::StaysInStoredFace;
         state.waiting_for = WaitingFor::BetweenGamesSideboard {
             player: PlayerId(0),
             game_number: 2,
@@ -1620,6 +1625,10 @@ mod tests {
         assert_eq!(
             state.match_config.loop_detection,
             LoopDetectionMode::Interactive
+        );
+        assert_eq!(
+            state.stored_face_cleanup_rules,
+            crate::types::game_state::StoredFaceCleanupRules::StaysInStoredFace
         );
     }
 

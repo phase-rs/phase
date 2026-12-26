@@ -1,3 +1,4 @@
+import { paymentFrame, resolutionCases } from "./resolutionPaymentFixture";
 import type { CardPrinting, DeckPrinting } from "../types";
 /**
  * Integration-style tests for `P2PHostAdapter` covering the 3-4p multiplayer
@@ -52,6 +53,7 @@ import { capturedDeclaration, declarationCases, declarationProjection, actionFra
 import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { announcedSince, arrivedNow } from "../../animation/announcedEvents";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
+import { expectDerivedResult, resultDerivedSequences } from "./resultRecordFixtures";
 
 const ownerArt = vi.hoisted(() => ({ face: vi.fn(), printings: vi.fn() }));
 vi.mock("../../services/scryfall", async (original) => ({
@@ -4820,7 +4822,39 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(mockSubmitAction).not.toHaveBeenCalled();
   });
 
-  it.each(actionFrames)("forwards each captured declaration once for %s", async (name) => {
+  it.each(resolutionCases)("submits a resolution answer once for %s %j", async (name, action) => {
+    const { wait, viewers, chooser } = paymentFrame(name);
+    const { adapter, emitConnection } = makeHost(2);
+    await adapter.initialize();
+    const guest = await joinGuest(emitConnection, {
+      type: "guest_deck", deckData: { player: { main_deck: [], sideboard: [] } },
+    });
+    await adapter.initializeGame();
+    {
+      mocks.getState.mockResolvedValueOnce({
+        players: [], objects: {}, waiting_for: structuredClone(wait), derived: structuredClone(viewers[0]),
+      } as unknown as Awaited<ReturnType<typeof mocks.getState>>);
+      const active = await adapter.getState();
+      expect(active.waiting_for).toEqual(wait);
+
+      expect(active.derived?.choice_presentation).toEqual(viewers[0].choice_presentation);
+      mocks.getState.mockResolvedValueOnce(active as unknown as Awaited<ReturnType<typeof mocks.getState>>);
+      mocks.getLegalActions.mockResolvedValueOnce({
+        actions: [], autoPassRecommended: false,
+      } as unknown as Awaited<ReturnType<typeof mocks.getLegalActions>>);
+      const snapshot = await adapter.getSnapshot();
+      expect(snapshot.state.waiting_for).toEqual(wait);
+      expect(snapshot.state.derived?.choice_presentation).toEqual(viewers[0].choice_presentation);
+      const before = mocks.submitAction.mock.calls.length;
+      const interactions = mocks.submitInteraction.mock.calls.length;
+      if (chooser === 0) await adapter.submitAction(structuredClone(action), chooser);
+      else await guest.simulateData({ type: "action", senderPlayerId: chooser, action: structuredClone(action) });
+      expect(mocks.submitAction.mock.calls.slice(before)).toEqual([[action, chooser]]);
+      expect(mocks.submitInteraction.mock.calls.slice(interactions)).toEqual([]);
+    }
+  });
+
+  it.each(actionFrames.flatMap(name => kickerActions.map(action => [name, action] as const)))("forwards each captured declaration once for %s %j", async (name, action) => {
     const { wait, view, interaction } = capturedDeclaration(name);
     const { chooser } = declarationProjection(name);
     const { adapter, emitConnection } = makeHost(2);
@@ -4829,7 +4863,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       type: "guest_deck", deckData: { player: { main_deck: [], sideboard: [] } },
     });
     await adapter.initializeGame();
-    for (const action of kickerActions) {
+    {
       mocks.getState.mockResolvedValueOnce({
         players: [], objects: {}, waiting_for: structuredClone(wait), derived: { choice_presentation: structuredClone(view) },
       } as unknown as Awaited<ReturnType<typeof mocks.getState>>);
@@ -6886,6 +6920,140 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(ack!.state.derived?.legend_candidate_identities).toEqual(legendCandidateIdentities);
   });
 
+  // Browser P2P: what the host puts on the wire, then what the guest publishes from it.
+  describe("finished-game result record round-trip", () => {
+    const defaultViewerSnapshot = (pid: number) => ({
+      state: { filteredFor: pid, players: [] },
+      actions: [],
+      autoPassRecommended: false,
+    });
+
+    it.each(resultDerivedSequences())(
+      "browser host sends each result in turn through game_setup and state_update, $label",
+      async ({ frames }) => {
+        let current = frames[0];
+        const viewerSnapshot = mocks.getViewerSnapshot as unknown as {
+          mockImplementation: (fn: (pid: number) => Promise<unknown>) => void;
+        };
+        viewerSnapshot.mockImplementation(async (pid: number) => ({
+          state: { ...remoteState(`result-${pid}`), derived: structuredClone(current) },
+          actions: [],
+          autoPassRecommended: false,
+        }));
+        try {
+          const { adapter, emitConnection } = makeHost(2, 5_000);
+          await adapter.initialize();
+          const guest = await joinGuest(emitConnection, {
+            type: "guest_deck",
+            deckData: { player: { main_deck: [], sideboard: [] } },
+          });
+          await adapter.initializeGame();
+
+          const setup = (await guest.getSentMessages()).find(
+            (m): m is { type: "game_setup"; state: GameState } =>
+              typeof m === "object" && m !== null && (m as { type: string }).type === "game_setup",
+          );
+          expect(setup).toBeDefined();
+          expectDerivedResult(setup!.state, frames[0], "frame 0 in game_setup");
+
+          for (let index = 1; index < frames.length; index++) {
+            current = frames[index];
+            guest.sent.length = 0;
+            await adapter.submitAction({ type: "PassPriority" }, 0);
+            const update = (await guest.getSentMessages()).find(
+              (m): m is { type: "state_update"; state: GameState } =>
+                typeof m === "object" && m !== null && (m as { type: string }).type === "state_update",
+            );
+            expect(update, `frame ${index} state_update`).toBeDefined();
+            expectDerivedResult(update!.state, frames[index], `frame ${index} in state_update`);
+          }
+          adapter.dispose();
+        } finally {
+          viewerSnapshot.mockImplementation(async (pid: number) => defaultViewerSnapshot(pid));
+        }
+      },
+    );
+
+    it.each(resultDerivedSequences())(
+      "browser guest replaces the result with each game_setup, state_update and reconnect_ack, $label",
+      async ({ frames }) => {
+        const { peer } = createFakePeer();
+        const conn = new FakeDataConnection();
+        const guest = new P2PGuestAdapter(
+          { player: { main_deck: [], sideboard: [] } },
+          peer as unknown as Peer,
+          "host-peer",
+          conn as unknown as DataConnection,
+        );
+        const emitted: P2PAdapterEvent[] = [];
+        guest.onEvent((event) => emitted.push(event));
+        const changedStates = () => emitted.flatMap((event) =>
+          event.type === "stateChanged" ? [event.snapshot.state] : []);
+        try {
+          await guest.initialize();
+          await conn.simulateData({
+            type: "game_setup",
+            wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+            assignedPlayerId: 1,
+            playerToken: "seat-token",
+            state: { ...remoteState("result-setup"), derived: structuredClone(frames[0]) },
+            events: [],
+            legalActions: [],
+            autoPassRecommended: false,
+            manaPaymentShortcutActions: [],
+          });
+          await guest.initializeGame();
+          expectDerivedResult(await guest.getState(), frames[0], "frame 0 in game_setup (getState)");
+          expectDerivedResult(
+            (await guest.getSnapshot()).state, frames[0], "frame 0 in game_setup (getSnapshot)",
+          );
+          expect(changedStates(), "frame 0 game_setup stateChanged").toHaveLength(0);
+
+          for (let index = 1; index < frames.length; index++) {
+            const before = changedStates().length;
+            await conn.simulateData({
+              type: "state_update",
+              revision: 5 + index,
+              events: [],
+              legalActions: [],
+              autoPassRecommended: false,
+              state: { ...remoteState(`result-update-${index}`), derived: structuredClone(frames[index]) },
+            });
+            expectDerivedResult(await guest.getState(), frames[index], `frame ${index} in state_update (getState)`);
+            expectDerivedResult(
+              (await guest.getSnapshot()).state, frames[index], `frame ${index} in state_update (getSnapshot)`,
+            );
+            const changed = changedStates().slice(before);
+            expect(changed, `frame ${index} state_update stateChanged`).toHaveLength(1);
+            expectDerivedResult(changed[0], frames[index], `frame ${index} in state_update (stateChanged)`);
+          }
+
+          // Neither the setup's result nor the last one.
+          const before = changedStates().length;
+          await conn.simulateData({
+            type: "reconnect_ack",
+            wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+            assignedPlayerId: 1,
+            revision: 5 + frames.length,
+            state: { ...remoteState("result-reconnect"), derived: structuredClone(frames[1]) },
+            legalActions: [],
+            autoPassRecommended: false,
+            manaPaymentShortcutActions: [],
+          });
+          expectDerivedResult(await guest.getState(), frames[1], "frame 1 in reconnect_ack (getState)");
+          expectDerivedResult(
+            (await guest.getSnapshot()).state, frames[1], "frame 1 in reconnect_ack (getSnapshot)",
+          );
+          const changed = changedStates().slice(before);
+          expect(changed, "frame 1 reconnect_ack stateChanged").toHaveLength(1);
+          expectDerivedResult(changed[0], frames[1], "frame 1 in reconnect_ack (stateChanged)");
+        } finally {
+          guest.dispose();
+        }
+      },
+    );
+  });
+
   it("keeps turn-controller auto-pass recommendations viewer-scoped on setup, update, and reconnect", async () => {
     const viewerSnapshot = (pid: number) => ({
       state: {
@@ -7461,11 +7629,12 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     return { adapter, conn };
   }
 
-  it.each(kickerActions.map(action => [action] as const))(
-    "sends the delegated Casualty answer once through the guest %j",
-    async (action) => {
-      const { wait, view, interaction } = capturedDeclaration("CasualtyDelegated");
-      const { chooser } = declarationProjection("CasualtyDelegated");
+  it.each((["CasualtyDelegated", "TeamworkDelegated", "ConspireDelegated"] as const)
+    .flatMap(name => kickerActions.map(action => [name, action] as const)))(
+    "sends the delegated %s answer once through the guest %j",
+    async (name, action) => {
+      const { wait, view, interaction } = capturedDeclaration(name);
+      const { chooser } = declarationProjection(name);
       expect(chooser).toBe(1);
       expect(wait.data.player).toBe(0);
       const opportunity = interaction!.opportunities[0];
@@ -9239,6 +9408,39 @@ describe("P2P wire-protocol version gate", () => {
       (m) => typeof m === "object" && m !== null && (m as { type: string }).type === type,
     ) as { type: string; reason?: string; wireProtocolVersion?: number } | undefined;
 
+  const guestPayments = resolutionCases.filter(([name]) => name === "Guest" || name === "Tithe");
+  it.each(guestPayments)("delivers and clears a guest payment through the subscribed adapter %s %j", async (name, action) => {
+    const { wait, viewers, chooser, view } = paymentFrame(name);
+    const { adapter, conn, emitted } = makeGuest();
+    try {
+      await adapter.initialize();
+      await conn.simulateData({ ...setupFrameAt(WIRE_PROTOCOL_VERSION), revision: 1 });
+      await adapter.initializeGame();
+      emitted.mockClear();
+      await conn.simulateData({ type: "state_update", revision: 2,
+        state: { ...bestowState(), waiting_for: wait, derived: viewers[1] },
+        events: [], logEntries: [], legalActions: [], autoPassRecommended: false, manaPaymentShortcutActions: [] });
+      const snapshot = await adapter.getSnapshot();
+      expect(emitted).toHaveBeenCalledWith(expect.objectContaining({
+        type: "stateChanged", snapshot: expect.objectContaining({ state: snapshot.state }),
+      }));
+      expect(chooser).toBe(1);
+      expect(snapshot.state.waiting_for).toEqual(wait);
+      expect(snapshot.state.derived?.choice_presentation).toEqual(view);
+      const pending = adapter.submitAction(action, 1);
+      const commands = (await conn.getSentMessages()).filter(m => (m as { type?: string }).type === "action");
+      expect(commands).toEqual([expect.objectContaining({ senderPlayerId: 1, action })]);
+      emitted.mockClear();
+      await conn.simulateData({ type: "state_update", revision: 3, state: bestowState(),
+        requestId: (commands[0] as { requestId?: string }).requestId,
+        events: [], logEntries: [], legalActions: [], autoPassRecommended: false, manaPaymentShortcutActions: [] });
+      await pending;
+      // A correlated reply settles the pending command exactly once.
+      expect(emitted).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
+      expect((await adapter.getState()).derived?.choice_presentation).toBeUndefined();
+    } finally { adapter.dispose(); }
+  });
+
   it("delivers activation preview text from the host projection to the guest on setup and update", async () => {
     const setup = { 73: { 0: "{T}, Sacrifice ~: Add one mana of any color" } };
     const update = {
@@ -9334,11 +9536,12 @@ describe("P2P wire-protocol version gate", () => {
     );
   });
 
-  it.each(["game_setup", "reconnect_ack"] as const)("repeatable_version %s", async (type) => {
+  it.each((["Teamwork", "Conspire"] as const).flatMap(current =>
+    (["game_setup", "reconnect_ack"] as const).map(type => [type, current] as const)))("repeatable_version %s %s", async (type, current) => {
     for (const version of [WIRE_PROTOCOL_VERSION - 1, WIRE_PROTOCOL_VERSION + 1, undefined, WIRE_PROTOCOL_VERSION]) {
       const guest = makeGuest(new FakeDataConnection(), undefined, type === "reconnect_ack" ? "prior-token" : undefined);
       const prior = version === WIRE_PROTOCOL_VERSION - 1;
-      const { wait, view } = protocolDeclaration(prior);
+      const { wait, view } = protocolDeclaration(prior, current);
       const state = { ...bestowState(), waiting_for: wait, derived: { choice_presentation: view } };
       try {
         await guest.adapter.initialize();
