@@ -330,7 +330,7 @@ export function StackDisplay({
     getTargetsIllegalCuesSnapshot,
     getTargetsIllegalCuesSnapshot,
   );
-  const [reserved, reserve] = useState<{ seq: number; depth: number; board: number; stack: unknown; pace: number; generation: number; cancellation: number }>();
+  const [reserved, reserve] = useState<{ seq: number; next: GameState; delta: number; pace: number; generation: number; cancellation: number }>();
   const heldMemoryRef = useRef<HeldStackMemory | null>(null);
   const previousGeometryRef = useRef({ held: false, depth: 0, cardDepth: 0, width: 0, height: 0 });
   const panelOpenRef = useRef(false);
@@ -635,13 +635,30 @@ export function StackDisplay({
   useEffect(() => {
     if (panelOpen) setPanelExited(false);
   }, [panelOpen]);
+  /** How many rows the pile will have once `next` is on the board, for a change that adds (`delta` 1) or takes (-1) rows. */
+  const depthOf = (next: GameState, delta: number): number => {
+    const groups = next.derived?.stack_display_groups;
+    const details = next.derived?.stack_entry_details ?? EMPTY_DETAILS;
+    const choices = new Set(getWaitingForObjectChoiceIds(next.waiting_for));
+    const onBoard = new Set(useGameStore.getState().gameState?.stack.map((entry) => entry.id));
+    return groups?.length ? groups.reduce((count, group) => {
+      if (shouldSplitStackGroup(group, group.member_ids.filter((id) => choices.has(id)), details, showOwnerPrintings)) {
+        return count + group.member_ids.length;
+      }
+      if (!copyFlights) return count + 1;
+      // A resolving copy effect can add a copy before its announcement reaches the board.
+      const nextCopy = delta < 0
+        ? group.member_ids.find((id) => !onBoard.has(id) && details[String(id)]?.is_copy)
+        : undefined;
+      return count + stackGroupRows(group.member_ids, (id) => id === nextCopy || arrivingCopies.has(id)).length;
+    }, 0) : next.stack.length;
+  };
   const lastSettledSeq = Math.max(commitSeq, abandonedSeq);
   const reservation = reserved && !isCollapsed && !shouldReduceMotion && !instant &&
     reserved.generation === generation && reserved.cancellation === cancellation && reserved.seq > lastSettledSeq &&
     (!activeStep || activeStep.snapshotSeq === reserved.seq)
-    // Until the stack itself changes, the room is so many rows over what is drawn now: a copy
-    // that lands folds rows together under a reservation already made.
-    ? { ...reserved, depth: reserved.stack === gameState?.stack ? boardDepth + reserved.depth - reserved.board : reserved.depth }
+    // Counted again on every drawing: a copy that lands folds rows together under a reservation already made.
+    ? { ...reserved, depth: depthOf(reserved.next, reserved.delta) }
     : undefined;
   // The reservation outlives a beat; read it without re-running the effect
   // when its timer sets or refreshes it.
@@ -662,21 +679,7 @@ export function StackDisplay({
       noSlide();
       return;
     }
-    const groups = next.derived?.stack_display_groups;
-    const details = next.derived?.stack_entry_details ?? EMPTY_DETAILS;
-    const choices = new Set(getWaitingForObjectChoiceIds(next.waiting_for));
-    const onBoard = new Set(useGameStore.getState().gameState?.stack.map((entry) => entry.id));
-    const nextDepth = groups?.length ? groups.reduce((count, group) => {
-      if (shouldSplitStackGroup(group, group.member_ids.filter((id) => choices.has(id)), details, showOwnerPrintings)) {
-        return count + group.member_ids.length;
-      }
-      if (!copyFlights) return count + 1;
-      // A resolving copy effect can add a copy before its announcement reaches the board.
-      const nextCopy = cue.delta < 0
-        ? group.member_ids.find((id) => !onBoard.has(id) && details[String(id)]?.is_copy)
-        : undefined;
-      return count + stackGroupRows(group.member_ids, (id) => id === nextCopy || arrivingCopies.has(id)).length;
-    }, 0) : next.stack.length;
+    const nextDepth = depthOf(next, cue.delta);
     if (nextDepth < 1 || Math.sign(nextDepth - boardDepth) !== cue.delta) {
       noSlide();
       return;
@@ -691,13 +694,14 @@ export function StackDisplay({
     // The slide this render schedules is the only board-flight wait the step shows.
     recordStackSlideWait(activeStep, (cue.delay + BOARD_STACK_SLIDE_MS) * cue.pacing);
     const timer = setTimeout(() => reserve({
-      seq: activeStep.snapshotSeq, depth: nextDepth, board: boardDepth, stack: useGameStore.getState().gameState?.stack,
-      pace: timeScale, generation, cancellation,
+      seq: activeStep.snapshotSeq, next, delta: cue.delta, pace: timeScale, generation, cancellation,
     }), cue.delay * timeScale);
     return () => {
       clearStackSlideWait(activeStep);
       clearTimeout(timer);
     };
+    // `depthOf` reads nothing that is not listed here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeStep, arrivingCopies, cancellation, boardDepth, copyFlights, generation, instant, isCollapsed, lastSettledSeq, pace, shouldReduceMotion, showOwnerPrintings]);
   const displayIdsKey = displayStack.map((entry) => entry.id).join(" ");
   useLayoutEffect(() => {

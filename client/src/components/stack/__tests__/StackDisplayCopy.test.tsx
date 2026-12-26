@@ -825,6 +825,79 @@ describe("Twinning Staff copies joining Train of Thought's existing copies", () 
     }
   });
 
+  it("keeps two rows reserved when the lower copy lands during the upper copy's battlefield resolution", async () => {
+    const original: GameObject = { ...bears, zone: "Stack" };
+    const lower = { ...original, id: COPY, is_token: true };
+    const upper = { ...original, id: SECOND_COPY, is_token: true };
+    const entry = (id: number) => buildStackEntry({
+      id, source_id: id, controller: 0,
+      kind: { type: "Spell", data: { card_id: BEARS, actual_mana_spent: 0 } },
+    });
+    const originalEntry = entry(BEARS);
+    const lowerEntry = entry(lower.id);
+    await receive(gameState([originalEntry], [original]));
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    await receive(gameState(
+      [originalEntry, lowerEntry, entry(upper.id)],
+      [original, lower, upper],
+      {},
+      [group(BEARS, BEARS), group(lower.id, lower.id, upper.id)],
+    ), [copied(lower.id, BEARS, BEARS), copied(upper.id, BEARS, BEARS)]);
+    await waitFor(() => expect(peelFlights.map(({ target }) => target)).toEqual([cardAt(lower.id)]));
+    expect(cardAt(lower.id)).toHaveAttribute("data-copy-peel", "flying");
+
+    const panel = screen.getByTestId("stack-panel");
+    const pile = cardAt(BEARS).parentElement!;
+    const liveRows = () => [...pile.querySelectorAll("[data-stack-entry]:not([data-stack-departing])")];
+    expect(liveRows()).toEqual([BEARS, lower.id, upper.id].map(cardAt));
+    const height = (element: HTMLElement) => Number.parseFloat(element.style.height);
+    const cardHeight = () => height(cardAt(BEARS).querySelector<HTMLElement>(":scope > .overflow-hidden")!);
+    const top = (id: number) => Number.parseFloat(cardAt(id).style.top);
+    const rowHeight = () => top(lower.id) - top(BEARS);
+    expect(rowHeight()).toBeGreaterThan(0);
+    const threeRowHeight = cardHeight() + top(upper.id) - top(BEARS);
+    const panelPadding = height(panel) - threeRowHeight;
+    const pilePadding = height(pile) - threeRowHeight;
+
+    const pre = useGameStore.getState().gameState;
+    const next = snapshot(gameState(
+      [originalEntry, lowerEntry],
+      [original, lower, { ...upper, zone: "Battlefield" }],
+      { battlefield: [upper.id] },
+      [group(BEARS, BEARS), group(lower.id, lower.id)],
+    ));
+    const resolve: GameEvent = { type: "ZoneChanged", data: { object_id: upper.id, from: "Stack", to: "Battlefield" } };
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this === panel ? new DOMRect(200, 100, 240, 400) : originalRect.call(this);
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      act(() => {
+        const animation = useAnimationStore.getState();
+        animation.setAnimationNewState(next.state);
+        animation.enqueueSteps([{ effects: [{ event: resolve, duration: 0, boardFlightPacing: 1 }], duration: 0 }], next.seq);
+      });
+      const step = useAnimationStore.getState().activeStep!;
+      expect(stackSlideWaitMs(step)).toBe(300);
+      act(() => { vi.advanceTimersByTime(120); });
+      expect(height(panel)).toBe(cardHeight() + rowHeight() + panelPadding);
+      expect(cardAt(lower.id)).toHaveAttribute("data-copy-peel", "flying");
+
+      await landPeel(peelFlights[0]);
+      expect(useGameStore.getState().gameState).toBe(pre);
+      expect(liveRows()).toEqual([BEARS, lower.id].map(cardAt));
+      expect(cardAt(lower.id)).toHaveAttribute("data-grouped-ids", `${lower.id} ${upper.id}`);
+      expect(rowHeight()).toBeGreaterThan(0);
+      const twoRowHeight = cardHeight() + rowHeight();
+      expect(height(panel)).toBe(twoRowHeight + panelPadding);
+      expect(height(pile)).toBe(twoRowHeight + pilePadding);
+    } finally {
+      rect.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     { below: 1, above: 1 },
     { below: 1, above: 2 },
