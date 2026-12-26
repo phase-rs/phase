@@ -1495,10 +1495,7 @@ mod tests {
             (
                 "a noncreature spell",
                 Some(typed(
-                    vec![
-                        TypeFilter::Card,
-                        TypeFilter::Non(Box::new(TypeFilter::Creature)),
-                    ],
+                    vec![TypeFilter::Non(Box::new(TypeFilter::Creature))],
                     vec![],
                 )),
             ),
@@ -1519,7 +1516,7 @@ mod tests {
             (
                 "a multicolored spell",
                 Some(typed(
-                    vec![],
+                    vec![TypeFilter::Card],
                     vec![FilterProp::ColorCount {
                         comparator: Comparator::GE,
                         count: 2,

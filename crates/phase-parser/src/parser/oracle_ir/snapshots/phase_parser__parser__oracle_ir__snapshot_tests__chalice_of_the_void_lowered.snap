@@ -27,9 +27,7 @@ expression: "&lowered"
       },
       "valid_card": {
         "type": "Typed",
-        "type_filters": [
-          "Card"
-        ],
+        "type_filters": [],
         "controller": null,
         "properties": [
           {
