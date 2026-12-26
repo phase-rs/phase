@@ -22,7 +22,7 @@ import {
 import { ownTokenArt } from "../services/ownTokenArt.ts";
 import type { ImageSize, PrintingEntry, TokenSearchFilters } from "../services/scryfall.ts";
 import type { CardImageAsset } from "../services/scryfall.ts";
-import { applyChain } from "../services/artSelection.ts";
+import { applyChain, matchSourcePrinting } from "../services/artSelection.ts";
 import {
   decodeTokenFilterKeywords,
   encodeTokenFilterKeywords,
@@ -52,7 +52,8 @@ import { nextImageSourceIndex } from "./imageSourceLadder.ts";
 
 export interface SourcePrinting {
   setCode: string;
-  collectorNumber: string;
+  /** Absent when the source names only the set. */
+  collectorNumber?: string;
 }
 
 interface UseCardImageOptions {
@@ -642,8 +643,7 @@ function resolveSourcePrintingUrl(
 ): string | null {
   const cached = printingsCacheMap.get(oracleId);
   if (cached) {
-    const setLower = source.setCode.toLowerCase();
-    const entry = cached.find((p) => p.set === setLower && p.collector_number === source.collectorNumber);
+    const entry = matchSourcePrinting(cached, source);
     return entry ? resolvePrintingImageUrl(entry, faceIndex, size, oracleId) : null;
   }
 
@@ -694,7 +694,7 @@ function imagePresentationKey(
     filterKeywords,
     tokenImageRefKey,
     language,
-    sourcePrinting ? `${sourcePrinting.setCode.toLowerCase()}:${sourcePrinting.collectorNumber}` : "",
+    sourcePrinting ? `${sourcePrinting.setCode.toLowerCase()}:${sourcePrinting.collectorNumber ?? ""}` : "",
     explicitPrintingId,
     artChainKey,
     String(effectiveOffline),
@@ -836,9 +836,7 @@ async function acquireCachedImageSrc(
     if (sourcePrinting && asset.semantic.oracleId) {
       const printings = await getCardPrintings(asset.semantic.oracleId);
       printingsCacheMap.set(asset.semantic.oracleId, printings);
-      const source = printings.find((printing) =>
-        printing.set === sourcePrinting.setCode.toLowerCase()
-        && printing.collector_number === sourcePrinting.collectorNumber);
+      const source = matchSourcePrinting(printings, sourcePrinting);
       const sourceUrl = source && resolvePrintingImageUrl(source, asset.semantic.faceIndex, size, asset.semantic.oracleId);
       if (sourceUrl) {
         asset = remoteAsset(sourceUrl, size, {
@@ -903,7 +901,7 @@ export function useCardImage(
   const scryfallId = options?.scryfallId ?? "";
   const sourcePrinting = options?.sourcePrinting;
   const sourcePrintingKey = sourcePrinting
-    ? `${sourcePrinting.setCode.toLowerCase()}:${sourcePrinting.collectorNumber}`
+    ? `${sourcePrinting.setCode.toLowerCase()}:${sourcePrinting.collectorNumber ?? ""}`
     : "";
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const stableSourcePrinting = useMemo(() => sourcePrinting, [sourcePrintingKey]);
@@ -1173,9 +1171,7 @@ export function useCardImage(
         }
       } else if (stableSourcePrinting) {
         overrideUrl = resolveSourcePrintingUrl(resolvedOracleId, stableSourcePrinting, resolvedFaceIndex, size);
-        const source = printingsCacheMap.get(resolvedOracleId)?.find((printing) =>
-          printing.set === stableSourcePrinting.setCode.toLowerCase()
-          && printing.collector_number === stableSourcePrinting.collectorNumber);
+        const source = matchSourcePrinting(printingsCacheMap.get(resolvedOracleId) ?? [], stableSourcePrinting);
         overridePrintingId = source?.id ?? "";
       }
       return overrideUrl

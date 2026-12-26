@@ -33,11 +33,7 @@ export function isCommanderEntryArray(value: unknown): value is CommanderEntry[]
     if (typeof entry === "string") return true;
     if (!entry || typeof entry !== "object" || !("name" in entry) || typeof entry.name !== "string") return false;
     if ("sourcePrinting" in entry && entry.sourcePrinting !== undefined) {
-      const source = entry.sourcePrinting;
-      if (!source || typeof source !== "object"
-          || !("setCode" in source) || typeof source.setCode !== "string"
-          || !("collectorNumber" in source) || typeof source.collectorNumber !== "string"
-          || !hasUsablePrinting({ setCode: source.setCode, collectorNumber: source.collectorNumber })) return false;
+      if (!hasUsablePrinting(entry.sourcePrinting)) return false;
     }
     return !("finishIntent" in entry) || entry.finishIntent === undefined
       || normalizedFinishIntent(entry.finishIntent) !== undefined;
@@ -325,9 +321,10 @@ function normalizeCardName(name: string): string {
   return trimmed;
 }
 
-function hasUsablePrinting(printing: SourcePrinting | undefined): printing is SourcePrinting {
+function hasUsablePrinting(printing: unknown): printing is SourcePrinting {
   const isFilled = (field: unknown) => typeof field === "string" && field.trim() !== "";
-  return isFilled(printing?.setCode) && isFilled(printing?.collectorNumber);
+  if (!printing || typeof printing !== "object" || !("setCode" in printing) || !isFilled(printing.setCode)) return false;
+  return !("collectorNumber" in printing) || printing.collectorNumber === undefined || isFilled(printing.collectorNumber);
 }
 
 function normalizeEntries(entries: DeckEntry[]): DeckEntry[] {
@@ -808,9 +805,9 @@ function formatPrintedEntry(
       && parsed.entry.sourcePrinting?.setCode === printing?.setCode.toLowerCase()
       && parsed.entry.sourcePrinting?.collectorNumber === printing?.collectorNumber;
   };
-  if (source && /^[A-Za-z0-9]+$/.test(source.setCode) && !/[\r\n]/.test(source.collectorNumber)) {
+  const collector = source?.collectorNumber;
+  if (source && collector !== undefined && /^[A-Za-z0-9]+$/.test(source.setCode) && !/[\r\n]/.test(collector)) {
     const set = source.setCode.toUpperCase();
-    const collector = source.collectorNumber;
     const mtga = `${card} (${set}) ${collector}${intent === "surge" ? " <surge foil>" : suffix}`;
     const forge = `${card}${intent === "foil" ? "+" : ""}|${set}|[${collector}]${intent === "surge" ? "|# <surge foil>" : intent === "etched" ? suffix : ""}`;
     const candidates = format === "dck" ? [forge, mtga] : [mtga, forge];
