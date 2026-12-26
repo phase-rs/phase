@@ -29,14 +29,15 @@ use engine::game::combat::AttackTarget;
 use engine::game::game_object::GameObject;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{AbilityKind, TargetRef};
+use engine::types::ability::{AbilityKind, Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{ReplacementChoiceKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -53,6 +54,7 @@ const CRAFTY_CUTPURSE: &str = "Flash\nWhen this creature enters, each token that
 const AN_OFFER_YOU_CANT_REFUSE: &str = "Counter target noncreature spell. Its controller creates two Treasure tokens. (They're artifacts with \"{T}, Sacrifice this token: Add one mana of any color.\")";
 const CACKLING_COUNTERPART: &str = "Create a token that's a copy of target creature you control.\nFlashback {5}{U}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
 const GOLDHOUND: &str = "First strike\nMenace (This creature can't be blocked except by two or more creatures.)\n{T}, Sacrifice this creature: Add one mana of any color.";
+const LITTJARA_MIRRORLAKE: &str = "This land enters tapped.\n{T}: Add {U}.\n{2}{G}{G}{U}, {T}, Sacrifice this land: Create a token that's a copy of target creature you control, except it enters with an additional +1/+1 counter on it. Activate only as a sorcery.";
 const LONG_BODIED_GREY_DOG: &str = "Flash\nReach\nWhen this creature enters, create a tapped Treasure token. (It's an artifact with \"{T}, Sacrifice this token: Add one mana of any color.\")";
 const STRIKE_IT_RICH: &str = "Create a Treasure token. (It's an artifact with \"{T}, Sacrifice this token: Add one mana of any color.\")\nFlashback {2}{R} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
 const FLAMERUSH_RIDER: &str = "Whenever this creature attacks, create a token that's a copy of another target attacking creature and that's tapped and attacking. Exile the token at end of combat.\nDash {2}{R}{R} (You may cast this spell for its dash cost. If you do, it gains haste, and it's returned from the battlefield to its owner's hand at the beginning of the next end step.)";
@@ -497,6 +499,85 @@ fn copy_token_of_goldhound_replaced_by_predefined_clue_food_treasure() {
     assert_eq!(bear_tokens.len(), 1);
     assert_eq!(bear_tokens[0].power(Reader::Outside), Some(2));
     assert_eq!(bear_tokens[0].toughness(Reader::Outside), Some(2));
+}
+
+/// VM-2b (CR 614.6 + CR 122.6a + CR 707.9e + CR 109.3): activating printed
+/// Littjara Mirrorlake on Goldhound while controlling Academy Manufactor
+/// replaces the Treasure copy token with 1 Clue, 1 Food, and 1 Treasure.
+/// Mirrorlake's "except it enters with an additional +1/+1 counter on it" is
+/// part of the creating instruction (not the copied creature's
+/// characteristics), so each replaced token enters with exactly one +1/+1
+/// counter.
+#[test]
+fn littjara_mirrorlake_copy_replaced_by_manufactor_keeps_entry_counter() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    add_manufactor(&mut scenario, P0);
+    let goldhound = scenario
+        .add_creature(P0, "Goldhound", 1, 1)
+        .as_artifact_creature()
+        .with_subtypes(vec!["Treasure", "Dog"])
+        .from_oracle_text_with_keywords(&["First strike", "Menace"], GOLDHOUND)
+        .id();
+    let mirrorlake = scenario
+        .add_land_from_oracle(P0, "Littjara Mirrorlake", LITTJARA_MIRRORLAKE)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaType::Green,
+            ManaType::Green,
+            ManaType::Blue,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]
+        .into_iter()
+        .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+        .collect(),
+    );
+    let mut runner = scenario.build();
+    let copy_ability = runner.state().objects[&mirrorlake]
+        .abilities
+        .iter()
+        .position(|ability| matches!(*ability.effect, Effect::CopyTokenOf { .. }))
+        .expect("Littjara Mirrorlake's printed copy ability");
+    runner
+        .activate(mirrorlake, copy_ability)
+        .target_object(goldhound)
+        .resolve();
+    assert_settled(&runner);
+    assert_eq!(
+        runner.state().objects[&mirrorlake].zone,
+        Zone::Graveyard,
+        "reach-guard: Mirrorlake was sacrificed to activate its copy ability"
+    );
+    assert_eq!(
+        runner.state().objects[&goldhound].zone,
+        Zone::Battlefield,
+        "reach-guard: the copied Goldhound remains on the battlefield"
+    );
+
+    let tokens = battlefield_tokens(&runner, P0);
+    assert_eq!(
+        tokens.len(),
+        3,
+        "CR 614.1a: Manufactor replaces the Mirrorlake copy with 1 Clue, 1 Food, and 1 Treasure"
+    );
+    assert_eq!(count_subtype(&tokens, "Clue"), 1);
+    assert_eq!(count_subtype(&tokens, "Food"), 1);
+    assert_eq!(count_subtype(&tokens, "Treasure"), 1);
+    for token in &tokens {
+        assert_eq!(
+            token
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0),
+            1,
+            "CR 614.6 + CR 122.6a + CR 707.9e: {} must enter with exactly one +1/+1 counter",
+            token.name
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

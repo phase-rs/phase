@@ -19758,6 +19758,7 @@ enum ReplacedTokenBatchRole {
 /// [`CopyTokenSpec`] share the same creating-instruction entry-rider contract;
 /// this trait lets the single CR 614.6 rule below write both.
 trait SubstituteEntryTarget {
+    fn core_types(&self) -> &[CoreType];
     fn tapped(&self) -> bool;
     fn set_tapped(&mut self, tapped: bool);
     fn enters_attacking(&self) -> bool;
@@ -19770,6 +19771,9 @@ trait SubstituteEntryTarget {
 }
 
 impl SubstituteEntryTarget for TokenSpec {
+    fn core_types(&self) -> &[CoreType] {
+        &self.characteristics.core_types
+    }
     fn tapped(&self) -> bool {
         self.tapped
     }
@@ -19806,6 +19810,9 @@ impl SubstituteEntryTarget for TokenSpec {
 }
 
 impl SubstituteEntryTarget for CopyTokenSpec {
+    fn core_types(&self) -> &[CoreType] {
+        &self.values.card_types.core_types
+    }
     fn tapped(&self) -> bool {
         self.tapped
     }
@@ -19842,12 +19849,52 @@ impl SubstituteEntryTarget for CopyTokenSpec {
     }
 }
 
+/// CR 614.6 + CR 109.3 + CR 122.6a + CR 707.9: entry counters carried by the
+/// creating instruction and by the copy's own exceptions ("except it enters
+/// with an additional +1/+1 counter on it", Littjara Mirrorlake). The counter
+/// is a creating-instruction rider, not a copied characteristic (CR 109.3), so
+/// it survives full token substitution even after the copy payload is dropped
+/// (CR 614.6 + CR 707.9e). An `if_type` exception is evaluated against the
+/// token actually created by the substitute, matching the copy-apply path's
+/// gate (`token_copy::apply_token_modifications`).
+fn creating_instruction_entry_counters(
+    orig_spec: &TokenSpec,
+    orig_copy: Option<&CopyTokenSpec>,
+    core_types: &[CoreType],
+) -> Vec<(CounterType, u32)> {
+    let mut counters = orig_spec.enter_with_counters.clone();
+    if let Some(copy) = orig_copy {
+        counters.extend(
+            copy_token_entry_counters(Some(copy)).filter_map(|modification| {
+                let ContinuousModification::AddCounterOnEnter {
+                    counter_type,
+                    count,
+                    if_type,
+                } = modification
+                else {
+                    return None;
+                };
+                // The copy-exception grammar emits a concrete count; a non-fixed
+                // quantity has no resolution context on the proposed event.
+                let QuantityExpr::Fixed { value } = count else {
+                    return None;
+                };
+                let count = u32::try_from(*value).ok().filter(|count| *count > 0)?;
+                if_type
+                    .is_none_or(|core_type| core_types.contains(&core_type))
+                    .then(|| (counter_type.clone(), count))
+            }),
+        );
+    }
+    counters
+}
+
 /// CR 614.6 + CR 109.3 + CR 122.1 + CR 122.6a + CR 506.3a + CR 508.4 +
-/// CR 509.4 + CR 603.7 (Divine Visitation / Jinnie Fay rulings: "Anything
-/// else specified in the effect creating the tokens ... still applies"):
-/// single CR 614.6 creating-instruction entry-rider authority shared by all
-/// three token-substitution paths (`substitute`, `ensure_specs`, and
-/// `substitute_token_batch`).
+/// CR 509.4 + CR 603.7 + CR 707.9 (Divine Visitation / Jinnie Fay rulings:
+/// "Anything else specified in the effect creating the tokens ... still
+/// applies"): single CR 614.6 creating-instruction entry-rider authority
+/// shared by all three token-substitution paths (`substitute`, `ensure_specs`,
+/// and `substitute_token_batch`).
 fn keep_creating_instruction_entry(
     orig_spec: &TokenSpec,
     orig_copy: Option<&CopyTokenSpec>,
@@ -19885,8 +19932,12 @@ fn keep_creating_instruction_entry(
     if let Some(duration) = sacrifice_at {
         sub.set_sacrifice_at(Some(duration.clone()));
     }
-    if !orig_spec.enter_with_counters.is_empty() {
-        sub.extend_enter_with_counters(&orig_spec.enter_with_counters);
+    let entry_counters = {
+        let core_types = sub.core_types();
+        creating_instruction_entry_counters(orig_spec, orig_copy, core_types)
+    };
+    if !entry_counters.is_empty() {
+        sub.extend_enter_with_counters(&entry_counters);
     }
 }
 
@@ -19957,13 +20008,16 @@ fn substitute_token_batch(
             spec.enters_attacking = copy.enters_attacking;
             spec.attack_request = copy.attack_request.clone();
             spec.set_blocking_intent(copy.blocking_choice, copy.blocking_attacker);
-            if !orig.enter_with_counters.is_empty() {
-                // CR 614.6 + CR 122.6a: `apply_create_token_batch` reads
-                // `spec.enter_with_counters` for copy batches; carry once on
-                // the wrapper `TokenSpec` (never doubled).
-                spec.enter_with_counters
-                    .extend_from_slice(&orig.enter_with_counters);
-            }
+            // CR 614.6 + CR 122.6a + CR 707.9: `apply_create_token_batch` reads
+            // `spec.enter_with_counters` for copy batches, so carry the
+            // creating instruction's counters and the replaced copy's
+            // entry-counter exceptions on the wrapper `TokenSpec` once.
+            spec.enter_with_counters
+                .extend(creating_instruction_entry_counters(
+                    &orig,
+                    orig_copy.as_deref(),
+                    &spec.characteristics.core_types,
+                ));
             Ok(ProposedEvent::CreateToken {
                 owner,
                 spec: Box::new(spec),
