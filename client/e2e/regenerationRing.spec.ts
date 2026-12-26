@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { readdirSync, readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import type { GameEvent } from "../src/adapter/types";
+import type { GameEvent, StackEntry } from "../src/adapter/types";
 import { openOnlineFixture } from "./onlineGameFixture";
 
 // River Boa ("{G}: Regenerate this creature.") with a regeneration shield takes
@@ -97,21 +97,18 @@ function gameObject(key: string, id: number, owner: number, zone: string, overri
 }
 
 /** Seat 0's main phase: River Boa on seat 0's side, intact or after regenerating. */
-function boardState(regenerated: boolean): Json {
+function boardState(regenerated: boolean, spell = gameObject("lightning bolt", BOLT, 0, "Graveyard")): Json {
   const boa = gameObject("river boa", BOA, 0, "Battlefield", regenerated
     ? { tapped: true, damage_marked: 0 }
     : {});
-  // Lightning Bolt sits in the graveyard in both snapshots so the injected
-  // DamageDealt event can resolve its source name.
-  const bolt = gameObject("lightning bolt", BOLT, 0, "Graveyard");
-  const objects = [boa, bolt];
+  const objects = [boa, spell];
   return {
     ...native,
     rng_seed: 1, turn_number: 3, active_player: 0, phase: "PreCombatMain",
-    format_config: { ...(native.format_config as Json), min_players: 2, max_players: 2 },
+    format_config: { ...(native.format_config as Json), format: "Vintage", min_players: 2, max_players: 2 },
     players: [0, 1].map((id) => ({
       ...playerTemplate, id, life: 20,
-      library: [], hand: [], graveyard: id === 0 ? [BOLT] : [],
+      library: [], hand: [], graveyard: id === spell.owner && spell.zone === "Graveyard" ? [spell.id] : [],
     })),
     seat_order: [0, 1],
     objects: Object.fromEntries(objects.map((entry) => [entry.id as number, entry])),
@@ -430,26 +427,29 @@ const SOL_RING = 102;
 const FATHOM_MAGE = 107;
 const REKNIT = 108;
 const SHATTER = 109;
-/** Enough Boas that the row shows them as one pile. */
-const PILE = [BOA, 103, 104, 105, 106];
+const BONESPLITTER = 110;
+const ARC_TRAIL = 111;
+const BOA_COPIES = [BOA, 103, 104, 105];
+const CLONE = 106;
+const PILE = [...BOA_COPIES, CLONE];
 
 /** `boardState` with these permanents in place of the lone Boa. */
-function boardWith(...permanents: Json[]): Json {
-  const state = boardState(false);
-  const bolt = (state.objects as Json)[BOLT];
+function boardWith(permanents: Json[], spell = gameObject("lightning bolt", BOLT, 0, "Graveyard")): Json {
+  const state = boardState(false, spell);
   return {
     ...state,
-    objects: { [BOLT]: bolt, ...Object.fromEntries(permanents.map((entry) => [entry.id as number, entry])) },
+    objects: Object.fromEntries([spell, ...permanents].map((entry) => [entry.id as number, entry])),
     battlefield: permanents.map((entry) => entry.id),
   };
 }
 
 /** Opens `initial` with the ring slowed, so it can be probed while it shows. */
-async function openSlowed(page: Page, initial: Json, preferences: Json = {}) {
+async function openSlowed(page: Page, initial: Json, options: Partial<Parameters<typeof openOnlineFixture>[2]> = {}) {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.route("https://cards.scryfall.io/**", (route) => route.abort());
   return openOnlineFixture(page, initial, {
-    database: {}, playerCount: 2, preferences: { animationSpeedMultiplier: 6, ...preferences },
+    database: {}, playerCount: 2, ...options,
+    preferences: { animationSpeedMultiplier: 6, ...options.preferences },
   });
 }
 
@@ -582,22 +582,51 @@ for (const device of VIEWPORTS) {
       await expectRingAbove(page, "canvas[data-particle-canvas]");
     });
 
-    test("a Sol Ring in the open support drawer wears the ring, and the drawer still closes", async ({ page }) => {
+    test("a regenerated River Boa wears the ring over its open attachment fan", async ({ page }) => {
+      const equipped = (tapped: boolean) => boardWith([
+        gameObject("river boa", BOA, 0, "Battlefield", { tapped, power: 4, attachments: [BONESPLITTER] }),
+        gameObject("bonesplitter", BONESPLITTER, 0, "Battlefield", { attached_to: { type: "Object", data: BOA } }),
+      ], gameObject("lightning bolt", BOLT, 1, "Graveyard"));
+      const { deliver } = await openSlowed(page, equipped(false), {
+        viewerInteraction: {
+          waitingForKind: { code: "choose", terminal: false, simultaneous: null },
+          authorizedSubmitters: [0], canSubmit: true, autoPassRecommended: false, opportunities: [],
+          attachmentFans: {}, availability: { type: "inputRequired" },
+          attachmentViews: { [BOA]: { hostId: BOA, cards: [{ objectId: BONESPLITTER, submission: null }] } },
+        },
+      });
+      const host = page.locator(`[data-permanent-card="${BOA}"]`);
+      await host.getByRole("button", { name: "View River Boa's attached card" }).click({ timeout: 20_000 });
+      const fan = page.locator("[data-attachment-fan]");
+      const face = `[data-attachment-fan] [data-object-id="${BOA}"]`;
+      await expect(fan.locator(`[data-object-id="${BONESPLITTER}"]`)).toBeVisible();
+      await expect(page.locator(face)).toBeVisible();
+      deliver(equipped(true), [
+        { type: "DamageDealt", data: { source_id: BOLT, target: { Object: BOA }, amount: 3, is_combat: false } },
+        { type: "Regenerated", data: { object_id: BOA } },
+      ]);
+      await expect(page.locator(RING)).toHaveCount(1, { timeout: 8_000 });
+      expect(aroundBoa((await page.locator(RING).boundingBox())!, (await page.locator(face).boundingBox())!)).toBe(true);
+      await expectRingAbove(page, face);
+    });
+
+    test("a Sol Ring in the open support drawer wears the ring and hides the word when scrolled", async ({ page }) => {
       const solRing = (tapped: boolean) => gameObject("sol ring", SOL_RING, 0, "Battlefield", { tapped });
-      // Reknit ("Regenerate target permanent.") protects it, then Shatter ("Destroy target artifact.")
-      // resolves: it regenerates, tapped, with both spells in the graveyard.
+      // Reknit protects it, then the opponent's Shatter makes it regenerate.
       const resolved = (): Json => {
-        const state = boardWith(solRing(true));
+        const state = boardWith([solRing(true)]);
         return {
           ...state,
           objects: { ...(state.objects as Json),
             [REKNIT]: gameObject("reknit", REKNIT, 0, "Graveyard"),
-            [SHATTER]: gameObject("shatter", SHATTER, 0, "Graveyard") },
+            [SHATTER]: gameObject("shatter", SHATTER, 1, "Graveyard") },
           players: (state.players as Json[]).map((player) => player.id === 0
-            ? { ...player, graveyard: [BOLT, REKNIT, SHATTER] } : player),
+            ? { ...player, graveyard: [BOLT, REKNIT] } : { ...player, graveyard: [SHATTER] }),
         };
       };
-      const { deliver } = await openSlowed(page, boardWith(solRing(false)), { collapseSupport: "on" });
+      const { deliver } = await openSlowed(page, boardWith([solRing(false)]), {
+        preferences: { collapseSupport: "on", battlefieldCardDisplay: "art_crop" },
+      });
       await page.getByTestId("player-area-0").locator("[data-zone-summary] > button").first().click({ timeout: 20_000 });
       const card = `[data-battlefield-drawer] [data-permanent-card="${SOL_RING}"]`;
       await expect(page.locator(card)).toBeVisible();
@@ -617,6 +646,43 @@ for (const device of VIEWPORTS) {
       await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
       await expect(page.locator(`${card}[data-clicked-under-ring]`)).toHaveCount(1);
       await expect(page.locator(RING), "the ring is still up at the click").toHaveCount(1);
+      await page.locator(card).click({ trial: true });
+      const chip = page.locator(`${RING} [data-regeneration-chip]`);
+      await expect(chip).toBeVisible();
+      const scroller = page.locator("[data-battlefield-drawer] [data-card-swing-clip]");
+      await scroller.evaluate((node, ringSelector) => {
+        const ring = document.querySelector(ringSelector)!;
+        const box = ring.getBoundingClientRect();
+        const chip = ring.querySelector("[data-regeneration-chip]")!.getBoundingClientRect();
+        // Give the one-card drawer enough scroll range to bisect the word at the top edge.
+        (node.firstElementChild as HTMLElement).style.marginBottom = `${node.clientHeight}px`;
+        node.scrollTop = box.y + box.height / 2 - node.getBoundingClientRect().top - node.clientTop - chip.height / 4;
+      }, RING);
+      await expect(chip).toBeHidden();
+      await expect(page.locator(RING)).toBeVisible();
+      expect(await scroller.evaluate((node, ringSelector) => {
+        const ring = document.querySelector<HTMLElement>(ringSelector)!;
+        const edge = node.getBoundingClientRect().top + node.clientTop;
+        const box = ring.querySelector("rect")!.getBoundingClientRect();
+        const x = box.x + box.width / 2;
+        const pointerEvents = ring.style.pointerEvents;
+        ring.style.pointerEvents = "auto";
+        const hitsRing = (y: number) => ring.contains(document.elementFromPoint(x, y));
+        const clipped = box.top < edge - 2 && box.bottom > edge + 2 && !hitsRing(edge - 2) && hitsRing(edge + 2);
+        ring.style.pointerEvents = pointerEvents;
+        return clipped;
+      }, RING), "the scrollport clips the stroke across its top edge").toBe(true);
+      await scroller.evaluate((node) => { node.scrollTop = 0; });
+      await expect(chip).toHaveText(CHIP);
+      await expect(chip).toBeVisible();
+      expect(await chip.evaluate((node) => {
+        const scroller = document.querySelector("[data-battlefield-drawer] [data-card-swing-clip]")!;
+        const clip = scroller.getBoundingClientRect();
+        const { top, right, bottom, left } = node.getBoundingClientRect();
+        const x = clip.left + scroller.clientLeft;
+        const y = clip.top + scroller.clientTop;
+        return left >= x && right <= x + scroller.clientWidth && top >= y && bottom <= y + scroller.clientHeight;
+      }), "the whole word fits in the drawer again").toBe(true);
       await page.locator("[data-battlefield-drawer] button").first().click();
       await expect(page.locator("[data-battlefield-drawer]")).toHaveCount(0);
     });
@@ -626,19 +692,36 @@ for (const device of VIEWPORTS) {
       ["two Boas of one pile wear one ring", 2],
     ] as const) {
       test(title, async ({ page }) => {
-        const pile = boardWith(...PILE.map((id) => gameObject("river boa", id, 0, "Battlefield", { tapped: true })));
-        const { deliver } = await openSlowed(page, pile);
+        const source = members === 1 ? BOLT : ARC_TRAIL;
+        const clone = gameObject("clone", CLONE, 0, "Battlefield");
+        const cloneBase = Object.fromEntries(Object.entries(clone).filter(([key]) => key.startsWith("base_")));
+        const permanents = [
+          ...BOA_COPIES.map((id) => gameObject("river boa", id, 0, "Battlefield", { tapped: true })),
+          // Clone entered as a copy of a Boa. Four cards in this deck were printed as River Boa.
+          gameObject("river boa", CLONE, 0, "Battlefield", { ...cloneBase, tapped: true }),
+        ];
+        const spell = gameObject(members === 1 ? "lightning bolt" : "arc trail", source, 0, "Graveyard");
+        const { deliver } = await openSlowed(page, {
+          ...boardWith(permanents, { ...spell, zone: "Stack" }),
+          stack: [{ id: source, source_id: source, controller: 0,
+            kind: { type: "Spell", data: { card_id: source } } }] satisfies StackEntry[],
+        });
         const shared = page.locator("[data-permanent-card][data-grouped-ids]");
         await expect(shared, "the five Boas are one pile").toHaveCount(1, { timeout: 20_000 });
         const top = Number(await shared.getAttribute("data-permanent-card"));
-        const hidden = PILE.filter((id) => id !== top);
+        const hidden = BOA_COPIES.filter((id) => id !== top);
         await expect(page.locator(`[data-permanent-card="${hidden[0]}"]`)).toHaveCount(0);
+        expect((await shared.getAttribute("data-grouped-ids"))?.split(" ").map(Number).sort()).toEqual([...PILE].sort());
         await page.waitForTimeout(1200);
-        // Each of these tapped Boas has a regeneration shield and takes Lightning Bolt.
-        deliver(pile, hidden.slice(0, members).flatMap((id): GameEvent[] => [
-          { type: "DamageDealt", data: { source_id: BOLT, target: { Object: id }, amount: 3, is_combat: false } },
-          { type: "Regenerated", data: { object_id: id } },
-        ]));
+        // Bolt hits one shielded Boa. Arc Trail hits two distinct shielded Boas before either regenerates.
+        const targets = hidden.slice(0, members);
+        const damage = members === 1 ? [3] : [2, 1];
+        deliver(boardWith(permanents, spell), [
+          ...targets.map((id, i): GameEvent => ({
+            type: "DamageDealt", data: { source_id: source, target: { Object: id }, amount: damage[i], is_combat: false },
+          })),
+          ...targets.map((id): GameEvent => ({ type: "Regenerated", data: { object_id: id } })),
+        ]);
         // Each hit is its own slowed step, and the rings start after the last one.
         await expect(page.locator(RING)).toHaveCount(1, { timeout: 20_000 });
         // Watched over several frames: a second ring would mount beside the first.

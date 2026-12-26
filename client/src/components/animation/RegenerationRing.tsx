@@ -7,7 +7,7 @@ import {
   type RegenerationRingCue,
 } from "../../animation/regenerationRings.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { scrollportClip } from "../../utils/visibleRect.ts";
+import { scrollportClip, type PresentingBounds } from "../../utils/visibleRect.ts";
 import { firstRendered, permanentSurface, viewportCardPose, type CardPose } from "./cardVfx/cardAnchors.ts";
 
 const RING_PAD = REGENERATION_RING_GAP_PX + REGENERATION_RING_STROKE_PX;
@@ -26,18 +26,14 @@ const LAYER_STYLE: CSSProperties = { position: "fixed", inset: 0, pointerEvents:
 /** Where one ring stacks, and what of it may show. */
 interface RingLayer {
   zIndex: number;
-  clipPath: string;
+  clip?: PresentingBounds;
 }
 
 /** A card in the drawer keeps its ring inside the drawer's scroll box, off the header. */
 function layerFor(card: Element): RingLayer {
-  if (card.closest("[data-attachment-fan]")) return { zIndex: FAN_RING_Z, clipPath: "" };
-  if (!card.closest("[data-battlefield-drawer]")) return { zIndex: RING_Z, clipPath: "" };
-  const { top, right, bottom, left } = scrollportClip(card);
-  return {
-    zIndex: DRAWER_RING_Z,
-    clipPath: `inset(${top}px ${window.innerWidth - right}px ${window.innerHeight - bottom}px ${left}px)`,
-  };
+  if (card.closest("[data-attachment-fan]")) return { zIndex: FAN_RING_Z };
+  if (!card.closest("[data-battlefield-drawer]")) return { zIndex: RING_Z };
+  return { zIndex: DRAWER_RING_Z, clip: scrollportClip(card) };
 }
 /** Clear card the word needs on each side; a card without that room wears the ring alone. */
 const CHIP_MARGIN_PX = 2;
@@ -101,7 +97,10 @@ function paintRing(
   node.style.opacity = String(opacity);
   if (node.parentElement) {
     node.parentElement.style.zIndex = String(layer.zIndex);
-    node.parentElement.style.clipPath = layer.clipPath;
+    const clip = layer.clip;
+    node.parentElement.style.clipPath = clip
+      ? `inset(${clip.top}px ${window.innerWidth - clip.right}px ${window.innerHeight - clip.bottom}px ${clip.left}px)`
+      : "";
   }
 
   if (stroke) {
@@ -167,7 +166,7 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
   const strokeRef = useRef<SVGRectElement>(null);
   const chipRef = useRef<HTMLDivElement>(null);
   const poseRef = useRef<CardPose | null>(null);
-  const layerRef = useRef<RingLayer>({ zIndex: RING_Z, clipPath: "" });
+  const layerRef = useRef<RingLayer>({ zIndex: RING_Z });
   const shownRef = useRef(false);
   // The word's own size, read while it is laid out, and whether it shows.
   const chipSizeRef = useRef<{ width: number; height: number } | null>(null);
@@ -180,10 +179,14 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
   const chipFitsNow = (pose: CardPose): boolean => {
     const chip = chipRef.current;
     if (!chipSizeRef.current && chip?.offsetWidth) {
-      chipSizeRef.current = { width: chip.offsetWidth, height: chip.offsetHeight };
+      const { width, height } = chip.getBoundingClientRect();
+      chipSizeRef.current = { width: width || chip.offsetWidth, height: height || chip.offsetHeight };
     }
     const size = chipSizeRef.current;
-    chipShownRef.current = !!size && wordFits(size, pose, chipShownRef.current ? 0 : CHIP_MARGIN_PX);
+    const clip = layerRef.current.clip;
+    chipShownRef.current = !!size && wordFits(size, pose, chipShownRef.current ? 0 : CHIP_MARGIN_PX)
+      && (!clip || (pose.x - size.width / 2 >= clip.left && pose.x + size.width / 2 <= clip.right
+        && pose.y - size.height / 2 >= clip.top && pose.y + size.height / 2 <= clip.bottom));
     return chipShownRef.current;
   };
 

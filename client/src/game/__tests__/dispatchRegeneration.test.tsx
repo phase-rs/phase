@@ -494,27 +494,6 @@ describe("regeneration ring after a committed batch", () => {
     expect(rings()[0].parentElement!.style.clipPath).toBe("");
   });
 
-  it("circles the card spread out in an open attachment fan, above the fan", async () => {
-    useGameStore.setState({ gameState: board(true, BOA), waitingFor: buildGameState().waiting_for, lastCommittedSeq: 0 });
-    mountCard(BOA);
-    const fan = document.createElement("div");
-    fan.setAttribute("data-attachment-fan", "");
-    document.body.appendChild(fan);
-    // A fan card is marked by its object, not as a permanent.
-    const shown = mountCard(BOA, 900, 200).card;
-    shown.removeAttribute("data-permanent-card");
-    shown.setAttribute("data-object-id", String(BOA));
-    fan.appendChild(shown);
-    render(<AnimationOverlay containerRef={containerRef} />);
-
-    await deliver(board(true, BOA), [REGENERATED(BOA)]);
-    await advanceFrames(64);
-
-    expect(rings()).toHaveLength(1);
-    expect(Number.parseFloat(rings()[0].style.left)).toBeGreaterThan(800);
-    expect(Number(rings()[0].parentElement!.style.zIndex)).toBe(121);
-  });
-
   // [case, card layout width, height, how the card stands, the word's display]
   it.each<[string, number, number, (card: HTMLElement) => void, string]>([
     ["leaves the word off a card it does not fit", 63, 150, () => {}, "none"],

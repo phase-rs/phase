@@ -10,7 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 
 import { ACTIVE_DECK_KEY, DECK_METADATA_KEY, STORAGE_KEY_PREFIX } from "../../constants/storage";
-import { setSavedDeckTxnLockWaitForTests } from "../../services/savedDeckTransaction";
+import * as savedDeckTransaction from "../../services/savedDeckTransaction";
+import { FifoWebLocks } from "../../test/helpers/fifoWebLocks";
 import {
   installFifoWebLocks,
   resetSavedDeckLibraryForTests,
@@ -99,32 +100,38 @@ describe("GameSetupPage — deck-played tracking under a busy saved-deck library
     const held = new Promise<void>((resolve) => {
       releaseHolder = resolve;
     });
-    // Hold the library lock directly: withSavedDeckLibrary first reads an IndexedDB
-    // generation under a 1 s bound (GENERATION_IO_TIMEOUT_MS), so a slow worker
-    // skips the holder and `await holder` rejects with SavedDeckLibraryBusyError.
-    const holder = navigator.locks.request("phase-saved-deck-library", { mode: "exclusive" }, () => held);
-    await vi.waitFor(async () => {
-      expect((await navigator.locks.query()).held).toHaveLength(1);
+    const lockName = "phase-saved-deck-library";
+    const holder = navigator.locks.request(lockName, { mode: "exclusive" }, () => held);
+    const refuse = new AbortController();
+    const request = FifoWebLocks.prototype.request;
+    const lock = vi.spyOn(FifoWebLocks.prototype, "request").mockImplementationOnce(function (
+      this: FifoWebLocks, name, options, callback,
+    ) {
+      return request.call(this, name, { ...options, signal: refuse.signal }, callback);
     });
-    setSavedDeckTxnLockWaitForTests(20);
+    const write = vi.spyOn(savedDeckTransaction, "withSavedDeckLibraryOrSkip");
 
-    const user = userEvent.setup();
-    renderSetup();
-    await user.click(screen.getByRole("button", { name: /Start Match/i }));
+    try {
+      const user = userEvent.setup();
+      renderSetup();
+      await user.click(screen.getByRole("button", { name: /Start Match/i }));
 
-    // The start navigates before the deck-played write's own lock wait could
-    // possibly settle — it must not be awaited.
-    expect(await screen.findByTestId("nav-state")).toBeInTheDocument();
-
-    // Let the deck-played write's own lock-wait timeout (20ms, set above) fire while
-    // this test is still running, so an unhandled rejection would surface here.
-    await new Promise((resolve) => setTimeout(resolve, 60));
-
-    // The library was busy for the whole write, so it was skipped: nothing recorded.
-    expect(localStorage.getItem(DECK_METADATA_KEY) ?? "").not.toContain("lastPlayedAt");
-
-    releaseHolder();
-    await holder;
-    setSavedDeckTxnLockWaitForTests(Number.POSITIVE_INFINITY);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(lock).toHaveBeenCalledTimes(1);
+      expect(await screen.findByTestId("nav-state")).toBeInTheDocument();
+      expect(await navigator.locks.query()).toMatchObject({
+        held: [{ name: lockName, mode: "exclusive" }],
+        pending: [{ name: lockName, mode: "exclusive" }],
+      });
+      refuse.abort();
+      await expect(write.mock.results[0]?.value).resolves.toEqual({ status: "skipped", reason: "lock-refused" });
+      expect(localStorage.getItem(DECK_METADATA_KEY) ?? "").not.toContain("lastPlayedAt");
+    } finally {
+      refuse.abort();
+      releaseHolder();
+      await holder;
+      lock.mockRestore();
+      write.mockRestore();
+    }
   });
 });
