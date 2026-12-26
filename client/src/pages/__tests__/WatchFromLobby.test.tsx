@@ -135,6 +135,7 @@ class FakeSocket extends EventTarget {
   static CLOSING = 2;
   static CLOSED = 3;
   static instances: FakeSocket[] = [];
+  static refuseNextDialTo: string | null = null;
 
   readyState = FakeSocket.OPEN;
   onopen: ((event?: Event) => void) | null = null;
@@ -148,6 +149,12 @@ class FakeSocket extends EventTarget {
   constructor(public readonly url: string) {
     super();
     FakeSocket.instances.push(this);
+    if (FakeSocket.refuseNextDialTo === url) {
+      FakeSocket.refuseNextDialTo = null;
+      // Browsers surface a refused upgrade as a socket error before ServerHello.
+      queueMicrotask(() => this.onerror?.(new Event("error")));
+      return;
+    }
     // The server greets first; the handshake installs its handler synchronously after construction.
     queueMicrotask(() => this.receive(SERVER_HELLO));
   }
@@ -350,6 +357,7 @@ describe("Watching a game from the lobby", () => {
     localStorage.clear();
     sessionStorage.clear();
     FakeSocket.instances = [];
+    FakeSocket.refuseNextDialTo = null;
     vi.stubGlobal("WebSocket", FakeSocket);
     MotionGlobalConfig.skipAnimations = true;
 
@@ -573,6 +581,28 @@ describe("Watching a game from the lobby", () => {
     expect(second.close).toHaveBeenCalledOnce();
     expect(lobby.sentTypes()).not.toContain("LookupJoinTarget");
     expect(screen.queryByText(refusal)).not.toBeInTheDocument();
+  });
+
+  it("watches through the existing lobby when the dedicated lookup dial is refused", async () => {
+    const user = userEvent.setup();
+    renderLobby();
+    const lobby = await publishWaitingRoom();
+    FakeSocket.refuseNextDialTo = LISTING_URL;
+
+    await watchByCode(user, CODE);
+    await waitFor(() => expect(lobby.sentFrames()).toContainEqual(expect.objectContaining({
+      type: "LookupJoinTarget",
+      data: expect.objectContaining({ game_code: CODE, reserve: false }),
+    })));
+    const refused = FakeSocket.instances.find((socket) => socket !== lobby && socket.url === LISTING_URL);
+    expect(refused?.sentTypes()).toEqual([]);
+    expect(refused?.close).toHaveBeenCalledOnce();
+    await reply(lobby, joinTargetInfo());
+
+    const game = await socketWhere((socket) => socket.sentTypes().includes("SpectatorJoin"));
+    expect(game.url).toBe(LISTING_URL);
+    expect(game.sentFrames()).toContainEqual({ type: "SpectatorJoin", data: { game_code: CODE } });
+    expect(lobby.close).not.toHaveBeenCalled();
   });
 
   it("times out an unanswered lookup without closing the next lookup or the subscription", async () => {

@@ -637,6 +637,7 @@ interface SourceChannel {
    * reconnect use fresh controllers.
    */
   pendingRpcAborts: Set<AbortController>;
+  sharedLookups: Set<{ code: string }>;
   /** Per-socket detach returned by `subscribeLobbyOver`. Re-bound on
    * reconnect; `null` when no listener is attached. */
   attachDetach: (() => void) | null;
@@ -716,6 +717,7 @@ function channelFor(url: string): SourceChannel {
     reconnect: null,
     firstOpen: null,
     pendingRpcAborts: new Set(),
+    sharedLookups: new Set(),
     attachDetach: null,
     ambientDetach: null,
     snapshot: null,
@@ -974,6 +976,11 @@ function attachAmbientListener(
     }
     const frame = parseAmbientFrame(msg);
     if (!frame) return;
+    if (frame.kind === "passwordRequired") {
+      for (const lookup of channel.sharedLookups) {
+        if (lookup.code === frame.gameCode) return;
+      }
+    }
     if (frame.kind === "playerCount") {
       const status = get().sourceStatus.get(url);
       // No status row means this channel is not tracked (closed, or never
@@ -4296,19 +4303,53 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
           message: "Lobby connection unavailable. Check your server address.",
         };
         if (signal?.aborted || !canOpenLobbySocket(get(), origin.url)) return unavailable;
-        // Bare Error replies carry no game code. Each read-only lookup owns
-        // its socket so it can settle or be canceled independently.
-        let socket: PhaseSocket | undefined;
+        // Bare Error replies carry no game code, so prefer a socket owned by
+        // this lookup. A full server can refuse the extra WebSocket upgrade.
+        let socket: PhaseSocket;
         try {
           socket = await openPhaseSocket(origin.url, { surface: "lobby", signal });
-          return await lookupJoinTargetOver(socket, code, password, { signal });
         } catch (err) {
-          if (!signal?.aborted && err instanceof HandshakeError && err.kind === "protocol_mismatch") {
+          if (signal?.aborted || (err instanceof HandshakeError && err.kind === "aborted")) {
+            return unavailable;
+          }
+          const channel = subscriptionChannels.get(origin.url);
+          const shared = channel?.reconnect?.current();
+          if (channel && shared?.ws.readyState === WebSocket.OPEN) {
+            // The lookup handles its password response, just as it does on
+            // a dedicated socket. Suppress the ambient password dialog.
+            const lookup = { code };
+            channel.sharedLookups.add(lookup);
+            try {
+              return await lookupJoinTargetOver(shared, code, password, { signal });
+            } catch {
+              return unavailable;
+            } finally {
+              channel.sharedLookups.delete(lookup);
+            }
+          }
+          if (err instanceof HandshakeError && err.kind === "protocol_mismatch") {
             get().showToast(err.message);
           }
           return unavailable;
+        }
+
+        // An abort closes the transport before a superseding Watch dials.
+        let closed = false;
+        const close = () => {
+          if (closed) return;
+          closed = true;
+          socket.close();
+        };
+        try {
+          const lookup = lookupJoinTargetOver(socket, code, password, { signal });
+          signal?.addEventListener("abort", close, { once: true });
+          if (signal?.aborted) close();
+          return await lookup;
+        } catch {
+          return unavailable;
         } finally {
-          socket?.close();
+          signal?.removeEventListener("abort", close);
+          close();
         }
       },
 
