@@ -6961,7 +6961,10 @@ impl ResolutionStack {
 /// `source_set`, omitted when absent; an earlier writer's marker never names it, so
 /// its save that still owes a return of a tracked set holding a member is refused
 /// (`refuse_legacy_tracked_set_return`).
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 31;
+/// Version 32 records the draw sequence a paused replacement interrupted
+/// (`PostReplacementDrain.interrupted_draw`), whose instructions wait above that draw;
+/// earlier saves decode with none and keep their order.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 32;
 
 /// The last writer that asked for one card when an untargeted move named the resolution's own tracked set, and the last whose forwarded-result marker named no tracked set.
 const LEGACY_TRACKED_SET_PICK_RESOLUTION_STATE_WIRE_VERSION: u64 = 30;
@@ -8543,6 +8546,7 @@ impl ResolutionStateWire {
             | 28
             | LEGACY_SINGLE_FLIP_KEEP_RESOLUTION_STATE_WIRE_VERSION
             | LEGACY_TRACKED_SET_PICK_RESOLUTION_STATE_WIRE_VERSION
+            | 31
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -16171,7 +16175,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 31);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 32);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -16192,6 +16196,7 @@ mod tests {
             28,
             LEGACY_SINGLE_FLIP_KEEP_RESOLUTION_STATE_WIRE_VERSION,
             LEGACY_TRACKED_SET_PICK_RESOLUTION_STATE_WIRE_VERSION,
+            31,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
