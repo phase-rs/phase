@@ -1,0 +1,955 @@
+{
+  "Dawn": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "payment.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysAccept"
+              },
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysDecline"
+              },
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 2,
+              "shards": [],
+              "type": "Cost"
+            },
+            "description": "Whenever you gain life, you may pay {2}. If you do, draw a card.",
+            "payer": {
+              "type": "You"
+            },
+            "type": "PayResolutionMana"
+          },
+          "source": {
+            "name": "Dawn of Hope",
+            "object_id": 1
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "description": "Whenever you gain life, you may pay {2}. If you do, draw a card.",
+        "may_trigger_key": {
+          "origin": {
+            "definition_ref": {
+              "occurrence": {
+                "data": {
+                  "base_set": 1,
+                  "printed_index": 0
+                },
+                "type": "Printed"
+              },
+              "source": {
+                "incarnation": 1,
+                "object_id": 1
+              }
+            },
+            "type": "Definition"
+          },
+          "player": 0,
+          "source_id": 1
+        },
+        "player": 0,
+        "same_card_may_trigger_choice_available": true,
+        "source_display_name": "Dawn of Hope",
+        "source_id": 1
+      },
+      "type": "OptionalEffectChoice"
+    }
+  },
+  "Delegated": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "payment.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysAccept"
+              },
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysDecline"
+              },
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 2,
+              "shards": [],
+              "type": "Cost"
+            },
+            "description": "Whenever you gain life, you may pay {2}. If you do, draw a card.",
+            "payer": {
+              "id": 1,
+              "type": "Player"
+            },
+            "type": "PayResolutionMana"
+          },
+          "source": {
+            "name": "Dawn of Hope",
+            "object_id": 6
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "description": "Whenever you gain life, you may pay {2}. If you do, draw a card.",
+        "may_trigger_key": {
+          "origin": {
+            "definition_ref": {
+              "occurrence": {
+                "data": {
+                  "base_set": 1,
+                  "printed_index": 0
+                },
+                "type": "Printed"
+              },
+              "source": {
+                "incarnation": 1,
+                "object_id": 6
+              }
+            },
+            "type": "Definition"
+          },
+          "player": 1,
+          "source_id": 6
+        },
+        "player": 1,
+        "same_card_may_trigger_choice_available": true,
+        "source_display_name": "Dawn of Hope",
+        "source_id": 6
+      },
+      "type": "OptionalEffectChoice"
+    }
+  },
+  "Extort": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "payment.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysAccept"
+              },
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysDecline"
+              },
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 0,
+              "shards": [
+                "WhiteBlack"
+              ],
+              "type": "Cost"
+            },
+            "description": "CR 702.101a: Extort — pay {W/B}, each opponent loses 1 life, you gain that much life",
+            "payer": {
+              "type": "You"
+            },
+            "type": "PayResolutionMana"
+          },
+          "source": {
+            "name": "Blind Obedience",
+            "object_id": 1
+          },
+          "trigger_events": [
+            {
+              "label": "Player 0 cast Giant Growth",
+              "object_id": 4,
+              "player": 0
+            }
+          ]
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "description": "CR 702.101a: Extort — pay {W/B}, each opponent loses 1 life, you gain that much life",
+        "may_trigger_key": {
+          "origin": {
+            "definition_ref": {
+              "occurrence": {
+                "data": {
+                  "base_set": 1,
+                  "printed_index": 0
+                },
+                "type": "Printed"
+              },
+              "source": {
+                "incarnation": 1,
+                "object_id": 1
+              }
+            },
+            "type": "Definition"
+          },
+          "player": 0,
+          "source_id": 1
+        },
+        "player": 0,
+        "same_card_may_trigger_choice_available": true,
+        "source_display_name": "Blind Obedience",
+        "source_id": 1
+      },
+      "type": "OptionalEffectChoice"
+    }
+  },
+  "Guest": {
+    "chooser": 1,
+    "viewers": [
+      {},
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "payment.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysAccept"
+              },
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysDecline"
+              },
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 2,
+              "shards": [],
+              "type": "Cost"
+            },
+            "description": "Whenever you gain life, you may pay {2}. If you do, draw a card.",
+            "payer": {
+              "id": 0,
+              "type": "Player"
+            },
+            "type": "PayResolutionMana"
+          },
+          "source": {
+            "name": "Dawn of Hope",
+            "object_id": 1
+          },
+          "trigger_events": []
+        }
+      }
+    ],
+    "wait": {
+      "data": {
+        "description": "Whenever you gain life, you may pay {2}. If you do, draw a card.",
+        "may_trigger_key": {
+          "origin": {
+            "definition_ref": {
+              "occurrence": {
+                "data": {
+                  "base_set": 1,
+                  "printed_index": 0
+                },
+                "type": "Printed"
+              },
+              "source": {
+                "incarnation": 1,
+                "object_id": 1
+              }
+            },
+            "type": "Definition"
+          },
+          "player": 0,
+          "source_id": 1
+        },
+        "player": 0,
+        "same_card_may_trigger_choice_available": true,
+        "source_display_name": "Dawn of Hope",
+        "source_id": 1
+      },
+      "type": "OptionalEffectChoice"
+    }
+  },
+  "Parasite": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "payment.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysAccept"
+              },
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysDecline"
+              },
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 0,
+              "shards": [
+                "WhiteBlack"
+              ],
+              "type": "Cost"
+            },
+            "description": "CR 702.101a: Extort — pay {W/B}, each opponent loses 1 life, you gain that much life",
+            "payer": {
+              "type": "You"
+            },
+            "type": "PayResolutionMana"
+          },
+          "source": {
+            "name": "Thrull Parasite",
+            "object_id": 1
+          },
+          "trigger_events": [
+            {
+              "label": "Player 0 cast Giant Growth",
+              "object_id": 4,
+              "player": 0
+            }
+          ]
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "description": "CR 702.101a: Extort — pay {W/B}, each opponent loses 1 life, you gain that much life",
+        "may_trigger_key": {
+          "origin": {
+            "definition_ref": {
+              "occurrence": {
+                "data": {
+                  "base_set": 1,
+                  "printed_index": 0
+                },
+                "type": "Printed"
+              },
+              "source": {
+                "incarnation": 1,
+                "object_id": 1
+              }
+            },
+            "type": "Definition"
+          },
+          "player": 0,
+          "source_id": 1
+        },
+        "player": 0,
+        "source_display_name": "Thrull Parasite",
+        "source_id": 1
+      },
+      "type": "OptionalEffectChoice"
+    }
+  },
+  "Purifier": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "payment.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysAccept"
+              },
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysDecline"
+              },
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 2,
+              "shards": [],
+              "type": "Cost"
+            },
+            "description": "At the beginning of your end step, if you gained life this turn, you may pay {2}. If you do, draw a card.",
+            "payer": {
+              "type": "You"
+            },
+            "type": "PayResolutionMana"
+          },
+          "source": {
+            "name": "Markov Purifier",
+            "object_id": 1
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "description": "At the beginning of your end step, if you gained life this turn, you may pay {2}. If you do, draw a card.",
+        "may_trigger_key": {
+          "origin": {
+            "definition_ref": {
+              "occurrence": {
+                "data": {
+                  "base_set": 1,
+                  "printed_index": 0
+                },
+                "type": "Printed"
+              },
+              "source": {
+                "incarnation": 1,
+                "object_id": 1
+              }
+            },
+            "type": "Definition"
+          },
+          "player": 0,
+          "source_id": 1
+        },
+        "player": 0,
+        "same_card_may_trigger_choice_available": true,
+        "source_display_name": "Markov Purifier",
+        "source_id": 1
+      },
+      "type": "OptionalEffectChoice"
+    }
+  },
+  "Theory": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "payment.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysAccept"
+              },
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysDecline"
+              },
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 2,
+              "shards": [],
+              "type": "Cost"
+            },
+            "description": "Whenever a player casts a spell, that player may pay {2}. If the player does, they draw a card.",
+            "payer": {
+              "type": "You"
+            },
+            "type": "PayResolutionMana"
+          },
+          "source": {
+            "name": "Unifying Theory",
+            "object_id": 3
+          },
+          "trigger_events": [
+            {
+              "label": "Player 0 cast Memnite",
+              "object_id": 4,
+              "player": 0
+            }
+          ]
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "description": "Whenever a player casts a spell, that player may pay {2}. If the player does, they draw a card.",
+        "may_trigger_key": {
+          "origin": {
+            "definition_ref": {
+              "occurrence": {
+                "data": {
+                  "base_set": 1,
+                  "printed_index": 0
+                },
+                "type": "Printed"
+              },
+              "source": {
+                "incarnation": 1,
+                "object_id": 3
+              }
+            },
+            "type": "Definition"
+          },
+          "player": 0,
+          "source_id": 3
+        },
+        "player": 0,
+        "same_card_may_trigger_choice_available": true,
+        "source_display_name": "Unifying Theory",
+        "source_id": 3
+      },
+      "type": "OptionalEffectChoice"
+    }
+  },
+  "Tithe": {
+    "chooser": 1,
+    "viewers": [
+      {},
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "payment.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysAccept"
+              },
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysDecline"
+              },
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 2,
+              "shards": [],
+              "type": "Cost"
+            },
+            "description": "Whenever an opponent draws a card, that player may pay {2}. If the player doesn't, you create a Treasure token.",
+            "payer": {
+              "type": "You"
+            },
+            "type": "PayResolutionMana"
+          },
+          "source": {
+            "name": "Smothering Tithe",
+            "object_id": 1
+          },
+          "trigger_events": []
+        }
+      }
+    ],
+    "wait": {
+      "data": {
+        "description": "Whenever an opponent draws a card, that player may pay {2}. If the player doesn't, you create a Treasure token.",
+        "may_trigger_key": {
+          "origin": {
+            "definition_ref": {
+              "occurrence": {
+                "data": {
+                  "base_set": 1,
+                  "printed_index": 0
+                },
+                "type": "Printed"
+              },
+              "source": {
+                "incarnation": 1,
+                "object_id": 1
+              }
+            },
+            "type": "Definition"
+          },
+          "player": 1,
+          "source_id": 1
+        },
+        "player": 1,
+        "same_card_may_trigger_choice_available": true,
+        "source_display_name": "Smothering Tithe",
+        "source_id": 1
+      },
+      "type": "OptionalEffectChoice"
+    }
+  },
+  "TitheLocal": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "payment.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysAccept"
+              },
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysDecline"
+              },
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 2,
+              "shards": [],
+              "type": "Cost"
+            },
+            "description": "Whenever an opponent draws a card, that player may pay {2}. If the player doesn't, you create a Treasure token.",
+            "payer": {
+              "type": "You"
+            },
+            "type": "PayResolutionMana"
+          },
+          "source": {
+            "name": "Smothering Tithe",
+            "object_id": 1
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "description": "Whenever an opponent draws a card, that player may pay {2}. If the player doesn't, you create a Treasure token.",
+        "may_trigger_key": {
+          "origin": {
+            "definition_ref": {
+              "occurrence": {
+                "data": {
+                  "base_set": 1,
+                  "printed_index": 0
+                },
+                "type": "Printed"
+              },
+              "source": {
+                "incarnation": 1,
+                "object_id": 1
+              }
+            },
+            "type": "Definition"
+          },
+          "player": 0,
+          "source_id": 1
+        },
+        "player": 0,
+        "same_card_may_trigger_choice_available": true,
+        "source_display_name": "Smothering Tithe",
+        "source_id": 1
+      },
+      "type": "OptionalEffectChoice"
+    }
+  },
+  "Vault": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "payment.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysAccept"
+              },
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "ResolutionPayment"
+              },
+              "remembered_label": {
+                "type": "AlwaysDecline"
+              },
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 4,
+              "shards": [],
+              "type": "Cost"
+            },
+            "description": "At the beginning of your upkeep, you may pay {4}. If you do, untap ~.",
+            "payer": {
+              "type": "You"
+            },
+            "type": "PayResolutionMana"
+          },
+          "source": {
+            "name": "Mana Vault",
+            "object_id": 1
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "description": "At the beginning of your upkeep, you may pay {4}. If you do, untap ~.",
+        "may_trigger_key": {
+          "origin": {
+            "definition_ref": {
+              "occurrence": {
+                "data": {
+                  "base_set": 1,
+                  "printed_index": 0
+                },
+                "type": "Printed"
+              },
+              "source": {
+                "incarnation": 1,
+                "object_id": 1
+              }
+            },
+            "type": "Definition"
+          },
+          "player": 0,
+          "source_id": 1
+        },
+        "player": 0,
+        "same_card_may_trigger_choice_available": true,
+        "source_display_name": "Mana Vault",
+        "source_id": 1
+      },
+      "type": "OptionalEffectChoice"
+    }
+  }
+}

@@ -111,6 +111,22 @@ fn drive_combat_damage(
         .declare_attackers(attacks)
         .expect("attackers should be legal")
         .events;
+    // CR 805.10b: a partial share re-prompts the teammates, so keep staging
+    // empty shares until the merged declaration commits and combat proceeds.
+    for _ in 0..16 {
+        if !matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            break;
+        }
+        events.extend(
+            runner
+                .declare_attackers(&[])
+                .expect("teammate stages an empty share")
+                .events,
+        );
+    }
     events.extend(runner.combat_damage().events().iter().cloned());
     events
 }

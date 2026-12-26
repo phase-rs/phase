@@ -557,7 +557,7 @@ fn raph_and_mikey_kept_creature_entering_through_a_riot_pause_is_attacking() {
     let mut runner = scenario.build();
     arrange_library_top_first(&mut runner, &[island, dreadmaw, filler]);
 
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state(), P0);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![(raph, AttackTarget::Player(P1))],
@@ -663,7 +663,7 @@ fn raph_and_mikey_kept_creature_entry_attack_choice_selects_a_planeswalker() {
     let mut runner = scenario.build();
     arrange_library_top_first(&mut runner, &[island, dreadmaw, filler]);
 
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state(), P0);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![(raph, AttackTarget::Player(P1))],
