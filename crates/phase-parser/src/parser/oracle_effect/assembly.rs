@@ -8169,9 +8169,8 @@ mod arena_tests {
             BareControllerIf, ControllerWhen, EchoedActionIf, OtherSubjectIf,
         };
 
-        // Springheart Nantuko supplies the payment, creation and result pattern.
-        // Synthetic substitutions use the echoed actions from Lightning Runner
-        // and Chains of Mephistopheles.
+        // No printed card uses Lightning Runner's “If you pay” in Springheart Nantuko's
+        // token sequence. Swap only the connector to isolate payment binding.
         let parse = |connector| {
             token_result_ir(&format!(
             "You may pay {{1}}. {connector}, create a 1/1 green Insect creature token. If you didn't create a token this way, draw a card."

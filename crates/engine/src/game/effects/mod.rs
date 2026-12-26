@@ -39885,29 +39885,14 @@ pub(crate) fn resolved_unless_cost(
             target,
             base,
         } => {
-            // CR 702.24a + CR 702.24b: Count counters on `target` at
-            // resolution time so multi-instance reads the post-tick
-            // total.
+            // CR 608.2h: Read the source's current or last known counters.
+            // CR 702.24a + CR 702.24b: Each upkeep counts all age counters after adding its own.
             let n = match target {
-                TargetFilter::SelfRef => state
-                    .objects
-                    .get(&ability.source_id)
-                    .map(|obj| {
-                        obj.counters(Reader::Ability)
-                            .get(counter)
-                            .copied()
-                            .unwrap_or(0)
-                    })
-                    .unwrap_or(0),
+                TargetFilter::SelfRef => {
+                    crate::game::quantity::source_counter_count(state, ability, counter)
+                }
                 other => {
-                    // CR 702.24a: No current mechanic constructs a
-                    // non-SelfRef `PerCounter`. If one ever does,
-                    // returns {0}, which is asked (CR 118.5), the
-                    // least-surprising default until the
-                    // target-resolution branch is implemented.
-                    // CR 113.6b: TargetFilter resolution against game
-                    // state belongs in `game/filter.rs`; wire it here
-                    // when the second mechanic lands.
+                    // All current PerCounter costs refer to their own source.
                     tracing::warn!(
                         "PerCounter resolution against non-SelfRef target {:?} \
                          not yet implemented; defaulting to n=0",

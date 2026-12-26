@@ -15286,7 +15286,9 @@ mod tests {
             ),
             ("if they don't discard a card this way, ", None, &not_effect),
         ];
-        let body = "draw a card";
+        // No printed card pairs every connector with Lightning Runner's continuation.
+        // Keep its wording fixed to check that each parser leaves the remainder intact.
+        let body = "untap all creatures you control, and after this phase, there is an additional combat phase.";
         for (connector, form, expected) in cases {
             let input = format!("{connector}{body}");
             assert_eq!(
@@ -15311,7 +15313,8 @@ mod tests {
     #[test]
     fn reflexive_connector_rejects_non_reflexive_conditional() {
         assert!(parse_reflexive_conditional_connector("if you control a creature, ").is_err());
-        // Synthetic variants of Lightning Runner. Neither subject occurs in print here.
+        // No printed card uses these subjects in Lightning Runner's “If you pay”.
+        // Reject them so only the controller's payment matches.
         for head in ["if they pay, ", "if that player pays, "] {
             assert!(parse_reflexive_conditional_connector(head).is_err());
         }

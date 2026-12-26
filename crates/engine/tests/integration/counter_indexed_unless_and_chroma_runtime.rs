@@ -15,9 +15,10 @@ use crate::support::shared_card_db;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::AbilityCost;
+use engine::types::ability::{AbilityCost, ChoiceType};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -46,24 +47,6 @@ fn counters(runner: &GameRunner, id: ObjectId, counter: &CounterType) -> u32 {
         .unwrap_or(0)
 }
 
-/// Advance P0's turn into its upkeep, then pass priority until the upkeep
-/// trigger's resolution surfaces its unless-payment prompt.
-fn advance_to_upkeep_unless_prompt(runner: &mut GameRunner) {
-    runner.advance_to_upkeep();
-    for _ in 0..20 {
-        if matches!(runner.state().waiting_for, WaitingFor::UnlessPayment { .. }) {
-            return;
-        }
-        if runner.act(GameAction::PassPriority).is_err() {
-            break;
-        }
-    }
-    panic!(
-        "the upkeep trigger never surfaced an unless-payment prompt: {:?}",
-        runner.state().waiting_for
-    );
-}
-
 /// The payer and cost of the pending unless-payment prompt.
 fn unless_prompt(runner: &GameRunner) -> (PlayerId, AbilityCost) {
     match &runner.state().waiting_for {
@@ -81,41 +64,115 @@ fn green(count: usize) -> AbilityCost {
     }
 }
 
+fn add_mana(runner: &mut GameRunner, player: PlayerId, color: ManaType, count: u32) {
+    for _ in 0..count {
+        let _ = runner
+            .state_mut()
+            .add_mana_to_pool(player, ManaUnit::new(color, ObjectId(0), false, vec![]));
+    }
+}
+
+/// A spell P0 casts on the trigger's source in response, and the mana that pays for it.
+#[derive(Clone, Copy)]
+struct Removal {
+    card: &'static str,
+    mana: ManaType,
+    amount: u32,
+}
+
+const DISENCHANT: Removal = Removal {
+    card: "Disenchant",
+    mana: ManaType::White,
+    amount: 2,
+};
+
+const LIGHTNING_BOLT: Removal = Removal {
+    card: "Lightning Bolt",
+    mana: ManaType::Red,
+    amount: 1,
+};
+
+fn build_with_response(
+    mut scenario: GameScenario,
+    removal: Option<Removal>,
+) -> (GameRunner, Option<(ObjectId, Removal)>) {
+    let response = removal.map(|removal| {
+        let db = shared_card_db().unwrap();
+        (
+            scenario.add_real_card(P0, removal.card, Zone::Hand, db),
+            removal,
+        )
+    });
+    (scenario.build(), response)
+}
+
+/// Resolve the upkeep trigger up to its payment choice, if any.
+fn resolve_upkeep(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    response: Option<(ObjectId, Removal)>,
+) {
+    runner.advance_to_upkeep();
+    // CR 503.1a: The upkeep trigger is stacked before the active player gets priority.
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, source);
+    if let Some((spell, removal)) = response {
+        // CR 117.3d: On P1's turn, pass priority to P0 for the response.
+        if runner.state().active_player == P1 {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        add_mana(runner, P0, removal.mana, removal.amount);
+        let outcome = runner.cast(spell).target_object(source).resolve();
+        outcome.assert_zone(&[source, spell], Zone::Graveyard);
+        // CR 400.7: The upkeep instruction cannot put a counter on the new object.
+        assert!(!outcome.events().iter().any(
+            |event| matches!(event, GameEvent::CounterAdded { object_id, .. } if *object_id == source)
+        ));
+    } else {
+        runner.advance_until_stack_empty();
+    }
+}
+
+fn assert_finished(runner: &GameRunner) {
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
 /// CR 608.2c + CR 608.2h: the new wind counter counts for both cost and damage.
+/// CR 113.7a + CR 101.3: after removal, use the last known count and skip impossible actions.
 /// CR 118.12a + CR 120.3a + CR 120.3e: only payment causes damage.
 #[test]
 fn cyclone_payment_gates_damage_per_wind_counter() {
-    for count in [1_u32, 2] {
+    for (seeded, removed, count) in [(0, false, 1), (1, false, 2), (2, true, 2)] {
         for pay in [true, false] {
             let mut scenario = GameScenario::new();
             scenario.at_phase(Phase::Untap);
             let cyclone =
                 scenario.add_real_card(P0, "Cyclone", Zone::Battlefield, shared_card_db().unwrap());
-            scenario.with_counter(cyclone, wind(), count - 1);
+            scenario.with_counter(cyclone, wind(), seeded);
             let creatures = [
                 scenario.add_vanilla(P0, 3, 3),
                 scenario.add_vanilla(P1, 3, 3),
             ];
-            let mut runner = scenario.build();
-            advance_to_upkeep_unless_prompt(&mut runner);
-            assert_eq!(counters(&runner, cyclone, &wind()), count);
+            let (mut runner, response) =
+                build_with_response(scenario, removed.then_some(DISENCHANT));
+            resolve_upkeep(&mut runner, cyclone, response);
+            assert_eq!(
+                counters(&runner, cyclone, &wind()),
+                if removed { 0 } else { count }
+            );
             assert_eq!(unless_prompt(&runner), (P0, green(count as usize)));
-            for _ in 0..count {
-                let _ = runner.state_mut().add_mana_to_pool(
-                    P0,
-                    ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
-                );
-            }
+            add_mana(&mut runner, P0, ManaType::Green, count);
             runner.act(GameAction::PayUnlessCost { pay }).unwrap();
             runner.advance_until_stack_empty();
-            assert!(runner.state().stack.is_empty());
-            assert!(matches!(
-                runner.state().waiting_for,
-                WaitingFor::Priority { .. }
-            ));
+            assert_finished(&runner);
             assert_eq!(
                 runner.state().objects[&cyclone].zone,
-                if pay {
+                if pay && !removed {
                     Zone::Battlefield
                 } else {
                     Zone::Graveyard
@@ -139,9 +196,46 @@ fn cyclone_payment_gates_damage_per_wind_counter() {
     }
 }
 
-/// Phantasmal Sphere on P0's battlefield with `seeded` +1/+1 counters, driven to
-/// the upkeep unless prompt.
-fn sphere_at_unless_prompt(seeded: u32) -> (GameRunner, ObjectId) {
+/// CR 702.24a + CR 603.4: cumulative upkeep checks for the permanent again at resolution.
+#[test]
+fn elephant_grass_only_asks_for_payment_if_still_on_the_battlefield() {
+    for removed in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::Untap);
+        let grass = scenario.add_real_card(
+            P0,
+            "Elephant Grass",
+            Zone::Battlefield,
+            shared_card_db().unwrap(),
+        );
+        scenario.with_counter(grass, CounterType::Age, 2);
+        let (mut runner, response) = build_with_response(scenario, removed.then_some(DISENCHANT));
+        resolve_upkeep(&mut runner, grass, response);
+        if removed {
+            assert_eq!(counters(&runner, grass, &CounterType::Age), 0);
+        } else {
+            assert_eq!(counters(&runner, grass, &CounterType::Age), 3);
+            assert_eq!(
+                unless_prompt(&runner),
+                (
+                    P0,
+                    AbilityCost::Mana {
+                        cost: ManaCost::generic(3)
+                    }
+                )
+            );
+            runner
+                .act(GameAction::PayUnlessCost { pay: false })
+                .unwrap();
+            runner.advance_until_stack_empty();
+        }
+        assert_finished(&runner);
+        assert_eq!(runner.state().objects[&grass].zone, Zone::Graveyard);
+    }
+}
+
+/// Phantasmal Sphere on P0's battlefield with `seeded` +1/+1 counters.
+fn sphere_scenario(seeded: u32) -> (GameScenario, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::Untap);
     let sphere = scenario
@@ -149,8 +243,14 @@ fn sphere_at_unless_prompt(seeded: u32) -> (GameRunner, ObjectId) {
         .from_oracle_text_with_keywords(&["Flying"], PHANTASMAL_SPHERE)
         .with_plus_counters(seeded)
         .id();
+    (scenario, sphere)
+}
+
+/// That Sphere, driven to the upkeep unless prompt.
+fn sphere_at_unless_prompt(seeded: u32) -> (GameRunner, ObjectId) {
+    let (scenario, sphere) = sphere_scenario(seeded);
     let mut runner = scenario.build();
-    advance_to_upkeep_unless_prompt(&mut runner);
+    resolve_upkeep(&mut runner, sphere, None);
     (runner, sphere)
 }
 
@@ -190,6 +290,117 @@ fn phantasmal_sphere_pays_one_per_counter_after_the_counter() {
         .expect("declining must be accepted");
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().objects[&sphere].zone, Zone::Graveyard);
+}
+
+/// CR 113.7a + CR 608.2h: a Sphere destroyed in response is still paid for by its
+/// last known counters. CR 701.21a: it can't be sacrificed, so only paying spends anything.
+#[test]
+fn phantasmal_sphere_destroyed_in_response_asks_for_its_last_known_counters() {
+    for pay in [true, false] {
+        let (scenario, sphere) = sphere_scenario(2);
+        let (mut runner, response) = build_with_response(scenario, Some(LIGHTNING_BOLT));
+        resolve_upkeep(&mut runner, sphere, response);
+        // The Sphere's leaves-the-battlefield trigger resolves above the upkeep trigger.
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ) {
+            runner
+                .choose_first_legal_target()
+                .expect("the only opponent");
+            runner.advance_until_stack_empty();
+        }
+        assert_eq!(
+            unless_prompt(&runner),
+            (
+                P0,
+                AbilityCost::Mana {
+                    cost: ManaCost::generic(2)
+                }
+            )
+        );
+        add_mana(&mut runner, P0, ManaType::Blue, 2);
+        runner.act(GameAction::PayUnlessCost { pay }).unwrap();
+        runner.advance_until_stack_empty();
+        assert_finished(&runner);
+        assert_eq!(
+            runner.state().players[0].mana_pool.total(),
+            if pay { 0 } else { 2 }
+        );
+        assert_eq!(runner.state().objects[&sphere].zone, Zone::Graveyard);
+    }
+}
+
+/// CR 113.7a + CR 608.2h: The trigger survives removal and counts the last known counters.
+/// CR 118.12a + CR 120.3a: Only the chosen player loses life, and only on declining.
+#[test]
+fn energy_vortex_chosen_player_pays_per_counter_or_takes_damage() {
+    for removed in [false, true] {
+        for pay in [true, false] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PostCombatMain);
+            let vortex =
+                scenario.add_real_card(P0, "Energy Vortex", Zone::Hand, shared_card_db().unwrap());
+            let (mut runner, response) =
+                build_with_response(scenario, removed.then_some(DISENCHANT));
+            add_mana(&mut runner, P0, ManaType::Blue, 5);
+
+            // CR 614.1c + CR 607.2d: The as-enters choice binds the upkeep ability.
+            let outcome = runner.cast(vortex).resolve();
+            let WaitingFor::NamedChoice {
+                player: P0,
+                choice_type: ChoiceType::Opponent { .. },
+                options,
+                ..
+            } = outcome.final_waiting_for()
+            else {
+                panic!(
+                    "expected P0 to choose an opponent, got {:?}",
+                    outcome.final_waiting_for()
+                );
+            };
+            assert_eq!(options, &[P1.0.to_string()]);
+            runner
+                .act(GameAction::ChooseOption {
+                    choice: P1.0.to_string(),
+                })
+                .unwrap();
+            runner.advance_until_stack_empty();
+            assert_finished(&runner);
+            assert_eq!(runner.state().objects[&vortex].zone, Zone::Battlefield);
+            assert_eq!(runner.state().objects[&vortex].chosen_player(), Some(P1));
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&vortex)
+                .unwrap()
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Generic("vortex".into()), 2);
+
+            resolve_upkeep(&mut runner, vortex, response);
+            assert_eq!(runner.state().active_player, P1);
+            assert_eq!(
+                unless_prompt(&runner),
+                (
+                    P1,
+                    AbilityCost::Mana {
+                        cost: ManaCost::generic(2)
+                    }
+                ),
+                "removed={removed}"
+            );
+            add_mana(&mut runner, P1, ManaType::Blue, 2);
+            runner.act(GameAction::PayUnlessCost { pay }).unwrap();
+            runner.advance_until_stack_empty();
+            assert_finished(&runner);
+            assert_eq!(
+                runner.state().players[1].mana_pool.total(),
+                if pay { 0 } else { 2 }
+            );
+            assert_eq!(runner.life(P1), if pay { 20 } else { 17 });
+            assert_eq!(runner.life(P0), 20);
+        }
+    }
 }
 
 fn printed_cost(generic: u32, shards: Vec<ManaCostShard>) -> ManaCost {
