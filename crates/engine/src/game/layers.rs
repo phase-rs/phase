@@ -8548,6 +8548,9 @@ pub(crate) fn apply_prototype_characteristics(
         obj.mana_cost = form.mana_cost;
         obj.set_power_with_perpetual_bonus(form.power);
         obj.set_toughness_with_perpetual_bonus(form.toughness);
+        // CR 208.4b + CR 718.3b: base power and toughness are the prototype's.
+        obj.set_layer_base_power(Some(form.power));
+        obj.set_layer_base_toughness(Some(form.toughness));
         obj.color = form.colors;
     }
 }
@@ -36304,6 +36307,7 @@ mod tests {
             card_types: state.objects[&source].card_types.clone(),
             power: Some(3),
             toughness: Some(3),
+            perpetual_base_pt: None,
             loyalty: None,
             printed_loyalty: None,
             keywords: vec![],
@@ -39567,6 +39571,7 @@ mod tests {
                     card_types: CardType::default(),
                     power: None,
                     toughness: None,
+                    perpetual_base_pt: None,
                     loyalty: None,
                     printed_loyalty: None,
                     keywords: Vec::new(),

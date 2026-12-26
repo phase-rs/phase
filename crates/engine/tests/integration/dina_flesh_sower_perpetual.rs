@@ -8,13 +8,15 @@
 //! + CR 608.2h).
 
 use engine::game::combat::AttackTarget;
+use engine::game::merge::MergeSide;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{PerpetualModification, QuantityExpr, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, CastingVariant, WaitingFor};
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaCost, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -39,6 +41,14 @@ const ILLITHID_HARVESTER: &str = "Ceremorphosis — When this creature enters, t
 const BAIRD: &str = "At the beginning of your end step, if you control a creature with power greater than its base power, create a 1/1 white Soldier creature token.";
 const BATTERING_CRAGHORN: &str = "First strike\nMorph {1}{R}{R} (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)";
 const BREAK_OPEN: &str = "Turn target face-down creature an opponent controls face up.";
+const UNSUMMON: &str = "Return target creature to its owner's hand.";
+const CYBER_CONVERSION: &str =
+    "Turn target creature face down. It's a 2/2 Cyberman artifact creature.";
+const CLONE: &str =
+    "You may have this creature enter as a copy of any creature on the battlefield.";
+const QUICKSILVER_GARGANTUAN: &str =
+    "You may have this creature enter as a copy of any creature on the battlefield, except it's 7/7.";
+const CACKLING_COUNTERPART: &str = "Create a token that's a copy of target creature you control.\nFlashback {5}{U}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
 
 fn add_dina(scenario: &mut GameScenario, plus_counters: u32) -> ObjectId {
     let mut dina = scenario.add_creature(P0, "Dina, Flesh Sower", 1, 1);
@@ -62,6 +72,24 @@ fn add_bears(scenario: &mut GameScenario) -> ObjectId {
         .add_creature_to_hand(P0, "Grizzly Bears", 2, 2)
         .with_subtypes(vec!["Bear"])
         .id()
+}
+
+fn add_baird(scenario: &mut GameScenario) {
+    scenario
+        .add_creature_from_oracle(P0, "Baird, Argivian Recruiter", 2, 2, BAIRD)
+        .as_legendary()
+        .with_subtypes(vec!["Human", "Soldier"]);
+}
+
+/// A card as the card database parses it.
+fn add_db_card(scenario: &mut GameScenario, name: &str, zone: Zone) -> ObjectId {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    scenario.add_real_card(P0, name, zone, db)
+}
+
+fn add_mana(scenario: &mut GameScenario, color: ManaType, count: usize) {
+    let unit = ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![unit; count]);
 }
 
 /// One frozen compound record: ±P/±T and the keywords in a single modification.
@@ -470,6 +498,7 @@ fn dina_bonus_stays_on_a_dynamic_base_power_setter() {
 #[test]
 fn dina_bonus_stays_on_a_prototyped_creature() {
     let (mut runner, automaton) = murder_dina_holding(|scenario| {
+        add_baird(scenario);
         scenario.with_mana_pool(
             P0,
             (0..3)
@@ -504,6 +533,11 @@ fn dina_bonus_stays_on_a_prototyped_creature() {
         (Some(4), Some(3)),
         "on the stack"
     );
+    assert_eq!(
+        base_power_toughness(&runner, automaton),
+        (Some(3), Some(2)),
+        "base on the stack"
+    );
 
     runner.pass_both_players();
     assert_settled(&runner);
@@ -516,6 +550,13 @@ fn dina_bonus_stays_on_a_prototyped_creature() {
         "on the battlefield"
     );
     assert!(has_trample(&runner, automaton));
+    assert_eq!(
+        base_power_toughness(&runner, automaton),
+        (Some(3), Some(2)),
+        "base on the battlefield"
+    );
+    advance_to(&mut runner, P0, Phase::End);
+    assert_eq!(soldier_tokens(&runner), 1);
 }
 
 /// CR 708.2 + CR 708.4 + CR 708.8: the bonus belongs to the card under the face-down
@@ -688,10 +729,7 @@ fn soldier_tokens(runner: &GameRunner) -> usize {
 fn duplicate_turned_face_down() -> (GameRunner, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario
-        .add_creature_from_oracle(P0, "Baird, Argivian Recruiter", 2, 2, BAIRD)
-        .as_legendary()
-        .with_subtypes(vec!["Human", "Soldier"]);
+    add_baird(&mut scenario);
     let filler = ["Island"; 12];
     scenario.with_library_top(P0, &filler);
     scenario.with_library_top(P1, &filler);
@@ -834,6 +872,378 @@ fn turning_the_duplicate_face_up_restores_its_perpetual_base() {
 
     advance_to(&mut runner, P0, Phase::End);
     assert_eq!(soldier_tokens(&runner), 2);
+}
+
+/// Base and live power and toughness: `[base power, base toughness, power, toughness]`.
+fn base_and_live(runner: &GameRunner, id: ObjectId) -> [i32; 4] {
+    let (base, live) = (
+        base_power_toughness(runner, id),
+        power_toughness(runner, id),
+    );
+    [base.0, base.1, live.0, live.1].map(|value| value.expect("a creature has it"))
+}
+
+/// Advances to P0's end step and returns `id`'s base and live power and toughness from
+/// before that, with the number of Soldiers Baird has made.
+fn values_and_soldiers(runner: &mut GameRunner, id: ObjectId) -> ([i32; 4], usize) {
+    let values = base_and_live(runner, id);
+    advance_to(runner, P0, Phase::End);
+    (values, soldier_tokens(runner))
+}
+
+/// CR 208.4b: the bonus modifies without setting, so an ordinary creature keeps its
+/// printed base, and Baird sees power 3 over base 2.
+#[test]
+fn baird_counts_the_bonus_on_an_ordinary_creature() {
+    let (mut runner, bears) = murder_dina_holding(|scenario| {
+        add_baird(scenario);
+        add_bears(scenario)
+    });
+    choose_from_hand(&mut runner, &[bears], bears);
+    runner.cast(bears).resolve();
+    assert_settled(&runner);
+    assert!(has_trample(&runner, bears));
+    assert_eq!(values_and_soldiers(&mut runner, bears), ([2, 2, 3, 3], 1));
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    add_baird(&mut scenario);
+    add_dina(&mut scenario, 0);
+    let bears = add_bears(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(bears).resolve();
+    assert_settled(&runner);
+    assert_eq!(
+        values_and_soldiers(&mut runner, bears),
+        ([2, 2, 2, 2], 0),
+        "without the bonus"
+    );
+}
+
+/// CR 715.3b + CR 715.4 + CR 208.4b: the Adventure half does not take the bonus out of
+/// the Giant, and does not turn it into base power.
+#[test]
+fn dina_bonus_stays_out_of_the_base_after_an_adventure() {
+    let (mut runner, giant) = murder_dina_holding(|scenario| {
+        add_baird(scenario);
+        add_mana(scenario, ManaType::Red, 5);
+        add_db_card(scenario, "Bonecrusher Giant", Zone::Hand)
+    });
+    choose_from_hand(&mut runner, &[giant], giant);
+    runner
+        .cast(giant)
+        .adventure_face(false)
+        .target_player(P1)
+        .resolve();
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Exile);
+    assert_eq!(runner.life(P1), 18, "Stomp resolved");
+
+    runner.cast(giant).resolve();
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Battlefield);
+    assert_eq!(values_and_soldiers(&mut runner, giant), ([4, 3, 5, 4], 1));
+}
+
+/// CR 710.2 + CR 710.4 + CR 208.4b: a flip card that flipped and went back to hand has
+/// its normal half again, with the bonus and without counting it as base power.
+#[test]
+fn dina_bonus_stays_out_of_the_base_after_a_flip() {
+    let (mut runner, akki, unsummon) = boost_holding(
+        |scenario| {
+            for _ in 0..8 {
+                scenario.add_basic_land(P0, ManaColor::Red);
+            }
+            add_db_card(scenario, "Akki Lavarunner", Zone::Hand)
+        },
+        ("Unsummon", UNSUMMON),
+    );
+    runner.cast(akki).resolve();
+    assert_settled(&runner);
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(akki, AttackTarget::Player(P1))])
+        .expect("Akki Lavarunner has haste");
+    advance_to(&mut runner, P0, Phase::PostCombatMain);
+    let object = &runner.state().objects[&akki];
+    assert!(object.flipped, "it dealt damage to an opponent");
+    assert_eq!(object.name, "Tok-Tok, Volcano Born");
+    assert_eq!(
+        base_power_toughness(&runner, akki),
+        (Some(2), Some(2)),
+        "Tok-Tok's own base"
+    );
+
+    runner.cast(unsummon).target_object(akki).resolve();
+    assert_settled(&runner);
+    let object = &runner.state().objects[&akki];
+    assert_eq!(object.zone, Zone::Hand);
+    assert!(!object.flipped);
+    runner.cast(akki).resolve();
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&akki].name, "Akki Lavarunner");
+    assert_eq!(base_and_live(&runner, akki), [1, 1, 2, 2]);
+}
+
+/// Mutates `spell` onto `host` and puts it on the given side.
+fn mutate(runner: &mut GameRunner, spell: ObjectId, host: ObjectId, side: MergeSide) {
+    drop(
+        runner
+            .cast(spell)
+            .casting_variant(CastingVariant::Mutate)
+            .alternative_cast(AlternativeCastDecision::Alternative)
+            .target_object(host)
+            .commit(),
+    );
+    runner.advance_until_stack_empty();
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::MutateMergeChoice {
+            player: P0, merging_id, target_id
+        } if merging_id == spell && target_id == host)
+    );
+    runner
+        .act(GameAction::ChooseMutateMergeSide { side })
+        .expect("choose the side");
+    runner.pass_both_players();
+    assert_settled(runner);
+}
+
+/// CR 730.2a + CR 208.4b: the merged permanent has the power and toughness of its
+/// topmost card, whose bonus is not base power.
+#[test]
+fn dina_bonus_stays_out_of_the_base_of_a_mutated_permanent() {
+    let mut host = None;
+    let (mut runner, gemrazer) = murder_dina_holding(|scenario| {
+        add_baird(scenario);
+        add_mana(scenario, ManaType::Green, 3);
+        host = Some(add_db_card(scenario, "Grizzly Bears", Zone::Battlefield));
+        add_db_card(scenario, "Gemrazer", Zone::Hand)
+    });
+    let host = host.expect("the host was added");
+    choose_from_hand(&mut runner, &[gemrazer], gemrazer);
+    mutate(&mut runner, gemrazer, host, MergeSide::Top);
+    assert_eq!(runner.state().objects[&host].name, "Gemrazer");
+    assert_eq!(
+        values_and_soldiers(&mut runner, host),
+        ([4, 4, 5, 5], 1),
+        "boosted card on top"
+    );
+
+    let mut under = None;
+    let (mut runner, bears) = murder_dina_holding(|scenario| {
+        add_baird(scenario);
+        add_mana(scenario, ManaType::Green, 3);
+        under = Some(add_db_card(scenario, "Gemrazer", Zone::Hand));
+        add_bears(scenario)
+    });
+    let under = under.expect("Gemrazer was added");
+    choose_from_hand(&mut runner, &[under, bears], bears);
+    runner.cast(bears).resolve();
+    assert_settled(&runner);
+    mutate(&mut runner, under, bears, MergeSide::Bottom);
+    assert_eq!(runner.state().objects[&bears].name, "Grizzly Bears");
+    assert_eq!(
+        values_and_soldiers(&mut runner, bears),
+        ([2, 2, 3, 3], 1),
+        "a card under the boosted one"
+    );
+}
+
+/// CR 707.2 + CR 208.4b: a copy of a boosted creature has the bonus too, still not as
+/// base power. A copy exception that sets power and toughness leaves no bonus.
+#[test]
+fn dina_bonus_stays_out_of_the_base_of_a_copy() {
+    for (name, power, toughness, text, expected) in [
+        ("Clone", 0, 0, CLONE, [2, 2, 3, 3]),
+        (
+            "Quicksilver Gargantuan",
+            7,
+            7,
+            QUICKSILVER_GARGANTUAN,
+            [7, 7, 7, 7],
+        ),
+    ] {
+        let mut copy = None;
+        let (mut runner, bears) = murder_dina_holding(|scenario| {
+            copy = Some(
+                scenario
+                    .add_creature_to_hand_from_oracle(P0, name, power, toughness, text)
+                    .id(),
+            );
+            add_bears(scenario)
+        });
+        let copy = copy.expect("the copy was added");
+        choose_from_hand(&mut runner, &[copy, bears], bears);
+        runner.cast(bears).resolve();
+        runner
+            .cast(copy)
+            .replacement_choice(0)
+            .copy_target(bears)
+            .resolve();
+        assert_settled(&runner);
+        assert_eq!(runner.state().objects[&copy].name, "Grizzly Bears");
+        assert_eq!(base_and_live(&runner, copy), expected, "{name}");
+    }
+
+    let (mut runner, bears, counterpart) =
+        boost_holding(add_bears, ("Cackling Counterpart", CACKLING_COUNTERPART));
+    runner.cast(bears).resolve();
+    runner.cast(counterpart).target_object(bears).resolve();
+    assert_settled(&runner);
+    let token = *runner
+        .state()
+        .objects
+        .iter()
+        .find(|(_, object)| object.is_token && object.name == "Grizzly Bears")
+        .expect("the token copy exists")
+        .0;
+    assert_eq!(base_and_live(&runner, token), [2, 2, 3, 3], "token copy");
+}
+
+/// CR 733.1 + CR 708.4 + CR 208.4b: Three Tree Battalion's 1/1 duplicate of Willbender
+/// goes back to hand and gets the bonus there. A cancelled face-down cast gives the card
+/// back with its 1/1 base and the bonus.
+#[test]
+fn a_cancelled_face_down_cast_keeps_the_duplicates_base_and_bonus() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let dina = add_dina(&mut scenario, 0);
+    let willbender = add_db_card(&mut scenario, "Willbender", Zone::Library);
+    add_mana(&mut scenario, ManaType::Blue, 5);
+    let battalion = add_spell(
+        &mut scenario,
+        "Three Tree Battalion",
+        true,
+        THREE_TREE_BATTALION,
+    );
+    let unsummon = add_spell(&mut scenario, "Unsummon", true, UNSUMMON);
+    let murder = add_spell(&mut scenario, "Murder", true, MURDER);
+    let mut runner = scenario.build();
+
+    runner.cast(battalion).resolve();
+    match &runner.state().waiting_for {
+        WaitingFor::DigChoice {
+            player,
+            selectable_cards,
+            ..
+        } => {
+            assert_eq!(*player, P0);
+            assert_eq!(*selectable_cards, [willbender]);
+        }
+        other => panic!("expected DigChoice, got {other:?}"),
+    }
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![willbender],
+        })
+        .expect("put Willbender onto the battlefield");
+    assert_settled(&runner);
+    let set_to_one = PerpetualModification::SetBasePowerToughness {
+        power: 1,
+        toughness: 1,
+    };
+    let duplicate = *runner
+        .state()
+        .objects
+        .iter()
+        .find(|(_, object)| object.perpetual_mods == [set_to_one.clone()])
+        .expect("the duplicate has the perpetual 1/1")
+        .0;
+    assert_ne!(duplicate, willbender);
+    assert_eq!(runner.state().objects[&duplicate].name, "Willbender");
+
+    runner.cast(unsummon).target_object(duplicate).resolve();
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&duplicate].zone, Zone::Hand);
+    murder_dina_leaving_trigger(&mut runner, murder, dina);
+    runner.pass_both_players();
+    choose_from_hand(&mut runner, &[duplicate], duplicate);
+    assert_eq!(
+        records(&runner, duplicate),
+        [set_to_one, frozen(1, 1, vec![Keyword::Trample])]
+    );
+
+    let card_id = runner.state().objects[&duplicate].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: duplicate,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("announce Willbender");
+    runner
+        .act(GameAction::ChooseAlternativeCast {
+            choice: AlternativeCastDecision::Alternative,
+        })
+        .expect("cast it face down");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ManaPayment { player: P0, .. }
+        ),
+        "expected ManaPayment, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(runner.state().objects[&duplicate].face_down);
+    runner
+        .act(GameAction::CancelCast)
+        .expect("cancel during payment");
+    assert_settled(&runner);
+    let object = &runner.state().objects[&duplicate];
+    assert_eq!(object.zone, Zone::Hand);
+    assert!(!object.face_down);
+    assert_eq!(object.name, "Willbender");
+    assert_eq!(base_and_live(&runner, duplicate), [1, 1, 2, 2], "cancelled");
+
+    runner
+        .cast(duplicate)
+        .alternative_cast(AlternativeCastDecision::Normal)
+        .resolve();
+    assert_settled(&runner);
+    let object = &runner.state().objects[&duplicate];
+    assert_eq!(object.zone, Zone::Battlefield);
+    assert!(!object.face_down);
+    assert_eq!(base_and_live(&runner, duplicate), [1, 1, 2, 2], "cast");
+    assert!(has_trample(&runner, duplicate));
+}
+
+/// CR 613.4b + CR 708.2: High Fae Prankster is turned face down in response to its
+/// second mode. The mode sets the base of the face-down body, and the bonus of the card
+/// under it stays out.
+#[test]
+fn a_perpetual_setter_reaches_a_prankster_turned_face_down_in_response() {
+    let (mut runner, prankster, conversion) = boost_holding(
+        |scenario| {
+            scenario
+                .add_creature_to_hand(P0, "High Fae Prankster", 1, 4)
+                .with_subtypes(vec!["Faerie", "Rogue"])
+                .from_oracle_text_with_keywords(&["Flying", "Deathtouch"], HIGH_FAE_PRANKSTER)
+                .id()
+        },
+        ("Cyber Conversion", CYBER_CONVERSION),
+    );
+    runner.cast(prankster).resolve();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::AbilityModeChoice { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::SelectModes { indices: vec![1] })
+        .expect("choose the second mode");
+    assert_eq!(runner.state().stack.len(), 1, "the trigger is on the stack");
+
+    drop(runner.cast(conversion).target_object(prankster).commit());
+    assert_eq!(runner.state().stack.len(), 2);
+    runner.pass_both_players();
+    assert_eq!(runner.state().stack.len(), 1, "only the trigger is left");
+    assert!(runner.state().objects[&prankster].face_down);
+    assert_eq!(base_and_live(&runner, prankster), [2, 2, 2, 2]);
+
+    runner.pass_both_players();
+    assert_settled(&runner);
+    assert!(runner.state().objects[&prankster].face_down);
+    assert_eq!(base_and_live(&runner, prankster), [4, 1, 4, 1]);
 }
 
 /// The parser drops the "wasn't chosen during your last combat" limit, so the

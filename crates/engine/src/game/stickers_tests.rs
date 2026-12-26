@@ -1026,3 +1026,44 @@ fn remove_stickers_from_copy_undoes_only_what_the_stickers_added() {
     assert_eq!(untouched.name, "Ancestral Bear");
     assert_eq!(flying(untouched), 2);
 }
+
+/// CR 208.4b + CR 718.3b: the baseline a P/T sticker writes over leaves a perpetual
+/// bonus out of the base, for a printed and for a prototyped creature.
+#[test]
+fn the_object_baseline_leaves_a_perpetual_bonus_out_of_the_base() {
+    use crate::types::ability::PerpetualModification;
+
+    let mut scenario = GameScenario::new();
+    let creature = scenario.add_creature(P0, "Blitz Automaton", 6, 4).id();
+    let mut game = scenario.build();
+    let object = game.state_mut().objects.get_mut(&creature).unwrap();
+    object.apply_perpetual_modification(
+        &PerpetualModification::ModifyPowerToughness {
+            power: QuantityExpr::Fixed { value: 1 },
+            toughness: QuantityExpr::Fixed { value: 1 },
+            keywords: vec![],
+        },
+        &[],
+    );
+    let form = crate::game::game_object::PrototypeFormState {
+        mana_cost: ManaCost::generic(3),
+        power: 3,
+        toughness: 2,
+        colors: vec![],
+    };
+    let mut seen = Vec::new();
+    for prototype_form in [None, Some(form)] {
+        object.prototype_form = prototype_form;
+        crate::game::stickers::reset_pt_to_object_baseline(object);
+        seen.push(
+            [
+                object.effective_base_power(Reader::Outside),
+                object.effective_base_toughness(Reader::Outside),
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside),
+            ]
+            .map(Option::unwrap),
+        );
+    }
+    assert_eq!(seen, [[6, 4, 7, 5], [3, 2, 4, 3]]);
+}

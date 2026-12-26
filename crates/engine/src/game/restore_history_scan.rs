@@ -789,6 +789,7 @@ mod tests {
             },
             power: None,
             toughness: None,
+            perpetual_base_pt: None,
             loyalty: None,
             printed_loyalty: None,
             keywords: vec![],

@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "GameObject gains perpetual_base_pt and stashed_perpetual_base_pt; an older peer drops them and counts the perpetual bonus as base power (Baird, Argivian Recruiter)."
+  "reason": "GameObject gains perpetual_base_pt and stashed_perpetual_base_pt, the base power and toughness without the perpetual bonus for the shown and the stored face, and CopiableValues gains perpetual_base_pt; an older peer drops them and counts the bonus as base power (Baird, Argivian Recruiter)."
 }

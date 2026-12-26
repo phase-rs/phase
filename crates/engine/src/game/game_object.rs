@@ -1465,16 +1465,13 @@ pub struct GameObject {
     // Base characteristics (for layer system)
     base_power: Option<i32>,
     base_toughness: Option<i32>,
-    /// Digital-only Alchemy (no CR entry): the base power and toughness a perpetual
-    /// setter gave the current persistent base, without the perpetual bonus baked
-    /// into `base_power` and `base_toughness`. `None` when something else defines
-    /// that base.
-    // ponytail: a face swap or flip away and back forgets it. Carry it on
-    // `BackFaceData` if a parsed card ever reaches that.
+    /// Digital-only Alchemy (no CR entry): the power and toughness of the current
+    /// persistent base without the perpetual bonus baked into `base_power` and
+    /// `base_toughness`. `None` when no perpetual effect is baked into that base.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) perpetual_base_pt: Option<(i32, i32)>,
-    /// `perpetual_base_pt` of the real face held in `back_face` while the card is
-    /// face down.
+    /// `perpetual_base_pt` of the face held in `back_face`: the real face of a
+    /// face-down card, or the other half of a card that shows this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) stashed_perpetual_base_pt: Option<(i32, i32)>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -2728,7 +2725,7 @@ impl GameObject {
         self.base_power
     }
 
-    /// A new base ends a perpetual setter's hold on the old one.
+    /// A new base has no perpetual bonus baked into it.
     #[inline]
     pub fn set_copiable_base_power(&mut self, power: Option<i32>) {
         self.base_power = power;
@@ -2741,7 +2738,7 @@ impl GameObject {
         self.base_toughness
     }
 
-    /// A new base ends a perpetual setter's hold on the old one.
+    /// A new base has no perpetual bonus baked into it.
     #[inline]
     pub fn set_copiable_base_toughness(&mut self, toughness: Option<i32>) {
         self.base_toughness = toughness;
@@ -3354,8 +3351,8 @@ impl GameObject {
         self.perpetual_base_pt = Some((power, toughness));
     }
 
-    /// CR 208.4b: start current base power and toughness from the persistent base.
-    /// Under a perpetual setter that is the value it set, without the baked bonus.
+    /// CR 208.4b: start current base power and toughness from the persistent base,
+    /// without the perpetual bonus baked into it.
     pub(crate) fn reset_layer_base_pt(&mut self) {
         (self.layer_base_power, self.layer_base_toughness) = match self.perpetual_base_pt {
             Some((power, toughness)) => (Some(power), Some(toughness)),
@@ -3368,7 +3365,7 @@ impl GameObject {
     /// after a copy rebuilds base characteristics) and edit the corresponding
     /// persistent characteristic. Increment 1: base power/toughness. A +N/+M bonus
     /// is baked into the base; effects that set power or toughness restore it
-    /// through `perpetual_pt_bonus`.
+    /// through `perpetual_pt_bonus`, and `perpetual_base_pt` keeps the base without it.
     pub fn apply_perpetual_modification(
         &mut self,
         modification: &crate::types::ability::PerpetualModification,
@@ -3411,18 +3408,13 @@ impl GameObject {
                     );
                     return;
                 };
-                let base_power = self
-                    .base_power
-                    .or(self.power)
-                    .unwrap_or(0)
-                    .saturating_add(*power_delta);
-                let base_toughness = self
-                    .base_toughness
-                    .or(self.toughness)
-                    .unwrap_or(0)
-                    .saturating_add(*toughness_delta);
-                self.base_power = Some(base_power);
-                self.base_toughness = Some(base_toughness);
+                let base_power = self.base_power.or(self.power).unwrap_or(0);
+                let base_toughness = self.base_toughness.or(self.toughness).unwrap_or(0);
+                // CR 208.4b: the bonus modifies without setting, so it is not base.
+                self.perpetual_base_pt
+                    .get_or_insert((base_power, base_toughness));
+                self.base_power = Some(base_power.saturating_add(*power_delta));
+                self.base_toughness = Some(base_toughness.saturating_add(*toughness_delta));
                 // Mixed "perpetually gets +N/+M and gains [keywords]" (Jaheira):
                 // same live+base grant as the standalone GrantKeywords arm.
                 for keyword in keywords {

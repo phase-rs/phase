@@ -456,11 +456,26 @@ pub fn apply_back_face_to_object(obj: &mut GameObject, back_face: BackFaceData) 
 }
 
 /// CR 708.8 + CR 708.9: put back the real face stored while `obj` was face down,
-/// with the base power and toughness a perpetual effect had set on it.
+/// with its own base power and toughness without the perpetual bonus.
 pub(crate) fn restore_face_down_stash(obj: &mut GameObject, back_face: BackFaceData) {
     apply_back_face_to_object(obj, back_face);
     // After the face: its base setters clear this field.
     obj.perpetual_base_pt = obj.stashed_perpetual_base_pt.take();
+    obj.reset_layer_base_pt();
+}
+
+/// Show the stored `face` through `install`. Digital-only Alchemy (no CR entry): each
+/// face keeps its own base power and toughness without the perpetual bonus, so the two
+/// values change places with the faces.
+pub(crate) fn exchange_shown_face(
+    obj: &mut GameObject,
+    face: BackFaceData,
+    install: fn(&mut GameObject, BackFaceData),
+) {
+    let turned_away = obj.perpetual_base_pt;
+    install(obj, face);
+    // After the face: its base setters clear this field.
+    obj.perpetual_base_pt = std::mem::replace(&mut obj.stashed_perpetual_base_pt, turned_away);
     obj.reset_layer_base_pt();
 }
 
@@ -485,7 +500,7 @@ pub fn swap_object_faces(obj: &mut GameObject) {
     obj.sync_missing_base_characteristics();
     let mut snapshot = snapshot_object_base_face(obj);
     snapshot.layout_kind = layout_kind;
-    apply_back_face_to_object(obj, stored);
+    exchange_shown_face(obj, stored, apply_back_face_to_object);
     obj.back_face = Some(snapshot);
 }
 
@@ -732,6 +747,7 @@ pub fn intrinsic_copiable_values(obj: &GameObject) -> CopiableValues {
         card_types: obj.base_card_types.clone(),
         power: obj.copiable_base_power(Reader::Bookkeeping),
         toughness: obj.copiable_base_toughness(Reader::Bookkeeping),
+        perpetual_base_pt: obj.perpetual_base_pt,
         loyalty: obj.base_loyalty,
         printed_loyalty: obj.base_printed_loyalty,
         keywords: obj.base_keywords.clone(),
@@ -950,6 +966,7 @@ pub(crate) fn copiable_values_from_face(
         card_types: result_face.card_type.clone(),
         power: parse_pt(&result_face.power),
         toughness: parse_pt(&result_face.toughness),
+        perpetual_base_pt: None,
         loyalty: PrintedLoyalty::from_raw(result_face.loyalty.as_deref())
             .map(PrintedLoyalty::off_stack_value),
         printed_loyalty: PrintedLoyalty::from_raw(result_face.loyalty.as_deref()),
@@ -1027,9 +1044,14 @@ pub fn apply_copiable_values(
     obj.set_power(values.power);
     obj.set_toughness(values.toughness);
     // CR 613.1a + CR 613.4b: a copy replaces the copiable baseline seen by
-    // subsequent layer-7b/base-power reads until the next layer reset.
-    obj.set_layer_base_power(values.power);
-    obj.set_layer_base_toughness(values.toughness);
+    // subsequent layer-7b/base-power reads until the next layer reset. CR 208.4b:
+    // that base leaves out a perpetual bonus of the copied object.
+    let (base_power, base_toughness) = match values.perpetual_base_pt {
+        Some((power, toughness)) => (Some(power), Some(toughness)),
+        None => (values.power, values.toughness),
+    };
+    obj.set_layer_base_power(base_power);
+    obj.set_layer_base_toughness(base_toughness);
     obj.set_loyalty(values.loyalty);
     obj.printed_loyalty = values.printed_loyalty;
     obj.replace_keywords(values.keywords.clone());
@@ -1124,8 +1146,9 @@ pub fn install_copiable_values_as_base(obj: &mut GameObject, values: &CopiableVa
     obj.base_card_types = values.card_types.clone();
     obj.set_copiable_base_power(values.power);
     obj.set_copiable_base_toughness(values.toughness);
-    obj.set_layer_base_power(values.power);
-    obj.set_layer_base_toughness(values.toughness);
+    // After the base setters: they clear this field.
+    obj.perpetual_base_pt = values.perpetual_base_pt;
+    obj.reset_layer_base_pt();
     obj.base_loyalty = values.loyalty;
     obj.base_printed_loyalty = values.printed_loyalty;
     obj.base_keywords = values.keywords.clone();
@@ -2369,6 +2392,9 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
         let other_room_half = restorable_room_half(state, db, object, &card_face);
         if let Some(obj) = state.objects.get_mut(&object_id) {
             let is_face_down_battlefield = obj.face_down && obj.zone == Zone::Battlefield;
+            // Digital-only Alchemy (no CR entry): the printed card does not have a card's
+            // perpetual edits, so its saved characteristics stay, as a token's do.
+            let serialized_in_full = obj.is_token || !obj.perpetual_mods.is_empty();
 
             if is_face_down_battlefield {
                 if obj.back_face.is_none() {
@@ -2392,6 +2418,10 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                 obj.base_printed_ref = obj.printed_ref.clone();
             } else {
                 match other_room_half {
+                    _ if serialized_in_full => {
+                        obj.printed_ref = printed_ref_from_face(&card_face);
+                        obj.base_printed_ref = obj.printed_ref.clone();
+                    }
                     Some(other_half) => reapply_room_faces(obj, other_half, &card_face),
                     None => apply_card_face_to_object(obj, &card_face),
                 }
@@ -2416,18 +2446,19 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
             if let Some(back_face) = obj.back_face.as_mut() {
                 if let Some(back_ref) = back_face.printed_ref.clone() {
                     if let Some(back_card_face) = db.get_face_by_printed_ref(&back_ref) {
-                        if obj.is_token {
+                        if serialized_in_full {
                             // CR 111.1 + CR 707.2: token back-face
                             // characteristics are serialized copiable values,
-                            // not values to re-derive from the printed card.
+                            // not values to re-derive from the printed card. An
+                            // edited card's other face can hold its edits.
                             back_face.printed_ref = printed_ref_from_face(back_card_face);
                         } else {
                             apply_card_face_to_back_face(back_face, back_card_face);
                         }
-                    } else if is_face_down_battlefield && !obj.is_token {
+                    } else if is_face_down_battlefield && !serialized_in_full {
                         apply_card_face_to_back_face(back_face, &card_face);
                     }
-                } else if is_face_down_battlefield && !obj.is_token {
+                } else if is_face_down_battlefield && !serialized_in_full {
                     apply_card_face_to_back_face(back_face, &card_face);
                 }
                 // CR 712.12: Restore layout_kind if it was cleared (e.g. after MDFC
@@ -3501,8 +3532,8 @@ mod tests {
     }
 
     /// CR 712.8e + CR 208.4b: the other face has its own base, whatever a perpetual
-    /// effect set on this one. No parsed card reaches this yet; the nearest is
-    /// Better Offer with X = 1 on Village Messenger // Moonrise Intruder.
+    /// effect set on this one. Bonecrusher Giant boosted by Dina and cast as Stomp
+    /// reaches the swap.
     #[test]
     fn a_perpetual_base_setter_does_not_define_the_other_face() {
         use crate::types::ability::PerpetualModification;

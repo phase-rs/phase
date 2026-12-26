@@ -21013,6 +21013,9 @@ fn apply_prototype_form(obj: &mut crate::game::game_object::GameObject) -> bool 
     obj.mana_cost = form.mana_cost.clone();
     obj.set_power_with_perpetual_bonus(form.power);
     obj.set_toughness_with_perpetual_bonus(form.toughness);
+    // CR 208.4b + CR 718.3b: base power and toughness are the prototype's.
+    obj.set_layer_base_power(Some(form.power));
+    obj.set_layer_base_toughness(Some(form.toughness));
     obj.color = form.colors.clone();
     obj.prototype_form = Some(form);
     true
@@ -21026,6 +21029,7 @@ pub(crate) fn clear_prototype_form(obj: &mut crate::game::game_object::GameObjec
     obj.mana_cost = obj.base_mana_cost.clone();
     obj.set_power(obj.copiable_base_power(Reader::Bookkeeping));
     obj.set_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
+    obj.reset_layer_base_pt();
     obj.color = obj.base_color.clone();
 }
 

@@ -399,3 +399,54 @@ fn a_chosen_augment_card_is_not_a_declared_target_of_the_combine() {
     continuation.targets = vec![TargetRef::Object(augments[0])];
     assert_eq!(declared_targets_in_chain(continuation), Vec::new());
 }
+
+/// CR 208.4b: the combined creature has the host's perpetual bonus, but not as base
+/// power and toughness.
+#[test]
+fn combine_host_leaves_a_perpetual_bonus_out_of_the_base() {
+    use crate::types::ability::PerpetualModification;
+
+    let mut state = GameState::new_two_player(1);
+    let [host, augment] = [(1, Zone::Battlefield), (2, Zone::Hand)].map(|(card, zone)| {
+        create_object(
+            &mut state,
+            CardId(card),
+            PlayerId(0),
+            "Card".to_string(),
+            zone,
+        )
+    });
+    let object = state.objects.get_mut(&host).unwrap();
+    apply_card_face_to_object(object, &host_face());
+    object.apply_perpetual_modification(
+        &PerpetualModification::ModifyPowerToughness {
+            power: QuantityExpr::Fixed { value: 1 },
+            toughness: QuantityExpr::Fixed { value: 1 },
+            keywords: vec![],
+        },
+        &[],
+    );
+    apply_card_face_to_object(state.objects.get_mut(&augment).unwrap(), &augment_face());
+
+    let ability = ResolvedAbility::new(
+        Effect::CombineHost {
+            source: CombineSource::SpecificObject { id: augment },
+            host: Box::new(TargetFilter::SpecificObject { id: host }),
+        },
+        Vec::new(),
+        augment,
+        PlayerId(0),
+    );
+    resolve_combine_host(&mut state, &ability, &mut Vec::new()).unwrap();
+
+    let merged = &state.objects[&host];
+    assert_eq!(
+        [
+            merged.effective_base_power(Reader::Outside),
+            merged.effective_base_toughness(Reader::Outside),
+            merged.power(Reader::Outside),
+            merged.toughness(Reader::Outside),
+        ],
+        [Some(3), Some(3), Some(4), Some(4)]
+    );
+}
