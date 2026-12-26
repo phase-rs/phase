@@ -1,5 +1,6 @@
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { GameState } from "../../adapter/types.ts";
 import {
   getRegenerationRingsSnapshot,
   REGENERATION_RING_GAP_PX,
@@ -145,11 +146,17 @@ function inView(box: PresentingBounds, clip: PresentingBounds): boolean {
 
 /** A collapsed pile's one card stands in for every member: only the first of
  *  them that has a ring draws it, so the rings do not stack. */
-function drawsFor(card: Element, objectId: number): boolean {
+function drawsFor(card: Element, cue: RegenerationRingCue, state: GameState | null): boolean {
   const grouped = card.getAttribute("data-grouped-ids")?.split(" ");
   if (!grouped) return true;
-  const first = getRegenerationRingsSnapshot().find((cue) => grouped.includes(String(cue.objectId)));
-  return !first || first.objectId === objectId;
+  const first = getRegenerationRingsSnapshot().find((member) =>
+    grouped.includes(String(member.objectId)) && isCurrentPermanent(member, state));
+  return first === undefined || first === cue;
+}
+
+function isCurrentPermanent(cue: RegenerationRingCue, state: GameState | null): boolean {
+  const object = state?.objects[cue.objectId];
+  return object?.zone === "Battlefield" && (object.incarnation ?? 0) === cue.incarnation;
 }
 
 /**
@@ -204,12 +211,12 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
         }
         return;
       }
-      const card = ringSurface(cue.objectId);
-      const onBattlefield = useGameStore.getState().gameState?.battlefield.includes(cue.objectId) === true;
+      const state = useGameStore.getState().gameState;
+      const card = isCurrentPermanent(cue, state) ? ringSurface(cue.objectId) : null;
       // A veiled card keeps its layout while an effect stands in for it; a ring there
       // would circle nothing.
       let pose: CardPose | null = null;
-      if (card && onBattlefield && getComputedStyle(card).visibility !== "hidden" && drawsFor(card, cue.objectId)) {
+      if (card && getComputedStyle(card).visibility !== "hidden" && drawsFor(card, cue, state)) {
         const box = card.getBoundingClientRect();
         const clip = scrollportClip(card);
         if (inView(box, clip)) {
@@ -219,6 +226,7 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
       }
       if (!pose) {
         if (shownRef.current) {
+          if (rootRef.current) rootRef.current.style.opacity = "0";
           shownRef.current = false;
           poseRef.current = null;
           setMounted(false);

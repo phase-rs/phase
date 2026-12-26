@@ -9,10 +9,14 @@ export const REGENERATION_RING_GAP_PX = 7;
 /** Ring stroke width, in px. */
 export const REGENERATION_RING_STROKE_PX = 6;
 
-/** A ring the overlay is painting. */
-export interface RegenerationRingCue {
-  readonly key: string;
+export interface RegenerationRingTarget {
   readonly objectId: ObjectId;
+  readonly incarnation: number;
+}
+
+/** A ring the overlay is painting. */
+export interface RegenerationRingCue extends RegenerationRingTarget {
+  readonly key: string;
   readonly startedAt: number;
   readonly durationMs: number;
 }
@@ -57,23 +61,23 @@ function remove(record: RingRecord): void {
  * Speed 0 and hidden tabs show nothing.
  * Returns synchronously; nothing in dispatch waits for the effect.
  */
-export function startRegenerationRings(objectIds: readonly ObjectId[], snapshotSeq: number): void {
-  if (objectIds.length === 0 || (typeof document !== "undefined" && document.hidden === true)) return;
+export function startRegenerationRings(targets: readonly RegenerationRingTarget[], snapshotSeq: number): void {
+  if (targets.length === 0 || (typeof document !== "undefined" && document.hidden === true)) return;
   const speed = usePreferencesStore.getState().animationSpeedMultiplier;
   if (!(speed > 0)) return;
   const durationMs = REGENERATION_RING_MS * speed;
-  for (const objectId of objectIds) {
-    const prior = records.get(objectId);
+  for (const target of targets) {
+    const prior = records.get(target.objectId);
     if (prior) remove(prior);
     const key = `regeneration-${++cueSeed}`;
     const finish = trackFlight(snapshotSeq, () => remove(record));
     const record: RingRecord = {
-      cue: { key, objectId, startedAt: performance.now(), durationMs },
+      cue: { ...target, key, startedAt: performance.now(), durationMs },
       timer: undefined,
       ended: false,
       finish,
     };
-    records.set(objectId, record);
+    records.set(target.objectId, record);
     record.timer = setTimeout(() => remove(record), durationMs);
   }
   publish();

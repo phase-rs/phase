@@ -10,6 +10,7 @@ import {
 } from "../regenerationRings.ts";
 
 const BOA = 100;
+const boa = { objectId: BOA, incarnation: 0 };
 
 function reset(): void {
   cancelPresentationTails();
@@ -31,9 +32,9 @@ afterEach(() => {
 
 describe("regeneration ring cues", () => {
   it("starts at once and lives 850 ms", () => {
-    startRegenerationRings([BOA], 1);
+    startRegenerationRings([boa], 1);
     expect(getRegenerationRingsSnapshot()).toEqual([
-      expect.objectContaining({ objectId: BOA, durationMs: REGENERATION_RING_MS }),
+      expect.objectContaining({ ...boa, durationMs: REGENERATION_RING_MS }),
     ]);
 
     vi.advanceTimersByTime(REGENERATION_RING_MS - 1);
@@ -44,7 +45,7 @@ describe("regeneration ring cues", () => {
 
   it("scales the ring's life by animation speed", () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
-    startRegenerationRings([BOA], 1);
+    startRegenerationRings([boa], 1);
 
     vi.advanceTimersByTime(REGENERATION_RING_MS * 2 - 1);
     expect(getRegenerationRingsSnapshot()).toHaveLength(1);
@@ -54,17 +55,17 @@ describe("regeneration ring cues", () => {
 
   it("starts nothing at speed 0 or while the document is hidden", () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
-    startRegenerationRings([BOA], 1);
+    startRegenerationRings([boa], 1);
     expect(getRegenerationRingsSnapshot()).toEqual([]);
 
     usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
     vi.spyOn(document, "hidden", "get").mockReturnValue(true);
-    startRegenerationRings([BOA], 2);
+    startRegenerationRings([boa], 2);
     expect(getRegenerationRingsSnapshot()).toEqual([]);
   });
 
   it("cancels live cues when their presentation tail is discarded", () => {
-    startRegenerationRings([BOA, BOA + 1], 1);
+    startRegenerationRings([boa, { objectId: BOA + 1, incarnation: 2 }], 1);
     expect(getRegenerationRingsSnapshot().map((cue) => cue.objectId)).toEqual([BOA, BOA + 1]);
 
     cancelPresentationTails();

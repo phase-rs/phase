@@ -8,8 +8,8 @@ import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallation
 import { clearAutomaticPassHolds, isAutomaticPassHeld } from "./automaticPassHold";
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
-import { normalizeEventsWithCollected, type CollectedEvent } from "../animation/eventNormalizer";
-import { startRegenerationRings } from "../animation/regenerationRings";
+import { normalizeEventsWithCollected } from "../animation/eventNormalizer";
+import { startRegenerationRings, type RegenerationRingTarget } from "../animation/regenerationRings";
 import { splitTrailingReports } from "../animation/choreography/targetsIllegal";
 import { announcedSince, arrivedNow, type EventArrival, type UpdateArrival } from "../animation/announcedEvents";
 import { endTargetsIllegalHolds, targetsIllegalClearCount } from "../animation/targetsIllegalCues";
@@ -325,9 +325,23 @@ function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.hidden;
 }
 
-/** The objects that regenerated in a batch, once each. */
-function regeneratedObjects(collected: readonly CollectedEvent[]): ObjectId[] {
-  return [...new Set(collected.map((event) => event.data.object_id))];
+/** Bind surviving cues to the occurrences on the board this batch publishes. */
+function regeneratedObjects(events: readonly GameEvent[], state: GameState): RegenerationRingTarget[] {
+  const pending = new Set<ObjectId>();
+  for (const event of events) {
+    if (event.type === "Regenerated") {
+      pending.add(event.data.object_id);
+    } else if (event.type === "ZoneChanged" && event.data.from === "Battlefield" && event.data.to !== "Battlefield") {
+      // A later arrival can reuse the storage id. Only a fresh Regenerated can cue it.
+      pending.delete(event.data.object_id);
+    }
+  }
+  const targets: RegenerationRingTarget[] = [];
+  for (const objectId of pending) {
+    const object = state.objects[objectId];
+    if (object?.zone === "Battlefield") targets.push({ objectId, incarnation: object.incarnation ?? 0 });
+  }
+  return targets;
 }
 
 /**
@@ -899,7 +913,7 @@ async function runAction(
   let boardPresented = false;
   // Steps 5-7 for this dispatch's own board, at most once (`boardPresented`).
   // `committed`: the store already shows the board, so its beats sound at once, as at instant speed, and nothing moves.
-  const presentOwnBoard = async (events: GameEvent[], snapshot: EngineSnapshot, committed: boolean): Promise<ObjectId[]> => {
+  const presentOwnBoard = async (events: GameEvent[], snapshot: EngineSnapshot, committed: boolean): Promise<RegenerationRingTarget[]> => {
     boardPresented = true;
     const newState = snapshot.state;
     const turnEvent = events.filter((e) => e.type === "TurnStarted").at(-1);
@@ -940,7 +954,7 @@ async function runAction(
     // A stale reply's events are not this board's. A board the store already shows still wears its rings.
     const pendingRegenerationRings = !normalized || result.stale
       ? []
-      : regeneratedObjects(normalized.collected);
+      : regeneratedObjects(events, newState);
 
     // 7. Play animations through the Director, which owns the one clock. It
     //    applies speed × stack pressure once (so the snapshot cannot commit
@@ -1842,7 +1856,7 @@ async function processRemoteUpdateInner(
       });
   const steps = normalized?.steps ?? [];
   const pendingRegenerationRings = normalized
-    ? regeneratedObjects(normalized.collected)
+    ? regeneratedObjects(events, state)
     : [];
 
   // 4. Play animations through the Director (the one clock, paced by speed ×

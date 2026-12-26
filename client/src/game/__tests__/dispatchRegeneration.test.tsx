@@ -2,12 +2,14 @@ import { act, cleanup, render } from "@testing-library/react";
 import type { RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { EngineAdapter, EngineSnapshot, GameAction, GameEvent, GameState, LocalMutationResult } from "../../adapter/types.ts";
+import type { EngineAdapter, EngineSnapshot, GameAction, GameEvent, GameState, LocalMutationResult, Zone } from "../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../adapter/types.ts";
+import { director } from "../../animation/director.ts";
 import { cancelPresentationTails } from "../../animation/presentationTail.ts";
 import {
   getRegenerationRingsSnapshot,
   resetRegenerationRings,
+  subscribeRegenerationRings,
 } from "../../animation/regenerationRings.ts";
 import { AnimationOverlay } from "../../components/animation/AnimationOverlay.tsx";
 import { useAnimationStore } from "../../stores/animationStore.ts";
@@ -16,7 +18,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory.ts";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildLegalActionsResult } from "../../test/factories/gameStateFactory.ts";
-import { dispatchAction, dispatchActionWithOutcome, processRemoteUpdate, type DispatchOutcome } from "../dispatch.ts";
+import { abandonPendingDispatches, dispatchAction, dispatchActionWithOutcome, processRemoteUpdate, type DispatchOutcome } from "../dispatch.ts";
 
 const motion = vi.hoisted(() => ({ reduced: false }));
 vi.mock("framer-motion", async (importOriginal) => ({
@@ -48,6 +50,9 @@ const CHIP = "↻ Regenerated";
 const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
 const PASS: GameAction = { type: "PassPriority" };
 const REGENERATED = (objectId: number): GameEvent => ({ type: "Regenerated", data: { object_id: objectId } });
+const move = (from: Zone, to: Zone): GameEvent => ({ type: "ZoneChanged", data: { object_id: BOA, from, to } });
+const leave = move("Battlefield", "Exile");
+const returnToBoard = move("Exile", "Battlefield");
 
 /** Each card's printed cost and stats. */
 const PRINTED = {
@@ -303,8 +308,9 @@ describe("regeneration ring after a committed batch", () => {
   // The engine took the action but its pair was unreadable: the store publishes the retried read.
   type Answer = (read: EngineSnapshot, post: GameState, adapter: ReturnType<typeof buildEngineAdapterMock>)
     => EngineSnapshot | Promise<EngineSnapshot>;
-  it.each<[string, Answer, number]>([
+  it.each<[string, Answer, number, boolean?]>([
     ["starts one ring when the retried read shows the action's board", (read) => read, 1],
+    ["starts no ring when the action's retried board shows the returned Boa", (read) => read, 0, true],
     ["starts no ring when the retried read is refused", (read) => ({ ...read, localPosition: undefined }), 0],
     ["starts no ring when the retried read is at a position no receipt reaches", (read, post) => ({
       ...read, localPosition: mockLocalPosition({ ...post, turn_number: post.turn_number + 1 }),
@@ -325,10 +331,14 @@ describe("regeneration ring after a committed batch", () => {
       await submitLocalMutation(getLocalGameBinding()!, { kind: "action", actor: 0, action: PASS });
       return { ...read, state: later, localPosition: mockLocalPosition(later) };
     }, 0],
-  ])("%s", async (name, answer, count) => {
+  ])("%s", async (name, answer, count, blink) => {
     const pre = board(true, BOA);
-    const post = { ...pre, turn_number: 2 };
-    const { adapter, receipt } = await ownedLocalMutationGame(`regen-retry-${name}`, pre, post, [REGENERATED(BOA)]);
+    const post = {
+      ...pre, turn_number: 2,
+      objects: blink ? buildObjectMap({ ...permanent(BOA, false), incarnation: 2 }) : pre.objects,
+    };
+    const events = blink ? [REGENERATED(BOA), leave, returnToBoard] : [REGENERATED(BOA)];
+    const { adapter, receipt } = await ownedLocalMutationGame(`regen-retry-${name}`, pre, post, events);
     (receipt as { pair: unknown }).pair = { kind: "failed", message: "pair unreadable" };
     const read = adapter.getSnapshot.getMockImplementation()!;
     let answered: EngineSnapshot | undefined;
@@ -345,8 +355,105 @@ describe("regeneration ring after a committed batch", () => {
       expect(useGameStore.getState().localPosition).toEqual(answered!.localPosition);
       expect(outcome).toEqual({ status: "superseded", cause: "stale-commit" });
     }
+    if (blink) {
+      expect(outcome).toEqual({ status: "applied" });
+      expect(useGameStore.getState().gameState?.objects[BOA].incarnation).toBe(2);
+    }
     expect(getRegenerationRingsSnapshot()).toHaveLength(count);
     expect(rings()).toHaveLength(count);
+  });
+
+  it("cues a regeneration that follows the Boa's return in the same remote batch", async () => {
+    vi.spyOn(director, "play").mockResolvedValue(undefined);
+    const post = { ...board(true, BOA), objects: buildObjectMap({ ...permanent(BOA, true), incarnation: 2 }) };
+    useGameStore.setState({ gameState: board(false, BOA), waitingFor: post.waiting_for });
+    mountCard(BOA);
+    render(<AnimationOverlay containerRef={containerRef} />);
+    await deliver(post, [REGENERATED(BOA), leave, returnToBoard, REGENERATED(BOA)]);
+    await advanceFrames(64);
+    expect(getRegenerationRingsSnapshot()).toEqual([expect.objectContaining({ objectId: BOA, incarnation: 2 })]);
+    expect(rings()).toHaveLength(1);
+  });
+
+  it("drops an animated batch's pending cue when navigation abandons dispatch", async () => {
+    const pre = board(false, BOA);
+    const post = board(true, BOA);
+    useGameStore.setState({ gameState: pre, waitingFor: pre.waiting_for });
+    let finish!: () => void;
+    const play = vi.spyOn(director, "play").mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const update = processRemoteUpdate({ state: post, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq() }, [
+      { type: "LifeChanged", data: { player_id: 1, amount: -1 } }, REGENERATED(BOA),
+    ]);
+    expect(play).toHaveBeenCalledOnce();
+    abandonPendingDispatches();
+    finish();
+    await update;
+    expect(useGameStore.getState().gameState).toBe(pre);
+    expect(getRegenerationRingsSnapshot()).toEqual([]);
+  });
+
+  it("lets the valid cue draw when the first ring's pile member changes incarnation", async () => {
+    vi.spyOn(director, "play").mockResolvedValue(undefined);
+    // An existing token copy of River Boa shares the collapsed surface with the original.
+    const copy = { ...permanent(BOA, true), id: BEAR, is_token: true };
+    const pre = { ...board(true, BOA, BEAR), objects: buildObjectMap(permanent(BOA, true), copy) };
+    useGameStore.setState({ gameState: pre, waitingFor: pre.waiting_for });
+    mountCard(BEAR).card.setAttribute("data-grouped-ids", `${BOA} ${BEAR}`);
+    render(<AnimationOverlay containerRef={containerRef} />);
+    await deliver(pre, [REGENERATED(BOA), REGENERATED(BEAR)]);
+    await advanceFrames(64);
+    expect(rings()).toHaveLength(1);
+    const originalRing = rings()[0];
+
+    const post = { ...pre, objects: buildObjectMap({ ...permanent(BOA, false), incarnation: 2 }, copy) };
+    await deliver(post, [leave, returnToBoard]);
+    await advanceFrames(64);
+    expect(rings()).toHaveLength(1);
+    expect(rings()[0]).not.toBe(originalRing);
+  });
+
+  it("ends an active ring across separate leave and return updates", async () => {
+    vi.spyOn(director, "play").mockResolvedValue(undefined);
+    const pre = board(true, BOA);
+    useGameStore.setState({ gameState: pre, waitingFor: pre.waiting_for });
+    mountCard(BOA);
+    render(<AnimationOverlay containerRef={containerRef} />);
+    await deliver(pre, [REGENERATED(BOA)]);
+    await advanceFrames(64);
+    expect(rings()).toHaveLength(1);
+
+    const exiled = { ...pre, battlefield: [], objects: buildObjectMap({ ...permanent(BOA, false), zone: "Exile", incarnation: 1 }) };
+    await deliver(exiled, [leave]);
+    await advanceFrames(64);
+    expect(rings()).toEqual([]);
+    const returned = { ...pre, objects: buildObjectMap({ ...permanent(BOA, false), incarnation: 2 }) };
+    await deliver(returned, [returnToBoard]);
+    await advanceFrames(64);
+    expect(rings()).toEqual([]);
+  });
+
+  it("retains regeneration in history without starting a cue for merged catch-up", async () => {
+    const pre = board(false, BOA);
+    const post = { ...pre, objects: buildObjectMap({ ...permanent(BOA, false), incarnation: 2 }) };
+    useGameStore.setState({ gameState: pre, waitingFor: pre.waiting_for });
+    const commit = vi.spyOn(useGameStore.getState(), "commitEngineSnapshot");
+    const heard = vi.fn();
+    const unsubscribe = subscribeRegenerationRings(heard);
+    const queue = (state: GameState, events: GameEvent[]) => processRemoteUpdate({
+      state, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
+    }, events, []);
+    try {
+      const calls = Array.from({ length: 5 }, () => queue(pre, [{ type: "LifeChanged", data: { player_id: 1, amount: -1 } }]));
+      calls.push(queue(board(true, BOA), [REGENERATED(BOA)]), queue(post, [leave, returnToBoard]));
+      await vi.runAllTimersAsync();
+      await Promise.all(calls);
+      expect(commit).toHaveBeenCalledTimes(5);
+      expect(useGameStore.getState().gameState).toBe(post);
+      expect(useGameStore.getState().eventHistory).toContainEqual(REGENERATED(BOA));
+      expect(heard).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
   });
 
   it.each<[string, (row: HTMLElement) => void]>([
@@ -553,7 +660,7 @@ describe("regeneration ring after a committed batch", () => {
     render(<AnimationOverlay containerRef={containerRef} />);
     await deliver(pickedUp(BOA), [REGENERATED(BOA)]);
     await advanceFrames(64);
-    expect(getRegenerationRingsSnapshot()).toHaveLength(1);
+    expect(getRegenerationRingsSnapshot()).toEqual([]);
     expect(rings()).toEqual([]);
   });
 
