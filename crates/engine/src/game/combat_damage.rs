@@ -2738,12 +2738,11 @@ fn fold_combat_leg_amount(
     let delivered_player = match leg.survivor.as_ref() {
         Some(ProposedEvent::Damage {
             target: TargetRef::Player(player_id),
-            source_name,
             ..
-        }) if actual_amount > 0 => Some((*player_id, source_name.as_deref())),
+        }) if actual_amount > 0 => Some(*player_id),
         _ => None,
     };
-    if let Some((player_id, source_name)) = &delivered_player {
+    if let Some(player_id) = &delivered_player {
         let source_id = leg.ctx.source_id;
         // CR 510.2: Track per-source amounts for this step. Each source
         // appears at most once per player per step; dedup guards any edge
@@ -2783,7 +2782,6 @@ fn fold_combat_leg_amount(
                 DamageDealer::new(
                     source_id,
                     leg.ctx.source_incarnation,
-                    *source_name,
                     leg.ctx.controller,
                     actual_amount,
                 ),

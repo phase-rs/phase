@@ -221,6 +221,18 @@ pub struct SeenCommanderHit {
 pub struct LossNotes {
     #[serde(default)]
     pub notes: Vec<LossNote>,
+    #[serde(default)]
+    pub sources: SourceLooks,
+}
+
+/// Whether the sources of the damage still to be noted look as they did when it was dealt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SourceLooks {
+    #[default]
+    AsDealt,
+    /// CR 800.4a: a player left before an event or a resolution was over, perhaps with the effect
+    /// that made a source a copy of another card.
+    MayHaveChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,11 +281,9 @@ pub enum NotedSource {
 }
 
 /// The damage behind a life loss, carried by the proposed loss for [`LossNotes`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DamageDealer {
     pub source: ObjectIncarnationRef,
-    /// The name the damage event has for it. It can look different by the time its hit is noted.
-    pub name: Option<String>,
     pub controller: PlayerId,
     /// The damage dealt, before anything changed the life loss.
     pub damage: u32,
@@ -284,13 +294,11 @@ impl DamageDealer {
     pub fn new(
         source_id: ObjectId,
         incarnation: Option<u64>,
-        name: Option<&str>,
         controller: PlayerId,
         damage: u32,
     ) -> Option<Self> {
         Some(Self {
             source: ObjectIncarnationRef::of(source_id, incarnation?),
-            name: name.map(str::to_owned),
             controller,
             damage,
         })

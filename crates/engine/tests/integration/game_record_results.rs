@@ -638,7 +638,12 @@ fn damage_ability(runner: &GameRunner, source: ObjectId) -> usize {
     runner.state().objects[&source]
         .abilities
         .iter()
-        .position(|ability| matches!(*ability.effect, Effect::DealDamage { .. }))
+        .position(|ability| {
+            matches!(
+                *ability.effect,
+                Effect::DealDamage { .. } | Effect::DamageEachPlayer { .. }
+            )
+        })
         .expect("reach guard: a damage ability")
 }
 
@@ -4902,6 +4907,73 @@ fn a_copy_is_named_as_it_was_when_it_dealt_the_damage() {
     }
 }
 
+/// Lightning-Rig Crew: "{T}: This creature deals 1 damage to each opponent." Metamorphic
+/// Alteration makes P0's Grizzly Bears a copy of it, and P1 orders Furnace of Rath ("deals double
+/// that damage") and Torbran ("deals that much damage plus 2") for their hit before P2's hit is
+/// worked out. When P3, who owns the Aura, gives up at that choice (CR 800.4a), P2's hit comes from
+/// Grizzly Bears, which has no such ability, so nobody is named.
+#[test]
+fn a_copys_ability_names_nobody_once_the_copy_ends_between_its_hits() {
+    for aura_owner_leaves in [false, true] {
+        let mut scenario = card_game(FormatConfig::free_for_all(), 4);
+        let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+        let furnace = on_board(&mut scenario, P0, "Furnace of Rath");
+        on_board(&mut scenario, P0, "Torbran, Thane of Red Fell");
+        let crew = on_board(&mut scenario, P3, "Lightning-Rig Crew");
+        let alteration = in_hand(&mut scenario, P3, "Metamorphic Alteration");
+        let mut runner = scenario.build();
+        for player in [P1, P2, P3] {
+            next_turn_of(&mut runner, player);
+        }
+        ready(&mut runner, P3, &[BLUE, ManaType::Colorless]);
+        runner
+            .cast(alteration)
+            .target_object(bears)
+            .copy_target(crew)
+            .resolve();
+        next_turn_of(&mut runner, P0);
+        set_life(&mut runner, &[P2], 2);
+
+        ping(&mut runner, bears);
+        let a_choice = |runner: &GameRunner| {
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { .. }
+            )
+        };
+        play_until(&mut runner, "P1's damage order", a_choice);
+        assert_eq!(runner.life(P2), 2, "reach guard: P2's hit is still to come");
+        if aura_owner_leaves {
+            concede(&mut runner, P3);
+            assert_eq!(
+                runner.state().objects[&bears].name,
+                "Grizzly Bears",
+                "reach guard: the Aura left with its owner"
+            );
+        }
+        choose_replacement_first(&mut runner, P1, furnace);
+        while let WaitingFor::ReplacementChoice { player, .. } = runner.state().waiting_for {
+            choose_replacement_first(&mut runner, player, furnace);
+        }
+        play_until(&mut runner, "P2 is out", |runner| {
+            runner.state().players[2].is_eliminated
+        });
+
+        let state = runner.state();
+        let left = departed_player(state, P2);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        // Torbran adds nothing for a green source.
+        let dealt = if aura_owner_leaves { 2 } else { 4 };
+        assert_eq!(hit_amounts(state, bears, P2), [dealt]);
+        let named = blow("Lightning-Rig Crew", P0, BlowCause::Damage, 4, Some(P2));
+        assert_eq!(
+            final_blow(state, P2),
+            named.filter(|_| !aura_owner_leaves),
+            "the Aura's owner left: {aura_owner_leaves}"
+        );
+    }
+}
+
 /// Fiery Confluence's two damage modes hit P1 and P2 twice. P1 goes out at its second damage-
 /// order prompt, while P2 has taken one hit and waits on the second; P2's final blow keeps both
 /// hits.
@@ -5691,7 +5763,7 @@ fn ready_team(runner: &mut GameRunner, representative: PlayerId, mana: &[ManaTyp
     }
 }
 
-/// CR 903.10a + CR 810.9a + CR 120.3a: one commander's one hit is behind both the
+/// CR 903.10a + CR 810.9 + CR 120.3a: one commander's one hit is behind both the
 /// opponents' shared life loss and P2's commander-damage loss. P2 is already at 12
 /// commander damage from Ghalta, and the opponents' shared life total is 20 (10 each).
 /// Harm's Way ({W}, "The next 2 damage that a source of your choice would deal to you

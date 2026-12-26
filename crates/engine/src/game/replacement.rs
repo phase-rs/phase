@@ -7102,7 +7102,7 @@ fn lose_life_applier(
                     amount: new_amount,
                     applied: applied.clone(),
                     damage_source: *damage_source,
-                    dealer: dealer.clone(),
+                    dealer: *dealer,
                 });
             }
         }
