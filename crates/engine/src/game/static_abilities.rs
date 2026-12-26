@@ -3061,11 +3061,11 @@ pub fn object_has_static_other(state: &GameState, object_id: ObjectId, name: &st
 /// CR 109.5 + CR 701.21a: actor-aware object sacrifice prohibition — the
 /// single legality authority for "can't be sacrificed" shared by selection
 /// (`find_eligible_sacrifice_targets`), cost guards, and execution
-/// (`sacrifice_permanent`). Permanents that are named together for one payment, and
-/// all the sacrifices of one spell, are asked about before the first of them leaves
-/// and then moved without asking again (`sacrifice_payment_member`,
-/// `consult_sacrifice_payment_member`). A mana ability, and a cost that asks for one
-/// permanent per prompt (Ward, Hecatomb, Sphinx's Herald), asks again for each.
+/// (`sacrifice_permanent`). Permanents that are named together for one payment are
+/// asked about before the first of them leaves and then moved without asking again
+/// (`sacrifice_payment_member`, `consult_sacrifice_payment_member`). A spell asks again
+/// for each of its payments, and a mana ability or a cost that asks for one permanent
+/// per prompt (Ward, Hecatomb, Sphinx's Herald) for each permanent.
 ///
 /// A resolution-created "you can't sacrifice those <objects>" (Call for Aid)
 /// binds its "you" to the installing caster (CR 109.5): the installed TCE

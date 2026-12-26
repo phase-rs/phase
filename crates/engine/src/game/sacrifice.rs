@@ -263,9 +263,9 @@ pub(crate) fn consult_sacrifice(
     consult_sacrifice_payment_member(state, object_id, player, events)
 }
 
-/// CR 601.2h: [`consult_sacrifice`] for a spell whose sacrifices were all found
-/// legal before the first one left. Like [`sacrifice_payment_member`], it never
-/// asks again whether the permanent may be sacrificed.
+/// CR 601.2h: [`consult_sacrifice`] for one permanent of a spell's payment, which was
+/// found legal when it started. Like [`sacrifice_payment_member`], it never asks again
+/// whether the permanent may be sacrificed.
 pub(crate) fn consult_sacrifice_payment_member(
     state: &mut GameState,
     object_id: ObjectId,
