@@ -230,7 +230,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     // What each row with room was judged by: its cards at full size.
     const judged = new WeakMap<HTMLElement, {
       place: string; height: number; cards: ReturnType<typeof painted>[];
-      holds: string;
+      holds: string; needsFit?: boolean;
     }>();
     /** The question each row was last found right for. */
     const settled = new WeakMap<HTMLElement, string>();
@@ -336,7 +336,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const redraws = railRedraws(row);
       const memo = judged.get(row);
       // What is remembered speaks of the row only while it stands where it did, about as tall.
-      const standing = held && memo?.place === `${settingsRef.current},${key.place}`
+      const standing = held && memo?.place === `${settingsRef.current},${key.place}` && !memo.needsFit
         && Math.abs(box.height - memo.height) <= SAME_HEIGHT_PX ? memo : undefined;
       let due = held && (pending.has(row) || (memo !== undefined && key.holds !== memo.holds));
       if (standing && !due && box.height < standing.height - 1) {
@@ -362,11 +362,13 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       // While a swing or a flight runs, or a card is being chosen on the board, a measure that can wait does.
       const blocked = moving || area.dataset.railWait !== undefined;
       // Mid swing or flight no row in room is measured, moved or not, as that can draw the moving card anew.
+      let extra: Room | undefined;
       if ((held && moving) || (due && (!ready || blocked))) {
         // It cannot wait when a card would reach under more of the rail.
         const reached = [...(standing?.cards ?? []), ...paintedAtRest(row, cards())];
         const room = roomNeeded(row, box, reached, footprints);
         if (!room.padding || Number.parseFloat(room.padding) <= (Number.parseFloat(row.style[room.side]) || 0)) return;
+        if (held && moving) extra = room;
       }
       // Blocked, the row is only padded from what is known and painted, and stays due.
       const known = !due || blocked ? standing : undefined;
@@ -398,6 +400,13 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       } else if (!held && !roomNeeded(row, box, paintedAtRest(row, cards()), footprints).padding) {
         // A row without room has its cards at full size already.
         return true;
+      }
+      if (extra) {
+        // Keep the fitted cards until the swing or flight ends.
+        row.style[extra.side === "paddingLeft" ? "paddingRight" : "paddingLeft"] = "";
+        row.style[extra.side] = extra.padding;
+        if (memo) memo.needsFit = true;
+        return;
       }
       forget(row);
       // Solve first, clear after: the layout animation pictures each card at the first change, and must see it

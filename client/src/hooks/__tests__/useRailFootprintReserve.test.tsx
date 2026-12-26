@@ -118,7 +118,15 @@ beforeEach(() => {
     observe() {}
     disconnect() {}
   });
-  vi.stubGlobal("DOMMatrixReadOnly", class { e = 0; f = 0; });
+  vi.stubGlobal("DOMMatrixReadOnly", class {
+    readonly e: number;
+    readonly f: number;
+    constructor(transform?: string) {
+      const values = /^matrix\((.*)\)$/.exec(transform ?? "")?.[1]?.split(",").map(Number);
+      this.e = values?.[4] ?? 0;
+      this.f = values?.[5] ?? 0;
+    }
+  });
   vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => frames.push(frame));
   vi.stubGlobal("cancelAnimationFrame", () => undefined);
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
@@ -136,7 +144,10 @@ beforeEach(() => {
     if (part === "lower") return board.lower!;
     if (part === "lowercard") return rect(850, 500, 120, 70);
     if (part === "second") return board.second;
-    if (part === "rail") return rect(500, 100, 500, 440);
+    if (part === "rail") {
+      const { e, f } = new DOMMatrixReadOnly((this as HTMLElement).style.transform || undefined);
+      return rect(500 + e, 100 + f, 500, 440);
+    }
     return board.rail[Number(part)] ?? rect(0, 0, 0, 0);
   });
 });
@@ -320,6 +331,51 @@ describe("useRailFootprintReserve", () => {
     await askedFor();
     expect(sized).toEqual([false, true, false, true]);
     expect(padding()).toBe("208px");
+  });
+
+  it("gives a moved fitted row more room mid-swing without remounting its card", async () => {
+    board = { ...board, rail: [rect(800, 500, 200, 40), rect(600, 560, 400, 30)] };
+    render(<Seat permanents="1" redraws />);
+    look();
+    expect(padding()).toBe("208px");
+    const card = element("card");
+    card.setAttribute("data-slamming", "");
+    await askedFor();
+
+    board = { ...board, row: rect(0, 340, 1000, 250), card: rect(850, 490, 120, 90) };
+    look();
+    expect(padding()).toBe("408px");
+    expect(sized).toEqual([false, true]);
+    expect(element("card")).toBe(card);
+
+    card.removeAttribute("data-slamming");
+    await askedFor();
+    expect(sized).toEqual([false, true, false, true]);
+    expect(padding()).toBe("408px");
+  });
+
+  it("fits a deferred row when a lifted swing is removed, without a resize", async () => {
+    board = { ...board, rail: [rect(800, 500, 200, 40), rect(600, 560, 400, 30)] };
+    render(<Seat permanents="1" redraws />);
+    look();
+    const layer = document.createElement("div");
+    const surface = document.createElement("div");
+    surface.setAttribute("data-card-swing-surface", "");
+    layer.append(surface);
+    document.body.append(layer);
+    try {
+      await askedFor();
+      board = { ...board, row: rect(0, 340, 1000, 250), card: rect(850, 490, 120, 90) };
+      look();
+      expect(padding()).toBe("408px");
+      expect(sized).toEqual([false, true]);
+
+      layer.remove();
+      await askedFor();
+      expect(sized).toEqual([false, true, false, true]);
+    } finally {
+      layer.remove();
+    }
   });
 
   it("looks again when the last card flight ends, without a resize", async () => {
@@ -620,13 +676,24 @@ describe("useRailFootprintReserve", () => {
     expect(railSolversIn(row)).toEqual([newer]);
   });
 
-  it("gives the room back when the player drags the rail away", () => {
+  it("makes room when the player drags the rail left, then gives it back when the rail leaves", async () => {
     shrinking();
     render(<Seat permanents="1" />);
     look();
-    board = { ...board, rail: [rect(500, 100, 500, 40), rect(300, 40, 200, 40)] };
-    look();
+    expect(padding()).toBe("208px");
+
+    const rail = element("rail");
+    // The left card overlaps the dragged button, which the docked rail would ignore.
+    board = { ...board, rail: [rect(-200, 100, 500, 40), rect(100, 500, 200, 40)], second: rect(150, 470, 100, 70) };
+    rail.style.transform = "matrix(1, 0, 0, 1, -700, 0)";
+    await askedFor();
+    expect(element("row").style.paddingLeft).toBe("308px");
     expect(padding()).toBe("");
+
+    board = { ...board, rail: [rect(-200, -360, 500, 40), rect(100, 40, 200, 40)] };
+    rail.style.transform = "matrix(1, 0, 0, 1, -700, -460)";
+    await askedFor();
+    expect(element("row").style.paddingLeft).toBe("");
   });
 
   it("changes nothing while a press is on the board, and looks again when it lifts", async () => {
