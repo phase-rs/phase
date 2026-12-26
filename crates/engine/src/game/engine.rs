@@ -12982,7 +12982,8 @@ pub(super) fn settle_submitted_blocks(
     if !matches!(waiting_for, WaitingFor::Priority { .. }) {
         return Ok(waiting_for);
     }
-    let owed = Some(state.active_player);
+    let owed =
+        Some(engine_priority::PriorityActionSettlement::RestartsPassSequence(state.active_player));
     let settled = engine_priority::run_post_action_pipeline_after_ordinary_action(
         state,
         events,
@@ -14105,6 +14106,10 @@ fn store_legacy_auto_pass_request(
 /// CR 605.1b + CR 605.4a: a triggered mana ability resolves immediately, so a
 /// choice it asks for (Mana Flare's type) is part of producing mana too. Its
 /// prompt is an effect-resolution one; the parked continuation is what marks it.
+///
+/// This pass-turn predicate deliberately keeps its own shape; the shared carrier
+/// walk `engine_payment_choices::begun_mana_ability_root` lists where the two
+/// differ.
 fn mana_ability_activation_continues(state: &GameState) -> bool {
     state.waiting_for.is_mana_ability_continuation()
         || state.pending_triggered_mana_resume.is_some()
@@ -15490,14 +15495,31 @@ fn apply_action(
         return pass_installed_auto_pass_priority(state, acting, &mut events);
     }
 
-    apply_non_priority_pass_action(
+    // CR 117.3c + CR 605.3a: whether this action begins or continues a priority
+    // holder's own mana ability, read before the action mutates anything.
+    let priority_mana_activation = PriorityManaActivation::classify(state, &action, actor);
+    let stack_before = priority_mana_activation.map(|_| state.stack.clone());
+    let result = apply_non_priority_pass_action(
         state,
         actor,
         action,
         events,
         semantic_actor,
         action_boundary,
-    )
+        priority_mana_activation,
+    )?;
+    // CR 117.4 + CR 117.5: one decision for every route by which the mana
+    // ability finished, made once its settlement has run.
+    if result.disposition.is_applied() {
+        if let (Some(activation), Some(stack_before)) = (priority_mana_activation, &stack_before) {
+            priority::restart_pass_sequence_after_mana_ability(
+                state,
+                activation.activator,
+                stack_before,
+            );
+        }
+    }
+    Ok(result)
 }
 
 /// CR 502.3: completes the untap step after an untap-choice or untap-subset
@@ -15641,6 +15663,9 @@ pub(super) fn auto_advance_settling_deferral(
 
 /// CR 117.3c + CR 117.4 + CR 805.5a: a completed ordinary action by
 /// the member acting in the priority window starts a fresh pass sequence.
+/// A mana ability activated in one `ActivateAbility` is one of these (unchanged
+/// existing behavior); a priority holder's mana ability finished by any other
+/// route is settled through `PriorityActionSettlement::ManaAbility`.
 fn ordinary_priority_actor(
     action: &GameAction,
     pre_action_play_window: PreActionPlayWindow,
@@ -15692,6 +15717,44 @@ fn finished_declaration_recipient(
             .iter()
             .any(|event| matches!(event, GameEvent::CombatTaxPaid { .. })))
     .then_some(player)
+}
+
+/// CR 117.3c + CR 605.3a + CR 117.1d: the priority holder whose own mana
+/// ability (CR 605.1a) this action begins or continues. A mana ability may also
+/// be activated while casting a spell, paying a cost or resolving an ability;
+/// those belong to that cast, payment or resolution, not to a priority window.
+///
+/// Classified once per action, before the action mutates anything, with the
+/// same two-clause shape as `keeps_pass_turn_for_mana`: the action activates a
+/// mana ability in its submitter's priority window, or the live state continues
+/// a begun activation whose outermost root returns to a priority window. The
+/// continuation clause reads `engine_payment_choices::begun_mana_ability_root`
+/// (see its doc for the exact differences from `mana_ability_activation_continues`).
+#[derive(Clone, Copy, Debug)]
+struct PriorityManaActivation {
+    /// CR 117.3c: "that player" — who receives priority afterward.
+    activator: PlayerId,
+}
+
+impl PriorityManaActivation {
+    fn classify(state: &GameState, action: &GameAction, actor: PlayerId) -> Option<Self> {
+        if let WaitingFor::Priority { player } = state.waiting_for {
+            return crate::ai_support::activates_mana_ability(state, action).then(|| Self {
+                activator: resolve_team_priority_owner(state, player, actor, action),
+            });
+        }
+        engine_payment_choices::begun_mana_ability_root(state)
+            .filter(|root| matches!(root.resume, ManaAbilityResume::Priority))
+            .map(|root| Self {
+                activator: root.seat,
+            })
+    }
+
+    /// CR 117.3c: the activator, when the action left them holding priority.
+    fn returned_to_window(self, produced: &WaitingFor) -> Option<PlayerId> {
+        matches!(produced, WaitingFor::Priority { player } if *player == self.activator)
+            .then_some(self.activator)
+    }
 }
 
 /// CR 117.3c + CR 608.2g: the pre-action wait's play/priority classification,
@@ -15979,6 +16042,7 @@ fn apply_non_priority_pass_action(
     mut events: Vec<GameEvent>,
     semantic_actor: PlayerId,
     action_boundary: Option<&GameState>,
+    priority_mana_activation: Option<PriorityManaActivation>,
 ) -> Result<ActionResult, EngineError> {
     let mut triggers_processed_inline = false;
     let mut completed_resolution = None;
@@ -21309,13 +21373,24 @@ fn apply_non_priority_pass_action(
             .or_else(|| {
                 finished_declaration_recipient(pre_action_play_window, &events, &waiting_for)
             });
+            // CR 117.3c: the existing recipient chain first (unchanged, including the
+            // single-step mana-ability restart); otherwise a priority holder's mana
+            // ability names its activator without restarting the pass sequence here.
+            let settlement = match ordinary_action_actor {
+                Some(actor) => {
+                    Some(engine_priority::PriorityActionSettlement::RestartsPassSequence(actor))
+                }
+                None => priority_mana_activation
+                    .and_then(|activation| activation.returned_to_window(&waiting_for))
+                    .map(engine_priority::PriorityActionSettlement::ManaAbility),
+            };
             engine_priority::run_post_action_pipeline_after_ordinary_action(
                 state,
                 &mut events,
                 &waiting_for,
                 triggers_processed_inline,
                 skip_deferred_trigger_drain,
-                ordinary_action_actor,
+                settlement,
             )?
         };
         sync_waiting_for(state, &wf);
