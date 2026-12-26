@@ -361,7 +361,7 @@ fn horrid_shadowspinner_discards_as_many_as_it_drew() {
 fn ancient_excavation_counts_only_the_cards_drawn_past_a_dredge() {
     let mut scenario = main_phase(GameScenario::new());
     let excavation = scenario
-        .add_spell_to_hand_from_oracle(P0, "Ancient Excavation", false, ANCIENT_EXCAVATION)
+        .add_spell_to_hand_from_oracle(P0, "Ancient Excavation", true, ANCIENT_EXCAVATION)
         .id();
     stock_hand(&mut scenario, P0, 3);
     stock_library(&mut scenario, P0, 10);
