@@ -189,6 +189,7 @@ mod birgi;
 mod bitter_work_attack_trigger;
 mod black_bolt_lethal_voice_destroys_triggering_opponents_permanent;
 mod black_cat_exile_two_face_down;
+mod black_panther_counters_moved_this_way;
 mod blessed_orator_other_anthem;
 mod blight_cost_payloads;
 mod block_capacities_blocker_prompt;
