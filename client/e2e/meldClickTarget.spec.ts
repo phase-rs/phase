@@ -545,12 +545,14 @@ async function settled(page: Page, selector: string) {
 
 async function restingOverhang(page: Page, part: string): Promise<Hits["at"] & Probes> {
   return page.evaluate(({ host, aura, part }) => {
+    const tile = document.querySelector(host)!;
+    const facePart = tile.querySelector(part)!;
     const turning = window as unknown as Turning;
     const times = turning.__turn.map((animation) => animation.currentTime);
     for (const animation of turning.__turn) animation.currentTime = 0;
-    const face = document.querySelector(host)!.getBoundingClientRect();
+    const face = tile.getBoundingClientRect();
     const behind = document.querySelector(aura)!.getBoundingClientRect();
-    const box = document.querySelector(part)!.getBoundingClientRect();
+    const box = facePart.getBoundingClientRect();
     turning.__turn.forEach((animation, index) => { animation.currentTime = times[index]; });
     const y = box.top + box.height / 2;
     // `high` is near the top of the overhang, `above` just over the box beside the card.
@@ -562,9 +564,10 @@ async function restingOverhang(page: Page, part: string): Promise<Hits["at"] & P
 /** The resting points of a face part that sticks past the tile's right edge: its outer half pixel, and the Aura strip beyond it. */
 async function overhangPoints(page: Page, part: string): Promise<Hits["at"]> {
   const found = await page.waitForFunction(({ host, aura, part }) => {
-    const face = document.querySelector(host)?.getBoundingClientRect();
+    const tile = document.querySelector(host);
+    const face = tile?.getBoundingClientRect();
     const behind = document.querySelector(aura)?.getBoundingClientRect();
-    const box = document.querySelector(part)?.getBoundingClientRect();
+    const box = tile?.querySelector(part)?.getBoundingClientRect();
     if (!face || !behind || !box || box.right <= face.right) return null;
     const y = box.top + box.height / 2;
     return {
