@@ -14,10 +14,10 @@ use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::AppliedReplacementKey;
 
-/// CR 701.55a-b + CR 608.2d: Prompt the instructed player to choose one
-/// branch at resolution. Except for a hand-or-top reveal, a branch is not
-/// pre-validated for possibility; the chosen instructions perform as much as
-/// possible.
+/// Prompts the instructed player to choose one branch at resolution.
+/// CR 608.2d: Ordinary choices exclude impossible options. This resolver
+/// checks source availability for hand-or-top reveals.
+/// CR 701.55a-b: Villainous choices may include impossible options.
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
